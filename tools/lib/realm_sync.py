@@ -702,9 +702,11 @@ class Register:
 # Names a core profile declares that the kit's register does not list yet. The kit's
 # naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
 # is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py
-# checks that). None at present: the register lists the role `connect-admin` of the
-# profile `connect` itself.
-PROFILE_ENTRIES: tuple[dict, ...] = ()
+# checks that). At present the audience and resource client of the profile `memory`.
+PROFILE_ENTRIES: tuple[dict, ...] = (
+    {"name": "papaia-memory", "kind": "audience", "owner": "papaia-memory"},
+    {"name": "papaia-memory", "kind": "client", "owner": "papaia-memory"},
+)
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
@@ -732,6 +734,7 @@ CORE_PROFILE_NAMES = (
     *(name for name, _ in CORE_PROFILE_MODULES.values()),
     "papaia-manager",
     "papaia-rag",
+    "papaia-memory",
 )
 
 # Owners in the register that are the core: the core itself and the modules of its

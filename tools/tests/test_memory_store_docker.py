@@ -52,9 +52,11 @@ class Refused(Exception):
 
 
 class Database:
-    def sql(self, role: str, statement: str, sub: str | None = None) -> list[str]:
+    def sql(self, role: str, statement: str, sub: str | None = None, teams: str = "",
+            scopes: str = "") -> list[str]:
         """Runs in one transaction as the role, signed in as it (no SET ROLE to undo)."""
         head = "" if sub is None else f"SET LOCAL memory.sub = '{sub}';"
+        head += f"SET LOCAL memory.teams = '{teams}'; SET LOCAL memory.scopes = '{scopes}';"
         result = subprocess.run(
             ["docker", "exec", "-i", PROJECT, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1",
              "-v", "VERBOSITY=verbose", "-U", role, "-d", "memory"],
@@ -65,9 +67,10 @@ class Database:
             raise Refused(result.stderr)
         return result.stdout.splitlines()
 
-    def refused(self, role: str, statement: str, code: str, sub: str | None = None) -> None:
+    def refused(self, role: str, statement: str, code: str, sub: str | None = None,
+                teams: str = "", scopes: str = "") -> None:
         with pytest.raises(Refused) as caught:
-            self.sql(role, statement, sub)
+            self.sql(role, statement, sub, teams, scopes)
         assert caught.value.code == code, caught.value
 
     def add(self, sub: str, text: str = "Prefers short answers", **values: str) -> str:
@@ -108,7 +111,8 @@ def container() -> Iterator[Database]:
 @pytest.fixture
 def db(container) -> Database:
     container.sql("memory_owner",
-                  "TRUNCATE memory.entry, memory.person_setting, memory.company_version")
+                  "TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
+                  "memory.suggestion, memory.team_editor")
     return container
 
 
@@ -179,7 +183,7 @@ def test_person_origin_and_times_never_change(db, change):
 # ── No role sees the entries of several persons ────────────────────────────
 
 
-@pytest.mark.parametrize("role", ["memory_company", "memory_lifecycle"])
+@pytest.mark.parametrize("role", ["memory_editor", "memory_lifecycle", "memory_audit"])
 @pytest.mark.parametrize("table", ["entry", "person_setting"])
 def test_the_other_roles_have_no_way_to_personal_tables(db, role, table):
     db.add(ANNA)
@@ -189,7 +193,8 @@ def test_the_other_roles_have_no_way_to_personal_tables(db, role, table):
         db.refused(role, statement, "42501", ANNA)
 
 
-@pytest.mark.parametrize("role", ["memory_person", "memory_company", "memory_lifecycle"])
+@pytest.mark.parametrize("role", ["memory_person", "memory_editor", "memory_lifecycle",
+                                  "memory_audit"])
 def test_no_role_can_lift_its_limits(db, role):
     for statement in (
         "ALTER TABLE memory.entry DISABLE ROW LEVEL SECURITY",
@@ -211,7 +216,7 @@ def test_no_role_can_lift_its_limits(db, role):
 
 
 def test_export_and_erasure_belong_to_the_lifecycle_role_alone(db):
-    for role in ("memory_person", "memory_company"):
+    for role in ("memory_person", "memory_editor", "memory_audit"):
         db.refused(role, f"SELECT memory.person_export('{ANNA}')", "42501", ANNA)
         db.refused(role, f"SELECT memory.person_erase('{ANNA}')", "42501", ANNA)
 
@@ -294,37 +299,140 @@ def test_the_characters_are_limited_too(db):
                f"VALUES ('{ANNA}', 'fact', 'y', 'manual')", "PM001", ANNA)
 
 
-# ── Company ────────────────────────────────────────────────────────────────
+# ── Company and teams ──────────────────────────────────────────────────────
 
-COMPANY = "11111111-1111-4111-8111-111111111111"
-
-
-def _company(version: int, text: str, extra: str = "", values: str = "") -> str:
-    return ("INSERT INTO memory.company_version (entry_id, version, kind, text, author"
-            f"{extra}) VALUES ('{COMPANY}', {version}, 'rule', '{text}', 'carla'{values})")
+ENTRY = "11111111-1111-4111-8111-111111111111"
+CARLA, DORA = "carla-0003", "dora-0004"
 
 
-def test_company_entries_are_versions_that_nobody_changes(db):
-    db.sql("memory_company", _company(1, "Quotes are gross"))
-    db.sql("memory_company", _company(2, "Quotes are net"))
+def _shared(version: int, text: str, author: str = CARLA, team: str | None = None,
+            entry: str = ENTRY, **more: str) -> str:
+    values = {"entry_id": f"'{entry}'", "version": str(version), "kind": "'rule'",
+              "text": f"'{text}'", "author": f"'{author}'",
+              "team": f"'{team}'" if team else "NULL", **more}
+    return (f"INSERT INTO memory.shared_version ({', '.join(values)}) "
+            f"VALUES ({', '.join(values.values())})")
+
+
+def test_shared_entries_are_versions_that_nobody_changes(db):
+    db.sql("memory_editor", _shared(1, "Quotes are gross"), CARLA, scopes="*")
+    db.sql("memory_editor", _shared(2, "Quotes are net"), CARLA, scopes="*")
     # Two editors of the same version: the second one is told.
-    db.refused("memory_company", _company(2, "Quotes are free"), "PM003")
-    assert db.sql("memory_person", "SELECT text FROM memory.company_entry", ANNA) == [
+    db.refused("memory_editor", _shared(2, "Quotes are free"), "PM003", CARLA, scopes="*")
+    assert db.sql("memory_person", "SELECT text FROM memory.shared_entry", ANNA) == [
         "Quotes are net"]
-    for statement in ("UPDATE memory.company_version SET text = 'x'",
-                      "DELETE FROM memory.company_version"):
-        db.refused("memory_company", statement, "42501")
+    for statement in ("UPDATE memory.shared_version SET text = 'x'",
+                      "DELETE FROM memory.shared_version"):
+        db.refused("memory_editor", statement, "42501", CARLA, scopes="*")
 
 
-def test_a_person_reads_company_entries_but_neither_writes_nor_sees_the_author(db):
-    db.sql("memory_company", _company(1, "Quotes are net"))
-    db.refused("memory_person", _company(2, "Quotes are free"), "42501", ANNA)
-    db.refused("memory_person", "SELECT * FROM memory.company_version", "42501", ANNA)
-    db.refused("memory_person", "SELECT author FROM memory.company_entry", "42703", ANNA)
-    db.refused("memory_person", "INSERT INTO memory.company_entry (text) VALUES ('x')", "55000",
-               ANNA)
+def test_a_withdrawn_entry_does_not_come_back_and_none_changes_its_place(db):
+    db.sql("memory_editor", _shared(1, "Rule"), CARLA, scopes="*,t1")
+    db.refused("memory_editor", _shared(2, "Rule", team="t1"), "PM003", CARLA, scopes="*,t1")
+    db.sql("memory_editor", _shared(2, "Rule", withdrawn="true"), CARLA, scopes="*")
+    db.refused("memory_editor", _shared(3, "Rule"), "PM003", CARLA, scopes="*")
+
+
+def test_a_person_reads_the_company_and_her_teams_and_no_other(db):
+    for i, team in enumerate((None, "t1", "t2")):
+        db.sql("memory_editor", _shared(1, f"Of {team}", team=team, entry=f"{i}" * 8 + ENTRY[8:]),
+               CARLA, scopes="*,t1,t2")
+    read = "SELECT text FROM memory.shared_entry ORDER BY text"
+    assert db.sql("memory_person", read, ANNA, teams="t1") == ["Of None", "Of t1"]
+    assert db.sql("memory_person", read, ANNA) == ["Of None"]
+    assert db.sql("memory_person", read, teams="t1") == []  # nobody is signed in
+    assert db.sql("memory_person", read.replace("shared_entry", "shared_version"), ANNA) == [
+        "Of None"]
+    for teams in ("t", "t1x", "%", "T1", " t1", "{t1}"):
+        assert db.sql("memory_person", read, ANNA, teams=teams) == ["Of None"]
+
+
+def test_a_person_neither_writes_shared_entries_nor_sees_who_wrote_them(db):
+    db.sql("memory_editor", _shared(1, "Rule"), CARLA, scopes="*")
+    db.refused("memory_person", _shared(2, "Other", ANNA), "42501", ANNA, "t1", "*")
+    for column in ("author", "approved_by", "*"):
+        db.refused("memory_person", f"SELECT {column} FROM memory.shared_version", "42501", ANNA)
+    db.refused("memory_person", "SELECT author FROM memory.shared_entry", "42703", ANNA)
+    db.refused("memory_person", f"INSERT INTO memory.team_editor (team, sub) VALUES ('t1', "
+               f"'{ANNA}')", "42501", ANNA, "t1", "*")
+
+
+def test_an_editor_stays_in_her_scopes(db):
+    db.sql("memory_editor", _shared(1, "Of t1", team="t1"), CARLA, scopes="t1")
+    for scopes in ("", "t2", "t11", "*"):
+        assert db.sql("memory_editor", "SELECT text FROM memory.shared_entry", CARLA,
+                      scopes=scopes) == []
+        db.refused("memory_editor", _shared(2, "Mine now", team="t1"), "42501", CARLA,
+                   scopes=scopes)
+    db.refused("memory_editor", _shared(1, "Company", entry=ENTRY.replace("1", "2")), "42501",
+               CARLA, scopes="t1")
+
+
+def test_nobody_signs_for_somebody_else_or_twice(db):
+    for author, approved in ((DORA, None), (CARLA, CARLA), (DORA, DORA), (CARLA, DORA)):
+        more = {"approved_by": f"'{approved}'"} if approved else {}
+        with pytest.raises(Refused) as caught:
+            db.sql("memory_editor", _shared(1, "Rule", author, **more), CARLA, scopes="*")
+        assert caught.value.code in ("42501", "23514")
+    db.sql("memory_editor", _shared(1, "Rule", DORA, approved_by=f"'{CARLA}'"), CARLA, scopes="*")
+
+
+def _suggest(sub: str, team: str | None = None, source: str = "member", text: str = "Idea") -> str:
+    where = f"'{team}'" if team else "NULL"
+    return ("INSERT INTO memory.suggestion (team, source, sub, kind, text) VALUES "
+            f"({where}, '{source}', '{sub}', 'rule', '{text}')")
+
+
+def test_suggestions_go_to_own_teams_and_only_their_editors_see_them(db):
+    db.sql("memory_person", _suggest(ANNA, "t1"), ANNA, teams="t1")
+    for statement, teams in ((_suggest(ANNA, "t2"), "t1"), (_suggest(BEN, "t1"), "t1"),
+                             (_suggest(ANNA, "t1", "change"), "t1"), (_suggest(ANNA, "t1"), "")):
+        db.refused("memory_person", statement, "42501", ANNA, teams)
+    count = "SELECT count(*) FROM memory.suggestion"
+    assert db.sql("memory_person", count, BEN, teams="t1") == ["0"]
+    assert db.sql("memory_editor", count, CARLA, scopes="t2,*") == ["0"]
+    assert db.sql("memory_editor", count, CARLA, scopes="t1") == ["1"]
+    db.refused("memory_editor", _suggest(CARLA, "t1"), "42501", CARLA, scopes="t1")
+    assert db.sql("memory_person", "DELETE FROM memory.suggestion RETURNING 1", BEN,
+                  teams="t1") == []
+
+
+def test_only_the_editor_of_the_company_names_editors(db):
+    name = f"INSERT INTO memory.team_editor (team, sub) VALUES ('t1', '{ANNA}')"
+    db.refused("memory_editor", name, "42501", CARLA, scopes="t1")
+    db.sql("memory_editor", name, CARLA, scopes="*")
+    assert db.sql("memory_person", "SELECT team FROM memory.team_editor", ANNA) == ["t1"]
+    assert db.sql("memory_person", "SELECT team FROM memory.team_editor", BEN) == []
+
+
+def test_erasing_an_editor_takes_her_name_and_keeps_the_entry(db):
+    db.sql("memory_editor", _shared(1, "Rule"), CARLA, scopes="*")
+    db.sql("memory_editor", _shared(2, "Rule two", DORA, approved_by=f"'{CARLA}'"), CARLA,
+           scopes="*")
+    db.sql("memory_editor", f"INSERT INTO memory.team_editor (team, sub) VALUES ('t1', '{CARLA}')",
+           CARLA, scopes="*")
+    db.sql("memory_person", _suggest(CARLA), CARLA)
+    export = json.loads(db.sql("memory_lifecycle", f"SELECT memory.person_export('{CARLA}')")[0])
+    assert (len(export["written"]), export["editor_of"], len(export["suggestions"])) == (
+        2, ["t1"], 1)
+    db.sql("memory_lifecycle", f"SELECT memory.person_erase('{CARLA}')")
+    dump = subprocess.run(["docker", "exec", PROJECT, "pg_dump", "-U", "memory_owner", "-a",
+                           "memory"], capture_output=True, text=True).stdout
+    assert CARLA not in dump and "Rule two" in dump and DORA in dump
 
 
 @pytest.mark.parametrize("data_class", ["personal", "employee", "special", "professional_secret"])
-def test_company_entries_never_carry_a_class_of_persons(db, data_class):
-    db.refused("memory_company", _company(1, "X", ", data_class", f", '{data_class}'"), "23514")
+def test_shared_entries_never_carry_a_class_of_persons(db, data_class):
+    db.refused("memory_editor", _shared(1, "X", data_class=f"'{data_class}'"), "23514", CARLA,
+               scopes="*")
+
+
+def test_a_team_has_a_limit_of_its_own(db):
+    many = ("INSERT INTO memory.shared_version (entry_id, version, team, kind, text, author) "
+            "SELECT gen_random_uuid(), 1, {team}, 'rule', repeat('x', 500), 'carla-0003' "
+            "FROM generate_series(1, {n})")
+    db.sql("memory_editor", many.format(team="'t1'", n=6), CARLA, scopes="t1")
+    db.refused("memory_editor", many.format(team="'t1'", n=1), "PM001", CARLA, scopes="t1")
+    db.sql("memory_editor", many.format(team="'t2'", n=6), CARLA, scopes="t2")
+    db.sql("memory_editor", many.format(team="NULL", n=12), CARLA, scopes="*")
+    db.refused("memory_editor", many.format(team="NULL", n=1), "PM001", CARLA, scopes="*")

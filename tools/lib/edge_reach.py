@@ -56,6 +56,7 @@ SERVICES: dict[str, tuple[str, str]] = {
     "qdrant-ingest": ("rag", "SSL_CERT_FILE"),
     "connect": ("connect", "SSL_CERT_FILE"),
     "knowledge-map-mcp": ("knowledge-map", "SSL_CERT_FILE"),
+    "papaia-memory": ("memory", "SSL_CERT_FILE"),
     "papaia-work-bff": ("work", "WORK_OIDC_CA_FILE"),
 }
 

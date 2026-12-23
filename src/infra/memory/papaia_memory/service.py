@@ -1,5 +1,5 @@
 """What papaia-memory does with a person's memory, without HTTP: the operations of the
-personal-area contract (version 2) and the context for one model request."""
+personal-area contract (version 2), the context for one model request, and learning."""
 
 from __future__ import annotations
 
@@ -7,13 +7,17 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from papaia_memory.auth import MODULES, Person
-from papaia_memory.context import Entry, render, select
+from papaia_memory.auth import MODULES, Person, Request
+from papaia_memory.context import Entry, choose, render
+from papaia_memory.judge import Item, Judge, Unavailable
+from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
+from papaia_memory.teams import Groups, Membership, Team
 
 EVERYWHERE = "all"
 MAX_TEXT = 500
@@ -21,6 +25,14 @@ LEARNING = ("off", "ask", "silent")
 SETTINGS = {"enabled": True, "learning": "ask", "modules_off": [], "company_patterns": True}
 GROUPS = {"memory": "active", "proposals": "proposed"}
 _KEY_RE = re.compile(r'"?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"?')
+SILENT_DAYS = 30
+MAX_MESSAGE = 4000
+# The chat writes the text of attached files into the message of the person, in front of
+# what she typed. A file can contain anything, also the end of its own block, so nothing is
+# learned from such a message.
+FILE_MARK = "Attached document(s):"
+_ASKED_RE = re.compile(r"\b(merk|merke|merken|notier\w*|speicher\w*|vergiss|vergessen|"
+                       r"remember|memorize|note|forget)\b", re.IGNORECASE)
 _LIVE = "(valid_until IS NULL OR valid_until > now())"
 
 
@@ -47,6 +59,61 @@ class Call:
     if_match: str | None = None
     key: str | None = None
     query: dict[str, str] = field(default_factory=dict)
+
+
+def claim(cur: Any, call: Call) -> tuple[str, dict[str, Any] | None]:
+    """Claims the Idempotency-Key. Returns the operation id and, for a repeat, what the
+    first request did. A second request with the key waits here until the first ends."""
+    match = _KEY_RE.fullmatch(call.key or "")
+    if not match:
+        raise Problem(400, "malformed_request")
+    cur.execute("DELETE FROM memory.request WHERE created_at < now() - interval '24 hours'")
+    operation = str(uuid.uuid4())
+    digest = hashlib.sha256(call.raw).digest()
+    cur.execute("INSERT INTO memory.request (sub, key, route, body_hash, operation_id) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1",
+                (call.person.sub, match.group(1), call.route, digest, operation))
+    if cur.fetchone():
+        return operation, None
+    cur.execute("SELECT * FROM memory.request WHERE key = %s", (match.group(1),))
+    first = cur.fetchone()
+    if first is None or first["route"] != call.route or bytes(first["body_hash"]) != digest:
+        raise Problem(409, "conflict")
+    return str(first["operation_id"]), first
+
+
+def record(cur: Any, person: Person, correlation_id: str, now: float, action: str, effect: str,
+           entry: str | None = None, *, catalog: str = "memory.me", data_class: str = "personal",
+           detail: dict[str, Any] | None = None) -> None:
+    """One audit row in the transaction of the change: who did what to which entry, never
+    its text."""
+    row = {
+        "format": "papaia.audit/1",
+        "time": datetime.fromtimestamp(now, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        "correlation_id": correlation_id,
+        "writer": "papaia-memory/service",
+        "role": "server",
+        "sub": person.sub,
+        "identity_kind": "person",
+        "service_account": None,
+        "azp": person.azp,
+        "catalog_id": catalog,
+        "operation": action,
+        "effect": effect,
+        "object_ref": {"type": "memory_entry", "id": entry} if entry else None,
+        "data_class": data_class,
+        "result": "allowed",
+        "error_code": None,
+        "detail": detail,
+        "event": "operation",
+    }
+    cur.execute("INSERT INTO memory.audit_outbox (row) VALUES (%s)", (json.dumps(row),))
+
+
+def finish(cur: Any, operation: str, entry: str | None = None, deleted: int | None = None) -> None:
+    cur.execute("UPDATE memory.request SET entry_id = %s, deleted = %s WHERE operation_id = %s",
+                (entry, deleted, operation))
 
 
 def _time(value: datetime) -> str:
@@ -130,42 +197,156 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
 
 
 class Memory:
-    def __init__(self, pool: Pool, *, personal: bool = True, company: bool = True) -> None:
-        self._pool = pool
-        # The switches of the installation (Manager); off means: neither used nor written.
-        self._personal, self._company = personal, company
+    def __init__(self, pool: Pool, settings: Callable[[], Settings], groups: Groups,
+                 membership: Membership, judge: Judge) -> None:
+        self._pool, self._settings_now, self._groups = pool, settings, groups
+        self._membership, self._judge = membership, judge
 
     # ── The context of one model request ──────────────────────────────────
 
-    def _entries(self, cur: Any, module: str) -> list[Entry]:
-        found: list[Entry] = []
-        if self._company:
-            cur.execute("SELECT text, kind, binding, data_class FROM memory.company_entry "
-                        "WHERE NOT withdrawn ORDER BY created_at, entry_id")
-            found += [Entry(r["text"], r["kind"], "company", r["data_class"], r["binding"])
-                      for r in cur.fetchall()]
+    def teams_of_request(self, request: Request) -> list[Team]:
+        if not self._settings_now().teams:
+            return []
+        return self._groups.of(self._membership.paths(
+            request.person.sub, request.digest, request.token, expired=request.expired))
+
+    def my_teams(self, person: Person) -> list[Team]:
+        return self._groups.of(person.groups) if self._settings_now().teams else []
+
+    def _entries(self, cur: Any, module: str, teams: list[Team]) -> tuple[list[Entry], bool]:
+        """Everything that counts for the person in the module, and whether her own memory
+        is on there."""
+        now, found = self._settings_now(), []
+        names = {team.id: team for team in teams}
+        cur.execute("SELECT team, text, kind, binding, data_class FROM memory.shared_entry "
+                    "WHERE NOT withdrawn ORDER BY created_at, entry_id")
+        for r in cur.fetchall():
+            if r["team"] is None and now.company:
+                found.append(Entry(r["text"], r["kind"], "company", r["data_class"], r["binding"]))
+            elif r["team"] in names:
+                team = names[r["team"]]
+                found.append(Entry(r["text"], r["kind"], "team", r["data_class"], r["binding"],
+                                   team.name, team.depth))
         settings = self._settings(cur)
-        if self._personal and settings["enabled"] and module not in settings["modules_off"]:
+        own = bool(now.personal and settings["enabled"] and module not in settings["modules_off"])
+        if own:
             cur.execute(f"SELECT text, kind, module FROM memory.entry WHERE state = 'active' "
                         f"AND {_LIVE} AND (module IS NULL OR module = %s) "
                         "ORDER BY created_at, id", (module,))
             found += [Entry(r["text"], r["kind"], "module" if r["module"] else "person")
                       for r in cur.fetchall()]
-        return found
+        return found, own
 
-    def context(self, person: Person, module: str, route_class: Any) -> str:
-        with self._pool.person(person.sub) as cur:
-            return render(self._entries(cur, module), route_class)
+    def context(self, request: Request, route_class: Any) -> str:
+        teams = self.teams_of_request(request)
+        with self._pool.person(request.person.sub, teams=[t.id for t in teams]) as cur:
+            entries, own = self._entries(cur, request.module, teams)
+        return render(entries, route_class, remember=own)
 
     def preview(self, call: Call) -> dict[str, Any]:
         """What the model knows: the same selection the gateway receives."""
         module, route_class = call.query.get("module"), call.query.get("class", "personal")
         if module not in MODULES:
             raise _invalid(("/module", "not_an_option"))
-        with self._pool.person(call.person.sub) as cur:
-            chosen = select(self._entries(cur, module), route_class)
-        return {"entries": [{"text": e.text, "kind": e.kind, "level": e.level,
-                             "binding": e.binding} for e in chosen]}
+        teams = self.my_teams(call.person)
+        with self._pool.person(call.person.sub, teams=[t.id for t in teams]) as cur:
+            entries, _ = self._entries(cur, module, teams)
+        chosen, left_out = choose(entries, route_class)
+
+        def shown(entry: Entry) -> dict[str, Any]:
+            return {"text": entry.text, "kind": entry.kind, "level": entry.level,
+                    "binding": entry.binding, "team": entry.team or None}
+
+        return {"entries": [shown(e) for e in chosen], "left_out": [shown(e) for e in left_out]}
+
+    # ── Learning ──────────────────────────────────────────────────────────
+
+    def may_learn(self, message: Any) -> bool:
+        now = self._settings_now()
+        return (now.personal and now.learning and isinstance(message, str)
+                and 8 <= len(message) <= MAX_MESSAGE and FILE_MARK not in message
+                and _storable(message))
+
+    def learn(self, request: Request, message: str, source: str | None, correlation_id: str,
+              now: float) -> dict[str, int]:
+        """Takes up what a message of the person says about herself. Returns counts only."""
+        counts = {"kept": 0, "proposed": 0, "removed": 0, "refused": 0}
+        if not self.may_learn(message):
+            return counts
+        sub, module = request.person.sub, request.module
+        with self._pool.person(sub) as cur:
+            settings = self._settings(cur)
+            cur.execute("DELETE FROM memory.entry WHERE valid_until < now()")
+            if not settings["enabled"] or settings["learning"] == "off" \
+                    or module in settings["modules_off"]:
+                return counts
+            cur.execute("SELECT id, text, state, replaces FROM memory.entry "
+                        "WHERE state IN ('active', 'proposed') ORDER BY created_at, id")
+            known = cur.fetchall()
+        # The models are asked outside of any transaction.
+        items = self._judge.extract(message, [row["text"] for row in known])
+        asked = bool(_ASKED_RE.search(message))
+        for item in items:
+            explicit = item.explicit and asked
+            old = known[item.replaces - 1] if item.replaces else None
+            if item.action == "remove" and not explicit and not item.text:
+                continue
+            if item.text and not (item.action == "remove" and explicit) \
+                    and self._judge.category(item.text) != "ok":
+                counts["refused"] += 1
+                continue
+            try:
+                with self._pool.person(sub) as cur:
+                    done = self._take_up(cur, sub, item, old, explicit, settings["learning"],
+                                         source)
+                    if done:
+                        counts[done[0]] += 1
+                        record(cur, request.person, correlation_id, now, done[1],
+                               "delete" if done[0] == "removed" else "write", done[2])
+            except Rejected:
+                counts["refused"] += 1
+        return counts
+
+    @staticmethod
+    def _take_up(cur: Any, sub: str, item: Item, old: dict[str, Any] | None, explicit: bool,
+                 mode: str, source: str | None) -> tuple[str, str, str] | None:
+        """(count, audit action, entry id), or None when nothing was left to do."""
+        if old is not None:
+            cur.execute("SELECT * FROM memory.entry WHERE id = %s FOR UPDATE", (old["id"],))
+            old = cur.fetchone()
+            if old is None or old["state"] == "replaced":
+                return None  # changed while the model was thinking
+        if item.action == "remove" and explicit and old is not None:
+            cur.execute("DELETE FROM memory.entry WHERE id = %s", (old["id"],))
+            return "removed", "forget", str(old["id"])
+        replaces = None
+        if old is not None:
+            if old["state"] == "proposed":
+                # A newer proposal takes the place of an open one.
+                replaces = old["replaces"]
+                cur.execute("DELETE FROM memory.entry WHERE id = %s", (old["id"],))
+            else:
+                replaces = old["id"]
+        direct = explicit or mode == "silent"
+        # An entry the person wrote or confirmed is never replaced without her.
+        if direct and not explicit and old is not None and old["state"] == "active" \
+                and (old["origin"] != "learned" or old["confirmed"]):
+            direct = False
+        if direct and replaces:  # first, so that a full memory can still change
+            cur.execute("UPDATE memory.entry SET state = 'replaced' WHERE id = %s "
+                        "AND state = 'active'", (replaces,))
+        cur.execute(
+            "INSERT INTO memory.entry (sub, kind, text, origin, source_ref, state, replaces, "
+            "valid_until) VALUES (%s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN now() + "
+            "make_interval(days => %s) END) RETURNING id",
+            (sub, item.kind, item.text, "said" if explicit else "learned", source,
+             "active" if direct else "proposed", None if direct else replaces,
+             direct and not explicit, SILENT_DAYS))
+        new = str(cur.fetchone()["id"])
+        if direct and replaces:
+            cur.execute("UPDATE memory.entry SET replaced_by = %s WHERE id = %s "
+                        "AND state = 'replaced'", (new, replaces))
+        return ("kept" if direct else "proposed"), ("remember" if direct else "propose"), new
 
     # ── Reading ───────────────────────────────────────────────────────────
 
@@ -225,8 +406,19 @@ class Memory:
         return GROUPS[group]
 
     def _writable(self) -> None:
-        if not self._personal:
+        if not self._settings_now().personal:
             raise Problem(403, "forbidden")
+
+    def _own_words(self, text: str) -> None:
+        """What a person writes about herself by hand is judged too. Without a model it is
+        kept: she alone sees it, and she wants it."""
+        try:
+            found = self._judge.category(text)
+        except Unavailable:
+            return
+        if found != "ok":
+            raise Problem(422, "invalid", module_code=f"memory.topic.{found}",
+                          errors=[{"pointer": "/text", "code": "not_allowed"}])
 
     @staticmethod
     def _fresh(call: Call) -> None:
@@ -234,53 +426,11 @@ class Memory:
             raise Problem(403, "step_up_required", max_age=300)
 
     @staticmethod
-    def _begin(cur: Any, call: Call) -> tuple[str, dict[str, Any] | None]:
-        """Claims the Idempotency-Key. Returns the operation id and, for a repeat, what the
-        first request did. A second request with the key waits here until the first ends."""
-        match = _KEY_RE.fullmatch(call.key or "")
-        if not match:
-            raise Problem(400, "malformed_request")
-        cur.execute("DELETE FROM memory.request WHERE created_at < now() - interval '24 hours'")
-        operation = str(uuid.uuid4())
-        digest = hashlib.sha256(call.raw).digest()
-        cur.execute("INSERT INTO memory.request (sub, key, route, body_hash, operation_id) "
-                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1",
-                    (call.person.sub, match.group(1), call.route, digest, operation))
-        if cur.fetchone():
-            return operation, None
-        cur.execute("SELECT * FROM memory.request WHERE key = %s", (match.group(1),))
-        first = cur.fetchone()
-        if first is None or first["route"] != call.route or bytes(first["body_hash"]) != digest:
-            raise Problem(409, "conflict")
-        return str(first["operation_id"]), first
-
-    @staticmethod
     def _end(cur: Any, call: Call, operation: str, action: str, effect: str,
              entry: str | None = None, deleted: int | None = None) -> None:
-        cur.execute("UPDATE memory.request SET entry_id = %s, deleted = %s WHERE operation_id = %s",
-                    (entry, deleted, operation))
-        row = {
-            "format": "papaia.audit/1",
-            "time": datetime.fromtimestamp(call.now, timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
-            "correlation_id": call.correlation_id,
-            "writer": "papaia-memory/service",
-            "role": "server",
-            "sub": call.person.sub,
-            "identity_kind": "person",
-            "service_account": None,
-            "azp": call.person.azp,
-            "catalog_id": "memory.me",
-            "operation": action,
-            "effect": effect,
-            "object_ref": {"type": "memory_entry", "id": entry} if entry else None,
-            "data_class": "personal",
-            "result": "allowed",
-            "error_code": None,
-            "detail": None if deleted is None else {"count": deleted},
-            "event": "operation",
-        }
-        cur.execute("INSERT INTO memory.audit_outbox (row) VALUES (%s)", (json.dumps(row),))
+        finish(cur, operation, entry, deleted)
+        record(cur, call.person, call.correlation_id, call.now, action, effect, entry,
+               detail=None if deleted is None else {"count": deleted})
 
     @staticmethod
     def _one(cur: Any, entry: Any, state: str) -> dict[str, Any]:
@@ -312,8 +462,9 @@ class Memory:
         if group != "memory":
             raise Problem(404, "unknown_operation")
         values = {"kind": "fact", "module": None, **_fields(call.body, partial=False)}
+        self._own_words(values["text"])
         with self._pool.person(call.person.sub) as cur:
-            operation, first = self._begin(cur, call)
+            operation, first = claim(cur, call)
             if first:
                 return self._repeat(cur, first)
             cur.execute("INSERT INTO memory.entry (sub, module, kind, text, origin) "
@@ -329,8 +480,10 @@ class Memory:
         self._writable()
         state = self._state(group)
         values = _fields(call.body, partial=True)
+        if "text" in values:
+            self._own_words(values["text"])
         with self._pool.person(call.person.sub) as cur:
-            operation, first = self._begin(cur, call)
+            operation, first = claim(cur, call)
             if first:
                 return self._repeat(cur, first)
             old = self._one(cur, entry, state)
@@ -351,7 +504,7 @@ class Memory:
     def delete(self, call: Call, group: str, entry: str) -> dict[str, Any]:
         state = self._state(group)
         with self._pool.person(call.person.sub) as cur:
-            operation, first = self._begin(cur, call)
+            operation, first = claim(cur, call)
             if not first:
                 self._match(call, _etag(self._one(cur, entry, state)))
                 # With its history: what the person deletes leaves no older version behind.
@@ -365,7 +518,7 @@ class Memory:
         state = self._state(group)
         self._fresh(call)
         with self._pool.person(call.person.sub) as cur:
-            operation, first = self._begin(cur, call)
+            operation, first = claim(cur, call)
             count = first["deleted"] if first else 0
             if not first:
                 self._match(call, self._collection(cur, state)[0])
@@ -399,7 +552,7 @@ class Memory:
             raise _invalid(*errors)
         values = {**values, "modules_off": sorted(off)}
         with self._pool.person(call.person.sub) as cur:
-            operation, first = self._begin(cur, call)
+            operation, first = claim(cur, call)
             if not first:
                 self._match(call, _settings_etag(self._settings(cur)))
                 cur.execute(
@@ -435,12 +588,16 @@ class Memory:
             cur.execute("SELECT * FROM memory.entry ORDER BY created_at, id")
             entries = [{**_item(r), "operations": []} for r in cur.fetchall()]
             settings = self._settings(cur)
-        return {"format": "papaia.memory-export/1", "entries": entries, "settings": settings}
+            cur.execute("SELECT team, kind, text, created_at FROM memory.suggestion "
+                        "ORDER BY created_at")
+            handed_in = [{**r, "created_at": _time(r["created_at"])} for r in cur.fetchall()]
+        return {"format": "papaia.memory-export/1", "entries": entries, "settings": settings,
+                "suggestions": handed_in}
 
     def erase(self, call: Call) -> dict[str, Any]:
         self._fresh(call)
         with self._pool.person(call.person.sub) as cur:
-            operation, first = self._begin(cur, call)
+            operation, first = claim(cur, call)
             count = first["deleted"] if first else 0
             if not first:
                 cur.execute("DELETE FROM memory.entry")
@@ -450,4 +607,4 @@ class Memory:
                 "state": "done", "deleted": count}
 
 
-__all__ = ["Call", "Memory", "Problem", "Rejected"]
+__all__ = ["Call", "Memory", "Problem", "Rejected", "claim", "finish", "record"]

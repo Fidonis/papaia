@@ -1,0 +1,156 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — Memory · papaia-memory, papaia-memory-schema, papaia-memory-db
+# by Fidonis GmbH · https://fidonis.de
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Core profile `memory` (ADR 0050), off until `papaia-ctl setup --memory`:
+#   COMPOSE_PROFILES=...,memory
+#
+#   papaia-memory         Keeps the memory of the company and of each person. The model
+#                         gateway fetches the entries of a person for each chat request,
+#                         Mein Bereich shows and changes them.
+#   papaia-memory-schema  One shot before the service: creates the store and sets the
+#                         passwords of the service roles. The only holder of the owner's
+#                         password besides the database.
+#   papaia-memory-db      PostgreSQL, on papaia-memory-db-net only (internal); no add-on
+#                         may attach it (compat.NEVER_ATTACHABLE).
+#
+# Safety:
+#   - No service publishes a host port.
+#   - Every request needs a person's token; the context also needs the key of the gateway,
+#     which render writes to infra/memory/gateway/, the one folder LiteLLM mounts.
+#   - The service signs in as database roles that own nothing; row level security shows
+#     them one person per transaction.
+#   - Read-only root file systems, no capabilities, no new privileges.
+#
+# Variable paths (docs/configuration.md): ${VAR} below resolves from src/.env.
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+
+  papaia-memory:
+    logging: *papaia-logging
+    # The core's own image (Dockerfile next to this file, compat/own-images.yaml).
+    image: ghcr.io/fidonis/papaia-memory:1.16.0
+    restart: unless-stopped
+    command: ["serve"]
+    depends_on:
+      papaia-memory-schema:
+        condition: service_completed_successfully
+    environment:
+      OIDC_ISSUER: ${OIDC_ISSUER}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL}
+      # The local CA of the bundled Keycloak. Cleared to "" via
+      # docker-compose.ssl-cert.override.yml when AUTH_PROVIDER=external_oidc.
+      SSL_CERT_FILE: /certs/local-ca.crt
+      MEMORY_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+    secrets:
+      - memory_person_password
+      - memory_company_password
+      - memory_lifecycle_password
+      - memory_audit_password
+      - memory_gateway_key
+    volumes:
+      - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
+      # The folder, not the files: `papaia-ctl audit cert` replaces them atomically.
+      - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/papaia-memory:/run/papaia/audit:ro
+    read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"
+      interval: 15s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    networks:
+      - papaia-net
+      - papaia-audit-ingest-net
+      - papaia-memory-db-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-memory
+      de.fidonis.role:   service
+    profiles: [memory]
+
+  papaia-memory-schema:
+    logging: *papaia-logging
+    image: ghcr.io/fidonis/papaia-memory:1.16.0
+    restart: "no"
+    command: ["schema"]
+    depends_on:
+      papaia-memory-db:
+        condition: service_healthy
+    secrets:
+      - memory_owner_password
+      - memory_person_password
+      - memory_company_password
+      - memory_lifecycle_password
+      - memory_audit_password
+    read_only: true
+    networks:
+      - papaia-memory-db-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-memory
+      de.fidonis.role:   init
+    profiles: [memory]
+
+  papaia-memory-db:
+    logging: *papaia-logging
+    image: postgres:18.3@sha256:7e32e9833a6fb1c92c32552794cb6ed569d51b445a54907d35fc112ef39684db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: memory
+      POSTGRES_USER: memory_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/memory_owner_password
+    secrets:
+      - memory_owner_password
+    volumes:
+      - memory-pgdata:/var/lib/postgresql
+    healthcheck:
+      # Over the network: the image answers on its socket while it still sets itself up.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "memory_owner", "-d", "memory"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - papaia-memory-db-net
+    security_opt: [no-new-privileges:true]
+    labels:
+      de.fidonis.module: papaia-memory
+      de.fidonis.role:   database
+    profiles: [memory]
+
+# Made by papaia-ctl, each in a file of its own, on the first start with the profile
+# (tools/lib/memory_profile.py).
+secrets:
+  memory_owner_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_owner_password
+  memory_person_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_person_password
+  memory_company_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_company_password
+  memory_lifecycle_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_lifecycle_password
+  memory_audit_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_audit_password
+  memory_gateway_key:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/gateway/gateway-key
+
+networks:
+  # Only papaia-memory, its schema step and the database; no route out.
+  papaia-memory-db-net:
+    driver: bridge
+    internal: true
+
+volumes:
+  memory-pgdata:

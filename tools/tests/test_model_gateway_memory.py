@@ -79,9 +79,11 @@ ROUTES = {"local": "professional_secret", "cloud": "internal", "mid": "personal"
 
 
 @pytest.fixture
-def memory(hooks):
+def memory(hooks, tmp_path):
     """The hook with a stand-in for the call; `.asked` lists (token, class)."""
-    hook = hooks._PersonMemory(url="http://memory:8080", guard=Guard(ROUTES), router=Router())
+    (tmp_path / "key").write_text("k" * 43)
+    hook = hooks._PersonMemory(url="http://memory:8080", key_file=tmp_path / "key",
+                               guard=Guard(ROUTES), router=Router())
     hook.asked = []
 
     async def ask(token, route_class):
@@ -115,6 +117,14 @@ def test_the_token_leaves_other_calls_too(memory, call_type):
 def test_the_token_leaves_while_no_memory_runs(hooks):
     assert hooks.papaia_person_memory._url == ""
     assert TOKEN not in text_of(run(hooks.papaia_person_memory, request()))
+
+
+def test_the_key_file_is_the_switch(memory, tmp_path):
+    (tmp_path / "key").unlink()
+    assert TOKEN not in text_of(run(memory, request())) and memory.asked == []
+    (tmp_path / "key").write_text("k" * 43)
+    run(memory, request())
+    assert len(memory.asked) == 1
 
 
 def test_the_hook_runs_before_the_ones_that_refuse():

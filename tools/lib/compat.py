@@ -337,6 +337,9 @@ NEVER_ATTACHABLE = frozenset(
         "papaia-audit-schema",
         "papaia-docker-gate",
         "prefs-db",
+        # The memory of persons and the step holding its owner login (ADR 0050).
+        "papaia-memory-db",
+        "papaia-memory-schema",
         # The workplace's database: papaia-work-bff alone uses it.
         "work-db",
         # The registry's database and the container holding its owner login (ADR 0021).

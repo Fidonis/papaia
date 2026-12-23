@@ -661,6 +661,7 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "me": ("papaia-me",),
     "work": ("papaia-work",),
     "connect": ("papaia-connect",),
+    "memory": ("papaia-memory",),
     "litellm": ("litellm",),
     "manager": ("papaia-manager",),
     # The search server of the profile rag delivers as the source of the audience it serves
@@ -681,6 +682,7 @@ SOURCE_READERS: dict[str, int] = {
     "papaia-work": 999,
     "papaia-connect": 10001,
     "litellm": 0,
+    "papaia-memory": 65532,
     # qdrant-mcp (the image's USER 999:999).
     "mcp-qdrant": 999,
 }

@@ -222,6 +222,13 @@ CATALOGUE: dict[str, ServiceSpec] = {
             start_group=2,
         ),
         ServiceSpec(
+            "memory",
+            "Memory (papaia-memory)",
+            ("memory",),
+            (),
+            start_group=1,
+        ),
+        ServiceSpec(
             "smtp",
             "SMTP relay",
             ("smtp",),
@@ -298,10 +305,12 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # lists rendered there and joins the egress networks of the add-ons, which run there too,
 # papaia-audit mounts its certificates and secrets from it, me-web reads the rendered
 # registry and catalog from it, the connection registry mounts its certificates and
-# the rendered catalog from it and shares its network with me-web, and papaia-work-bff
+# the rendered catalog from it and shares its network with me-web, papaia-memory mounts its
+# secrets and shares its key with the gateway through it, and papaia-work-bff
 # mounts the catalog, the halt folder, its audit certificate and its azp list from it.
 CONTROLLER_ONLY = (
-    "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect"
+    "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect",
+    "memory",
 )
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.

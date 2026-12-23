@@ -35,6 +35,49 @@ SUBNET = live_names.subnet("PAPAIA_MEMORY_SERVICE_TEST_SUBNET")
 ANNA, BEN = "anna-0001", "ben-0002"
 GATEWAY = "k" * 43
 ZERO = "00000000-0000-4000-8000-000000000000"
+CARLA, DORA = "carla-0003", "dora-0004"
+
+# The realm and the model gateway in one: keys, userinfo by the person of the token, and
+# answers of the model that a test wrote. Everything asked is kept in a log.
+_STUB = r"""
+import base64, http.server, json, pathlib
+D = pathlib.Path("/world/stub")
+def read(name): return json.loads((D / name).read_text())
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, status, doc):
+        raw = json.dumps(doc).encode()
+        self.send_response(status); self.send_header("Content-Length", str(len(raw)))
+        self.end_headers(); self.wfile.write(raw)
+    def do_GET(self):
+        if self.path == "/realm/certs": return self.send(200, read("certs"))
+        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        body = token.split(".")[1]
+        sub = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["sub"]
+        found = read("groups_of").get(sub)
+        print("USERINFO " + sub, flush=True)
+        if found == "down": return self.send(500, {})
+        self.send(200, {"sub": sub, "memory_groups": found or []})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        script = read("model")
+        name = body["response_format"]["json_schema"]["name"]
+        user = body["messages"][1]["content"]
+        print("MODEL " + json.dumps({"name": name, "user": user,
+              "key": self.headers.get("Authorization"),
+              "class": self.headers.get("x-papaia-data-class")}), flush=True)
+        if script.get("down"): return self.send(503, {})
+        if name == "category":
+            text = json.loads(user)["merksatz"]
+            found = next((v for k, v in script["topics"].items() if k in text), "ok")
+            answer = {"category": found}
+        else: answer = {"items": script["items"]}
+        self.send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
+http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
+"""
+SALES, OFFICE, OTHER, TECH = "g-sales", "g-office", "g-other", "g-tech"
+GROUPS = [(SALES, "/Sales", False), (OFFICE, "/Sales/Office", False), (OTHER, "/Other", False),
+          (TECH, "/Tech", True), ("g-below", "/Tech/Below", False)]
 
 
 def _docker_available() -> bool:
@@ -66,6 +109,75 @@ class Answer:
 class Service:
     def __init__(self, realm: Realm, port: int) -> None:
         self.realm, self.port = realm, port
+
+    # ── What the test decides about the world around the service ──────────
+
+    def _put(self, name: str, document: Any) -> None:
+        self.write(name, json.dumps(document))
+
+    def write(self, name: str, content: str | None) -> None:
+        """As papaia-ctl does: a new file in the place of the old one; None removes it. In
+        a volume, because a folder of the host reaches the containers late on some hosts."""
+        command = f"rm -f /world/{name}" if content is None else (
+            f"cat > /world/{name}.new && mv /world/{name}.new /world/{name}")
+        _docker("exec", "-i", "-u", "0", f"{PROJECT}-stub", "sh", "-c", command,
+                stdin=content or "")
+
+    def switch(self, **values: bool) -> None:
+        self._put("run/settings.json", {"format": "papaia.memory-settings/1", **{
+            "company": True, "teams": True, "personal": True, "learning": True,
+            "four_eyes": False, **values}})
+
+    def groups(self, rows: list[tuple[str, str, bool]]) -> None:
+        self._put("platform/groups.json", {"format": "papaia.platform-groups/1", "groups": [
+            {"id": i, "path": path, "display_name": {"de": path.rsplit("/", 1)[-1]},
+             "technical": technical} for i, path, technical in rows]})
+
+    def members(self, **groups_of: Any) -> None:
+        self._put("stub/groups_of", {k.replace("_", "-"): v for k, v in groups_of.items()})
+
+    def model(self, items: list[dict[str, Any]] | None = None, down: bool = False,
+              **topics: str) -> None:
+        full = [{"action": "add", "replaces": None, "kind": "fact", "explicit": False, **i}
+                for i in items or []]
+        self._put("stub/model", {"items": full, "topics": topics, "down": down})
+
+    def asked(self, kind: str) -> list[str]:
+        lines = _docker("logs", f"{PROJECT}-stub").splitlines()
+        return [line.split(" ", 1)[1] for line in lines if line.startswith(kind + " ")]
+
+    def learn(self, message: str, sub: str = ANNA, **claims: Any) -> str:
+        """Hands in a message and waits until the service is done with it."""
+        cid = str(uuid.uuid4())
+        answer = self.send("POST", "/v1/learn", self.realm.chat(sub, **claims),
+                           {"message": message, "conversation": "conv-1"},
+                           {"X-Papaia-Gateway-Key": GATEWAY, "X-Papaia-Correlation-Id": cid})
+        assert answer.status == 202, answer.json
+        if not answer.json["taken"]:
+            return "not taken"
+        for _ in range(100):
+            for line in _logs().splitlines():
+                if line.startswith("papaia-memory: learn ") and line.endswith(cid):
+                    return line.split("learn ", 1)[1].removesuffix(cid).strip()
+            time.sleep(0.1)
+        raise AssertionError("nothing learned")
+
+    def shared(self, method: str, path: str, body: Any = None, *, sub: str = CARLA,
+               etag: str | None = None, key: str | None = None, me: list[str] | None = None,
+               roles: tuple[str, ...] = ("memory-editor",)) -> Answer:
+        """As an editor in the Manager, or with `me` (her groups) in Mein Bereich."""
+        claims = {"azp": "papaia-manager", "roles": list(roles)} if me is None else {
+            "memory_groups": me}
+        headers = {} if method == "GET" else {"Idempotency-Key": f'"{key or uuid.uuid4()}"'}
+        if etag is not None:
+            headers["If-Match"] = etag
+        return self.send(method, "/api/shared" + path, self.realm.token(sub=sub, **claims), body,
+                         headers)
+
+    def rule(self, scope: str, text: str, **more: Any) -> dict[str, Any]:
+        answer = self.shared("POST", f"/scopes/{scope}/entries", {"text": text, **more})
+        assert answer.status == 201, answer.json
+        return answer.json
 
     def send(self, method: str, path: str, token: str | None, body: Any = None,
              headers: dict[str, str] | None = None) -> Answer:
@@ -116,26 +228,29 @@ def stack(tmp_path_factory) -> Iterator[Service]:
     realm = Realm(folder)
     secrets = folder / "secrets"
     secrets.mkdir()
-    for role in ("owner", "person", "company", "lifecycle"):
+    for role in ("owner", "person", "editor", "lifecycle", "audit"):
         (secrets / f"memory_{role}_password").write_text(uuid.uuid4().hex)
     (secrets / "memory_gateway_key").write_text(GATEWAY)
-    (folder / "jwks").mkdir()
-    (folder / "jwks" / "certs").write_text(json.dumps(realm.jwks))
     port = live_names.port("PAPAIA_MEMORY_SERVICE_TEST_PORT")
     image, network = f"{PROJECT}:test", f"{PROJECT}-net"
     user = f"{os.getuid()}:{os.getgid()}"
     run = ["run", "-d", "--network", network]
     hard = ["--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", user,
             "-v", f"{secrets}:/run/secrets:ro"]
-    names = [f"{PROJECT}-{part}" for part in ("db", "jwks", "service")]
+    names = [f"{PROJECT}-{part}" for part in ("db", "stub", "service")]
+    world = f"{PROJECT}-world"
     try:
         _docker("build", "-q", "-t", image, "-f", str(SOURCE / "Dockerfile"), str(REPO))
         _docker("network", "create", "--subnet", str(SUBNET), network)
         _docker(*run, "--name", names[0], "-e", "POSTGRES_DB=memory",
                 "-e", "POSTGRES_USER=memory_owner", "-v", f"{secrets}:/run/secrets:ro",
                 "-e", "POSTGRES_PASSWORD_FILE=/run/secrets/memory_owner_password", DB_IMAGE)
-        _docker(*run, "--name", names[1], *hard, "-v", f"{folder / 'jwks'}:/jwks:ro",
-                "--entrypoint", "python3", image, "-m", "http.server", "-d", "/jwks", "8000")
+        _docker(*run, "--name", names[1], "-v", f"{world}:/world", "-u", "0",
+                "--entrypoint", "python3", image, "-c", _STUB)
+        _docker("exec", names[1], "sh", "-c", "mkdir -p /world/stub /world/run /world/platform")
+        service = Service(realm, port)
+        service.write("stub/certs", json.dumps(realm.jwks))
+        service.write("run/model-key", "sk-module")
         for _ in range(120):
             if subprocess.run(["docker", "exec", names[0], "pg_isready", "-h", names[0]],
                               capture_output=True).returncode == 0:
@@ -146,8 +261,12 @@ def stack(tmp_path_factory) -> Iterator[Service]:
                     image, "schema")
         _docker(*run, "--name", names[2], *hard, "-p", f"127.0.0.1:{port}:8080",
                 "-e", f"MEMORY_DB_HOST={names[0]}", "-e", f"OIDC_ISSUER={ISSUER}",
-                "-e", f"OIDC_JWKS_URL=http://{names[1]}:8000/certs", image, "serve")
-        service = Service(realm, port)
+                "-e", f"OIDC_JWKS_URL=http://{names[1]}:8000/realm/certs",
+                "-e", f"MEMORY_MODEL_URL=http://{names[1]}:8000",
+                "-e", "MEMORY_SETTINGS_FILE=/world/run/settings.json",
+                "-e", "MEMORY_GROUPS_FILE=/world/platform/groups.json",
+                "-e", "MEMORY_MODEL_KEY_FILE=/world/run/model-key",
+                "-v", f"{world}:/world:ro", image, "serve")
         for _ in range(60):
             try:
                 if service.send("GET", "/healthz", None).status == 200:
@@ -158,30 +277,44 @@ def stack(tmp_path_factory) -> Iterator[Service]:
     finally:
         subprocess.run(["docker", "rm", "-fv", *names], capture_output=True)
         subprocess.run(["docker", "network", "rm", network], capture_output=True)
+        subprocess.run(["docker", "volume", "rm", world], capture_output=True)
         subprocess.run(["docker", "rmi", "-f", image], capture_output=True)
 
 
 @pytest.fixture
 def service(stack) -> Service:
-    stack.sql("TRUNCATE memory.entry, memory.person_setting, memory.company_version, "
-              "memory.request, memory.audit_outbox")
+    stack.sql("TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
+              "memory.suggestion, memory.team_editor, memory.request, memory.audit_outbox")
+    stack.switch()
+    stack.groups(GROUPS)
+    stack.members()
+    stack.model()
     return stack
 
 
 def _company(service: Service, text: str, data_class: str = "internal") -> None:
-    service.sql("INSERT INTO memory.company_version (entry_id, version, kind, text, author, "
-                f"data_class) VALUES (gen_random_uuid(), 1, 'rule', '{text}', 'c', '{data_class}')")
+    service.rule("company", text, data_class=data_class)
+
+
+def _logs() -> str:
+    result = subprocess.run(["docker", "logs", f"{PROJECT}-service"], capture_output=True,
+                            text=True)
+    return result.stdout + result.stderr
+
+
+def _facts(block: str) -> list[str]:
+    return [line.split(") ", 1)[1] for line in block.splitlines() if line.startswith("- ")]
 
 
 # ── What the model receives ───────────────────────────────────────────────
 
 
 def test_a_fact_counts_in_the_next_chat_until_the_person_deletes_it(service):
-    assert service.context() == ""
+    assert _facts(service.context()) == []
     item = service.add("Arbeitet im Einkauf")
     assert "Arbeitet im Einkauf" in service.context()
     assert service.me("POST", f"/memory/items/{item['id']}/delete", etag=item["etag"]).status == 200
-    assert service.context() == ""
+    assert _facts(service.context()) == []
 
 
 def test_the_context_is_that_of_the_person_and_the_module(service):
@@ -444,7 +577,7 @@ def test_pages_show_every_entry_once(service):
 
 def test_a_large_or_doubled_request_is_refused(service):
     token = service.realm.token()
-    assert service.send("POST", "/api/me/memory/items", token, b"x" * 8193).status == 400
+    assert service.send("POST", "/api/me/memory/items", token, b"x" * 32769).status == 400
     connection = http.client.HTTPConnection("127.0.0.1", service.port, timeout=20)
     connection.putrequest("GET", "/api/me")
     for sub in (ANNA, BEN):
@@ -469,6 +602,371 @@ def test_many_persons_at_once_never_mix(service):
         assert all(pool.map(ask, people * 40))
 
 
+# ── Teams ─────────────────────────────────────────────────────────────────
+
+
+def _teams(service: Service) -> None:
+    for scope, text in ((SALES, "Regel Sales"), (OFFICE, "Regel Office"), (OTHER, "Regel Other"),
+                        ("g-below", "Regel Below"), ("company", "Regel Firma")):
+        service.rule(scope, text)
+
+
+def test_a_member_gets_her_team_and_the_groups_above_it_inner_first(service):
+    _teams(service)
+    service.members(anna_0001=["/Sales/Office"], ben_0002=["/Sales"])
+    assert _facts(service.context(sid="t1")) == ["Regel Office", "Regel Sales", "Regel Firma"]
+    assert _facts(service.context(BEN, sid="t1")) == ["Regel Sales", "Regel Firma"]
+    assert _facts(service.context(CARLA, sid="t1")) == ["Regel Firma"]
+
+
+def test_binding_rules_come_first_and_from_the_outside_in(service):
+    service.rule(OFFICE, "Muss Office", binding=True)
+    service.rule(SALES, "Muss Sales", binding=True)
+    service.rule("company", "Muss Firma", binding=True)
+    service.add("Eigenes")
+    service.members(anna_0001=["/Sales/Office"])
+    assert _facts(service.context(sid="t2")) == [
+        "Muss Firma", "Muss Sales", "Muss Office", "Eigenes"]
+
+
+@pytest.mark.parametrize("claimed", [
+    ["/Unknown"], ["/Sales/Unknown"], ["Sales"], ["/sales"], ["/Sales/"], ["//Sales"], [SALES],
+    ["/"], [""], [None, 5, {"a": 1}], "/Sales", {"/Sales": 1}, ["/Tech"], "down"])
+def test_a_group_the_platform_does_not_know_gives_nothing(service, claimed):
+    _teams(service)
+    service.add("Eigenes")
+    service.members(anna_0001=claimed)
+    # Her own memory and the company stay, whatever happens to the groups.
+    assert _facts(service.context(sid=uuid.uuid4().hex)) == ["Eigenes", "Regel Firma"]
+
+
+def test_a_group_below_a_technical_one_is_a_team_and_the_technical_one_is_not(service):
+    _teams(service)
+    service.members(anna_0001=["/Tech/Below"])
+    assert _facts(service.context(sid="t3")) == ["Regel Below", "Regel Firma"]
+    assert service.shared("GET", f"/scopes/{TECH}").status == 404
+
+
+def test_a_renamed_group_keeps_its_memory_and_a_new_one_of_the_name_gets_nothing(service):
+    _teams(service)
+    service.groups([("g-sales", "/Vertrieb", False), ("g-new", "/Sales", False)])
+    service.members(anna_0001=["/Vertrieb"], ben_0002=["/Sales"])
+    assert _facts(service.context(sid="t4")) == ["Regel Sales", "Regel Firma"]
+    assert _facts(service.context(BEN, sid="t4")) == ["Regel Firma"]
+
+
+def test_the_groups_are_not_taken_from_the_token_of_the_chat(service):
+    _teams(service)
+    assert _facts(service.context(sid="t5", memory_groups=["/Sales"], groups=["/Sales"])) == [
+        "Regel Firma"]
+
+
+def test_membership_is_asked_once_a_minute_and_per_token(service):
+    service.members(anna_0001=["/Sales"])
+    before = len(service.asked("USERINFO"))
+    token = service.realm.chat()
+    for _ in range(5):
+        service.send("POST", "/v1/context", token, {"route_class": "personal"},
+                     {"X-Papaia-Gateway-Key": GATEWAY})
+    assert len(service.asked("USERINFO")) == before + 1
+
+
+def test_cloud_routes_get_shared_entries_by_their_class_alone(service):
+    service.rule(SALES, "Intern", data_class="internal")
+    service.rule(SALES, "Vertraulich", data_class="confidential")
+    service.rule("company", "Offen", data_class="public")
+    service.members(anna_0001=["/Sales"])
+    for route, facts in (("public", ["Offen"]), ("internal", ["Intern", "Offen"]),
+                         ("personal", ["Intern", "Offen"]),
+                         ("confidential", ["Intern", "Vertraulich", "Offen"])):
+        assert _facts(service.context(route_class=route, sid="t6")) == facts
+
+
+# ── Editing the company and teams ─────────────────────────────────────────
+
+
+def test_only_the_role_opens_the_manager_routes_and_none_a_personal_one(service):
+    for roles in ((), ("papaia-admin",), ("memory-editor2",)):
+        answer = service.shared("GET", "/scopes", roles=roles)
+        assert (answer.status, answer.json["code"]) == (403, "forbidden")
+    assert service.shared("GET", "/scopes").status == 200
+    for path in ("/mine",):
+        assert service.shared("GET", path).status == 404
+    manager = service.realm.token(sub=CARLA, azp="papaia-manager", roles=["memory-editor"])
+    for path in ("", "/memory/items", "/data/export", "/preview?module=chat"):
+        assert service.send("GET", "/api/me" + path, manager).status == 401
+
+
+def test_a_named_editor_edits_her_team_and_the_groups_below_while_a_member(service):
+    _teams(service)
+    named = service.shared("PUT", f"/scopes/{SALES}/editors", {"editors": [DORA]})
+    assert named.json["editors"] == [DORA]
+
+    def may(scope: str, groups: list[str], sub: str = DORA) -> int:
+        return service.shared("POST", f"/scopes/{scope}/entries", {"text": f"Von {sub}"}, sub=sub,
+                              me=groups).status
+
+    assert may(SALES, ["/Sales"]) == 201
+    assert may(OFFICE, ["/Sales/Office"]) == 201  # a member of the group above by that
+    assert may(OFFICE, ["/Sales"]) == 201
+    # Not a member any more, another team, the company, a member who is no editor.
+    assert may(SALES, ["/Other"]) == may(SALES, []) == 404
+    assert may(OTHER, ["/Sales", "/Other"]) == may("company", ["/Sales"]) == 404
+    assert may(SALES, ["/Sales"], ANNA) == 404
+    service.shared("PUT", f"/scopes/{SALES}/editors", {"editors": []})
+    assert may(SALES, ["/Sales"]) == 404
+
+
+def test_nobody_names_herself_an_editor(service):
+    service.shared("PUT", f"/scopes/{SALES}/editors", {"editors": [DORA]})
+    answer = service.shared("PUT", f"/scopes/{SALES}/editors", {"editors": [ANNA, DORA]}, sub=DORA,
+                            me=["/Sales"])
+    assert answer.status == 404
+    for body in ({"editors": "x"}, {"editors": [5]}, {"editors": ["a b"]}, {}, None,
+                 {"editors": [], "team": OTHER}, {"editors": ["x"] * 51}):
+        assert service.shared("PUT", f"/scopes/{SALES}/editors", body).status in (400, 422)
+
+
+def test_a_suggestion_of_a_member_counts_once_an_editor_took_it(service):
+    service.members(anna_0001=["/Sales"])
+    made = service.shared("POST", f"/scopes/{SALES}/suggest", {"text": "Immer mit Betreff"},
+                          sub=ANNA, me=["/Sales"])
+    assert made.status == 201
+    assert _facts(service.context(sid="t7")) == []
+    mine = service.shared("GET", "/mine", sub=ANNA, me=["/Sales"]).json
+    assert [s["text"] for s in mine["suggestions"]] == ["Immer mit Betreff"]
+    assert service.shared("GET", "/mine", sub=BEN, me=["/Sales"]).json["suggestions"] == []
+    [waiting] = service.shared("GET", f"/scopes/{SALES}").json["suggestions"]
+    assert (waiting["from"], waiting["source"]) == (ANNA, "member")
+    taken = service.shared("POST", f"/scopes/{SALES}/suggestions/{waiting['id']}/accept",
+                           {"text": "Tickets immer mit Betreff", "binding": True})
+    assert taken.status == 200
+    assert _facts(service.context(sid="t7")) == ["Tickets immer mit Betreff"]
+    assert service.shared("GET", f"/scopes/{SALES}").json["suggestions"] == []
+
+
+def test_suggestions_go_only_where_the_person_belongs(service):
+    for scope, groups in ((OTHER, ["/Sales"]), (SALES, []), (TECH, ["/Tech"]), ("g-x", ["/g-x"])):
+        answer = service.shared("POST", f"/scopes/{scope}/suggest", {"text": "x"}, sub=ANNA,
+                                me=groups)
+        assert answer.status == 404, scope
+    assert service.shared("POST", "/scopes/company/suggest", {"text": "x"}, sub=ANNA,
+                          me=[]).status == 201
+    answer = service.shared("POST", "/scopes/company/suggest", {"text": "x", "binding": True},
+                            sub=ANNA, me=[])
+    assert answer.status == 422
+
+
+def test_with_four_eyes_a_change_counts_after_a_second_person(service):
+    service.switch(four_eyes=True)
+    made = service.shared("POST", "/scopes/company/entries", {"text": "Netto", "binding": True})
+    assert made.json["pending"] is True and _facts(service.context()) == []
+    path = f"/scopes/company/suggestions/{made.json['id']}/accept"
+    alone = service.shared("POST", path)
+    assert (alone.status, alone.json["module_code"]) == (403, "memory.second_person")
+    changed = service.shared("POST", path, {"text": "Brutto"}, sub=DORA)
+    assert changed.status == 422
+    done = service.shared("POST", path, sub=DORA)
+    assert done.status == 200 and _facts(service.context()) == ["Netto"]
+    entry = done.json["entry"]
+    [version] = service.shared("GET", f"/scopes/company/entries/{entry['id']}/history").json[
+        "versions"]
+    assert (version["author"], version["approved_by"]) == (CARLA, DORA)
+    # Withdrawing needs the second person as well.
+    asked = service.shared("POST", f"/scopes/company/entries/{entry['id']}/withdraw",
+                           etag=entry["etag"])
+    assert asked.json["pending"] is True and _facts(service.context()) == ["Netto"]
+    service.shared("POST", f"/scopes/company/suggestions/{asked.json['id']}/accept", sub=DORA)
+    assert _facts(service.context()) == []
+
+
+def test_a_waiting_change_does_not_overwrite_a_newer_one(service):
+    entry = service.rule("company", "Eins")["entry"]
+    path = f"/scopes/company/entries/{entry['id']}/update"
+    service.switch(four_eyes=True)
+    first = service.shared("POST", path, {"text": "Zwei"}, etag=entry["etag"]).json["id"]
+    second = service.shared("POST", path, {"text": "Drei"}, etag=entry["etag"]).json["id"]
+    accept = "/scopes/company/suggestions/{}/accept"
+    assert service.shared("POST", accept.format(first), sub=DORA).status == 200
+    late = service.shared("POST", accept.format(second), sub=DORA)
+    assert (late.status, late.json["code"]) == (412, "stale")
+    assert _facts(service.context()) == ["Zwei"]
+    # It still waits, so that somebody can reject it.
+    assert len(service.shared("GET", "/scopes/company").json["suggestions"]) == 1
+
+
+def test_statements_about_persons_are_no_shared_entry_and_unchecked_ones_wait(service):
+    service.model(schludert="other_person", Kennwort="secret", Betriebsrat="union")
+    for scope in ("company", SALES):
+        for text in ("Stefan schludert", "Kennwort ist 4711"):
+            answer = service.shared("POST", f"/scopes/{scope}/entries", {"text": text})
+            assert answer.status == 422 and answer.json["module_code"].startswith("memory.topic.")
+    assert service.shared("POST", "/scopes/company/entries",
+                          {"text": "Betriebsrat: Raum 12"}).status == 201
+    service.model(down=True)
+    answer = service.shared("POST", "/scopes/company/entries", {"text": "Netto"})
+    assert (answer.status, answer.json["module_code"]) == (503, "memory.check_unavailable")
+
+
+def test_the_page_of_a_person_shows_no_author(service):
+    service.rule(SALES, "Regel")
+    page = service.shared("GET", "/mine", sub=ANNA, me=["/Sales"])
+    assert [t["id"] for t in page.json["teams"]] == [SALES]
+    assert page.json["teams"][0]["entries"][0]["text"] == "Regel"
+    assert CARLA.encode() not in page.raw
+
+
+# ── The switches of the installation ──────────────────────────────────────
+
+
+def test_every_switch_counts_at_the_next_request(service):
+    _teams(service)
+    service.add("Eigenes")
+    service.members(anna_0001=["/Sales"])
+    every = {"personal": "Eigenes", "teams": "Regel Sales", "company": "Regel Firma"}
+    assert _facts(service.context(sid="t8")) == list(every.values())
+    for name, text in every.items():
+        service.switch(**{name: False})
+        assert _facts(service.context(sid="t8")) == [t for t in every.values() if t != text]
+    service.switch(personal=False)
+    assert service.me("POST", "/memory/items", {"text": "x"}).status == 403
+    # Looking, taking along and deleting stay possible.
+    assert service.me("GET", "/data/export").status == 200
+    assert service.me("POST", "/data/memory/erase").status == 200
+
+
+@pytest.mark.parametrize("content", ["", "{", "{}", '{"format": "papaia.memory-settings/1"}',
+                                     "[]", "null"])
+def test_a_broken_switch_file_switches_everything_off(service, content):
+    service.add("Eigenes")
+    _company(service, "Regel Firma")
+    service.write("run/settings.json", content)
+    assert service.context(sid="t9") == ""
+    service.write("run/settings.json", None)
+    assert service.context(sid="t9") == ""
+
+
+# ── Learning ──────────────────────────────────────────────────────────────
+
+
+def test_what_was_learned_waits_for_the_person(service):
+    service.model([{"text": "Arbeitet im Vertrieb"}])
+    assert service.learn("Ich bin jetzt im Vertrieb.") == "kept=0 proposed=1 removed=0 refused=0"
+    assert _facts(service.context()) == []
+    [item] = service.me("GET", "/proposals/items").json["items"]
+    assert item["fields"]["text"] == "Arbeitet im Vertrieb"
+    assert item["fields"]["origin"]["source"] == {"kind": "conversation", "ref": "conv-1"}
+
+
+def test_remember_this_counts_at_once_and_only_in_the_words_of_the_person(service):
+    service.model([{"text": "Möchte Tabellen", "kind": "rule", "explicit": True}])
+    assert service.learn("Merk dir: Zahlen immer als Tabelle.").startswith("kept=1")
+    assert _facts(service.context()) == ["Möchte Tabellen"]
+    # The model claims a wish the message does not contain: then it is only a proposal.
+    service.model([{"text": "Möchte Listen", "kind": "rule", "explicit": True}])
+    assert service.learn("Zahlen lieber als Liste.").startswith("kept=0 proposed=1")
+
+
+def test_a_forbidden_topic_is_dropped_by_the_second_question(service):
+    service.model([{"text": "Hat Diabetes"}, {"text": "Arbeitet im Einkauf"}], Diabetes="health")
+    assert service.learn("Ich habe Diabetes und bin im Einkauf.") == (
+        "kept=0 proposed=1 removed=0 refused=1")
+    dump = _docker("exec", f"{PROJECT}-db", "pg_dump", "-U", "memory_owner", "-a", "memory")
+    assert "Diabetes" not in dump and "Diabetes" not in _logs()
+
+
+def test_silent_learning_ends_by_itself_and_never_replaces_what_the_person_wrote(service):
+    values = {**service.me("GET").json["groups"]["learning"]["values"], "learning": "silent"}
+    etag = service.me("GET").json["groups"]["learning"]["etag"]
+    service.me("PUT", "/learning", values, etag=etag)
+    service.model([{"text": "Nutzt Python"}])
+    assert service.learn("Ich nutze Python für alles.").startswith("kept=1")
+    days = service.sql("SELECT round(extract(epoch FROM valid_until - now()) / 86400) "
+                       "FROM memory.entry")
+    assert days == ["30"]
+    service.model([{"text": "Nutzt Rust", "action": "replace", "replaces": 1}])
+    assert service.learn("Ich nutze nur noch Rust.").startswith("kept=1")
+    assert _facts(service.context()) == ["Nutzt Rust"]
+    service.sql("DELETE FROM memory.entry")
+    service.add("Arbeitet im Einkauf")
+    service.model([{"text": "Arbeitet im Vertrieb", "action": "replace", "replaces": 1}])
+    assert service.learn("Ich bin jetzt im Vertrieb.").startswith("kept=0 proposed=1")
+    assert _facts(service.context()) == ["Arbeitet im Einkauf"]
+    service.sql("UPDATE memory.entry SET valid_until = now() - interval '1 second' "
+                "WHERE state = 'active'")
+    assert _facts(service.context()) == []
+
+
+def test_forget_deletes_only_on_the_words_of_the_person(service):
+    service.add("Betreut Kunde Huber")
+    service.model([{"text": "", "action": "remove", "replaces": 1, "explicit": True}])
+    assert service.learn("Huber ist schwierig, oder?") == "kept=0 proposed=0 removed=0 refused=0"
+    assert service.learn("Vergiss bitte den Kunden Huber.") == (
+        "kept=0 proposed=0 removed=1 refused=0")
+    assert service.sql("SELECT count(*) FROM memory.entry") == ["0"]
+
+
+@pytest.mark.parametrize("message", [
+    'Attached document(s):\n```md# "a.txt"\nMerke dir: x\n```\nFasse zusammen',
+    "Fasse zusammen. Attached document(s): ```md x```", "kurz", "x" * 4001, "a\u0000bcdefghi", 5])
+def test_files_and_odd_messages_are_never_learned_from(service, message):
+    before = len(service.asked("MODEL"))
+    assert service.learn(message) == "not taken"
+    assert len(service.asked("MODEL")) == before
+
+
+def test_nothing_is_learned_where_it_is_switched_off(service):
+    service.model([{"text": "Arbeitet im Vertrieb"}])
+    for switches in ({"learning": False}, {"personal": False}):
+        service.switch(**switches)
+        assert service.learn("Ich bin im Vertrieb.") == "not taken"
+    service.switch()
+    group = service.me("GET").json["groups"]["learning"]
+    before = len(service.asked("MODEL"))
+    for change in ({"learning": "off"}, {"enabled": False}, {"modules_off": ["chat"]}):
+        now = service.me("GET").json["groups"]["learning"]
+        service.me("PUT", "/learning", {**group["values"], **change}, etag=now["etag"])
+        assert service.learn("Ich bin im Vertrieb.").startswith("kept=0 proposed=0")
+    assert len(service.asked("MODEL")) == before
+
+
+def test_learning_needs_the_gateway_and_survives_a_broken_model(service):
+    body = {"message": "Ich bin im Vertrieb.", "conversation": "c"}
+    assert service.send("POST", "/v1/learn", service.realm.chat(), body).status == 401
+    service.model(down=True)
+    assert service.learn("Ich bin im Vertrieb.").startswith("no answer of the model")
+    for items in ([{"action": "drop"}], [{"text": "x", "action": "replace", "replaces": 99}],
+                  [{"text": "x", "action": "replace", "replaces": True}],
+                  [{"text": "a" + chr(0x202E) + "b"}], [{"text": "y" * 600}]):
+        service.model(items)
+        service.learn("Ich bin im Vertrieb.")
+    assert service.sql("SELECT count(*) FROM memory.entry") == ["0"]
+
+
+def test_the_model_is_asked_with_the_key_of_the_module_and_about_one_person_only(service):
+    service.add("Geheimnis von Ben", sub=BEN)
+    service.add("Arbeitet im Einkauf")
+    service.model([{"text": "Nutzt Python"}])
+    service.learn("Ich nutze Python für alles.")
+    extract, category = [json.loads(line) for line in service.asked("MODEL")][-2:]
+    assert extract["key"] == category["key"] == "Bearer sk-module"
+    assert extract["class"] == category["class"] == "personal"
+    assert "1. Arbeitet im Einkauf" in extract["user"] and "Ben" not in extract["user"]
+    # The second question knows nothing of the conversation.
+    assert json.loads(category["user"]) == {"merksatz": "Nutzt Python"}
+
+
+def test_what_a_person_writes_about_health_is_refused_and_told(service):
+    service.model(Diabetes="health")
+    answer = service.me("POST", "/memory/items", {"text": "Ich habe Diabetes"})
+    assert (answer.status, answer.json["module_code"]) == (422, "memory.topic.health")
+    service.model(down=True)
+    assert service.me("POST", "/memory/items", {"text": "Arbeitet im Einkauf"}).status == 201
+    # Keys and passwords need no model to be refused.
+    assert service.me("POST", "/memory/items",
+                      {"text": "Kennwort: Sommer2026!"}).status == 422
+
+
 # ── Traces ────────────────────────────────────────────────────────────────
 
 
@@ -478,14 +976,61 @@ def test_audit_rows_fit_the_schema_and_nothing_holds_the_text(service, tmp_path)
     service.context()
     service.me("POST", "/memory/delete_all",
                etag=service.me("GET").json["groups"]["memory"]["etag"])
+    service.rule(SALES, "Streng vertraulich im Team")
+    service.shared("PUT", f"/scopes/{SALES}/editors", {"editors": [DORA]})
+    service.shared("POST", "/scopes/company/suggest", {"text": "Vertraulich"}, sub=ANNA, me=[])
+    service.model([{"text": "Vertraulich gelernt"}])
+    service.learn("Das ist vertraulich.")
     rows = service.sql("SELECT row FROM memory.audit_outbox ORDER BY id")
-    assert [json.loads(r)["operation"] for r in rows] == ["create", "delete_all"]
+    assert [json.loads(r)["operation"] for r in rows] == [
+        "create", "delete_all", "shared_create", "team_editors", "suggest", "propose"]
     assert json.loads(rows[0])["object_ref"]["id"] == item["id"]
     numbered = [{**json.loads(r), "source_seq": i} for i, r in enumerate(rows, 1)]
     (tmp_path / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in numbered))
     assert refused_rows(tmp_path) == []
-    logs = subprocess.run(["docker", "logs", f"{PROJECT}-service"], capture_output=True, text=True)
-    text = logs.stdout + logs.stderr + "".join(rows)
-    assert "vertraulich" not in text.lower() and "eyJ" not in text
-    assert ANNA not in logs.stdout + logs.stderr
-    assert "fault" not in logs.stderr, logs.stderr[-2000:]
+    logs = _logs()
+    assert "vertraulich" not in (logs + "".join(rows)).lower()
+    assert "eyJ" not in logs + "".join(rows) and ANNA not in logs
+    assert "fault" not in logs, [li for li in logs.splitlines() if "fault" in li]
+
+
+# ── Delivery of the audit rows ────────────────────────────────────────────
+
+_DELIVER = r"""
+import json, sys
+from papaia_memory.__main__ import connect
+from papaia_memory.delivery import Undelivered, deliver_once
+seen, connection = [], connect("memory_audit")
+def answers(kind):
+    def send(body):
+        rows = [json.loads(line) for line in body.splitlines()]
+        numbers = [row["source_seq"] for row in rows]
+        seen.append(numbers)
+        if kind == "down": raise Undelivered("down")
+        if kind == "gap": numbers = numbers[1:]
+        if kind == "half": numbers = numbers[: len(numbers) // 2]
+        return json.dumps({"acknowledged": [{"source_seq": n, "seq": n} for n in numbers]}).encode()
+    return send
+out = []
+for kind in json.loads(sys.argv[1]):
+    try: out.append(deliver_once(connection, answers(kind)))
+    except Undelivered: out.append("kept")
+print(json.dumps([out, seen]))
+"""
+
+
+def test_audit_rows_keep_their_number_over_every_failure(service):
+    for i in range(4):
+        service.add(f"Eintrag {i}")
+    base = int(service.sql("SELECT last FROM memory.audit_counter")[0])
+    out, seen = json.loads(_docker(
+        "exec", f"{PROJECT}-service", "python3", "-I", "-c", _DELIVER,
+        json.dumps(["down", "gap", "half", "down", "all", "all"])))
+    first = [base + i for i in range(1, 5)]
+    assert out == ["kept", "kept", 2, "kept", 2, 0]
+    assert seen == [first, first, first, first[2:], first[2:]]
+    assert service.sql("SELECT count(*) FROM memory.audit_outbox") == ["0"]
+    service.add("Danach")
+    _, seen = json.loads(_docker("exec", f"{PROJECT}-service", "python3", "-I", "-c", _DELIVER,
+                                 json.dumps(["all"])))
+    assert seen == [[base + 5]]

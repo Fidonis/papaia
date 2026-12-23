@@ -57,6 +57,7 @@ from . import (
     local_ca,
     localai_native,
     me_profile,
+    memory_profile,
     model_gateway,
     model_routes,
     name_layers,
@@ -448,6 +449,10 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_people_key(config_dir)
     ensure_audit_report_key(config_dir)
     ensure_me_secrets(config_dir)
+    try:
+        memory_profile.ensure_files(config_dir, _active_profiles(config_dir))
+    except memory_profile.MemoryProfileError as exc:
+        raise RenderError(str(exc)) from exc
     ensure_me_mail(config_dir, repo_root)
 
     profiles = _active_profiles(config_dir)
@@ -1345,6 +1350,7 @@ def _effective_text(
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
             # Every layer is in: a model spec may bind only the MCP servers they define.
+            merged = memory_profile.chat_configuration(merged, _active_profiles(config_dir))
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))

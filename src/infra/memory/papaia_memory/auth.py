@@ -2,8 +2,10 @@
 
 Two kinds of callers exist, and neither can take the place of the other:
 
-- Mein Bereich (`papaia-me`) with a token exchanged for this service alone
-  (`aud` = `papaia-memory` and nothing else).
+- Mein Bereich (`papaia-me`) and the Manager (`papaia-manager`) with a token exchanged for
+  this service alone (`aud` = `papaia-memory` and nothing else). The Manager reaches the
+  entries of the company and of teams, for a person with the role `memory-editor`, and
+  nothing of any person.
 - The model gateway with the token a person's chat or workplace sent along. That token has
   several audiences, and the chat hands the same one to every tool server it calls. A
   token alone therefore never opens the context: the gateway proves itself with a key only
@@ -30,6 +32,8 @@ from typing import Any
 
 AUDIENCE = "papaia-memory"
 ME_CLIENT = "papaia-me"
+MANAGER_CLIENT = "papaia-manager"
+EDITOR_ROLE = "memory-editor"
 # azp of the token -> module of the entries.
 CONTEXT_CLIENTS: Mapping[str, str] = {"librechat": "chat", "papaia-work": "work"}
 MODULES = tuple(CONTEXT_CLIENTS.values())
@@ -45,6 +49,21 @@ _SUBJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@|+-]{0,254}")
 _SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
 
 
+@dataclass(frozen=True)
+class Request:
+    """A person behind a model request, with what the realm needs to name her groups."""
+
+    person: Person
+    module: str
+    token: str
+    digest: bytes
+    expired: bool
+
+
+class Forbidden(Exception):
+    """A valid token without the role the route needs."""
+
+
 class Unauthenticated(Exception):
     """No valid token for this service. Carries no detail: the caller learns nothing."""
 
@@ -54,6 +73,7 @@ class Person:
     sub: str
     azp: str
     auth_time: int | None
+    groups: tuple[str, ...] = ()
 
     def fresh(self, now: float) -> bool:
         return self.auth_time is not None and -CLOCK_SKEW <= now - self.auth_time <= FRESH_SIGN_IN
@@ -167,19 +187,35 @@ class Tokens:
 
     @staticmethod
     def _person(claims: dict[str, Any]) -> Person:
-        auth_time = claims.get("auth_time")
-        return Person(claims["sub"], claims["azp"], auth_time if type(auth_time) is int else None)
+        auth_time, groups = claims.get("auth_time"), claims.get("memory_groups")
+        return Person(claims["sub"], claims["azp"], auth_time if type(auth_time) is int else None,
+                      tuple(g for g in groups if isinstance(g, str))
+                      if isinstance(groups, list) else ())
 
-    def me(self, authorization: str | None) -> Person:
-        """The person behind a request of Mein Bereich."""
+    def _alone(self, authorization: str | None, client: str) -> dict[str, Any]:
+        """The claims of a token made for this service alone and for this client."""
         claims, _ = self._claims(authorization)
-        if claims.get("aud") not in (AUDIENCE, [AUDIENCE]) or claims.get("azp") != ME_CLIENT:
+        if claims.get("aud") not in (AUDIENCE, [AUDIENCE]) or claims.get("azp") != client:
             raise Unauthenticated
         if claims["exp"] <= self._clock():
             raise Unauthenticated
-        return self._person(claims)
+        return claims
 
-    def context(self, authorization: str | None, gateway_key: str | None) -> tuple[Person, str]:
+    def me(self, authorization: str | None) -> Person:
+        """The person behind a request of Mein Bereich."""
+        return self._person(self._alone(authorization, ME_CLIENT))
+
+    def editor(self, authorization: str | None) -> Person:
+        """The person behind a request of the Manager, who must hold the editor's role."""
+        claims = self._alone(authorization, MANAGER_CLIENT)
+        access = claims.get("realm_access")
+        for roles in (claims.get("roles"), access.get("roles") if isinstance(access, dict)
+                      else None):
+            if isinstance(roles, list) and EDITOR_ROLE in roles:
+                return self._person(claims)
+        raise Forbidden
+
+    def context(self, authorization: str | None, gateway_key: str | None) -> Request:
         """The person and the module behind a model request the gateway handles."""
         if not hmac.compare_digest((gateway_key or "").encode(), self._gateway_key):
             raise Unauthenticated
@@ -200,4 +236,5 @@ class Tokens:
             elif digest not in self._seen or now - claims["exp"] > GRACE_SECONDS:
                 self._seen.pop(digest, None)
                 raise Unauthenticated
-        return self._person(claims), module
+        token = (authorization or "").partition(" ")[2]
+        return Request(self._person(claims), module, token, digest, claims["exp"] <= now)

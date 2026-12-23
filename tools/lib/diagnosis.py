@@ -47,6 +47,7 @@ MODULE_NAMES = {
     "connect": "Connect",
     "paperless": "Paperless",
     "knowledge-map": "Wissenslandkarte",
+    "memory": "Gedächtnis",
 }
 
 # Roles (`de.fidonis.role`) of the core services the sentences name.

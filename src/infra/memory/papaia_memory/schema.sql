@@ -1,12 +1,14 @@
 -- papaia-memory store (docs/adr/0050). The schema step runs it once, in one transaction,
 -- as the database owner, when the schema memory does not exist yet.
 --
--- Three service roles, none of which owns anything:
+-- Four service roles, none of which owns anything:
 --   memory_person     the entries and settings of ONE person per transaction. Row level
 --                     security compares every row with the setting memory.sub, which the
 --                     service sets from a verified token (SET LOCAL). Without it, no row.
---   memory_company    the company entries; no right on any table of a person.
+--   memory_editor     the entries of the company and of the teams the transaction names
+--                     (memory.scopes); no right on the memory of any person.
 --   memory_lifecycle  export and erasure of one named person, through two functions only.
+--   memory_audit      takes the audit rows to papaia-audit; they hold no text of an entry.
 -- No role reads the entries of several persons. The database owner is outside this
 -- protection: whoever administers the host can read the volume.
 
@@ -14,17 +16,26 @@ REVOKE ALL ON DATABASE memory FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 
 CREATE ROLE memory_person LOGIN NOINHERIT NOBYPASSRLS;
-CREATE ROLE memory_company LOGIN NOINHERIT NOBYPASSRLS;
+CREATE ROLE memory_editor LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_lifecycle LOGIN NOINHERIT NOBYPASSRLS;
-GRANT CONNECT ON DATABASE memory TO memory_person, memory_company, memory_lifecycle;
+CREATE ROLE memory_audit LOGIN NOINHERIT NOBYPASSRLS;
+GRANT CONNECT ON DATABASE memory
+    TO memory_person, memory_editor, memory_lifecycle, memory_audit;
 
 CREATE SCHEMA memory;
-GRANT USAGE ON SCHEMA memory TO memory_person, memory_company, memory_lifecycle;
+GRANT USAGE ON SCHEMA memory
+    TO memory_person, memory_editor, memory_lifecycle, memory_audit;
 
 -- The person of the transaction; NULL when none is set, which matches no row.
 CREATE FUNCTION memory.current_sub() RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT nullif(current_setting('memory.sub', true), '')
+$$;
+
+-- A list setting of the transaction: the teams of the person, the scopes she may edit.
+CREATE FUNCTION memory.current_list(p_name text) RETURNS text[]
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce(string_to_array(nullif(current_setting(p_name, true), ''), ','), '{}')
 $$;
 
 CREATE FUNCTION memory.valid_text(p_text text) RETURNS boolean
@@ -141,9 +152,34 @@ CREATE TABLE memory.request (
 -- papaia.audit/1 rows, written in the transaction of the change they describe and taken
 -- by the delivery. They name the operation and the entry's id, never its text.
 CREATE TABLE memory.audit_outbox (
-    id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    row jsonb  NOT NULL CHECK (row ->> 'format' = 'papaia.audit/1')
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    -- Given once by the delivery and kept over every retry (delivery.py).
+    source_seq bigint UNIQUE,
+    row        jsonb  NOT NULL CHECK (row ->> 'format' = 'papaia.audit/1')
 );
+CREATE TABLE memory.audit_counter (
+    one  boolean PRIMARY KEY DEFAULT true CHECK (one),
+    last bigint  NOT NULL
+);
+INSERT INTO memory.audit_counter (last) VALUES (0);
+
+-- Numbers the next rows without a number, in one step with the counter.
+CREATE FUNCTION memory.audit_number(p_limit integer) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_last bigint;
+    v_id   bigint;
+BEGIN
+    SELECT c.last INTO v_last FROM memory.audit_counter c FOR UPDATE;
+    FOR v_id IN SELECT o.id FROM memory.audit_outbox o WHERE o.source_seq IS NULL
+                 ORDER BY o.id LIMIT p_limit
+    LOOP
+        v_last := v_last + 1;
+        UPDATE memory.audit_outbox SET source_seq = v_last WHERE id = v_id;
+    END LOOP;
+    UPDATE memory.audit_counter SET last = v_last;
+END
+$$;
 
 ALTER TABLE memory.entry ENABLE ROW LEVEL SECURITY;
 ALTER TABLE memory.entry FORCE ROW LEVEL SECURITY;
@@ -155,7 +191,7 @@ CREATE POLICY own_entries ON memory.entry TO memory_person
     USING (sub = memory.current_sub()) WITH CHECK (sub = memory.current_sub());
 CREATE POLICY own_setting ON memory.person_setting TO memory_person
     USING (sub = memory.current_sub()) WITH CHECK (sub = memory.current_sub());
-CREATE POLICY own_requests ON memory.request TO memory_person
+CREATE POLICY own_requests ON memory.request TO memory_person, memory_editor
     USING (sub = memory.current_sub()) WITH CHECK (sub = memory.current_sub());
 
 -- id, version and the times are the database's; person, origin and source never change.
@@ -167,64 +203,178 @@ GRANT UPDATE (module, kind, text, state, replaces, replaced_by, confirmed, valid
 GRANT SELECT, INSERT, DELETE ON memory.person_setting TO memory_person;
 GRANT UPDATE (enabled, learning, modules_off, company_patterns, changed_at)
     ON memory.person_setting TO memory_person;
-GRANT SELECT, INSERT, DELETE ON memory.request TO memory_person;
-GRANT UPDATE (entry_id, deleted) ON memory.request TO memory_person;
+GRANT SELECT, INSERT, DELETE ON memory.request TO memory_person, memory_editor;
+GRANT UPDATE (entry_id, deleted) ON memory.request TO memory_person, memory_editor;
 -- An audit row is written and never read back by the role that writes it.
 GRANT INSERT (row) ON memory.audit_outbox TO memory_person;
+GRANT SELECT, DELETE ON memory.audit_outbox TO memory_audit;
 
--- ── Company ────────────────────────────────────────────────────────────────
+-- ── Company and teams ──────────────────────────────────────────────────────
+-- One table: `team` is the id of a group of the identity provider, NULL is the company.
 -- Append-only versions: a change or a withdrawal is a new version with its author.
 
-CREATE TABLE memory.company_version (
-    entry_id    uuid           NOT NULL,
+CREATE TABLE memory.shared_version (
+    entry_id    uuid           NOT NULL DEFAULT gen_random_uuid(),
     version     integer        NOT NULL CHECK (version >= 1),
+    team        text           CHECK (team ~ '^[A-Za-z0-9-]{1,64}$'),
     kind        text           NOT NULL CHECK (kind IN ('rule', 'fact')),
     text        text           NOT NULL CHECK (memory.valid_text(text)),
     binding     boolean        NOT NULL DEFAULT false,
     data_class  text           NOT NULL DEFAULT 'internal'
                                CHECK (data_class IN ('public', 'internal', 'confidential')),
     withdrawn   boolean        NOT NULL DEFAULT false,
-    author      text           NOT NULL CHECK (char_length(author) BETWEEN 1 AND 255),
+    -- NULL once the person was erased; the entry stays, it says nothing about her.
+    author      text           CHECK (char_length(author) BETWEEN 1 AND 255),
     approved_by text           CHECK (char_length(approved_by) BETWEEN 1 AND 255),
     created_at  timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (entry_id, version),
+    CHECK (kind = 'rule' OR NOT binding),
+    CHECK (approved_by <> author)
+);
+CREATE INDEX shared_version_team ON memory.shared_version (team);
+
+-- With the rights of the caller, so that the policies below count.
+CREATE VIEW memory.shared_entry WITH (security_invoker = true) AS
+    SELECT DISTINCT ON (entry_id) entry_id, version, team, kind, text, binding, data_class,
+           withdrawn, created_at
+      FROM memory.shared_version ORDER BY entry_id, version DESC;
+
+-- What waits for an editor: the idea of a member, or a change that needs a second person.
+CREATE TABLE memory.suggestion (
+    id           uuid           PRIMARY KEY DEFAULT gen_random_uuid(),
+    team         text           CHECK (team ~ '^[A-Za-z0-9-]{1,64}$'),
+    source       text           NOT NULL CHECK (source IN ('member', 'change')),
+    sub          text           NOT NULL CHECK (char_length(sub) BETWEEN 1 AND 255),
+    kind         text           NOT NULL CHECK (kind IN ('rule', 'fact')),
+    text         text           NOT NULL CHECK (memory.valid_text(text)),
+    binding      boolean        NOT NULL DEFAULT false,
+    data_class   text           NOT NULL DEFAULT 'internal'
+                                CHECK (data_class IN ('public', 'internal', 'confidential')),
+    -- The entry and version a change starts from; NULL: a new entry.
+    entry_id     uuid,
+    base_version integer,
+    withdrawn    boolean        NOT NULL DEFAULT false,
+    created_at   timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((entry_id IS NULL) = (base_version IS NULL)),
+    CHECK (entry_id IS NOT NULL OR NOT withdrawn),
+    CHECK (source = 'change' OR (entry_id IS NULL AND NOT binding)),
     CHECK (kind = 'rule' OR NOT binding)
 );
+CREATE INDEX suggestion_team ON memory.suggestion (team);
+CREATE INDEX suggestion_sub ON memory.suggestion (sub);
 
-CREATE VIEW memory.company_entry AS
-    SELECT DISTINCT ON (entry_id) entry_id, version, kind, text, binding, data_class,
-           withdrawn, created_at
-      FROM memory.company_version ORDER BY entry_id, version DESC;
+-- Who may edit the entries of a team and of the groups below it, as long as she is a
+-- member (the service checks the membership on every request).
+CREATE TABLE memory.team_editor (
+    team       text           NOT NULL CHECK (team ~ '^[A-Za-z0-9-]{1,64}$'),
+    sub        text           NOT NULL CHECK (char_length(sub) BETWEEN 1 AND 255),
+    created_at timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (team, sub)
+);
 
-CREATE FUNCTION memory.company_guard() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+CREATE FUNCTION memory.shared_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_last  integer;
+    v_last  memory.shared_version%ROWTYPE;
     v_count bigint;
     v_chars bigint;
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('memory.company', 0));
-    SELECT max(c.version) INTO v_last FROM memory.company_version c
-     WHERE c.entry_id = NEW.entry_id;
-    IF NEW.version <> coalesce(v_last, 0) + 1 THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.shared:' || coalesce(NEW.team, '*'), 0));
+    NEW.created_at := clock_timestamp();
+    SELECT * INTO v_last FROM memory.shared_version s
+     WHERE s.entry_id = NEW.entry_id ORDER BY s.version DESC LIMIT 1;
+    IF NEW.version <> coalesce(v_last.version, 0) + 1 OR coalesce(v_last.withdrawn, false) THEN
         RAISE EXCEPTION 'the entry has changed' USING ERRCODE = 'PM003';
+    END IF;
+    IF v_last.version IS NOT NULL AND v_last.team IS DISTINCT FROM NEW.team THEN
+        RAISE EXCEPTION 'an entry stays where it is' USING ERRCODE = 'PM003';
     END IF;
     IF NOT NEW.withdrawn THEN
         SELECT count(*), coalesce(sum(char_length(c.text)), 0) INTO v_count, v_chars
-          FROM memory.company_entry c
+          FROM (SELECT DISTINCT ON (s.entry_id) s.entry_id, s.text, s.withdrawn
+                  FROM memory.shared_version s WHERE s.team IS NOT DISTINCT FROM NEW.team
+                 ORDER BY s.entry_id, s.version DESC) c
          WHERE NOT c.withdrawn AND c.entry_id <> NEW.entry_id;
-        IF v_count >= 100 OR v_chars + char_length(NEW.text) > 6000 THEN
+        IF v_count >= 100 OR v_chars + char_length(NEW.text) >
+           (CASE WHEN NEW.team IS NULL THEN 6000 ELSE 3000 END) THEN
             RAISE EXCEPTION 'memory is full' USING ERRCODE = 'PM001';
         END IF;
     END IF;
     RETURN NEW;
 END
 $$;
-CREATE TRIGGER company_guard BEFORE INSERT ON memory.company_version
-    FOR EACH ROW EXECUTE FUNCTION memory.company_guard();
+CREATE TRIGGER shared_guard BEFORE INSERT ON memory.shared_version
+    FOR EACH ROW EXECUTE FUNCTION memory.shared_guard();
 
-GRANT SELECT, INSERT ON memory.company_version TO memory_company;
-GRANT SELECT ON memory.company_entry TO memory_company, memory_person;
+CREATE FUNCTION memory.suggestion_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.suggestion', 0));
+    NEW.created_at := clock_timestamp();
+    IF (SELECT count(*) FROM memory.suggestion s WHERE s.sub = NEW.sub) >= 20
+       OR (SELECT count(*) FROM memory.suggestion s
+            WHERE s.team IS NOT DISTINCT FROM NEW.team) >= 200 THEN
+        RAISE EXCEPTION 'too many open suggestions' USING ERRCODE = 'PM002';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER suggestion_guard BEFORE INSERT ON memory.suggestion
+    FOR EACH ROW EXECUTE FUNCTION memory.suggestion_guard();
+
+ALTER TABLE memory.shared_version ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory.shared_version FORCE ROW LEVEL SECURITY;
+ALTER TABLE memory.suggestion ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory.suggestion FORCE ROW LEVEL SECURITY;
+ALTER TABLE memory.team_editor ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory.team_editor FORCE ROW LEVEL SECURITY;
+
+-- A person reads the company and her teams, and hands in and takes back her own ideas.
+CREATE POLICY my_teams ON memory.shared_version FOR SELECT TO memory_person
+    USING (memory.current_sub() IS NOT NULL
+           AND (team IS NULL OR team = ANY (memory.current_list('memory.teams'))));
+CREATE POLICY my_suggestions ON memory.suggestion TO memory_person
+    USING (sub = memory.current_sub())
+    WITH CHECK (sub = memory.current_sub() AND source = 'member'
+                AND (team IS NULL OR team = ANY (memory.current_list('memory.teams'))));
+CREATE POLICY my_editing ON memory.team_editor FOR SELECT TO memory_person
+    USING (sub = memory.current_sub());
+-- An editor reaches the scopes the service found for her; '*' is the company. She signs
+-- what she writes, as the author or as the second person, never as both.
+CREATE POLICY my_scopes ON memory.shared_version FOR SELECT TO memory_editor
+    USING (coalesce(team, '*') = ANY (memory.current_list('memory.scopes')));
+CREATE POLICY sign ON memory.shared_version FOR INSERT TO memory_editor
+    WITH CHECK (coalesce(team, '*') = ANY (memory.current_list('memory.scopes'))
+                AND CASE WHEN approved_by IS NULL THEN author = memory.current_sub()
+                         ELSE approved_by = memory.current_sub()
+                              AND author <> memory.current_sub() END);
+CREATE POLICY my_scopes ON memory.suggestion FOR SELECT TO memory_editor
+    USING (coalesce(team, '*') = ANY (memory.current_list('memory.scopes')));
+CREATE POLICY decide ON memory.suggestion FOR DELETE TO memory_editor
+    USING (coalesce(team, '*') = ANY (memory.current_list('memory.scopes')));
+CREATE POLICY change ON memory.suggestion FOR INSERT TO memory_editor
+    WITH CHECK (coalesce(team, '*') = ANY (memory.current_list('memory.scopes'))
+                AND source = 'change' AND sub = memory.current_sub());
+-- Only the editor of the company names the editors of a team.
+CREATE POLICY name_editors ON memory.team_editor TO memory_editor
+    USING ('*' = ANY (memory.current_list('memory.scopes')))
+    WITH CHECK ('*' = ANY (memory.current_list('memory.scopes')));
+
+-- Without author and second person: who wrote an entry is not for every reader.
+GRANT SELECT (entry_id, version, team, kind, text, binding, data_class, withdrawn, created_at)
+    ON memory.shared_version TO memory_person;
+GRANT SELECT ON memory.shared_entry TO memory_person, memory_editor;
+GRANT SELECT, DELETE ON memory.suggestion TO memory_person, memory_editor;
+GRANT INSERT (team, source, sub, kind, text) ON memory.suggestion TO memory_person;
+GRANT INSERT (team, source, sub, kind, text, binding, data_class, entry_id, base_version,
+              withdrawn) ON memory.suggestion TO memory_editor;
+GRANT SELECT ON memory.team_editor TO memory_person;
+GRANT SELECT, DELETE ON memory.team_editor TO memory_editor;
+GRANT INSERT (team, sub) ON memory.team_editor TO memory_editor;
+GRANT SELECT ON memory.shared_version TO memory_editor;
+GRANT INSERT (entry_id, version, team, kind, text, binding, data_class, withdrawn, author,
+              approved_by) ON memory.shared_version TO memory_editor;
+GRANT INSERT (row) ON memory.audit_outbox TO memory_editor;
 
 -- ── Export and erasure of one person ───────────────────────────────────────
 
@@ -233,6 +383,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT jsonb_build_object(
         'entries', coalesce((SELECT jsonb_agg(to_jsonb(e) - 'sub' ORDER BY e.created_at, e.id)
                                FROM memory.entry e WHERE e.sub = p_sub), '[]'::jsonb),
+        'suggestions', coalesce((SELECT jsonb_agg(to_jsonb(g) - 'sub' ORDER BY g.created_at)
+                                   FROM memory.suggestion g WHERE g.sub = p_sub), '[]'::jsonb),
+        'editor_of', coalesce((SELECT jsonb_agg(t.team ORDER BY t.team)
+                                 FROM memory.team_editor t WHERE t.sub = p_sub), '[]'::jsonb),
+        'written', coalesce((SELECT jsonb_agg(jsonb_build_object(
+                                 'entry_id', v.entry_id, 'version', v.version, 'team', v.team,
+                                 'text', v.text, 'created_at', v.created_at) ORDER BY v.created_at)
+                               FROM memory.shared_version v
+                              WHERE v.author = p_sub OR v.approved_by = p_sub), '[]'::jsonb),
         'settings', (SELECT to_jsonb(s) - 'sub' FROM memory.person_setting s
                       WHERE s.sub = p_sub))
 $$;
@@ -246,12 +405,22 @@ BEGIN
     GET DIAGNOSTICS v_count = ROW_COUNT;
     DELETE FROM memory.person_setting s WHERE s.sub = p_sub;
     DELETE FROM memory.request r WHERE r.sub = p_sub;
+    DELETE FROM memory.suggestion g WHERE g.sub = p_sub;
+    DELETE FROM memory.team_editor t WHERE t.sub = p_sub;
+    -- What she wrote for others belongs to the company; her name goes.
+    UPDATE memory.shared_version v SET author = nullif(v.author, p_sub),
+                                       approved_by = nullif(v.approved_by, p_sub)
+     WHERE v.author = p_sub OR v.approved_by = p_sub;
     RETURN v_count;
 END
 $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA memory FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.valid_text(text), memory.entry_guard()
+GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
+                          memory.valid_text(text), memory.entry_guard()
     TO memory_person;
-GRANT EXECUTE ON FUNCTION memory.valid_text(text), memory.company_guard() TO memory_company;
+GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
+                          memory.valid_text(text)
+    TO memory_editor;
+GRANT EXECUTE ON FUNCTION memory.audit_number(integer) TO memory_audit;
 GRANT EXECUTE ON FUNCTION memory.person_export(text), memory.person_erase(text)
     TO memory_lifecycle;

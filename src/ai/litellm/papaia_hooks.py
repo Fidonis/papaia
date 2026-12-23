@@ -66,7 +66,7 @@
 # The fourth, the memory (docs/adr/0050), runs before the halt and the class guard: it takes
 # the access token a person's chat sent along (header x-papaia-person-token) out of every
 # place LiteLLM copied the request headers to, so that also a request refused afterwards
-# carries it nowhere. While papaia-memory runs (PAPAIA_MEMORY_URL) it then asks that service
+# carries it nowhere. While the profile `memory` is on (its key file exists) it then asks that service
 # for the block of the person and adds it to the system message. The class it asks with is
 # the lowest of the alias and of every model LiteLLM may fall back to; papaia-memory leaves
 # out what is above it. No answer means no memory, never a refused request.
@@ -707,6 +707,8 @@ class _PersonMemory(CustomLogger):
             return data
         token = token.strip()
         messages = data.get("messages")
+        if not os.path.exists(self._key_file):  # the profile `memory` is off
+            return data
         if not token or call_type not in MEMORY_CALLS or not isinstance(messages, list):
             return data
         if self._clock() < self._quiet_until:

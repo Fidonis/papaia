@@ -479,6 +479,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         enable_rag_docling=common.tristate(args.enable_rag_docling),
         enable_voice=common.tristate(args.enable_voice),
         enable_knowledge_map=common.tristate(args.enable_knowledge_map),
+        enable_memory=common.tristate(args.enable_memory),
         enable_me=common.tristate(args.enable_me),
         me_account_url=args.me_account_url,
         enable_connect=common.tristate(args.enable_connect),
@@ -535,6 +536,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_voice(tree, setup_args)
         tree = resolve.resolve_voice_variant(tree, setup_args)
         tree = resolve.resolve_knowledge_map(tree, setup_args)
+        tree = resolve.resolve_memory(tree, setup_args)
         tree = resolve.resolve_connect(tree, setup_args)
         tree = resolve.resolve_smtp(tree, setup_args)
         tree = resolve.resolve_reranker_model(tree, setup_args)
@@ -4980,6 +4982,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--enable-voice", choices=["true", "false"], default=None)
     p_setup.add_argument("--voice-variant", choices=["cpu", "nvidia", "hipblas"], default=None)
     p_setup.add_argument("--enable-knowledge-map", choices=["true", "false"], default=None)
+    p_setup.add_argument("--enable-memory", choices=["true", "false"], default=None)
     # Omitted: on for a first setup, sticky afterwards (resolve.resolve_me).
     p_setup.add_argument("--enable-me", choices=["true", "false"], default=None)
     p_setup.add_argument("--me-account-url", default=None)

@@ -14,7 +14,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "infra" / "memory"))
 
 from memory_tokens import ISSUER, Realm, b64  # noqa: E402
-from papaia_memory.auth import GRACE_SECONDS, KeySet, Tokens, Unauthenticated  # noqa: E402
+from papaia_memory.auth import (  # noqa: E402
+    GRACE_SECONDS,
+    Forbidden,
+    KeySet,
+    Tokens,
+    Unauthenticated,
+)
 
 GATEWAY = "g" * 43
 NOW = 1_800_000_000
@@ -46,9 +52,10 @@ def test_the_two_callers_are_told_apart(realm, tokens):
     person = tokens.me("Bearer " + realm.token(now=NOW))
     assert (person.sub, person.fresh(NOW + 299), person.fresh(NOW + 301)) == (
         "anna-0001", True, False)
-    person, module = tokens.context("Bearer " + realm.chat(now=NOW), GATEWAY)
-    assert (person.sub, module) == ("anna-0001", "chat")
-    assert tokens.context("Bearer " + realm.chat(now=NOW, azp="papaia-work"), GATEWAY)[1] == "work"
+    request = tokens.context("Bearer " + realm.chat(now=NOW), GATEWAY)
+    assert (request.person.sub, request.module, request.expired) == ("anna-0001", "chat", False)
+    work = tokens.context("Bearer " + realm.chat(now=NOW, azp="papaia-work"), GATEWAY)
+    assert work.module == "work"
     # The token of the chat, which every tool server receives, never opens Mein Bereich.
     with pytest.raises(Unauthenticated):
         tokens.me("Bearer " + realm.chat(now=NOW))
@@ -92,6 +99,28 @@ def test_mein_bereich_takes_only_a_token_for_this_service_alone(realm, tokens):
         tokens.me("Bearer " + realm.token(now=NOW, aud=["papaia-memory", "papaia-prefs"]))
 
 
+def test_the_manager_needs_the_role_and_opens_no_personal_memory(realm, tokens):
+    def token(**claims):
+        return "Bearer " + realm.token(**{"now": NOW, "azp": "papaia-manager", **claims})
+
+    for claims in ({"roles": ["memory-editor"]}, {"realm_access": {"roles": ["memory-editor"]}}):
+        assert tokens.editor(token(**claims)).sub == "anna-0001"
+        with pytest.raises(Unauthenticated):
+            tokens.me(token(**claims))
+        with pytest.raises(Unauthenticated):
+            tokens.editor(token(**claims, azp="papaia-me"))
+    for claims in ({}, {"roles": ["papaia-admin"]}, {"roles": "memory-editor"},
+                   {"realm_access": ["memory-editor"]}, {"roles": ["memory-editor2"]}):
+        with pytest.raises(Forbidden):
+            tokens.editor(token(**claims))
+
+
+def test_groups_are_taken_as_text_only(realm, tokens):
+    person = tokens.me("Bearer " + realm.token(now=NOW, memory_groups=["/a", 5, None, "/b"]))
+    assert person.groups == ("/a", "/b")
+    assert tokens.me("Bearer " + realm.token(now=NOW, memory_groups="/a")).groups == ()
+
+
 def test_forged_signatures_are_refused(realm, tokens, tmp_path):
     good = realm.token(now=NOW)
     head, body, signature = good.split(".")
@@ -122,7 +151,8 @@ def test_a_token_seen_valid_carries_a_long_run_and_no_other_does(realm, tokens, 
     seen, unseen = "Bearer " + realm.chat(now=NOW), "Bearer " + realm.chat(now=NOW, sid="s2")
     tokens.context(seen, GATEWAY)
     clock.now = NOW + 240 + GRACE_SECONDS
-    assert tokens.context(seen, GATEWAY)[0].sub == "anna-0001"
+    late = tokens.context(seen, GATEWAY)
+    assert (late.person.sub, late.expired) == ("anna-0001", True)
     with pytest.raises(Unauthenticated):
         tokens.context(unseen, GATEWAY)
     clock.now += 1

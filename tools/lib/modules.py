@@ -62,6 +62,7 @@ from . import (
     knowledge_map,
     localai_native,
     me_profile,
+    memory_profile,
     resolve,
     secrets,
 )
@@ -195,6 +196,15 @@ MODULES: dict[str, ModuleSpec] = {
             knowledge_map.GOLDSET_REL_PATH,
         ),
         operator_derived=(f"{knowledge_map.MAP_DIR}/**",),
+    ),
+    "memory": ModuleSpec(
+        name="memory",
+        profile="memory",
+        env_dirs=(),
+        files=tuple(rel.as_posix() for rel in memory_profile.FILE_SECRETS),
+        # The owner's password opened the database: a new one with the data kept would lock
+        # the schema step out.
+        settings_need_data=True,
     ),
     "me": ModuleSpec(
         name="me",

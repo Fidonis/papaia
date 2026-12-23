@@ -1521,7 +1521,7 @@ _provisioning_step() {
 # these: the always-on services (Keycloak, LiteLLM ...), the mandatory components (Mein
 # Bereich) and the manager keep theirs. The same set as the profiles of lib/modules.py's
 # MODULES that are not mandatory (tests/test_stop_volumes.py).
-_VOLUME_DELETE_PROFILES="librechat localai librechat-websearch rag smtp voice knowledge-map connect"
+_VOLUME_DELETE_PROFILES="librechat localai librechat-websearch rag smtp voice knowledge-map connect memory"
 
 _require_deletable_profiles() {
     local profiles="$1" profile allowed

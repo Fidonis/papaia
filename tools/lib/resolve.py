@@ -62,6 +62,7 @@ class SetupArgs:
     enable_rag_docling: bool | None = None
     enable_voice: bool | None = None  # None = sticky / no change
     enable_knowledge_map: bool | None = None  # None = sticky / no change
+    enable_memory: bool | None = None  # None = sticky / no change
     # None = on for a first setup (fresh_init), sticky / no change afterwards
     enable_me: bool | None = None
     # The account page of an external identity provider (ME_ACCOUNT_URL); None = sticky.
@@ -1477,6 +1478,14 @@ def resolve_knowledge_map(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_knowledge_map is None:
         return tree
     return _toggle_profile(tree, "knowledge-map", args.enable_knowledge_map)
+
+
+def resolve_memory(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `memory` Compose profile (ADR 0050) based on the operator's choice;
+    sticky when `enable_memory` is None."""
+    if args.enable_memory is None:
+        return tree
+    return _toggle_profile(tree, "memory", args.enable_memory)
 
 
 # The settings of the profile `me` (src/infra/me/.env.example).
