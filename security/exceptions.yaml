@@ -35,4 +35,82 @@
 #
 # Every entry is added in a pull request the security officer reviews.
 version: 1
-exceptions: []
+exceptions:
+  # papaia-manager 1.13.0 until a Compose release with the fixes is published.
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-78661
+    package: golang.org/x/net
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97044
+    package: golang.org/x/net
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97044
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97048
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97049
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97050
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97053
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
