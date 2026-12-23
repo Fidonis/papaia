@@ -86,6 +86,11 @@ _PLAIN_HTTP_RANGES = tuple(
     ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 )
 _DEFAULT_PORTS = {"https": 443, "http": 80}
+# Cloud metadata services with a unique local address, never an inference host; the same
+# three papaia-egress blocks.
+_METADATA_ADDRESSES = frozenset(
+    ipaddress.ip_address(a) for a in ("fd00:ec2::254", "fd20:ce::254", "fd00:c1::a9fe:a9fe")
+)
 # The api_key of a declared host without authentication.
 NO_KEY = "none"
 # The installation's trust bundle (platform CA and imported company roots, docs/pki.md) as
@@ -365,6 +370,7 @@ def declared_endpoints(env: dict[str, str]) -> frozenset[tuple[str, str, int]]:
             or address.is_link_local
             or address.is_unspecified
             or address.is_multicast
+            or address in _METADATA_ADDRESSES
         ):
             raise HostedModelError(f"{where}: {host} is not the address of an inference host")
         if parts.scheme == "http" and not _plain_http_address(address):
@@ -822,8 +828,8 @@ def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path |
     trusted, hosted = _outside(config_dir, names, env)
     if hosted:
         litellm["env_file"] = [{"path": f"${{PAPAIA_CONFIG_DIR}}/{KEY_FILE}", "required": True}]
-    # HTTP_PROXY as well: plain http to a host outside the stack is then denied at the
-    # exit instead of sent directly over papaia-net.
+    # HTTP_PROXY as well: plain http to a host outside the stack then goes to the exit,
+    # which forwards it to a declared http host only, instead of directly over papaia-net.
     litellm["environment"] = {
         "HTTPS_PROXY": proxy,
         "https_proxy": proxy,

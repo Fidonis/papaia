@@ -10,7 +10,10 @@ else.
 
 from __future__ import annotations
 
+import http.server
+import json
 import shutil
+import threading
 import types
 from datetime import datetime, timezone
 from pathlib import Path
@@ -414,6 +417,10 @@ def test_the_gateway_reads_the_trust_bundle_only_with_a_declared_host(repo_root,
         "https://127.0.0.1",
         "https://169.254.169.254",
         "https://0.0.0.0",
+        "http://[fd00:ec2::254]",
+        "http://[fd20:ce::254]:80",
+        "https://[fd00:c1::a9fe:a9fe]",
+        "http://[fd00::7%25eth0]:8080",
         "https://host.docker.internal",
         ", ".join(f"https://h{n}.example.lan" for n in range(hosted_model.MAX_TRUSTED + 1)),
     ],
@@ -707,3 +714,38 @@ def test_the_doctor_fails_when_the_exit_refuses_the_plain_http_request(
 
     assert result.status == doctor.FAIL
     assert "papaia-egress refused it" in result.summary
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [("redirect_refused", "ok"), ("not_allowed", "exit"), (None, "ok")],
+)
+def test_the_probe_tells_a_refusal_of_the_exit_from_an_answer_of_the_host(
+    monkeypatch, capsys, error, expected
+):
+    # A redirect the exit holds back is an answer of the host; every other answer of the
+    # exit is a refusal. The probe script runs here as LiteLLM's interpreter runs it.
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(502)
+            if error:
+                self.send_header("X-Papaia-Error", error)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setattr("sys.argv", ["-c", f"http://127.0.0.1:{server.server_port}"])
+        exec(compile(doctor._ENDPOINT_PROBE, "probe", "exec"), {})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert json.loads(capsys.readouterr().out) == [expected]

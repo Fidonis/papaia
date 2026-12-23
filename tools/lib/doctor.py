@@ -4548,8 +4548,8 @@ def check_model_ready(ctx: Context) -> CheckResult:
 # One connection per declared inference host (TLS, or plain http for a host declared so),
 # made by the interpreter of LiteLLM's container: through its proxy (papaia-egress) and with
 # its trust store, with no path, key or body of its own; redirects are not followed. An
-# answer of papaia-egress itself (X-Papaia-Error) is a refusal, not the host. One line of
-# fixed words.
+# answer of papaia-egress itself (X-Papaia-Error) is a refusal, not the host -- except
+# redirect_refused: there the host did answer. One line of fixed words.
 _ENDPOINT_PROBE = (
     "import json,sys,urllib.error,urllib.request\n"
     "class N(urllib.request.HTTPRedirectHandler):\n"
@@ -4560,7 +4560,8 @@ _ENDPOINT_PROBE = (
     "    try:\n"
     "        with o.open(t+'/',timeout=10): r='ok'\n"
     "    except urllib.error.HTTPError as e:\n"
-    "        r='exit' if e.headers.get('X-Papaia-Error') else 'ok'\n"
+    "        r=('ok' if e.headers.get('X-Papaia-Error') in (None,'redirect_refused')\n"
+    "           else 'exit')\n"
     "    except Exception as e:\n"
     "        s=str(getattr(e,'reason',e))\n"
     "        r=('exit' if 'Tunnel connection failed' in s\n"

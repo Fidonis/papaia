@@ -183,6 +183,17 @@ def _names(value: object, where: str) -> list[str]:
     return value
 
 
+def _matched(key: str, names: set[str]) -> set[str]:
+    """The model names the key of a fallback rule applies to, as LiteLLM reads it: the name
+    itself, every name for the generic `*`, and a name that differs from the key by a
+    provider prefix only (`openai/x` and `x`). Read wider than LiteLLM does (any prefix, and
+    `*` also for a name with a rule of its own): a class is then lowered once too often,
+    never once too seldom."""
+    if key == "*":
+        return set(names)
+    return {key} | {n for n in names if n.endswith(f"/{key}") or key.endswith(f"/{n}")}
+
+
 def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
     """Model name -> the model names a request to it may end at besides itself."""
     edges: dict[str, set[str]] = {name: set() for name in names}
@@ -200,10 +211,10 @@ def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
             if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
                 raise ModelRoutesError(f"{where} must be a list of {{model: [fallbacks]}}")
             for rule in rules:
-                for source, targets in rule.items():
-                    edges.setdefault(str(source), set()).update(
-                        _names(targets, f"{where}[{source}]")
-                    )
+                for rule_key, targets in rule.items():
+                    found = _names(targets, f"{where}[{rule_key}]")
+                    for source in _matched(str(rule_key), names):
+                        edges.setdefault(source, set()).update(found)
         if part.get(_DEFAULT_FALLBACKS) is not None:
             targets = _names(part[_DEFAULT_FALLBACKS], f"{section}.{_DEFAULT_FALLBACKS}")
             for name in names:

@@ -261,6 +261,25 @@ def test_a_default_fallback_lowers_every_alias(repo_root, config_dir):
     assert _classes(config_dir)["papaia-chat"] == {"partner_contact"}
 
 
+@pytest.mark.parametrize(
+    ("rule_key", "name"),
+    [
+        ("*", "papaia-chat"),  # the generic rule applies to every model
+        ("llama", "openai/llama"),  # a provider prefix does not tell two names apart
+        ("openai/llama", "llama"),
+    ],
+)
+def test_a_fallback_lowers_the_class_as_litellm_matches_its_key(
+    repo_root, config_dir, rule_key, name
+):
+    _install(repo_root, config_dir,
+             _model(name, papaia_max_class="confidential"),
+             _model("low-model", papaia_max_class="public"),
+             extra={"router_settings": {"fallbacks": [{rule_key: ["low-model"]}]}})
+    render_core.render(config_dir, repo_root)
+    assert _classes(config_dir)[name] == {"public"}
+
+
 # ── route file ─────────────────────────────────────────────────────────────
 
 
