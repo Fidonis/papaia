@@ -171,12 +171,14 @@ render it; the running proxy applies it within five seconds of the render.
 
 `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml` is created empty on the first
 render. An entry opens address ranges inside the company network for the add-ons it names.
-Three services of the stack are sources of their own and are named the same way: `papaia-audit`
-for an internal SIEM target ([audit.md](audit.md)), `lifecycle` for a directory at a private
-address in the status sync of the federation
-([federation.md](federation.md#the-directory-at-a-private-address)) and `litellm` for a declared
+Four services of the stack are sources of their own and are named the same way: `papaia-audit`
+for an internal SIEM target ([audit.md](audit.md)), `lifecycle` for a directory at a
+private address in the status sync of the federation
+([federation.md](federation.md#the-directory-at-a-private-address)), `litellm` for a declared
 inference host whose name resolves to a private address
-([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)):
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)) and `papaia-rag` for a
+document source of the RAG ingester in the company network, such as a Nextcloud in the LAN
+([rag.md](rag.md#the-ingesters-way-out)):
 
 ```yaml
 - name: company-llm
@@ -188,7 +190,7 @@ inference host whose name resolves to a private address
 |---|---|
 | `name` | Short name, lower case (`a-z`, `0-9`, `-`, `_`, `.`) |
 | `ranges` | IP addresses or address ranges (CIDR). Required, not empty |
-| `addons` | The add-ons, or the sources `papaia-audit`, `lifecycle` and `litellm`, that may reach them. Required, not empty |
+| `addons` | The add-ons, or the sources `papaia-audit`, `lifecycle`, `litellm` and `papaia-rag`, that may reach them. Required, not empty |
 
 The add-on still needs the host on its allow list, the protected hosts still win, and the
 proxy itself, its gateways and the egress networks of the add-ons stay unreachable whatever
@@ -267,11 +269,15 @@ gets `405` for anything but `CONNECT`.
 
 ## Limits
 
-- Only `CONNECT`, apart from the plain-http targets of the model gateway above. Plain-HTTP
-  proxying for add-ons and protocols that cannot be tunnelled through an HTTP
-  proxy (for example SMTP from Postfix) do not go through this service.
-- The allow lists come from the add-on manifests. The one core source is LiteLLM in a test
-  stack with the hosted test model switched on ([hosted-test-model.md](hosted-test-model.md)).
+- Only `CONNECT`, apart from the plain-http targets of the model gateway above. A tunnel
+  carries any TCP protocol whose client can open it (the RAG ingester does so for sftp,
+  ftp, smb and imap, [rag.md](rag.md#the-ingesters-way-out)). Plain-HTTP proxying for
+  add-ons and clients that cannot open a tunnel (for example SMTP from Postfix) do not go
+  through this service.
+- The allow lists come from the add-on manifests. The core sources are LiteLLM in a test
+  stack with the hosted test model switched on ([hosted-test-model.md](hosted-test-model.md))
+  and the RAG ingester (`papaia-rag`), whose list is rendered from its job catalog
+  (`papaia-ctl rag egress`, [rag.md](rag.md#the-ingesters-way-out)).
   Lists maintained at run time by a module, and the other outbound routes of core services
   (identity federation, SIEM export), are not part of this release.
 - At most 512 connections at a time, 128 of them from one add-on; a tunnel without traffic in

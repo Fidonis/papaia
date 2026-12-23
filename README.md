@@ -628,7 +628,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--localai-runtime=container\|native` | _(prompted on an Apple Silicon Mac with Docker Desktop, default `native` there; `container` elsewhere)_ | Where LocalAI runs: in its container, or as a process on the Apple GPU ([Native LocalAI on Apple Silicon](#native-localai-on-apple-silicon)). `native` is refused with exit 2 on any other host (and while Docker Desktop is not running); `container` is accepted everywhere |
 | `--manager` / `--no-manager` | _(prompted, default on; on macOS off unless Docker Desktop)_ | Toggle the `manager` profile |
 | `--rag` / `--no-rag` | _(prompted, default on)_ | Toggle the `rag` profile. `--rag` is refused while the `qdrant`, `qdrant-connect` or `qdrant-ingest` add-on is active |
-| `--rag-docling` / `--no-rag-docling` | _(off; not prompted)_ | Toggle the `rag-docling` profile: docling-serve as a second text extractor beside Tika, on the internal extraction network, and `QI_DOCLING_URL` in `ai/rag/.env`. Needs `rag` and goes with it. The pinned ingester 1.1.3 does not use it yet ([docs/rag.md](docs/rag.md#layout-extraction-with-docling)) |
+| `--rag-docling` / `--no-rag-docling` | _(off; not prompted)_ | Toggle the `rag-docling` profile: docling-serve as a second text extractor beside Tika, on the internal extraction network, and `QI_DOCLING_URL` in `ai/rag/.env`. Needs `rag` and goes with it. The pinned ingester 1.4.0 uses it for jobs with `extraction.engine: docling` ([docs/rag.md](docs/rag.md#layout-extraction-with-docling)) |
 | `--voice` / `--no-voice` | _(prompted, default off)_ | Toggle the `voice` profile (the local [speech engines](#voice-local-speech)) |
 | `--voice-variant=cpu\|nvidia\|hipblas\|auto` | _(prompted while voice is on)_ | Which image the TTS engine runs on; `auto` probes the host like the LocalAI image choice |
 | `--knowledge-map` / `--no-knowledge-map` | _(prompted, default off)_ | Toggle the `knowledge-map` profile (the [knowledge map](docs/knowledge-map.md)); switching it on also generates its secrets on an installation set up before the module existed |
@@ -4225,7 +4225,7 @@ LibreChat's built-in file search; `librechat-ragapi` and `librechat-vectordb` be
 | `qdrant-mcp` | 8000 | `papaia-net` only. LibreChat calls it with the signed-in user's token. |
 | `qdrant-ingest` | 8300 | `papaia-net` (papaia-manager) and `papaia-rag-extract-net` (its text extractors). REST under `/v1` (static token) and MCP under `/mcp`; it has no web interface. With direct port access published on `127.0.0.1:QDRANT_INGEST_EXT_PORT`. |
 | `qdrant-ingest-tika` | 9998 | `papaia-rag-extract-net` only: an internal network with the ingester as the one peer and no route out of the host. |
-| `qdrant-ingest-docling` | 5001 | Profile `rag-docling` only (`setup --rag-docling`). `papaia-rag-extract-net` only, read-only root file system, scratch in memory, no callbacks, remote services or plugins. Unused by the pinned ingester 1.1.3. |
+| `qdrant-ingest-docling` | 5001 | Profile `rag-docling` only (`setup --rag-docling`). `papaia-rag-extract-net` only, read-only root file system, scratch in memory, no callbacks, remote services or plugins. Used by the pinned ingester 1.4.0 for jobs with `extraction.engine: docling`. |
 
 **Enable it** with `papaia-ctl setup`: the wizard asks whether to install the RAG system and, on
 yes, for the public URL of Qdrant, pre-filled with `qdrant.<domain>` on the edge

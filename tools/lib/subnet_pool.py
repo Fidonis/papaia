@@ -85,6 +85,8 @@ CORE_NETWORKS = (
 PROFILE_NETWORKS: dict[str, str] = {
     # The extraction network of the RAG system (docs/rag.md).
     "papaia-rag-extract-net": "rag",
+    # The internal network of Qdrant, the search server and the ingester (docs/rag.md).
+    "papaia-rag-net": "rag",
 }
 # Where the docs explain the pool and how to enlarge it.
 POOL_DOCS = "docs/network.md#address-range-of-the-networks"

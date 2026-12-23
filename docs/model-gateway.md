@@ -57,6 +57,11 @@ default from `PAPAIA_DEFAULT_MODEL`; a model the operator named stays. Without e
 `setup` leaves the variable alone, so an existing installation does not start a download
 on its own.
 
+The same applies to the reranker: `setup --local-ai` names the shipped
+`bge-reranker-v2-m3` (about 440 MB) in `PAPAIA_DEFAULT_RERANK_MODEL` (alias
+`papaia-rerank`, [RAG](./rag.md)) unless a reranker is named there already, the render adds
+its download line, and `--no-local-ai` drops it again; a reranker the operator named stays.
+
 ## One key per module
 
 A module that declares model needs in its manifest (`exposes[].models.needs`, contract
@@ -95,7 +100,7 @@ configuration that serves embeddings (`papaia-embed`, a LocalAI model with
 `model_info.papaia_features` naming `embeddings`), each declared `internal` (amendment 2 of
 [ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md)),
 or `professional_secret` from the releases that name the class of each collection in
-`x-papaia-data-class` (search server 0.7.0, ingester 1.2.0; [rag.md](rag.md)).
+`x-papaia-data-class` (search server 0.7.0, ingester 1.4.0; [rag.md](rag.md)).
 A model added in LiteLLM's admin interface is not on the key; add it in the overlay with
 `mode: embedding` instead. Without an embedding route no key is made. Up to 1.14 both
 settings held the master key: the first `start` after the update takes it out of the `.env`,

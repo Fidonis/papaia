@@ -12,40 +12,98 @@ that reads it.
 
 | Service | Networks | Route out of the host |
 |---|---|---|
-| `qdrant` | `papaia-net` | yes (it opens none: telemetry is off) |
-| `qdrant-mcp` | `papaia-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | yes, for the signing keys of the public issuer |
-| `qdrant-ingest` | `papaia-net`, `papaia-rag-extract-net` | yes, for the issuer and its remote sources |
+| `qdrant` | `papaia-rag-net` | no |
+| `qdrant-mcp` | `papaia-rag-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | no |
+| `qdrant-mcp-tls` | `papaia-rag-net` | no |
+| `qdrant-ingest` | `papaia-rag-net`, `papaia-rag-extract-net`, `<project>-papaia-rag-egress` | only through papaia-egress, to the hosts of its catalog |
 | `qdrant-ingest-tika` | `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
-`papaia-rag-extract-net` is an internal network (`internal: true`): Docker gives it no route out
-of the host. The text extractors read foreign documents, so they share it only with their two
-callers, the ingester and the search server; they reach no other service of the stack and
-nothing outside. `papaia-ctl doctor rag` fails when an extractor runs on a network that is not
-internal. The search server joins it for the text of a person's own documents
-([below](#text-of-personal-documents)); docling-serve has no key, so the search server could
-reach it there too, but it calls Tika only.
+Every network above is internal (`internal: true`): Docker gives it no route out of the host
+(ADR 0048 decisions 19 and 20).
 
-The other services keep `papaia-net` for now:
+- **`papaia-rag-net`** holds Qdrant, the search server, its TLS bridge and the ingester. The
+  services that call into the profile, or that it calls, join it through the generated
+  override `overrides/docker-compose.rag-net.override.yml` (lib/rag_network.py), each only
+  while its profile runs on the host: Keycloak (the signing keys at `OIDC_JWKS_URL`; `iss` is
+  still checked against the public issuer), LiteLLM (embeddings, reranking), LibreChat,
+  papaia-manager, me-web, the edge proxy (Qdrant's dashboard) and the link gateway. Nothing
+  else reaches the profile.
+- **`papaia-rag-extract-net`**: the text extractors read foreign documents, so they share it
+  only with their two callers, the ingester and the search server. `papaia-ctl doctor rag`
+  fails when an extractor runs on a network that is not internal.
+- **`<project>-papaia-rag-egress`**: the ingester and papaia-egress, nothing else. The
+  ingester's `HTTPS_PROXY` points to the proxy (`egress-papaia-rag:3128`); names inside the
+  stack are in `NO_PROXY`. See [the ingester's way out](#the-ingesters-way-out).
 
-- **The search server and the ingester** validate the tokens of the chat against the public
-  issuer (`OIDC_ISSUER`): the pinned releases read its discovery document and signing keys
-  from the public URL, which an internal network does not reach. The profile already hands
-  both the internal address of the signing keys, `OIDC_JWKS_URL` of the root `.env`
-  (`OIDC_JWKS_URL` for the search server, `QI_OIDC_JWKS_URL` for the ingester); the `iss`
-  of a token is still checked against the public issuer. qdrant-mcp-rbac 0.7.0 and the
-  ingester release after 1.1.3 read it, the pinned ones ignore it (Fidonis/papaia#864). With
-  an external identity provider (`AUTH_PROVIDER=external_oidc`) the override
-  `docker-compose.ssl-cert.override.yml` clears both, and the servers read the provider's
-  discovery document. Once the new releases are pinned, the two servers can move onto an
-  internal network with the gateway and the identity provider as their peers.
-- **The ingester** also fetches the documents of its remote sources (WebDAV, S3, SFTP and the
-  others). Its sources are kept in the catalog the manager writes, not in a manifest, so an
-  allow list for the single exit ([egress.md](egress.md)) would have to follow the catalog;
-  that is a later step.
-- **Qdrant** is reached by the edge (its dashboard), by papaia-manager, by the link gateway of a
-  distributed installation and, with direct port access, through a published port; Docker
-  publishes no port of a container that is on internal networks only.
+`doctor rag` fails when Qdrant, the search server, its bridge or the ingester sits on a
+network with a route, apart from what the operator chose below.
+
+**Direct port access** (`no_proxy`): published ports need a network with a route, so Qdrant
+and the ingester also join `papaia-net` then; `doctor rag` warns.
+
+**External identity provider** (`AUTH_PROVIDER=external_oidc`): the override
+`docker-compose.ssl-cert.override.yml` clears `OIDC_JWKS_URL`, and the two servers read the
+provider's discovery document and keys from the outside. They therefore also join
+`papaia-net` with such a provider; `doctor rag` warns. Qdrant and the bridge stay internal.
+
+## The ingester's way out
+
+The ingester alone reads remote sources. It reaches them through papaia-egress
+([egress.md](egress.md)) as the source `papaia-rag`:
+
+- **Allow list from the catalog.** `start` renders the hosts the job catalog
+  (`ai/rag/catalog/jobs.yaml`, edited in papaia-manager) names: the URL of a WebDAV or
+  http source, the endpoint of an S3 source (`<bucket>.s3.<region>.amazonaws.com`,
+  `s3.<region>.amazonaws.com` and `s3.amazonaws.com` without one), `<account>.blob.core.windows.net`,
+  Google's API hosts for Google Drive, `graph_url` and `login_url` for SharePoint and OneDrive,
+  the host and port of an sftp (22), smb (445), ftp (21) or imap source (993, 143 with
+  STARTTLS), plus `RAG_INGEST_EGRESS_ALLOW` of the root `.env` (`host:port,host:port`, a range
+  as `host:first-last` with at most 64 ports).
+- **After a new source.** A source added or changed in the manager is reachable once the
+  list is rendered again: `papaia-ctl rag egress` does that alone (the proxy reads the new
+  list within seconds, nothing restarts), `start` does it as well. Until then a run fails
+  with the error `egress_refused: not_allowed <host>:<port>: ...`, which papaia-manager shows
+  with the run together with this step, and the proxy writes an audit row `not_allowed` with
+  the source `papaia-rag` and the host. An internal address that is not opened fails with
+  `egress_refused: blocked_address` instead (next point).
+- **Sources in the company network.** papaia-egress refuses every address that is not global
+  (RFC 1918 and the like) unless the operator opens its range. A Nextcloud in the LAN, the
+  common case, needs one entry in `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`:
+
+  ```yaml
+  - name: nextcloud-lan
+    ranges: [192.168.10.20/32]
+    addons: [papaia-rag]
+  ```
+
+  then `papaia-ctl rag egress`. Open the single address, not the whole LAN. A range inside
+  the subnet pool of the stack (`PAPAIA_SUBNET_POOL`) is refused.
+- **Tunnels only.** The proxy only tunnels (`CONNECT`), and a tunnel carries any TCP
+  protocol. Sources over WebDAV, S3, Azure Blob, Google Drive, SharePoint, OneDrive and http
+  reach it over https. **sftp, ftp, smb and imap** sources pass it too: the ingester (from
+  qdrant-ingest 1.4.0) dials the tunnel itself, with TLS of imap end to end inside it
+  ([ADR 0048](adr/0048-separate-the-rag-system-by-network-key-and-route-class.md)
+  decision 23). A file server in the LAN, the usual place of an SMB share, needs its address
+  opened like the Nextcloud above:
+
+  ```yaml
+  - name: fileserver-lan
+    ranges: [192.168.10.30/32]
+    addons: [papaia-rag]
+  ```
+
+  Name the server by its full name (`fs01.firma.local`) or its address, not by a NetBIOS
+  name (`FS01`): a name of one label is a service name of the stack to the allow list and is
+  refused (`doctor rag` names it).
+- **ftp in passive mode** opens its data connections to ports the server announces. Set the
+  server's passive range to at most 64 ports and add it:
+  `RAG_INGEST_EGRESS_ALLOW=ftp.firma.local:50000-50031`. `doctor rag` names an ftp source
+  without such an entry.
+- **Plain http** cannot pass the proxy. Either reach the same files over https, or set
+  `RAG_INGEST_DIRECT_ROUTE=true` in the root `.env` and run `start`: the ingester then also
+  joins `papaia-net`, which has a route out of the host. `doctor rag` warns while it does,
+  and names every catalog source that cannot pass the proxy while it does not.
 
 ## Model keys
 
@@ -68,9 +126,9 @@ searched; `papaia-ctl start` and `papaia-ctl doctor rag` say so.
 See [Embedding models at the upgrade](#embedding-models-at-the-upgrade) for an installation
 whose collections embed with a model of the Admin UI.
 
-Up to search server 0.6 and ingester 1.1 the images send no class per request, so every
+Up to search server 0.5 and ingester 1.1 the images send no class per request, so every
 request counts as `internal`, the default class of a collection. From search server 0.7.0
-and ingester 1.2.0 on they name the class of the collection in `x-papaia-data-class`; the
+and ingester 1.4.0 on they name the class of the collection in `x-papaia-data-class`; the
 keys then declare `professional_secret` for every embedding route, and the gateway judges
 each request by the collection it embeds for against the class of the route
 (Fidonis/papaia#864). A collection above `internal` is therefore embedded only on a route
@@ -245,6 +303,48 @@ later step can offer the search server only in model specs whose models all have
 or above the class of the collections, with one header per spec, instead of one header for the
 whole chat. That needs a key of its own for the chat and is not part of this release.
 
+## Reranking
+
+The text searches of the search server (`search_collection_by_text` and the search of the
+personal collection) fetch `RERANK_CANDIDATES` hits (50) and let a reranker order them
+(ADR 0048 decision 21):
+
+- **Route.** The alias `papaia-rerank` maps onto `PAPAIA_DEFAULT_RERANK_MODEL` of the root
+  `.env`. The shipped model is `bge-reranker-v2-m3` (multilingual, about 440 MB, LocalAI's
+  llama.cpp backend, `src/ai/localai/models/bge-reranker-v2-m3.yaml`); naming it adds its
+  download to LocalAI's list. `setup --local-ai` names it when the variable is empty, and
+  `--no-local-ai` drops it again; a reranker the operator named stays. Another reranker is an entry of the LiteLLM overlay with
+  `model_info.mode: rerank`.
+- **Key.** The search server's module key holds every route of mode `rerank`, with the class
+  of its embeddings; `/v1/rerank` is a route module keys may call. The generated
+  override `docker-compose.rag-net.override.yml` sets the search server's `RERANK_MODEL` to
+  `papaia-rerank` only while that route exists; without it the search server does not
+  rerank.
+- **Class.** Every rerank request names the class of its collection in
+  `x-papaia-data-class`. The class guard refuses texts above the class of the reranker's
+  route (`class_exceeded`, one audit row of the source `litellm`); the search answers in its
+  own order then. A hosted reranker at `public` never sees an internal or confidential
+  text. The shipped reranker runs on the host, yet its route starts at `internal` like every
+  route (ADR 0031: only the operator raises a class), so confidential collections are
+  searched without reranking until the operator raises it, for example in
+  `overlay/ai/litellm/config.yaml`:
+
+  ```yaml
+  model_list:
+    - model_name: papaia-rerank
+      litellm_params:
+        model: hosted_vllm/bge-reranker-v2-m3
+        api_base: http://localai:8080/v1
+        api_key: os.environ/LOCALAI_API_KEY
+      model_info:
+        mode: rerank
+        papaia_max_class: confidential
+  ```
+
+  or for every route with `PAPAIA_MODEL_MAX_CLASS`.
+- The kit names no feature `rerank`, so the catalog does not list a reranker; no other
+  module finds it there.
+
 ## Search test and tuning in the manager
 
 The manager's search test, gold-set runs, tuning wizard and knowledge-map drafts call the
@@ -265,7 +365,7 @@ Keep the web search in an installation whose collections are `public`, or set th
 
 ## Audit rows of the search server
 
-From qdrant-mcp-rbac 0.6.0 on the search server writes one `papaia.audit/1` row per access
+From qdrant-mcp-rbac 0.7.0 on the search server writes one `papaia.audit/1` row per access
 decision (reads it refuses, changes of grants and of the data class of a collection) as the
 audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it already:
 
@@ -274,21 +374,21 @@ audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it alread
   `/run/papaia/audit` (`AUDIT_TLS_DIR`);
 - the outbox lies on the named volume `qdrant-mcp-audit` at `/var/lib/qdrant-mcp-rbac`
   (`AUDIT_OUTBOX_PATH`); `qdrant-ingest-init` hands it to 999:999, the user of the image,
-  before the server starts, so a volume made while 0.5.3 ran is writable for 0.6.0;
+  before the server starts, so a volume made while 0.5.3 ran is writable for 0.7.0;
 - `qdrant-mcp` joins `papaia-audit-ingest-net` to reach `papaia-audit:8443`
   (`AUDIT_INGEST_URL`), as `AUDIT_SOURCE=mcp-qdrant`.
 
 The same release reads `RBAC_DEFAULT_ROUTE_CLASS=internal`, `RBAC_MAX_ROUTE_CLASS=
 professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator operation
 `set_collection_class`, which sets `data_class` of a collection in `_collection_meta`
-(catalog entry `qdrant.collections`). The pinned 0.5.3 ignores all of these settings and does
-not offer the operation; they take effect with the pin of 0.6.0 (Fidonis/papaia#864).
+(catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
+(Fidonis/papaia#864).
 
 ## Operations of the search server
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
 the search server; its `operations.json` is generated from that file. Besides the operations
-of 0.5.x and `set_collection_class` of 0.6.0, it declares those of qdrant-mcp-rbac 0.7.0:
+of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
 
 | Operation | Effect | Highest data class | What it does |
 |---|---|---|---|
@@ -305,8 +405,7 @@ Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
 and d (a write pairing; Fidonis/papaia-me#100). The personal operations take no collection name: the server derives the collection
 (`personal-<SHA-256 of sub>`) from the token, and no operation that names a collection reaches
-it, not even for an administrator. The pinned 0.5.3 does not offer any of these operations
-and refuses a call as unknown; they take effect with the pin of 0.7.0 (Fidonis/papaia#864).
+it, not even for an administrator. The pinned 0.7.0 offers them (Fidonis/papaia#864).
 
 **Pairings for the next bill of materials.** The pairings come from the signed bill of
 materials of a suite; the core proposes these with the pin of 0.7.0 (Fidonis/papaia#864):
@@ -337,10 +436,9 @@ pairing, whatever the person holds.
 The file holds the clients with the effects of their pairing in the kit's format, for
 example `{"version": 1, "audiences": {"mcp-qdrant": {"flow-engine": ["read"]}}}`; `start`
 writes an empty list before the first realm sync. With an external identity provider the
-list follows the confirmed pairings whose sides are both installed. The pinned 0.5.3 ignores
-the file and both settings: until the release with Fidonis/qdrant-mcp-rbac#127 is pinned, a
-token for `mcp-qdrant` reaches every operation within the person's rights, whatever the
-letters of its pairing.
+list follows the confirmed pairings whose sides are both installed. The pinned 0.7.0 reads
+the file and both settings (Fidonis/qdrant-mcp-rbac#127): a token for `mcp-qdrant` reaches
+only the operations of the letters of its pairing.
 
 **TLS bridge in front of the search server** (ADR 0048 decision 14, Fidonis/papaia#882).
 qdrant-mcp-rbac has no TLS listener, and a module sends a person's token only over TLS (Flow's
@@ -404,10 +502,9 @@ document into the folder of an ingest job, and the job runs. The core wires it w
   refuses every token; the realm sync names the clients of confirmed, assigned pairings with
   their effects (`flow-engine` with `w` becomes `{"flow-engine": ["write"]}`) and takes a
   revoked one out on the same run. The list goes with the profile.
-- **Realm.** Once the naming register lists `papaia-manager-api` (the kit release with
-  Fidonis/papaia-kit#120), the realm sync keeps its bearer-only client and gives paired clients
-  the exchange scope `aud-papaia-manager-api`. Before that release the realm sync refuses a
-  pairing with the audience as unregistered.
+- **Realm.** The naming register of the vendored kit 0.5.0 lists `papaia-manager-api`, so the
+  realm sync keeps its bearer-only client and gives paired clients the exchange scope
+  `aud-papaia-manager-api`.
 - **Network.** While a pairing of an add-on's client with the audience counts, `papaia-manager`
   joins that add-on's network, so `papaia-manager:8000` resolves there (for Flow:
   `flow-engine -> papaia-manager-api` with `w`, proposed for the next bill of materials).
@@ -416,6 +513,15 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 
 Open: the address is `http`. A caller that sends a person's token only over TLS (Flow's link
 bridge for run tokens) needs a TLS address, as the search server got with `qdrant-mcp-tls`.
+
+## The ingester's tool server
+
+The catalog lists the ingester as `qdrant.ingest` (`src/ai/rag/exposes.yaml`, the entry of the
+ingester's `docs/catalog.md`, Fidonis/papaia#868): its jobs and runs, `trigger_reindex`, the
+standard operations `describe_access` and `check_access`, and the events `document.added`,
+`document.updated` and `document.removed`. The chat reaches it through the server the core
+generates from that entry (`mcp-qdrant-ingest`); the profile's chat fragment names only the
+search server. Every operation needs the realm role `qdrant-ingest-operator`.
 
 ## Source credentials from the connection registry
 
@@ -431,11 +537,15 @@ never for a person's account (ADR 0048 decision 17, Fidonis/papaia#879):
   replaces. Without one of the profiles or the register entry the client goes; the value stays.
 - **Registry.** Under the same condition the registry gets `svc-rag-ingest=rag` in
   `CONNECT_SERVICE_CLIENTS` and `rag` in `CONNECT_PERSON_TOKEN_SERVICES`.
-- **Not rendered yet:** the ingester's client certificate, its join of `papaia-connect-net`,
-  `QI_CONNECT_URL`, `QI_CONNECT_TOKEN_URL` and a CA file for both the registry and the token
-  endpoint. Until they are, keep source credentials in the ingester's own `secrets.yaml`.
+- **Wiring.** While the registry runs on the host as well, lib/rag_network.py puts the
+  ingester and the registry on the internal network `<project>-papaia-rag-connect` (the
+  ingester never joins `papaia-connect-net`, which has a route out), mounts the ingester's
+  client certificate of the platform PKI (src/ai/rag/pki.yaml, issued while `connect` is on)
+  and a CA file with the platform CA and the local CA (`ai/rag/connect-trust/ca.pem`), and
+  sets `QI_CONNECT_URL=https://connect:8080`, `QI_CONNECT_TOKEN_URL` (the bundled Keycloak)
+  and the paths. Only with the bundled identity provider.
 
-The register entry comes with the kit release that contains Fidonis/papaia-kit#120; the core
+The register entry comes with the kit release that contains Fidonis/papaia-kit#123; the core
 and papaia-connect must both vendor it.
 
 ## Text of personal documents
@@ -456,9 +566,8 @@ The search server joins `papaia-rag-extract-net` for it. The network stays inter
 out of the host, and the extractors still reach nothing but their callers. A file that makes
 Tika fail harms Tika, not the search server, which only receives the text.
 
-**Not active yet.** The pinned qdrant-mcp-rbac 0.5.3 has no personal collection and ignores
-both settings; the join of the network is the only change it sees. They take effect with the
-pin of the release that accepts a file in `add_personal_document` (Fidonis/papaia#864).
+The pinned qdrant-mcp-rbac 0.7.0 reads both settings and accepts a file in
+`add_personal_document` (Fidonis/papaia#864).
 
 ## Encryption at rest
 
@@ -488,6 +597,4 @@ they were fetched once (30 s later at the latest), and one document may take 900
 and 1000 pages. It has no API key: the ingester is its only peer. `papaia-ctl doctor rag`
 fails when it runs on a network that is not internal.
 
-**Not used yet.** The pinned ingester 1.1.3 does not read `QI_DOCLING_URL` and never calls
-docling-serve; the profile costs memory and nothing else until the release that does is
-pinned (Fidonis/papaia#864). Leave it off until then.
+The pinned ingester 1.4.0 reads `QI_DOCLING_URL` (Fidonis/papaia#864).

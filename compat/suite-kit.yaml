@@ -27,9 +27,13 @@
 # workplace papaia-work 0.2.0, a module of the suite since 1.12.0, vendor kit 0.3.1. Suite
 # 1.13.0 keeps that set: papaia-manager 1.11.0, papaia-me 0.2.1 and papaia-work 0.3.0 vendor
 # kit 0.3.1. Suite 1.14.0 moves papaia-manager 1.12.1, papaia-me 0.3.0 and papaia-work
-# 0.4.0 to kit 0.4.0, a visual release, together. The core vendors kit 0.4.1, which also
-# takes any model name of the gateway as a model alias; it renders no kit UI.
-# papaia-addons 1.7.0 vendors kit 0.4.0 for its CI tool set.
+# 0.4.0 to kit 0.4.0, a visual release, together. The core vendors kit 0.5.0, which registers
+# the service account of the RAG ingester and the audience of the manager's API; it renders
+# no kit UI. papaia-connect 0.2.0, the release the core pins for the RAG system, vendors the
+# same kit 0.5.0: a connection register on an older kit refuses the account of the ingester.
+# papaia-manager 1.13.0 and papaia-me 0.4.0 stay on kit 0.4.0, as papaia-work 0.4.1 does:
+# kit 0.5.0 changes nothing kit UI renders. papaia-addons 1.7.0 vendors kit 0.4.0 for its CI
+# tool set.
 #
 # The entry of the core must name the release in tools/kit.lock, and the kit entry the
 # same release and its commit (tools/tests/test_kit_vendor.py). docs/compatibility.md
@@ -40,12 +44,12 @@ repos:
   - name: papaia
     role: core
     kit:
-      version: 0.4.1
+      version: 0.5.0
       renders_ui: false
     kit_build:
-      version: 0.4.1
-      commit: b1e050e5be0a98992002c3eea83ae76ba0103dfd
-      wheel_sha256: 53ae8de6f4a4b18e4a8cddf8e2ddbaa010357c13df9d8f1b5ee4d7cb34ca8ec2
+      version: 0.5.0
+      commit: 6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a
+      wheel_sha256: 8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef
   - name: papaia-manager
     role: manager
     kit:
@@ -76,12 +80,12 @@ repos:
   - name: papaia-connect
     role: registry
     kit:
-      version: 0.1.0
+      version: 0.5.0
       renders_ui: false
     kit_build:
-      version: 0.1.0
-      commit: b0d9d819b7eef89ad3efd3c9916d604c776663dc
-      wheel_sha256: e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2
+      version: 0.5.0
+      commit: 6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a
+      wheel_sha256: 8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef
   - name: papaia-addons
     role: addon
     kit:
@@ -99,5 +103,5 @@ repos:
     role: mcp
   - name: papaia-kit
     role: kit
-    version: 0.4.1
-    commit: b1e050e5be0a98992002c3eea83ae76ba0103dfd
+    version: 0.5.0
+    commit: 6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a

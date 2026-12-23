@@ -107,8 +107,8 @@ def test_the_switch_needs_both_profiles_and_the_register_entry():
     assert not ria.enabled(ON, registered=False)
     assert not ria.enabled({"": {"COMPOSE_PROFILES": "rag"}}, registered=True)
     assert not ria.enabled({"": {"COMPOSE_PROFILES": "connect"}}, registered=True)
-    # The core's snapshot of kit 0.4.1 does not list the account yet.
-    assert not ria.enabled(ON)
+    # The naming register of the vendored kit lists the account.
+    assert ria.enabled(ON)
 
 
 def test_the_realm_sync_keeps_the_account_outside_the_declarations():

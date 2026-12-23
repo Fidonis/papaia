@@ -1,0 +1,7 @@
+name: bge-reranker-v2-m3
+backend: llama-cpp
+reranking: true
+context_size: 8192
+threads: 4
+parameters:
+  model: bge-reranker-v2-m3-Q4_K_M.gguf

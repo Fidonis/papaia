@@ -132,12 +132,11 @@ Mit Profil `manager` nimmt das Register ebenso `papaia-manager` als Personen-Cli
 Profil `rag` zusätzlich `svc-rag-ingest=rag` als Dienst-Client und `rag` in
 `CONNECT_PERSON_TOKEN_SERVICES`, aber erst, wenn das Namensregister des Kerns
 `svc-rag-ingest` als Dienstkonto von `papaia-rag` führt (Fidonis/papaia#879; ab dem
-Kit-Release mit Fidonis/papaia-kit#120). Dann legt der Realm-Abgleich auch das Konto
+Kit-Release mit Fidonis/papaia-kit#123). Dann legt der Realm-Abgleich auch das Konto
 `svc-rag-ingest` an: nur Client-Credentials, Zielgruppe allein `papaia-connect`, keine Rolle.
 Es meldet sich mit `QI_CONNECT_CLIENT_SECRET` aus `ai/rag/.env` an, das der Abgleich einmal
-erzeugt und nie ersetzt. Zertifikat, Netz und Adressen des Ingesters für das Register sind
-noch nicht verdrahtet; Zugangsdaten der Quellen bleiben bis dahin im `secrets.yaml` des
-Ingesters.
+erzeugt und nie ersetzt. Zertifikat, Netz und Adressen des Ingesters für das Register
+verdrahtet der Kern unter derselben Bedingung (siehe „RAG-System“ unten).
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist
@@ -706,11 +705,88 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   liegen allein mit Ingester und Suchserver im internen Netz `papaia-rag-extract-net`. Sie
   erreichen keinen anderen Dienst und nichts außerhalb des Hosts. `papaia-ctl doctor rag`
   meldet einen Fehler, wenn ein Extraktor in einem Netz mit Weg nach außen hängt.
+- **Kein Weg nach außen für Qdrant, Suchserver und Brücke.** Qdrant, `qdrant-mcp`,
+  `qdrant-mcp-tls` und der Ingester liegen im internen Netz `papaia-rag-net`. Nur die Dienste,
+  die das Profil aufrufen oder die es aufruft (Keycloak, LiteLLM, LibreChat, Manager,
+  Mein Bereich, Rand-Proxy, Link-Gateway), treten diesem Netz über den erzeugten Override
+  `docker-compose.rag-net.override.yml` bei. `doctor rag` meldet einen Fehler, wenn einer der
+  vier Dienste in einem Netz mit Weg nach außen hängt. Ausnahmen, mit Warnung: direkter
+  Portzugriff (`no_proxy`) für Qdrant und Ingester, ein externer Anmeldedienst für Suchserver
+  und Ingester.
+- **Quellen des Ingesters nur über papaia-egress.** Der Ingester erreicht seine Quellen allein
+  über den Ausgang `papaia-egress` (Quelle `papaia-rag`). Erlaubt sind die Hosts, die der
+  Einlese-Katalog nennt (bei SFTP, SMB, FTP und IMAP Host und Port der Quelle: 22, 445, 21,
+  993 bzw. 143 mit STARTTLS), und `RAG_INGEST_EGRESS_ALLOW` (`host:port,…`, ein Bereich als
+  `host:erster-letzter` mit höchstens 64 Ports) der Wurzel-`.env`.
+  Nach dem Anlegen oder Ändern einer Quelle im Manager einmal ausführen:
+
+  ```bash
+  papaia-ctl rag egress
+  ```
+
+  (`start` tut es auch). Bis dahin schlägt ein Lauf mit dem Fehler
+  `egress_refused: not_allowed <host>:<port>: …` fehl; papaia-manager zeigt ihn beim Lauf mit
+  diesem Schritt an, und der Ausgang schreibt eine Audit-Zeile `not_allowed` mit Host und Port.
+  Eine nicht freigegebene interne Adresse meldet `egress_refused: blocked_address` (nächster
+  Punkt).
+- **Quelle im Firmennetz (Regelfall: Nextcloud im LAN).** Interne Adressen (RFC 1918 usw.)
+  lehnt der Ausgang ab, bis der Betreiber die Adresse freigibt. Eintrag in
+  `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`, danach `papaia-ctl rag egress`:
+
+  ```yaml
+  - name: nextcloud-lan
+    ranges: [192.168.10.20/32]
+    addons: [papaia-rag]
+  ```
+
+  Nur die eine Adresse freigeben, nicht das ganze LAN. Bereiche im Adresspool des Stacks
+  (`PAPAIA_SUBNET_POOL`) werden abgelehnt.
+- **Nur Tunnel.** Der Ausgang tunnelt nur (`CONNECT`), und ein Tunnel trägt jedes
+  TCP-Protokoll. WebDAV, S3, Azure Blob, Google Drive, SharePoint, OneDrive und http erreicht
+  der Ingester über https. **SFTP, FTP, SMB und IMAP** gehen ebenfalls durch den Ausgang: der
+  Ingester (ab qdrant-ingest 1.4.0) baut den Tunnel selbst auf, bei IMAP mit TLS Ende zu Ende
+  im Tunnel (ADR 0048, Entscheidung 23). Ein Dateiserver im LAN braucht seine Adresse
+  freigegeben wie die Nextcloud oben:
+
+  ```yaml
+  - name: fileserver-lan
+    ranges: [192.168.10.30/32]
+    addons: [papaia-rag]
+  ```
+
+  Den Server mit vollem Namen (`fs01.firma.local`) oder Adresse eintragen, nicht mit
+  NetBIOS-Namen (`FS01`): ein Name aus einem Teil gilt der Erlaubnisliste als Dienstname des
+  Stacks und wird abgelehnt (`doctor rag` nennt ihn).
+- **FTP im Passivmodus** öffnet Datenverbindungen zu Ports, die der Server ansagt. Den
+  Passivbereich des Servers auf höchstens 64 Ports begrenzen und eintragen:
+  `RAG_INGEST_EGRESS_ALLOW=ftp.firma.local:50000-50031`. `doctor rag` nennt eine FTP-Quelle
+  ohne diesen Eintrag.
+- **Reines http** kommt nicht durch den Ausgang: entweder dieselben Dateien über https
+  anbinden oder `RAG_INGEST_DIRECT_ROUTE=true` in die Wurzel-`.env` setzen und `start`
+  ausführen. Dann hat der Ingester einen eigenen Weg nach außen; `doctor rag` warnt, solange
+  das gilt, und nennt ohne die Einstellung jede Quelle des Katalogs, die nicht durch den
+  Ausgang kommt.
+- **Reranking über das Gateway.** Mit `PAPAIA_DEFAULT_RERANK_MODEL=bge-reranker-v2-m3` (Wurzel-`.env`,
+  mehrsprachig, lokal über LocalAI, Download etwa 440 MB) ordnet ein Reranker die Treffer der
+  Textsuche neu. `setup --local-ai` trägt ihn ein, solange die Variable leer ist;
+  `--no-local-ai` nimmt ihn wieder heraus, ein selbst gewählter Reranker bleibt. Der Suchserver ruft `papaia-rerank` mit seinem Modulschlüssel und nennt die
+  Datenklasse der Sammlung; liegt sie über der Klasse der Reranker-Route, lehnt das Gateway
+  ab (`class_exceeded`, Audit-Zeile), und die Suche antwortet in ihrer eigenen Reihenfolge.
+  Ein gehosteter Reranker mit `public` sieht so nie interne oder vertrauliche Texte. Auch
+  der lokale Reranker beginnt wie jede Route bei `internal` (ADR 0031: Klassen darüber setzt
+  nur der Betreiber); vertrauliche Sammlungen werden erst gererankt, wenn der Betreiber
+  `papaia-rerank` im Overlay auf `confidential` hebt (`model_info.papaia_max_class`) oder
+  `PAPAIA_MODEL_MAX_CLASS` setzt.
+- **Ingester am Verbindungsregister.** Laufen `rag` und `connect` auf dem Host und führt das
+  Namensregister `svc-rag-ingest`, liegen Ingester und Register in einem eigenen internen
+  Netz; der Ingester erhält Client-Zertifikat der Plattform-PKI, CA-Datei und Adressen von
+  Register und Token-Endpunkt. Quellen können dann `${connect:<Konto>}` statt eines
+  gespeicherten Geheimnisses nennen.
 - **Text eigener Dokumente.** Lädt eine Person in Mein Bereich eine PDF- oder DOCX-Datei
   hoch, zieht der Suchserver den Text über Tika heraus (`RBAC_EXTRACT_URL`, höchstens 20 MiB
   je Datei, `RBAC_EXTRACT_MAX_BYTES`; Fidonis/papaia-me#101). Mein Bereich selbst bekommt
-  weder Extraktion noch ein neues Netz. Das wirkt erst mit der Version des Suchservers, die
-  Dateien annimmt (Fidonis/papaia#864); 0.5.3 ignoriert beide Einstellungen.
+  weder Extraktion noch ein neues Netz. Der angeheftete Suchserver 0.7.0 nimmt Dateien an
+  (Fidonis/papaia#864).
 - **Eigene Schlüssel am Modell-Gateway.** Suchserver und Ingester betten mit den
   Modulschlüsseln `papaia-rag-search` und `papaia-rag-ingest` ein, nicht mehr mit dem
   Hauptschlüssel. `papaia-ctl start` ersetzt beim ersten Start nach dem Upgrade den alten Wert
@@ -781,13 +857,14 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Austausch per Umbenennen). Ein Client darf dann nur die Wirkungen seiner Kopplung nutzen,
   `flow-engine` mit `r` also nur lesen. Der Chat steht fest mit `librechat=rwdm` in der
   Konfiguration, damit `qdrant-admin` im Chat verwalten kann; ein unbekannter Client liest
-  nur. Das wirkt erst mit der Version des Suchservers, die Fidonis/qdrant-mcp-rbac#127
-  enthält; 0.5.3 ignoriert Datei und Einstellungen, bis dahin kann ein Token von
-  `flow-engine` im Rahmen der Rechte der Person auch schreiben.
+  nur. Der festgelegte Suchserver 0.7.0 liest Datei und Einstellungen
+  (Fidonis/qdrant-mcp-rbac#127).
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
-  `ai/rag/.env` bereit, sobald sein Katalogeintrag `qdrant.ingest` deklariert ist
-  (qdrant-ingest#62); bis dahin bleibt die Datei unverändert. Die Quelle ist
+  `ai/rag/.env` bereit; sein Katalogeintrag `qdrant.ingest` steht in
+  `src/ai/rag/exposes.yaml` (Fidonis/papaia#868). Der Chat erreicht den Ingester über den
+  Server, den der Kern aus diesem Eintrag erzeugt (`mcp-qdrant-ingest`); das Chat-Fragment
+  des Profils nennt nur noch den Suchserver. Die Quelle ist
   `urn:papaia:addon:qdrant-ingest`, wie Flow sie aus dem Eintrag ableitet; eine andere
   Quelle lehnt Flow ab (Fidonis/papaia#882). Sobald der Versand gilt, tritt der Ingester
   dem internen Netz `papaia-flow-modules` bei, in dem Flows Empfänger `flow-link-in`

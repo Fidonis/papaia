@@ -207,12 +207,12 @@ def test_render_merges_the_rag_fragment_only_while_the_profile_is_active(repo_ro
     rendered = _rendered_librechat(config_dir)
 
     assert rendered["mcpServers"]["Qdrant"]["url"] == "http://qdrant-mcp:8000/mcp"
-    assert rendered["mcpServers"]["QdrantIngest"]["url"] == "http://qdrant-ingest:8300/mcp"
+    # The ingester comes from its catalog entry, not from the fragment.
+    assert "QdrantIngest" not in rendered["mcpServers"]
     assert "FirecrawlMCP" in rendered["mcpServers"], "base servers must be preserved"
     domains = rendered["mcpSettings"]["allowedDomains"]
     assert "http://mcp-firecrawl:3000" in domains
     assert "http://qdrant-mcp:8000" in domains
-    assert "http://qdrant-ingest:8300" in domains
 
 
 def test_render_drops_the_rag_servers_again_when_the_profile_is_removed(repo_root, config_dir):
@@ -652,8 +652,8 @@ def test_every_shipped_chat_model_bounds_the_prompt_cache_in_host_ram():
     chat = []
     for path in sorted((REAL_REPO / "src" / "ai" / "localai" / "models").glob("*.yaml")):
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if doc.get("embeddings"):
-            continue
+        if doc.get("embeddings") or doc.get("reranking"):
+            continue  # no chat, no prompt cache
         chat.append(path.name)
         options = doc.get("options") or []
         assert _backend_option(options, "cache_ram") == "2048", path.name
@@ -1008,7 +1008,7 @@ def test_every_shipped_model_yaml_matches_a_line_of_the_shipped_list():
         if line.lstrip("# ").startswith("https://")
     }
     yamls = sorted((localai / "models").glob("*.yaml"))
-    assert len(yamls) == len(files) == 7
+    assert len(yamls) == len(files) == 8
     for path in yamls:
         model = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert path.name == f"{model['name']}.yaml"

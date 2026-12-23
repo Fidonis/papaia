@@ -45,7 +45,7 @@ def test_the_bridge_is_hardened_and_reads_only_its_own_certificate_folder():
     assert bridge["cap_drop"] == ["ALL"]
     assert bridge["security_opt"] == ["no-new-privileges:true"]
     assert bridge["user"] == "${UID:-1000}:${GID:-1000}"
-    assert bridge["networks"] == ["papaia-net"]
+    assert bridge["networks"] == ["papaia-rag-net"]
     assert "ports" not in bridge and "environment" not in bridge
     assert bridge["volumes"] == [
         "./qdrant-mcp-tls/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro",

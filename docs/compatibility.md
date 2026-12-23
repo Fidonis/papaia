@@ -28,7 +28,7 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 | 1.12.0 | released | `>=1.12.0,<1.13.0` | 1..21 | `>=1.10.0,<1.11.0` | `>=0.2.1,<0.3.0` | `>=0.2.0,<0.3.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
 | 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
 | 1.14.0 | released | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
-| 1.15.0 | candidate | `>=1.15.0,<1.16.0` | 1..30 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
+| 1.15.0 | candidate | `>=1.15.0,<1.16.0` | 1..30 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
 `papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -172,7 +172,7 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 6 modules (3 render kit UI), kit 0.1.0, 0.3.1, 0.4.0 may be combined
+# bom: 6 modules (3 render kit UI), kit 0.4.0, 0.5.0 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
@@ -186,7 +186,7 @@ dependency. Their entries carry neither `kit` nor `kit_build`, so the check abov
 them out (6 of the 8 repos besides the kit carry a kit).
 
 The core's entry names the release in `tools/kit.lock` (the tests check it). The core
-itself vendors kit 0.4.1, the release build of kit commit `b1e050e`; the files it copies
+itself vendors kit 0.5.0, the release build of kit commit `6ca6c8a`; the files it copies
 from it (contract schemas under
 `tools/schemas/kit/`, the naming register `tools/lib/names_register.json`) are written by
 `tools/kit_snapshot.py` from the vendored release and checked in the same CI job.
@@ -196,6 +196,12 @@ of an operation or event. The core accepts and checks `widgets` in a manifest bu
 neither field into `services.json`: a module that still reads the catalog with an older kit
 refuses a catalog that carries one. Kit 0.4.0 is `visual`, so the manager, Me and the
 workplace move to it together with suite 1.14.0.
+
+Kit 0.5.0 registers the service account of the RAG ingester (`svc-rag-ingest`) and the
+audience of the manager's API (`papaia-manager-api`). It changes nothing kit UI renders,
+so the manager, Me and the workplace stay on kit 0.4.0. papaia-connect 0.2.0 vendors it
+as the core does, and the two are pinned together: a registry on an older kit refuses the
+ingester's account the core hands it.
 
 ### Verify a bill of materials
 

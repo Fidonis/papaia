@@ -222,7 +222,9 @@ def test_a_catalog_that_cannot_be_rendered_is_a_warning_after_the_sync(
 
 def test_the_search_server_reads_the_list_of_mcp_qdrant(tmp_path):
     config_dir = _install(tmp_path, "rag", [])
-    assert addon_azp.audiences(config_dir, REPO) == {"mcp-qdrant": "papaia-rag"}
+    assert addon_azp.audiences(config_dir, REPO) == {
+        "mcp-qdrant": "papaia-rag", "mcp-qdrant-ingest": "papaia-rag",
+    }
     assert addon_azp.render(config_dir, REPO) is True
     path = addon_azp.allowlist_path(config_dir, "mcp-qdrant")
     assert json.loads(path.read_text()) == {"version": 1, "audiences": {"mcp-qdrant": {}}}

@@ -101,3 +101,40 @@ entries:
       `http://` in PAPAIA_MODEL_TRUSTED_ENDPOINTS; the call fails with 502
       (`redirect_refused`). `api_base` has to name the final address of the server
       (docs/model-gateway.md, "An inference host of your own").
+  - id: core.rag-ingester-egress
+    kind: info
+    title: The RAG ingester reaches its sources through papaia-egress only
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      Qdrant, the search server, its bridge and the ingester are on the internal network
+      papaia-rag-net, without a route out of the host. The ingester reaches every source
+      through papaia-egress, with an allow list rendered from the job catalog. This also
+      applies to the sources that already exist. A source at a private address of the LAN
+      is refused until that single address is opened for papaia-rag in
+      $PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml; an ftp source in passive
+      mode needs its passive port range in RAG_INGEST_EGRESS_ALLOW; a plain-http source
+      needs https or RAG_INGEST_DIRECT_ROUTE=true. After a source is added or changed, run
+      `papaia-ctl rag egress`. `papaia-ctl doctor rag` names the catalog sources the
+      ingester cannot reach (docs/rag.md, "The ingester's way out").
+  - id: core.rag-ingester-state
+    kind: info
+    title: The state database of the RAG ingester moves forward only
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      qdrant-ingest 1.4.0 moves its state database from schema version 2 to 6; a 1.1
+      build refuses a database written by 1.4. The restore point of `papaia-ctl upgrade`
+      holds the volume qdrant-ingest-state, and `rollback` puts it back. With
+      --no-backup, back that volume up before the upgrade. The upgrade embeds no
+      document again.
+  - id: core.rag-acl-entries
+    kind: info
+    title: The search server skips ACL entries with further fields
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      qdrant-mcp-rbac 0.7.0 skips an entry of the ACL collection as malformed when it has
+      a field other than role, collection, access and doc_policy; 0.5.3 ignored such
+      fields. A skipped entry grants nothing. Check entries written by other tools before
+      the upgrade.

@@ -850,7 +850,7 @@ def test_a_removed_addon_disappears_from_the_catalog(tmp_path):
     deployed["addons"][0]["active"] = False
     (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed))
     catalog.render(config_dir, REPO, now=NOW)
-    assert list(_hashes(config_dir)) == ["qdrant.collections"]
+    assert list(_hashes(config_dir)) == ["qdrant.collections", "qdrant.ingest"]
 
 
 def test_the_web_crawler_is_listed_only_while_its_profile_is_active(tmp_path):
@@ -872,7 +872,7 @@ def test_the_web_crawler_is_listed_only_while_its_profile_is_active(tmp_path):
 
     _write_env(config_dir / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "rag"})
     catalog.render(config_dir, REPO, now=NOW)
-    assert list(_hashes(config_dir)) == ["qdrant.collections"]
+    assert list(_hashes(config_dir)) == ["qdrant.collections", "qdrant.ingest"]
 
 
 def test_the_web_crawler_declaration_passes_the_exposes_check():

@@ -131,7 +131,7 @@ exposes:
         data_class_max: confidential
         rights_check: server
       # From qdrant-mcp-rbac 0.7.0 on (search_my_collections, search_collection_by_keyword,
-      # read_document); the pinned 0.5.3 does not offer them yet.
+      # read_document).
       - name: search_my_collections
         version: 1
         title: {de: "In eigenen Sammlungen suchen", en: "Search own collections"}
@@ -243,7 +243,7 @@ exposes:
         rights_check: server
       # From qdrant-mcp-rbac 0.7.0 on: documents written as text, and the personal
       # collection of the signed-in person (`personal-<SHA-256 of sub>`), which no
-      # operation that names a collection reaches. The pinned 0.5.3 does not offer them.
+      # operation that names a collection reaches.
       - name: upsert_documents
         version: 1
         title: {de: "Dokumente schreiben", en: "Upsert documents"}
@@ -505,7 +505,7 @@ exposes:
         data_class_max: internal
         rights_check: server
         role_hint: "Collection administrators only"
-      # From qdrant-mcp-rbac 0.6.0 on; the pinned 0.5.3 does not offer it yet.
+      # From qdrant-mcp-rbac 0.7.0 on; 0.5.3 does not offer it.
       - name: set_collection_class
         version: 1
         title: {de: "Datenklasse festlegen", en: "Set data class"}
@@ -566,3 +566,222 @@ exposes:
         data_class_max: internal
         resource: {type: collection, id_field: resources}
         rights_check: server
+  # The ingester's tool server (qdrant-ingest 1.4.0, entry of its docs/catalog.md):
+  # its jobs and runs, a re-index, and the change events its documents send.
+  - id: qdrant.ingest
+    kind: mcp
+    title: {de: "Dokumentaufnahme", en: "Document ingestion"}
+    description:
+      de: "Aufnahmeaufträge und ihre Läufe einsehen, eine Neuindizierung starten und über neue, geänderte und entfernte Dokumente benachrichtigen."
+      en: "Inspect ingestion jobs and their runs, start a re-index and announce new, changed and removed documents."
+    address: {service: qdrant-ingest, port: 8300, scheme: http, path: /mcp}
+    audience: mcp-qdrant-ingest
+    identity: [person]
+    standard_operations: [describe_access, check_access]
+    operations:
+      - name: list_ingest_jobs
+        version: 1
+        title: {de: "Aufträge auflisten", en: "List jobs"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: get_ingest_job
+        version: 1
+        title: {de: "Auftrag anzeigen", en: "Show job"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [job_id]
+          properties:
+            job_id: {type: string, minLength: 1, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: trigger_reindex
+        version: 1
+        title: {de: "Neuindizierung starten", en: "Start re-index"}
+        via: tools
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [job_id]
+          properties:
+            job_id: {type: string, minLength: 1, maxLength: 64}
+            mode: {enum: [full, append, upsert, null]}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: job, id_field: job_id}
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: get_ingest_status
+        version: 1
+        title: {de: "Status anzeigen", en: "Show status"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            job_id: {type: [string, "null"], minLength: 1, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: list_ingest_runs
+        version: 1
+        title: {de: "Läufe auflisten", en: "List runs"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            job_id: {type: [string, "null"], minLength: 1, maxLength: 64}
+            limit: {type: integer}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: get_ingest_run
+        version: 1
+        title: {de: "Lauf anzeigen", en: "Show run"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [run_id]
+          properties:
+            run_id: {type: string, minLength: 1, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: list_ingest_collections
+        version: 1
+        title: {de: "Sammlungen auflisten", en: "List collections"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: reload_ingest_config
+        version: 1
+        title: {de: "Konfiguration neu laden", en: "Reload configuration"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: describe_access
+        version: 1
+        title: {de: "Eigene Rechte anzeigen", en: "Describe own access"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: check_access
+        version: 1
+        title: {de: "Rechte prüfen", en: "Check access"}
+        via: tools
+        effect: check
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [resources, right]
+          properties:
+            resources:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, id]
+                properties:
+                  type: {enum: [job, collection]}
+                  id: {type: string, minLength: 1, maxLength: 255}
+            right: {enum: [read, write, delete]}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: job, id_field: resources}
+        rights_check: server
+    events:
+      - name: document.added
+        version: 1
+        title: {de: "Dokument aufgenommen", en: "Document added"}
+        payload_schema:
+          type: object
+          additionalProperties: false
+          required: [job, collection, document_id, content_sha256, run_id]
+          properties:
+            job: {type: string, minLength: 1, maxLength: 64}
+            collection: {type: string, minLength: 1, maxLength: 128}
+            document_id: {type: string, format: uuid}
+            content_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+            run_id: {type: [string, "null"], maxLength: 64}
+        data_class_max: internal
+      - name: document.updated
+        version: 1
+        title: {de: "Dokument geändert", en: "Document updated"}
+        payload_schema:
+          type: object
+          additionalProperties: false
+          required: [job, collection, document_id, content_sha256, run_id]
+          properties:
+            job: {type: string, minLength: 1, maxLength: 64}
+            collection: {type: string, minLength: 1, maxLength: 128}
+            document_id: {type: string, format: uuid}
+            content_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+            run_id: {type: [string, "null"], maxLength: 64}
+        data_class_max: internal
+      - name: document.removed
+        version: 1
+        title: {de: "Dokument entfernt", en: "Document removed"}
+        payload_schema:
+          type: object
+          additionalProperties: false
+          required: [job, collection, document_id, content_sha256, run_id]
+          properties:
+            job: {type: string, minLength: 1, maxLength: 64}
+            collection: {type: string, minLength: 1, maxLength: 128}
+            document_id: {type: string, format: uuid}
+            content_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+            run_id: {type: [string, "null"], maxLength: 64}
+        data_class_max: internal

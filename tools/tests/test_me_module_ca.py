@@ -649,4 +649,6 @@ def test_the_bridge_is_the_service_of_the_catalog_entry():
         "service": service, "port": 8443, "scheme": "https", "path": "/mcp",
     }
     assert pki_doc["profile"] == profile
-    assert pki_doc["pki"]["services"] == [{"name": service, "server": {"dns": [service]}}]
+    assert pki_doc["pki"]["services"][0] == {"name": service, "server": {"dns": [service]}}
+    # The second entry is the ingester's client certificate for the connection registry.
+    assert all("server" not in s for s in pki_doc["pki"]["services"][1:])

@@ -10,3 +10,11 @@ pki:
     - name: qdrant-mcp-tls
       server:
         dns: [qdrant-mcp-tls]
+    # The ingester's client certificate for the connection registry, which asks every
+    # caller for one of the platform CA (mutual TLS). Issued only while the profile
+    # `connect` is on as well; lib/rag_network.py mounts the folder read-only into
+    # qdrant-ingest while the registry runs on the host and the naming register lists the
+    # ingester's service account. No `uid`: the ingester runs as the configuration's owner.
+    - name: qdrant-ingest
+      client:
+        with_profiles: [connect]

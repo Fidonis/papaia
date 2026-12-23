@@ -1,6 +1,6 @@
 {
   "format": "papaia.names-register-snapshot/1",
-  "source": {"package": "papaia-kit", "version": "0.4.1", "commit": "b1e050e5be0a98992002c3eea83ae76ba0103dfd"},
+  "source": {"package": "papaia-kit", "version": "0.5.0", "commit": "6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a"},
   "entries": [
     {"name": "flow", "kind": "audience", "owner": "papaia-flow"},
     {"name": "papaia-flow-use", "kind": "audience", "owner": "papaia-flow"},
@@ -17,6 +17,7 @@
     {"name": "papaia-audit", "kind": "audience", "owner": "papaia"},
     {"name": "papaia-people", "kind": "audience", "owner": "papaia"},
     {"name": "papaia-chat-relay", "kind": "audience", "owner": "papaia"},
+    {"name": "papaia-manager-api", "kind": "audience", "owner": "papaia-manager"},
     {"name": "mcp-paperless", "kind": "audience", "owner": "paperless-mcp-rbac"},
     {"name": "mcp-qdrant", "kind": "audience", "owner": "qdrant-mcp-rbac"},
     {"name": "mcp-qdrant-ingest", "kind": "audience", "owner": "qdrant-mcp-rbac"},
@@ -34,6 +35,7 @@
     {"name": "papaia-prefs", "kind": "client", "owner": "papaia-me"},
     {"name": "papaia-audit", "kind": "client", "owner": "papaia"},
     {"name": "papaia-people", "kind": "client", "owner": "papaia"},
+    {"name": "papaia-manager-api", "kind": "client", "owner": "papaia-manager"},
     {"name": "mcp-paperless", "kind": "client", "owner": "paperless-mcp-rbac"},
     {"name": "mcp-qdrant", "kind": "client", "owner": "qdrant-mcp-rbac"},
     {"name": "mcp-qdrant-ingest", "kind": "client", "owner": "qdrant-mcp-rbac"},
@@ -97,6 +99,7 @@
     {"name": "svc-studio-notify", "kind": "service-account", "owner": "papaia-studio"},
     {"name": "svc-papaia-lifecycle", "kind": "service-account", "owner": "papaia"},
     {"name": "svc-papaia-people", "kind": "service-account", "owner": "papaia"},
+    {"name": "svc-rag-ingest", "kind": "service-account", "owner": "papaia-rag"},
     {"name": "flow-directory", "kind": "service-account", "owner": "papaia-flow"},
     {"name": "flow-control", "kind": "service-account", "owner": "papaia-flow"},
     {"name": "papaia-replay", "kind": "service", "owner": "papaia"},
@@ -121,6 +124,7 @@
     {"name": "aud-papaia-audit", "kind": "scope", "owner": "papaia"},
     {"name": "aud-papaia-people", "kind": "scope", "owner": "papaia"},
     {"name": "aud-papaia-chat-relay", "kind": "scope", "owner": "papaia"},
+    {"name": "aud-papaia-manager-api", "kind": "scope", "owner": "papaia-manager"},
     {"name": "aud-mcp-paperless", "kind": "scope", "owner": "paperless-mcp-rbac"},
     {"name": "aud-mcp-qdrant", "kind": "scope", "owner": "qdrant-mcp-rbac"},
     {"name": "aud-mcp-qdrant-ingest", "kind": "scope", "owner": "qdrant-mcp-rbac"},
@@ -167,7 +171,7 @@
     {"name": "connections-admin", "successor": "connect-admin"}
   ],
   "exchange_scopes": {
-    "kit": "0.4.1",
+    "kit": "0.5.0",
     "prefix": "aud-",
     "scopes": [
       {"audience": "flow", "scope": "aud-flow"},
@@ -185,6 +189,7 @@
       {"audience": "papaia-audit", "scope": "aud-papaia-audit"},
       {"audience": "papaia-people", "scope": "aud-papaia-people"},
       {"audience": "papaia-chat-relay", "scope": "aud-papaia-chat-relay"},
+      {"audience": "papaia-manager-api", "scope": "aud-papaia-manager-api"},
       {"audience": "mcp-paperless", "scope": "aud-mcp-paperless"},
       {"audience": "mcp-qdrant", "scope": "aud-mcp-qdrant"},
       {"audience": "mcp-qdrant-ingest", "scope": "aud-mcp-qdrant-ingest"},

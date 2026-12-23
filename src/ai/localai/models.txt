@@ -26,6 +26,11 @@
 # https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf
 # https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q8_0.gguf
 
+# ── Reranker (docs/rag.md#reranking) ──────────────────────────────────────
+# Leave this line as it is: with PAPAIA_DEFAULT_RERANK_MODEL=bge-reranker-v2-m3 in the
+# root .env the render adds it to the rendered list (about 440 MB, runs on the CPU).
+# https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/main/bge-reranker-v2-m3-Q4_K_M.gguf
+
 # ── CPU — small, fast, runs on any hardware ────────────────────────────────
 # https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf
 # https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf

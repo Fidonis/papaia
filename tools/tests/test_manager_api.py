@@ -35,19 +35,33 @@ def registered(tmp_path, monkeypatch):
     return _registered_snapshot(tmp_path, monkeypatch)
 
 
-def _registered_snapshot(tmp_path, monkeypatch):
+def _register_without_the_audience() -> dict:
+    """The naming register of a kit without Fidonis/papaia-kit#120."""
     data = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
+    names = (AUDIENCE, f"aud-{AUDIENCE}")
+    data["entries"] = [e for e in data["entries"] if e["name"] not in names]
+    scopes = data["exchange_scopes"]["scopes"]
+    data["exchange_scopes"]["scopes"] = [s for s in scopes if s["audience"] != AUDIENCE]
+    return data
+
+
+def _use_register(tmp_path, monkeypatch, data: dict) -> Path:
+    snapshot = tmp_path / "names_register.json"
+    snapshot.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(rs, "load_register", lambda path=snapshot: _REAL_LOAD(path))
+    monkeypatch.setattr(kit_names, "_SCOPES", kit_names.load(snapshot))
+    return snapshot
+
+
+def _registered_snapshot(tmp_path, monkeypatch):
+    data = _register_without_the_audience()
     data["entries"] += [
         {"name": AUDIENCE, "kind": "audience", "owner": "papaia-manager"},
         {"name": AUDIENCE, "kind": "client", "owner": "papaia-manager"},
         {"name": f"aud-{AUDIENCE}", "kind": "scope", "owner": "papaia-manager"},
     ]
     data["exchange_scopes"]["scopes"].append({"audience": AUDIENCE, "scope": f"aud-{AUDIENCE}"})
-    snapshot = tmp_path / "names_register.json"
-    snapshot.write_text(json.dumps(data), encoding="utf-8")
-    monkeypatch.setattr(rs, "load_register", lambda path=snapshot: _REAL_LOAD(path))
-    monkeypatch.setattr(kit_names, "_SCOPES", kit_names.load(snapshot))
-    return snapshot
+    return _use_register(tmp_path, monkeypatch, data)
 
 
 def _flow(monkeypatch) -> None:
@@ -122,6 +136,7 @@ def test_without_the_register_entry_the_sync_refuses_a_pairing(tmp_path, monkeyp
     # The kit release before Fidonis/papaia-kit#120 does not list the audience: the
     # realm sync refuses a pairing with it, and the render keeps the empty list.
     _flow(monkeypatch)
+    _use_register(tmp_path, monkeypatch, _register_without_the_audience())
     config_dir = _install(tmp_path, "manager", [FLOW])
     addon_azp.render(config_dir, REPO)
     _write_pairings(config_dir, ("flow-engine", AUDIENCE, ["w"], "confirmed", TWO_PERSONS))
@@ -131,9 +146,10 @@ def test_without_the_register_entry_the_sync_refuses_a_pairing(tmp_path, monkeyp
     assert _list(config_dir) == {"version": 1, "audiences": {AUDIENCE: {}}}
 
 
-def test_without_the_register_entry_the_sync_keeps_the_empty_list(tmp_path):
-    # The realm sync of an installation with the profile `manager` and today's kit: the
-    # audience has no exchange scope yet, the list stays empty and the sync goes on.
+def test_without_the_register_entry_the_sync_keeps_the_empty_list(tmp_path, monkeypatch):
+    # The realm sync of an installation with the profile `manager` and a kit without the
+    # entry: no exchange scope, the list stays empty and the sync goes on.
+    _use_register(tmp_path, monkeypatch, _register_without_the_audience())
     config_dir = _install(tmp_path, "manager", [])
     tree = {"": {"COMPOSE_PROFILES": "manager"}}
     plan, pairings = rs.installation_plan(tree, config_dir, REPO)

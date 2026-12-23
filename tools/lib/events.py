@@ -50,7 +50,8 @@ same rule as for an add-on: the receiver derives the link from the entry and acc
 structured CloudEvent only with that source (CORE-P09 of Fidonis/papaia-flow#70,
 Fidonis/papaia#882). A core send counts only while its profile is on for the installation
 and the profile's `exposes.yaml` declares the entry with `events`; until then nothing is
-rendered for it.
+rendered for it. While nobody receives its events, the profile's env file
+gets no new key.
 """
 
 from __future__ import annotations
@@ -128,9 +129,8 @@ class CoreSend:
 
 
 # The ingester of the profile rag reports the documents it adds, changes and removes
-# (`document.added@1`, `document.updated@1`, `document.removed@1`) from the release after
-# 1.1.3 on. Its catalog entry `qdrant.ingest` is declared once the ingester has a tool
-# server of its own (qdrant-ingest#62, Fidonis/papaia#868); until then this send is idle.
+# (`document.added@1`, `document.updated@1`, `document.removed@1`), declared in its catalog
+# entry `qdrant.ingest` (src/ai/rag/exposes.yaml, Fidonis/papaia#868).
 CORE_SENDS: dict[str, CoreSend] = {
     "rag": CoreSend(
         Send("core:rag", "qdrant.ingest", "QI_EVENTS_TARGET_URL", "QI_EVENTS_SECRET"),
@@ -825,8 +825,15 @@ def render(
         if path.is_file():
             update_env(path, values, drop_prefix=idle_prefixes.get(name))
     changed: list[str] = []
+    delivered = {delivery.provider for delivery in deliveries}
     for name, values in sorted(provider_values.items()):
-        if update_env(_bundle_env(config_dir, name), values):
+        path = _bundle_env(config_dir, name)
+        if _core(name) is not None and name not in delivered:
+            # Nobody receives: the profile's env file gets no new key, only what was
+            # rendered into it is emptied.
+            present = common.parse_env_file(path) if path.is_file() else {}
+            values = {key: value for key, value in values.items() if key in present}
+        if values and update_env(path, values):
             changed.append(name)
     prefixes = {r.addon: r.secret_env_prefix for r in receives}
     for name, values in sorted(consumer_values.items()):

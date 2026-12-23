@@ -140,13 +140,14 @@ suites:
     addon_api:
       min: 1
       current: 30
-    # Planned versions: those of 1.14.0, until a module of the suite moves.
+    # The RAG expansion (Fidonis/papaia#864, #868): the manager with rag.uploads, Me with
+    # personal documents and papaia-connect with the service accounts of the register.
     versions:
-      manager: ">=1.12.0,<1.13.0"
-      papaia-me: ">=0.3.0,<0.4.0"
+      manager: ">=1.13.0,<1.14.0"
+      papaia-me: ">=0.4.0,<0.5.0"
       papaia-work: ">=0.4.0,<0.5.0"
       paperless: ">=3.0.0,<4.0.0"
-      papaia-connect: ">=0.1.0,<0.2.0"
+      papaia-connect: ">=0.2.0,<0.3.0"
       qdrant: ">=3.0.0,<4.0.0"
       qdrant-connect: ">=3.0.0,<4.0.0"
       espocrm: ">=0.1.0,<0.2.0"

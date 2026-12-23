@@ -122,7 +122,7 @@ def test_qdrant_next_to_the_rag_profile_is_refused_on_install_and_start(tmp_path
     _unchanged_after(config_dir, start)
     assert "service name 'qdrant' is used by the core and qdrant" in _err(capsys)
     services = json.loads((config_dir / "platform" / "services.json").read_text())["services"]
-    assert [s["provider"] for s in services if s["id"].startswith("qdrant")] == ["core:rag"]
+    assert {s["provider"] for s in services if s["id"].startswith("qdrant")} == {"core:rag"}
 
 
 def test_the_catalog_of_a_valid_installation_has_no_duplicates(tmp_path):
