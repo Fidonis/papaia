@@ -33,8 +33,8 @@ BUMPED = {
         "@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3"
     ),
     ("ai/rag", "qdrant"): (
-        "qdrant/qdrant:v1.20.3"
-        "@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649"
+        "qdrant/qdrant:v1.20.4"
+        "@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439"
     ),
     ("ai/rag", "qdrant-ingest"): (
         "ghcr.io/fidonis/qdrant-ingest:1.1.3"
@@ -45,8 +45,8 @@ BUMPED = {
         "@sha256:b99f19c4fd76237dafe7d22f719b9bddfa9a449da687c597a41e2f6d9a595418"
     ),
     ("services/firecrawl", "firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl:2.11.952"
-        "@sha256:2c267242bf05dbdaed58f8daac537c9da136c0650e6df4121082dd776d2f5fba"
+        "ghcr.io/firecrawl/firecrawl:2.11.987"
+        "@sha256:5ea949a60c33ac44b646cb620c8a28ba8a24262b2afc86abce5c81cbe81bce1c"
     ),
 }
 
