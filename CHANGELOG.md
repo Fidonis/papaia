@@ -104,7 +104,19 @@ papaia-flow, papaia-assist) are still no part of the suite.
   clients and service accounts of the module from the realm; `papaia-ctl addon forget <name>`
   releases the name. Without a terminal the realm roles of the module stay unless
   `--delete-roles` is given.
-- `upgrade` shows these points and the further ones of `changes/1.15.0.yaml` and asks you to
+- **A model server declared with `http://` must not redirect.** `papaia-egress` does not pass
+  on a redirect of such a host; the call fails with 502 (`redirect_refused`). `api_base` has to
+  name the final address of the server.
+- **The state database of the RAG ingester moves forward only.** qdrant-ingest 1.4.0 moves it
+  from schema version 2 to 6, and a 1.1 build refuses a database written by 1.4. The restore
+  point of `papaia-ctl upgrade` holds the volume `qdrant-ingest-state` and `rollback` puts it
+  back; with `--no-backup`, back that volume up before the upgrade. No document is embedded
+  again.
+- **The search server skips ACL entries with further fields.** qdrant-mcp-rbac 0.7.0 skips an
+  entry of the ACL collection as malformed when it has a field other than `role`, `collection`,
+  `access` and `doc_policy`; 0.5.3 ignored such fields. A skipped entry grants nothing: check
+  entries written by other tools before the upgrade.
+- `upgrade` shows the notes of `changes/1.15.0.yaml` and asks you to
   acknowledge them.
 
 ### Security
