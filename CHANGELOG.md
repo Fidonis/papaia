@@ -150,7 +150,7 @@ papaia-flow, papaia-assist) are still no part of the suite.
   papaia-work-web 0.5.0, papaia-connect 0.2.0, qdrant-mcp-rbac 0.7.0 and qdrant-ingest 1.4.0 are
   pinned by digest. The manager, Me and the workplace vendor papaia-kit 0.4.0, the core and
   papaia-connect 0.5.0.
-- Third-party images: LiteLLM 1.114.2, Firecrawl 2.11.984 and its MCP server, Qdrant 1.20.4,
+- Third-party images: LiteLLM 1.114.2, Firecrawl 2.11.987 and its MCP server 3.47.0, Qdrant 1.20.4,
   Apache Tika 4.3.0, the rebuilt `postgres:16.16-trixie` for the database of the model gateway,
   and new docling-serve 1.40.0 (profile `rag-docling`).
 - The bill of materials also keeps the images that installed add-ons still run while the core is
