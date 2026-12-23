@@ -21,5 +21,7 @@ cmd_catalog_attached() {
     # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    # `list` only reads.
+    [ "$action" = list ] || _complete_name_restore || exit 2
     py_cli "catalog-$action" ${args[@]+"${args[@]}"}
 }

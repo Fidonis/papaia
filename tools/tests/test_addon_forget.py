@@ -241,7 +241,7 @@ def test_declared_and_referred_names() -> None:
         {
             "audience": "mcp-acme",
             "roles": [{"name": "acme-user"}, {"name": "Not A Name"}],
-            "visible_for_roles": ["espocrm-user"],
+            "ui": [{"visible_for_roles": ["espocrm-user"]}, "not a surface"],
             "service_accounts": [{"id": "svc-acme-sync", "roles": ["prefs-read"]}],
         },
         "not an entry",
@@ -1088,6 +1088,178 @@ def test_a_restore_without_the_configuration_leaves_the_names_alone(tmp_path: Pa
     assert not any("names-restore" in c for c in calls)
 
 
+# ─── what others and the operator still need ─────────────────────────────
+
+
+def _pairings(world: World, *rows: tuple[str, str, str]) -> None:
+    security = world.config / "security"
+    security.mkdir(exist_ok=True)
+    pairings = [
+        {"client": c, "audience": a, "effects": ["read"], "state": "confirmed", "roles": [r]}
+        for c, a, r in rows
+    ]
+    document = {"format": realm_sync.PAIRINGS_FORMAT, "pairings": pairings}
+    (security / "pairings.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+
+
+def _taken_away(world: World, name: str) -> int:
+    world.review(name)
+    world.uninstall(name)
+    world.synced(name)
+    return world.settle(name, delete=True)
+
+
+def test_a_role_another_addon_shows_its_pages_to_stays(world: World) -> None:
+    _acme(world)
+    surface = {"visible_for_roles": ["acme-crm-user"]}
+    world.install("zeta", {"id": "z", "ui": [surface]}, active=False)
+
+    assert _taken_away(world, "acme-crm") == 0
+
+    assert sorted(world.realm.roles) == ["acme-crm-user"]
+
+
+def test_a_role_a_core_profile_shows_its_pages_to_stays(world: World) -> None:
+    (world.config / ".env").write_text("COMPOSE_PROFILES=work\n", encoding="utf-8")
+    declarations = world.repo / "src" / "infra" / "work" / "exposes.yaml"
+    declarations.parent.mkdir(parents=True)
+    entry = {"ui": [{"visible_for_roles": ["acme-crm-user"]}]}
+    declarations.write_text(yaml.safe_dump({"exposes": [entry]}), encoding="utf-8")
+    _acme(world)
+
+    needed = af.others(world.config, world.repo, "acme-crm")
+
+    assert needed.roles == {"acme-crm-user": "the core profile work"}
+
+
+@pytest.mark.parametrize("manifest", ["", "name: zeta\nexposes: {}\n"])
+def test_a_manifest_that_says_nothing_stops_every_deletion(
+    world: World, manifest: str
+) -> None:
+    _acme(world)
+    world.install("zeta", _exposes())
+    (world.tmp / "addons" / "zeta" / "papaia-app.yaml").write_text(manifest, encoding="utf-8")
+
+    assert af.others(world.config, world.repo, "acme-crm").unreadable
+
+
+def test_a_role_a_pairing_of_others_names_stays(world: World) -> None:
+    _acme(world)
+    _pairings(
+        world,
+        ("librechat", "mcp-qdrant", "acme-crm-user"),
+        # A pairing of the add-on itself goes with it and keeps nothing.
+        ("librechat", "mcp-acme-crm", "acme-crm-admin"),
+    )
+
+    assert _taken_away(world, "acme-crm") == 0
+
+    assert sorted(world.realm.roles) == ["acme-crm-user"]
+
+
+def test_unreadable_pairings_stop_every_deletion(world: World) -> None:
+    _acme(world)
+    (world.config / "security").mkdir(exist_ok=True)
+    (world.config / "security" / "pairings.yaml").write_text("pairings: 3\n", encoding="utf-8")
+
+    assert af.others(world.config, world.repo, "acme-crm").unreadable
+
+
+def test_an_uninstall_that_was_cut_off_is_confirmed_again(world: World) -> None:
+    entry = _exposes("acme-user")
+    world.install("acme", entry)
+    checkout = world.tmp / "addons" / "acme"
+    manifest = {
+        "name": "acme",
+        "requires": {"addon_api": [addon_names.CONTRACT_GENERATION]},
+        "exposes": [entry],
+    }
+    (checkout / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    def check() -> addon_names.Review:
+        return addon_names.review(world.config, world.repo, "acme", checkout, manifest)
+
+    offer = check().offer
+    with addon_names.writing(world.config, required=True) as writer:
+        writer.record(offer, offer.confirmation, "install")
+    assert check().confirmed
+
+    # The deployment entry is gone, the run ended before the realm was dealt with.
+    world.uninstall("acme")
+
+    assert check().required
+
+
+def test_an_addon_without_a_readable_manifest_is_not_passed_over(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    _acme(world)
+    (world.tmp / "addons" / "acme-crm" / "papaia-app.yaml").unlink()
+
+    assert world.review("acme-crm") == af.CONFIRM
+
+    captured = capsys.readouterr()
+    assert "acme-crm-admin" in captured.out
+    assert "which clients" in captured.err
+    world.uninstall("acme-crm")
+    # Nothing tells where it came from, so no source counts as the same one.
+    assert name_layers.is_weak(world.tombstone("acme-crm").identity)
+
+
+def test_what_stays_is_named_when_the_review_could_not_list(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    _acme(world)
+    world.realm.add("acme-crm-admin", "acme-crm", managed=False)
+    world.realm.down = True
+    assert world.review("acme-crm") == af.UNLISTED
+    world.uninstall("acme-crm")
+    world.synced("acme-crm")
+    world.realm.down = False
+    capsys.readouterr()
+
+    world.settle("acme-crm", delete=False)
+
+    assert "acme-crm-admin stays: not marked" in capsys.readouterr().out
+
+
+def test_forget_leaves_a_foreign_audience_and_account_alone(world: World) -> None:
+    """A manifest may name what the register gives to another module; the sync ignores it,
+    and `forget` removes nothing of it."""
+    world.install("acme", _exposes(audience="mcp-qdrant", accounts=("svc-flow-events",)))
+    azp = world.config / "security" / "addon-azp" / "mcp-qdrant"
+    azp.mkdir(parents=True)
+    keys = world.config / "security" / "service-accounts" / "svc-flow-events"
+    keys.mkdir(parents=True)
+    world.uninstall("acme")
+
+    assert world.forget("acme", apply=True) == af.DONE
+
+    assert azp.is_dir() and keys.is_dir()
+
+
+@pytest.mark.parametrize("left", ["acme-crm", "acme-crm-ui", "mcp-acme-crm-admin"])
+def test_forget_refuses_while_the_realm_holds_an_unmarked_client_of_the_name(
+    world: World, capsys: pytest.CaptureFixture, left: str
+) -> None:
+    _uninstalled_acme(world)
+    world.realm.imported(left)
+
+    assert world.forget("acme-crm", apply=True) == af.REFUSED
+
+    assert left in capsys.readouterr().err
+    assert not world.tombstone("acme-crm").lifted
+    assert world.realm.client_ids() == [left]
+
+
+def test_forget_passes_over_clients_of_other_names(world: World) -> None:
+    _uninstalled_acme(world)
+    world.install("acme-crm-web", _exposes())
+    world.realm.imported("acme-crm2", "acme-crm-web-ui", "librechat", "mcp-qdrant-ingest")
+
+    assert world.forget("acme-crm", apply=True) == af.DONE
+
+
 # ─── the shell ───────────────────────────────────────────────────────────
 
 _HARNESS = """
@@ -1230,6 +1402,35 @@ def test_forget_needs_a_confirmation(
 
     assert done.returncode == status, done.stderr
     assert any("addon-forget" in c and "--apply" in c for c in calls) is applied
+
+
+@needs_bash
+def test_purge_data_of_an_uninstalled_addon_is_not_passed_over(tmp_path: Path) -> None:
+    done, _ = _shell(tmp_path, "cmd_addon_uninstall importer --purge-data", LEFTOVER="10")
+
+    assert done.returncode == 0, done.stderr
+    assert "--purge-data" in done.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cmd_addon_install importer --path=/nowhere",
+        "cmd_addon_forget importer -y",
+        'source "@SH@/catalog.sh"; cmd_catalog_attached add /nowhere',
+    ],
+)
+def test_a_cut_off_restore_is_completed_before_names_are_taken(
+    tmp_path: Path, command: str
+) -> None:
+    copy = tmp_path / "config" / "state" / "names-restore"
+    copy.mkdir(parents=True)
+    (copy / "names-tombstones.json").write_text("{}", encoding="utf-8")
+
+    _, calls = _shell(tmp_path, command.replace("@SH@", SH.as_posix()))
+
+    assert calls and calls[0] == "py_cli names-restore-merge"
 
 
 def test_the_commands_are_wired(tmp_path: Path) -> None:

@@ -10,14 +10,17 @@ releases the name once the realm holds nothing of the module any more.
 Deleting a role removes every assignment of it and cannot be undone. A role is therefore
 deleted only when all of this holds: the core marked it (`papaia.managed`), it was created
 for this module (`papaia.owner`), it is no platform role, the platform register does not
-give it to another module, and no other installed add-on or core profile declares or refers
-to it. What others need is read from every entry of deployment.yaml, switched off ones
-included; if one of them cannot be read, nothing is deleted here.
+give it to another module, no other installed add-on or core profile declares or refers to
+it (the `visible_for_roles` of their `ui` surfaces included), and no pairing of others names
+it. What others need is read from every entry of deployment.yaml, switched off ones
+included; if one of them or the pairings cannot be read, nothing is deleted here.
 
 An imported client carries no mark of the core. It is removed only when the module's export
 lists it under `client_secrets`, its name is the module's own (or the register gives it to
 the module), it is no client of the platform and no other installed add-on brings or serves
 it. Until the realm no longer holds it, it is listed in security/addon-clients.json.
+`forget` also refuses while the realm holds a client without a mark of the core that carries
+the name.
 
 Files are read where papaia-ctl runs. Keycloak is asked by the admin step
 `addon-roles-step`, which runs in the one-shot container where the host cannot reach the
@@ -151,12 +154,14 @@ def declared(exposes: object) -> Names:
 
 def referred(exposes: object) -> frozenset[str]:
     """The roles an `exposes` list refers to without declaring them: `visible_for_roles`
-    and the roles of its service accounts."""
+    of its `ui` surfaces and the roles of its service accounts."""
     found: set[str] = set()
     for entry in exposes if isinstance(exposes, list) else []:
         if not isinstance(entry, dict):
             continue
-        found |= _recordable(entry.get("visible_for_roles"))
+        for surface in entry.get("ui") or []:
+            if isinstance(surface, dict):
+                found |= _recordable(surface.get("visible_for_roles"))
         for account in entry.get("service_accounts") or []:
             if isinstance(account, dict):
                 found |= _recordable(account.get("roles"))
@@ -327,6 +332,11 @@ def others(config_dir: Path, repo_root: Path, module: str) -> Others:
     entries.pop(module, None)
     for name, entry in sorted(entries.items()):
         manifest, reason = manifest_of(entry, repo_root)
+        exposes = (manifest or {}).get("exposes")
+        if manifest is not None and (
+            not manifest or (exposes is not None and not isinstance(exposes, list))
+        ):
+            manifest, reason = None, "its manifest declares nothing that can be read"
         if manifest is None:
             unreadable.append(f"add-on {name}: {reason}")
             continue
@@ -361,9 +371,60 @@ def others(config_dir: Path, repo_root: Path, module: str) -> Others:
             kinds[row.kind].setdefault(row.name, row.owner)
     for name, owner in (audiences | accounts).items():
         clients.setdefault(name, owner)
+    try:
+        paired = _paired_roles(config_dir, repo_root, module)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as exc:
+        unreadable.append(f"the pairings in security/pairings.yaml: {exc}")
+    else:
+        for name, pairing in paired.items():
+            roles.setdefault(name, pairing)
     return Others(
         roles, accounts, audiences, tuple(unreadable), clients, tuple(unreadable_clients)
     )
+
+
+def _paired_roles(config_dir: Path, repo_root: Path, module: str) -> dict[str, str]:
+    """role -> the pairing that names it (ADR 0040), for the pairings of others: one whose
+    client or audience is the module's own goes with it. ValueError for a file that is no
+    pairing list."""
+    path = realm_sync.pairings_path(config_dir)
+    if not path.is_file():
+        return {}
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    rows = document.get("pairings") if isinstance(document, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("no list of pairings")
+    named = [row for row in rows if row.get("roles")]
+    if not named:
+        return {}
+    entry = _installed_entries(config_dir).get(module)
+    manifest = manifest_of(entry, repo_root)[0] if entry else None
+    register = realm_sync.load_register()
+    audiences = {
+        a
+        for a in own_names(config_dir, repo_root, module, manifest).audiences
+        if not _of_another(register, "audience", a, module)
+    }
+    modules = client_bounds.bounds(repo_root, [*_installed_entries(config_dir), module]).modules
+    found: dict[str, str] = {}
+    for row in named:
+        client, audience = str(row.get("client")), str(row.get("audience"))
+        if audience in audiences or client_bounds.owning_module(client, modules) == module:
+            continue
+        for role in _recordable(row["roles"]):
+            found.setdefault(role, f"the pairing {client} -> {audience}")
+    return found
+
+
+def _of_another(register: realm_sync.Register, kind: str, name: str, module: str) -> bool:
+    """The platform register gives the audience or service account `name` to a module that
+    `module` neither is nor serves; a manifest that names it gets nothing of it."""
+    entry = (
+        register.audience(name) if kind == "audience" else register.service_accounts.get(name)
+    )
+    if entry is None or entry.declared_by(module):
+        return False
+    return module not in realm_sync.AUDIENCE_ADDONS.get(name, ())
 
 
 def own_names(config_dir: Path, repo_root: Path, module: str, manifest: dict | None) -> Names:
@@ -392,9 +453,12 @@ def own_names(config_dir: Path, repo_root: Path, module: str, manifest: dict | N
     return names
 
 
-def identity_of(config_dir: Path, repo_root: Path, module: str, names: Names) -> str:
+def identity_of(
+    config_dir: Path, repo_root: Path, module: str, names: Names, *, unknown: bool = False
+) -> str:
     """The identity `module` was installed from: as recorded, and without a record judged by
-    its names (all platform names: the platform, anything else: an unknown directory)."""
+    its names (all platform names: the platform, anything else: an unknown directory).
+    `unknown`: there is no manifest to judge by, so it counts as an unknown directory."""
     record = provenance(config_dir).get(module)
     if record:
         return record.identity
@@ -403,7 +467,7 @@ def identity_of(config_dir: Path, repo_root: Path, module: str, names: Names) ->
         return rows[0].catalog
     known = name_layers.platform().kinds
     own = any(n not in known for n in names.roles | names.service_accounts | names.audiences)
-    return name_layers.install_identity(own_names=own)
+    return name_layers.install_identity(own_names=own or unknown)
 
 
 def keep_reason(
@@ -557,10 +621,18 @@ def _listing(
         elif _attribute(client, realm_sync.OWNER) != owner:
             foreign[client_id] = "the core manages it for another module"
         # A managed client of this module is the realm sync's to remove.
+    stems = (module, f"mcp-{module}")
+    unmarked = sorted(
+        client_id
+        for client_id, client in by_id.items()
+        if not realm_sync._is_managed(client)
+        and any(client_id == s or client_id.startswith(f"{s}-") for s in stems)
+    )
     return {
         "delete": delete,
         "keep": keep,
         "clients": clients,
+        "unmarked": unmarked,
         "exports": found,
         "exports_kept": foreign,
     }
@@ -588,6 +660,7 @@ def _delete(call, config_dir: Path, listing: dict, shown: set[str]) -> dict:
         "clients_deleted": [],
         "clients_failed": {},
         "exports_kept": listing["exports_kept"],
+        "keep": listing["keep"],
     }
     if not targets and not listing["exports"]:
         return result
@@ -720,7 +793,7 @@ def review(
     listed now, so nobody can confirm them; REFUSED: a state file cannot be used."""
     try:
         entry = _installed_entries(config_dir).get(module)
-        manifest = manifest_of(entry, repo_root)[0] if entry else None
+        manifest, reason = manifest_of(entry, repo_root) if entry else (None, None)
         names = own_names(config_dir, repo_root, module, manifest)
         needed = others(config_dir, repo_root, module)
         if entry:
@@ -732,6 +805,11 @@ def review(
     except STATE_ERRORS as exc:
         print(f"ERROR: addon '{module}': {exc}. Nothing was uninstalled.", file=sys.stderr)
         return REFUSED
+    if entry and manifest is None:
+        _warn(
+            f"the manifest of '{module}' cannot be read ({reason}), so which clients were "
+            "imported from it is not known; delete them in Keycloak if nothing else uses them"
+        )
     external = _external(config_dir)
     if not external:
         if gone:
@@ -749,7 +827,7 @@ def review(
             _warn(f"the export {path} cannot be read; its client is not removed")
     # An installed add-on that never declared anything has no roles to look for. Once it is
     # gone the realm is always asked: a role it dropped earlier is only known there.
-    if entry and not names.roles and not gone and not (manifest or {}).get("exposes"):
+    if manifest is not None and not names.roles and not gone and not manifest.get("exposes"):
         # An empty list, so that `settle` does not ask Keycloak either.
         plan_file.write_text(json.dumps({"roles": []}), encoding="utf-8")
         return DONE
@@ -790,7 +868,7 @@ def hold(
     entry goes; its roles count as waiting until `settle` saw them deleted or kept."""
     names = own_names(config_dir, repo_root, module, manifest)
     needed = others(config_dir, repo_root, module)
-    identity = identity_of(config_dir, repo_root, module, names)
+    identity = identity_of(config_dir, repo_root, module, names, unknown=manifest is None)
     # Recorded before the add-on's files may go; `settle` removes them.
     entry = _installed_entries(config_dir).get(module)
     if entry and not _external(config_dir):
@@ -898,6 +976,9 @@ def settle(
                         exports=[] if blocked else gone,
                     ),
                 )
+                if shown is None:
+                    # Nobody saw them before the uninstall.
+                    _show(module, {"delete": [], "keep": result["keep"]}, people)
                 for name in result["deleted"]:
                     print(f"Realm role deleted: {name}")
                 for name, why in sorted(result["failed"].items()):
@@ -994,8 +1075,11 @@ def _leftovers(config_dir: Path, module: str, held: name_layers.Tombstone, neede
     bundle = config_dir / "addons" / module
     if bundle.is_dir() and not bundle.is_symlink():
         found.append(("settings and generated secrets", bundle))
+    register = realm_sync.load_register()
     for audience in held.audiences:
         if audience in needed.audiences or audience in addon_azp.OWN_FOLDERS:
+            continue
+        if _of_another(register, "audience", audience, module):
             continue
         folder = addon_azp.allowlist_path(config_dir, audience).parent
         if folder.is_dir() and not folder.is_symlink():
@@ -1003,6 +1087,8 @@ def _leftovers(config_dir: Path, module: str, held: name_layers.Tombstone, neede
     keys = realm_sync.keystore(config_dir)
     for account in held.service_accounts:
         if account in needed.service_accounts:
+            continue
+        if _of_another(register, "service-account", account, module):
             continue
         try:
             folder = keys.folder(account)
@@ -1062,6 +1148,15 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
                 f"the realm still holds its client(s) {', '.join(sorted(listing['exports']))}; "
                 f"run 'papaia-ctl addon uninstall {module}' first"
             )
+        try:
+            left = split_clients(config_dir, repo_root, module, listing["unmarked"], needed)[0]
+        except STATE_ERRORS as exc:
+            return refuse(str(exc))
+        if left:
+            return refuse(
+                f"the realm still holds the client(s) {', '.join(left)}, which carry its name; "
+                "delete them in Keycloak, then run this again"
+            )
         roles = [u["name"] for u in listing["delete"]]
         if roles:
             return refuse(
@@ -1078,7 +1173,12 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
             for name, reason in sorted(listing["keep"].items()):
                 print(f"Realm role {name} stays: {reason}")
 
-    accounts = frozenset(held.service_accounts) - set(needed.service_accounts)
+    register = realm_sync.load_register()
+    accounts = frozenset(
+        a
+        for a in set(held.service_accounts) - set(needed.service_accounts)
+        if not _of_another(register, "service-account", a, module)
+    )
     if problem := connect_refusal(config_dir, repo_root, accounts):
         return refuse(problem)
 

@@ -820,8 +820,12 @@ def review(
         except NamesError:
             if o.restricted:
                 raise
-    confirmed = recorded is not None and recorded.confirmation == o.confirmation
     installed = _installed_modules(config_dir)
+    # An uninstall that was cut off leaves its records behind; they confirm nothing.
+    uninstalled = module not in installed and module in held_modules(records)
+    confirmed = (
+        not uninstalled and recorded is not None and recorded.confirmation == o.confirmation
+    )
     exports = client_bounds.export_refusals(
         addon_path, manifest, module,
         client_bounds.bounds(repo_root, [*installed, *held_modules(records)]),

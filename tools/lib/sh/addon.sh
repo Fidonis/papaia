@@ -46,6 +46,14 @@ _addon_core_project() {
     printf '%s\n' "${value:-papaia}"
 }
 
+# A restore that was cut off before it merged the held add-on names left them in state/
+# (lib/addon_forget.py). They are merged before anything takes or releases a name; `start`
+# does the same (lib/sh/lifecycle.sh).
+_complete_name_restore() {
+    [ -f "$CONFIG_DIR/state/names-restore/names-tombstones.json" ] || return 0
+    py_cli names-restore-merge
+}
+
 cmd_addon_install() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" addon_path="" addon_version="" force=0
     local node="" insecure_images=0 accept_unlisted=0
@@ -83,6 +91,7 @@ cmd_addon_install() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    _complete_name_restore || exit 2
     if [ -n "$catalog" ]; then
         addon_path="$(py_cli addon-catalog-path --name="$addon_name" --catalog="$catalog" | tr -d '\r')" || exit 2
     fi
@@ -1687,7 +1696,12 @@ cmd_addon_uninstall() {
     py_cli addon-leftover --name="$addon_name" || leftover=$?
     case "$leftover" in
         0) ;;
-        10) _addon_uninstall_leftover "$addon_name" "$delete_roles"; return ;;
+        10)
+            if [ "$purge_data" -eq 1 ]; then
+                warn "$addon_name is uninstalled already: --purge-data does nothing now. Its volumes stay,"
+                warn "and 'papaia-ctl addon forget $addon_name' removes its settings."
+            fi
+            _addon_uninstall_leftover "$addon_name" "$delete_roles"; return ;;
         *) exit "$leftover" ;;
     esac
     local addon_path
@@ -1810,6 +1824,7 @@ cmd_addon_forget() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    _complete_name_restore || exit 2
     py_cli join-stack-network || true
     local rc=0
     py_cli addon-forget --name="$addon_name" || rc=$?
