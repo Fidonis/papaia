@@ -4,16 +4,22 @@ its secrets, the switch the gateway reads, and the chat's configuration."""
 from __future__ import annotations
 
 import copy
+import json
 import re
 import stat
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-from lib import audit, compat, memory_profile, realm_sync, resolve
+from lib import audit, compat, me_area, memory_profile, model_gateway, realm_sync, resolve
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "src" / "infra" / "memory"))
+
+from papaia_memory.settings import Settings, SettingsFile  # noqa: E402
+
 COMPOSE = yaml.safe_load(
     (REPO / "src/infra/memory/docker-compose.yml").read_text(encoding="utf-8"))
 GATEWAY = yaml.safe_load(
@@ -55,6 +61,83 @@ def test_without_the_profile_only_the_empty_folder_exists(tmp_path):
     memory_profile.ensure_files(tmp_path, OFF)
     assert [p.relative_to(tmp_path).as_posix() for p in sorted(tmp_path.rglob("*"))] == [
         "infra", "infra/memory", "infra/memory/gateway"]
+
+
+def test_nobody_else_on_the_host_reaches_the_files(tmp_path):
+    memory_profile.ensure_files(tmp_path, ON)
+    # The files are readable for the users of the containers, the folder above is not.
+    assert _mode(tmp_path / memory_profile.MODULE_DIR) == 0o700
+    assert _mode(tmp_path / memory_profile.SETTINGS_FILE) == 0o644
+
+
+# ── The switches of the installation ──────────────────────────────────────
+
+
+def _settings(config: Path) -> dict:
+    return json.loads((config / memory_profile.SETTINGS_FILE).read_text())
+
+
+def test_the_switches_reach_the_service_in_the_form_it_reads(tmp_path):
+    memory_profile.ensure_files(tmp_path, ON, four_eyes=False)
+    service = SettingsFile(tmp_path / memory_profile.SETTINGS_FILE)
+    assert service() == Settings(True, True, True, True, False)
+    overlay = tmp_path / memory_profile.OVERLAY
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text("learning: false\n")
+    memory_profile.write_settings(tmp_path, four_eyes=True)
+    assert service() == Settings(True, True, True, False, True)
+
+
+@pytest.mark.parametrize("content", ["learning: maybe", "learn: false", "- learning", "a: [", "5"])
+def test_a_broken_overlay_stops_and_does_not_switch_the_memory_back_on(tmp_path, content):
+    memory_profile.ensure_files(tmp_path, ON)
+    overlay = tmp_path / memory_profile.OVERLAY
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(content)
+    with pytest.raises(memory_profile.MemoryProfileError):
+        memory_profile.ensure_files(tmp_path, ON)
+
+
+# ── The realm ─────────────────────────────────────────────────────────────
+
+
+def test_the_groups_never_travel_in_the_token_of_the_chat():
+    realm = json.loads((REPO / "src/infra/keycloak/realm-import/papaia-realm.json.template")
+                       .read_text(encoding="utf-8"))
+    chat = next(c for c in realm["clients"] if c["clientId"] == "librechat")
+    [groups] = [m for m in chat["protocolMappers"]
+                if m["config"].get("claim.name") == memory_profile.GROUPS_CLAIM]
+    assert groups["config"] == memory_profile.groups_mapper(access=False)["config"]
+    assert groups["config"]["access.token.claim"] == groups["config"]["id.token.claim"] == "false"
+    # The scope of papaia-memory alone carries them, and no other exchange scope does.
+    def claims(audience: str) -> list:
+        return [m["config"].get("claim.name") for m in realm_sync._exchange_mappers(audience)]
+
+    assert memory_profile.GROUPS_CLAIM in claims("papaia-memory")
+    assert memory_profile.GROUPS_CLAIM not in claims("papaia-prefs")
+
+
+def test_me_and_the_manager_may_exchange_while_the_profile_is_on():
+    def pairs(profiles: str) -> set:
+        return {(p.client, p.audience, p.effects)
+                for p in me_area.platform_pairings({"": {"COMPOSE_PROFILES": profiles}})
+                if p.audience == "papaia-memory"}
+
+    assert pairs("me,memory") == {("papaia-me", "papaia-memory", ("x",)),
+                                  ("papaia-manager", "papaia-memory", ("x",))}
+    assert pairs("me") == set()
+
+
+def test_the_model_key_lies_in_a_file_and_in_no_env(tmp_path):
+    memory_profile.ensure_files(tmp_path, ON)
+    module = memory_profile.MODULE
+    assert model_gateway._current_key(tmp_path, module) is None
+    model_gateway._write_key(tmp_path, module, "sk-test")
+    assert model_gateway._current_key(tmp_path, module) == "sk-test"
+    assert (tmp_path / memory_profile.MODEL_KEY_FILE).read_text() == "sk-test"
+    assert [p for p in tmp_path.rglob(".env")] == []
+    model_gateway._write_key(tmp_path, module, None)
+    assert model_gateway._current_key(tmp_path, module) is None
 
 
 @pytest.mark.parametrize("content", ["", "short", "g" * 64, "a" * 64 + "\n"])

@@ -1,0 +1,68 @@
+# Declaration of the core profile `memory` (docs/adr/0050) in the form the realm sync and
+# the platform catalog read for add-ons. `tools/lib/realm_sync.py` (CORE_PROFILE_MODULES)
+# reads it while the profile is on; the module papaia-memory then owns its bearer client,
+# the audience `papaia-memory` and the role `memory-editor`.
+#
+# Two clients exchange a person's token for it, both set by the realm sync itself
+# (tools/lib/memory_profile.py): `papaia-me` for her own memory and her teams, and
+# `papaia-manager` for the entries of the company and of teams. The model gateway does not
+# exchange: it hands on the token the chat sent along, with a key of its own.
+exposes:
+  - id: memory.me
+    kind: me
+    title: {de: "Gedächtnis", en: "Memory"}
+    address: {service: papaia-memory, port: 8080, scheme: http, path: /api/me}
+    audience: papaia-memory
+    identity: [person]
+    roles:
+      - name: memory-editor
+        title: {de: "Gedächtnis-Redaktion", en: "Memory editor"}
+        description:
+          de: "Pflegt, was die Modelle über das Unternehmen und die Teams wissen, und benennt die Team-Pflege. Sieht kein persönliches Gedächtnis."
+          en: "Keeps what the models know about the company and the teams and names the editors of teams. Sees no personal memory."
+    # Learning asks a model twice per message, with the module's own key and the class
+    # `personal` (docs/memory.md, "Learning"). A route below that class refuses, and then
+    # nothing is learned.
+    models:
+      needs:
+        - alias: papaia-structured
+          features: [chat, json_schema]
+          min_context: 16384
+          max_class: personal
+    volumes:
+      - name: memory-pgdata
+        backup: include
+    export:
+      exit:
+        format: papaia.memory-export/1
+        schema: src/infra/memory/memory-export.v1.schema.json
+    storage:
+      personal_data: true
+      retention:
+        until: deleted_by_person
+        note:
+          de: "Einträge, bis die Person sie löscht; Gelerntes ohne Bestätigung 30 Tage; Schlüssel gegen doppelte Anfragen 24 Stunden."
+          en: "Entries until the person deletes them; learned entries without a confirmation 30 days; keys against repeated requests 24 hours."
+      categories:
+        - id: memory
+          title: {de: "Gedächtnis", en: "Memory"}
+          purpose:
+            de: >-
+              Tatsachen und Wünsche, die die Person selbst einträgt oder bestätigt, damit
+              Antworten der Modelle zu ihr und ihrer Arbeit passen; dazu ihre Schalter und ihre
+              Vorschläge für Team und Unternehmen.
+            en: >-
+              Facts and wishes the person enters or confirms, so that the answers of the models
+              fit her and her work; with her switches and her suggestions for team and company.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. b DSGVO als Vorlage; bei Beschäftigten prüft der Betreiber § 26
+              BDSG und die Mitbestimmung nach § 87 Abs. 1 Nr. 6 BetrVG. Verantwortlicher ist der
+              Betreiber; er führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(b) GDPR as a template; for employees the operator checks § 26 BDSG and
+              the co-determination under § 87(1) no. 6 BetrVG. The operator is the controller
+              and keeps the processing in the record of Art. 30 GDPR.
+          retention: {until: deleted_by_person}
+          data_class: personal
+          erasure: me_api

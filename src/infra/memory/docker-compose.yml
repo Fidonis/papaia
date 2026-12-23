@@ -48,15 +48,22 @@ services:
       # docker-compose.ssl-cert.override.yml when AUTH_PROVIDER=external_oidc.
       SSL_CERT_FILE: /certs/local-ca.crt
       MEMORY_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      # Learning and the check of shared entries ask a model of the installation with the
+      # module's own key, which papaia-ctl writes into the folder mounted below.
+      MEMORY_MODEL_URL: http://litellm:4000
+      MEMORY_MODEL: papaia-structured
     secrets:
       - memory_person_password
-      - memory_company_password
+      - memory_editor_password
       - memory_lifecycle_password
       - memory_audit_password
       - memory_gateway_key
     volumes:
       - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
-      # The folder, not the files: `papaia-ctl audit cert` replaces them atomically.
+      # Folders, not files: each file in them is replaced atomically and counts at once. The
+      # switches of the installation and the model key; the list of the groups.
+      - ${PAPAIA_CONFIG_DIR}/infra/memory/run:/run/papaia-memory:ro
+      - ${PAPAIA_CONFIG_DIR}/platform:/run/papaia-platform:ro
       - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/papaia-memory:/run/papaia/audit:ro
     read_only: true
     healthcheck:
@@ -91,7 +98,7 @@ services:
     secrets:
       - memory_owner_password
       - memory_person_password
-      - memory_company_password
+      - memory_editor_password
       - memory_lifecycle_password
       - memory_audit_password
     read_only: true
@@ -137,8 +144,8 @@ secrets:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_owner_password
   memory_person_password:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_person_password
-  memory_company_password:
-    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_company_password
+  memory_editor_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_editor_password
   memory_lifecycle_password:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_lifecycle_password
   memory_audit_password:

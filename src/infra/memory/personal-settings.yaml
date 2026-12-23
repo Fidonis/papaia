@@ -1,0 +1,79 @@
+# The memory of a person for Mein Bereich: the declaration of the personal-area contract,
+# version 2 (papaia-kit contract/me-contract.md). Structure and defaults only.
+personal_settings:
+  api: 2
+  module: papaia-memory
+  title: {de: "Gedächtnis", en: "Memory"}
+  exposes: memory.me
+  data:
+    summary: /api/me/data/summary
+    export: /api/me/data/export
+    erasure: self
+    categories:
+      - {id: memory, erasure: self, erasure_endpoint: /api/me/data/memory/erase}
+  groups:
+    - id: learning
+      title: {de: "Gedächtnis und Lernen", en: "Memory and learning"}
+      description:
+        de: "Ob Ihr Gedächtnis zählt und wie es wächst. Nur Sie sehen, was darin steht."
+        en: "Whether your memory counts and how it grows. Only you see what is in it."
+      data_class: personal
+      settings:
+        - key: enabled
+          type: boolean
+          default: true
+          title: {de: "Mein Gedächtnis verwenden", en: "Use my memory"}
+        - key: learning
+          type: choice
+          default: ask
+          options:
+            - {value: "off", title: {de: "Nichts lernen", en: "Learn nothing"}}
+            - {value: ask, title: {de: "Vorschlagen, ich bestätige", en: "Suggest, I confirm"}}
+            - {value: silent, title: {de: "Selbst merken, 30 Tage", en: "Keep on its own, 30 days"}}
+          title: {de: "Aus Gesprächen lernen", en: "Learn from conversations"}
+        - key: modules_off
+          type: multi_choice
+          default: []
+          options:
+            - {value: chat, title: {de: "Chat", en: "Chat"}}
+            - {value: work, title: {de: "Arbeitsplatz", en: "Workplace"}}
+          title: {de: "Hier nicht verwenden", en: "Do not use here"}
+        - key: company_patterns
+          type: boolean
+          default: true
+          title:
+            de: "Meine Chats für namenlose Muster zählen"
+            en: "Count my chats for nameless patterns"
+    - id: memory
+      kind: collection
+      role: memory
+      title: {de: "Gedächtnis", en: "Memory"}
+      data_class: personal
+      item:
+        fields:
+          - key: text
+            type: multiline_text
+            max_length: 500
+            content: true
+            title: {de: "Was sollen die Modelle über Sie wissen?", en: "What should the models know about you?"}
+          - key: kind
+            type: choice
+            default: fact
+            options:
+              - {value: fact, title: {de: "Tatsache", en: "Fact"}}
+              - {value: rule, title: {de: "Wunsch an Antworten", en: "Wish for answers"}}
+            title: {de: "Art", en: "Kind"}
+          - key: scope
+            type: choice
+            default: all
+            options:
+              - {value: all, title: {de: "Überall", en: "Everywhere"}}
+              - {value: chat, title: {de: "Nur im Chat", en: "Only in the chat"}}
+              - {value: work, title: {de: "Nur am Arbeitsplatz", en: "Only in the workplace"}}
+            title: {de: "Gilt", en: "Counts"}
+          - {key: origin, type: provenance, editable: false, title: {de: "Herkunft", en: "Origin"}}
+      operations: [create, update, delete]
+      delete_all: true
+      empty_hint:
+        de: "Noch nichts gemerkt, etwa: Antworten bitte kurz und mit Beispiel."
+        en: "Nothing kept yet, for example: short answers with an example, please."

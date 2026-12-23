@@ -1,0 +1,107 @@
+# Memory
+
+`papaia-memory` (core profile `memory`, [ADR 0050](adr/0050-keep-the-memory-of-persons-and-the-company-in-a-core-service.md))
+keeps what the models of the installation should know in every conversation: rules and facts
+of the company, of teams and of each person. The model gateway adds the entries a request
+may carry; persons keep theirs in Mein Bereich, editors keep the shared ones in the Manager.
+
+## Levels
+
+| Level | Who writes | Who reads | Limit |
+|---|---|---|---|
+| Company | role `memory-editor`, in the Manager | everyone | 100 entries, 6000 characters |
+| Team | `memory-editor`, and the named editors of the team in Mein Bereich | members of the group and of the groups below it | 100 entries, 3000 characters; all teams of a person together 6000 per request |
+| Person | the person; learned entries after her confirmation | the person alone | 100 entries, 6000 characters |
+
+A team is a group of the identity provider listed in `platform/groups.json` and not marked
+technical. Entries hang on the id of the group.
+
+**Order.** Binding rules first, from the outside in: company, outer group, inner group. Then
+the special before the general: entries for one module, the person, the innermost team
+outwards, the company. Rules before facts on each level. Every line names its source.
+
+**Data class.** An entry reaches a model only when the class of the route allows it, and the
+class of a route is the lowest among the model and every model the gateway may fall back to.
+Entries of a person are `personal`; shared entries are `public`, `internal` (default) or
+`confidential`.
+
+## Learning
+
+After a request the gateway hands the last message of the person, never an answer, a file or
+a tool result, to `papaia-memory`. A model of the installation names what is worth keeping;
+a second, separate question sorts each candidate into the topics that are never kept
+(health, belief, union, origin, sexual life, offences, secrets, statements about others,
+claimed rights). What passes waits as a proposal in Mein Bereich. With the words "remember"
+or "forget" of the person herself it counts at once. In the mode `silent` a learned entry
+counts at once and ends after 30 days without a confirmation; it never replaces an entry
+the person wrote or confirmed. A message with an attached file teaches nothing.
+
+## HTTP API
+
+`http://papaia-memory:8080` on `papaia-net`. JSON in UTF-8, `Cache-Control: no-store`.
+Every write carries `Idempotency-Key: "<uuid>"`; every change of something that exists
+carries `If-Match` with its `etag`. A repeat with the same key answers the first result. Errors are
+`application/problem+json`: `{"status", "code", "correlation_id", "errors"?, "etag"?,
+"max_age"?, "module_code"?}` with the codes of the personal-area contract.
+
+| `module_code` | Meaning |
+|---|---|
+| `memory.full` | the limit of the level or of open proposals is reached |
+| `memory.invalid` | the text holds hidden characters or line breaks |
+| `memory.topic.<topic>` | a topic that is not kept: `health`, `belief`, `union`, `origin`, `sex`, `crime`, `secret`, `other_person`, `privilege` |
+| `memory.check_unavailable` | no model to check a shared entry; try again later |
+| `memory.second_person` | another editor has to approve the change |
+
+### Mein Bereich, the person's own memory
+
+Token: audience `papaia-memory` alone, `azp` `papaia-me`; the claim `memory_groups` lists the
+paths of her groups.
+
+| Request | Answer |
+|---|---|
+| `GET /api/me` | `{"contract": 2, "module": "papaia-memory", "groups": {"learning": {"etag", "values"}, "memory": {"etag", "count"}, "proposals": {"etag", "count"}}}` |
+| `PUT /api/me/learning` | body `{"enabled": bool, "learning": "off"\|"ask"\|"silent", "modules_off": ["chat"\|"work"], "company_patterns": bool}`; `If-Match`; `{"etag", "values", "operation_id"}` |
+| `GET /api/me/memory/items?limit=&page_token=&q=` | `{"etag", "items": [item], "next_page_token"}` |
+| `GET /api/me/proposals/items` | the same for proposals |
+| `POST /api/me/memory/items` | body `{"text", "kind"?: "rule"\|"fact", "scope"?: "all"\|"chat"\|"work"}`; `201 {"operation_id", "item"}` |
+| `POST /api/me/{memory\|proposals}/items/{id}/update` | body: the changed fields, `{}` to confirm as it is; `If-Match`. Saving a proposal confirms it |
+| `POST /api/me/{memory\|proposals}/items/{id}/delete` | `If-Match`; `{"operation_id", "receipt_id", "deleted": 1}` |
+| `POST /api/me/{memory\|proposals}/delete_all` | `If-Match` of the group, sign-in at most 300 s old |
+| `GET /api/me/preview?module=chat\|work&class=personal` | what the model gets, in its order: `{"entries": [{"text", "kind", "level": "company"\|"team"\|"person"\|"module", "binding", "team"}], "left_out": [...]}` |
+| `GET /api/me/data/summary`, `GET /api/me/data/export`, `POST /api/me/data/memory/erase` | as the personal-area contract; export and erase need a fresh sign-in |
+
+An item: `{"id", "etag", "state": "active"|"proposed", "fields": {"text", "kind", "scope",
+"origin": {"source": {"kind": "me"|"conversation", "ref"?}, "created_at", "created_by":
+"person"|"assistant"}}, "operations"}`.
+
+### Company and teams
+
+For Mein Bereich (token as above) and for the Manager (`azp` `papaia-manager`, realm role
+`memory-editor`, otherwise `403 forbidden`). `{scope}` is `company` or the id of a team. A
+scope the caller may not edit answers `404`.
+
+| Request | Who | Answer |
+|---|---|---|
+| `GET /api/shared/mine` | person | `{"company": {"on", "entries"}, "teams": [{"id", "name", "path", "depth", "can_edit", "entries"}], "also_editable": [{"id", "name", "path"}], "suggestions": [own open ones, with "scope"]}` |
+| `POST /api/shared/scopes/{scope}/suggest` | member | body `{"text", "kind"?}`; `201 {"operation_id", "id"}` |
+| `POST /api/shared/suggestions/{id}/withdraw` | person | takes back an own suggestion |
+| `GET /api/shared/scopes` | editor | `{"four_eyes", "company": {"on", "can_edit", "waiting"}, "teams": [{"id", "name", "path", "depth", "waiting", "editors" (Manager only)}]}` |
+| `GET /api/shared/scopes/{scope}` | editor | `{"scope", "four_eyes", "entries", "suggestions", "characters", "limits"}` |
+| `POST /api/shared/scopes/{scope}/entries` | editor | body `{"text", "kind"?, "binding"?, "data_class"?}`; `201 {"operation_id", "pending", "id", "entry"?}` |
+| `POST /api/shared/scopes/{scope}/entries/{id}/update` | editor | changed fields, `If-Match` |
+| `POST /api/shared/scopes/{scope}/entries/{id}/withdraw` | editor | `If-Match` |
+| `GET /api/shared/scopes/{scope}/entries/{id}/history` | editor | `{"versions": [{..., "withdrawn", "author", "approved_by"}]}` |
+| `POST /api/shared/scopes/{scope}/suggestions/{id}/accept` | editor | the idea of a member (`source` `member`) may be changed in the body; a change that waits for a second person (`source` `change`) is approved as it is |
+| `POST /api/shared/scopes/{scope}/suggestions/{id}/reject` | editor | removes it |
+| `PUT /api/shared/scopes/{team}/editors` | Manager | body `{"editors": [sub, ...]}`, at most 50; replaces the list |
+
+A shared entry: `{"id", "etag", "version", "text", "kind", "binding", "data_class",
+"changed_at"}`. A suggestion: `{"id", "source", "from", "mine", "text", "kind", "binding",
+"data_class", "entry_id", "withdraws", "created_at"}`; `from` is the `sub` of the person.
+`binding` is allowed for rules only. While `four_eyes` is true, every change answers
+`"pending": true` and counts once another editor accepted it.
+
+## What it does not protect against
+
+Whoever administers the host can read the database volume. No service, no page and no
+service role returns the entries of a person to anyone but her.

@@ -449,8 +449,13 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_people_key(config_dir)
     ensure_audit_report_key(config_dir)
     ensure_me_secrets(config_dir)
+    from . import realm_sync  # it imports the render path
+
     try:
-        memory_profile.ensure_files(config_dir, _active_profiles(config_dir))
+        memory_profile.ensure_files(
+            config_dir, _active_profiles(config_dir),
+            four_eyes=not realm_sync.self_approval_allowed(config_dir),
+        )
     except memory_profile.MemoryProfileError as exc:
         raise RenderError(str(exc)) from exc
     ensure_me_mail(config_dir, repo_root)

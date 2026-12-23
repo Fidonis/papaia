@@ -78,7 +78,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common, deployment
+from . import common, deployment, memory_profile
 from . import realm_sync as rs
 
 logger = logging.getLogger(__name__)
@@ -167,6 +167,13 @@ def platform_pairings(tree: dict) -> list[rs.Pairing]:
                 rs.PLATFORM_PERSON,
             )
         )
+    if memory_profile.PROFILE in profiles:
+        # Effect x: papaia-memory judges every operation itself.
+        pairings += [
+            rs.Pairing(client, memory_profile.AUDIENCE, ("x",), True, rs.PLATFORM_PERSON,
+                       rs.PLATFORM_PERSON)
+            for client in (CLIENT, MANAGER_CLIENT)
+        ]
     return pairings
 
 

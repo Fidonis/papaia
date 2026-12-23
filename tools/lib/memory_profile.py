@@ -1,14 +1,19 @@
 """The core profile `memory` (docs/adr/0050): its file secrets, the key it shares with the
 model gateway, and what the chat's configuration needs while it is on.
 
-The profile's switch is one file: LiteLLM mounts the folder `infra/memory/gateway` always,
-and its memory hook asks papaia-memory only while the key lies in it. `render` writes the
-key with the profile and removes it without, so switching the memory off needs no restart
-of the gateway.
+Two folders below `infra/memory/`, mounted as folders so that a new file counts at once:
+
+- `gateway/`: the key LiteLLM proves itself with. LiteLLM mounts the folder always, and its
+  memory hook asks papaia-memory only while the key lies in it. `render` writes the key with
+  the profile and removes it without, so switching the memory off needs no restart.
+- `run/`: what papaia-memory reads again on change: `settings.json`, the switches of the
+  installation (`papaia-ctl settings set memory.<name>`), and `model-key`, the module's own
+  key of the model gateway (lib/model_gateway.py).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -16,17 +21,29 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from . import common
 
 PROFILE = "memory"
+MODULE = "papaia-memory"
+AUDIENCE = "papaia-memory"
 MODULE_DIR = "infra/memory"
+RUN_DIR = Path(MODULE_DIR) / "run"
+SETTINGS_FILE = RUN_DIR / "settings.json"
+MODEL_KEY_FILE = RUN_DIR / "model-key"
+SETTINGS_FORMAT = "papaia.memory-settings/1"
+OVERLAY = "overlay/platform/memory.yaml"
+# The switches of the installation: name -> what a new installation has.
+SWITCHES = {"company": True, "teams": True, "personal": True, "learning": True}
+GROUPS_CLAIM = "memory_groups"
 SECRETS_DIR = Path(MODULE_DIR) / "secrets"
 GATEWAY_DIR = Path(MODULE_DIR) / "gateway"
 GATEWAY_KEY = GATEWAY_DIR / "gateway-key"
 # The passwords of the database owner and of the four service roles, and the gateway's key.
 FILE_SECRETS = (
     *(SECRETS_DIR / f"memory_{role}_password"
-      for role in ("owner", "person", "company", "lifecycle", "audit")),
+      for role in ("owner", "person", "editor", "lifecycle", "audit")),
     GATEWAY_KEY,
 )
 # 32 random bytes as hex: what a file must hold to count as a secret of this profile.
@@ -41,18 +58,71 @@ class MemoryProfileError(Exception):
     """A secret of the profile cannot be used. The message names the file, never a value."""
 
 
-def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[str]) -> None:
+def groups_mapper(*, access: bool) -> dict:
+    """The mapper that names the groups of a person with their full paths. `access`: in the
+    access token (the exchange scope of papaia-memory alone); otherwise only in the answer
+    of the userinfo endpoint, because the chat hands its token to every tool server."""
+    return {
+        "name": "papaia-memory-groups",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-group-membership-mapper",
+        "config": {
+            "claim.name": GROUPS_CLAIM,
+            "full.path": "true",
+            "multivalued": "true",
+            "access.token.claim": "true" if access else "false",
+            "id.token.claim": "false",
+            "introspection.token.claim": "false",
+            "userinfo.token.claim": "false" if access else "true",
+        },
+    }
+
+
+def stored_switches(config_dir: Path) -> dict[str, bool]:
+    """The switches in effect. A file that cannot be read is an error, never a default: a
+    memory the operator switched off must not come back by a typo."""
+    path = config_dir / OVERLAY
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return dict(SWITCHES)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise MemoryProfileError(f"{OVERLAY}: cannot be read ({type(exc).__name__})") from None
+    if not isinstance(data, dict) or not set(data) <= set(SWITCHES) or not all(
+        isinstance(value, bool) for value in data.values()
+    ):
+        raise MemoryProfileError(f"{OVERLAY}: takes only {', '.join(SWITCHES)}, each true or false")
+    return {**SWITCHES, **data}
+
+
+def write_settings(config_dir: Path, *, four_eyes: bool) -> None:
+    """run/settings.json, which papaia-memory reads again as soon as it is replaced."""
+    if not (config_dir / RUN_DIR).is_dir():
+        return  # never started with the profile; `ensure_files` writes it then
+    text = json.dumps({"format": SETTINGS_FORMAT, **stored_switches(config_dir),
+                       "four_eyes": four_eyes}, sort_keys=True) + "\n"
+    common.write_if_changed(config_dir / SETTINGS_FILE, text, mode=0o644)
+
+
+def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[str], *,
+                 four_eyes: bool = True) -> None:
     """The gateway's folder always exists (Compose must not make it as root). With the
     profile on, every secret lies in a file of its own, made once and never changed: the
     owner's password opened the database. With it off, the gateway's key is gone; it is the
     one secret that is made anew when the profile returns."""
     common.ensure_dir(config_dir / GATEWAY_DIR)
+    # The files below are readable for the users of the containers that mount them; nobody
+    # else on the host comes past this folder.
+    os.chmod(config_dir / MODULE_DIR, 0o700)
     os.chmod(config_dir / GATEWAY_DIR, 0o700)
     if PROFILE not in profiles:
         (config_dir / GATEWAY_KEY).unlink(missing_ok=True)
         return
     common.ensure_dir(config_dir / SECRETS_DIR)
     os.chmod(config_dir / SECRETS_DIR, 0o700)
+    common.ensure_dir(config_dir / RUN_DIR)
+    os.chmod(config_dir / RUN_DIR, 0o755)
+    write_settings(config_dir, four_eyes=four_eyes)
     for rel in FILE_SECRETS:
         path = config_dir / rel
         try:

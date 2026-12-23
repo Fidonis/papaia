@@ -217,6 +217,21 @@
             "access.token.claim": "true",
             "introspection.token.claim": "true"
           }
+        },
+        {
+          "name": "papaia-memory-groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "memory_groups",
+            "full.path": "true",
+            "multivalued": "true",
+            "access.token.claim": "false",
+            "id.token.claim": "false",
+            "introspection.token.claim": "false",
+            "userinfo.token.claim": "true"
+          }
         }
       ]
     },

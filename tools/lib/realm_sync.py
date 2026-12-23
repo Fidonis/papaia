@@ -214,6 +214,7 @@ from . import (
     delegation_lifetime,
     deployment,
     kit_names,
+    memory_profile,
     name_layers,
     uninstall_journal,
 )
@@ -413,7 +414,12 @@ PLATFORM_AUDIENCES = frozenset({"papaia-audit"})
 # (a write) stays an ordinary pairing that waits for a second person.
 # The manager also searches the RAG search server with the signed-in person's token while
 # the profile rag is on (lib/rag_manager_access.py).
-PLATFORM_PAIRS = frozenset({("papaia-manager", "papaia-prefs"), ("papaia-manager", "mcp-qdrant")})
+# Mein Bereich and the manager reach papaia-memory with the person's token while the profile
+# memory is on (lib/memory_profile.py); the service checks person, membership and role.
+PLATFORM_PAIRS = frozenset({
+    ("papaia-manager", "papaia-prefs"), ("papaia-manager", "mcp-qdrant"),
+    ("papaia-me", "papaia-memory"), ("papaia-manager", "papaia-memory"),
+})
 PLATFORM_PERSON = "platform"
 
 # Delegation (offline sessions) is held at exactly one client per purpose family.
@@ -661,7 +667,8 @@ class Register:
     def exchange_scope(self, audience: str) -> str:
         """The client scope of `audience`: from the kit's snapshot for a registered one,
         built by the vendored kit for the audience of an installed add-on."""
-        if not self.is_installed(audience, "audience"):
+        pending = {e["name"] for e in PROFILE_ENTRIES if e["kind"] == "audience"}
+        if not self.is_installed(audience, "audience") and audience not in pending:
             return exchange_scope(audience)
         try:
             return kit_names.installed_exchange_scope(audience)
@@ -702,10 +709,12 @@ class Register:
 # Names a core profile declares that the kit's register does not list yet. The kit's
 # naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
 # is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py
-# checks that). At present the audience and resource client of the profile `memory`.
+# checks that). At present the names of the profile `memory`; the vendored kit builds the
+# exchange scope of its audience by the naming rule (Register.exchange_scope).
 PROFILE_ENTRIES: tuple[dict, ...] = (
     {"name": "papaia-memory", "kind": "audience", "owner": "papaia-memory"},
     {"name": "papaia-memory", "kind": "client", "owner": "papaia-memory"},
+    {"name": "memory-editor", "kind": "role", "owner": "papaia-memory"},
 )
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
@@ -718,6 +727,9 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),
+    # The memory of persons, teams and the company: the audience papaia-memory and the role
+    # memory-editor (ADR 0050).
+    "memory": ("papaia-memory", "src/infra/memory"),
 }
 
 
@@ -734,7 +746,6 @@ CORE_PROFILE_NAMES = (
     *(name for name, _ in CORE_PROFILE_MODULES.values()),
     "papaia-manager",
     "papaia-rag",
-    "papaia-memory",
 )
 
 # Owners in the register that are the core: the core itself and the modules of its
@@ -3641,7 +3652,11 @@ def _exchange_roles_mapper() -> dict:
 def _exchange_mappers(audience: str) -> list[dict]:
     """The mappers of the scope `aud-<audience>`: its audience mapper and the flat `roles`
     of the token scope."""
-    return [_audience_mapper(audience), _exchange_roles_mapper()]
+    mappers = [_audience_mapper(audience), _exchange_roles_mapper()]
+    if audience == memory_profile.AUDIENCE:
+        # The groups of the person, only in the token made for papaia-memory alone.
+        mappers.append(memory_profile.groups_mapper(access=True))
+    return mappers
 
 
 def _adds_audience(mapper: dict) -> bool:

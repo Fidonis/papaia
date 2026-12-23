@@ -115,6 +115,7 @@ SOURCES = (
     "papaia-me",
     "papaia-work",
     "papaia-connect",
+    "papaia-memory",
     "papaia-manager",
     "papaia-lifecycle",
     "papaia-egress",
