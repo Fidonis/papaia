@@ -124,13 +124,38 @@ $$;
 CREATE TRIGGER entry_guard BEFORE INSERT OR UPDATE ON memory.entry
     FOR EACH ROW EXECUTE FUNCTION memory.entry_guard();
 
+-- A repeated request (Idempotency-Key) gets the answer of the first one. The answer is
+-- built again from the entry, so that no text outlives its deletion here.
+CREATE TABLE memory.request (
+    sub          text           NOT NULL,
+    key          uuid           NOT NULL,
+    route        text           NOT NULL CHECK (char_length(route) <= 200),
+    body_hash    bytea          NOT NULL CHECK (octet_length(body_hash) = 32),
+    operation_id uuid           NOT NULL,
+    entry_id     uuid,
+    deleted      integer,
+    created_at   timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (sub, key)
+);
+
+-- papaia.audit/1 rows, written in the transaction of the change they describe and taken
+-- by the delivery. They name the operation and the entry's id, never its text.
+CREATE TABLE memory.audit_outbox (
+    id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    row jsonb  NOT NULL CHECK (row ->> 'format' = 'papaia.audit/1')
+);
+
 ALTER TABLE memory.entry ENABLE ROW LEVEL SECURITY;
 ALTER TABLE memory.entry FORCE ROW LEVEL SECURITY;
 ALTER TABLE memory.person_setting ENABLE ROW LEVEL SECURITY;
 ALTER TABLE memory.person_setting FORCE ROW LEVEL SECURITY;
+ALTER TABLE memory.request ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory.request FORCE ROW LEVEL SECURITY;
 CREATE POLICY own_entries ON memory.entry TO memory_person
     USING (sub = memory.current_sub()) WITH CHECK (sub = memory.current_sub());
 CREATE POLICY own_setting ON memory.person_setting TO memory_person
+    USING (sub = memory.current_sub()) WITH CHECK (sub = memory.current_sub());
+CREATE POLICY own_requests ON memory.request TO memory_person
     USING (sub = memory.current_sub()) WITH CHECK (sub = memory.current_sub());
 
 -- id, version and the times are the database's; person, origin and source never change.
@@ -142,6 +167,10 @@ GRANT UPDATE (module, kind, text, state, replaces, replaced_by, confirmed, valid
 GRANT SELECT, INSERT, DELETE ON memory.person_setting TO memory_person;
 GRANT UPDATE (enabled, learning, modules_off, company_patterns, changed_at)
     ON memory.person_setting TO memory_person;
+GRANT SELECT, INSERT, DELETE ON memory.request TO memory_person;
+GRANT UPDATE (entry_id, deleted) ON memory.request TO memory_person;
+-- An audit row is written and never read back by the role that writes it.
+GRANT INSERT (row) ON memory.audit_outbox TO memory_person;
 
 -- ── Company ────────────────────────────────────────────────────────────────
 -- Append-only versions: a change or a withdrawal is a new version with its author.
@@ -216,6 +245,7 @@ BEGIN
     DELETE FROM memory.entry e WHERE e.sub = p_sub;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     DELETE FROM memory.person_setting s WHERE s.sub = p_sub;
+    DELETE FROM memory.request r WHERE r.sub = p_sub;
     RETURN v_count;
 END
 $$;

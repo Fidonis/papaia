@@ -51,16 +51,20 @@ Constraints:
 
 3. **Added at the gateway.** The gateway asks `papaia-memory` for the block of the person
    and adds it in front of the messages. `papaia-memory` checks the token itself (signature,
-   issuer, audience, `azp`, expiry) and takes the person from `sub`. The gateway removes the
-   token from every copy LiteLLM keeps, before anything is logged or sent on.
+   issuer, audience, expiry) and takes the person from `sub` and the module from `azp`. The
+   chat hands the same token to every tool server it calls, so the token alone does not open
+   the context: the gateway also proves itself with a key only it has. The gateway removes
+   the token from every copy LiteLLM keeps, before anything is logged or sent on.
 
 4. **The class of the route decides.** The gateway reads the class from its route file, also
    for requests with the master key. Entries of a person are `personal`. A route below
    receives none of them, and an unknown class receives nothing.
 
-5. **An expired token counts only if it was seen valid.** The gateway keeps the result of a
-   checked token under the token's hash for a bounded time, so that a long run keeps its
-   memory. A token first seen after its expiry gives no memory.
+5. **An expired token counts only if it was seen valid.** `papaia-memory` remembers the hash
+   of a token it checked while it was valid and accepts it for the context for one more hour,
+   so that a long run keeps its memory. A token first seen after its expiry gives no memory,
+   and no expired token opens the personal area. Entries and switches are read on every
+   request, so a deletion or a switch counts at once.
 
 6. **A failure never blocks a conversation and never widens access.** Without an answer of
    `papaia-memory` the request goes on without memory.
