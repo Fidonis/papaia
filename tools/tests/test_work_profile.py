@@ -321,6 +321,71 @@ def test_the_compose_file_reads_the_key_the_sync_writes():
     assert module[4] == ("papaia-work-bff", "work-web")
 
 
+# ── further models of the operator (Fidonis/papaia#926) ──────────────────────
+
+
+def _naming(tmp_path: Path, **values: str) -> Path:
+    """The gateway and the workplace on, with `values` in infra/work/.env."""
+    config_dir = _key_config(tmp_path, "litellm,work")
+    env = config_dir / "infra" / "work" / ".env"
+    common.write_env_file(env, {**common.parse_env_file(env), **values})
+    return config_dir
+
+
+def test_a_named_model_is_on_the_key_and_no_other(tmp_path):
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS=" papaia-big,papaia-code , papaia-big,")
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-big", "papaia-chat", "papaia-code", "papaia-structured"]
+    # No class is declared for them: a request that names none is judged as the highest.
+    assert sorted(row["metadata"]["papaia_need_classes"]) == ["papaia-chat", "papaia-structured"]
+    assert model_gateway.sync(config_dir, REAL_REPO, gateway) == ([], [])
+
+    _naming(tmp_path, WORK_EXTRA_MODELS="")
+    assert model_gateway.sync(config_dir, REAL_REPO, gateway) == (["papaia-work"], [])
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat", "papaia-structured"]
+
+
+@pytest.mark.parametrize(("offered", "warned"), [
+    ("", False),
+    ("papaia-chat,papaia-big", False),
+    ("papaia-chat", True),
+])
+def test_a_list_of_the_workplace_that_hides_a_named_model_is_warned_about(
+    tmp_path, caplog, offered, warned
+):
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-big", WORK_MODELS=offered)
+
+    with caplog.at_level(logging.WARNING):
+        model_gateway.sync(config_dir, REAL_REPO, FakeLiteLLM(), correlation=CORRELATION)
+
+    assert ("does not name papaia-big" in caplog.text) is warned
+
+
+@pytest.mark.parametrize(("work_env", "default"), [
+    ("", ""),
+    ("WORK_EXTRA_MODELS=\n", ""),
+    ("WORK_EXTRA_MODELS=papaia-big\n", "papaia-chat"),
+    ("WORK_EXTRA_MODELS=papaia-big\nWORK_DEFAULT_MODEL=papaia-big\n", "papaia-big"),
+])
+def test_a_conversation_still_starts_on_papaia_chat(tmp_path, work_env, default):
+    assert _bff_environment(tmp_path, work_env)["WORK_DEFAULT_MODEL"] == default
+
+
+def test_a_later_setup_keeps_the_named_models(real_repo, config_dir):  # noqa: F811
+    assert _setup(real_repo, config_dir) == 0
+    env = config_dir / "infra" / "work" / ".env"
+    assert _work_env(config_dir)["WORK_EXTRA_MODELS"] == ""
+    common.write_env_file(env, {**_work_env(config_dir), "WORK_EXTRA_MODELS": "papaia-big"})
+
+    assert cli.main(["--repo-root", str(real_repo), "--config-dir", str(config_dir), "setup"]) == 0
+    assert _work_env(config_dir)["WORK_EXTRA_MODELS"] == "papaia-big"
+
+
 # ── the module API for Mein Bereich ──────────────────────────────────────────
 
 

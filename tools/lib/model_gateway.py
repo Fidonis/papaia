@@ -856,27 +856,30 @@ def extra_models(config_dir: Path, module: str) -> list[str]:
 def extra_model_problems(config_dir: Path, config: object) -> list[str]:
     """One message for each further model of an active core module that is no chat model of
     the rendered configuration `config` the module could offer."""
-    problems: list[str] = []
+    named = [(module, name) for module in active_core_modules(config_dir)
+             for name in extra_models(config_dir, module)]
+    if not named:
+        return []
     usable = set(model_routes.chat_aliases(config))
     models = config.get("model_list") if isinstance(config, dict) else None
     known = {e.get("model_name") for e in models or [] if isinstance(e, dict)}
-    for module in active_core_modules(config_dir):
-        for name in extra_models(config_dir, module):
-            if name in usable:
-                continue
-            if not model_routes.CATALOG_ALIAS_RE.fullmatch(name):
-                why = ("is not a name the workplace can offer: it starts with 'papaia-', "
-                       "followed by 1 to 40 lowercase letters, digits or hyphens")
-            elif name not in known:
-                why = (f"is not a model of the gateway: define it in "
-                       f"$PAPAIA_CONFIG_DIR/overlay/{model_routes.LITELLM_CONFIG} (a model "
-                       "added in LiteLLM's Admin UI does not count)")
-            else:
-                why = "is not a chat model the gateway lists"
-            problems.append(
-                f"{EXTRA_MODEL_VARS[module][0]} in $PAPAIA_CONFIG_DIR/{CORE_MODULES[module][2]}"
-                f"/.env: {model_routes.shown(name)} {why} (docs/model-gateway.md)"
-            )
+    problems: list[str] = []
+    for module, name in named:
+        if name in usable:
+            continue
+        if not model_routes.CATALOG_ALIAS_RE.fullmatch(name):
+            why = ("is not a name the workplace can offer: it starts with 'papaia-', "
+                   "followed by 1 to 40 lowercase letters, digits or hyphens")
+        elif name not in known:
+            why = ("is not a model of the gateway: define it in "
+                   f"$PAPAIA_CONFIG_DIR/overlay/{model_routes.LITELLM_CONFIG} (a model "
+                   "added in LiteLLM's Admin UI does not count)")
+        else:
+            why = "is not a chat model the gateway lists"
+        problems.append(
+            f"{EXTRA_MODEL_VARS[module][0]} in $PAPAIA_CONFIG_DIR/{CORE_MODULES[module][2]}"
+            f"/.env: {model_routes.shown(name)} {why} (docs/model-gateway.md)"
+        )
     return problems
 
 

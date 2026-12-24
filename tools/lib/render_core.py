@@ -1281,6 +1281,9 @@ def check_extra_models(config_dir: Path, repo_root: Path) -> None:
     chat model of the gateway, before anything is rendered or started. Judged on the
     configuration this render would write; without the gateway, or when that cannot be
     rendered (the render then says why), nothing is checked."""
+    if not any(model_gateway.extra_models(config_dir, module)
+               for module in model_gateway.active_core_modules(config_dir)):
+        return
     config = _gateway_config(repo_root, config_dir, _active_layers(config_dir))
     if config is None:
         return
