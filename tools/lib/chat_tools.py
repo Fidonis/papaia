@@ -333,6 +333,9 @@ def separate_web(merged: object, own: list[Own], rag_class: str | None) -> list[
     What the spec sets itself stays: `webSearch: true` in the spec, or the scraper among
     its own servers, keeps the combination, and `doctor rag` reports it. Returns the names
     of the specs it changed."""
+    if rag_chat.server_entry(merged) is None:
+        # No search server in this configuration: nothing to keep the web tools from.
+        return []
     effective = rag_class or rag_chat.SERVER_DEFAULT_CLASS
     if model_routes.rank(effective) <= model_routes.rank("public"):
         return []

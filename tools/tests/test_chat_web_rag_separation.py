@@ -97,6 +97,15 @@ def test_a_missing_header_counts_as_the_search_servers_default_class():
     assert _by_name(merged)["local"]["mcpServers"] == [QDRANT]
 
 
+def test_nothing_changes_without_a_search_server_in_the_configuration():
+    merged = _merged(_spec("left-over", mcpServers=[QDRANT]))
+    del merged["mcpServers"][QDRANT]
+    own = _defaults(merged, [SCRAPER])
+
+    assert chat_tools.separate_web(merged, own, None) == []
+    assert _by_name(merged)["left-over"]["webSearch"] is True
+
+
 def test_the_default_class_is_the_one_of_the_search_server():
     compose = Path(__file__).resolve().parents[2] / "src" / "ai" / "rag" / "docker-compose.yml"
     services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
