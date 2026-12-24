@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "platform/presets.json",
+  "description": "Presets of add-ons and the operator for the workplace, rendered by the core into <PAPAIA_CONFIG_DIR>/platform/presets.json and mounted read-only. A preset is an offer, not a permission. Normative description: docs/architecture.md, 'Workplace presets'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "presets"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "presets": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/Preset"}}
+  },
+  "$defs": {
+    "Preset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "source", "title", "description", "instructions", "tools"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[a-z0-9][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)+$(?!\\n)"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$(?!\\n)"
+        },
+        "source": {"$ref": "#/$defs/Source"},
+        "title": {"$ref": "#/$defs/Title"},
+        "description": {"$ref": "#/$defs/Description"},
+        "instructions": {"$ref": "#/$defs/Instructions"},
+        "tools": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$(?!\\n)"}
+        },
+        "model": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$(?!\\n)"},
+        "roles": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,62}$(?!\\n)"}
+        },
+        "examples": {"$ref": "#/$defs/Examples"}
+      }
+    },
+    "Source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "name"],
+          "properties": {"type": {"const": "addon"}, "name": {"type": "string", "minLength": 1}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {"type": {"const": "operator"}}
+        }
+      ]
+    },
+    "Title": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "de": {"type": "string", "maxLength": 120, "pattern": "\\S"},
+        "en": {"type": "string", "maxLength": 120, "pattern": "\\S"}
+      }
+    },
+    "Description": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "de": {"type": "string", "maxLength": 500, "pattern": "\\S"},
+        "en": {"type": "string", "maxLength": 500, "pattern": "\\S"}
+      }
+    },
+    "Instructions": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "de": {"type": "string", "maxLength": 20000, "pattern": "\\S"},
+        "en": {"type": "string", "maxLength": 20000, "pattern": "\\S"}
+      }
+    },
+    "Examples": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "de": {"$ref": "#/$defs/ExampleList"},
+        "en": {"$ref": "#/$defs/ExampleList"}
+      }
+    },
+    "ExampleList": {
+      "type": "array",
+      "maxItems": 6,
+      "items": {"type": "string", "maxLength": 200, "pattern": "\\S"}
+    }
+  }
+}

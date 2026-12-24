@@ -1177,6 +1177,22 @@ def _audit_log(config_dir: Path):
         raise CatalogError(f"the audit outbox cannot be written: {exc}") from None
 
 
+def write_platform_file(
+    config_dir: Path, name: str, data: bytes, action: str, operation: str
+) -> None:
+    """Write another file of `platform/` the way the catalog writes its own: atomically,
+    readable for the modules, with one audit row."""
+    path = platform_dir(config_dir) / name
+    with _audit_log(config_dir) as audit:
+        change = _change(name, action, operation)
+        try:
+            _write(path, data)
+        except OSError:
+            audit.write(change, "error", "io", host=True)
+            raise
+        audit.write(change, "allowed", host=True)
+
+
 def check(config_dir: Path, repo_root: Path, deployed: dict) -> None:
     """Raise CatalogError if the installation `deployed` describes would have no valid
     catalog; write nothing. Some declarations are only wrong next to the others (an id

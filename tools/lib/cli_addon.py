@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -61,6 +62,7 @@ from . import (
     suite,
     topology,
     uninstall_journal,
+    work_presets,
 )
 
 
@@ -491,6 +493,25 @@ def _widgets_refuse(name: str, addon_path: Path) -> bool:
     faults = exposes.widget_faults(section)
     for fault in faults.values():
         print(f"ERROR: addon '{name}': {fault}", file=sys.stderr)
+    return bool(faults)
+
+
+def _presets_refuse(
+    config_dir: Path, repo_root: Path, deployed: dict, name: str, addon_path: Path,
+    manifest: dict,
+) -> bool:
+    """Refuse a version whose workplace presets do not pass (lib/work_presets.py): their
+    form, size, an id another preset has, a tool nothing declares. For `addon install`
+    and `addon upgrade` alone, never `addon start` or `addon rollback`: a preset must not
+    keep an installed add-on down. Not forcible."""
+    faults, notes = work_presets.install_faults(
+        config_dir, repo_root, name, addon_path, manifest, deployed
+    )
+    for fault in faults:
+        print(f"ERROR: {fault}", file=sys.stderr)
+    if not faults:
+        for note in notes:
+            print(f"NOTE: {note}", file=sys.stderr)
     return bool(faults)
 
 
@@ -966,6 +987,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     if (existing is None or addon_path != registered_at.resolve()) and _widgets_refuse(
         name, addon_path
     ):
+        return 2
+    # Every install, also of a registered directory: another add-on may have taken an id
+    # or gone since.
+    if _presets_refuse(config_dir, repo_root, deployed, name, addon_path, manifest):
         return 2
 
     node = getattr(args, "node", None)
@@ -1463,6 +1488,24 @@ def evaluate_active_addons(
     return results
 
 
+def _with_left_out_presets(
+    results: list[compat.CompatResult], config_dir: Path, repo_root: Path
+) -> list[compat.CompatResult]:
+    """Name, per add-on, the workplace presets the render leaves out. A warning: the
+    add-on runs without them."""
+    _, faults = work_presets.collect(config_dir, repo_root)
+    return [
+        replace(
+            result,
+            warnings=(
+                *result.warnings,
+                *(f"preset left out: {f.message}" for f in faults if f.addon == result.name),
+            ),
+        )
+        for result in results
+    ]
+
+
 def cmd_addon_check(args: argparse.Namespace) -> int:
     """Evaluate every active addon against a core and report the verdict
     before anything changes.
@@ -1520,6 +1563,8 @@ def cmd_addon_check(args: argparse.Namespace) -> int:
         return 2
 
     results = evaluate_active_addons(deployed, repo_root, core)
+    if core_label == "CORE":
+        results = _with_left_out_presets(results, config_dir, repo_root)
 
     # The suite matrix of the core being judged: a candidate brings its own.
     try:
@@ -1611,6 +1656,11 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args)):
         return None
     if _widgets_refuse(args.name, candidate.new_path):
+        return None
+    if _presets_refuse(
+        Path(args.config_dir), Path(args.repo_root), deployed, args.name, candidate.new_path,
+        candidate.new_manifest,
+    ):
         return None
     return deployed, candidate
 
