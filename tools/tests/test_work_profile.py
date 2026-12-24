@@ -43,6 +43,8 @@ from lib import (
 from lib import realm_hardening as rh
 from lib.compat import CoreTarget
 from tests.test_catalog import NOW, ROOT_ENV, _install, _services, _write_env
+from tests.test_ctl_localai_launchd import BASHES
+from tests.test_ctl_localai_launchd import _run as _lifecycle
 from tests.test_me_setup import _profiles, _setup, real_repo  # noqa: F401  (fixture)
 from tests.test_me_sign_in import _config as _me_config
 from tests.test_me_sign_in import _pairings as _me_pairings
@@ -374,6 +376,20 @@ def test_a_list_of_the_workplace_that_hides_a_named_model_is_warned_about(
 ])
 def test_a_conversation_still_starts_on_papaia_chat(tmp_path, work_env, default):
     assert _bff_environment(tmp_path, work_env)["WORK_DEFAULT_MODEL"] == default
+
+
+@pytest.mark.skipif(not BASHES, reason="bash is not available")
+@pytest.mark.parametrize("bash", BASHES)
+def test_a_refused_render_starts_nothing_also_where_errexit_is_off(bash, tmp_path):
+    # As the upgrade calls `start`: in a subshell of a `||` list, where `set -e` is off.
+    done, calls = _lifecycle(
+        bash, tmp_path,
+        'py_cli() { echo "py_cli $*" >> "$LOG"; [ "$1" != render ] || return 3; }\n'
+        'rc=0; ( cmd_start ) || rc=$?; echo "rc=$rc"',
+    )
+
+    assert "rc=3" in done.stdout, done.stdout + done.stderr
+    assert calls[-1] == "py_cli render", calls
 
 
 def test_a_later_setup_keeps_the_named_models(real_repo, config_dir):  # noqa: F811
