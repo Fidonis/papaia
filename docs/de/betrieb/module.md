@@ -52,7 +52,9 @@ unter Einstellungen > Module als immer an. Ohne https-Adresse (http, `no_proxy`)
 der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht die Rolle
 `work-user`; wer MCP-Server und ihre Werkzeuge für ihn freigibt, die Rolle `work-admin`. Seine
 Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
-Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
+Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf. Neben
+`papaia-chat` und `papaia-structured` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
+geben (`WORK_EXTRA_MODELS`).
 
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
@@ -680,6 +682,42 @@ nach der höchsten Klasse, die sich aus den Einstellungen ergibt, höchstens nac
 seiner Obergrenze: Sie nennen eine Route, die ablehnt, was die Einstellungen eine Anfrage
 nennen lassen, und schweigen, sobald Einstellungen oder Routen passen. Ein Wert außerhalb der
 Skala lässt die Prüfung fehlschlagen.
+
+### Weitere Modelle für den Arbeitsplatz
+
+Ohne weitere Einstellung bietet der Arbeitsplatz die Modelle an, die sein Schlüssel nutzen darf:
+`papaia-chat` und `papaia-structured`. Ein weiteres Modell tragen Sie im Overlay
+`$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` unter einem Namen ein, der mit `papaia-`
+beginnt, nennen den Namen in `$PAPAIA_CONFIG_DIR/infra/work/.env` und führen `papaia-ctl start`
+aus:
+
+```
+WORK_EXTRA_MODELS=papaia-large
+```
+
+Mehrere Namen trennen Sie durch Kommas. `start` nimmt sie in den Schlüssel des Arbeitsplatzes
+auf; Personen können sie dann wählen. Ein nicht genanntes Modell steht nicht auf dem Schlüssel:
+Der Arbeitsplatz zeigt es nicht an, und das Gateway lehnt es mit `403` ab. Die Einstellung
+bleibt beim Upgrade erhalten.
+
+- **Name.** `papaia-`, danach 1 bis 40 Kleinbuchstaben, Ziffern oder Bindestriche. Er muss ein
+  Chat-Modell der gerenderten Konfiguration sein (Overlay oder ein von LocalAI geliefertes
+  Modell); ein in der Admin-Oberfläche von LiteLLM angelegtes Modell zählt nicht. Jeder andere
+  Name lässt `start` abbrechen, bevor etwas gerendert oder gestartet wird.
+- **Datenklasse.** Es gilt die Klasse der Route (oben). Eine Anfrage oberhalb dieser Klasse
+  lehnt das Gateway mit `class_exceeded` ab, und der Arbeitsplatz bietet das Modell für ein
+  solches Gespräch nicht an. Nennt eine Anfrage keine Klasse, gilt `professional_secret`.
+- **Werkzeuge.** Der Arbeitsplatz erfährt nicht, welche Fähigkeiten ein weiteres Modell hat,
+  und schickt ihm dieselben Werkzeuge wie `papaia-chat`. Nennen Sie nur Modelle, die
+  Werkzeugaufrufe beherrschen.
+- **Vorgabe.** Ein neues Gespräch beginnt weiter mit `papaia-chat`; `WORK_DEFAULT_MODEL` kann
+  stattdessen ein weiteres Modell nennen. Ist `WORK_MODELS` gesetzt, muss die Liste auch die
+  weiteren Modelle nennen, sonst bietet der Arbeitsplatz sie nicht an; `start` und `doctor`
+  warnen dann.
+- **Verschwundenes Modell.** Fehlt ein genanntes Modell später (aus dem Overlay entfernt oder
+  mit seinem Add-on oder Download weggefallen), meldet `papaia-ctl doctor
+  model_gateway_classes` das als Warnung, und der nächste `start` bricht ab, bis der Name aus
+  `WORK_EXTRA_MODELS` entfernt ist.
 
 ### Ablehnung am Modell-Gateway
 

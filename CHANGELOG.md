@@ -37,6 +37,14 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Further models for the workplace.** `WORK_EXTRA_MODELS` in
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` names chat models of the gateway, each starting with
+  `papaia-`, that the workplace may use besides `papaia-chat` and `papaia-structured`. `start`
+  adds them to the key of the workplace and refuses a name that is no chat model of the gateway
+  before it starts anything; `papaia-ctl doctor model_gateway_classes` reports a named model that
+  has disappeared. The class of the route applies as for every model, and a new conversation
+  still starts on `papaia-chat`. Without the setting nothing changes
+  (`docs/model-gateway.md`, [#926](https://github.com/Fidonis/papaia/issues/926)).
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
   `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
   show them, and the roles a widget names are part of the token scope of the workplace. A widget
