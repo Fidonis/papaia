@@ -943,6 +943,9 @@ def render_librechat_config_label(config_dir: Path) -> None:
 def _render_memory_tools(config_dir: Path, repo_root: Path) -> None:
     """The classes of the chat's tool servers for the memory hook of the gateway. Whatever
     keeps them from being read leaves the servers out: their calls then carry no memory."""
+    if memory_profile.PROFILE not in _active_profiles(config_dir):
+        memory_profile.write_tools(config_dir, {})
+        return  # without the profile no catalog is built for nothing
     from . import chat_tools  # it imports the catalog, which imports the render path
 
     try:
