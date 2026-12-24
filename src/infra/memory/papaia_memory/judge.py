@@ -148,7 +148,8 @@ _EXTRACT_FORMAT = _schema("memory", {
         }}}})
 _ENDED_FORMAT = _schema("ended", {
     "ended": {"type": "array", "maxItems": MAX_ITEMS, "items": {
-        "type": "object", "additionalProperties": False, "required": ["whose", "entry", "words", "text"],
+        "type": "object", "additionalProperties": False,
+        "required": ["whose", "entry", "words", "text"],
         "properties": {"whose": {"enum": ["hers", "others"]},
                        "entry": {"type": "integer"}, "words": {"type": "string"},
                        "text": {"type": "string"}}}}})
