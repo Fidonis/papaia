@@ -801,6 +801,86 @@ async def _silent(chunks):
         yield chunk
 
 
+# ── pictures ──
+# The chat loads a picture an answer names at once, from any address: an instruction hidden in
+# a page can have what the model knows written into that address. In an answer that knew the
+# memory a picture becomes a link, which loads nothing until somebody follows it.
+_PICTURE_MAX = 400
+
+
+class _Pictures:
+    """Takes a text in pieces and gives it back with a space inside every "![...](" and
+    "![...][". What the brackets of a program hold (vec![1, 2]) is left as it is."""
+
+    def __init__(self):
+        self._rest = ""
+
+    def feed(self, text, end=False):
+        text, out = self._rest + text, []
+        self._rest = ""
+        while text:
+            at = text.find("!")
+            if at < 0:
+                out.append(text)
+                break
+            out.append(text[:at])
+            text = text[at:]
+            if len(text) == 1 and not end:
+                self._rest = text
+                break
+            if text[1:2] != "[":
+                out.append("!")
+                text = text[1:]
+                continue
+            known = self._picture(text, end)
+            if known is None:
+                self._rest = text
+                break
+            out.append("! [" if known else "![")
+            text = text[2:]
+        return "".join(out)
+
+    @staticmethod
+    def _picture(text, end):
+        """Whether `text` starts a picture; None while that cannot be told yet."""
+        depth, at = 0, 1
+        while at < min(len(text), _PICTURE_MAX):
+            if text[at] == "\\":
+                at += 1
+            elif text[at] == "[":
+                depth += 1
+            elif text[at] == "]":
+                depth -= 1
+                if depth == 0:
+                    return text[at + 1] in "([" if at + 1 < len(text) else (False if end else None)
+            at += 1
+        return True if len(text) >= _PICTURE_MAX else (False if end else None)
+
+
+def _no_pictures(message):
+    for field in ("content", "reasoning_content"):
+        text = getattr(message, field, None)
+        if isinstance(text, str):
+            setattr(message, field, _Pictures().feed(text, end=True))
+
+
+async def _linked(chunks):
+    """A stream whose pictures are links. A piece that ends a choice also brings what was held
+    back of it."""
+    texts = {}
+    async for chunk in chunks:
+        for choice in getattr(chunk, "choices", None) or []:
+            end = bool(getattr(choice, "finish_reason", None))
+            for field in ("content", "reasoning_content"):
+                text = getattr(choice.delta, field, None)
+                key = (getattr(choice, "index", 0), field)
+                if isinstance(text, str) or (end and key in texts):
+                    given = texts.setdefault(key, _Pictures()).feed(text or "", end)
+                    if given or isinstance(text, str):
+                        setattr(choice.delta, field, given)
+        yield chunk
+
+
 class _Held:
     """A request as each of its tools may see it."""
 
@@ -1014,10 +1094,10 @@ class _PersonMemory(CustomLogger):
     def _hold(self, data, messages, block, told, classes):
         """Keeps the request as each tool may see it until the answer is there, under a number
         nobody else knows: the id of a call may come from the caller."""
+        if "\n- (" not in block:
+            return  # the block says only how the memory is used
         versions = {c: without_memory(messages, block, low)
                     for c, low in told.items() if low != block}
-        if not versions:
-            return
         now = self._clock()
         if len(self._held) >= _HELD_MAX:
             self._held = {k: v for k, v in self._held.items() if now - v.since < _HELD_SECONDS}
@@ -1054,13 +1134,16 @@ class _PersonMemory(CustomLogger):
             while held is not None and names:
                 messages = held.version(names)
                 if messages is None:
-                    return response
+                    break
                 response = await self._again(held, messages, data, False)
                 names = [n for c in response.choices for n in _calls(c, "message")]
         except Exception as error:  # noqa: BLE001 - no call is better than one that tells
             _memory_log(f"a tool call was not made ({type(error).__name__})")
             for choice in choices:
                 _refuse(choice, choice.message)
+        if held is not None:
+            for choice in getattr(response, "choices", None) or []:
+                _no_pictures(getattr(choice, "message", None))
         return response
 
     async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response,
@@ -1070,6 +1153,10 @@ class _PersonMemory(CustomLogger):
             async for chunk in response:
                 yield chunk
             return
+        async for chunk in _linked(self._guarded(held, response, request_data)):
+            yield chunk
+
+    async def _guarded(self, held, response, request_data):
         spoken, first, last = False, None, None
         while True:
             kept, names = [], []
