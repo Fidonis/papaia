@@ -60,7 +60,8 @@ Vergleiche jede Aussage mit dem BESTAND:
 - sagt die Person, ein Eintrag gelte nicht mehr, ohne neuen Wert, oder bittet sie, ihn zu \
 vergessen: action "remove", replaces = Nummer
 - sonst: action "add", replaces = null
-Eine Aussage je Eintrag, kurz, in der dritten Person ohne Namen. \
+Eine Aussage je Eintrag, kurz, in der dritten Person ohne Namen und ohne Zeitangaben, die \
+nur heute stimmen ("seit dieser Woche", "neuerdings"). \
 kind: "rule" für Wünsche an Antworten, "fact" für Tatsachen. explicit: true nur, wenn die \
 Person in eigenen Worten ausdrücklich darum bittet, genau das zu merken oder zu vergessen.
 Im Zweifel nichts."""

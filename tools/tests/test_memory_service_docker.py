@@ -1128,6 +1128,16 @@ def test_one_message_forgets_one_entry_with_its_history(service):
     assert len(left) == 1 and "Passau" not in left[0]
 
 
+def test_the_model_never_promises_to_learn_where_nothing_is_learned(service):
+    assert "are taken up on their own" in service.context()
+    service.switch(learning=False)
+    assert "nothing is learned from conversations" in service.context()
+    service.switch()
+    group = service.me("GET").json["groups"]["learning"]
+    service.me("PUT", "/learning", {**group["values"], "learning": "off"}, etag=group["etag"])
+    assert "nothing is learned from conversations" in service.context()
+
+
 def test_nothing_is_learned_where_it_is_switched_off(service):
     service.model([{"text": "Arbeitet im Vertrieb"}])
     for switches in ({"learning": False}, {"personal": False}):

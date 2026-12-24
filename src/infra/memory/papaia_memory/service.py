@@ -224,9 +224,10 @@ class Memory:
     def my_teams(self, person: Person) -> list[Team]:
         return self._groups.of(person.groups) if self._settings_now().teams else []
 
-    def _entries(self, cur: Any, module: str, teams: list[Team]) -> tuple[list[Entry], bool]:
-        """Everything that counts for the person in the module, and whether her own memory
-        is on there."""
+    def _entries(self, cur: Any, module: str, teams: list[Team]
+                 ) -> tuple[list[Entry], bool, bool]:
+        """Everything that counts for the person in the module, whether her own memory is on
+        there, and whether it learns there."""
         now, found = self._settings_now(), []
         names = {team.id: team for team in teams}
         cur.execute("SELECT team, text, kind, binding, data_class FROM memory.shared_entry "
@@ -246,13 +247,13 @@ class Memory:
                         "ORDER BY created_at, id", (module,))
             found += [Entry(r["text"], r["kind"], "module" if r["module"] else "person")
                       for r in cur.fetchall()]
-        return found, own
+        return found, own, own and now.learning and settings["learning"] != "off"
 
     def context(self, request: Request, route_class: Any) -> str:
         teams = self.teams_of_request(request)
         with self._pool.person(request.person.sub, teams=[t.id for t in teams]) as cur:
-            entries, own = self._entries(cur, request.module, teams)
-        return render(entries, route_class, remember=own)
+            entries, own, learns = self._entries(cur, request.module, teams)
+        return render(entries, route_class, remember=own, learns=learns)
 
     def preview(self, call: Call) -> dict[str, Any]:
         """What the model knows: the same selection the gateway receives."""
@@ -261,7 +262,7 @@ class Memory:
             raise _invalid(("/module", "not_an_option"))
         teams = self.my_teams(call.person)
         with self._pool.person(call.person.sub, teams=[t.id for t in teams]) as cur:
-            entries, _ = self._entries(cur, module, teams)
+            entries, _, _ = self._entries(cur, module, teams)
         chosen, left_out = choose(entries, route_class)
 
         def shown(entry: Entry) -> dict[str, Any]:

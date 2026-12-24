@@ -104,9 +104,9 @@ def test_the_name_of_a_team_cannot_pretend_to_be_something_else():
 
 
 def test_the_hint_about_remembering_follows_the_memory_of_the_person():
-    assert "personal area" in render([], "personal", remember=True)
+    assert "Mein Bereich" in render([], "personal", remember=True)
     assert render([], "internal", remember=True) == ""
-    assert "personal area" not in render([COMPANY], "internal", remember=True)
+    assert "Mein Bereich" not in render([COMPANY], "internal", remember=True)
 
 
 def test_a_line_cannot_close_the_block_or_start_another_line():
