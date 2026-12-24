@@ -321,6 +321,8 @@ CREATE TABLE memory.suggestion (
     entry_id     uuid,
     base_version integer,
     withdrawn    boolean        NOT NULL DEFAULT false,
+    -- Somebody said otherwise, or an entry does. Without who, when or how many.
+    contested    boolean        NOT NULL DEFAULT false,
     created_at   timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
     CHECK ((entry_id IS NULL) = (base_version IS NULL)),
     CHECK (entry_id IS NOT NULL OR NOT withdrawn),
@@ -455,14 +457,21 @@ GRANT INSERT (row) ON memory.audit_outbox TO memory_editor;
 -- ── What several persons say ───────────────────────────────────────────────
 -- A statement about the company or a team that comes up in the conversations of several
 -- persons. Until enough of them said it, it is here alone: no page and no other person sees
--- it. Then it is handed on without them, and nothing tells who they were.
+-- it. Then it is handed on without them, once a night for all that is due, under an id of its
+-- own: no row that is left leads to them. A backup from before that night still holds them.
 
 CREATE TABLE memory.candidate (
     id          uuid           PRIMARY KEY DEFAULT gen_random_uuid(),
     -- Somebody said the opposite, or an entry does: an editor decides.
     contested   boolean        NOT NULL DEFAULT false,
-    -- What was handed on; NULL while it waits for more persons. It is kept for a while, so
-    -- that a statement an editor refused does not come back at once.
+    -- It was handed on before, more than 90 days ago: an editor decides as well.
+    again       boolean        NOT NULL DEFAULT false,
+    -- It repeats what was handed on not long ago (that row): never handed on, and kept only so
+    -- that a missing line in her list does not tell the speaker about it.
+    repeats     uuid,
+    -- What was handed on; NULL while it waits for more persons. For 90 days it keeps the
+    -- same statement from coming back; for a year such a statement needs an editor, because
+    -- persons may have it from the memory itself.
     handed_on   text           CHECK (memory.valid_text(handed_on)),
     team        text           CHECK (team ~ '^[A-Za-z0-9-]{1,64}$'),
     -- The entry or suggestion it became, until its audit row is written (gather_unaudited).
@@ -531,24 +540,39 @@ $$;
 -- NULL for a new one; `p_against`: the one it contradicts. Returns the candidate, or NULL
 -- when there was nothing to take up or no room.
 CREATE FUNCTION memory.gather_note(p_candidate uuid, p_against uuid, p_level text, p_kind text,
-                                   p_text text, p_contested boolean, p_words bigint[],
-                                   p_marks bigint[], p_long_marks bigint[]) RETURNS uuid
+                                   p_text text, p_contested boolean, p_teams text[],
+                                   p_words bigint[], p_marks bigint[],
+                                   p_long_marks bigint[]) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_sub    text := memory.current_sub();
-    v_teams  text[] := memory.current_list('memory.teams');
     v_id     uuid := p_candidate;
+    v_since  timestamptz;
     v_copied boolean := false;
+    v_again  boolean := false;
+    v_repeats uuid;
 BEGIN
-    IF v_sub IS NULL OR (p_level = 'team' AND cardinality(v_teams) = 0) THEN
+    IF v_sub IS NULL OR (p_level = 'team' AND cardinality(p_teams) = 0) THEN
         RETURN NULL;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
     IF v_id IS NOT NULL THEN
-        PERFORM 1 FROM memory.candidate c WHERE c.id = v_id AND c.handed_on IS NULL;
-        IF NOT FOUND THEN
+        SELECT c.created_at INTO v_since FROM memory.candidate c
+         WHERE c.id = v_id AND c.handed_on IS NOT NULL;
+        IF FOUND THEN
+            v_id := NULL;
+            v_again := v_since <= now() - interval '90 days';
+            IF NOT v_again THEN
+                v_repeats := p_candidate;
+                SELECT c.id INTO v_id FROM memory.candidate c
+                  JOIN memory.observation o ON o.candidate = c.id AND o.sub = v_sub
+                 WHERE c.repeats = p_candidate;
+            END IF;
+        ELSIF NOT EXISTS (SELECT 1 FROM memory.candidate c WHERE c.id = v_id) THEN
             RETURN NULL;
         END IF;
+    END IF;
+    IF v_id IS NOT NULL THEN
         -- The same text: ten words in a row, half of the runs of the shorter message, or three
         -- of five words of both. Who says it in passing has a request of her own around
         -- it; a prepared text with a few words changed has not.
@@ -572,13 +596,17 @@ BEGIN
         IF (SELECT count(*) FROM memory.candidate c WHERE c.handed_on IS NULL) >= 2000 THEN
             RETURN NULL;
         END IF;
-        INSERT INTO memory.candidate (contested) VALUES (p_contested)
+        IF v_again THEN
+            DELETE FROM memory.candidate c WHERE c.id = p_candidate;
+        END IF;
+        INSERT INTO memory.candidate (contested, again, repeats)
+            VALUES (p_contested, v_again, v_repeats)
             RETURNING id INTO v_id;
     END IF;
     -- Said again by the same person, it counts once and lasts longer.
     INSERT INTO memory.observation (candidate, sub, level, kind, text, teams, words, marks,
                                     long_marks, copied)
-        VALUES (v_id, v_sub, p_level, p_kind, p_text, v_teams, p_words, p_marks, p_long_marks,
+        VALUES (v_id, v_sub, p_level, p_kind, p_text, p_teams, p_words, p_marks, p_long_marks,
                 v_copied)
         ON CONFLICT (candidate, sub) DO UPDATE
             SET valid_until = excluded.valid_until, teams = excluded.teams;
@@ -602,6 +630,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
                           WHERE o.candidate = c.id AND o.valid_until > now()
                           ORDER BY o.created_at, o.id LIMIT 1) first ON true
      WHERE c.valid_until > now() AND coalesce(c.handed_on, first.text) IS NOT NULL
+       AND c.repeats IS NULL
        AND (c.handed_on IS NULL OR c.team IS NULL OR c.team = ANY (p_teams))
      ORDER BY c.created_at DESC, c.id
 $$;
@@ -617,22 +646,25 @@ $$;
 
 -- Whether these statements are enough for a team, or for the company (`p_team_id` NULL): so
 -- many persons, never below two. Persons of several teams say "we" for the company as well,
--- so one of them who names the company is enough. What enough members of a team say holds for
--- the team at least, whatever they called it.
+-- so one of them who names the company is enough; persons who all share a team say it of
+-- that team, whatever they called it, and never of the company.
 CREATE FUNCTION memory.gather_enough(p_candidate uuid, p_said uuid[], p_team_id text,
                                      p_need integer, p_default boolean) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT count(*) >= greatest(2, p_need)
-       AND (p_team_id IS NOT NULL OR bool_or(o.level = 'company'))
+       AND (p_team_id IS NOT NULL OR (bool_or(o.level = 'company') AND NOT EXISTS (
+            SELECT 1 FROM memory.gather_counts(p_candidate, p_default) s, unnest(s.teams) t
+             WHERE p_said IS NULL OR s.id = ANY (p_said)
+             GROUP BY t HAVING count(DISTINCT s.id) = count(DISTINCT o.id))))
       FROM memory.gather_counts(p_candidate, p_default) o
      WHERE (p_said IS NULL OR o.id = ANY (p_said))
        AND (p_team_id IS NULL OR p_team_id = ANY (o.teams))
 $$;
 
 -- Whether enough persons said it: whom it is for (`team` NULL: the company) and what each of
--- them said, with the id of the statement. `p_teams`: the teams of the person who spoke
--- last, the outermost first; the innermost one that enough of them share takes it.
-CREATE FUNCTION memory.gather_ready(p_candidate uuid, p_teams text[], p_company integer,
+-- them said, with the id of the statement. The innermost team that enough of them share
+-- takes it. `p_company` or `p_team` NULL: that level is switched off.
+CREATE FUNCTION memory.gather_ready(p_candidate uuid, p_company integer,
                                     p_team integer, p_default boolean) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -644,11 +676,15 @@ BEGIN
     IF NOT FOUND THEN
         RETURN NULL;
     END IF;
-    IF NOT memory.gather_enough(p_candidate, NULL, NULL, p_company, p_default) THEN
+    IF p_company IS NULL
+       OR NOT memory.gather_enough(p_candidate, NULL, NULL, p_company, p_default) THEN
         v_need := greatest(2, p_team);
-        SELECT t.team INTO v_team FROM unnest(p_teams) WITH ORDINALITY AS t (team, place)
-         WHERE memory.gather_enough(p_candidate, NULL, t.team, p_team, p_default)
-         ORDER BY t.place DESC LIMIT 1;
+        SELECT t.team INTO v_team
+          FROM memory.gather_counts(p_candidate, p_default) o,
+               unnest(o.teams) WITH ORDINALITY AS t (team, place)
+         WHERE p_team IS NOT NULL
+         GROUP BY t.team HAVING count(*) >= v_need
+         ORDER BY max(t.place) DESC, t.team LIMIT 1;
         IF v_team IS NULL THEN
             RETURN NULL;
         END IF;
@@ -666,7 +702,8 @@ $$;
 -- whether it was handed on.
 CREATE FUNCTION memory.gather_hand_on(p_candidate uuid, p_said uuid[], p_team_id text,
                                       p_company integer, p_team integer, p_default boolean,
-                                      p_text text, p_direct boolean) RETURNS boolean
+                                      p_text text, p_direct boolean, p_contested boolean)
+RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_row    memory.candidate%ROWTYPE;
@@ -699,7 +736,8 @@ BEGIN
               FROM memory.shared_version s WHERE s.team IS NOT DISTINCT FROM p_team_id
              ORDER BY s.entry_id, s.version DESC) e
      WHERE e.source = 'gathered' AND NOT e.withdrawn AND e.valid_until > now();
-    v_direct := v_direct AND NOT v_rule AND NOT v_row.contested AND v_full.n < 30
+    v_direct := v_direct AND NOT v_rule AND NOT v_row.contested AND NOT v_row.again
+        AND NOT p_contested AND v_full.n < 30
         AND v_full.chars + char_length(p_text) <= CASE WHEN p_team_id IS NULL THEN 1500
                                                        ELSE 750 END;
     IF v_direct THEN
@@ -713,24 +751,56 @@ BEGIN
         END;
     END IF;
     IF NOT v_direct THEN
-        INSERT INTO memory.suggestion (team, source, kind, text, data_class)
+        INSERT INTO memory.suggestion (team, source, kind, text, data_class, contested)
             VALUES (p_team_id, 'gathered', CASE WHEN v_rule THEN 'rule' ELSE 'fact' END, p_text,
-                    'confidential') RETURNING id INTO v_id;
+                    'confidential', v_row.contested OR p_contested) RETURNING id INTO v_id;
     END IF;
-    UPDATE memory.candidate c SET handed_on = p_text, team = p_team_id, became = v_id,
-                                  direct = v_direct, created_at = date_trunc('day', now()),
-                                  valid_until = date_trunc('day', now()) + interval '90 days'
-     WHERE c.id = p_candidate;
+    -- A row of its own: the old id stands in backups next to the persons.
+    INSERT INTO memory.candidate (handed_on, team, became, direct, created_at, valid_until)
+        VALUES (p_text, p_team_id, v_id, v_direct, date_trunc('day', now()),
+                date_trunc('day', now()) + interval '365 days');
     -- What persons outside this team said of theirs goes on waiting.
     IF p_team_id IS NOT NULL AND EXISTS (SELECT 1 FROM memory.observation o
             WHERE o.candidate = p_candidate AND NOT p_team_id = ANY (o.teams)) THEN
-        INSERT INTO memory.candidate (contested) VALUES (v_row.contested) RETURNING id INTO v_id;
+        INSERT INTO memory.candidate (contested, again) VALUES (v_row.contested, v_row.again)
+            RETURNING id INTO v_id;
         UPDATE memory.observation o SET candidate = v_id
          WHERE o.candidate = p_candidate AND NOT p_team_id = ANY (o.teams);
     END IF;
-    DELETE FROM memory.observation o WHERE o.candidate = p_candidate;
+    DELETE FROM memory.candidate c WHERE c.id = p_candidate;
     RETURN true;
 END
+$$;
+
+-- What waits, in an order that says nothing, for the run of the night.
+CREATE FUNCTION memory.gather_waiting() RETURNS SETOF uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT c.id FROM memory.candidate c WHERE c.handed_on IS NULL AND c.repeats IS NULL
+     ORDER BY md5(c.id::text)
+$$;
+
+-- The entries a sentence for this team, or for the company, is compared with.
+CREATE FUNCTION memory.gather_entries(p_team_id text) RETURNS SETOF text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT e.text FROM (SELECT DISTINCT ON (s.entry_id) s.*
+                          FROM memory.shared_version s ORDER BY s.entry_id, s.version DESC) e
+     WHERE (e.team IS NULL OR e.team = p_team_id) AND NOT e.withdrawn
+       AND coalesce(e.valid_until > now(), true)
+$$;
+
+-- The day of the last run. True once per day: also when the service slept through the night,
+-- because the time of a run then follows its start and nobody's statement.
+CREATE TABLE memory.gather_night (one boolean PRIMARY KEY DEFAULT true CHECK (one), day date);
+ALTER TABLE memory.gather_night ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory.gather_night FORCE ROW LEVEL SECURITY;
+CREATE FUNCTION memory.gather_due(p_day date) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT NOT EXISTS (SELECT 1 FROM memory.gather_night n WHERE n.day >= p_day)
+$$;
+CREATE FUNCTION memory.gather_done(p_day date) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    INSERT INTO memory.gather_night (day) VALUES (p_day)
+        ON CONFLICT (one) DO UPDATE SET day = excluded.day
 $$;
 
 -- What became of statements since the last time, for the audit rows. They are written once
@@ -818,13 +888,15 @@ GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text), memory.entry_guard(), memory.my_part(),
                           memory.note_erasure(), memory.erased_since(timestamptz), memory.sweep(),
                           memory.hold_person(),
-                          memory.gather_note(uuid, uuid, text, text, text, boolean, bigint[],
-                                             bigint[], bigint[])
+                          memory.gather_note(uuid, uuid, text, text, text, boolean, text[],
+                                             bigint[], bigint[], bigint[])
     TO memory_person;
 GRANT EXECUTE ON FUNCTION
     memory.gather_open(text[]), memory.gather_unaudited(),
-    memory.gather_ready(uuid, text[], integer, integer, boolean),
-    memory.gather_hand_on(uuid, uuid[], text, integer, integer, boolean, text, boolean),
+    memory.gather_waiting(), memory.gather_entries(text), memory.gather_due(date),
+    memory.gather_done(date), memory.gather_ready(uuid, integer, integer, boolean),
+    memory.gather_hand_on(uuid, uuid[], text, integer, integer, boolean, text, boolean,
+                          boolean),
     memory.gather_forget(boolean, boolean, boolean)
     TO memory_gather;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),

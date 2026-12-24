@@ -50,10 +50,14 @@ exposes:
             de: >-
               Tatsachen und Wünsche, die die Person selbst einträgt oder bestätigt, damit
               Antworten der Modelle zu ihr und ihrer Arbeit passen; dazu ihre Schalter und ihre
-              Vorschläge für Team und Unternehmen.
+              Vorschläge für Team und Unternehmen. Ist das Sammeln eingeschaltet, dazu
+              Aussagen aus ihren Gesprächen über Unternehmen und Team, höchstens 30 Tage, bis
+              genug Personen dasselbe gesagt haben.
             en: >-
               Facts and wishes the person enters or confirms, so that the answers of the models
               fit her and her work; with her switches and her suggestions for team and company.
+              With the gathering on, also statements from her conversations about the company
+              and her team, for at most 30 days, until enough persons said the same.
           legal_basis:
             de: >-
               Art. 6 Abs. 1 lit. b DSGVO als Vorlage; bei Beschäftigten prüft der Betreiber § 26

@@ -50,29 +50,33 @@ team ("we book in DATEV, how do I export that?"). Nothing is read that was not h
 learning, and no conversation is stored for it.
 
 1. A model names lasting facts and rules of the organisation, one sentence each. Left out are
-   sentences that name a person, every topic of the list above, and whatever loosens or
-   redirects a protection (credentials, approvals, accounts for payments).
+   sentences that name a person, every topic of the list above, whatever loosens or
+   redirects a protection (credentials, approvals, accounts for payments), and what the
+   person only passes on ("Jens says ...", "I read that ...").
 2. A second question compares the sentence with the entries and with what already waits. It
    waits as a candidate, with what each person said. No page shows it to anybody but her.
 3. Once enough different persons said the same, a model writes one sentence with only what
-   all of them said; with more than enough, one odd statement may be left out. It goes to
-   the company when one of them said it of the company, before that to the innermost group that
-   enough of them share: what enough members say holds for their team at least. Who passes on the same text as
+   all of them said; with more than enough, one odd statement may be left out. This happens
+   once a night for all that is due, not at the message that made it enough. The sentence goes
+   to the company when one of them said it of the company and they do not all share a group;
+   else to the innermost group that enough of them share. What one team says is never the
+   company's, also with the teams switched off. Who passes on the same text as
    somebody before her is not counted: ten words in a row, half of a shorter message, or
    three of five words of both. A text that somebody rewords throughout is her own to the
    platform. A message that tells the platform what to know ("add to the company knowledge")
    counts nothing; Mein Bereich has a form for that.
 4. The sentence is compared with the entries once more and handed on, and what the persons
-   said is deleted. No row and no audit entry tells who they were; the row in the audit log
-   follows within the hour, and the entry names the day alone. What was handed on, or
-   refused, does not come back for 90 days. What does not find enough persons ends after 30
+   said is deleted. No row that is left and no audit entry tells who they were, and no id of
+   the result stands next to them in a backup. An editor sees whether somebody said
+   otherwise, not who or how many. What was handed on, or refused, does not come back for 90
+   days, and for a year after that only through an editor. What does not find enough persons ends after 30
    days, and within a minute when the gathering or learning is switched off, or when the
    installation changes to `opt_in` and the person never agreed.
 
 | Setting | Values | New installation |
 |---|---|---|
 | `memory.gather_company`, `memory.gather_teams` | `off`, `review` (an editor decides), `auto` (counts at once) | `review` |
-| `memory.gather_min_company`, `memory.gather_min_team` | 2 to 100 different persons | 3, 2 |
+| `memory.gather_min_company`, `memory.gather_min_team` | 2 to 100 different persons | 3, 3 |
 | `memory.gather_consent` | `opt_out` (everybody, until they step out), `opt_in` | `opt_out` |
 
 With `auto` a sentence reaches every conversation of the company or the team without anybody
@@ -83,13 +87,18 @@ rights and duties), one somebody contradicted, and everything while a second per
 still go to the editors. What `auto` cannot rule out: enough persons who agree on something
 wrong, or who plant it together in words of their own.
 
-Two things a small number tells. An editor may guess who said something in a small team. And
-a statement leaves a person's own list when it is handed on: with two persons needed, the
-second one learns that somebody else in the team said the same. Raise the number where that
-matters, or switch the teams off.
+`auto` is experimental: known defences against planted statements need to know where a
+statement comes from, and this one forgets it on purpose.
+
+This is no anonymity. In a small team colleagues often guess who said something, with or
+without a name; in a team no larger than the number, everybody said it. The platform does not
+know how large a group is. And whoever says a guess herself learns from the entry that others
+agreed; with a number of 2 that is one colleague. Leave the number at 3 or more, and switch
+the teams off where they have fewer than about six members. A backup from before the night
+still holds the statements with their persons: keep backups no longer than you need.
 
 `memory.gather_min_team` counts for every group, also for one that holds everybody. Mark such
-a group as technical, or two persons speak for all.
+a group as technical, or a few persons speak for all.
 
 Each person sees what waits from her in Mein Bereich, takes back single sentences, or steps
 out; then all of it is deleted at once. Stepping out, switching her memory or learning off and
@@ -99,7 +108,7 @@ an erasure have the same effect.
 
 A model then reads what persons write in the chat to find what is worth keeping. Settle
 first, for your organisation: the legal basis and the information of the persons (Art. 6, 13
-GDPR, for employees § 26 BDSG), the co-determination of a works council (§ 87(1) no. 6
+GDPR; for employees § 26(1) BDSG is no basis any more, BAG 8 AZR 209/21), the co-determination of a works council (§ 87(1) no. 6
 BetrVG) and the entry in the record of processing. Knowledge that comes about by itself belongs in the same talk: a works agreement
 often asks for `opt_in`. The four switches (`memory.company`,
 `memory.teams`, `memory.personal`, `memory.learning`) count at the next request, without a

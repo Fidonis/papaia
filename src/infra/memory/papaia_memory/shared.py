@@ -66,6 +66,8 @@ def _suggestion(row: dict[str, Any], me: str) -> dict[str, Any]:
             "mine": row["sub"] == me, "text": row["text"], "kind": row["kind"],
             "binding": row["binding"], "data_class": row["data_class"],
             "entry_id": str(row["entry_id"]) if row["entry_id"] else None,
+            # Somebody said otherwise, or an entry does.
+            "contested": row["contested"],
             "withdraws": row["withdrawn"], "created_at": _time(row["created_at"])}
 
 
