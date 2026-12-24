@@ -143,7 +143,7 @@ a database. Each path runs where its service runs, through `docker exec`:
 |---|---|---|---|
 | Chat (`core-chat`) | the chat accounts whose OIDC id is the `sub` (name, user name, mail, provider, times), conversations, messages, file records, presets, prompts, shared links, tags, tool calls, memories, balances and transactions | all of these, plus stored keys, plugin settings, tokens and sessions, then the accounts | a `mongosh` script in the chat database container. It creates a role and a login for this one call (read only for an export, find and remove for an erasure, on the chat's collections only), signs in with it and drops both before it ends. The password is made for the call and lives only in memory and on the script's standard input |
 | Model gateway (`model-gateway`) | the usage sum (`spend`) of every end user that is the `sub`, a chat account id of the person or her mail address | the end-user records of those end users | the gateway's management API inside its container: `GET /customer/info`, `POST /customer/delete`. The per-request spend-log rows and the daily sums are not reached; see "What the core paths do not reach" below |
-| Knowledge base (`knowledge-base`, profile `rag`) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (title, metadata, time added, the text put back together from its pieces) and the grants that name her as `user:<sub>` | that collection with its entry in the meta collection, and those grants (as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does) | a script run with the search server's interpreter inside its container (`python -I`), which calls Qdrant directly with the api-key of that container's environment; the person is named on its standard input only. Documents of shared collections are not touched (below) |
+| Knowledge base (`knowledge-base`, profile `rag`) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (title, metadata, time added, the text put back together from its pieces) and the grants that name her as `user:<sub>` | that collection with its entry in the meta collection, and those grants (as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does). It reports them as erased only after the search server's store holds none of them any more, and fails otherwise | a script run with the search server's interpreter inside its container (`python -I`), which calls Qdrant directly with the api-key of that container's environment; the person is named on its standard input only. Documents of shared collections are not touched (below) |
 | Identity provider (`identity`) | the account (user name, name, mail, attributes, state, creation), groups, realm roles, linked upstream identities, consents (no tokens), stored sign-in events (time, type, client, address) | the account, last | `papaia-lifecycle`'s command `person` as `svc-papaia-lifecycle`, the one account that may end sessions and delete persons; no other account gets these rights |
 
 Stored keys, plugin settings, tokens and sessions of the chat are sign-in material, not data
@@ -173,7 +173,8 @@ the person could still sign in and add data while it runs, and the output says s
 asks chat, gateway, knowledge base and identity provider once more for anything that
 still names the person: chat documents filed under her accounts, chat accounts with her
 `sub` or mail address, gateway end users with her `sub`, account id or mail, points of her
-own collection and grants to `user:<sub>`, her account. The output
+own collection, the collection itself, its entry in the meta collection and grants to
+`user:<sub>`, her account. The output
 names the place and the number, never content (`left core-chat/chat_messages: 2`). Every
 find, and every service that cannot be asked, makes the request `partial`. Every core row
 without a path is named `not checked`; the reconciliation never says that nothing is left
@@ -197,8 +198,9 @@ reason and the retention, in the output and in `not_connected[]` of an archive:
 
 **Audit.** Every call of a core path is one row with the request id as the correlation id:
 `person.export` (`detail.bytes`), `person.identity_revoke` and `person.identity_delete`
-(`detail.count`), one `person.erase` row per chat collection or gateway kind
-(`detail.objects`, `count`, the journal `kind` and `seq`), and `person.reconcile`. A failed
+(`detail.count`), one `person.erase` row per chat collection, gateway kind or part of the
+knowledge base (`detail.objects`, `count`, and, where a journal entry was written, its
+`kind` and `seq`), and `person.reconcile`. A failed
 call is a row with `result: error` and a code (`backend_failed`, `not_running`,
 `invalid_answer`, `journal_failed`).
 

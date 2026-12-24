@@ -325,10 +325,15 @@ def count(n,flt):
     return v
 mine={'must':[match('owner_sub',sub)]}
 grants={'must':[match('role',holder)]}
+# Everything the erasure removes, apart from the collection: its meta entry, the grants
+# that name the person and any grant on the collection (the server writes none).
+entry={'must':[match('collection',name)]}
+removed={'should':[match('role',holder),match('collection',name)]}
 exists=bool((call('GET',c(name)+'/exists') or {}).get('exists'))
 if op=='check':
-    out(counts={'personal_points':count(name,mine) if exists else 0,
-                'personal_grants':count(acl,grants)})
+    out(counts={'personal_collection':int(exists),
+                'personal_points':count(name,mine) if exists else 0,
+                'personal_meta':count(meta,entry),'personal_grants':count(acl,removed)})
 if op=='export':
     docs={}
     if exists:
@@ -341,23 +346,26 @@ if op=='export':
             d['pieces'].append(p)
     documents=[]
     for key in sorted(docs):
-        d=docs[key]; text=''
-        for p in sorted(d.pop('pieces'),key=lambda p:p.get('chunk_index') or 0):
-            s=p.get('char_start'); piece=p.get('text') if isinstance(p.get('text'),str) else ''
-            text=(text[:s] if isinstance(s,int) and 0<=s<=len(text) else text)+piece
-        d['text']=text; documents.append(d)
+        d=docs[key]
+        pieces=sorted((p['char_start'] if isinstance(p.get('char_start'),int) else 0,
+                       p['text'] if isinstance(p.get('text'),str) else '') for p in d.pop('pieces'))
+        parts=[]; covered=0
+        for s,piece in pieces:
+            if s+len(piece)<=covered: continue
+            parts.append(piece[max(0,covered-s):]); covered=s+len(piece)
+        d['text']=''.join(parts); documents.append(d)
     held=[{'collection':g.get('collection'),'access':g.get('access')}
           for g in scroll(acl,grants,['collection','access'])]
     out(data={'collection':name,'exists':exists,'documents':documents,'grants':held})
 points=count(name,mine) if exists else 0
 if exists: call('DELETE',c(name))
-call('POST',c(meta)+'/points/delete?wait=true',{'filter':{'must':[match('collection',name)]}},
-     missing={})
-gone=count(acl,grants)
-call('POST',c(acl)+'/points/delete?wait=true',
-     {'filter':{'should':[match('role',holder),match('collection',name)]}},missing={})
-out(counts={'personal_collection':1 if exists else 0,'personal_points':points,
-            'personal_grants':gone})
+call('POST',c(meta)+'/points/delete?wait=true',{'filter':entry},missing={})
+gone=count(acl,removed)
+call('POST',c(acl)+'/points/delete?wait=true',{'filter':removed},missing={})
+# Counts are reported as erased only once Qdrant holds none of it any more.
+if (call('GET',c(name)+'/exists') or {}).get('exists') is not False: out(error='left')
+if count(meta,entry) or count(acl,removed): out(error='left')
+out(counts={'personal_collection':int(exists),'personal_points':points,'personal_grants':gone})
 """.replace("PAGES", str(KNOWLEDGE_MAX_PAGES)).replace("PAGE", str(KNOWLEDGE_PAGE))
 
 

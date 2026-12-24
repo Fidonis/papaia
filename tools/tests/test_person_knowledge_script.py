@@ -29,6 +29,8 @@ def personal(sub: str) -> str:
     return "personal-" + hashlib.sha256(sub.encode("utf-8")).hexdigest()
 
 
+NOTHING_LEFT = {"personal_collection": 0, "personal_points": 0, "personal_meta": 0,
+                "personal_grants": 0}
 TEXT = "Erster Absatz über das Projekt.\n\nZweiter Absatz mit dem Termin am Freitag."
 
 
@@ -69,6 +71,9 @@ class Qdrant:
         }
         self.keys: list[str] = []
         self.page = 3
+        # Paths that answer 500 once, and collections whose DELETE answers but keeps them.
+        self.broken: set[str] = set()
+        self.kept: set[str] = set()
 
     def handle(self, method: str, path: str, body: dict) -> tuple[int, object]:
         parts = [unquote(p) for p in urlparse(path).path.strip("/").split("/")]
@@ -78,7 +83,13 @@ class Qdrant:
             return 200, {"exists": points is not None}
         if points is None:
             return 404, None
+        key = "/".join(parts[1:])
+        if key in self.broken:
+            self.broken.discard(key)
+            return 500, None
         if method == "DELETE" and len(parts) == 2:
+            if name in self.kept:
+                return 200, False
             del self.collections[name]
             return 200, True
         flt = body.get("filter")
@@ -171,7 +182,58 @@ def test_the_erasure_drops_only_what_belongs_to_the_person(qdrant):
     assert {m["collection"] for m in qdrant.collections["_collection_meta"]} == {
         personal(BEN), "projekte"}
     assert [g["role"] for g in qdrant.collections["_rbac_acl"]] == ["finance", f"user:{BEN}"]
-    assert _run(qdrant, "check")["counts"] == {"personal_points": 0, "personal_grants": 0}
+    assert _run(qdrant, "check")["counts"] == NOTHING_LEFT
+
+
+def test_a_step_that_fails_half_way_is_reported_and_a_second_run_finishes_it(qdrant):
+    qdrant.broken.add("_collection_meta/points/delete")
+
+    with pytest.raises(person_core.CoreError):
+        _run(qdrant, "erase")
+
+    # The collection is gone, its meta entry and the grant are still there, and the check
+    # names them.
+    assert personal(ANNA) not in qdrant.collections
+    assert _run(qdrant, "check")["counts"] == {
+        "personal_collection": 0, "personal_points": 0, "personal_meta": 1,
+        "personal_grants": 1}
+
+    answer = _run(qdrant, "erase")
+
+    assert answer["counts"] == {"personal_collection": 0, "personal_points": 0,
+                                "personal_grants": 1}
+    assert _run(qdrant, "check")["counts"] == NOTHING_LEFT
+
+
+def test_a_collection_that_is_still_there_is_not_reported_as_erased(qdrant):
+    qdrant.kept.add(personal(ANNA))
+
+    with pytest.raises(person_core.CoreError):
+        _run(qdrant, "erase")
+
+    assert personal(ANNA) in qdrant.collections
+
+
+def test_the_check_names_an_empty_collection_that_was_left(qdrant):
+    qdrant.collections[personal(ANNA)] = []
+
+    counts = _run(qdrant, "check")["counts"]
+
+    assert counts["personal_collection"] == 1 and counts["personal_points"] == 0
+
+
+def test_the_text_survives_pieces_left_over_from_an_earlier_version(qdrant):
+    # A piece that lies inside what earlier pieces cover must not cut the text off.
+    base = {"owner_sub": ANNA, "document_id": "d9", "title": "Alt"}
+    qdrant.collections[personal(ANNA)] = [
+        base | {"chunk_index": 0, "char_start": 0, "text": "abcdefghij"},
+        base | {"chunk_index": 1, "char_start": 2, "text": "cd"},
+        base | {"chunk_index": 2, "char_start": 8, "text": "ijkl"},
+    ]
+
+    (document,) = _run(qdrant, "export")["data"]["documents"]
+
+    assert document["text"] == "abcdefghijkl"
 
 
 def test_a_person_without_a_collection_is_answered_empty(qdrant):

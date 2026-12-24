@@ -85,8 +85,8 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    Daten mit Aufbewahrungspflicht bzw. Löschsperre das Datum, bis zu dem sie bleiben. Ohne
    `--transfer-to` bleiben eigene Objekte mit dem Kennzeichen „Eigentümer nicht mehr aktiv“
    stehen; scheitert eine Übergabe, wird nichts gelöscht. Am Ende steht der Abgleich: Chat,
-   Modell-Gateway und Anmeldedienst werden erneut nach der Kennung, den Chat-Konten und der
-   Mail-Adresse der Person gefragt. „reconciliation: nothing of the person left in the places
+   Modell-Gateway, Wissensbasis (mit Profil `rag`) und Anmeldedienst werden erneut nach der
+   Kennung, den Chat-Konten und der Mail-Adresse der Person gefragt. „reconciliation: nothing of the person left in the places
    checked“ heißt ohne Fund an den abgefragten Stellen; jede Zeile „left“ nennt Ort und
    Anzahl (nie Inhalte) und macht den Antrag „teilweise“. Jede Zeile „not checked“ nennt
    eine Stelle, die der Abgleich nicht abfragt; dort können Daten der Person liegen (siehe
@@ -148,7 +148,8 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
   Fidonis/papaia#866). Die Auskunft enthält ihre Dokumente (Titel, Metadaten, Zeitpunkt,
   zusammengesetzter Text) und die Freigaben, die sie als `user:<sub>` nennen. Die Löschung
   entfernt die Sammlung samt Eintrag in der Meta-Sammlung und diese Freigaben, vor dem
-  Löschen des Kontos. Sie steht noch nicht im Löschjournal: Wird Qdrant aus einer
+  Löschen des Kontos; als gelöscht gemeldet wird das erst, wenn Qdrant davon nichts mehr
+  enthält. Sie steht noch nicht im Löschjournal: Wird Qdrant aus einer
   Sicherung von vor der Löschung wiederhergestellt, sind die Dokumente wieder da, und die
   Löschung muss erneut laufen. Die Ausgabe sagt das in einer `note`-Zeile.
 - Mit Profil `rag`: Dokumente geteilter Sammlungen, deren Freigabe die Person in

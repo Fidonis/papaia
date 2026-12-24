@@ -45,9 +45,9 @@ journal entries `core-chat` and `model-gateway` are written, the person's own co
 of the search server is dropped (without a journal entry), and the account is deleted
 last, only when every step before succeeded; otherwise it stays disabled and the request
 is `partial`, so the `sub` stays assigned. Last, the reconciliation (governance GV-30 for
-the core services) asks chat, gateway and identity provider again for anything that
-still names the person by `sub`, chat account or mail; every find makes the run
-`partial`, and every core row without a path is named as not checked. A failed
+the core services) asks chat, gateway, search server and identity provider again for
+anything that still names the person by `sub`, chat account or mail; every find makes the
+run `partial`, and every core row without a path is named as not checked. A failed
 deactivation erases nothing. The gateway's usage rows under the chat account id are not
 reached (MN-17: the gateway's erase removes only the end-user record) and are named, with
 their retention, as not included and in the proof as `not_erased`.
@@ -1207,10 +1207,11 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
             return
         # One row per collection or kind, with its count (security 1.14 no. 2a).
         for name, count in sorted(counts.items()):
+            # `kind` and `seq` name a journal entry: a step without one carries neither.
             _record(log, catalog_id=catalog_id, operation="person.erase", effect="delete",
                     sub=sub, error=None,
-                    detail={"objects": [name], "count": count, "kind": "erase_subject"}
-                    | ({"seq": seq} if seq is not None else {}))
+                    detail={"objects": [name], "count": count}
+                    | ({"kind": "erase_subject", "seq": seq} if seq is not None else {}))
             state["proof"].append({"module": service, "category": name, "state": "done",
                                    "deleted": count, "journal": journal})
         if service == pc.GATEWAY:

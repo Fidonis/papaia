@@ -881,6 +881,13 @@ def test_the_erasure_drops_the_own_collection_before_the_account_and_says_it_is_
     assert "#866" in person.render(report)
     shared = {(r.module, r.entry): r for r in report.rows}[("core:rag", "qdrant-shared")]
     assert shared.reason.startswith("not erased")
+    # Without a journal entry the audit rows name neither a kind nor a seq of one.
+    rows = tp._rows(install["config"])
+    for row in rows:
+        assert list(SUBMISSION.iter_errors(row)) == [], row
+    erased = [r["detail"] for r in rows
+              if r["catalog_id"] == "core.rag" and r["operation"] == "person.erase"]
+    assert erased and not any({"kind", "seq"} & set(d) for d in erased)
 
 
 def test_the_reconciliation_asks_the_search_server_again(install, desk):
@@ -899,6 +906,23 @@ def test_a_failing_search_server_leaves_the_account_disabled(install, desk):
 
     assert report.state == "partial"
     assert ANNA in core.accounts and core.accounts[ANNA]["enabled"] is False
+
+
+def test_documents_left_in_the_search_server_make_the_erasure_partial(install, desk):
+    class Keeps(FakeCore):
+        def call(self, service, operation, request):
+            answer = super().call(service, operation, request)
+            if (service, operation) == ("knowledge-base", "erase"):
+                self.documents = [{"document_id": "d2", "title": "neu", "text": CONTENT}]
+            return answer
+
+    _with_rag(install)
+    core = Keeps(account=True)
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial"
+    assert {"place": "knowledge-base/personal_points", "count": 1} in report.findings
+    assert " knowledge-base/personal_points: 1" in person.render(report)
 
 
 def test_the_knowledge_base_path_runs_the_script_in_the_search_server(install):
