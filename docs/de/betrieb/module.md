@@ -226,7 +226,7 @@ papaia-ctl doctor
 Ein Modul mit Token-Tausch, etwa der Arbeitsplatz (`papaia-work`), erreicht einen
 Werkzeug-Server mit einem Token, das es für dessen Zielgruppe tauscht. Ohne weitere Angabe trägt
 dieses Token nur die Rollen des Moduls selbst (seine eigenen Rollen, die `visible_for_roles` der
-installierten Module und `papaia-confirm`). Ein Server, der nach Rollen berechtigt, etwa der
+installierten Module, die Rollen ihrer Widgets und `papaia-confirm`). Ein Server, der nach Rollen berechtigt, etwa der
 Qdrant-Server mit Zugriffsliste, sieht dieselbe Person über den Arbeitsplatz dann mit weniger
 Rollen als über den Chat.
 
@@ -932,9 +932,9 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   TLS sendet, braucht dafür noch eine TLS-Adresse. Startet ein Befehl im Manager den
   Realm-Abgleich, tritt der Manager dem Netz erst beim nächsten `papaia-ctl start` bei.
 - **Kein Startseiten-Widget.** Ein Widget mit den Sammlungen der Person (Fidonis/papaia#869)
-  ist noch nicht deklariert: Der Katalog des Kerns übernimmt Widgets noch nicht, der
-  Arbeitsplatz zeigt sie noch nicht an (Fidonis/papaia-work#34), und keine Operation der
-  Suche antwortet in der Form, die ein Widget liest (Fidonis/qdrant-mcp-rbac#109).
+  ist noch nicht deklariert: Der Katalog des Kerns übernimmt Widgets, der Arbeitsplatz zeigt
+  sie aber noch nicht an (Fidonis/papaia-work#34), und keine Operation der Suche listet die
+  Sammlungen in der Form, die ein Widget liest.
 - **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
   Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das

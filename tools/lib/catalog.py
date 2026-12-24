@@ -93,6 +93,10 @@ CORE_PROFILES: dict[str, str] = {
     # papaia-manager-api; Fidonis/papaia#881).
     "manager": "src/manager",
 }
+# Core profiles whose pinned reader of the catalog refuses the whole file when one entry
+# carries `widgets` (vendored kit before 0.4.0): profile -> the image. While one of them
+# is on, no widget is rendered. An entry goes with the image pin that reads them.
+NO_WIDGETS_PROFILES: dict[str, str] = {"knowledge-map": "papaia-knowledge-map 0.3.1"}
 # Pages of the core for every signed-in person, listed by the core itself while their
 # profile is on: profile -> file holding the `ui` entry in the catalog's own form
 # (`papaia.platform-services/1`, without the fields the core sets). No module declares
@@ -134,6 +138,7 @@ TEST_MODE_NOTICE = {
 }
 
 TEXT_LIMIT = 200  # characters per language of a catalog text
+WIDGET_REFRESH_SECONDS = 300  # of a widget that declares no `refresh` (exposes.v1)
 AZP_MAX = 100  # approved callers per entry (schema platform-services.v1)
 WRITER = "papaia-ctl/catalog"
 GROUP_PAGE = 100
@@ -180,11 +185,11 @@ def _canonical(value: object, out: list[str]) -> None:
         # control characters (\b \t \n \f \r short, the others as lower-case \u00xx).
         out.append(json.dumps(value, ensure_ascii=False))
     elif isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("object keys must be strings")
         keys = sorted(value, key=lambda k: k.encode("utf-16-be", "surrogatepass"))
         out.append("{")
         for index, key in enumerate(keys):
-            if not isinstance(key, str):
-                raise ValueError("object keys must be strings")
             out.append(("," if index else "") + json.dumps(key, ensure_ascii=False) + ":")
             _canonical(value[key], out)
         out.append("}")
@@ -622,6 +627,58 @@ def _ui(item: dict, host_env: dict, where: str) -> dict:
     return result
 
 
+def _widget(widget: dict) -> dict:
+    """One widget as the catalog carries it: `input` and `refresh` filled with their defaults
+    and both languages of the title, so a reader needs no defaults of its own."""
+    result = {
+        "id": widget["id"],
+        "title": _text(widget["title"]),
+        "operation": widget["operation"],
+        "input": widget.get("input", {}),
+        "content_type": widget["content_type"],
+        "refresh": widget.get("refresh", WIDGET_REFRESH_SECONDS),
+        "visible_for_roles": list(widget["visible_for_roles"]),
+    }
+    if "link_target" in widget:
+        result["link_target"] = widget["link_target"]
+    return result
+
+
+def _offered(
+    declared: dict, index: int, faults: dict[tuple[int, int], str], provider: str
+) -> dict:
+    """`declared` with only the widgets a start page may offer; each one left out is named
+    in a warning. Without any widget left the entry carries no `widgets`."""
+    kept = []
+    for number, widget in enumerate(declared.get("widgets") or ()):
+        reason = faults.get((index, number))
+        if reason is None:
+            kept.append(widget)
+        else:
+            logger.warning("%s: widget left out of the catalog: %s", provider, reason)
+    rest = {key: value for key, value in declared.items() if key != "widgets"}
+    return {**rest, "widgets": kept} if kept else rest
+
+
+def _without_widgets(entries: dict[str, dict], env: dict[str, str]) -> None:
+    """Leave every widget out while a reader of NO_WIDGETS_PROFILES is on: it would
+    refuse the whole catalog, not the widget."""
+    held = sorted(NO_WIDGETS_PROFILES.keys() & common.cluster_profiles(env))
+    carrying = sorted(entry_id for entry_id, entry in entries.items() if "widgets" in entry)
+    if not held or not carrying:
+        return
+    for entry_id in carrying:
+        del entries[entry_id]["widgets"]
+        entries[entry_id]["content_hash"] = content_hash(entries[entry_id])
+    logger.warning(
+        "widgets left out of the catalog (%s): %s of the profile %s refuses a catalog "
+        "that carries them",
+        ", ".join(carrying),
+        ", ".join(NO_WIDGETS_PROFILES[profile] for profile in held),
+        ", ".join(held),
+    )
+
+
 def _entry(
     source: Source, index: int, declared: dict, services: dict, tls: dict | None = None
 ) -> dict:
@@ -651,6 +708,8 @@ def _entry(
             _ui(item, source.host_env, f"{where}/ui/{number}")
             for number, item in enumerate(declared["ui"])
         ]
+    if "widgets" in declared:
+        entry["widgets"] = [_widget(widget) for widget in declared["widgets"]]
     for key in ("downstream", "standard_operations"):
         if key in declared:
             entry[key] = declared[key]
@@ -868,6 +927,7 @@ def build(
             raise CatalogError(f"{source.provider}: {'; '.join(refused)}")
         services = _compose_services(source.compose, source.provider)
         tls = _tls_names(source) if module_tls_on else None
+        faults = exposes.widget_faults(source.section)
         for index, declared in enumerate(source.section):
             if declared["id"] in entries:
                 raise CatalogError(
@@ -880,7 +940,8 @@ def build(
             if reason is not None:
                 logger.warning("%s: left out of the catalog: %s", source.provider, reason)
                 continue
-            entries[declared["id"]] = _entry(source, index, declared, services, tls)
+            offered = _offered(declared, index, faults, source.provider)
+            entries[declared["id"]] = _entry(source, index, offered, services, tls)
     for page in _core_pages(repo_root, env, core.platform_version or "unversioned"):
         if page["id"] in entries:
             raise CatalogError(
@@ -888,6 +949,7 @@ def build(
                 f"and {page['provider']}"
             )
         entries[page["id"]] = page
+    _without_widgets(entries, env)
     if deployed is None:
         # Only for the installation as saved: an add-on verb's check builds a registration
         # that is not saved yet, and the pairings follow the saved one.

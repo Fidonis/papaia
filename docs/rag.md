@@ -474,16 +474,15 @@ checks every token itself. The search server is unchanged.
   [distributed.md](distributed.md#add-ons)).
 
 **Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
-The kit contract allows widgets (Fidonis/papaia-kit#104), but three parts are missing:
+The kit contract allows widgets (Fidonis/papaia-kit#104) and the core's catalog carries them,
+but two parts are missing:
 
-- the core's catalog does not copy `widgets[]` into `services.json` yet, and a workplace with
-  an older kit refuses a catalog that carries them;
 - the workplace does not render widgets yet (Fidonis/papaia-work#34);
 - no operation of `qdrant.collections` answers in a shape a widget reads (`count`, or `items`
-  with `title`): `list_collections` answers with `collections`, and the search over all of a
-  person's collections is still open (Fidonis/qdrant-mcp-rbac#109).
+  with `title`): `list_collections` answers with `collections`, and `search_my_collections`
+  answers a query and lists no collections.
 
-The widget is declared once all three are released; until then the start page shows nothing for
+The widget is declared once both are released; until then the start page shows nothing for
 the profile `rag`.
 
 ## Documents from other modules
