@@ -17,6 +17,17 @@ entries:
       is on. Where WORK_INPUT_DATA_CLASS is set, it stays in force for text and files. To
       keep the former behaviour, set WORK_TEXT_DATA_CLASS=professional_secret in
       $PAPAIA_CONFIG_DIR/infra/work/.env and run `papaia-ctl start`.
+  - id: core.catalog-declared-class
+    kind: info
+    title: The platform catalog names the declared class below a data class ceiling
+    explanation: >
+      Operations and events below a confirmed data class ceiling now carry
+      data_class_declared in platform/services.json. It is left out while the profile
+      knowledge-map or an add-on with a papaia-kit before 0.4.0 is installed (Assist, Data,
+      Studio before 0.3.0, Flow before 0.2.0), because such a reader refuses the whole
+      catalog for a field it does not know. The effective class is the same either way.
+      The content hash of an entry below a ceiling changes with the field: a module that
+      bound an approval to that hash asks for it again.
   - id: core.chat-web-rag-separation
     kind: info
     title: A new chat with the knowledge base starts without web search
@@ -62,14 +73,3 @@ entries:
       https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
       `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
       platform CA. The chat keeps the plain address.
-  - id: core.catalog-declared-class
-    kind: info
-    title: The platform catalog names the declared class below a data class ceiling
-    explanation: >
-      Operations and events below a confirmed data class ceiling now carry
-      data_class_declared in platform/services.json. It is left out while the profile
-      knowledge-map or an add-on with a papaia-kit before 0.4.0 is installed (Assist, Data,
-      Studio before 0.3.0, Flow before 0.2.0), because such a reader refuses the whole
-      catalog for a field it does not know. The effective class is the same either way.
-      The content hash of an entry below a ceiling changes with the field: a module that
-      bound an approval to that hash asks for it again.
