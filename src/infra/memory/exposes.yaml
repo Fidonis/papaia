@@ -41,8 +41,8 @@ exposes:
       retention:
         until: deleted_by_person
         note:
-          de: "Einträge, bis die Person sie löscht; Gelerntes ohne Bestätigung 30 Tage; Schlüssel gegen doppelte Anfragen 24 Stunden."
-          en: "Entries until the person deletes them; learned entries without a confirmation 30 days; keys against repeated requests 24 hours."
+          de: "Einträge, bis die Person sie löscht; Gelerntes ohne Bestätigung 30 Tage; Schlüssel gegen doppelte Anfragen 24 Stunden. Die Schalter bleiben nach einer Löschung stehen, damit nichts Abgeschaltetes wieder angeht."
+          en: "Entries until the person deletes them; learned entries without a confirmation 30 days; keys against repeated requests 24 hours. The switches stay after an erasure, so that nothing switched off comes back on."
       categories:
         - id: memory
           title: {de: "Gedächtnis", en: "Memory"}

@@ -1355,7 +1355,8 @@ def _effective_text(
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
             # Every layer is in: a model spec may bind only the MCP servers they define.
-            merged = memory_profile.chat_configuration(merged, _active_profiles(config_dir))
+            merged = memory_profile.chat_configuration(
+                merged, _active_profiles(config_dir), config_dir)
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))

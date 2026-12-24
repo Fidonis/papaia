@@ -20,6 +20,8 @@ import yaml
 HOOKS = Path(__file__).resolve().parents[2] / "src" / "ai" / "litellm" / "papaia_hooks.py"
 TOKEN = "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"
 HEADER = "x-papaia-person-token"
+CHAT = "x-papaia-chat-key"
+CHAT_KEY = "c" * 64
 
 
 @pytest.fixture
@@ -47,7 +49,8 @@ class Fields:
 
 def request(value: str | None = TOKEN, **more) -> dict:
     """A request as the pinned LiteLLM hands it to the hook, headers in all their places."""
-    headers = {"user-agent": "x"} if value is None else {HEADER: value, "user-agent": "x"}
+    headers = {"user-agent": "x"} if value is None else {
+        HEADER: value, CHAT: CHAT_KEY, "user-agent": "x"}
     return {
         "model": "local",
         "messages": [{"role": "system", "content": "Be kind."}, {"role": "user", "content": "Hi"}],
@@ -83,6 +86,7 @@ ROUTES = {"local": "professional_secret", "cloud": "internal", "mid": "personal"
 def memory(hooks, tmp_path):
     """The hook with a stand-in for the call; `.asked` lists (token, class)."""
     (tmp_path / "key").write_text("k" * 43)
+    (tmp_path / "chat-key").write_text(CHAT_KEY)
     hook = hooks._PersonMemory(url="http://memory:8080", key_file=tmp_path / "key",
                                guard=Guard(ROUTES), router=Router())
     hook.asked = []
@@ -124,6 +128,7 @@ def test_the_key_file_is_the_switch(memory, tmp_path):
     (tmp_path / "key").unlink()
     assert TOKEN not in text_of(run(memory, request())) and memory.asked == []
     (tmp_path / "key").write_text("k" * 43)
+    (tmp_path / "chat-key").write_text(CHAT_KEY)
     run(memory, request())
     assert len(memory.asked) == 1
 
@@ -137,8 +142,15 @@ def test_the_hook_runs_before_the_ones_that_refuse():
 
 def test_two_different_tokens_are_nobodys(memory):
     data = request()
-    data["metadata"]["requester_metadata"]["headers"][HEADER] = TOKEN + "x"
+    data["proxy_server_request"]["headers"][HEADER.upper()] = TOKEN + "x"
     assert TOKEN not in text_of(run(memory, data)) and memory.asked == []
+
+
+def test_only_the_header_of_the_request_counts(memory):
+    data = request()
+    data["metadata"]["requester_metadata"]["headers"][HEADER] = "a.b.c"
+    assert "a.b.c" not in text_of(run(memory, data))
+    assert [token for token, _ in memory.asked] == [TOKEN]
 
 
 def test_bytes_and_other_spellings_are_found(hooks):
@@ -172,6 +184,8 @@ def test_what_a_person_wrote_is_left_alone(hooks):
     ({"context_window_fallbacks": [{"local": ["cloud"]}]}, "internal"),
     ({"content_policy_fallbacks": [{"local": ["cloud"]}]}, "internal"),
     ({"fallbacks": [{"cloud": ["local"]}]}, "professional_secret"),
+    # LiteLLM finds a list also without the provider in front of the name.
+    ({"fallbacks": [{"hosted/local": ["cloud"]}]}, "internal"),
     ({"fallbacks": [{"local": ["mid"]}, {"mid": ["local"]}]}, "personal"),
     # Nobody can tell where these end: no memory.
     ({"fallbacks": [{"local": ["unknown"]}]}, None),
@@ -252,6 +266,7 @@ def live(hooks, tmp_path):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     (tmp_path / "key").write_text("k" * 43 + "\n")
+    (tmp_path / "chat-key").write_text(CHAT_KEY)
     clock = types.SimpleNamespace(now=0.0)
 
     def make():
@@ -295,6 +310,61 @@ def test_an_outage_costs_one_wait_and_then_none(live):
 
     assert asyncio.run(three()) < 1.8
     assert len(live.handler.seen) == 1
+
+
+# ── Who may bring a token ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("proof", [None, "", "c" * 63, "C" * 64, "ü"])
+def test_a_token_without_the_proof_of_the_chat_opens_nothing(learner, proof):
+    """A tool server receives the token too, and may hold a key of the gateway."""
+    data = request()
+    headers = data["proxy_server_request"]["headers"]
+    headers.pop(CHAT)
+    if proof is not None:
+        headers[CHAT] = proof
+    rounds(learner, data)
+    assert learner.asked == learner.learned == []
+    assert TOKEN not in text_of(data) and CHAT not in text_of(data).lower()
+    assert data["messages"] == [SYSTEM, USER]
+
+
+def test_the_proof_of_the_chat_reaches_no_model(memory):
+    data = request()
+    run(memory, data)
+    assert memory.asked and CHAT_KEY not in text_of(data)
+
+
+@pytest.mark.parametrize("sent", ["a\nb", "x" * 70_000, "a.b", "a.b.c d", "é.b.c"])
+def test_a_malformed_token_is_no_request_and_pauses_nobody(memory, sent):
+    run(memory, request(sent))
+    assert memory.asked == []
+    run(memory, request())
+    assert len(memory.asked) == 1
+
+
+def test_a_token_in_the_body_is_taken_out_and_never_used(memory):
+    data = request(value=None)
+    data["metadata"][HEADER], data["metadata"][CHAT] = TOKEN, CHAT_KEY
+    run(memory, data)
+    assert memory.asked == [] and TOKEN not in text_of(data)
+
+
+def test_a_tool_may_have_a_parameter_of_that_name(memory):
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {
+        "properties": {HEADER: {"type": "string"}}}}}]
+    data = request(tools=copy.deepcopy(tools))
+    data["proxy_server_request"]["body"] = {"tools": copy.deepcopy(tools)}
+    run(memory, data)
+    assert data["tools"] == tools and len(memory.asked) == 1
+
+
+def test_only_an_outage_pauses_the_memory(live):
+    hook = live.make()
+    live.handler.answer = (500, {})
+    run(hook, request())
+    live.handler.answer = (200, {"block": "B"})
+    assert "B" in run(hook, request())["messages"][0]["content"]
 
 
 # ── Learning ──────────────────────────────────────────────────────────────

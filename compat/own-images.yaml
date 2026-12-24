@@ -106,6 +106,7 @@ images:
       - src/infra/memory/papaia_memory/shared.py
       - src/infra/memory/papaia_memory/store.py
       - src/infra/memory/papaia_memory/teams.py
+      - src/infra/memory/papaia_memory/text.py
       - src/infra/memory/papaia_memory/schema.sql
       - src/infra/memory/THIRD_PARTY_LICENSES.md
     services: [papaia-memory, papaia-memory-schema]

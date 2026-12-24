@@ -20,13 +20,12 @@ from collections.abc import Callable
 from typing import Any
 
 from papaia_memory.auth import MANAGER_CLIENT, Person
-from papaia_memory.judge import Judge, Unavailable
+from papaia_memory.judge import WAITING_SECONDS, Judge, Unavailable
 from papaia_memory.service import (
     MAX_TEXT,
     Call,
     Problem,
     _invalid,
-    _storable,
     _time,
     claim,
     finish,
@@ -36,6 +35,7 @@ from papaia_memory.service import (
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool
 from papaia_memory.teams import Groups, Team
+from papaia_memory.text import acceptable, clean
 
 COMPANY = "company"
 CLASSES = ("public", "internal", "confidential")
@@ -78,7 +78,7 @@ def fields(body: Any, *, partial: bool, member: bool = False) -> dict[str, Any]:
             errors.append(("/text", "required"))
         elif len(text.strip()) > MAX_TEXT:
             errors.append(("/text", "too_long"))
-        elif not _storable(text):
+        elif not acceptable(clean(text)):
             errors.append(("/text", "pattern_mismatch"))
     if "kind" in body and body["kind"] not in ("rule", "fact"):
         errors.append(("/kind", "not_an_option"))
@@ -88,7 +88,7 @@ def fields(body: Any, *, partial: bool, member: bool = False) -> dict[str, Any]:
         errors.append(("/data_class", "not_an_option"))
     if errors:
         raise _invalid(*errors)
-    return {**body, "text": text.strip()} if isinstance(text, str) else dict(body)
+    return {**body, "text": clean(text)} if isinstance(text, str) else dict(body)
 
 
 class Shared:
@@ -127,7 +127,7 @@ class Shared:
 
     def _judged(self, text: str) -> None:
         try:
-            found = self._judge.category(text)
+            found = self._judge.category(text, WAITING_SECONDS)
         except Unavailable:
             # Many read it and nobody checked it: then it waits.
             raise Problem(503, "maintenance", module_code="memory.check_unavailable") from None

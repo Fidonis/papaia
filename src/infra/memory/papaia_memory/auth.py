@@ -131,12 +131,20 @@ class KeySet:
             stale = now - self._loaded > self._age
             if (stale or kid not in self._keys) and now - self._tried >= self._pause:
                 self._tried = now
-                try:
-                    keys = parse_jwks(self._fetch())
-                except (OSError, ValueError):
-                    keys = {}
-                if keys:
-                    self._keys, self._loaded = keys, now
+                fetch = True
+            else:
+                fetch = False
+            known = self._keys.get(kid)
+        if not fetch:
+            return known
+        # Without the lock: whoever holds a known key does not wait for the realm.
+        try:
+            keys = parse_jwks(self._fetch())
+        except (OSError, ValueError):
+            keys = {}
+        with self._lock:
+            if keys:
+                self._keys, self._loaded = keys, now
             return self._keys.get(kid)
 
 
@@ -215,10 +223,19 @@ class Tokens:
                 return self._person(claims)
         raise Forbidden
 
-    def context(self, authorization: str | None, gateway_key: str | None) -> Request:
-        """The person and the module behind a model request the gateway handles."""
+    def gateway(self, gateway_key: str | None) -> None:
+        """The first check of a request of the gateway, before its body is read."""
         if not hmac.compare_digest((gateway_key or "").encode(), self._gateway_key):
             raise Unauthenticated
+
+    def digest(self, body: bytes) -> bytes:
+        """A digest of a body nobody can guess the body from without our key."""
+        return hmac.new(self._gateway_key, b"papaia-memory body\0" + body,
+                        hashlib.sha256).digest()
+
+    def context(self, authorization: str | None, gateway_key: str | None) -> Request:
+        """The person and the module behind a model request the gateway handles."""
+        self.gateway(gateway_key)
         claims, digest = self._claims(authorization)
         audience = claims.get("aud")
         audiences = audience if isinstance(audience, list) else [audience]

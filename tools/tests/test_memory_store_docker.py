@@ -256,7 +256,7 @@ def test_the_schema_file_holds_no_hidden_character_itself():
 
 
 @pytest.mark.parametrize("good", [
-    "Möchte „knappe“ Antworten – per Du", "日本語で", "Łódź \U0001f469\u200d\U0001f4bb",
+    "Möchte „knappe“ Antworten – per Du", "日本語で", "Łódź \U0001f469\U0001f4bb",
     "a [b] <c>",
 ])
 def test_ordinary_text_of_any_language_is_kept(db, good):

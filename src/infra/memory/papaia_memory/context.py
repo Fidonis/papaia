@@ -10,8 +10,11 @@ block.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
+
+from papaia_memory.text import plain
 
 # The kit's scale (contract/data-classes.md), lowest first.
 DATA_CLASSES = (
@@ -104,20 +107,16 @@ def select(entries: Iterable[Entry], route_class: object) -> list[Entry]:
     return choose(entries, route_class)[0]
 
 
-def _plain(text: str) -> str:
-    # The markers of the block cannot be closed from within a line.
-    return " ".join(text.split()).replace("[", "(").replace("]", ")")
-
-
 def _line(entry: Entry) -> str:
     source = {"company": "organisation", "person": "person",
               "module": "person, this application"}.get(entry.level)
     if source is None:
         # Without the signs that structure a line, so that no name reads like a mark of ours.
-        source = "team " + "".join(c for c in _plain(entry.team) if c not in "(),")
+        name = plain(unicodedata.normalize("NFKC", entry.team))
+        source = "team " + "".join(c for c in name if c not in "(),")
     if entry.binding:
         source += ", binding"
-    return f"- ({source}) {_plain(entry.text)}"
+    return f"- ({source}) {plain(entry.text)}"
 
 
 def render(entries: Iterable[Entry], route_class: object, *, remember: bool = False) -> str:

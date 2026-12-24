@@ -45,9 +45,11 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     -- overrides and Unicode tags. What a person sees is what the model gets.
     SELECT char_length(p_text) BETWEEN 1 AND 500
        AND btrim(p_text) = p_text
-       AND p_text !~ ('[\u0001-\u001f\u007f-\u009f' ||
-                      '\u00ad\u200b\u200e\u200f\u2028-\u202e' ||
-                      '\u2060-\u206f\ufeff\U000e0000-\U000e007f]')
+       AND p_text !~ ('[\u0001-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160' ||
+                      '\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e' ||
+                      '\u2060-\u206f\u2800\u3164\ue000-\uf8ff\ufe00-\ufe0f\ufeff' ||
+                      '\uffa0\ufff0-\ufffb\U0001d173-\U0001d17a' ||
+                      '\U000e0000-\U000e0fff\U000f0000-\U0010ffff]')
 $$;
 
 -- ── Person ─────────────────────────────────────────────────────────────────
@@ -135,6 +137,38 @@ $$;
 CREATE TRIGGER entry_guard BEFORE INSERT OR UPDATE ON memory.entry
     FOR EACH ROW EXECUTE FUNCTION memory.entry_guard();
 
+-- When a person erased her memory last, for a day: what still waits to be learned from an
+-- earlier message is dropped then. Her id is not kept, only its digest.
+CREATE TABLE memory.erasure (
+    person bytea          PRIMARY KEY CHECK (octet_length(person) = 32),
+    at     timestamptz(3) NOT NULL
+);
+
+CREATE FUNCTION memory.erasing(p_sub text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.person:' || p_sub, 0));
+    INSERT INTO memory.erasure (person, at)
+        VALUES (sha256(convert_to(p_sub, 'UTF8')), clock_timestamp())
+        ON CONFLICT (person) DO UPDATE SET at = excluded.at;
+END
+$$;
+CREATE FUNCTION memory.note_erasure() RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT memory.erasing(memory.current_sub())
+$$;
+-- Whether the person of the transaction erased her memory since then. An erasure waits
+-- until this transaction ends.
+CREATE FUNCTION memory.erased_since(p_since timestamptz) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.person:' || memory.current_sub(), 0));
+    RETURN EXISTS (SELECT 1 FROM memory.erasure e
+                    WHERE e.person = sha256(convert_to(memory.current_sub(), 'UTF8'))
+                      AND e.at >= p_since);
+END
+$$;
+
 -- A repeated request (Idempotency-Key) gets the answer of the first one. The answer is
 -- built again from the entry, so that no text outlives its deletion here.
 CREATE TABLE memory.request (
@@ -148,6 +182,14 @@ CREATE TABLE memory.request (
     created_at   timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (sub, key)
 );
+
+-- What has run out, for every person and at any time, also when she never comes back.
+CREATE FUNCTION memory.sweep() RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    DELETE FROM memory.entry WHERE valid_until < now();
+    DELETE FROM memory.request WHERE created_at < now() - interval '24 hours';
+    DELETE FROM memory.erasure WHERE at < now() - interval '24 hours';
+$$;
 
 -- papaia.audit/1 rows, written in the transaction of the change they describe and taken
 -- by the delivery. They name the operation and the entry's id, never its text.
@@ -311,9 +353,11 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.suggestion', 0));
     NEW.created_at := clock_timestamp();
-    IF (SELECT count(*) FROM memory.suggestion s WHERE s.sub = NEW.sub) >= 20
+    -- Counted by source: ideas of many members never keep an editor from a change.
+    IF (SELECT count(*) FROM memory.suggestion s
+         WHERE s.sub = NEW.sub AND s.source = NEW.source) >= 20
        OR (SELECT count(*) FROM memory.suggestion s
-            WHERE s.team IS NOT DISTINCT FROM NEW.team) >= 200 THEN
+            WHERE s.team IS NOT DISTINCT FROM NEW.team AND s.source = NEW.source) >= 200 THEN
         RAISE EXCEPTION 'too many open suggestions' USING ERRCODE = 'PM002';
     END IF;
     RETURN NEW;
@@ -409,6 +453,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_count bigint;
 BEGIN
+    PERFORM memory.erasing(p_sub);
     DELETE FROM memory.entry e WHERE e.sub = p_sub;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     DELETE FROM memory.person_setting s WHERE s.sub = p_sub;
@@ -424,7 +469,8 @@ END
 $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA memory FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
-                          memory.valid_text(text), memory.entry_guard(), memory.my_part()
+                          memory.valid_text(text), memory.entry_guard(), memory.my_part(),
+                          memory.note_erasure(), memory.erased_since(timestamptz), memory.sweep()
     TO memory_person;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text)

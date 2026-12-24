@@ -37,7 +37,7 @@ def _mode(path: Path) -> int:
 def test_the_secrets_are_made_once_and_differ(tmp_path):
     memory_profile.ensure_files(tmp_path, ON)
     first = {rel: (tmp_path / rel).read_text() for rel in memory_profile.FILE_SECRETS}
-    assert len(set(first.values())) == len(first) == 6
+    assert len(set(first.values())) == len(first) == 7
     assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in first.values())
     assert _mode(tmp_path / memory_profile.SECRETS_DIR) == 0o700
     assert _mode(tmp_path / memory_profile.GATEWAY_DIR) == 0o700
@@ -156,19 +156,27 @@ def test_a_damaged_secret_stops_the_start_and_is_not_replaced(tmp_path, content)
 SHIPPED = yaml.safe_load((REPO / "src/ai/librechat/librechat.yaml").read_text(encoding="utf-8"))
 
 
-def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else():
+@pytest.fixture
+def keys(tmp_path):
+    memory_profile.ensure_files(tmp_path, ON)
+    return tmp_path
+
+
+def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else(keys):
     config = copy.deepcopy(SHIPPED)
     config["endpoints"]["custom"] += [
         {"name": "Own", "baseURL": "https://models.example.org/v1", "headers": {"x-a": "1"}},
         {"name": "Near", "baseURL": "http://litellm:4000.example.org/v1"},
         {"name": "Second", "baseURL": "http://litellm:4000/v1/",
-         "headers": {"x-a": "1", "X-Papaia-Person-Token": "fixed"}},
+         "headers": {"x-a": "1", "X-Papaia-Person-Token": "fixed",
+                                 "X-Papaia-Chat-Key": "fixed"}},
     ]
     before = copy.deepcopy(config)
-    out = memory_profile.chat_configuration(config, ON)
+    out = memory_profile.chat_configuration(config, ON, keys)
     shipped, own, near, second = out["endpoints"]["custom"]
     token = {memory_profile.PERSON_TOKEN_HEADER: "{{LIBRECHAT_OPENID_ACCESS_TOKEN}}",
-             memory_profile.CONVERSATION_HEADER: "{{LIBRECHAT_BODY_CONVERSATIONID}}"}
+             memory_profile.CONVERSATION_HEADER: "{{LIBRECHAT_BODY_CONVERSATIONID}}",
+             memory_profile.CHAT_KEY_HEADER: (keys / memory_profile.CHAT_KEY).read_text()}
     assert shipped["headers"] == token
     assert (own, near) == tuple(before["endpoints"]["custom"][1:3])
     assert second["headers"] == {"x-a": "1", **token}
@@ -176,19 +184,20 @@ def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else():
     assert config == before
 
 
-def test_without_the_profile_the_chat_is_as_shipped():
-    assert memory_profile.chat_configuration(SHIPPED, OFF) is SHIPPED
+def test_without_the_profile_the_chat_is_as_shipped(tmp_path):
+    assert memory_profile.chat_configuration(SHIPPED, OFF, tmp_path) is SHIPPED
 
 
 @pytest.mark.parametrize("config", [None, [], {}, {"endpoints": None}, {"endpoints": {}},
                                     {"endpoints": {"custom": [None, "x", {}]}}])
-def test_an_incomplete_configuration_is_no_fault(config):
-    memory_profile.chat_configuration(config, ON)
+def test_an_incomplete_configuration_is_no_fault(keys, config):
+    memory_profile.chat_configuration(config, ON, keys)
 
 
 def test_the_header_is_the_one_the_gateway_reads():
     hooks = (REPO / "src/ai/litellm/papaia_hooks.py").read_text(encoding="utf-8")
     assert f'PERSON_TOKEN_HEADER = "{memory_profile.PERSON_TOKEN_HEADER}"' in hooks
+    assert f'CHAT_KEY_HEADER = "{memory_profile.CHAT_KEY_HEADER}"' in hooks
     assert f'CONVERSATION_HEADER = "{memory_profile.CONVERSATION_HEADER}"' in hooks
 
 
@@ -228,7 +237,9 @@ def test_the_running_service_never_holds_the_password_of_the_owner():
 def test_every_secret_of_the_compose_file_is_one_papaia_ctl_makes():
     files = {entry["file"].removeprefix("${PAPAIA_CONFIG_DIR}/")
              for entry in COMPOSE["secrets"].values()}
-    assert files == {rel.as_posix() for rel in memory_profile.FILE_SECRETS}
+    # The proof of the chat is between the chat and the gateway; the service never sees it.
+    assert files == {rel.as_posix() for rel in memory_profile.FILE_SECRETS
+                     if rel != memory_profile.CHAT_KEY}
 
 
 def test_the_audit_source_reads_its_key_as_the_user_of_the_image():

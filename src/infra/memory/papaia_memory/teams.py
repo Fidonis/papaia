@@ -6,7 +6,8 @@ nothing. Two sources tell the membership:
 
 - for a model request the userinfo endpoint of the realm, asked with the person's token.
   The groups are not in the token itself: the chat hands that token to every tool server.
-  An answer counts for CACHE_SECONDS; a run that outlives its token keeps the last one.
+  An answer counts for CACHE_SECONDS; a run that outlives its token keeps the last one
+  for GRACE_SECONDS.
 - for Mein Bereich the claim `memory_groups` of the token made for this service alone.
 
 What cannot be read is no membership: then a person has no team entries, and keeps her own.
@@ -27,6 +28,9 @@ from typing import Any
 FORMAT = "papaia.platform-groups/1"
 CLAIM = "memory_groups"
 CACHE_SECONDS = 60
+# How long a run that outlives its token keeps the teams it had: somebody who left a team
+# gets nothing of it after that, whatever still runs in her name.
+GRACE_SECONDS = 600
 MAX_CACHED = 10_000
 MAX_GROUPS = 200
 
@@ -105,7 +109,7 @@ class Membership:
         key, now = (sub, digest), self._clock()
         with self._lock:
             known = self._known.get(key)
-        if known and (expired or now - known[0] < CACHE_SECONDS):
+        if known and now - known[0] < (GRACE_SECONDS if expired else CACHE_SECONDS):
             return known[1]
         if expired:
             return ()

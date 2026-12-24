@@ -30,6 +30,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -109,31 +110,47 @@ class Learner:
     """Learns in the background, so that no conversation waits for it. The queue is short
     and in memory: what does not fit is not learned, and nothing of a message is stored."""
 
+    PER_PERSON = 5
+
     def __init__(self, memory: Memory, workers: int = 2, waiting: int = 200) -> None:
         self._memory = memory
-        self._queue: queue.Queue[tuple[Request, str, str | None, str]] = queue.Queue(waiting)
+        self._queue: queue.Queue[tuple[Request, str, str | None, str, float]] = \
+            queue.Queue(waiting)
+        self._waiting: Counter[str] = Counter()
+        self._lock = threading.Lock()
         for _ in range(workers):
             threading.Thread(target=self._work, daemon=True).start()
 
     def take(self, request: Request, message: Any, source: str | None, correlation: str) -> bool:
-        if not self._memory.may_learn(message):
+        # An expired token still reads for a while, for a run that outlives it; it never writes.
+        if request.expired or not self._memory.may_learn(message):
             return False
-        try:
-            self._queue.put_nowait((request, message, source, correlation))
-        except queue.Full:
-            return False
+        with self._lock:
+            if self._waiting[request.person.sub] >= self.PER_PERSON:
+                return False
+            try:
+                self._queue.put_nowait((request, message, source, correlation, time.time()))
+            except queue.Full:
+                return False
+            self._waiting[request.person.sub] += 1
         return True
 
     def _work(self) -> None:
         while True:
-            request, message, source, correlation = self._queue.get()
+            request, message, source, correlation, handed_in = self._queue.get()
             try:
-                counts = self._memory.learn(request, message, source, correlation, time.time())
+                counts = self._memory.learn(request, message, source, correlation, time.time(),
+                                            handed_in)
                 log("learn " + " ".join(f"{k}={v}" for k, v in counts.items()) + f" {correlation}")
             except Unavailable as error:
                 log(f"learn no answer of the model ({error}) {correlation}")
             except Exception as error:  # noqa: BLE001 - the worker outlives every message
                 log(f"learn fault {type(error).__name__} {correlation}")
+            finally:
+                with self._lock:
+                    self._waiting[request.person.sub] -= 1
+                    if self._waiting[request.person.sub] <= 0:
+                        del self._waiting[request.person.sub]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -144,6 +161,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     memory: Memory
     shared: Shared
     learner: Learner
+    unread = False
 
     def log_message(self, *args: Any) -> None:
         """The request line may hold anything; `_handle` writes the log."""
@@ -169,7 +187,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 or int(length) > MAX_BODY:
             self.close_connection = True
             raise Problem(400, "malformed_request")
-        return self.rfile.read(int(length))
+        self.unread = False
+        left, parts, until = int(length), [], time.monotonic() + TIMEOUT_SECONDS
+        while left:
+            part = self.rfile.read1(left)
+            if not part or time.monotonic() > until:
+                self.close_connection = True
+                raise Problem(400, "malformed_request")
+            parts.append(part)
+            left -= len(part)
+        return b"".join(parts)
 
     def _single(self, name: str) -> str | None:
         """A header sent twice is a fault of the caller, not a choice for us."""
@@ -179,12 +206,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return values[0] if values else None
 
     def _answer(self, correlation: str) -> tuple[int, Any, str]:
-        raw = self._body()
         target = urllib.parse.urlsplit(self.path)
         authorization = self._single("Authorization")
         if self.command == "POST" and target.path in ("/v1/context", "/v1/learn"):
             request = self.tokens.context(authorization, self._single("X-Papaia-Gateway-Key"))
-            body = self._json(raw)
+            body = self._json(self._body())
             if target.path == "/v1/learn":
                 if not isinstance(body, dict) or set(body) != {"message", "conversation"}:
                     raise Problem(400, "malformed_request")
@@ -204,6 +230,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not shared:
                 raise
             person, manager = self.tokens.editor(authorization), True
+        raw = self._body()
         for method, pattern, name, status in SHARED_ROUTES if shared else ROUTES:
             match = pattern.fullmatch(target.path)
             if match and method == self.command and not (manager and name in PERSON_ONLY):
@@ -212,7 +239,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except ValueError:
                     raise Problem(400, "malformed_request") from None
                 call = Call(person, f"{method} {target.path}", correlation, time.time(),
-                            self._json(raw) if raw else None, raw, self._single("If-Match"),
+                            self._json(raw) if raw else None, self.tokens.digest(raw),
+                            self._single("If-Match"),
                             self._single("Idempotency-Key"), query)
                 target_object = self.shared if shared else self.memory
                 return status, getattr(target_object, name)(call, *match.groups()), name
@@ -232,6 +260,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         given = self.headers.get("X-Papaia-Correlation-Id", "")
         correlation = given if _CORRELATION_RE.fullmatch(given) else str(uuid.uuid4())
         name, more = "-", {}
+        self.unread = self.headers.get("Content-Length", "0") != "0" \
+            or "Transfer-Encoding" in self.headers
         try:
             status, document, name = self._answer(correlation)
         except Unauthenticated:
@@ -253,6 +283,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log(f"fault {type(error).__name__} {correlation}")
         if status >= 400:
             document = {"status": status, "code": code, "correlation_id": correlation, **more}
+        if self.unread:
+            # What is left of the request must not be read as the next one.
+            self.close_connection = True
         log(f"{self.command} {name} {status} {correlation}")
         self._send(status, document,
                    document.get("etag") if status < 400 and "etag" in document else None)
@@ -265,6 +298,27 @@ class Server(http.server.ThreadingHTTPServer):
     # Every chat request of the installation comes through here; the default queue of five
     # refuses connections as soon as a few arrive together.
     request_queue_size = 256
+    MAX_CONNECTIONS = 512
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self._room = threading.BoundedSemaphore(self.MAX_CONNECTIONS)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._room.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._room.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._room.release()
 
 
 def _realm(url: str, token: str | None = None) -> Any:
@@ -276,6 +330,17 @@ def _realm(url: str, token: str | None = None) -> Any:
         request.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=3, context=context) as answer:  # noqa: S310
         return json.loads(answer.read(1 << 20))
+
+
+def sweep(people: Pool, pause: float = 3600) -> None:
+    """Deletes what has run out, once an hour."""
+    while True:
+        try:
+            with people.person("papaia-memory") as cur:
+                cur.execute("SELECT memory.sweep()")
+        except Exception as error:  # noqa: BLE001 - the next round tries again
+            log(f"sweep fault {type(error).__name__}")
+        time.sleep(pause)
 
 
 def serve() -> None:
@@ -299,6 +364,7 @@ def serve() -> None:
     Handler.shared = Shared(people, Pool(lambda: connect("memory_editor"), 4), settings, groups,
                             judge)
     Handler.learner = Learner(Handler.memory)
+    threading.Thread(target=sweep, args=(people,), daemon=True).start()
     server = Server(("", PORT), Handler)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
     stop = threading.Event()

@@ -40,11 +40,16 @@ GROUPS_CLAIM = "memory_groups"
 SECRETS_DIR = Path(MODULE_DIR) / "secrets"
 GATEWAY_DIR = Path(MODULE_DIR) / "gateway"
 GATEWAY_KEY = GATEWAY_DIR / "gateway-key"
+# What the chat proves itself with at the gateway, next to the token of the person: the chat
+# hands the token to its tool servers as well, this value to nobody else.
+CHAT_KEY = GATEWAY_DIR / "chat-key"
+CHAT_KEY_HEADER = "x-papaia-chat-key"
 # The passwords of the database owner and of the four service roles, and the gateway's key.
 FILE_SECRETS = (
     *(SECRETS_DIR / f"memory_{role}_password"
       for role in ("owner", "person", "editor", "lifecycle", "audit")),
     GATEWAY_KEY,
+    CHAT_KEY,
 )
 # 32 random bytes as hex: what a file must hold to count as a secret of this profile.
 _SECRET_RE = re.compile(r"[0-9a-f]{64}")
@@ -120,6 +125,7 @@ def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[st
     os.chmod(config_dir / GATEWAY_DIR, 0o700)
     if PROFILE not in profiles:
         (config_dir / GATEWAY_KEY).unlink(missing_ok=True)
+        (config_dir / CHAT_KEY).unlink(missing_ok=True)
         return
     common.ensure_dir(config_dir / SECRETS_DIR)
     os.chmod(config_dir / SECRETS_DIR, 0o700)
@@ -142,28 +148,32 @@ def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[st
             )
 
 
-def chat_configuration(merged: Any, profiles: set[str] | frozenset[str] | list[str]) -> Any:
+def chat_configuration(merged: Any, profiles: set[str] | frozenset[str] | list[str],
+                       config_dir: Path) -> Any:
     """librechat.yaml with the profile on: the chat sends the person's token along to the
     model gateway, and to no other address, and its own memory is off (it would hand every
     entry to every model). Applied to the finished configuration, so that an endpoint of the
     operator's overlay is covered too."""
     if PROFILE not in profiles or not isinstance(merged, Mapping):
         return merged
+    chat_key = (config_dir / CHAT_KEY).read_text(encoding="ascii")
     out = dict(merged)
     out["memory"] = {**(merged.get("memory") or {}), "disabled": True}
     endpoints = merged.get("endpoints")
     custom = endpoints.get("custom") if isinstance(endpoints, Mapping) else None
     if isinstance(custom, list):
-        out["endpoints"] = {**endpoints, "custom": [_with_token(entry) for entry in custom]}
+        out["endpoints"] = {**endpoints,
+                            "custom": [_with_token(entry, chat_key) for entry in custom]}
     return out
 
 
-def _with_token(entry: Any) -> Any:
+def _with_token(entry: Any, chat_key: str) -> Any:
     if not isinstance(entry, Mapping):
         return entry
     if str(entry.get("baseURL", "")).rstrip("/") not in GATEWAY_URLS:
         return entry
     kept = {k: v for k, v in (entry.get("headers") or {}).items()
-            if str(k).lower() not in (PERSON_TOKEN_HEADER, CONVERSATION_HEADER)}
+            if str(k).lower() not in (PERSON_TOKEN_HEADER, CONVERSATION_HEADER, CHAT_KEY_HEADER)}
     return {**entry, "headers": {**kept, PERSON_TOKEN_HEADER: PERSON_TOKEN,
-                                 CONVERSATION_HEADER: CONVERSATION}}
+                                 CONVERSATION_HEADER: CONVERSATION,
+                                 CHAT_KEY_HEADER: chat_key}}

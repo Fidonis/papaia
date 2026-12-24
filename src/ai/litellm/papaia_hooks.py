@@ -78,6 +78,7 @@ import bisect
 import calendar
 import fcntl
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -572,6 +573,13 @@ papaia_class_guard = _ClassGuard()
 
 MEMORY_URL_ENV = "PAPAIA_MEMORY_URL"
 MEMORY_KEY_FILE = "/run/papaia-memory/gateway-key"
+# What the chat proves itself with, next to the key above. The chat hands the token of the
+# person to its tool servers too, and some of them hold a key of this gateway: the token
+# counts only together with this value, which no tool server receives.
+CHAT_KEY_FILE = "chat-key"
+CHAT_KEY_HEADER = "x-papaia-chat-key"
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_TOKEN_MAX = 8192
 PERSON_TOKEN_HEADER = "x-papaia-person-token"
 # The conversation the chat names, kept with a learned entry as where it comes from.
 CONVERSATION_HEADER = "x-papaia-conversation"
@@ -589,7 +597,9 @@ LEARN_PENDING = 32
 LEARN_AGAIN = 120.0
 LEARN_TIMEOUT = 5.0
 # The request for the title of a conversation repeats what the person wrote.
-_TITLE_RE = re.compile(r"\s*(write|provide|generate|create)\b[^.\n]{0,60}\btitle\b", re.IGNORECASE)
+_TITLE_RE = re.compile(
+    r"\s*(write|provide|generate|create|analyze|detect)\b[^\n]{0,200}\b(title|conversation)\b",
+    re.IGNORECASE)
 _FALLBACK_LISTS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
 # What a person or a model wrote; no header is copied there, and it may be large.
 _CONTENT_FIELDS = ("messages", "input", "tools", "prompt")
@@ -611,16 +621,32 @@ def take_header(data, name):
         if isinstance(node, dict):
             for key in list(node):
                 raw = key.decode("latin-1") if isinstance(key, bytes) else key
-                if isinstance(raw, str) and raw.lower() == name:
+                if isinstance(raw, str) and raw.lower() == name \
+                        and isinstance(node[key], (str, bytes)):
                     value = node.pop(key)
                     found.add(value.decode("latin-1") if isinstance(value, bytes) else value)
-                elif node is not data or key not in _CONTENT_FIELDS:
+                elif key not in _CONTENT_FIELDS:
                     todo.append(node[key])
         elif isinstance(node, (list, tuple, set)):
             todo.extend(node)
         elif type(node).__module__.split(".")[0] in ("litellm", "pydantic"):
             todo.extend(vars(node).values() if hasattr(node, "__dict__") else ())
     return found.pop() if len(found) == 1 else None
+
+
+def sent_header(data, name):
+    """The header of the request itself, never a value from its body. Read before
+    take_header takes every copy away."""
+    request = data.get("proxy_server_request")
+    headers = request.get("headers") if isinstance(request, dict) else None
+    values = [v for k, v in headers.items() if isinstance(k, str) and k.lower() == name] \
+        if isinstance(headers, dict) else []
+    return values[0].strip() if len(values) == 1 and isinstance(values[0], str) else ""
+
+
+def _bare(name):
+    # LiteLLM finds a fallback also without the provider in front of the name.
+    return name.split("/", 1)[-1]
 
 
 def reachable_models(alias, router):
@@ -640,7 +666,9 @@ def reachable_models(alias, router):
                 if not isinstance(entry, dict):
                     return None
                 for source, targets in entry.items():
-                    if source not in (name, "*"):
+                    if not isinstance(source, str):
+                        return None
+                    if source != "*" and _bare(source) != _bare(name):
                         continue
                     if not isinstance(targets, list) or not all(
                         isinstance(target, str) for target in targets
@@ -682,6 +710,15 @@ def add_block(messages, block):
     return [{**first, "content": content}, *messages[1:]]
 
 
+def _away(error):
+    """Whether papaia-memory cannot be reached or does not answer in time."""
+    if isinstance(error, (OSError, TimeoutError, asyncio.TimeoutError)):
+        return True
+    import httpx
+
+    return isinstance(error, (httpx.NetworkError, httpx.TimeoutException))
+
+
 class _PersonMemory(CustomLogger):
     def __init__(self, url=None, key_file=MEMORY_KEY_FILE, guard=None, router=None,
                  clock=time.monotonic):
@@ -708,6 +745,17 @@ class _PersonMemory(CustomLogger):
         if not routes or not models or not all(model in routes for model in models):
             return None
         return min((routes[model] for model in models), key=_RANK.__getitem__)
+
+    def _chat(self, proof):
+        """Whether the chat sent this request. Without its key file the profile is off."""
+        try:
+            with open(os.path.join(os.path.dirname(self._key_file), CHAT_KEY_FILE),
+                      encoding="ascii") as fh:
+                key = fh.read(256).strip()
+        except (OSError, ValueError):
+            return False
+        return len(key) >= 32 and os.path.exists(self._key_file) \
+            and hmac.compare_digest(proof.encode(), key.encode())
 
     async def _post(self, path, token, body, timeout):
         import httpx
@@ -764,15 +812,16 @@ class _PersonMemory(CustomLogger):
         return block
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
-        token = take_header(data, PERSON_TOKEN_HEADER)
-        conversation = take_header(data, CONVERSATION_HEADER)
-        if not self._url or not isinstance(token, str) or not token.isascii():
-            return data
-        token = token.strip()
+        token, proof, conversation = (
+            sent_header(data, name)
+            for name in (PERSON_TOKEN_HEADER, CHAT_KEY_HEADER, CONVERSATION_HEADER))
+        for name in (PERSON_TOKEN_HEADER, CHAT_KEY_HEADER, CONVERSATION_HEADER):
+            take_header(data, name)
         messages = data.get("messages")
-        if not os.path.exists(self._key_file):  # the profile `memory` is off
+        if not self._url or not token or not isinstance(messages, list) \
+                or call_type not in MEMORY_CALLS:
             return data
-        if not token or call_type not in MEMORY_CALLS or not isinstance(messages, list):
+        if len(token) > _TOKEN_MAX or not _TOKEN_RE.fullmatch(token) or not self._chat(proof):
             return data
         if self._clock() < self._quiet_until:
             return data
@@ -782,7 +831,8 @@ class _PersonMemory(CustomLogger):
             route_class = None if own_way else self.lowest_class(data.get("model"))
             block = await self._ask(token, route_class) if route_class else ""
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
-            self._quiet_until = self._clock() + MEMORY_PAUSE
+            if _away(error):  # a fault of this one request pauses nobody else
+                self._quiet_until = self._clock() + MEMORY_PAUSE
             _memory_log(f"no memory ({type(error).__name__})")
             return data
         self._hand_on(token, messages, conversation)

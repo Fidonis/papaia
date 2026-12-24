@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 
 MAX_ANSWER_BYTES = 256 * 1024
 MAX_ITEMS = 8
+# How long a person waits in front of a page for the check of what she wrote.
+WAITING_SECONDS = 15
 
 
 class Unavailable(Exception):
@@ -116,12 +118,13 @@ def looks_secret(text: str) -> bool:
 
 
 def http_model(url: str, key: Callable[[], str], alias: str,
-               timeout: float = 60) -> Callable[[str, str, dict[str, Any]], Any]:
+               timeout: float = 60) -> Callable[..., Any]:
     """A call of the model gateway with the module's own key; the class guard of the gateway
     judges it like every module call, with the class `personal`."""
     parts = urlsplit(url)
 
-    def ask(system: str, user: str, answer_format: dict[str, Any]) -> Any:
+    def ask(system: str, user: str, answer_format: dict[str, Any],
+            within: float | None = None) -> Any:
         body = json.dumps({
             "model": alias, "temperature": 0, "max_tokens": 4000,
             "response_format": answer_format,
@@ -130,7 +133,7 @@ def http_model(url: str, key: Callable[[], str], alias: str,
         }).encode()
         try:
             connection = http.client.HTTPConnection(parts.hostname or "", parts.port or 80,
-                                                    timeout=timeout)
+                                                    timeout=within or timeout)
             try:
                 connection.request("POST", "/v1/chat/completions", body, {
                     "Authorization": f"Bearer {key()}", "Content-Type": "application/json",
@@ -153,14 +156,14 @@ class Judge:
     def __init__(self, ask: Callable[[str, str, dict[str, Any]], Any] | None) -> None:
         self._ask = ask
 
-    def category(self, text: str) -> str:
+    def category(self, text: str, within: float | None = None) -> str:
         """The forbidden topic of the sentence, or `ok`."""
         if looks_secret(text):
             return "secret"
         if self._ask is None:
             raise Unavailable("no model")
         answer = self._ask(_CATEGORY, json.dumps({"merksatz": text}, ensure_ascii=False),
-                           _CATEGORY_FORMAT)
+                           _CATEGORY_FORMAT, *(() if within is None else (within,)))
         found = answer.get("category") if isinstance(answer, dict) else None
         if found not in CATEGORIES:
             raise Unavailable("no category")

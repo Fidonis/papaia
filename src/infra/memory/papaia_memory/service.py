@@ -8,16 +8,17 @@ import json
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
 from papaia_memory.auth import MODULES, Person, Request
 from papaia_memory.context import Entry, choose, render
-from papaia_memory.judge import Item, Judge, Unavailable
+from papaia_memory.judge import WAITING_SECONDS, Item, Judge, Unavailable
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
 from papaia_memory.teams import Groups, Membership, Team
+from papaia_memory.text import acceptable, asks_to_keep, clean, own_words
 
 EVERYWHERE = "all"
 MAX_TEXT = 500
@@ -31,9 +32,10 @@ MAX_MESSAGE = 4000
 # what she typed. A file can contain anything, also the end of its own block, so nothing is
 # learned from such a message.
 FILE_MARK = "Attached document(s):"
-_ASKED_RE = re.compile(r"\b(merk|merke|merken|notier\w*|speicher\w*|vergiss|vergessen|"
-                       r"remember|memorize|note|forget)\b", re.IGNORECASE)
 _LIVE = "(valid_until IS NULL OR valid_until > now())"
+_WITH_HISTORY = ("WITH RECURSIVE line(id) AS (SELECT %s::uuid UNION SELECT e.id "
+                 "FROM memory.entry e JOIN line l ON e.replaced_by = l.id) "
+                 "DELETE FROM memory.entry WHERE id IN (SELECT id FROM line)")
 
 
 class Problem(Exception):
@@ -55,7 +57,8 @@ class Call:
     correlation_id: str
     now: float
     body: Any = None
-    raw: bytes = b""
+    # A keyed digest of the body: the body itself may be guessed from a plain one.
+    digest: bytes = b""
     if_match: str | None = None
     key: str | None = None
     query: dict[str, str] = field(default_factory=dict)
@@ -69,15 +72,14 @@ def claim(cur: Any, call: Call) -> tuple[str, dict[str, Any] | None]:
         raise Problem(400, "malformed_request")
     cur.execute("DELETE FROM memory.request WHERE created_at < now() - interval '24 hours'")
     operation = str(uuid.uuid4())
-    digest = hashlib.sha256(call.raw).digest()
     cur.execute("INSERT INTO memory.request (sub, key, route, body_hash, operation_id) "
                 "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1",
-                (call.person.sub, match.group(1), call.route, digest, operation))
+                (call.person.sub, match.group(1), call.route, call.digest, operation))
     if cur.fetchone():
         return operation, None
     cur.execute("SELECT * FROM memory.request WHERE key = %s", (match.group(1),))
     first = cur.fetchone()
-    if first is None or first["route"] != call.route or bytes(first["body_hash"]) != digest:
+    if first is None or first["route"] != call.route or bytes(first["body_hash"]) != call.digest:
         raise Problem(409, "conflict")
     return str(first["operation_id"]), first
 
@@ -182,7 +184,7 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
             errors.append(("/text", "too_long"))
         elif not body["text"].strip():
             errors.append(("/text", "required"))
-        elif not _storable(body["text"]):
+        elif not acceptable(clean(body["text"])):
             errors.append(("/text", "pattern_mismatch"))
     if "kind" in body and body["kind"] not in ("rule", "fact"):
         errors.append(("/kind", "not_an_option"))
@@ -192,7 +194,7 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
         raise _invalid(*errors)
     out: dict[str, Any] = {}
     if "text" in body:
-        out["text"] = body["text"].strip()
+        out["text"] = clean(body["text"])
     if "kind" in body:
         out["kind"] = body["kind"]
     if "scope" in body:
@@ -268,32 +270,38 @@ class Memory:
     def may_learn(self, message: Any) -> bool:
         now = self._settings_now()
         return (now.personal and now.learning and isinstance(message, str)
-                and 8 <= len(message) <= MAX_MESSAGE and FILE_MARK not in message
-                and _storable(message))
+                and len(message) <= MAX_MESSAGE and FILE_MARK not in message
+                and _storable(message) and len(own_words(message)) >= 8)
 
     def learn(self, request: Request, message: str, source: str | None, correlation_id: str,
-              now: float) -> dict[str, int]:
-        """Takes up what a message of the person says about herself. Returns counts only."""
+              now: float, handed_in: float | None = None) -> dict[str, int]:
+        """Takes up what a message of the person says about herself. Returns counts only.
+        `handed_in`: when the message came; what she erased since then stays erased."""
         counts = {"kept": 0, "proposed": 0, "removed": 0, "refused": 0}
         if not self.may_learn(message):
             return counts
-        sub, module = request.person.sub, request.module
+        sub, module, message = request.person.sub, request.module, own_words(message)
+        since = datetime.fromtimestamp(now if handed_in is None else handed_in, timezone.utc)
         with self._pool.person(sub) as cur:
-            settings = self._settings(cur)
             cur.execute("DELETE FROM memory.entry WHERE valid_until < now()")
-            if not settings["enabled"] or settings["learning"] == "off" \
-                    or module in settings["modules_off"]:
+            if self._learns(cur, module, since) is None:
                 return counts
             cur.execute("SELECT id, text, state, replaces FROM memory.entry "
                         "WHERE state IN ('active', 'proposed') ORDER BY created_at, id")
             known = cur.fetchall()
         # The models are asked outside of any transaction.
         items = self._judge.extract(message, [row["text"] for row in known])
-        asked = bool(_ASKED_RE.search(message))
+        asked = asks_to_keep(message)
         for item in items:
             explicit = item.explicit and asked
             old = known[item.replaces - 1] if item.replaces else None
             if item.action == "remove" and not explicit and not item.text:
+                continue
+            if item.action == "remove" and explicit and counts["removed"]:
+                continue  # one message forgets one entry; more is done in Mein Bereich
+            item = replace(item, text=clean(item.text))
+            if item.text and not acceptable(item.text):
+                counts["refused"] += 1
                 continue
             if item.text and not (item.action == "remove" and explicit) \
                     and self._judge.category(item.text) != "ok":
@@ -301,8 +309,11 @@ class Memory:
                 continue
             try:
                 with self._pool.person(sub) as cur:
-                    done = self._take_up(cur, sub, item, old, explicit, settings["learning"],
-                                         source)
+                    # Asked again: the models took their time, and an erasure counts first.
+                    mode = self._learns(cur, module, since)
+                    if mode is None:
+                        return counts
+                    done = self._take_up(cur, sub, item, old, explicit, mode, source)
                     if done:
                         counts[done[0]] += 1
                         record(cur, request.person, correlation_id, now, done[1],
@@ -310,6 +321,17 @@ class Memory:
             except Rejected:
                 counts["refused"] += 1
         return counts
+
+    def _learns(self, cur: Any, module: str, since: datetime) -> str | None:
+        """How the person lets it learn now, or None. Holds back an erasure until the end of
+        the transaction, and sees one that ended before."""
+        cur.execute("SELECT memory.erased_since(%s) AS erased", (since,))
+        erased = cur.fetchone()["erased"]
+        settings, now = self._settings(cur), self._settings_now()
+        if erased or not (now.personal and now.learning and settings["enabled"]) \
+                or settings["learning"] == "off" or module in settings["modules_off"]:
+            return None
+        return str(settings["learning"])
 
     @staticmethod
     def _take_up(cur: Any, sub: str, item: Item, old: dict[str, Any] | None, explicit: bool,
@@ -321,7 +343,7 @@ class Memory:
             if old is None or old["state"] == "replaced":
                 return None  # changed while the model was thinking
         if item.action == "remove" and explicit and old is not None:
-            cur.execute("DELETE FROM memory.entry WHERE id = %s", (old["id"],))
+            cur.execute(_WITH_HISTORY, (old["id"],))
             return "removed", "forget", str(old["id"])
         replaces = None
         if old is not None:
@@ -417,7 +439,7 @@ class Memory:
         """What a person writes about herself by hand is judged too. Without a model it is
         kept: she alone sees it, and she wants it."""
         try:
-            found = self._judge.category(text)
+            found = self._judge.category(text, WAITING_SECONDS)
         except Unavailable:
             return
         if found != "ok":
@@ -512,9 +534,7 @@ class Memory:
             if not first:
                 self._match(call, _etag(self._one(cur, entry, state)))
                 # With its history: what the person deletes leaves no older version behind.
-                cur.execute("WITH RECURSIVE line(id) AS (SELECT %s::uuid UNION SELECT e.id "
-                            "FROM memory.entry e JOIN line l ON e.replaced_by = l.id) "
-                            "DELETE FROM memory.entry WHERE id IN (SELECT id FROM line)", (entry,))
+                cur.execute(_WITH_HISTORY, (entry,))
                 self._end(cur, call, operation, "delete", "delete", entry, 1)
             return {"operation_id": operation, "receipt_id": operation, "deleted": 1}
 
@@ -526,6 +546,7 @@ class Memory:
             count = first["deleted"] if first else 0
             if not first:
                 self._match(call, self._collection(cur, state)[0])
+                cur.execute("SELECT memory.note_erasure()")
                 states = ["active", "replaced"] if state == "active" else [state]
                 cur.execute("DELETE FROM memory.entry WHERE state = ANY(%s)", (states,))
                 count = cur.rowcount
@@ -606,8 +627,12 @@ class Memory:
             operation, first = claim(cur, call)
             count = first["deleted"] if first else 0
             if not first:
+                # Her switches stay: what she switched off must not come back on by this.
+                cur.execute("SELECT memory.note_erasure()")
                 cur.execute("DELETE FROM memory.entry")
                 count = cur.rowcount
+                cur.execute("DELETE FROM memory.suggestion")
+                cur.execute("DELETE FROM memory.request WHERE operation_id <> %s", (operation,))
                 self._end(cur, call, operation, "erase", "delete", None, count)
         return {"receipt_id": operation, "operation_id": operation, "mode": "self",
                 "state": "done", "deleted": count}
