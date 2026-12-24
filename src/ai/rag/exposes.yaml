@@ -74,8 +74,9 @@ exposes:
         output_schema: {type: object}
         data_class_max: confidential
         rights_check: server
+      # Version 2, from qdrant-mcp-rbac 0.8.0 on: mode, rerank, max_per_document.
       - name: search_collection_by_text
-        version: 1
+        version: 2
         title: {de: "Mit Text suchen", en: "Search by text"}
         via: tools
         effect: read
@@ -90,6 +91,9 @@ exposes:
             limit: {type: integer, minimum: 1, maximum: 1000}
             query_filter: {type: [object, "null"]}
             with_payload: {type: boolean}
+            mode: {enum: [hybrid, dense]}
+            rerank: {type: boolean}
+            max_per_document: {type: integer, minimum: 1, maximum: 1000}
         output_schema: {type: object}
         data_class_max: confidential
         rights_check: server
@@ -131,9 +135,9 @@ exposes:
         data_class_max: confidential
         rights_check: server
       # From qdrant-mcp-rbac 0.7.0 on (search_my_collections, search_collection_by_keyword,
-      # read_document).
+      # read_document). Version 2, from 0.8.0 on: max_per_document and phrase.
       - name: search_my_collections
-        version: 1
+        version: 2
         title: {de: "In eigenen Sammlungen suchen", en: "Search own collections"}
         via: tools
         effect: read
@@ -150,12 +154,13 @@ exposes:
               minItems: 1
               maxItems: 100
               items: {type: string, minLength: 1, maxLength: 255}
+            max_per_document: {type: integer, minimum: 1, maximum: 1000}
         output_schema: {type: object}
         data_class_max: confidential
         rights_check: server
         timeout: 60s
       - name: search_collection_by_keyword
-        version: 1
+        version: 2
         title: {de: "Nach Stichwort suchen", en: "Search by keyword"}
         via: tools
         effect: read
@@ -171,6 +176,7 @@ exposes:
             offset: {type: [string, integer, "null"], maxLength: 255}
             query_filter: {type: [object, "null"]}
             with_payload: {type: boolean}
+            phrase: {type: boolean}
         output_schema: {type: object}
         data_class_max: confidential
         rights_check: server
@@ -189,6 +195,44 @@ exposes:
             source: {type: string, minLength: 1, maxLength: 4096}
             offset: {type: integer, minimum: 0, maximum: 1000000}
             limit: {type: integer, minimum: 1, maximum: 200}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+      # From qdrant-mcp-rbac 0.8.0 on (outline_document, check_quotes).
+      - name: outline_document
+        version: 1
+        title: {de: "Gliederung eines Dokuments", en: "Outline of a document"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [collection, source]
+          properties:
+            collection: {type: string, minLength: 1, maxLength: 255}
+            source: {type: string, minLength: 1, maxLength: 4096}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+      - name: check_quotes
+        version: 1
+        title: {de: "Zitate prüfen", en: "Check quotes"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [collection, source, quotes]
+          properties:
+            collection: {type: string, minLength: 1, maxLength: 255}
+            source: {type: string, minLength: 1, maxLength: 4096}
+            quotes:
+              type: array
+              minItems: 1
+              maxItems: 40
+              items: {type: string, minLength: 8, maxLength: 2000}
         output_schema: {type: object}
         data_class_max: confidential
         rights_check: server

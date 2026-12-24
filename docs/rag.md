@@ -395,6 +395,8 @@ of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
 | `search_my_collections` | read | `confidential` | one text query over every collection the person may read, or the ones named |
 | `search_collection_by_keyword` | read | `confidential` | full-text match on the stored text of one collection, paged |
 | `read_document` | read | `confidential` | the pieces of one document in order, paged |
+| `outline_document` | read | `confidential` | the headings of one document in order, from qdrant-mcp-rbac 0.8.0 on |
+| `check_quotes` | read | `confidential` | whether quotations stand in one document word for word, from qdrant-mcp-rbac 0.8.0 on |
 | `upsert_documents` | write | `confidential` | writes documents as text; the server embeds them with the collection's model |
 | `add_personal_document` | write | `personal` | stores a text in the person's own collection |
 | `list_personal_documents`, `search_personal_documents`, `export_personal_documents` | read | `personal` | lists, searches and exports the person's own documents |
