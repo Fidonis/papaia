@@ -202,6 +202,10 @@ def _run(
     return document
 
 
+def _audit_log(config_dir: Path, correlation: str) -> rs.AuditLog:
+    return rs.AuditLog(rs.audit_path(config_dir), correlation, writer=WRITER)
+
+
 def _record(log: rs.AuditLog, sub: str, document: dict) -> None:
     log.append(
         {
@@ -262,20 +266,22 @@ def clear_history(
 
     correlation = rs.new_correlation_id()
     env["PAPAIA_CORRELATION_ID"] = correlation
+    # Checked first: nothing is deleted that could not be recorded. The outbox is not held
+    # while the workplace deletes, which can take minutes and other runs write to it.
     try:
-        # Opened first: nothing is deleted that could not be recorded.
-        log = rs.AuditLog(rs.audit_path(config_dir), correlation, writer=WRITER)
+        with _audit_log(config_dir, correlation):
+            pass
     except (OSError, rs.RealmSyncError) as exc:
         raise ClearHistoryError(f"The audit outbox cannot be written: {exc}") from None
-    with log:
-        document = _run(container, "history-clear", env, runner)
-        try:
+    document = _run(container, "history-clear", env, runner)
+    try:
+        with _audit_log(config_dir, correlation) as log:
             _record(log, sub, document)
-        except (OSError, rs.RealmSyncError) as exc:
-            print(
-                f"WARNING: the history is deleted, but the audit row could not be written: {exc}",
-                file=sys.stderr,
-            )
+    except (OSError, rs.RealmSyncError) as exc:
+        print(
+            f"WARNING: the history is deleted, but the audit row could not be written: {exc}",
+            file=sys.stderr,
+        )
     return {**document, "dry_run": False, "email": email}
 
 

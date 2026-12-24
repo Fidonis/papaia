@@ -131,6 +131,22 @@ def test_a_clearing_hands_over_the_date_and_leaves_one_row_with_the_counts(confi
     assert MAIL not in json.dumps(row)
 
 
+def test_the_audit_outbox_is_free_while_the_workplace_deletes(config, monkeypatch):
+    # A long clearing must not make other papaia-ctl runs give up on the outbox.
+    monkeypatch.setattr(rs, "LOCK_TIMEOUT", 0.2)
+    docker = FakeDocker()
+
+    def runner(cmd, stdin, timeout):
+        if cmd[:2] == ["docker", "exec"]:
+            with rs.AuditLog(rs.audit_path(config), rs.new_correlation_id()):
+                pass
+        return docker(cmd, stdin, timeout)
+
+    _clear(config, runner)
+
+    assert [row["operation"] for row in _rows(config)] == ["work.clear_history"]
+
+
 def test_a_workplace_that_is_not_running_is_an_error_and_nobody_is_looked_up(config):
     asked: list[str] = []
 
