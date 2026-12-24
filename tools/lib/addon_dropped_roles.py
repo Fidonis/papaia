@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import addon_forget as af
-from . import addon_upgrade, deployment, realm_sync
+from . import addon_upgrade, deployment, envtree, realm_sync, stack_network
 
 # What the audit row of a deletion says.
 NOTE = "deleted with its assignments, its add-on no longer declares it"
@@ -153,6 +153,17 @@ def _listing_request(module: str, candidates: set[str], needed: af.Others, **mor
     )
 
 
+def _ask(config_dir: Path, repo_root: Path, request: dict) -> dict:
+    """`addon_forget.ask`. Where papaia-ctl runs in a container, it joins the stack's
+    network first; only an upgrade that drops roles gets here."""
+    root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
+    network = root.get("DOCKER_NETWORK") or stack_network.DEFAULT_NETWORK
+    joined, message = stack_network.join(network)
+    if not joined:
+        af._warn(f"cannot join {network}: {message}")
+    return af.ask(config_dir, repo_root, request)
+
+
 def _title(module: str) -> str:
     return (
         f"Realm roles the new version of '{module}' no longer declares; deleting one removes "
@@ -207,7 +218,7 @@ def review(
         needed = af.others(config_dir, repo_root, module, stays=True)
         if needed.unreadable:
             raise af.Unavailable(f"what needs them cannot be read ({'; '.join(needed.unreadable)})")
-        listing = af.ask(config_dir, repo_root, _listing_request(module, set(found.roles), needed))
+        listing = _ask(config_dir, repo_root, _listing_request(module, set(found.roles), needed))
     except (*af.STATE_ERRORS, af.Unavailable) as exc:
         af._warn(
             f"the realm roles '{module}' drops ({', '.join(found.roles)}) cannot be listed: {exc}"
@@ -263,14 +274,14 @@ def settle(
         return af.DONE  # the registered version declares them
     try:
         if shown is None:
-            listing = af.ask(config_dir, repo_root, _listing_request(module, remaining, needed))
+            listing = _ask(config_dir, repo_root, _listing_request(module, remaining, needed))
             af._show(module, listing, people, _title(module))
             shown = [u["name"] for u in listing["delete"]]
         targets = sorted(set(shown) & remaining)
         if not targets:
             return af.DONE
         request = _listing_request(module, remaining, needed, roles=targets, note=NOTE)
-        result = af.ask(config_dir, repo_root, {**request, "action": "delete"})
+        result = _ask(config_dir, repo_root, {**request, "action": "delete"})
     except af.Unavailable as exc:
         af._warn(f"Keycloak cannot be asked about '{module}': {exc}")
         _stay(module, sorted(remaining))

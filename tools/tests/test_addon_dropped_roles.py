@@ -467,7 +467,12 @@ RUNNING=@RUNNING@
 eval "base_$(declare -f py_cli)"
 py_cli() {
     case "$1" in
-        addon-dropped-roles-review) echo "py_cli $*" >> "@LOG@"; return @REVIEW@ ;;
+        addon-dropped-roles-review)
+            echo "py_cli $*" >> "@LOG@"
+            for a in "$@"; do  # the plan of a review that finds dropped roles
+                case "$a" in --plan-file=*) [ @REVIEW@ = 0 ] || echo x > "${a#*=}" ;; esac
+            done
+            return @REVIEW@ ;;
         addon-rollback-plan) echo "py_cli $*" >> "@LOG@"; printf 'PATH\\t@OLD@\\n' ;;
         *) base_py_cli "$@" ;;
     esac
@@ -512,8 +517,9 @@ def _run(
 
 
 def _deletes(calls: list[str]) -> bool:
-    (settled,) = [c for c in calls if c.startswith("py_cli addon-dropped-roles-settle ")]
-    return "--delete-roles" in settled
+    return any(
+        c.startswith("py_cli addon-dropped-roles-settle ") and "--delete-roles" in c for c in calls
+    )
 
 
 def _asked(calls: list[str]) -> bool:
@@ -562,7 +568,10 @@ def test_the_deletion_is_confirmed_before_and_done_after_the_switch(
     if asked:
         assert _at(calls, "confirm Delete") < _at(calls, apply)
     assert _at(calls, apply) < _at(calls, "recreate") < _at(calls, "connect-core")
-    assert _at(calls, "connect-core") < _at(calls, "addon-dropped-roles-settle")
+    settled = [c for c in calls if c.startswith("py_cli addon-dropped-roles-settle ")]
+    assert len(settled) == (0 if review == "0" else 1)
+    if settled:
+        assert _at(calls, "connect-core") < _at(calls, "addon-dropped-roles-settle")
 
 
 @needs_bash
@@ -586,7 +595,7 @@ def test_a_failed_recreate_deletes_no_role(tmp_path: Path, command: str) -> None
 
 @needs_bash
 @pytest.mark.parametrize("command", [f"{_UPGRADE} --no-restart", f"{_ROLLBACK} --no-restart"])
-def test_containers_that_keep_the_old_version_keep_its_roles(tmp_path: Path, command: str) -> None:
+def test_without_a_restart_no_role_is_deleted(tmp_path: Path, command: str) -> None:
     done, calls = _run(tmp_path, f"{command} -y --delete-roles")
 
     assert done.returncode == 2, done.stderr

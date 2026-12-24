@@ -1207,6 +1207,7 @@ cmd_addon_upgrade() {
         error "Usage: papaia-ctl addon upgrade <name> (--path=DIR | --catalog=NAME) [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images | --accept-unlisted-images] [-y]"
         exit 2
     fi
+    _addon_refuse_delete_without_restart "$delete_roles" "$no_restart"
     if [ -n "$catalog" ] && [ -n "$new_path" ]; then
         error "Give --path or --catalog, not both."
         exit 2
@@ -1299,12 +1300,6 @@ cmd_addon_upgrade() {
     # otherwise the next `addon start` checks them.
     local was_running=0
     _addon_upgrade_recreates "$addon_name" "$no_restart" && was_running=1
-    # With --no-restart containers that run now keep the old version, and its roles.
-    local old_runs=0
-    if [ "$no_restart" -eq 1 ] && _addon_upgrade_recreates "$addon_name" 0; then
-        old_runs=1
-        _addon_keep_roles_while_old_runs "$addon_name" "$delete_roles"
-    fi
     # With --accept-unlisted-images the check runs for an add-on that is down as well: the
     # operator asked for these images to be shown and accepted, and `addon start` has no
     # such option.
@@ -1333,7 +1328,7 @@ cmd_addon_upgrade() {
     roles_plan="$(mktemp)"
     _ADDON_TMPFILES+=("$roles_plan")
     if _addon_review_dropped_roles "$addon_name" "$new_path" "$roles_plan" "$delete_roles" \
-            "$(( assume_yes || old_runs ))"; then
+            "$(( assume_yes || no_restart ))"; then
         delete_roles=1
     fi
 
@@ -1397,13 +1392,14 @@ cmd_addon_upgrade() {
     success "addon upgrade complete: $addon_name"
 }
 
-# --delete-roles ($2 is 1) does not go with containers of add-on $1 that keep running the
-# old version: it still uses the roles the new one drops.
-_addon_keep_roles_while_old_runs() {
-    [ "$2" -eq 1 ] || return 0
-    error "--delete-roles does not go with --no-restart while $1 runs: its containers keep the"
-    error "old version, which uses the roles to be deleted. Nothing was changed."
-    exit 2
+# --delete-roles ($1) does not go with --no-restart ($2): containers that run keep the old
+# version, which uses the roles the new one drops.
+_addon_refuse_delete_without_restart() {
+    if [ "$1" -eq 1 ] && [ "$2" -eq 1 ]; then
+        error "--delete-roles does not go with --no-restart: running containers keep the old"
+        error "version, which uses the roles to be deleted. Nothing was changed."
+        exit 2
+    fi
 }
 
 # List the realm roles the version at $2 of add-on $1 no longer declares, with their
@@ -1414,7 +1410,6 @@ _addon_review_dropped_roles() {
     local addon_name="$1" path="$2" plan="$3" delete="$4" quiet="$5" rc=0
     local -a flags=(--name="$addon_name" --path="$path" --plan-file="$plan")
     [ "$delete" -eq 1 ] && flags+=(--delete-roles)
-    py_cli join-stack-network || true
     py_cli addon-dropped-roles-review ${flags[@]+"${flags[@]}"} || rc=$?
     case "$rc" in
         # 11: the roles cannot be listed now, so nobody is asked about them.
@@ -1435,11 +1430,10 @@ _addon_review_dropped_roles() {
 _addon_settle_dropped_roles() {
     local -a flags=(--name="$1" --plan-file="$2")
     local rc=0
-    if [ "$3" -eq 1 ]; then
-        flags+=(--delete-roles)
-        py_cli join-stack-network || true
+    if [ -s "$2" ]; then  # the review found roles that are dropped
+        if [ "$3" -eq 1 ]; then flags+=(--delete-roles); fi
+        py_cli addon-dropped-roles-settle ${flags[@]+"${flags[@]}"} || rc=$?
     fi
-    py_cli addon-dropped-roles-settle ${flags[@]+"${flags[@]}"} || rc=$?
     rm -f "$2"
     return "$rc"
 }
@@ -1544,6 +1538,7 @@ cmd_addon_rollback() {
         error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images] [-y]"
         exit 2
     fi
+    _addon_refuse_delete_without_restart "$delete_roles" "$no_restart"
     if [ "$restore_data" -eq 1 ] && [ "$no_restart" -eq 1 ]; then
         error "--restore-data replaces the add-on's volumes, which needs its containers down; it cannot be combined with --no-restart."
         exit 2
@@ -1606,11 +1601,6 @@ cmd_addon_rollback() {
     if [ "$no_restart" -eq 0 ] && _addon_running "$addon_name" "$old_path"; then
         was_running=1
     fi
-    local old_runs=0
-    if [ "$no_restart" -eq 1 ] && _addon_running "$addon_name" "$old_path"; then
-        old_runs=1
-        _addon_keep_roles_while_old_runs "$addon_name" "$delete_roles"
-    fi
 
     # The realm roles the previous version does not have, as for an upgrade.
     local roles_plan
@@ -1618,7 +1608,7 @@ cmd_addon_rollback() {
     _ADDON_TMPFILES+=("$roles_plan")
     trap _addon_cleanup EXIT
     if _addon_review_dropped_roles "$addon_name" "$to_path" "$roles_plan" "$delete_roles" \
-            "$(( assume_yes || old_runs ))"; then
+            "$(( assume_yes || no_restart ))"; then
         delete_roles=1
     fi
 

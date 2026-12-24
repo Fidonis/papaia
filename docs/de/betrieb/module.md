@@ -401,9 +401,9 @@ Sicherungsstand des Upgrades noch `addon rollback` bringen die Zuweisungen zurü
 Gelöscht wird nur eine Rolle, die das Namensregister der Plattform oder das Register der
 Installation diesem Modul zuordnet, die der Core für dieses Modul angelegt hat und die kein
 installiertes Modul, kein Kernprofil und kein Pairing deklariert oder nennt, auch kein
-eigenes Pairing des Moduls. `--delete-roles` geht nicht zusammen mit `--no-restart`, solange
-das Modul läuft. Die Modulschritte von `papaia-ctl upgrade` behalten die Rollen. Bei einem
-externen Identity Provider nennt der Befehl die Rollen und löscht nichts.
+eigenes Pairing des Moduls. `--delete-roles` geht nicht zusammen mit `--no-restart`. Die
+Modulschritte von `papaia-ctl upgrade` behalten die Rollen. Bei einem externen Identity
+Provider nennt der Befehl die Rollen und löscht nichts.
 
 ## Module entfernen
 

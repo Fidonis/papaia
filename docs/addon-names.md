@@ -111,9 +111,8 @@ assignments back. `addon upgrade --dry-run` names the roles.
 A role is deleted only when the platform register or the installation register gives it to
 the add-on, the core created it for the add-on, and no installed module, core profile or
 pairing declares or names it, the add-on's own pairings included. `--delete-roles` does not
-go with `--no-restart` while the add-on runs. The add-on stages of `papaia-ctl upgrade` keep
-the roles. Where an external identity provider is configured, the command names them and
-deletes nothing.
+go with `--no-restart`. The add-on stages of `papaia-ctl upgrade` keep the roles. Where an
+external identity provider is configured, the command names them and deletes nothing.
 
 ## After a restore
 
