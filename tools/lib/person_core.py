@@ -27,6 +27,16 @@ of an erasure and checks, audits and journals every answer.
   papaia-lifecycle journals both from the admin events (`account_disable`,
   `account_delete`) and keeps the tombstone.
 
+* `knowledge-base` (the search server of the profile rag, Fidonis/papaia#866): the
+  person's own collection `personal-<SHA-256 of sub>` and the grants that name her as
+  `user:<sub>`, read and removed in Qdrant directly by a script run with the search
+  server's interpreter inside its container (`python -I`, standard library), as
+  lib/rag_models.py reads the meta collection: Qdrant's api-key stays in that container's
+  environment. The export holds the documents put back together from their pieces and the
+  grants; the erase drops the collection, its entry in the meta collection and those
+  grants, as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does. Documents of shared
+  collections are not touched: they belong to the source the ingester reads.
+
 Every operation also has `check`, the reconciliation after an erasure: the number of
 documents, end users and accounts that still name the person by `sub`, chat account or
 mail. Answers are counts and ids, never content, except the documents of an export.
@@ -46,14 +56,18 @@ from . import model_gateway, status
 CHAT = "core-chat"
 GATEWAY = "model-gateway"
 IDENTITY = "identity"
-SERVICES = (IDENTITY, CHAT, GATEWAY)
+KNOWLEDGE = "knowledge-base"
+SERVICES = (IDENTITY, CHAT, GATEWAY, KNOWLEDGE)
 OPERATIONS = {
     CHAT: ("export", "erase", "check"),
     GATEWAY: ("export", "erase", "check"),
     IDENTITY: ("export", "revoke", "delete", "check"),
+    KNOWLEDGE: ("export", "erase", "check"),
 }
-TITLES = {CHAT: "Chat", GATEWAY: "Modellzugang (Nutzung)", IDENTITY: "Anmeldedienst"}
-CATALOG_IDS = {CHAT: "core.chat", GATEWAY: "core.model-gateway", IDENTITY: "core.identity"}
+TITLES = {CHAT: "Chat", GATEWAY: "Modellzugang (Nutzung)", IDENTITY: "Anmeldedienst",
+          KNOWLEDGE: "Wissensbasis (eigene Dokumente)"}
+CATALOG_IDS = {CHAT: "core.chat", GATEWAY: "core.model-gateway", IDENTITY: "core.identity",
+               KNOWLEDGE: "core.rag"}
 
 CHAT_SERVICE = "librechat-mongodb"
 CHAT_DATABASE = "LibreChat"
@@ -117,6 +131,7 @@ _SHAPES = {
     (GATEWAY, "export"): {"data"},
     (IDENTITY, "export"): {"found", "mails", "data"},
     (IDENTITY, "revoke"): {"found", "mails", "counts"},
+    (KNOWLEDGE, "export"): {"data"},
 }
 
 
@@ -250,6 +265,116 @@ def chat_answer(stdout: str) -> dict:
     return doc
 
 
+# ── knowledge base ───────────────────────────────────────────────────────────
+
+KNOWLEDGE_SERVICE = "qdrant-mcp"
+KNOWLEDGE_PAGE = 256
+KNOWLEDGE_MAX_PAGES = 400
+
+# Runs inside the search server's container (python -I, standard library only) with the
+# request on stdin: {"operation", "sub"}. QDRANT_URL and QDRANT_JWT_SECRET (Qdrant's
+# api-key) and the names of the meta and grant collections come from the container's
+# environment; no proxy is used. It prints one JSON line: the answer, or {"error": word}.
+# The collection name is the one qdrant-mcp-rbac 0.7.0 derives (src/auth/personal.py).
+KNOWLEDGE_SCRIPT = r"""
+import hashlib,json,os,sys,urllib.error,urllib.parse,urllib.request
+def out(**k):
+    print(json.dumps(k,ensure_ascii=False)); raise SystemExit(0)
+try: req=json.loads(sys.stdin.read(65536))
+except ValueError: out(error='request')
+op,sub=req.get('operation'),req.get('sub')
+if op not in ('export','erase','check') or not isinstance(sub,str) or not sub.strip():
+    out(error='request')
+o=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+u=os.environ.get('QDRANT_URL','').rstrip('/')
+if not u.startswith(('http://','https://')): out(error='config')
+meta=os.environ.get('EMBEDDING_META_COLLECTION') or '_collection_meta'
+acl=os.environ.get('RBAC_ACL_COLLECTION') or '_rbac_acl'
+h={'api-key':os.environ.get('QDRANT_JWT_SECRET',''),'Content-Type':'application/json'}
+name='personal-'+hashlib.sha256(sub.encode('utf-8')).hexdigest()
+holder='user:'+sub
+def call(method,path,body=None,missing=None):
+    q=urllib.request.Request(u+path,data=None if body is None else json.dumps(body).encode(),
+                             headers=h,method=method)
+    try:
+        with o.open(q,timeout=60) as r: d=json.loads(r.read(67108864))
+    except urllib.error.HTTPError as e:
+        if e.code==404 and missing is not None: return missing
+        out(error='http',code=e.code)
+    except (OSError,ValueError): out(error='unreachable')
+    r=d.get('result') if isinstance(d,dict) else None
+    if r is None: out(error='answer')
+    return r
+def c(n): return '/collections/'+urllib.parse.quote(n,safe='')
+def match(key,value): return {'key':key,'match':{'value':value}}
+def scroll(n,flt,fields):
+    found=[]; nxt=None
+    for i in range(PAGES):
+        b={'limit':PAGE,'with_payload':fields,'with_vector':False,'filter':flt}
+        if nxt is not None: b['offset']=nxt
+        r=call('POST',c(n)+'/points/scroll',b,missing={'points':[]})
+        if not isinstance(r,dict) or not isinstance(r.get('points'),list): out(error='answer')
+        found+=[x.get('payload') or {} for x in r['points'] if isinstance(x,dict)]
+        nxt=r.get('next_page_offset')
+        if nxt is None: return found
+    out(error='too_many')
+def count(n,flt):
+    r=call('POST',c(n)+'/points/count',{'exact':True,'filter':flt},missing={'count':0})
+    v=r.get('count') if isinstance(r,dict) else None
+    if not isinstance(v,int): out(error='answer')
+    return v
+mine={'must':[match('owner_sub',sub)]}
+grants={'must':[match('role',holder)]}
+exists=bool((call('GET',c(name)+'/exists') or {}).get('exists'))
+if op=='check':
+    out(counts={'personal_points':count(name,mine) if exists else 0,
+                'personal_grants':count(acl,grants)})
+if op=='export':
+    docs={}
+    if exists:
+        for p in scroll(name,mine,['document_id','chunk_index','char_start','text','title',
+                                   'metadata','added_at']):
+            d=docs.setdefault(str(p.get('document_id')),
+                              {'document_id':p.get('document_id'),'title':p.get('title'),
+                               'metadata':p.get('metadata'),'added_at':p.get('added_at'),
+                               'pieces':[]})
+            d['pieces'].append(p)
+    documents=[]
+    for key in sorted(docs):
+        d=docs[key]; text=''
+        for p in sorted(d.pop('pieces'),key=lambda p:p.get('chunk_index') or 0):
+            s=p.get('char_start'); piece=p.get('text') if isinstance(p.get('text'),str) else ''
+            text=(text[:s] if isinstance(s,int) and 0<=s<=len(text) else text)+piece
+        d['text']=text; documents.append(d)
+    held=[{'collection':g.get('collection'),'access':g.get('access')}
+          for g in scroll(acl,grants,['collection','access'])]
+    out(data={'collection':name,'exists':exists,'documents':documents,'grants':held})
+points=count(name,mine) if exists else 0
+if exists: call('DELETE',c(name))
+call('POST',c(meta)+'/points/delete?wait=true',{'filter':{'must':[match('collection',name)]}},
+     missing={})
+gone=count(acl,grants)
+call('POST',c(acl)+'/points/delete?wait=true',
+     {'filter':{'should':[match('role',holder),match('collection',name)]}},missing={})
+out(counts={'personal_collection':1 if exists else 0,'personal_points':points,
+            'personal_grants':gone})
+""".replace("PAGES", str(KNOWLEDGE_MAX_PAGES)).replace("PAGE", str(KNOWLEDGE_PAGE))
+
+
+def knowledge_answer(stdout: str) -> dict:
+    """The one JSON line of the knowledge-base script, or CoreError."""
+    lines = (stdout or "").strip().splitlines()
+    try:
+        doc = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        raise CoreError("invalid_answer")
+    if "error" in doc:
+        raise CoreError("backend_failed")
+    return doc
+
+
 def _run(argv: list[str], stdin: str | None, timeout: int):
     """`docker` with literal programs and the containers of this installation, the data
     on stdin, no shell (librechat_history.run_with_input)."""
@@ -259,7 +384,7 @@ def _run(argv: list[str], stdin: str | None, timeout: int):
 
 
 class DockerCore:
-    """The three paths on this host, each through `docker exec` of its own container."""
+    """The four paths on this host, each through `docker exec` of its own container."""
 
     def __init__(self, config_dir: Path, repo_root: Path, *, runner: Runner | None = None):
         self.config_dir, self.repo_root = Path(config_dir), Path(repo_root)
@@ -272,6 +397,8 @@ class DockerCore:
             doc = self._chat(operation, request)
         elif service == GATEWAY:
             doc = self._gateway(operation, request)
+        elif service == KNOWLEDGE:
+            doc = self._knowledge(operation, request)
         else:
             doc = self._identity(operation, request)
         return check_answer(service, operation, doc)
@@ -332,6 +459,17 @@ class DockerCore:
                 raise CoreError("invalid_answer")
             rows.append({"end_user_id": end_user, "spend": spend})
         return {"data": {"end_users": rows}}
+
+    def _knowledge(self, operation: str, request: dict) -> dict:
+        container = self._container(KNOWLEDGE_SERVICE)
+        done = self.runner(
+            ["docker", "exec", "-i", container, "python", "-I", "-c", KNOWLEDGE_SCRIPT],
+            json.dumps({"operation": operation, "sub": request["sub"]}),
+            EXEC_TIMEOUT_SECONDS,
+        )
+        if done.returncode != 0:
+            raise CoreError("backend_failed")
+        return knowledge_answer(done.stdout or "")
 
     def _identity(self, operation: str, request: dict) -> dict:
         if not _KEYCLOAK_ID_RE.fullmatch(request["sub"]):

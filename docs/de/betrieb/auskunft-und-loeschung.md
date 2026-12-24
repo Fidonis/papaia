@@ -144,12 +144,13 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
   (Chat-Konto-Kennung): Rotation nach Größe, 5 × 10 MiB je Container, ohne Frist; sie
   verschwinden mit dem Container. Die Seite im Manager zum Bestätigen folgt.
 - Mit Profil `rag`: die eigene Sammlung der Person im Suchserver (`core:rag`,
-  `qdrant-personal`, ab qdrant-mcp-rbac 0.7.0). Auskunft und Löschung je Person decken sie
-  nicht ab: `export_personal_data` und `erase_personal_data` brauchen das Recht `global
-  manage` des Suchservers, das noch keine Identität des Kerns hat (Fidonis/papaia#864,
-  #866). Die Person liest und löscht ihre Dokumente selbst (`export_personal_documents`,
-  `delete_personal_document`); ein Administrator des Suchservers löscht sie anhand des
-  `sub` mit `erase_personal_data`. Das Löschen des Kontos entfernt sie nicht.
+  `qdrant-personal`, ab qdrant-mcp-rbac 0.7.0) ist enthalten (Kernpfad `knowledge-base`,
+  Fidonis/papaia#866). Die Auskunft enthält ihre Dokumente (Titel, Metadaten, Zeitpunkt,
+  zusammengesetzter Text) und die Freigaben, die sie als `user:<sub>` nennen. Die Löschung
+  entfernt die Sammlung samt Eintrag in der Meta-Sammlung und diese Freigaben, vor dem
+  Löschen des Kontos. Sie steht noch nicht im Löschjournal: Wird Qdrant aus einer
+  Sicherung von vor der Löschung wiederhergestellt, sind die Dokumente wieder da, und die
+  Löschung muss erneut laufen. Die Ausgabe sagt das in einer `note`-Zeile.
 - Mit Profil `rag`: Dokumente geteilter Sammlungen, deren Freigabe die Person in
   `acl_users` nennt (`qdrant-shared`). Sie gehören zur Quelle, die der Ingester liest, und
   werden genannt, nicht gelöscht; die Freigabe endet mit dem Konto.
