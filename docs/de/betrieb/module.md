@@ -80,6 +80,10 @@ Auch die Flow-Konsole (Add-on `papaia-flow`) liest und speichert Sprache und Dar
 Person in `prefs` (Profil `me`, Kopplung `flow-console` -> `papaia-prefs`). Solange keine
 Stückliste diese Kopplung führt, gibt der Betreiber sie frei; ohne sie speichert Flow die Wahl
 nicht. Es ist eine Schreibkopplung: Die Regel zu `approvals.four_eyes` von oben gilt auch hier.
+`prefs` beschränkt eine Kopplung nicht auf einzelne Angaben: Mit `w` ändert das getauschte Token
+jede Angabe im eigenen Datensatz der angemeldeten Person, auch Benachrichtigungskanal und
+Ruhezeiten, und kann die Test-Mail an deren eigene Adresse auslösen. Für andere Personen
+schreibt es nichts, ebenso wenig den Begrüßungshinweis einer Oberfläche.
 
 ```sh
 papaia-ctl pairing approve --client=flow-console --audience=papaia-prefs --effects=rw

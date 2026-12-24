@@ -1062,7 +1062,10 @@ either: `flow-console` -> `papaia-prefs` with `r` and `w` is a write pairing and
 like any other. It is proposed for the next bill of materials of a suite. Until an installation
 holds it, the operator approves it with `papaia-ctl pairing approve --client=flow-console
 --audience=papaia-prefs --effects=rw`; before that the exchange is refused and the choice made
-in Flow's frame is not stored.
+in Flow's frame is not stored. `prefs` does not limit a pairing to single fields: with `w` the
+exchanged token changes every field of the signed-in person's own record, notification channel
+and quiet hours included, and may send the test mail to their own address. It writes nothing for
+another person and no welcome hint of a surface.
 
 What the sync manages:
 
