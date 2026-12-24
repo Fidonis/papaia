@@ -2,6 +2,16 @@ format: papaia.change-manifest/1
 component: core
 version: 1.16.0
 entries:
+  - id: core.rag-operations-0-8
+    kind: info
+    title: The search server's catalog entry changes and asks for a new approval
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      The catalog entry qdrant.collections declares what qdrant-mcp-rbac 0.8.0 serves:
+      outline_document, check_quotes and optional parameters of the searches. Its
+      content_hash changes, so modules that approved the search server ask for a new
+      approval.
   - id: core.work-data-classes
     kind: info
     title: The workplace sends typed text to the model gateway as internal

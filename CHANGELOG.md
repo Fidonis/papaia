@@ -47,6 +47,11 @@ based on merged pull requests; this file mirrors the published releases.
   catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
   `knowledge-map` is on, whose server is such a module, no widget is rendered
   ([#938](https://github.com/Fidonis/papaia/issues/938)).
+- **Outlines, quotation checks and search options of the search server.** The catalog entry
+  `qdrant.collections` declares `outline_document`, `check_quotes` and the optional
+  parameters `mode`, `rerank`, `max_per_document` and `phrase` of qdrant-mcp-rbac 0.8.0; the
+  three searches that take them have version 2. The entry's `content_hash` changes, so
+  modules that approved the search server ask for a new approval (`docs/rag.md`).
 - **Text of documents and pictures for the workplace.** `papaia-extract` takes a PDF, an office
   file, a picture or a text file and returns its text, scans and pictures by OCR in German and
   English, within limits for size, pages and time, without keeping anything. The workplace's

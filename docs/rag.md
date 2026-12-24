@@ -394,7 +394,8 @@ professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
 the search server; its `operations.json` is generated from that file. Besides the operations
-of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
+of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0 and, marked
+below, two of 0.8.0:
 
 | Operation | Effect | Highest data class | What it does |
 |---|---|---|---|
@@ -408,6 +409,13 @@ of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
 | `list_personal_documents`, `search_personal_documents`, `export_personal_documents` | read | `personal` | lists, searches and exports the person's own documents |
 | `delete_personal_document` | delete | `personal` | deletes one of the person's own documents |
 | `export_personal_data`, `erase_personal_data` | read, delete | `personal` | the personal collection of one person, by `sub`; collection administrators only |
+
+From qdrant-mcp-rbac 0.8.0 on the searches take further, optional parameters, and their
+operations have version 2. `mode` (`hybrid` or `dense`) and `rerank` choose how
+`search_collection_by_text` searches, `max_per_document` (also `search_my_collections`)
+limits the hits of one document, and `phrase` makes `search_collection_by_keyword` find the
+words side by side in their order. `phrase` needs a full-text index made for phrases; a
+collection without one answers `phrase_not_supported`.
 
 Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
