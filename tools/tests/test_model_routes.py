@@ -860,7 +860,7 @@ def test_a_render_that_is_no_start_goes_on_and_doctor_names_the_missing_model(
     result = _doctor(config_dir, repo_root)
 
     assert result.status == doctor.WARN
-    assert "papaia-gone is not a model of the gateway" in result.summary
+    assert "'papaia-gone' is not a model of the gateway" in result.summary
     assert len(result.details["further_models"]) == 1
 
 
