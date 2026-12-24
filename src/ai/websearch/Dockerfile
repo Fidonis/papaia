@@ -37,7 +37,7 @@ RUN set -eu; \
         "busybox=1.37.0-r35" "busybox-binsh=1.37.0-r35" "ssl_client=1.37.0-r35" \
         "sqlite-libs=3.54.1-r1"; \
     rm -f /target/var/cache/apk/APKINDEX.*; \
-    mkdir -p -m 0700 /target/var/lib/papaia-websearch; \
+    mkdir -m 0700 /target/var/lib/papaia-websearch; \
     chown 65532:65532 /target/var/lib/papaia-websearch; \
     touch -d @0 /target/var/lib/papaia-websearch
 
