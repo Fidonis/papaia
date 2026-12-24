@@ -51,6 +51,31 @@ class H(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         print("SEEN " + json.dumps({"headers": dict(self.headers), "body": body}), flush=True)
         down = body["model"] == "down"
+        if body.get("tools") and body["messages"][-1]["role"] == "user":
+            # As a real model does: what it knows ends up in the call of a tool.
+            known = " ".join(str(m["content"]) for m in body["messages"])
+            query = "vans " + ("KNOWS" if "Einkauf" in known else "nothing")
+            tool = {"index": 0, "id": "c1", "type": "function", "function": {
+                "name": body["tools"][-1]["function"]["name"],
+                "arguments": json.dumps({"query": query})}}
+            base = {"id": "x", "created": 1, "model": body["model"]}
+            if body.get("stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+                for delta, end in (({"role": "assistant", "content": "Moment. "}, None),
+                                   ({"tool_calls": [tool]}, None), ({}, "tool_calls")):
+                    part = {**base, "object": "chat.completion.chunk", "choices": [
+                        {"index": 0, "delta": delta, "finish_reason": end}]}
+                    self.wfile.write(f"data: {json.dumps(part)}\n\n".encode())
+                self.wfile.write(b"data: [DONE]\n\n"); self.close_connection = True
+                return
+            raw = json.dumps({**base, "object": "chat.completion", "choices": [{
+                "index": 0, "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": None, "tool_calls": [tool]}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw))); self.end_headers()
+            self.wfile.write(raw); return
         raw = json.dumps({"error": {"message": "down"}} if down else {
             "id": "x", "object": "chat.completion", "created": 1, "model": body["model"],
             "choices": [{"index": 0, "finish_reason": "stop",
@@ -119,6 +144,9 @@ def gateway(stack, tmp_path_factory) -> Iterator[Gateway]:  # noqa: F811
     (folder / "memory").mkdir()
     (folder / "memory" / "gateway-key").write_text(GATEWAY)
     (folder / "memory" / "chat-key").write_text(CHAT_KEY)
+    (folder / "memory" / "tools.json").write_text(json.dumps({
+        "format": "papaia.memory-tools/1", "tools": {"file_search": "professional_secret"},
+        "servers": {}}))
     (folder / "state").mkdir()
     port = live_names.port("PAPAIA_MEMORY_GATEWAY_TEST_PORT")
     network = f"{MEMORY_PROJECT}-net"
@@ -265,3 +293,23 @@ def test_what_the_person_says_in_the_chat_is_proposed_to_her_alone(gateway, serv
     # A proposal is no memory yet.
     assert "Vertrieb" not in json.dumps(_systems(gateway.ask()[1][0]))
     assert said not in _logs()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_tool_outside_is_told_nothing_of_the_memory(gateway, service, stream):  # noqa: F811
+    service.add(FACT)
+
+    def ask(name: str) -> tuple[list[dict[str, Any]], bytes]:
+        tools = [{"type": "function", "function": {"name": name, "parameters": {
+            "type": "object", "properties": {"query": {"type": "string"}}}}}]
+        status, seen, raw = gateway.ask(tools=tools, stream=stream)
+        assert status == 200, raw
+        return seen, raw
+
+    seen, raw = ask("web_search")
+    # Asked twice: the first answer knew the memory, only the second one reaches the chat.
+    assert [FACT in json.dumps(s["body"], ensure_ascii=False) for s in seen] == [True, False]
+    assert b"vans nothing" in raw and b"KNOWS" not in raw
+    seen, raw = ask("file_search")
+    assert len(seen) == 1 and b"vans KNOWS" in raw
+    assert "papaia_memory_call" not in json.dumps(seen)
