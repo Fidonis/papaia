@@ -35,7 +35,7 @@ services:
   papaia-memory:
     logging: *papaia-logging
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml).
-    image: ghcr.io/fidonis/papaia-memory:1.16.0
+    image: ghcr.io/fidonis/papaia-memory:1.15.0
     restart: unless-stopped
     command: ["serve"]
     depends_on:
@@ -55,7 +55,6 @@ services:
     secrets:
       - memory_person_password
       - memory_editor_password
-      - memory_lifecycle_password
       - memory_audit_password
       - memory_gateway_key
     volumes:
@@ -76,6 +75,8 @@ services:
       timeout: 3s
       retries: 6
       start_period: 15s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - papaia-net
       - papaia-audit-ingest-net
@@ -87,9 +88,11 @@ services:
       de.fidonis.role:   service
     profiles: [memory]
 
+  # Also what `papaia-ctl person export|erase` runs for a person whose account is gone:
+  # on the network of the database alone, and only as long as that command.
   papaia-memory-schema:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-memory:1.16.0
+    image: ghcr.io/fidonis/papaia-memory:1.15.0
     restart: "no"
     command: ["schema"]
     depends_on:

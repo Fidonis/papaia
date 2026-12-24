@@ -77,6 +77,7 @@ from . import (
     compat,
     envtree,
     keycloak_role_sync,
+    memory_profile,
     paperless_gate,
     render_core,
 )
@@ -1517,6 +1518,8 @@ def _render_dirs() -> set[str]:
     return {target for target in render_core.BASE_RENDER_TARGETS} | {
         "infra/keycloak/realm-import",
         paperless_gate.PROXY_SECRET_DIR,
+        # The key the model gateway proves itself with at papaia-memory, likewise.
+        str(memory_profile.GATEWAY_DIR),
     }
 
 

@@ -51,6 +51,9 @@ _SECRET_RE = re.compile(r"[0-9a-f]{64}")
 # The request header the gateway's hook reads (src/ai/litellm/papaia_hooks.py).
 PERSON_TOKEN_HEADER = "x-papaia-person-token"
 PERSON_TOKEN = "{{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
+# Where a learned entry comes from: the conversation, named by its id alone.
+CONVERSATION_HEADER = "x-papaia-conversation"
+CONVERSATION = "{{LIBRECHAT_BODY_CONVERSATIONID}}"
 GATEWAY_URLS = ("http://litellm:4000", "http://litellm:4000/v1")
 
 
@@ -161,5 +164,6 @@ def _with_token(entry: Any) -> Any:
     if str(entry.get("baseURL", "")).rstrip("/") not in GATEWAY_URLS:
         return entry
     kept = {k: v for k, v in (entry.get("headers") or {}).items()
-            if str(k).lower() != PERSON_TOKEN_HEADER}
-    return {**entry, "headers": {**kept, PERSON_TOKEN_HEADER: PERSON_TOKEN}}
+            if str(k).lower() not in (PERSON_TOKEN_HEADER, CONVERSATION_HEADER)}
+    return {**entry, "headers": {**kept, PERSON_TOKEN_HEADER: PERSON_TOKEN,
+                                 CONVERSATION_HEADER: CONVERSATION}}

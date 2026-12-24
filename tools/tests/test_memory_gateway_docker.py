@@ -158,7 +158,8 @@ def _systems(seen: dict[str, Any]) -> list[str]:
 
 def test_a_fact_of_one_chat_reaches_the_model_in_the_next(gateway, service):  # noqa: F811
     status, seen, _ = gateway.ask()
-    assert status == 200 and _systems(seen[0]) == []
+    # Without entries the block only says how the memory is used.
+    assert status == 200 and not any("- (" in text for text in _systems(seen[0]))
     service.add(FACT)
     service.add("Geheimnis von Ben", sub=BEN)
     status, seen, _ = gateway.ask(messages=[{"role": "system", "content": "Sei freundlich."},
@@ -221,3 +222,27 @@ def test_the_chat_goes_on_while_the_memory_is_away(gateway, service):  # noqa: F
     assert all(FACT not in json.dumps(seen) for _, seen, _ in answers)
     time.sleep(5.5)
     assert FACT in json.dumps(gateway.ask()[1])
+
+
+def test_what_the_person_says_in_the_chat_is_proposed_to_her_alone(gateway, service):  # noqa: F811
+    service.model([{"text": "Arbeitet jetzt im Vertrieb"}])
+    said = "Ich arbeite jetzt im Vertrieb."
+    # The round after a tool and an answer of the model teach nothing.
+    before = len(service.asked("MODEL"))
+    gateway.ask(messages=[{"role": "user", "content": said},
+                          {"role": "assistant", "content": "Ich bin der Chef."}])
+    time.sleep(1)
+    assert len(service.asked("MODEL")) == before
+    gateway.ask(messages=[{"role": "user", "content": said}])
+    for _ in range(50):
+        rows = service.sql("SELECT sub || ' ' || state FROM memory.entry")
+        if rows:
+            break
+        time.sleep(0.2)
+    assert rows == [f"{ANNA} proposed"]
+    # One question for the content and one for the topic, the first with her words.
+    asked = service.asked("MODEL")[before:]
+    assert len(asked) == 2 and said in asked[0]
+    # A proposal is no memory yet.
+    assert "Vertrieb" not in json.dumps(_systems(gateway.ask()[1][0]))
+    assert said not in _logs()

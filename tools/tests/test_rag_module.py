@@ -291,7 +291,11 @@ def test_realm_template_ships_the_rag_clients_roles_and_mappers():
     # Pinned exactly: every audience mapper on the librechat client belongs to
     # a known resource server — an unexplained extra audience would widen what
     # a LibreChat token can reach.
-    assert audiences == {"mcp-qdrant", "mcp-qdrant-ingest", "mcp-knowledge-map"}
+    # papaia-memory: the gateway hands the token on, and context and learning ask for a key
+    # of the gateway besides, so the token alone opens nothing there (ADR 0050).
+    assert audiences == {
+        "mcp-qdrant", "mcp-qdrant-ingest", "mcp-knowledge-map", "papaia-memory",
+    }
 
 
 def test_the_removed_ingest_web_interface_leaves_nothing_behind():

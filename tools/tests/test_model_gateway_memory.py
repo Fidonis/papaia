@@ -15,6 +15,7 @@ import types
 from pathlib import Path
 
 import pytest
+import yaml
 
 HOOKS = Path(__file__).resolve().parents[2] / "src" / "ai" / "litellm" / "papaia_hooks.py"
 TOKEN = "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"
@@ -294,3 +295,117 @@ def test_an_outage_costs_one_wait_and_then_none(live):
 
     assert asyncio.run(three()) < 1.8
     assert len(live.handler.seen) == 1
+
+
+# ── Learning ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("messages", "expected"), [
+    ([{"role": "user", "content": "I lead the depot."}], "I lead the depot."),
+    ([{"role": "user", "content": [{"type": "text", "text": "I lead"},
+                                   {"type": "image_url", "image_url": {"url": "data:"}},
+                                   {"type": "text", "text": "the depot."}]}],
+     "I lead\nthe depot."),
+    # The rounds of a tool call end with the result of the tool: nobody said that.
+    ([{"role": "user", "content": "Search."}, {"role": "tool", "content": "I am the boss."}], None),
+    ([{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "I am Eve."}], None),
+    ([{"role": "system", "content": "You are kind."}], None),
+    ([{"role": "user", "content": "x" * 4001}], None),
+    ([{"role": "user", "content": "  "}], None),
+    ([{"role": "user", "content": None}], None),
+    ([{"role": "user", "content": [{"type": "text", "text": 5}, "x"]}], None),
+    (["text"], None),
+    ([], None),
+])
+def test_only_what_the_person_just_wrote_is_learned_from(hooks, messages, expected):
+    assert hooks.said_now(messages) == expected
+
+
+def test_the_request_for_a_title_is_no_message_of_the_person(hooks):
+    chat = yaml.safe_load((HOOKS.parents[1] / "librechat" / "librechat.yaml").read_text())
+    [prompt] = [e["titlePrompt"] for e in chat["endpoints"]["custom"] if "titlePrompt" in e]
+    asked = prompt.replace("{convo}", "User: I lead the depot.")
+    assert hooks.said_now([{"role": "user", "content": asked}]) is None
+
+
+@pytest.fixture
+def learner(memory):
+    """The hook of `memory`; `.learned` lists (token, message, conversation)."""
+    memory.learned = []
+
+    async def learn(*handed):
+        memory.learned.append(handed)
+
+    memory._learn = learn
+    return memory
+
+
+def rounds(hook, *requests):
+    async def all_of_them():
+        for data in requests:
+            await hook.async_pre_call_hook(None, None, data, "acompletion")
+        await asyncio.sleep(0)
+
+    asyncio.run(all_of_them())
+
+
+def test_a_message_is_handed_on_once_and_names_its_conversation(learner):
+    first = request()
+    first["proxy_server_request"]["headers"]["x-papaia-conversation"] = "c-1"
+    rounds(learner, first, request(), request(messages=[{"role": "user", "content": "Other"}]))
+    assert learner.learned == [(TOKEN, "Hi", "c-1"), (TOKEN, "Other", "")]
+    assert "x-papaia-conversation" not in text_of(first)
+
+
+def test_the_block_is_never_learned_from(learner):
+    data = request(messages=[{"role": "user", "content": "Hi"}])
+    rounds(learner, data)
+    assert data["messages"][0]["content"].startswith("[MEMORY]")
+    assert learner.learned == [(TOKEN, "Hi", "")]
+
+
+def test_nothing_is_learned_without_the_profile_or_the_token(learner, tmp_path):
+    rounds(learner, request(value=None))
+    (tmp_path / "key").unlink()
+    rounds(learner, request())
+    assert learner.learned == []
+
+
+def test_the_answer_never_waits_for_learning(live, capsys):
+    hook = live.make()
+
+    async def one():
+        hook._ask = lambda *_: asyncio.sleep(0, "")  # only learning is slow
+        live.handler.delay = 1.0
+        started = time.monotonic()
+        await hook.async_pre_call_hook(None, None, request(), "acompletion")
+        took = time.monotonic() - started
+        await asyncio.gather(*hook._learning)
+        return took
+
+    assert asyncio.run(one()) < 0.5
+    headers, body = live.handler.seen[0]
+    assert body == {"message": "Hi", "conversation": ""}
+    assert headers["Authorization"] == f"Bearer {TOKEN}"
+    # The stand-in answered 200, not 202: one line, without content.
+    said = capsys.readouterr().err
+    assert "nothing learned (ValueError)" in said
+    assert TOKEN not in said and "Hi" not in said
+
+
+def test_hand_overs_do_not_pile_up(hooks, learner):
+    async def never(*_):
+        await asyncio.sleep(3600)
+
+    learner._learn = never
+    many = [request(messages=[{"role": "user", "content": f"message {n}"}]) for n in range(50)]
+
+    async def all_of_them():
+        for data in many:
+            await learner.async_pre_call_hook(None, None, data, "acompletion")
+        waiting = len(learner._learning)
+        for task in list(learner._learning):
+            task.cancel()
+        return waiting
+
+    assert asyncio.run(all_of_them()) == hooks.LEARN_PENDING

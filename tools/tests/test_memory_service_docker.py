@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import jsonschema
 import live_names
 import pytest
 from audit_row_check import refused_rows
@@ -249,6 +250,14 @@ def stack(tmp_path_factory) -> Iterator[Service]:
                 "--entrypoint", "python3", image, "-c", _STUB)
         _docker("exec", names[1], "sh", "-c", "mkdir -p /world/stub /world/run /world/platform")
         service = Service(realm, port)
+        # As the compose file gives them: the running service has no password that reads a
+        # person without her token.
+        running = folder / "running"
+        shutil.copytree(secrets, running, ignore=shutil.ignore_patterns("*owner*", "*lifecycle*"))
+        service.once = lambda command, sub: subprocess.run(
+            ["docker", "run", "--rm", "--network", network, *hard, "-e",
+             f"MEMORY_DB_HOST={names[0]}", "-e", f"PAPAIA_PERSON_SUB={sub}", image, command],
+            capture_output=True, text=True)
         service.write("stub/certs", json.dumps(realm.jwks))
         service.write("run/model-key", "sk-module")
         for _ in range(120):
@@ -259,7 +268,8 @@ def stack(tmp_path_factory) -> Iterator[Service]:
         for _ in range(2):  # a second run changes nothing and is no error
             _docker("run", "--rm", "--network", network, *hard, "-e", f"MEMORY_DB_HOST={names[0]}",
                     image, "schema")
-        _docker(*run, "--name", names[2], *hard, "-p", f"127.0.0.1:{port}:8080",
+        served = [part.replace(f"{secrets}:", f"{running}:") for part in hard]
+        _docker(*run, "--name", names[2], *served, "-p", f"127.0.0.1:{port}:8080",
                 "-e", f"MEMORY_DB_HOST={names[0]}", "-e", f"OIDC_ISSUER={ISSUER}",
                 "-e", f"OIDC_JWKS_URL=http://{names[1]}:8000/realm/certs",
                 "-e", f"MEMORY_MODEL_URL=http://{names[1]}:8000",
@@ -526,6 +536,36 @@ def test_the_person_exports_and_deletes_everything_after_a_fresh_sign_in(service
     receipt = service.me("POST", "/data/memory/erase").json
     assert (receipt["state"], receipt["deleted"]) == ("done", 1)
     assert service.sql("SELECT sub FROM memory.entry") == [BEN]
+
+
+def test_the_export_holds_her_part_in_the_shared_memory_and_follows_its_schema(service):
+    schema = json.loads((SOURCE / "memory-export.v1.schema.json").read_text())
+    service.rule("company", "Von Carla")
+    service.add("Meins", sub=CARLA)
+    own = service.me("GET", "/data/export", sub=CARLA).json
+    done = service.once("person-export", CARLA)
+    assert done.returncode == 0, done.stderr
+    operators = json.loads(done.stdout)
+    for export in (own, operators):
+        jsonschema.validate(export, schema)
+        assert [w["text"] for w in export["written"]] == ["Von Carla"]
+    # Ben wrote nothing for others, and his export says nothing about her.
+    assert service.me("GET", "/data/export", sub=BEN).json["written"] == []
+
+
+def test_the_operator_erases_a_person_who_is_gone(service):
+    service.rule("company", "Von Carla")
+    service.add("Meins", sub=CARLA)
+    service.add("Von Ben", sub=BEN)
+    done = service.once("person-erase", CARLA)
+    assert json.loads(done.stdout) == {
+        "categories": [{"id": "memory", "state": "done", "deleted": 1}], "journal": []}
+    assert service.sql("SELECT sub FROM memory.entry") == [BEN]
+    # The rule stays for the company, without her name.
+    assert service.sql("SELECT text || coalesce(author, '-') FROM memory.shared_version") == [
+        "Von Carla-"]
+    assert service.once("person-erase", "").returncode != 0
+    assert "Meins" not in done.stderr
 
 
 # ── Faults ────────────────────────────────────────────────────────────────

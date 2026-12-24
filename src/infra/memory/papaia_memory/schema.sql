@@ -396,6 +396,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
                       WHERE s.sub = p_sub))
 $$;
 
+-- What the store holds about the person of the transaction beyond her own memory: the
+-- teams she edits and what she wrote for others. For the export she makes herself.
+CREATE FUNCTION memory.my_part() RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT jsonb_build_object('editor_of', p -> 'editor_of', 'written', p -> 'written')
+      FROM memory.person_export(memory.current_sub()) AS p
+$$;
+
 CREATE FUNCTION memory.person_erase(p_sub text) RETURNS bigint
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -416,7 +424,7 @@ END
 $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA memory FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
-                          memory.valid_text(text), memory.entry_guard()
+                          memory.valid_text(text), memory.entry_guard(), memory.my_part()
     TO memory_person;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text)

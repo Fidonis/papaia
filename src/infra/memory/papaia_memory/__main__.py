@@ -2,6 +2,9 @@
 
     python -I -m papaia_memory schema   creates the store and sets the role passwords
     python -I -m papaia_memory serve    listens on port 8080
+    python -I -m papaia_memory person-export | person-erase
+                                        the person actions of `papaia-ctl person`, for the
+                                        person named by PAPAIA_PERSON_SUB
 
     POST /v1/context                 the gateway: the block for one model request
     POST /v1/learn                   the gateway: a message of the person to learn from
@@ -321,8 +324,31 @@ def schema() -> None:
                 sql.Identifier(f"memory_{role}"), sql.Literal(secret(f"memory_{role}_password"))))
 
 
+def person(function: str) -> Any:
+    """Runs one of the two functions of the role memory_lifecycle. The answer is the only
+    line on standard output; `papaia-ctl person` checks and audits it."""
+    sub = os.environ.get("PAPAIA_PERSON_SUB", "")
+    if not 1 <= len(sub) <= 255:
+        raise SystemExit("PAPAIA_PERSON_SUB names no person")
+    with connect("memory_lifecycle") as connection, connection.transaction():
+        row = connection.execute(
+            sql.SQL("SELECT memory.{}(%s)").format(sql.Identifier(function)), (sub,)).fetchone()
+        return row[0]
+
+
+def person_export() -> None:
+    print(json.dumps({"format": "papaia.memory-export/1", **person("person_export")},
+                     ensure_ascii=False))
+
+
+def person_erase() -> None:
+    print(json.dumps({"categories": [{"id": "memory", "state": "done",
+                                      "deleted": person("person_erase")}], "journal": []}))
+
+
 if __name__ == "__main__":
-    commands = {"serve": serve, "schema": schema}
+    commands = {"serve": serve, "schema": schema, "person-export": person_export,
+                "person-erase": person_erase}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
-        raise SystemExit("usage: python -I -m papaia_memory serve|schema")
+        raise SystemExit(f"usage: python -I -m papaia_memory {'|'.join(commands)}")
     commands[sys.argv[1]]()

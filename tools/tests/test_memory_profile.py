@@ -167,7 +167,8 @@ def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else():
     before = copy.deepcopy(config)
     out = memory_profile.chat_configuration(config, ON)
     shipped, own, near, second = out["endpoints"]["custom"]
-    token = {memory_profile.PERSON_TOKEN_HEADER: "{{LIBRECHAT_OPENID_ACCESS_TOKEN}}"}
+    token = {memory_profile.PERSON_TOKEN_HEADER: "{{LIBRECHAT_OPENID_ACCESS_TOKEN}}",
+             memory_profile.CONVERSATION_HEADER: "{{LIBRECHAT_BODY_CONVERSATIONID}}"}
     assert shipped["headers"] == token
     assert (own, near) == tuple(before["endpoints"]["custom"][1:3])
     assert second["headers"] == {"x-a": "1", **token}
@@ -188,6 +189,7 @@ def test_an_incomplete_configuration_is_no_fault(config):
 def test_the_header_is_the_one_the_gateway_reads():
     hooks = (REPO / "src/ai/litellm/papaia_hooks.py").read_text(encoding="utf-8")
     assert f'PERSON_TOKEN_HEADER = "{memory_profile.PERSON_TOKEN_HEADER}"' in hooks
+    assert f'CONVERSATION_HEADER = "{memory_profile.CONVERSATION_HEADER}"' in hooks
 
 
 # ── The services ──────────────────────────────────────────────────────────

@@ -138,6 +138,8 @@ def test_a_workplace_that_cannot_erase_leaves_the_run_partial(install, desk, ans
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash missing")
 @pytest.mark.parametrize("owner, volume, warned", [
     ("core", "papaia_work-pgdata", True),
+    ("core", "papaia_memory-pgdata", True),
+    ("addon:flow", "flow_memory-pgdata", False),
     ("core", "papaia_keycloak-postgresql", False),
     ("addon:flow", "flow_work-pgdata", False),
 ])
@@ -159,6 +161,21 @@ def test_restoring_the_workplace_database_says_what_comes_back(
                           text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert ("keeps no erasure journal" in done.stderr) is warned
+
+
+def test_the_memory_answers_through_its_one_shot_service(tmp_path, signer):  # noqa: F811
+    install = make_install(tmp_path, f"{CORE_PROFILES},memory")
+    desk, modules = make_desk(install, signer), Modules(install)
+    modules.receipts["core:memory"] = {
+        "categories": [{"id": "memory", "state": "done", "deleted": 4}], "journal": []}
+    report = _erase(install, desk, modules)
+
+    step = next(s for s in modules.steps if s.addon == "core:memory")
+    assert (step.service, step.args) == ("papaia-memory-schema", ("person-erase",))
+    assert report.state == "done"
+    [proof] = [p for p in report.proof if p["module"] == "papaia-memory"]
+    assert (proof["category"], proof["deleted"], proof["journal"]) == ("memory", 4, "off")
+    assert [n.split(":", 2)[1] for n in report.notes if "erasure journal" in n] == ["memory"]
 
 
 def test_without_the_profile_there_is_no_step_and_no_note(tmp_path, signer):  # noqa: F811

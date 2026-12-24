@@ -89,6 +89,7 @@ CORE_PROFILES: dict[str, str] = {
     "librechat-websearch": "src/ai/mcp-firecrawl",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
+    "memory": "src/infra/memory",
     # papaia-manager's service routes for other modules (`rag.uploads`, audience
     # papaia-manager-api; Fidonis/papaia#881).
     "manager": "src/manager",

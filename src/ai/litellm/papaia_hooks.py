@@ -66,10 +66,12 @@
 # The fourth, the memory (docs/adr/0050), runs before the halt and the class guard: it takes
 # the access token a person's chat sent along (header x-papaia-person-token) out of every
 # place LiteLLM copied the request headers to, so that also a request refused afterwards
-# carries it nowhere. While the profile `memory` is on (its key file exists) it then asks that service
-# for the block of the person and adds it to the system message. The class it asks with is
-# the lowest of the alias and of every model LiteLLM may fall back to; papaia-memory leaves
-# out what is above it. No answer means no memory, never a refused request.
+# carries it nowhere. While the profile `memory` is on (its key file exists) it then asks
+# that service for the block of the person and adds it to the system message. The class it
+# asks with is the lowest of the alias and of every model LiteLLM may fall back to;
+# papaia-memory leaves out what is above it. No answer means no memory, never a refused
+# request. What the person just wrote goes to the same service to learn from, beside the
+# request and without a wait.
 
 import asyncio
 import bisect
@@ -571,6 +573,8 @@ papaia_class_guard = _ClassGuard()
 MEMORY_URL_ENV = "PAPAIA_MEMORY_URL"
 MEMORY_KEY_FILE = "/run/papaia-memory/gateway-key"
 PERSON_TOKEN_HEADER = "x-papaia-person-token"
+# The conversation the chat names, kept with a learned entry as where it comes from.
+CONVERSATION_HEADER = "x-papaia-conversation"
 MEMORY_TIMEOUT = 1.0
 # After a failure the service is left alone for this long: an outage costs one request its
 # timeout, not every request.
@@ -578,6 +582,14 @@ MEMORY_PAUSE = 5.0
 MEMORY_MAX_BYTES = 128 * 1024
 # Chat completions only; every other call has no messages the block belongs to.
 MEMORY_CALLS = ("completion", "acompletion")
+# Learning: the longest message handed on, how many hand-overs may be under way, and how
+# long a message counts as handed on already (a repeated answer, the title of the chat).
+LEARN_MAX_CHARS = 4000
+LEARN_PENDING = 32
+LEARN_AGAIN = 120.0
+LEARN_TIMEOUT = 5.0
+# The request for the title of a conversation repeats what the person wrote.
+_TITLE_RE = re.compile(r"\s*(write|provide|generate|create)\b[^.\n]{0,60}\btitle\b", re.IGNORECASE)
 _FALLBACK_LISTS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
 # What a person or a model wrote; no header is copied there, and it may be large.
 _CONTENT_FIELDS = ("messages", "input", "tools", "prompt")
@@ -638,6 +650,24 @@ def reachable_models(alias, router):
     return models
 
 
+def said_now(messages):
+    """What the person just wrote: the text of the last message when it is hers, else None.
+    In the rounds of a tool call the last message is the result of the tool."""
+    last = messages[-1] if messages else None
+    if not isinstance(last, dict) or last.get("role") != "user":
+        return None
+    content = last.get("content")
+    if isinstance(content, list):
+        content = "\n".join(
+            part["text"] for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+        )
+    if not isinstance(content, str) or not content.strip() or len(content) > LEARN_MAX_CHARS:
+        return None
+    return None if _TITLE_RE.match(content) else content
+
+
 def add_block(messages, block):
     """The messages with the block at the end of the first system message, or as one. A
     second system message is no way: the chat templates of several models refuse it."""
@@ -661,6 +691,7 @@ class _PersonMemory(CustomLogger):
         self._guard = guard if guard is not None else papaia_class_guard
         self._router, self._clock = router, clock
         self._client, self._quiet_until = None, float("-inf")
+        self._learning, self._handed_on = set(), {}
 
     def _live_router(self):
         if self._router is not None:
@@ -678,20 +709,51 @@ class _PersonMemory(CustomLogger):
             return None
         return min((routes[model] for model in models), key=_RANK.__getitem__)
 
-    async def _ask(self, token, route_class):
+    async def _post(self, path, token, body, timeout):
         import httpx
 
         if self._client is None:
             # No proxy and no redirect: the token goes to this one address.
-            self._client = httpx.AsyncClient(timeout=MEMORY_TIMEOUT, trust_env=False,
+            self._client = httpx.AsyncClient(timeout=LEARN_TIMEOUT, trust_env=False,
                                              follow_redirects=False)
         with open(self._key_file, encoding="utf-8") as fh:
             key = fh.read(256).strip()
-        answer = await asyncio.wait_for(self._client.post(
-            self._url + "/v1/context",
-            json={"route_class": route_class},
+        return await asyncio.wait_for(self._client.post(
+            self._url + path,
+            json=body,
             headers={"Authorization": f"Bearer {token}", "X-Papaia-Gateway-Key": key},
-        ), MEMORY_TIMEOUT)
+        ), timeout)
+
+    async def _learn(self, token, message, conversation):
+        """Hands one message on. papaia-memory answers before it asks a model, and says
+        nothing about the content; a failure is one line without it."""
+        try:
+            answer = await self._post("/v1/learn", token,
+                                      {"message": message, "conversation": conversation},
+                                      LEARN_TIMEOUT)
+            if answer.status_code not in (202, 401):
+                raise ValueError(f"status {answer.status_code}")
+        except Exception as error:  # noqa: BLE001 - learning never touches a conversation
+            _memory_log(f"nothing learned ({type(error).__name__})")
+
+    def _hand_on(self, token, messages, conversation):
+        message = said_now(messages)
+        if message is None or len(self._learning) >= LEARN_PENDING:
+            return
+        now = self._clock()
+        self._handed_on = {k: at for k, at in self._handed_on.items() if now - at < LEARN_AGAIN}
+        mark = hashlib.sha256(f"{token}\0{message}".encode("utf-8", "replace")).digest()
+        if mark in self._handed_on:
+            return
+        self._handed_on[mark] = now
+        task = asyncio.get_running_loop().create_task(
+            self._learn(token, message, conversation if isinstance(conversation, str) else ""))
+        self._learning.add(task)  # the loop itself keeps only a weak reference
+        task.add_done_callback(self._learning.discard)
+
+    async def _ask(self, token, route_class):
+        answer = await self._post("/v1/context", token, {"route_class": route_class},
+                                  MEMORY_TIMEOUT)
         if answer.status_code == 401:
             return ""  # an expired token seen for the first time, or nobody's
         if answer.status_code != 200 or len(answer.content) > MEMORY_MAX_BYTES:
@@ -703,6 +765,7 @@ class _PersonMemory(CustomLogger):
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         token = take_header(data, PERSON_TOKEN_HEADER)
+        conversation = take_header(data, CONVERSATION_HEADER)
         if not self._url or not isinstance(token, str) or not token.isascii():
             return data
         token = token.strip()
@@ -722,6 +785,7 @@ class _PersonMemory(CustomLogger):
             self._quiet_until = self._clock() + MEMORY_PAUSE
             _memory_log(f"no memory ({type(error).__name__})")
             return data
+        self._hand_on(token, messages, conversation)
         if block:
             data["messages"] = add_block(messages, block)
         return data

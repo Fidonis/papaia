@@ -1201,10 +1201,10 @@ _person_run() {
         IFS=$'\t' read -r -a parts <<< "$line"
         addon_name="${parts[0]}"
         status=0
-        if [ "$addon_name" = "core:work" ]; then
-            # The workplace is a core service (lib/person.py): the core's compose files, and
-            # nothing that runs is started or recreated for it.
-            info "  workplace: ${parts[$((${#parts[@]} - 1))]}"
+        if [ "$addon_name" = "core:work" ] || [ "$addon_name" = "core:memory" ]; then
+            # Core services (lib/person.py, CORE_ACTIONS): the core's compose files, and
+            # nothing that runs is started or recreated for them.
+            info "  ${addon_name#core:}: ${parts[$((${#parts[@]} - 1))]}"
             _core_compose_args 0
             (umask 077 && docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
                 run --rm -T --no-deps "${parts[@]:1}" < /dev/null > "$work/step.out") \

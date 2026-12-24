@@ -591,8 +591,10 @@ class Memory:
             cur.execute("SELECT team, kind, text, created_at FROM memory.suggestion "
                         "ORDER BY created_at")
             handed_in = [{**r, "created_at": _time(r["created_at"])} for r in cur.fetchall()]
+            cur.execute("SELECT memory.my_part() AS part")
+            part = cur.fetchone()["part"]
         return {"format": "papaia.memory-export/1", "entries": entries, "settings": settings,
-                "suggestions": handed_in}
+                "suggestions": handed_in, **part}
 
     def erase(self, call: Call) -> dict[str, Any]:
         self._fresh(call)

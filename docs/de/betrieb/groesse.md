@@ -70,6 +70,7 @@ Image und Volume einmal gezählt.
 | `localai` | 2 | 2 | 2 | 0 | lokales Modell (Profil `small`; nativ auf einem Mac ohne Container) |
 | `manager` | 2 | 2 | 0 | 0 | Manager und `papaia-docker-gate` |
 | `me` | 3 | 2 | 1 | 0 | Mein Bereich und Einstellungsdienst |
+| `memory` | 3 | 2 | 1 | 0 | Gedächtnis von Personen, Teams und Unternehmen mit Datenbank |
 | `nginx` | 2 | 2 | 0 | 3 | Rand (443, 80; Verwaltungs-API nur auf 127.0.0.1) |
 | `oauth2-proxy` | 1 | 1 | 0 | 0 | Anmeldung vor Diensten ohne eigene Anmeldung |
 | `people` | 1 | 1 | 0 | 0 | Personensuche für Module |
@@ -78,7 +79,7 @@ Image und Volume einmal gezählt.
 | `smtp` | 1 | 1 | 1 | 0 | Mail-Relais |
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
 | `work` | 3 | 3 | 1 | 0 | Arbeitsplatz mit Datenbank |
-| `gesamt` | 56 | 46 | 29 | 3 | alle Kern-Profile |
+| `gesamt` | 59 | 47 | 30 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 
