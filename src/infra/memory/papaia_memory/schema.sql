@@ -73,6 +73,8 @@ CREATE TABLE memory.entry (
     -- The entry a proposal would replace, and the entry that replaced this one.
     replaces    uuid,
     replaced_by uuid,
+    -- A proposal to drop the entry it names; saving it leaves nothing behind.
+    ends        boolean        NOT NULL DEFAULT false,
     -- Whether the person confirmed a learned entry.
     confirmed   boolean        NOT NULL DEFAULT false,
     valid_until timestamptz(3),
@@ -89,6 +91,7 @@ CREATE TABLE memory.entry (
         ON DELETE SET NULL (replaced_by),
     CHECK (state = 'replaced' OR replaced_by IS NULL),
     CHECK (state = 'proposed' OR replaces IS NULL),
+    CHECK (state = 'proposed' OR NOT ends),
     CHECK (state <> 'proposed' OR (origin = 'learned' AND NOT confirmed)),
     -- A learned entry that nobody confirmed never counts without an end.
     CHECK (origin <> 'learned' OR state <> 'active' OR confirmed OR valid_until IS NOT NULL)
@@ -252,9 +255,11 @@ CREATE POLICY own_requests ON memory.request TO memory_person, memory_editor
 
 -- id, version and the times are the database's; person, origin and source never change.
 GRANT SELECT, DELETE ON memory.entry TO memory_person;
-GRANT INSERT (sub, module, kind, text, origin, source_ref, state, replaces, valid_until)
+GRANT INSERT (sub, module, kind, text, origin, source_ref, state, replaces, ends,
+              valid_until)
     ON memory.entry TO memory_person;
-GRANT UPDATE (module, kind, text, state, replaces, replaced_by, confirmed, valid_until)
+GRANT UPDATE (module, kind, text, state, replaces, replaced_by, ends, confirmed,
+              valid_until)
     ON memory.entry TO memory_person;
 GRANT SELECT, INSERT, DELETE ON memory.person_setting TO memory_person;
 GRANT UPDATE (enabled, learning, modules_off, changed_at)

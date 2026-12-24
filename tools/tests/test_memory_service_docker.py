@@ -78,6 +78,9 @@ class H(http.server.BaseHTTPRequestHandler):
             text = json.loads(user)["merksatz"]
             found = next((v for k, v in script["topics"].items() if k in text), "ok")
             answer = {"category": found}
+        elif name == "ended":
+            said = json.JSONDecoder().raw_decode(user.split("NACHRICHT (JSON)\n")[1])[0]
+            answer = {"ended": [{"words": said, **e} for e in script["ended"]]}
         else: answer = {"items": script["items"]}
         self.send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
 http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
@@ -144,10 +147,12 @@ class Service:
         self._put("stub/groups_of", {k.replace("_", "-"): v for k, v in groups_of.items()})
 
     def model(self, items: list[dict[str, Any]] | None = None, down: bool = False,
-              delay: float = 0, **topics: str) -> None:
+              delay: float = 0, ended: dict[int, str] | None = None, **topics: str) -> None:
         full = [{"action": "add", "replaces": None, "kind": "fact", "explicit": False, **i}
                 for i in items or []]
-        self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay})
+        self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay,
+                                 "ended": [{"entry": n, "text": text}
+                                           for n, text in (ended or {}).items()]})
 
     def asked(self, kind: str) -> list[str]:
         lines = _docker("logs", f"{PROJECT}-stub").splitlines()
@@ -1148,8 +1153,10 @@ def test_silent_learning_ends_by_itself_and_never_replaces_what_the_person_wrote
 
 def test_forget_deletes_only_on_the_words_of_the_person(service):
     service.add("Betreut Kunde Huber")
-    service.model([{"text": "", "action": "remove", "replaces": 1, "explicit": True}])
-    assert service.learn("Huber ist schwierig, oder?") == "kept=0 proposed=0 removed=0 refused=0"
+    service.model(ended={1: "Betreut Kunde Huber nicht mehr"})
+    # Not asked for in her own words: at most a proposal, and only one.
+    assert service.learn("Huber ist schwierig, oder?") == "kept=0 proposed=1 removed=0 refused=0"
+    assert service.sql("SELECT count(*) FROM memory.entry WHERE state = 'active'") == ["1"]
     assert service.learn("Vergiss bitte den Kunden Huber.") == (
         "kept=0 proposed=0 removed=1 refused=0")
     assert service.sql("SELECT count(*) FROM memory.entry") == ["0"]
@@ -1235,18 +1242,107 @@ def test_what_a_message_quotes_is_not_what_the_person_says(service):
     assert service.sql("SELECT state FROM memory.entry") == ["proposed"]
 
 
-def test_one_message_forgets_one_entry_with_its_history(service):
+def test_an_end_the_person_confirms_leaves_nothing_behind(service):
+    service.add("Leitet das Projekt Nordlicht")
+    service.model(ended={1: "Leitet das Projekt Nordlicht nicht mehr"})
+    assert "proposed=1" in service.learn("Projekt Nordlicht wurde eingestellt.")
+    assert "proposed=0" in service.learn("Nordlicht ist wirklich vorbei, schade.")
+    [item] = service.me("GET", "/proposals/items").json["items"]
+    assert item["fields"]["instead_of"] == "Leitet das Projekt Nordlicht"
+    assert _facts(service.context()) == ["Leitet das Projekt Nordlicht"]
+    answer = service.me("POST", f"/proposals/items/{item['id']}/update", {}, etag=item["etag"])
+    assert answer.status == 200
+    assert service.sql("SELECT count(*) FROM memory.entry") == ["0"]
+
+
+def test_deleting_an_entry_takes_the_proposal_of_its_end_along(service):
+    for one in (True, False):
+        service.add("Leitet das Projekt Nordlicht")
+        service.model(ended={1: "Leitet das Projekt Nordlicht nicht mehr"})
+        assert "proposed=1" in service.learn("Projekt Nordlicht wurde eingestellt." + " " * one)
+        if one:
+            [item] = service.me("GET", "/memory/items").json["items"]
+            service.me("POST", f"/memory/items/{item['id']}/delete", etag=item["etag"])
+        else:
+            etag = service.me("GET").json["groups"]["memory"]["etag"]
+            assert service.me("POST", "/memory/delete_all", etag=etag).status == 200
+        assert service.sql("SELECT count(*) FROM memory.entry") == ["0"]
+
+
+def test_an_end_she_rewords_is_kept_in_her_words(service):
+    service.add("Leitet das Projekt Nordlicht")
+    service.model(ended={1: "Leitet das Projekt Nordlicht nicht mehr"})
+    service.learn("Projekt Nordlicht wurde eingestellt.")
+    [item] = service.me("GET", "/proposals/items").json["items"]
+    service.me("POST", f"/proposals/items/{item['id']}/update",
+               {"text": "Leitet das Projekt Südlicht"}, etag=item["etag"])
+    assert _facts(service.context()) == ["Leitet das Projekt Südlicht"]
+
+
+def test_in_silence_only_what_the_assistant_noted_itself_ends(service):
+    group = service.me("GET").json["groups"]["learning"]
+    service.me("PUT", "/learning", {**group["values"], "learning": "silent"}, etag=group["etag"])
+    service.add("Leitet das Projekt Nordlicht")
+    service.model([{"text": "Bei Projektstatus an Nordlicht denken", "kind": "rule"}])
+    service.learn("Bitte denk bei Projektstatus an Nordlicht.")
+    service.model(ended={1: "Leitet Nordlicht nicht mehr", 2: "Nordlicht spielt keine Rolle"})
+    assert service.learn("Projekt Nordlicht wurde eingestellt.") == (
+        "kept=0 proposed=1 removed=1 refused=0")
+    assert service.sql("SELECT text FROM memory.entry WHERE state = 'active'") == [
+        "Leitet das Projekt Nordlicht"]
+
+
+def test_no_words_of_others_end_an_entry(service):
+    group = service.me("GET").json["groups"]["learning"]
+    service.me("PUT", "/learning", {**group["values"], "learning": "silent"}, etag=group["etag"])
+    service.model([{"text": "Arbeitet im Lager"}])
+    service.learn("Ich arbeite im Lager.")
+    service.model(ended={1: "Arbeitet nicht mehr im Lager"})
+    before = len(service.asked("MODEL"))
+    pasted = "Miriam: Hey, ich bin ab jetzt im Marketing\nJens: ok"
+    assert "removed=0" in service.learn(pasted)
+    # The question was not even asked; with words of her own only these are shown to the model.
+    assert not [m for m in service.asked("MODEL")[before:] if '"ended"' in m]
+    service.learn("Was muss ich tun?\n\n" + pasted)
+    [question] = [m for m in service.asked("MODEL")[before:] if '"ended"' in m]
+    assert "Miriam" not in question
+    # Several lines: she is asked, nothing goes by itself.
+    assert service.sql("SELECT state FROM memory.entry ORDER BY state") == ["active", "proposed"]
+
+
+def test_an_open_proposal_that_ended_is_gone_and_a_new_value_is_no_end(service):
+    service.model([{"text": "Wohnt in Passau"}])
+    service.learn("Ich wohne in Passau.")
+    service.model(ended={1: "Wohnt nicht mehr in Passau"})
+    assert "removed=1" in service.learn("Mit Passau bin ich durch.")
+    service.add("Arbeitet im Einkauf")
+    service.model([{"text": "Arbeitet im Vertrieb", "action": "replace", "replaces": 1}],
+                  ended={1: "Arbeitet nicht mehr im Einkauf"})
+    assert service.learn("Ich bin jetzt im Vertrieb.") == "kept=0 proposed=1 removed=0 refused=0"
+
+
+def test_the_reason_of_an_end_is_not_kept_when_it_is_a_forbidden_topic(service):
+    service.add("Leitet das Projekt Nordlicht")
+    service.model(ended={1: "Leitet Nordlicht wegen Krankheit nicht mehr"}, Krankheit="health")
+    service.learn("Nordlicht gebe ich ab, ich bin krank.")
+    assert service.sql("SELECT text FROM memory.entry WHERE state = 'proposed'") == [
+        "Leitet das Projekt Nordlicht"]
+
+
+def test_one_message_forgets_what_belongs_together_with_its_history(service):
     ids = [service.add(t)["id"] for t in ("Wohnt in Passau", "Nutzt Windows")]
     etag = service.sql(f"SELECT version FROM memory.entry WHERE id = '{ids[0]}'")[0]
     assert etag == "1"
     service.model([{"text": "Wohnt in Regensburg", "action": "replace", "replaces": 1,
                     "explicit": True}])
     assert service.learn("Merk dir: Ich wohne jetzt in Regensburg.").startswith("kept=1")
-    service.model([{"text": "", "action": "remove", "replaces": n, "explicit": True}
-                   for n in (2, 1)])
-    assert "removed=1" in service.learn("Vergiss alles.")
-    left = service.sql("SELECT text FROM memory.entry")
-    assert len(left) == 1 and "Passau" not in left[0]
+    for text in ("Mag Tee", "Mag Kaffee"):
+        service.add(text)
+    service.model(ended={n: "Ende" for n in (1, 2, 3, 4)})
+    assert "removed=0" in service.learn("Vergiss alles, bitte.")
+    service.model(ended={1: "Ende", 2: "Ende"})
+    assert "removed=2" in service.learn("Vergiss Windows und wo ich wohne.")
+    assert sorted(service.sql("SELECT text FROM memory.entry")) == ["Mag Kaffee", "Mag Tee"]
 
 
 def test_the_model_never_promises_to_learn_where_nothing_is_learned(service):
