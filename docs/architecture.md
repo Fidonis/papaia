@@ -4,7 +4,7 @@
 |---|---|
 | **Version** | 1.15.0 |
 | **Manager** | papaia-manager 1.13.0 |
-| **Date** | 2026-12-23 |
+| **Date** | 2026-12-24 |
 | **Status** | Active — describes the 1.15.0 release as built |
 | **Scope** | Platform architecture, add-on contract, workspace topology, deployment model |
 | **Author(s)** | Marko Böhm |
