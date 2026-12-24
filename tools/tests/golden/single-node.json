@@ -368,7 +368,7 @@
       "overrides/docker-compose.rag-net.override.yml": "e4f5ab02a435f7e1695170f524eabb6f9c3215f08a49d1cc13936379c2bb10bb",
       "personal-settings/registry.yaml": "8fea6a4f21ea36a39dadd85d173a5e4b96cbc7f8890b61ebfb3260706000a08e",
       "platform/groups.json": "f07dc3a83627aade434350e2a7e6b36bcf01c4ac694780e6c2e32ba4d4e67874",
-      "platform/services.json": "89541eee8b4c6836e0beca47959bb902f90bd7a284230a7beaebec42e8c0cb55",
+      "platform/services.json": "778163a0be8eaa32d1f49bca9b30adfd4aa972ebacc7155eebc45c3113e2b97e",
       "secrets/paperless-gate/proxy/nginx.conf": "a9cc3c142044f8a6f3e45052791d4a34d0f96fa1dc5d166707eeb8edbbbf70f1",
       "secrets/paperless-gate/proxy/secret": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "security/addon-azp/mcp-qdrant-ingest/azp-allowlist.json": "4334953f2cfbda273bbfd98ec5bdd76553eb8859b379bb23fae85a3bc4e97002",

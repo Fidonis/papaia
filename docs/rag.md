@@ -497,17 +497,42 @@ checks every token itself. The search server is unchanged.
   the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
   [distributed.md](distributed.md#add-ons)).
 
-**Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
-The kit contract allows widgets (Fidonis/papaia-kit#104) and the core's catalog carries them,
-but two parts are missing:
+## Start page widget
 
-- the workplace does not render widgets yet (Fidonis/papaia-work#34);
-- no operation of `qdrant.collections` answers in a shape a widget reads (`count`, or `items`
-  with `title`): `list_collections` answers with `collections`, and `search_my_collections`
-  answers a query and lists no collections.
+The entry `qdrant.collections` declares one widget for the start page of the workplace
+(Fidonis/papaia#869, kit contract `exposes.md`, section Widgets):
 
-The widget is declared once both are released; until then the start page shows nothing for
-the profile `rag`.
+| Field | Value |
+|---|---|
+| `id` | `my-documents` (known as `qdrant.collections/my-documents`) |
+| `title` | "Meine Dokumente" / "My documents" |
+| `operation` | `list_personal_documents`, with `input: {limit: 1000}` |
+| `content_type` | `count`: the answer's `count` |
+| `refresh` | 300 seconds (the default) |
+| `visible_for_roles` | `rag-user` |
+
+- **The number is capped.** `list_personal_documents` counts the documents of one page, and
+  1000 is the largest page the operation takes: a person with more documents sees 1000. A
+  true total needs a counting operation of the search server.
+- **The role `rag-user`** ("Use the knowledge base") is declared in `roles[]` of the same
+  entry. It decides only whether the start page shows the widget; the search server still
+  checks the person on every call against its grant list. The realm sync creates it while the
+  profile `rag` is on, as a role of `papaia-rag` (`realm_sync.CORE_PROFILE_ROLE_OWNERS`), and
+  puts it into the token scope of the module clients like the role of a module's widget. It
+  is no composite and joins neither `papaia-admin` nor the default roles: operators assign
+  it, like `work-user`. With an external identity provider, create it there (`setup` names
+  it). The profile has no module of its own: the sync plans only its roles, the clients
+  `mcp-qdrant` and `mcp-qdrant-ingest` stay the realm template's.
+- **The call.** The workplace calls the operation as the person who looks at the start page,
+  with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
+  `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
+- **Rendering.** The catalog carries the widget while the profile is on, except while the
+  profile `knowledge-map` is on: its pinned reader refuses a catalog with widgets, so the core
+  leaves every widget out (`catalog.NO_WIDGETS_PROFILES`). The workplace shows it once it
+  renders widgets (Fidonis/papaia-work#34).
+
+A widget listing the person's collections needs an operation that answers in a shape a widget
+reads (`items` with `title`); `list_collections` answers with `collections`.
 
 ## Documents from other modules
 

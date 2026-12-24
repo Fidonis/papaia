@@ -1384,11 +1384,42 @@
           "rights_check": "server"
         }
       ],
+      "widgets": [
+        {
+          "id": "my-documents",
+          "title": {
+            "de": "Meine Dokumente",
+            "en": "My documents"
+          },
+          "operation": "list_personal_documents",
+          "input": {
+            "limit": 1000
+          },
+          "content_type": "count",
+          "refresh": 300,
+          "visible_for_roles": [
+            "rag-user"
+          ]
+        }
+      ],
       "standard_operations": [
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:5c8d7a7ec46348449be2b1ef53b24952a022f2e3b19963133c1159b329a69a3d"
+      "roles": [
+        {
+          "name": "rag-user",
+          "title": {
+            "de": "Wissensbasis nutzen",
+            "en": "Use the knowledge base"
+          },
+          "description": {
+            "de": "Sieht auf der Startseite des Arbeitsplatzes die Zahl der eigenen Dokumente in der Wissensbasis.",
+            "en": "Sees the number of their own documents in the knowledge base on the start page of the workplace."
+          }
+        }
+      ],
+      "content_hash": "sha256:363dde4aff235516801a4f876428d5ad722d490832039241dcf43a6ae0e32a2d"
     },
     {
       "id": "qdrant.ingest",
