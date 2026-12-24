@@ -429,12 +429,14 @@ _restore_distributed() {
     plan="$(py_cli cluster-restore --plan ${extra[@]+"${extra[@]}"})" || rc=$?
     [ "$rc" -ne 0 ] && exit "$rc"
     local key value restore_id=""
+    local -a notes=()
     warn "This restore will overwrite:"
     while IFS=$'\t' read -r key value; do
         value="${value%$'\r'}"
         case "$key" in
             ID) restore_id="$value" ;;
             WILL) warn "  $value" ;;
+            NOTE) notes+=("$value") ;;
         esac
     done <<< "$plan"
     if [ "$no_restart" -eq 1 ]; then
@@ -447,6 +449,10 @@ _restore_distributed() {
     fi
     warn "  Nodes are restored one after another; their data comes from points a few"
     warn "  minutes apart, as it was archived."
+    # Said before the confirmation, and with -y as well.
+    for value in ${notes[@]+"${notes[@]}"}; do
+        warn "$value"
+    done
     if [ "$assume_yes" -eq 0 ]; then
         if ! is_tty; then
             error "Refusing to restore without confirmation. Re-run with -y in non-interactive contexts."
@@ -968,9 +974,33 @@ cmd_restore() {
             || warn "Names held by uninstalled add-ons may not survive this restore."
     fi
 
-    local i failed=0 keycloak_restored=0
+    # Chat and model gateway data go back only together with Keycloak's database when both
+    # are selected: the start gate applies their journals to the accounts of that database.
+    # They are written last, and not at all if the database was not written.
+    local -a order=() last=()
+    local i identity_selected=0 identity_written=0
     for i in "${!kinds[@]}"; do
+        case "${kinds[$i]}:${targets[$i]}" in
+            volume:*_librechat-mongodb|volume:*_litellm-postgresql) last+=("$i") ;;
+            volume:*_keycloak-postgresql) identity_selected=1; order+=("$i") ;;
+            *) order+=("$i") ;;
+        esac
+    done
+    order+=(${last[@]+"${last[@]}"})
+
+    local failed=0 keycloak_restored=0
+    for i in "${order[@]}"; do
         _restore_step artifact "${targets[$i]}" begin
+        if [ "$identity_selected" -eq 1 ] && [ "$identity_written" -eq 0 ]; then
+            case "${kinds[$i]}:${targets[$i]}" in
+                volume:*_librechat-mongodb|volume:*_litellm-postgresql)
+                    warn "  skipped ${targets[$i]}: Keycloak's database was not restored, and they go back together"
+                    _restore_step artifact "${targets[$i]}" failed
+                    failed=$((failed + 1))
+                    continue
+                    ;;
+            esac
+        fi
         # A scoped teardown leaves most of the stack up, so a volume can still
         # have a user here -- an override outside the selected profiles, or a
         # container the teardown could not reach. After a whole teardown a user is a
@@ -1012,6 +1042,9 @@ cmd_restore() {
             _restore_step artifact "${targets[$i]}" failed
         else
             _restore_step artifact "${targets[$i]}" ok
+            case "${kinds[$i]}:${targets[$i]}" in
+                volume:*_keycloak-postgresql) identity_written=1 ;;
+            esac
         fi
     done
 

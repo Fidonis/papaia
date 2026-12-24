@@ -24,7 +24,15 @@ from tests import test_host_loss_restore as host
 from tests import test_restore_journal_cli as harness
 from tests.test_lifecycle import GROUP, OTHER, PERSON, FakeKeycloak
 from tests.test_lifecycle import stack as stack  # noqa: F401 - a fixture
-from tests.test_startgate import _gate, _keycloak_copy, _open_for, _roll_back, _running, lc
+from tests.test_startgate import (
+    FakeReplay,
+    _gate,
+    _keycloak_copy,
+    _open_for,
+    _roll_back,
+    _running,
+    lc,
+)
 
 THIRD = "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 VOLUME = "papaia_papaia-lifecycle-key"
@@ -127,6 +135,42 @@ def _start_with(stack, tmp_path: Path, keycloak, archive: bytes | None, journal:
     _gate(stack)
     stack.gate.modules = None  # Compose configures no module endpoints
     stack.service.start()
+
+
+def test_a_distributed_set_back_applies_what_changed_since_the_point_and_opens(stack, tmp_path):
+    """The distributed set-back (`since_plan`, `apply_since`) on the real gate: of what the
+    point already holds only the deleted account and the removed group are applied again,
+    every later change is, and nothing of chat or gateway runs, so a replay service that
+    fails every job does not keep the platform closed."""
+    point, config = _history(stack, tmp_path)
+    # Between the point and the password change after it (see _history).
+    taken = datetime.fromtimestamp(
+        stack.clock.now - lc.GATE_CHECK_SECONDS - 1800, timezone.utc)
+    plan = startgate_seed.since_plan(
+        POINT, {"started_at": (taken + startgate_seed.REPLAY_MARGIN).isoformat()})
+    rewind = startgate_seed.apply_since(
+        config, host.REPO, plan, (stack.key_dir / lc.GATE_STATE_FILE).read_bytes(),
+        (stack.target / "identity.jsonl").read_bytes())
+    assert rewind.due == 3
+
+    # What `startgate-state put` does: the state replaces the one in the volume.
+    copy = tmp_path / "volumes"
+    shutil.copytree(stack.key_dir, copy / "key", symlinks=True)
+    shutil.copytree(stack.state_dir, copy / "state", symlinks=True)
+    with tarfile.open(fileobj=io.BytesIO(rewind.archive)) as tar:
+        member = tar.extractfile(lc.GATE_STATE_FILE + startgate_seed.REWIND_SUFFIX)
+        (copy / "key" / lc.GATE_STATE_FILE).write_bytes(member.read())
+    _roll_back(stack, copy, point)
+    replay = FakeReplay()
+    replay.fail = True
+    gate = _gate(stack, replay=replay)
+    stack.gate.modules = None
+    stack.service.start()
+
+    assert gate.status()["status"] == "open" and _open_for(stack, "core")
+    enabled = _enabled(point)
+    assert THIRD not in enabled
+    assert enabled[PERSON] and not enabled[OTHER]
 
 
 def _enabled(keycloak) -> dict[str, bool]:

@@ -81,6 +81,20 @@ def test_a_chat_restore_goes_through_when_nothing_erased_comes_back(
     assert data.read_text(encoding="utf-8") == "chats-at-the-point"
 
 
+def test_chat_data_is_not_written_when_keycloaks_database_was_not(tmp_path, installation):
+    data = _point_of_chat(tmp_path, installation)
+    host._journal(installation, "core-chat", "person_request:1")
+    # A container outside the restore holds Keycloak's volume: it is skipped, and the
+    # chat data, which only goes back together with it, stays as it is.
+    (tmp_path / "in-use.tsv").write_text(f"{DATABASE}\tother-1\n", encoding="utf-8")
+
+    done, _calls = _restart_clean(
+        tmp_path, installation, f"{CHAT_ONLY},volume:{DATABASE}")
+
+    assert f"skipped {CHAT}: Keycloak's database was not restored" in done.stderr
+    assert data.read_text(encoding="utf-8") == "chats-after-the-erasure"
+
+
 # ── the check itself ───────────────────────────────────────────────────────
 
 POINT = "2026-03-01_10-00-00"
@@ -190,6 +204,30 @@ def test_a_journal_that_cannot_be_read_refuses(places, damage):
         (folder / "core-chat.jsonl").write_text("{broken\n", encoding="utf-8")
     with pytest.raises(host_restore.ErasedDataError, match="cannot be ruled out"):
         _check(places, CHAT)
+
+
+def _lifecycle_off(places: dict) -> None:
+    (places["config"] / ".env").write_text(
+        f"COMPOSE_PROFILES=keycloak\nPAPAIA_BACKUP_DIR={places['own']}\n", encoding="utf-8")
+
+
+def test_without_the_lifecycle_profile_keycloaks_database_does_not_help(places):
+    # Nothing applies the journals again, so adding the database changes nothing.
+    _lifecycle_off(places)
+    _entry(places["own"] / "erasure-journal", "core-chat", at=at(12))
+    with pytest.raises(host_restore.ErasedDataError, match="not applied again") as refused:
+        _check(places, DATABASE, CHAT)
+    assert "Add 'volume:" not in str(refused.value)
+
+
+def test_without_the_lifecycle_profile_a_whole_restore_warns(places):
+    _lifecycle_off(places)
+    _entry(places["own"] / "erasure-journal", "core-chat", at=at(12))
+    artifacts = [backup.Artifact("volume", "a.tar.gz", v, "core", "papaia")
+                 for v in (DATABASE, CHAT)]
+    (warning,) = host_restore.check_erased_stay_erased(
+        places["config"], places["own"], _manifest(DATABASE, CHAT), artifacts, whole=True)
+    assert "1 erasure" in warning and "Erase those persons again" in warning
 
 
 def test_without_the_lifecycle_profile_there_is_no_journal_to_miss(places):

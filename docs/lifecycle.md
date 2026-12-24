@@ -446,9 +446,12 @@ written, so a restore that stopped on the way is made up by the next `start`. Wi
 run `papaia-ctl stop` first, so that Keycloak reads the restored database. When the state
 cannot be written the service stays stopped and the edge closed.
 
-In a distributed installation the state lies on the node of Keycloak; the controller reads and
-writes it through the verb `startgate-state` of the node shell and does the rest as on one
-host ([distributed](./distributed.md#backups)).
+In a distributed installation state and journal lie on the node of Keycloak; the controller
+reads and writes them through the verb `startgate-state` of the node shell and does the rest as
+on one host ([distributed](./distributed.md#backups)). Its restore points do not record what
+the journal held, so the time of the backup decides instead of a position: of `identity` every
+deleted account and removed group, and every entry since a day before the backup began, is
+applied again. The positions in the journals stay, so nothing of chat or gateway is replayed.
 
 **Chat or gateway data alone is not restored over an erasure.** The journals `core-chat` and
 `model-gateway` are applied again only together with Keycloak's database, whose accounts name
@@ -456,8 +459,11 @@ the people in them. A restore that replaces the volume `librechat-mongodb` or
 `litellm-postgresql` without that database is therefore refused, before anything is touched,
 while the journal of the store records an erasure after the restore point. It is also refused
 when that journal cannot be read or, with the profile `lifecycle`, its folder at the backup
-target is missing. Add Keycloak's database to `--only`, or restore the whole point. Revoked
-model keys do not count: every `start` deletes them again
+target is missing. Add Keycloak's database to `--only`, or restore the whole point. When the
+database is selected but not written, the chat and gateway data are not written either.
+Without the profile `lifecycle` no journal is applied again: a selection with such a volume is
+then refused with the database as well, and a restore of a whole point goes through and warns.
+Revoked model keys do not count: every `start` deletes them again
 ([model gateway](./model-gateway.md#revocation-and-the-erasure-journal)).
 
 **The hold after a restore.** When `papaia-ctl person verify-erasures` finds data of erased

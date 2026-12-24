@@ -121,8 +121,14 @@ def set_startgate_back(cluster: Cluster, *, stop_service: bool = True) -> None:
             raise failed(f"its state could not be read ({found.stderr.strip()}).")
         generation = 0
         if found.stdout:
-            rewind = startgate_seed.apply_rewind(
-                cluster.config_dir, cluster.repo_root, plan, found.stdout.encode("utf-8"))
+            # The journal the service writes lies on its node, which the controller's own
+            # copy is not for a remote one.
+            journal = node.run(["startgate-state", "journal"], capture=True)
+            if journal.returncode not in (0, node_shell.EXIT_MISSING):
+                raise failed(f"its erasure journal could not be read ({journal.stderr.strip()}).")
+            rewind = startgate_seed.apply_since(
+                cluster.config_dir, cluster.repo_root, plan, found.stdout.encode("utf-8"),
+                journal.stdout.encode("utf-8"))
             put = node.run(["startgate-state", "put"], stdin=rewind.archive, capture=True)
             if put.returncode == node_shell.EXIT_BUSY and not stop_service:
                 _warn("The start gate still counts every deletion since the restore point as "
@@ -134,8 +140,8 @@ def set_startgate_back(cluster: Cluster, *, stop_service: bool = True) -> None:
             startgate_seed.record_rewind(
                 cluster.config_dir, plan, rewind, module_actions.env_correlation())
             generation = rewind.generation
-            _say("Start gate: set back to the restore point; the erasure journal is applied "
-                 "again before the platform opens.")
+            _say("Start gate: set back to the restore point; what was deleted or changed since "
+                 "is applied again before the platform opens.")
     except startgate_seed.StateUnreadable as exc:
         # The service cannot read that state either and keeps the edge closed.
         _warn(f"The start gate was not set back: {exc}")

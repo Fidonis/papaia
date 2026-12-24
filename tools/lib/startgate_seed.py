@@ -42,6 +42,10 @@ on, so the whole journal is replayed; chat and model gateway are replayed from t
 Everything else in the state and in the volume stays. The plan is a file in the configuration
 directory until it is written, so a restore that stopped on the way makes it up at the next
 `start`.
+
+A distributed restore has no such record to go by and no route to chat or model gateway
+(`since_plan`, `apply_since`): the position stays, and of `identity` the deleted accounts and
+removed groups and every change since the backup of the point are left to apply.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ import os
 import tarfile
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 from . import (
@@ -61,6 +66,7 @@ from . import (
     common,
     erasure_journal,
     erasure_verify,
+    host_restore,
     images,
     model_gateway,
     module_actions,
@@ -77,6 +83,9 @@ FIELD = "erasure_journal"
 MARK_FILE = "startgate-seed"
 # The name a state taken back is unpacked under, before it replaces the state.
 REWIND_SUFFIX = ".rewind"
+# A distributed restore goes by time: this much ahead of the start of the backup, for
+# clocks that differ between the controller and the node of Keycloak.
+REPLAY_MARGIN = timedelta(hours=24)
 _CONTEXT = b"papaia.restore-point-journal/1\n"
 # The plan of a rewind not yet written into the volume, in the configuration directory.
 PLAN_FILE = startgate.REWIND_PLAN_FILE
@@ -240,10 +249,14 @@ def _due(lifecycle, place, seq: int) -> list[dict]:
     every later one, and of the earlier ones those that deactivate nobody."""
     return [
         e for e in sorted(place.entries.values(), key=lambda e: e["seq"])
-        if e["seq"] > seq
-        or e["kind"] == "account_delete"
-        or (e["kind"] == "role_revoke" and lifecycle._ROLE_GROUP_RE.match(e["object_ref"]))
+        if e["seq"] > seq or _deactivates_nobody(lifecycle, e)
     ]
+
+
+def _deactivates_nobody(lifecycle, entry: dict) -> bool:
+    """A deleted account or a removed group: applied again, it locks nobody out."""
+    return entry["kind"] == "account_delete" or bool(
+        entry["kind"] == "role_revoke" and lifecycle._ROLE_GROUP_RE.match(entry["object_ref"]))
 
 
 def prepare(config_dir: Path, repo_root: Path, backup_dir: Path, restore_point: str) -> Seed:
@@ -330,6 +343,17 @@ def plan_rewind(config_dir: Path, repo_root: Path, backup_dir: Path,
     return _plan(restore_point, last["seq"], _due(lifecycle, place, last["seq"])), None
 
 
+def since_plan(restore_point: str, manifest: dict) -> dict:
+    """The plan of a distributed restore: the restore point does not record what the journal
+    held, so the time of the backup decides. The entries are read on the node of Keycloak
+    when the state is set back (`apply_since`). A point that names no time: every entry."""
+    try:
+        since = (host_restore.point_start(manifest) - REPLAY_MARGIN).isoformat()
+    except (host_restore.ErasedDataError, OverflowError):
+        since = ""
+    return {**_plan(restore_point, 0, []), "since": since}
+
+
 def write_plan(config_dir: Path, plan: dict) -> None:
     path = Path(config_dir) / PLAN_FILE
     staged = path.with_name(path.name + ".tmp")
@@ -347,15 +371,17 @@ def read_plan(config_dir: Path) -> dict | None:
         plan = json.loads(path.read_bytes())
         if (plan["format"] == PLAN_FORMAT and type(plan["seq"]) is int and plan["seq"] >= 0
                 and isinstance(plan["entries"], list)):
-            return _plan(str(plan["restore_point"]), plan["seq"], plan["entries"])
+            found = _plan(str(plan["restore_point"]), plan["seq"], plan["entries"])
+            if isinstance(plan.get("since"), str):
+                found["since"] = plan["since"]
+            return found
     except (ValueError, KeyError, TypeError, RecursionError):
         pass
     return _plan("unknown", 0, [])
 
 
-def apply_rewind(config_dir: Path, repo_root: Path, plan: dict, state: bytes) -> Rewind:
-    """The gate's state `state` taken back by `plan`, as an archive holding that file under a
-    name of its own (the caller renames it over the state)."""
+def _gate_state(repo_root: Path, state: bytes):
+    """(the lifecycle module, the state of the gate in `state`)."""
     try:
         lifecycle = model_gateway._lifecycle_module(Path(repo_root))
     except (model_gateway.ModelGatewayError, ImportError, OSError) as exc:
@@ -364,6 +390,36 @@ def apply_rewind(config_dir: Path, repo_root: Path, plan: dict, state: bytes) ->
         doc = lifecycle._check_gate_state(lifecycle._strict_json(state))
     except (lifecycle.LifecycleError, ValueError, RecursionError) as exc:
         raise StateUnreadable(f"the state of the start gate cannot be read: {exc}") from None
+    return lifecycle, doc
+
+
+def _taken_back(config_dir: Path, lifecycle, doc: dict, due: list[dict], **changes) -> Rewind:
+    """`doc` with the entries `due` left to apply beside what it still had, and `changes`."""
+    source = lifecycle.IDENTITY_SOURCE
+    try:
+        pending = {e["id"]: e for e in [*due, *doc["pending"]]}
+        doc.update(
+            pending=sorted(pending.values(), key=lambda e: e["seq"]),
+            pending_core=True,
+            status="checking",
+            **changes,
+        )
+        data = lifecycle.canonical(lifecycle._check_gate_state(doc))
+    except (lifecycle.LifecycleError, KeyError, TypeError, ValueError) as exc:
+        raise SeedError(f"the plan does not fit the state of the start gate: {exc}") from None
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    archive = _tar(
+        [(lifecycle.GATE_STATE_FILE + REWIND_SUFFIX, data, 0o600)],
+        _owner(root, "UID"), _owner(root, "GID"),
+    )
+    return Rewind(archive, len(doc["pending"]), doc["applied"].get(source, 0),
+                  doc["generation"] or 0)
+
+
+def apply_rewind(config_dir: Path, repo_root: Path, plan: dict, state: bytes) -> Rewind:
+    """The gate's state `state` taken back by `plan`, as an archive holding that file under a
+    name of its own (the caller renames it over the state)."""
+    lifecycle, doc = _gate_state(repo_root, state)
     source = lifecycle.IDENTITY_SOURCE
     try:
         for entry in plan["entries"]:
@@ -375,24 +431,34 @@ def apply_rewind(config_dir: Path, repo_root: Path, plan: dict, state: bytes) ->
     applied[source] = min(applied.get(source, 0), plan["seq"])
     for name in lifecycle.CORE_SOURCES[1:]:
         applied.pop(name, None)
+    return _taken_back(config_dir, lifecycle, doc, plan["entries"],
+                       applied=applied, chat_built=False)
+
+
+def apply_since(config_dir: Path, repo_root: Path, plan: dict, state: bytes,
+                journal: bytes) -> Rewind:
+    """The state of the gate of a distributed installation with what `plan` leaves due: of
+    the journal `identity` (`journal`, as it lies on the node of Keycloak) every deleted
+    account and removed group, and every other entry from the time of the plan on. The
+    position in the journals stays, so nothing of chat or model gateway is replayed: a
+    distributed installation has no route for it."""
+    lifecycle, doc = _gate_state(repo_root, state)
+    source = lifecycle.IDENTITY_SOURCE
     try:
-        pending = {e["id"]: e for e in [*plan["entries"], *doc["pending"]]}
-        doc.update(
-            applied=applied,
-            pending=sorted(pending.values(), key=lambda e: e["seq"]),
-            pending_core=True,
-            chat_built=False,
-            status="checking",
-        )
-        data = lifecycle.canonical(lifecycle._check_gate_state(doc))
-    except (lifecycle.LifecycleError, KeyError, TypeError, ValueError) as exc:
-        raise SeedError(f"the plan does not fit the state of the start gate: {exc}") from None
-    root = common.parse_env_file(Path(config_dir) / ".env")
-    archive = _tar(
-        [(lifecycle.GATE_STATE_FILE + REWIND_SUFFIX, data, 0o600)],
-        _owner(root, "UID"), _owner(root, "GID"),
-    )
-    return Rewind(archive, len(doc["pending"]), applied[source], doc["generation"] or 0)
+        lines = host_restore.journal_entries(journal, source)
+        for entry, _at in lines:
+            lifecycle._check_entry(entry, source)
+    except (ValueError, TypeError) as exc:
+        raise SeedError(f"the erasure journal {source} of that node cannot be read: {exc}") \
+            from None
+    applied = doc["applied"].get(source, 0)
+    if applied > max((entry["seq"] for entry, _at in lines), default=0):
+        raise SeedError(f"the erasure journal {source} of that node ends before entry {applied}, "
+                        "which the start gate has applied")
+    since = host_restore._timestamp(plan.get("since"))
+    due = [entry for entry, at in lines
+           if since is None or at >= since or _deactivates_nobody(lifecycle, entry)]
+    return _taken_back(config_dir, lifecycle, doc, due)
 
 
 def record_rewind(config_dir: Path, plan: dict, rewind: Rewind, correlation_id: str) -> None:

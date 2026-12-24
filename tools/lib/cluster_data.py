@@ -498,7 +498,9 @@ def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only:
         artifacts = chosen
     else:
         backup.require_whole_stack(manifest)
-    host_restore.check_erased_stay_erased(cluster.config_dir, backup_dir, manifest, artifacts)
+    for warning in host_restore.check_erased_stay_erased(
+            cluster.config_dir, backup_dir, manifest, artifacts, whole=not only):
+        print(f"WARNING: {warning}", file=sys.stderr, flush=True)
     for artifact in artifacts:
         if artifact.kind == "volume":
             backup.validate_target(artifact, cluster.config_dir)
@@ -560,37 +562,77 @@ def _lifecycle_node(cluster: Cluster) -> str | None:
     return cluster.topology.node_of("lifecycle") if "lifecycle" in cluster.active else None
 
 
+def _has_identity_database(artifacts: list[backup.Artifact]) -> bool:
+    return any(a.kind == "volume" and a.source.endswith("_keycloak-postgresql")
+               for a in artifacts)
+
+
+def startgate_notes(cluster: Cluster, artifacts: list[backup.Artifact]) -> list[str]:
+    """What an operator has to know before confirming a restore that replaces Keycloak's
+    database: the core start gate acts on it before the platform opens."""
+    name = _lifecycle_node(cluster)
+    if name is None or not _has_identity_database(artifacts):
+        return []
+    return [
+        "Keycloak's database is replaced. Before the platform opens, the start gate applies"
+        " again what was deleted since the restore point, and every change since the day"
+        " before it was taken, and signs everyone out.",
+        "Accounts whose password or directly assigned role changed since then are"
+        " deactivated, administrators included. List the active accounts before you confirm."
+        " How to activate them again: docs/de/wiederherstellung.md, 'Konten nach dem Rückweg"
+        f" freigeben', on node '{name}' (the account admin of the realm master stays usable).",
+    ]
+
+
 def _check_startgate_node(cluster: Cluster) -> None:
     """Before anything is touched: the node of papaia-lifecycle answers for the state that
-    has to be set back with Keycloak's database. A node on an older checkout does not."""
-    from . import node_shell
+    has to be set back with Keycloak's database, and for the journal that says what is due.
+    A node on an older checkout answers for neither."""
+    from . import node_shell, startgate_seed  # the latter imports papaia_kit
 
     name = _lifecycle_node(cluster)
     if name is None:
         return
-    found = cluster.executor(name).run(["startgate-state", "get"], capture=True)
-    if found.returncode not in (0, node_shell.EXIT_MISSING):
-        raise ClusterError(
-            f"node '{name}' cannot set the start gate back ({found.stderr.strip()}); nothing"
-            " was changed. Bring its checkout to this release and start it first."
+
+    def refuse(reason: str) -> ClusterError:
+        return ClusterError(
+            f"node '{name}' cannot set the start gate back ({reason}); nothing was changed."
+            " Bring its checkout to this release and start it first."
         )
 
+    node = cluster.executor(name)
+    found = node.run(["startgate-state", "get"], capture=True)
+    if found.returncode not in (0, node_shell.EXIT_MISSING):
+        raise refuse(found.stderr.strip())
+    if not found.stdout:
+        return
+    journal = node.run(["startgate-state", "journal"], capture=True)
+    if journal.returncode not in (0, node_shell.EXIT_MISSING):
+        raise refuse(journal.stderr.strip())
+    try:
+        # The same step that follows the restore, without writing: it fails here, not after
+        # the database is replaced.
+        startgate_seed.apply_since(
+            cluster.config_dir, cluster.repo_root, startgate_seed.since_plan("check", {}),
+            found.stdout.encode("utf-8"), journal.stdout.encode("utf-8"))
+    except startgate_seed.StateUnreadable:
+        return  # said when the gate is set back; the service keeps the edge closed
+    except startgate_seed.SeedError as exc:
+        raise ClusterError(
+            f"the start gate on node '{name}' cannot be set back: {exc}; nothing was changed."
+        ) from None
 
-def _mark_startgate(cluster: Cluster, backup_dir: Path, restore_id: str) -> None:
+
+def _mark_startgate(cluster: Cluster, restore_id: str, manifest: dict) -> None:
     """Before the first byte of Keycloak's database: record what the start gate has to apply
     again, so that a restore cut off from here on is made up by the next `start`."""
     from . import startgate_seed  # it imports papaia_kit, which a node does not have
 
     if _lifecycle_node(cluster) is None:
         return
-    plan, reason = startgate_seed.plan_rewind(
-        cluster.config_dir, cluster.repo_root, backup_dir, restore_id)
-    if reason is not None:
-        print(f"WARNING: {reason}\nWARNING: The start gate replays the whole erasure journal:"
-              " accounts whose password or role ever changed may be deactivated, see"
-              " docs/de/wiederherstellung.md.", file=sys.stderr, flush=True)
     try:
-        startgate_seed.write_plan(cluster.config_dir, plan)
+        startgate_seed.write_plan(
+            cluster.config_dir, startgate_seed.since_plan(restore_id, manifest))
     except OSError as exc:
         raise ClusterError(
             f"what the start gate has to apply again cannot be recorded ({exc}); Keycloak's"
@@ -610,14 +652,12 @@ def run_restore(
     from . import cluster as cluster_module
 
     started = time.monotonic()
-    entry, snapshot, _manifest, artifacts = resolve(cluster, backup_dir, restore_point, only)
+    entry, snapshot, manifest, artifacts = resolve(cluster, backup_dir, restore_point, only)
     restore_id = str(entry.get("id"))
     node_artifacts = [a for a in artifacts if a.kind != "configdir"]
     failed = 0
     keys_left: str | None = None
-    database = any(
-        a.kind == "volume" and a.source.endswith("_keycloak-postgresql") for a in node_artifacts
-    )
+    database = _has_identity_database(node_artifacts)
     if database:
         _check_startgate_node(cluster)
 
@@ -636,7 +676,7 @@ def run_restore(
                     if cluster.executor(node).run(["compose-down", *services]).returncode != 0:
                         raise ClusterError(f"node '{node}': could not stop {', '.join(services)}")
         if database:
-            _mark_startgate(cluster, backup_dir, restore_id)
+            _mark_startgate(cluster, restore_id, manifest)
         for artifact in node_artifacts:
             if not _put(cluster, snapshot, artifact):
                 failed += 1
@@ -685,7 +725,7 @@ def run_restore(
             raise ClusterError("the restored configuration does not render")
         cluster_module.push(restored, list(restored.topology.nodes))
         if database:
-            _mark_startgate(restored, backup_dir, restore_id)
+            _mark_startgate(restored, restore_id, manifest)
         for artifact in node_artifacts:
             if not _put(restored, snapshot, artifact):
                 failed += 1

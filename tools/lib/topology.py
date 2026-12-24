@@ -1591,7 +1591,10 @@ def project_node(
             if rel in ("", "certs"):
                 continue
             source = config_dir / rel
-            if source.is_dir() and rel not in render_dirs:
+            # pki/core/<service>: the certificates `pki-issue` writes on the controller. They
+            # travel with their service, which cannot start without them. The CA's own
+            # folder (pki/ca, with its key) never does.
+            if source.is_dir() and rel not in render_dirs and not rel.startswith("pki/core/"):
                 # State the service keeps on its own node (the proxy's database and
                 # certificates, the ingester's catalogue). Created there, never shipped.
                 if rel not in state_dirs:

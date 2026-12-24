@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from install_helpers import REPO, Installation
+from install_helpers import REPO, Installation, run_cli
 from test_topology import FULL, dmz_split, two_nodes, write_topology
 
 from lib import common, executor, node_shell, nodes, topology
@@ -183,6 +183,85 @@ def test_nothing_else_of_the_volume_can_be_asked_for(projected, gate_docker, com
     ctx = _gate_ctx(projected)
     assert run(ctx, command) == 2
     assert ctx.run.calls == []
+
+
+def _journal_ctx(inst: Installation, backup_dir: Path) -> Context:
+    ctx = _gate_ctx(inst)
+    env = ctx.bundle / ".env"
+    env.write_text(f"{env.read_text(encoding='utf-8')}PAPAIA_BACKUP_DIR={backup_dir}\n",
+                   encoding="utf-8")
+    return ctx
+
+
+def test_the_erasure_journal_of_a_node_is_read(projected, tmp_path, capsysbinary):
+    folder = tmp_path / "target" / "erasure-journal"
+    folder.mkdir(parents=True)
+    ctx = _journal_ctx(projected, tmp_path / "target")
+    assert run(ctx, "startgate-state journal") == node_shell.EXIT_MISSING
+    (folder / "identity.jsonl").write_bytes(b'{"seq": 1}\n')
+    capsysbinary.readouterr()
+    assert run(ctx, "startgate-state journal") == 0
+    assert capsysbinary.readouterr().out == b'{"seq": 1}\n'
+    assert ctx.run.calls == []
+
+
+def test_a_missing_journal_folder_is_not_an_empty_journal(projected, tmp_path):
+    ctx = _journal_ctx(projected, tmp_path / "target")
+    assert run(ctx, "startgate-state journal") == 3
+
+
+def _mounted_paths(env: dict[str, str]) -> dict[str, Path]:
+    """The bind mounts papaia-lifecycle and papaia-replay do not create, on this node."""
+    found: dict[str, Path] = {}
+    for fragment in ("infra/lifecycle", "infra/replay"):
+        path = REPO / "src" / fragment / "docker-compose.yml"
+        for service in yaml.safe_load(path.read_text(encoding="utf-8"))["services"].values():
+            for volume in service.get("volumes") or []:
+                if isinstance(volume, dict) and volume.get("type") == "bind" \
+                        and volume.get("bind", {}).get("create_host_path") is False:
+                    source = re.sub(r"\$\{(\w+)[^}]*\}", lambda m: env[m[1]], volume["source"])
+                    found[volume["source"]] = Path(source)
+    return found
+
+
+def test_a_remote_keycloak_node_has_what_papaia_lifecycle_mounts(tmp_path: Path):
+    inst = Installation(tmp_path / "controller", FULL)
+    inst.setup(*FULL)
+    env = inst.config / ".env"
+    env.write_text(re.sub(r"(?m)^(COMPOSE_PROFILES=.+)$", r"\1,lifecycle",
+                          env.read_text(encoding="utf-8")), encoding="utf-8")
+    Path(common.parse_env_file(env)["PAPAIA_BACKUP_DIR"]).mkdir(parents=True, exist_ok=True)
+    # `setup` writes the local CA; the Python steps of this fixture do not.
+    (inst.config / "certs").mkdir(exist_ok=True)
+    (inst.config / "certs" / "local-ca.crt").write_text("ca\n", encoding="utf-8")
+    ctx = remote_node(tmp_path, checkout=inst.repo)
+    topo = two_nodes(**topology.preset_placement("dmz-split", "edge"), lifecycle="edge")
+    topo.nodes["edge"] = topology.Node("edge", address=topo.nodes["edge"].address,
+                                       executor="ssh", root=str(ctx.checkout.parent))
+    write_topology(inst.config, topo)
+    run_cli(inst.repo, inst.config, "pki-issue")
+    run_cli(inst.repo, inst.config, "render")
+
+    assert run(ctx, "bundle-put", stdin=nodes.bundle_archive(inst.config, "edge")) == 0
+    assert run(ctx, "compose-up lifecycle") == 0
+
+    mounted = _mounted_paths(common.parse_env_file(ctx.config_dir / ".env"))
+    assert mounted and not [str(p) for p in mounted.values() if not p.exists()]
+    for name in ("papaia-lifecycle", "papaia-replay"):
+        assert list((ctx.config_dir / "pki" / "core" / name).iterdir())
+    # Only the folders of services of this node: never the CA with its key, nor the key of
+    # a service that runs elsewhere.
+    pki = ctx.config_dir / "pki"
+    assert [p.name for p in pki.iterdir()] == ["core"]
+    assert {p.name for p in (pki / "core").iterdir()} == {"papaia-lifecycle", "papaia-replay"}
+    assert not list(ctx.config_dir.rglob("ca.key"))
+    journal = Path(common.parse_env_file(ctx.config_dir / ".env")["PAPAIA_BACKUP_DIR"])
+    assert (journal / "erasure-journal").is_dir()
+
+    # A folder that went missing afterwards is not made anew: it may be an unmounted target.
+    (journal / "erasure-journal").rmdir()
+    assert run(ctx, "compose-up lifecycle") == 3
+    assert not (journal / "erasure-journal").exists()
 
 
 def test_a_node_without_the_service_refuses_its_state(projected, gate_docker):

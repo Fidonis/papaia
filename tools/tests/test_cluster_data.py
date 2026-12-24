@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -91,6 +92,8 @@ class FakeNode:
         self.uploads: dict[str, bytes] = {}
         # The state of the start gate in this node's volume; None without the volume.
         self.gate_state: bytes | None = None
+        # The erasure journal `identity` at this node's backup target; None without it.
+        self.journal: bytes | None = None
         self.gate_running = False
 
     def run(self, command, *, stdin=None, capture=False, stdout=None, timeout=None):
@@ -106,6 +109,10 @@ class FakeNode:
             data = stdin.read() if hasattr(stdin, "read") else stdin
             self.uploads[key] = data
         if command[0] == "startgate-state":
+            if command[1] == "journal":
+                if self.journal is None:
+                    return Result(node_shell.EXIT_MISSING, "", "")
+                return Result(0, self.journal.decode(), "")
             if command[1] == "get":
                 if self.gate_state is None:
                     return Result(node_shell.EXIT_MISSING, "", "")
@@ -434,6 +441,25 @@ def test_the_restore_plan_names_what_it_overwrites(fake, tmp_path, capsys):
 # ─────────────────────────────────────────────────────────────────────────
 
 
+def _identity_journal(tmp_path: Path) -> bytes:
+    """A month before the restore point: a changed password (1) and a deleted account (2);
+    after it: a changed password (3)."""
+    target, local = tmp_path / "journal-target", tmp_path / "journal-local"
+    target.mkdir()
+    local.mkdir()
+    clock = [time.time() - 30 * 86_400]
+    journal = lc.ErasureJournal(
+        "identity", key=b"k" * 32, target_dir=target, local_dir=local, clock=lambda: clock[0])
+    person = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+    journal.record("credential_reset", object_ref="password", sub=person,
+                   reason="credential_changed")
+    journal.record("account_delete", object_ref="account", sub=person, reason="account_deleted")
+    clock[0] = time.time() + 60
+    journal.record("credential_reset", object_ref="password", sub=person,
+                   reason="credential_changed")
+    return (target / "identity.jsonl").read_bytes()
+
+
 @pytest.fixture
 def gated(fake, tmp_path, request):
     """The installation with the profile `lifecycle`: its state lies on the node of
@@ -454,8 +480,9 @@ def gated(fake, tmp_path, request):
     target.mkdir(parents=True, exist_ok=True)
     run_cli(fake["inst"].repo, fake["inst"].config, "render")
     state = lc._new_gate_state()
-    state.update(generation=4, applied={"identity": 7, "core-chat": 2}, status="open")
+    state.update(generation=4, applied={"identity": 3, "core-chat": 2}, status="open")
     fake["nodes"][node].gate_state = lc.canonical(lc._check_gate_state(state))
+    fake["nodes"][node].journal = _identity_journal(tmp_path)
     backup_dir = tmp_path / "backups"
     backup_id, _ = _backup(fake["inst"], backup_dir)
     _plain(backup_dir, backup_id, fake["identity"])
@@ -498,11 +525,14 @@ def test_a_restore_of_keycloaks_database_sets_the_start_gate_back_on_its_node(ga
     assert {node for node, cmd in gated["log"] if cmd[0] == "startgate-state"} == {gated["gate"]}
 
     state = _rewound(gated)
-    assert state["applied"] == {"identity": 0} and state["pending_core"] is True
-    assert state["chat_built"] is False and state["generation"] == 4
+    # The position stays: nothing of chat or gateway is replayed, which has no route here.
+    assert state["applied"] == {"identity": 3, "core-chat": 2} and state["chat_built"] is True
+    # Of the entries before the point only the deleted account, which locks nobody out.
+    assert [e["seq"] for e in state["pending"]] == [2, 3]
+    assert state["pending_core"] is True and state["generation"] == 4
     lines = _lines(gated)
     # Asked for before anything is touched; written after the database, before any start.
-    assert lines[0] == "startgate-state get"
+    assert lines[:2] == ["startgate-state get", "startgate-state journal"]
     database = _position(lines, "restore-put volume papaia_keycloak-postgresql")
     put = _position(lines, "startgate-state put")
     first_up = next(
@@ -530,6 +560,34 @@ def test_a_node_that_cannot_set_the_start_gate_back_is_refused_before_anything_c
     assert _lines(gated) == ["startgate-state get"]
 
 
+@pytest.mark.parametrize("damage", ["gone", "not the journal", "no folder"])
+def test_a_journal_that_does_not_say_what_is_due_is_refused_before_anything_changes(
+    gated, damage
+):
+    edge = gated["nodes"]["edge"]
+    if damage == "gone":
+        edge.journal = None
+    elif damage == "not the journal":
+        edge.journal = b"{broken\n"
+    else:
+        edge.fail = {"startgate-state journal"}
+    with pytest.raises(cluster.ClusterError, match="nothing was changed"):
+        _restore(gated)
+    assert _lines(gated) == ["startgate-state get", "startgate-state journal"]
+
+
+def test_the_operator_reads_what_follows_before_confirming(gated, capsys):
+    assert cli.main(
+        ["--config-dir", str(gated["inst"].config), "--repo-root", str(gated["inst"].repo),
+         "cluster-restore", "--plan", f"--backup-dir={gated['backup_dir']}",
+         f"--restore-point={gated['id']}"]
+    ) == 0
+    notes = [line for line in capsys.readouterr().out.splitlines() if line.startswith("NOTE\t")]
+    assert any("administrators included" in n and "node 'edge'" in n for n in notes)
+    assert not any(line.startswith(("compose", "startgate", "restore-put"))
+                   for line in _lines(gated))
+
+
 def test_a_state_that_cannot_be_written_keeps_the_platform_closed_until_a_start_does_it(gated):
     edge = gated["nodes"]["edge"]
     edge.fail = {"startgate-state put"}
@@ -549,7 +607,7 @@ def test_a_state_that_cannot_be_written_keeps_the_platform_closed_until_a_start_
     assert cluster.start(load(gated["inst"])) == 0
     lines = _lines(gated)
     assert _position(lines, "startgate-state put") < _position(lines, "compose-up")
-    assert _rewound(gated)["applied"] == {"identity": 0}
+    assert [e["seq"] for e in _rewound(gated)["pending"]] == [2, 3]
     assert not _marker(gated).exists()
 
 

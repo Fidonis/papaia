@@ -47,9 +47,10 @@ entries:
       Keycloak's database while the erasure journal of that store records an erasure after the
       restore point, or cannot be read: the erasure would not be applied again. Add
       volume:<project>_keycloak-postgresql to the selection, or restore the whole point. A
-      distributed restore that replaces Keycloak's database now sets the core start gate back
-      as a restore on one host does. It applies the whole erasure journal again, which also
-      deactivates every account whose password or role ever changed.
+      distributed restore that replaces Keycloak's database now sets the core start gate back:
+      deleted accounts, removed groups and every change since the day before the restore point
+      are applied again. Accounts whose password or directly assigned role changed in that time
+      are deactivated, administrators included; restore says so before the confirmation.
   - id: core.work-document-extraction
     kind: info
     title: The workplace reads documents; the address pool needs one more block

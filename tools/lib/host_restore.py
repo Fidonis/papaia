@@ -262,6 +262,12 @@ def _lines(path: Path, module: str) -> list[tuple[dict, datetime]]:
         raise ValueError("unreadable") from None
     with os.fdopen(fd, "rb") as fh:
         data = fh.read(MAX_JOURNAL_BYTES + 1)
+    return journal_entries(data, module)
+
+
+def journal_entries(data: bytes, module: str) -> list[tuple[dict, datetime]]:
+    """The entries of the journal of `module` in `data`; ValueError when it cannot be read
+    as that journal."""
     if len(data) > MAX_JOURNAL_BYTES:
         raise ValueError("too large")
     entries = []
@@ -306,7 +312,7 @@ class ErasedDataError(backup.BackupError):
     """The restore would bring erased data back."""
 
 
-def _point_start(manifest: dict) -> datetime:
+def point_start(manifest: dict) -> datetime:
     """When the backup of the point began: an erasure after that may be missing in it."""
     started = _timestamp(manifest.get("started_at"))
     if started is not None:
@@ -329,31 +335,44 @@ def _point_start(manifest: dict) -> datetime:
 
 
 def check_erased_stay_erased(
-    config_dir: Path, backup_dir: Path, manifest: dict, artifacts: list
-) -> None:
+    config_dir: Path, backup_dir: Path, manifest: dict, artifacts: list, *, whole: bool = False
+) -> list[str]:
     """Refuse a restore that replaces chat or model gateway data without Keycloak's database
     while a journal records an erasure after the restore point, or cannot be read. Revoked
     model keys do not count: they are deleted again after the gateway is back, by the
     `start` that follows a restore on one host and by a distributed restore itself
-    (model_gateway.replay_revocations)."""
+    (model_gateway.replay_revocations).
+
+    Only the profile `lifecycle` applies those journals again: without it Keycloak's
+    database in the selection changes nothing. A selection is refused all the same; a
+    restore of a whole point, which cannot leave data out, goes through with the warnings
+    returned."""
     volumes = [a.source for a in artifacts if a.kind == "volume"]
-    if any(v.endswith(f"_{_IDENTITY_STORE}") for v in volumes):
-        return
+    env = common.parse_env_file(Path(config_dir) / ".env")
+    replayed = "lifecycle" in common.cluster_profiles(env)
+    if replayed and any(v.endswith(f"_{_IDENTITY_STORE}") for v in volumes):
+        return []
     stores = [what for name, what in _ERASED_STORES.items()
               if any(v.endswith(f"_{name}") for v in volumes)]
     if not stores:
-        return
-    env = common.parse_env_file(Path(config_dir) / ".env")
+        return []
     database = f"{manifest.get('core_project') or 'papaia'}_{_IDENTITY_STORE}"
     held = any(a.get("target") == database for a in manifest.get("artifacts") or []
                if isinstance(a, dict))
-    way_out = (
-        f"Add 'volume:{database}' to --only, or restore the whole point." if held
-        else "This point holds no copy of Keycloak's database: choose a point that does, or "
-        "leave the chat and model gateway data out with --only."
-    )
+    if not replayed:
+        way_out = ("Leave the chat and model gateway data out with --only, or choose a later "
+                   "restore point.")
+    elif held:
+        way_out = f"Add 'volume:{database}' to --only, or restore the whole point."
+    else:
+        way_out = ("This point holds no copy of Keycloak's database: choose a point that does, "
+                   "or leave the chat and model gateway data out with --only.")
+    warnings: list[str] = []
 
     def refuse(reason: str) -> None:
+        if whole and not replayed:
+            warnings.append(f"{reason} Erase those persons again after the restore.")
+            return
         raise ErasedDataError(f"Restore refused: {reason} {way_out}")
 
     # The installation's own journal knows of later erasures than a copy of the target does;
@@ -362,12 +381,12 @@ def check_erased_stay_erased(
     folders = [Path(backup_dir) / JOURNAL_FOLDER, Path(config_dir) / "state" / JOURNAL_FOLDER]
     if installed and not common.is_placeholder(installed):
         own = Path(installed) / JOURNAL_FOLDER
-        if "lifecycle" in common.cluster_profiles(env) and not own.is_dir():
+        if replayed and not own.is_dir():
             refuse(f"the erasure journal {own} is missing (is the backup target mounted?), so "
                    "it cannot be ruled out that this brings erased data back.")
         folders.append(own)
 
-    start = _point_start(manifest)
+    start = point_start(manifest)
     for source, label in stores:
         erased = set()
         for folder in folders:
@@ -380,12 +399,16 @@ def check_erased_stay_erased(
             except (OSError, ValueError):
                 refuse(f"the erasure journal {path} cannot be read, so it cannot be ruled out "
                        "that this brings erased data back.")
+                continue
             erased.update(line.get("id") or line["seq"] for line, at in lines
                           if at >= start and line["kind"] != "key_revoke")
         if erased:
+            why = ("without Keycloak's database, and the erasure journal is then not applied "
+                   "again" if replayed else
+                   "and without the profile lifecycle the erasure journal is not applied again")
             refuse(f"{len(erased)} erasure(s) recorded after this restore point would be "
-                   f"undone: the selection replaces {label} without Keycloak's database, and "
-                   "the erasure journal is then not applied again.")
+                   f"undone: the selection replaces {label} {why}.")
+    return warnings
 
 
 def _replays(config_dir: Path, restore_point: str, correlation_id: str) -> dict[str, str]:

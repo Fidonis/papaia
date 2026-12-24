@@ -686,7 +686,27 @@ def verb_compose_up(ctx: Context, args: list[str]) -> int:
     addon = _addon_target(names)
     if addon:
         return _addon_compose(ctx, addon, "up", "-d")
-    return _compose(ctx, "up", "-d", *compose_targets(ctx, names))
+    targets = compose_targets(ctx, names)
+    if ctx.remote and "lifecycle" in (names or ctx.services):
+        _ensure_journal_folder(ctx)
+    return _compose(ctx, "up", "-d", *targets)
+
+
+def _ensure_journal_folder(ctx: Context) -> None:
+    """papaia-lifecycle mounts the erasure journal folder of its node and Compose does not
+    create it. On the controller `render` does; on another node it is made here, once, under
+    the rule of `render`: a folder that went missing afterwards stops the start."""
+    from . import render_core
+
+    target = common.parse_env_file(ctx.bundle / ".env").get("PAPAIA_BACKUP_DIR", "")
+    if not target:
+        return  # Compose names the missing mount
+    try:
+        if not (ctx.config_dir / render_core.JOURNAL_TARGET_FILE).is_file():
+            Path(target).mkdir(mode=0o700, parents=True, exist_ok=True)
+        render_core._ensure_journal_folder(ctx.config_dir, Path(target))
+    except (render_core.RenderError, OSError) as exc:
+        raise Failed(str(exc)) from exc
 
 
 def verb_compose_down(ctx: Context, args: list[str]) -> int:
@@ -1237,12 +1257,15 @@ def verb_startgate_state(ctx: Context, args: list[str]) -> int:
     """The state of the core start gate, for a restore that replaced Keycloak's database
     under it. `get`: the state file on stdout, nothing without one, exit 4 without the
     volume. `put`: the archive on stdin replaces it, exit 5 while a container uses the
-    volume. Nothing else of the volume is read or written: it holds the service's signing
-    key, so it is no part of `backup-stream` and `restore-put`."""
-    if args not in (["get"], ["put"]):
-        raise Refused("startgate-state takes 'get' or 'put'")
+    volume. `journal`: the erasure journal `identity` of this node on stdout, exit 4 without
+    one. Nothing else of the volume is read or written: it holds the service's signing key,
+    so it is no part of `backup-stream` and `restore-put`."""
+    if args not in (["get"], ["put"], ["journal"]):
+        raise Refused("startgate-state takes 'get', 'put' or 'journal'")
     if "lifecycle" not in ctx.services:
         raise Refused(f"papaia-lifecycle does not run on node '{ctx.node}'")
+    if args == ["journal"]:
+        return _identity_journal(ctx)
     volume = f"{_project(ctx)}_{STARTGATE_VOLUME}"
 
     def listed(done: subprocess.CompletedProcess) -> list[str]:
@@ -1282,6 +1305,28 @@ def verb_startgate_state(ctx: Context, args: list[str]) -> int:
         [*run, "-i", "-v", f"{volume}:/volume", BACKUP_IMAGE, "sh", "-c", STARTGATE_WRITE],
         input=archive,
     )
+
+
+def _identity_journal(ctx: Context) -> int:
+    target = common.parse_env_file(ctx.bundle / ".env").get("PAPAIA_BACKUP_DIR", "")
+    folder = Path(target) / "erasure-journal"
+    if not target or not folder.is_dir():
+        raise Failed(f"the erasure journal folder {folder} is missing (is the backup target "
+                     "mounted?)")
+    path = folder / "identity.jsonl"
+    if not path.exists():
+        return EXIT_MISSING
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(STARTGATE_LIMIT + 1)
+    except OSError as exc:
+        raise Failed(f"{path} cannot be read: {exc}") from exc
+    if len(data) > STARTGATE_LIMIT:
+        raise Failed(f"{path} is larger than its limit")
+    sys.stdout.flush()
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    return 0
 
 
 def verb_upgrade_step(ctx: Context, args: list[str]) -> int:

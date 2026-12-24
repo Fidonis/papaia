@@ -289,16 +289,20 @@ A whole restore stops every node, puts the configuration back, hands every node 
 release again, writes back each node's data and starts the installation. Restore points of a
 single host are refused in a distributed installation, and the other way round.
 
-**The core start gate** (profile `lifecycle`). Its state lies on the node of Keycloak. A
-restore that replaces Keycloak's database sets it back as on one host
-([lifecycle](./lifecycle.md#core-start-gate)): the node's
-checkout has to be of this release, and is asked before anything is touched. The restore
-points of a distributed installation do not record what the erasure journal held, so the whole
-journal is applied again, which also deactivates accounts whose password or role ever changed.
-Chat or model gateway data is not restored without that database while the journal records a
-later erasure. A restore of the gateway data deletes the model keys revoked since the point
-again once the gateway runs (with `--no-restart`, at the next `start`). A distributed restore
-does not open encrypted restore points yet.
+**The core start gate** (profile `lifecycle`). Its state and its erasure journal lie on the
+node of Keycloak. A restore that replaces Keycloak's database sets the gate back before the
+platform opens ([lifecycle](./lifecycle.md#core-start-gate)); the node's checkout has to be of
+this release, and state and journal are asked for before anything is touched. The restore
+points of a distributed installation do not record what the journal held, so the time decides:
+every deleted account and removed group, and every change since the day before the point was
+taken, is applied again. Accounts whose password or directly assigned role changed since then
+are deactivated, which `restore` says before the confirmation; how to activate them again is in
+[Wiederherstellung](./de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben). Nothing of
+chat or model gateway is replayed (`person erase` does not run in a distributed installation).
+Chat or model gateway data is not restored without that database while a journal of the
+controller records a later erasure. A restore of the gateway data deletes the model keys
+revoked since the point again once the gateway runs (with `--no-restart`, at the next
+`start`). A distributed restore does not open encrypted restore points yet.
 
 ## Upgrades
 

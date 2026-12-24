@@ -3309,11 +3309,12 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
             warnings.extend(_check_release(entry, release, args))
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
         # Before the confirmation and before anything is touched.
-        host_restore.check_erased_stay_erased(
+        warnings.extend(host_restore.check_erased_stay_erased(
             config_dir, backup_dir, manifest,
             selection.artifacts if selection is not None
             else backup.manifest_artifacts(manifest),
-        )
+            whole=not args.only,
+        ))
         if selection is not None and args.check_release:
             warnings.extend(backup.moved_dir_notes(
                 selection.artifacts, config_dir, Path(args.repo_root)))
@@ -4844,7 +4845,8 @@ def cmd_cluster_backup(args: argparse.Namespace) -> int:
 
 def cmd_cluster_restore(args: argparse.Namespace) -> int:
     """Restore a point of a distributed installation. With --plan: print what it would
-    overwrite (ID and WILL lines) and change nothing."""
+    overwrite (ID and WILL lines) and what follows from it (NOTE lines) and change
+    nothing."""
     found = _cluster(args)
     if found is None:
         return 2
@@ -4857,6 +4859,8 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
             print(f"ID\t{entry.get('id')}")
             for line in cluster_data.describe(artifacts, scoped=bool(args.only)):
                 print(f"WILL\t{line}")
+            for note in cluster_data.startgate_notes(found, artifacts):
+                print(f"NOTE\t{note}")
             return 0
         restore_id, outcome = cluster_data.run_restore(
             found,

@@ -157,8 +157,14 @@ höchstens 60 Minuten.
   der Punkt keine Angabe zum Journal (vor 1.14.0) oder passt sie nicht, gilt das ganze
   Journal, mit den Folgen wie oben („replays the whole erasure journal“). Bricht der Lauf ab
   oder läuft er mit `--no-restart`, holt der nächste `papaia-ctl start` das nach; vorher
-  `papaia-ctl stop` ausführen. In einer verteilten Installation gilt dasselbe; der Stand liegt
-  auf dem Knoten des Anmeldedienstes.
+  `papaia-ctl stop` ausführen. In einer verteilten Installation liegt der Stand auf dem Knoten
+  des Anmeldedienstes, und ein Sicherungspunkt hält nicht fest, was das Journal dort enthielt.
+  Deshalb zählt die Zeit: Angewendet werden alle gelöschten Konten und entzogenen Gruppen und
+  jede Änderung seit dem Tag vor dem Sicherungspunkt, und alle Personen werden abgemeldet.
+  Konten, deren Kennwort oder direkt zugewiesene Rolle sich seitdem geändert hat, sind danach
+  deaktiviert, auch Administratoren; `restore` sagt das vor der Bestätigung
+  ([Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben), dort auf dem
+  Knoten des Anmeldedienstes). Chat und Modell-Gateway werden dort nicht erneut bereinigt.
 - **Chat- oder Gateway-Daten nicht ohne die Datenbank des Anmeldedienstes.** Die Löschungen in
   Chat und Modell-Gateway werden nur zusammen mit dieser Datenbank erneut angewendet, denn ihre
   Konten benennen die Personen. Steht im Löschjournal eine Löschung nach dem
@@ -167,7 +173,11 @@ höchstens 60 Minuten.
   ebenso bei einem nicht lesbaren Journal oder (Profil `lifecycle`) bei nicht eingehängtem
   Sicherungsziel. Dann die Datenbank mit auswählen (`volume:<Projekt>_keycloak-postgresql`) oder
   den ganzen Punkt zurücksichern. Enthält der Punkt diese Datenbank nicht, einen anderen Punkt
-  wählen oder Chat und Gateway weglassen.
+  wählen oder Chat und Gateway weglassen. Wird die ausgewählte Datenbank nicht geschrieben
+  (Volume belegt, Archiv fehlt), schreibt `restore` auch die Chat- und Gateway-Daten nicht.
+  Ohne das Profil `lifecycle` wendet nichts diese Löschungen erneut an: Eine Auswahl mit Chat-
+  oder Gateway-Daten wird dann auch mit der Datenbank abgelehnt; das Zurücksichern des ganzen
+  Punkts läuft und warnt, die Löschungen sind danach von Hand zu wiederholen.
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.
