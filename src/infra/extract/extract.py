@@ -50,6 +50,7 @@ BODY_SECONDS = 60  # to receive the file
 READ_SECONDS = 30  # to wait for the next bytes of the caller
 WORKERS = 2  # files in work at once, the parser processes of Tika
 MAX_CONNECTIONS = 32
+PIECE_BYTES = MIB  # of a text file, decoded at a time
 BUSY_RETRY_SECONDS = 5
 UNAVAILABLE_RETRY_SECONDS = 10
 
@@ -84,6 +85,9 @@ OFFICE = frozenset({
 # Text in another encoding than UTF-8 is taken when the engine says it is one of these.
 TEXT_LIKE = frozenset({"application/json", "application/xml"})
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]")
+_NUL = re.compile("\x00")
+# The markers of JPEG that start a frame header, which holds the size of the picture.
+_JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 
 
 class Refusal(Exception):
@@ -327,14 +331,61 @@ def tiff_pages(data: bytes, most: int) -> list[tuple[int, int]]:
     return pages
 
 
+def jpeg_size(data: bytes) -> tuple[int, int]:
+    """(width, height) from the frame header of a JPEG. Tika's `tiff:ImageWidth` is not
+    taken for one: it is whatever the EXIF data of the file claims."""
+    offset = 2
+    while True:
+        offset = data.find(b"\xff", offset)
+        if offset < 0:
+            raise _unreadable()
+        while offset < len(data) and data[offset] == 0xFF:  # fill bytes
+            offset += 1
+        if offset >= len(data):
+            raise _unreadable()
+        marker = data[offset]
+        offset += 1
+        if marker <= 0x01 or 0xD0 <= marker <= 0xD8:
+            continue  # no segment behind it
+        if marker in (0xD9, 0xDA):  # the end, or image data before any frame header
+            raise _unreadable()
+        try:
+            if marker in _JPEG_FRAMES:
+                height, width = struct.unpack_from(">HH", data, offset + 3)
+                if not width or not height:
+                    raise _unreadable()
+                return width, height
+            offset += struct.unpack_from(">H", data, offset)[0]
+        except struct.error:
+            raise _unreadable() from None
+
+
+def _start_of(data: bytes, encoding: str, errors: str, refused: re.Pattern[str]) -> str | None:
+    """The start of `data` decoded, as much as an answer holds and enough beyond to see
+    that it was cut; None when a character of `refused` is anywhere in it. Piece by piece:
+    as one string a large file takes up to four times its size."""
+    decoder = codecs.getincrementaldecoder(encoding)(errors)
+    parts: list[str] = []
+    wanted = MAX_CHARS + 2  # a byte order mark and one character more than the answer
+    for start in range(0, len(data), PIECE_BYTES):
+        end = start + PIECE_BYTES
+        part = decoder.decode(data[start:end], end >= len(data))
+        if refused.search(part):
+            return None
+        if wanted:
+            parts.append(part[:wanted])
+            wanted -= len(parts[-1])
+    return "".join(parts)
+
+
 def plain_text(data: bytes, content_type: str) -> str | None:
     """`data` as text: UTF-8 without control characters, or, when the engine calls it
     text, in the encoding it names. None for anything else."""
     try:
-        text = data.decode("utf-8-sig")
+        text = _start_of(data, "utf-8-sig", "strict", _CONTROL)
     except UnicodeDecodeError:
         text = None
-    if text is not None and not _CONTROL.search(text):
+    if text is not None:
         return text
     media, _, parameters = content_type.partition(";")
     media = media.strip().lower()
@@ -343,10 +394,11 @@ def plain_text(data: bytes, content_type: str) -> str | None:
     found = re.search(r"charset=\s*\"?([A-Za-z0-9._-]+)", parameters)
     try:
         encoding = codecs.lookup(found.group(1) if found else "cp1252").name
-        text = data.decode(encoding, errors="replace")
+        b"a".decode(encoding, errors="replace")  # LookupError unless it encodes text
+        text = _start_of(data, encoding, "replace", _NUL)
     except (LookupError, UnicodeError):
         return None
-    return None if "\x00" in text else text.removeprefix("\ufeff")
+    return None if text is None else text.removeprefix("\ufeff")
 
 
 def _answer(media: str, text: str, *, form: str, pages: int | None, ocr_pages: int,
@@ -370,7 +422,7 @@ def _check_pdf(metadata: dict, limits: Limits) -> int:
                       f"the file has {pages} pages, at most {limits.max_pages} are taken",
                       limit=limits.max_pages)
     # The pages Tika reads by OCR, which it counts with OCR off too: those without a text
-    # layer and those whose characters have no Unicode meaning. Each costs about a second,
+    # layer and those whose characters have no Unicode meaning. Each costs seconds,
     # so their number has a limit of its own. Without the count every page is taken for one.
     scanned = _number(metadata, "pdf:ocr-page-count")
     _check_ocr_pages(pages if scanned is None else scanned, limits)
@@ -388,6 +440,8 @@ def _check_picture(media: str, metadata: dict, data: bytes, limits: Limits) -> i
     """The number of pages of the picture that OCR reads."""
     if media == "image/tiff":
         sizes = tiff_pages(data, limits.max_ocr_pages)
+    elif media == "image/jpeg":
+        sizes = [jpeg_size(data)]
     else:
         width = _number(metadata, "tiff:ImageWidth")
         height = _number(metadata, "tiff:ImageLength")
@@ -404,7 +458,8 @@ def _check_picture(media: str, metadata: dict, data: bytes, limits: Limits) -> i
 def extract(engine: Engine, limits: Limits, data: bytes, deadline: float) -> dict:
     """The answer for one file within `limits`, or Refusal."""
     check_archive(data)
-    probe = engine.parse(PROBE, "text", data, deadline)
+    # The metadata alone: the text of the look is never used.
+    probe = engine.parse(PROBE, "ignore", data, deadline)
     content_type = str(_first(probe.get("Content-Type")) or "")
     media = content_type.split(";", 1)[0].strip().lower()
     failure = parse_failure(probe)

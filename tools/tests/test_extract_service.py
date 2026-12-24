@@ -147,6 +147,19 @@ def tiff(sizes: list[tuple[int, int]], order: str = "<") -> bytes:
     return bytes(data)
 
 
+def segment(marker: int, content: bytes) -> bytes:
+    return bytes((0xFF, marker)) + struct.pack(">H", len(content) + 2) + content
+
+
+def frame(width: int, height: int, marker: int = 0xC0) -> bytes:
+    return segment(marker, struct.pack(">BHHB", 8, height, width, 1) + b"\x01\x11\x00")
+
+
+def jpeg(width: int, height: int) -> bytes:
+    """A JPEG of that size, headers only."""
+    return b"\xff\xd8" + frame(width, height) + segment(0xDA, b"\x00") + b"\xff\xd9"
+
+
 def archive(members: dict[str, bytes]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as handle:
@@ -175,7 +188,7 @@ def test_a_pdf_is_looked_at_and_then_read_with_ocr(service, tika):
         "truncated": False,
     }
     assert headers["Cache-Control"] == "no-store"
-    assert tika.calls == [("workplace-probe", "text"), ("workplace", "text")]
+    assert tika.calls == [("workplace-probe", "ignore"), ("workplace", "text")]
 
 
 def test_an_office_file_is_answered_as_markdown(service, tika):
@@ -194,10 +207,38 @@ def test_a_picture_is_read_by_ocr(service, tika):
                   "tiff:ImageLength": "1200"}
     tika.full = {"Content-Type": "image/jpeg", "tk:content": "Öffnungszeiten"}
 
-    status, body, _ = service.post()
+    status, body, _ = service.post(jpeg(1600, 1200))
 
     assert (status, body["text"], body["pages"], body["ocr_pages"]) == (
         200, "Öffnungszeiten", None, 1)
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        # What the EXIF data of the file claims does not count, too small or too large.
+        (jpeg(9000, 9000), 413),
+        (jpeg(800, 600), 200),
+        # The frame header of a thumbnail lies inside its segment and is passed over.
+        (b"\xff\xd8" + segment(0xE1, jpeg(10, 10)) + frame(9000, 9000), 413),
+        # Fill bytes and stray bytes between two segments, a progressive frame.
+        (b"\xff\xd8" + segment(0xE0, b"JFIF") + b"xx\xff\xff" + frame(9000, 9000, 0xC2)[1:], 413),
+        # A table is no frame header, although its marker lies among them.
+        (b"\xff\xd8" + segment(0xC4, b"\x00" * 8) + frame(800, 600), 200),
+        (b"\xff\xd8" + segment(0xE0, b"JFIF"), 422),
+        (b"\xff\xd8" + segment(0xDA, b"\x00") + frame(800, 600), 422),
+        (b"\xff\xd8\xff\xc0\x00\x11\x08", 422),
+        (b"\xff\xd8" + frame(0, 600), 422),
+    ],
+    ids=["large", "small", "thumbnail", "fill", "table", "no-frame", "data-first", "cut", "empty"],
+)
+def test_the_size_of_a_jpeg_is_that_of_its_frame_header(service, tika, data, expected):
+    claimed = "10" if expected == 413 else "20000"
+    tika.probe = {"Content-Type": "image/jpeg", "tiff:ImageWidth": claimed,
+                  "tiff:ImageLength": claimed}
+    tika.full = {"Content-Type": "image/jpeg", "tk:content": "Schild"}
+
+    assert service.post(data)[0] == expected
 
 
 @pytest.mark.parametrize("order", ["<", ">"])
@@ -225,7 +266,42 @@ def test_a_text_file_is_passed_on_as_it_is(service, tika, content_type, data, te
     status, body, _ = service.post(data)
 
     assert (status, body["text"], body["format"]) == (200, text, "plain")
-    assert tika.calls == [("workplace-probe", "text")], "no second parse"
+    assert tika.calls == [("workplace-probe", "ignore")], "no second parse, no text back"
+
+
+@pytest.mark.parametrize(
+    ("content_type", "data", "expected"),
+    [
+        # Characters of several bytes lie across two pieces.
+        ("text/plain", ("\U0001f600" + "ä€" * 40).encode(), "\U0001f600" + "ä€" * 4 + "ä"),
+        ("text/plain; charset=windows-1252", b"Gr\xf6\xdfe " * 20, "Größe Größ"),
+        ("text/plain; charset=UTF-16LE", ("Größe " * 20).encode("utf-16"), "Größe Größ"),
+    ],
+)
+def test_a_long_text_file_is_decoded_piece_by_piece_and_cut(
+    service, tika, monkeypatch, content_type, data, expected
+):
+    monkeypatch.setattr(ex, "MAX_CHARS", 10)
+    monkeypatch.setattr(ex, "PIECE_BYTES", 7)
+    tika.probe = {"Content-Type": content_type}
+
+    status, body, _ = service.post(data)
+
+    assert (status, body["text"], body["truncated"]) == (200, expected, True)
+    assert len(ex.plain_text(data, content_type)) <= ex.MAX_CHARS + 2, "never as a whole"
+
+
+def test_a_control_character_behind_the_cut_still_makes_a_file_no_text(monkeypatch):
+    monkeypatch.setattr(ex, "MAX_CHARS", 4)
+    monkeypatch.setattr(ex, "PIECE_BYTES", 8)
+
+    assert ex.plain_text(b"a" * 100 + b"\x00", "application/octet-stream") is None
+    assert ex.plain_text(b"a" * 100 + b"\x00", "text/plain; charset=windows-1252") is None
+
+
+@pytest.mark.parametrize("charset", ["base64", "zip", "rot13", "idna", "no-such-charset"])
+def test_a_named_encoding_that_is_none_of_text_is_refused(charset):
+    assert ex.plain_text(b"\xff\xfe\x01", f"text/plain; charset={charset}") is None
 
 
 def test_a_utf_8_file_of_an_unknown_type_is_text(service, tika):
