@@ -38,14 +38,17 @@ Constraints:
 ## Decision
 
 1. **A core profile `memory`** with the service `papaia-memory` and a PostgreSQL of its own
-   on an internal network. It keeps two levels: company and person. An entry of a person
-   counts in all modules or in one.
+   on an internal network. It keeps three levels: company, team and person. An entry of a
+   person counts in all modules or in one. A team is a group of the identity provider;
+   entries hang on the id of the group and count for its members and for the groups below.
+   Binding rules come first, from the outside in; after them the special before the general.
 
-2. **One person per transaction.** The service signs in to the database with one of three
+2. **One person per transaction.** The service signs in to the database with one of four
    roles that own nothing. `memory_person` sees the rows of the person the transaction
-   names, by row level security; without a name it sees none. `memory_company` reaches
-   company entries only. `memory_lifecycle` exports and erases one named person through two
-   functions. No role and no route returns the entries of several persons, also not for an
+   names, by row level security; without a name it sees none. `memory_editor` reaches
+   the shared entries of the scopes the transaction names and no person. `memory_lifecycle`
+   exports and erases one named person through two functions; only a one-shot container has
+   its password, the running service does not. `memory_audit` takes the audit rows away. No role and no route returns the entries of several persons, also not for an
    administrator. Whoever administers the host can read the volume; this record does not
    claim otherwise.
 
@@ -53,7 +56,10 @@ Constraints:
    and adds it in front of the messages. `papaia-memory` checks the token itself (signature,
    issuer, audience, expiry) and takes the person from `sub` and the module from `azp`. The
    chat hands the same token to every tool server it calls, so the token alone does not open
-   the context: the gateway also proves itself with a key only it has. The gateway removes
+   the context: the gateway also proves itself with a key only it has, and it takes the token
+   only together with a proof of the chat. Without the second one a tool server that holds the
+   token and any key of the gateway could have the block added to a request of its own and
+   read it from the answer. The gateway takes both from the request header alone and removes
    the token from every copy LiteLLM keeps, before anything is logged or sent on.
 
 4. **The class of the route decides.** The gateway reads the class from its route file, also
@@ -65,7 +71,8 @@ Constraints:
    of a token it checked while it was valid and accepts it for the context for one more hour,
    so that a long run keeps its memory. A token first seen after its expiry gives no memory,
    and no expired token opens the personal area. Entries and switches are read on every
-   request, so a deletion or a switch counts at once.
+   request, so a deletion or a switch counts at once. Such a token never writes, and team entries end
+   after ten minutes, so that somebody who left a team keeps nothing of it.
 
 6. **A failure never blocks a conversation and never widens access.** Without an answer of
    `papaia-memory` the request goes on without memory.
@@ -76,17 +83,31 @@ Constraints:
    union, origin, sexual life, offences, secrets, statements about others, claimed rights).
    Candidates become proposals that count once the person confirms them in the personal
    area. In the mode `silent` a learned entry counts at once and ends after 30 days without
-   a confirmation; the database refuses one without an end.
+   a confirmation; the database refuses one without an end. Only a request in the person's own
+   short words counts at once; quoted lines, code and messages with files teach nothing.
+   What she erases or switches off counts before anything still waiting to be learned.
+   Learning is off in a new installation.
 
 8. **What a person sees is what the model gets.** Entries are one line of visible text. The
-   database refuses control characters, zero-width marks, direction overrides and Unicode
-   tags. The personal area shows the entries in the order the model reads them.
+   service and the database refuse every character a page does not show (control and format
+   characters, fillers, variation selectors, Unicode tags, private use), and a line cannot
+   name a source of its own. The personal area shows the entries in the order the model reads them.
 
-9. **Small on purpose.** 100 entries with 6000 characters per person and for the company,
-   checked in the database under a lock. All permitted entries are part of every request;
+9. **Shared entries have a second person.** The realm role `memory-editor` keeps the company
+   and names the editors of a team, who count only while they are members. While
+   `approvals.four_eyes` is on, a change counts once another editor approved it; the database
+   checks who signs. A sentence about one person is refused as a shared entry.
+
+10. **The groups stay out of the token of the chat.** Its tool servers would read them. The
+   service asks the realm's userinfo endpoint with the token; only the token made for
+   `papaia-memory` alone carries them as a claim. A tool server that holds the chat's token
+   can ask the same endpoint: the paths of a person's groups are no secret from it.
+
+11. **Small on purpose.** 100 entries with 6000 characters per person and for the company,
+   3000 characters per team, checked in the database under a lock. All permitted entries are part of every request;
    there is no search and no vector index. Larger knowledge belongs to the knowledge base.
 
-10. **The memory of the chat is switched off** while the profile is on.
+12. **The memory of the chat is switched off** while the profile is on.
 
 ## Consequences
 
@@ -95,6 +116,8 @@ Constraints:
 - **Negative**: the gateway depends on one more service per request, and the hook has to
   follow the places where a new LiteLLM release keeps headers. A test sends a marked token
   and fails when it shows up anywhere behind the hook.
+- **Negative**: erasures are not in an erasure journal yet. A restore point from before one
+  brings the data back, and `papaia-ctl` says so, as for the workplace.
 - **Neutral**: the add-on for assistants keeps its own memory for now and is a second source
   in the personal area.
 

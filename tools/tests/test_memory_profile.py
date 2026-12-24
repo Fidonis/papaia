@@ -90,12 +90,12 @@ def _settings(config: Path) -> dict:
 def test_the_switches_reach_the_service_in_the_form_it_reads(tmp_path):
     memory_profile.ensure_files(tmp_path, ON, four_eyes=False)
     service = SettingsFile(tmp_path / memory_profile.SETTINGS_FILE)
-    assert service() == Settings(True, True, True, True, False)
+    assert service() == Settings(True, True, True, False, False)
     overlay = tmp_path / memory_profile.OVERLAY
     overlay.parent.mkdir(parents=True)
-    overlay.write_text("learning: false\n")
+    overlay.write_text("learning: true\nteams: false\n")
     memory_profile.write_settings(tmp_path, four_eyes=True)
-    assert service() == Settings(True, True, True, False, True)
+    assert service() == Settings(True, False, True, True, True)
 
 
 @pytest.mark.parametrize("content", ["learning: maybe", "learn: false", "- learning", "a: [", "5"])

@@ -34,8 +34,10 @@ SETTINGS_FILE = RUN_DIR / "settings.json"
 MODEL_KEY_FILE = RUN_DIR / "model-key"
 SETTINGS_FORMAT = "papaia.memory-settings/1"
 OVERLAY = "overlay/platform/memory.yaml"
-# The switches of the installation: name -> what a new installation has.
-SWITCHES = {"company": True, "teams": True, "personal": True, "learning": True}
+# The switches of the installation: name -> what a new installation has. Learning reads what
+# persons write in their conversations, so an operator switches it on deliberately
+# (docs/memory.md, "Before you switch learning on").
+SWITCHES = {"company": True, "teams": True, "personal": True, "learning": False}
 GROUPS_CLAIM = "memory_groups"
 SECRETS_DIR = Path(MODULE_DIR) / "secrets"
 GATEWAY_DIR = Path(MODULE_DIR) / "gateway"

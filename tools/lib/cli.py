@@ -2346,7 +2346,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
         if services:
             # A core module: its services are started again by `start`, not as an add-on.
             print(f"MODEL_KEY_CHANGED_CORE={' '.join(services)}")
-        else:
+        elif name not in model_gateway.KEY_FILES:  # such a key counts without a new start
             print(f"MODEL_KEY_CHANGED={name}")
     for name in failed:
         print(f"ERROR: module keys: addon '{name}': its model key could not be checked "

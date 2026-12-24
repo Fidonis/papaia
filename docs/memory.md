@@ -14,7 +14,7 @@ may carry; persons keep theirs in Mein Bereich, editors keep the shared ones in 
 | Person | the person; learned entries after her confirmation | the person alone | 100 entries, 6000 characters |
 
 A team is a group of the identity provider listed in `platform/groups.json` and not marked
-technical. Entries hang on the id of the group.
+technical. A new group becomes a team with the next `papaia-ctl realm sync` (part of `start`). Entries hang on the id of the group.
 
 **Order.** Binding rules first, from the outside in: company, outer group, inner group. Then
 the special before the general: entries for one module, the person, the innermost team
@@ -27,14 +27,49 @@ Entries of a person are `personal`; shared entries are `public`, `internal` (def
 
 ## Learning
 
+Learning is off in a new installation: `papaia-ctl settings set memory.learning on`, or the
+card "Gedächtnis" of the Manager, switches it on. Each person then chooses `off`, `ask` (the
+default) or `silent` for herself.
+
 After a request the gateway hands the last message of the person, never an answer, a file or
 a tool result, to `papaia-memory`. A model of the installation names what is worth keeping;
 a second, separate question sorts each candidate into the topics that are never kept
 (health, belief, union, origin, sexual life, offences, secrets, statements about others,
-claimed rights). What passes waits as a proposal in Mein Bereich. With the words "remember"
-or "forget" of the person herself it counts at once. In the mode `silent` a learned entry
+claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
+asks, in a short message of her own ("Merk dir: ...", "Vergiss, dass ..."), it counts at
+once; one message forgets at most one entry. Quoted lines and blocks of code are not her
+words and teach nothing. In the mode `silent` a learned entry
 counts at once and ends after 30 days without a confirmation; it never replaces an entry
 the person wrote or confirmed. A message with an attached file teaches nothing.
+
+### Before you switch learning on
+
+A model then reads what persons write in the chat to find what is worth keeping. Settle
+first, for your organisation: the legal basis and the information of the persons (Art. 6, 13
+GDPR, for employees § 26 BDSG), the co-determination of a works council (§ 87(1) no. 6
+BetrVG) and the entry in the record of processing. The four switches (`memory.company`,
+`memory.teams`, `memory.personal`, `memory.learning`) count at the next request, without a
+restart.
+
+## Who may ask
+
+The gateway takes the token of the person only from its request header, only together with the
+proof of the chat (`x-papaia-chat-key`, made by papaia-ctl), and hands it on with a key of
+its own. The chat gives the token to its tool servers as well; without that proof the token
+opens nothing here. The gateway takes token and proof out of the request before a model, a
+log or another service sees it. A run that outlives its token still reads for an hour, team
+entries for ten minutes; it never writes.
+
+## A person whose account is gone
+
+`papaia-ctl person export` and `person erase` include the memory. An erasure takes her
+entries, proposals, ideas, switches and rights as an editor; what she wrote for a team or the
+company stays without her name. A restore point from before the erasure still holds her data:
+erase her again after such a restore (`papaia-ctl` says so).
+
+In Mein Bereich an erasure takes her entries, proposals and ideas and leaves her switches, so
+that nothing she switched off comes back on. What still waits to be learned from an earlier
+message is dropped.
 
 ## HTTP API
 
