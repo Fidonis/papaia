@@ -41,7 +41,11 @@ def stored(config_dir: Path) -> str | None:
         return None
     if not isinstance(data, dict) or set(data) - {FIELD}:
         raise WorkSettingsError(f"{OVERLAY}: only {FIELD} may be set")
-    return None if FIELD not in data else check(data[FIELD])
+    if FIELD not in data:
+        return None
+    if isinstance(data[FIELD], bool):  # YAML reads an unquoted on/off as a boolean
+        raise WorkSettingsError(f'{OVERLAY}: {FIELD} must be the quoted text "on" or "off"')
+    return check(data[FIELD])
 
 
 def default(config_dir: Path) -> str:

@@ -81,10 +81,11 @@ _require_profiles_resolve() {
 # - `librechat-websearch` without `librechat` is web search as a whole, the name up to 1.15
 #   that papaia-manager up to 1.13 passes.
 # - `librechat` takes `librechat-websearch` with it while that profile is on.
-# $1 = the list, $2 = the root .env of the installation, $3 = "stop" to take the chat's part
-# of the web search along whether it is on or not.
+# A `start` adds what is on in this installation and nothing else: a part that is off has
+# no certificate and no allow list. `stop` takes every part, on or off.
+# $1 = the list, $2 = the root .env of the installation, $3 = "start" or "stop".
 _complete_profiles() {
-    local list="$1" env_file="$2" action="${3:-start}" name chat_search=0
+    local list="$1" env_file="$2" action="${3:-start}" name search=0
     [ -n "$list" ] || return 0
     local wanted=",$list," on=""
     [ -f "$env_file" ] && on="$(grep -E '^COMPOSE_PROFILES=' "$env_file" | tail -n 1 | tr -d ' \r"' | tr -d "'")"
@@ -93,13 +94,21 @@ _complete_profiles() {
     case "$wanted" in
         *,librechat,*)
             case "$on" in *,librechat-websearch,*) extra+=(librechat-websearch) ;; esac ;;
-        *,librechat-websearch,*) extra+=(web-search web-search-mcp) ;;
+        *,librechat-websearch,*)
+            extra+=(web-search)
+            search=1
+            # Web search without the chat: a `start` under the old name leaves the chat's
+            # part out.
+            case "$action:$on" in
+                start:*,librechat-websearch,*) ;;
+                start:*,web-search,*) wanted="${wanted//,librechat-websearch,/,}" ;;
+            esac ;;
     esac
-    case "$wanted" in *,web-search,*) chat_search=1; extra+=(web-search-mcp) ;; esac
-    if [ "$chat_search" -eq 1 ]; then
-        case "$action:$on" in
-            stop:*|*,librechat-websearch,*) extra+=(librechat-websearch) ;;
-        esac
+    case "$wanted" in *,web-search,*) search=1 ;; esac
+    if [ "$search" -eq 1 ]; then
+        for name in web-search-mcp librechat-websearch; do
+            case "$action:$on" in stop:*|*,"$name",*) extra+=("$name") ;; esac
+        done
     fi
     for name in ${extra[@]+"${extra[@]}"}; do
         case "$wanted" in *",$name,"*) ;; *) wanted="$wanted$name," ;; esac

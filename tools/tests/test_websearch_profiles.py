@@ -218,8 +218,29 @@ def _completed(tmp_path: Path, profiles: str, on: str, action: str) -> set[str]:
     ],
 )
 def test_the_named_profiles_are_completed(tmp_path, named, chat_search, action, expected):
-    on = "keycloak,librechat,web-search" + (f",{CHAT_SEARCH}" if chat_search else "")
+    on = f"keycloak,librechat,web-search,{SERVER_PROFILE}" + (
+        f",{CHAT_SEARCH}" if chat_search else ""
+    )
     assert _completed(tmp_path, named, on, action) == expected
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not available")
+@pytest.mark.parametrize(
+    ("named", "on", "action", "expected"),
+    [
+        # Web search without the workplace: a start takes no server nothing was prepared for.
+        ("web-search", f"librechat,web-search,{CHAT_SEARCH}", "start",
+         {"web-search", CHAT_SEARCH}),
+        (CHAT_SEARCH, f"librechat,web-search,{CHAT_SEARCH}", "start",
+         {"web-search", CHAT_SEARCH}),
+        # Web search without the chat: the old name does not start the chat's part.
+        (CHAT_SEARCH, f"web-search,{SERVER_PROFILE}", "start", {"web-search", SERVER_PROFILE}),
+        # A stop takes every part, whether it is on or not.
+        (CHAT_SEARCH, f"librechat,web-search,{CHAT_SEARCH}", "stop", ALL_THREE),
+    ],
+)
+def test_a_start_adds_only_the_parts_that_are_on(tmp_path, named, on, action, expected):
+    assert _completed(tmp_path, named, f"keycloak,{on}", action) == expected
 
 
 # ── the compose files and the catalog ────────────────────────────────────────
@@ -349,6 +370,9 @@ def test_the_operator_decides_under_either_security_profile(tmp_path):
     }
     (config / work_settings.OVERLAY).write_text("web_search_default: maybe\n", encoding="utf-8")
     with pytest.raises(work_settings.WorkSettingsError):
+        work_settings.in_effect(config)
+    (config / work_settings.OVERLAY).write_text("web_search_default: off\n", encoding="utf-8")
+    with pytest.raises(work_settings.WorkSettingsError, match="quoted text"):
         work_settings.in_effect(config)
 
 
