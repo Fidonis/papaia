@@ -81,6 +81,23 @@ class H(http.server.BaseHTTPRequestHandler):
         elif name == "ended":
             said = json.JSONDecoder().raw_decode(user.split("NACHRICHT (JSON)\n")[1])[0]
             answer = {"ended": [{"words": said, **e} for e in script["ended"]]}
+        elif name == "about_us":
+            given = user.split("NACHRICHT (JSON)\n", 1)[1]
+            message = json.loads(given.split("\n\nWrite the text")[0])
+            answer = {"items": script["about_us"].get(message, [])}
+        elif name == "compare":
+            listed, text = user.split("\n\nAUSSAGE (JSON)\n")
+            known = [row["satz"] for row in json.loads(listed.split("\n", 1)[1])]
+            relation, like = script["like"].get(json.loads(text), ["new", None])
+            answer = {"relation": relation, "number": known.index(like) + 1} if like in known \
+                else {"relation": "new", "number": None}
+        elif name == "common":
+            said = json.loads(user.split("\n", 1)[1])
+            text = script["common"] if script["common"] is not None else said[0]
+            if isinstance(text, dict):  # no common sentence with an odd one among them
+                text = "" if text["odd"] in said else text["text"]
+            answer = {"text": text, "person": False, "risky": False,
+                      "careful": script.get("careful", False)}
         else: answer = {"items": script["items"]}
         self.send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
 http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
@@ -136,7 +153,10 @@ class Service:
     def switch(self, **values: Any) -> None:
         self._put("run/settings.json", {"format": "papaia.memory-settings/1", **{
             "company": True, "teams": True, "personal": True, "learning": True,
-            "four_eyes": False, "modules": True, "modules_off": [], **values}})
+            "four_eyes": False, "modules": True, "modules_off": [],
+            "gather_company": "off", "gather_teams": "off",
+            "gather_min_company": 3, "gather_min_team": 2, "gather_consent": "opt_out",
+            **values}})
 
     def groups(self, rows: list[tuple[str, str, bool]]) -> None:
         self._put("platform/groups.json", {"format": "papaia.platform-groups/1", "groups": [
@@ -147,12 +167,23 @@ class Service:
         self._put("stub/groups_of", {k.replace("_", "-"): v for k, v in groups_of.items()})
 
     def model(self, items: list[dict[str, Any]] | None = None, down: bool = False,
-              delay: float = 0, ended: dict[int, str] | None = None, **topics: str) -> None:
+              delay: float = 0, about_us: dict[str, list[dict[str, Any]]] | None = None,
+              common: str | dict[str, str] | None = None, careful: bool = False,
+              like: dict[str, list[str]] | None = None,
+              ended: dict[int, str] | None = None, **topics: str) -> None:
+        said = {m: [{"level": "company", "kind": "fact", "person": False, "risky": False,
+                     **{k: v for k, v in i.items() if k not in ("relation", "like")}}
+                    for i in items] for m, items in (about_us or {}).items()}
+        like = {**(like or {}), **{
+            i["text"]: [i["relation"], i["like"]]
+            for items in (about_us or {}).values() for i in items if "like" in i}}
         full = [{"action": "add", "replaces": None, "kind": "fact", "explicit": False, **i}
                 for i in items or []]
         self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay,
-                                 "ended": [{"entry": n, "text": text}
-                                           for n, text in (ended or {}).items()]})
+                                  "about_us": said, "common": common, "like": like,
+                                  "careful": careful, "ended": [
+                                      {"entry": n, "text": text}
+                                      for n, text in (ended or {}).items()]})
 
     def asked(self, kind: str) -> list[str]:
         lines = _docker("logs", f"{PROJECT}-stub").splitlines()
@@ -248,7 +279,7 @@ def stack(tmp_path_factory) -> Iterator[Service]:
     realm = Realm(folder)
     secrets = folder / "secrets"
     secrets.mkdir()
-    for role in ("owner", "person", "editor", "lifecycle", "audit"):
+    for role in ("owner", "person", "editor", "gather", "lifecycle", "audit"):
         (secrets / f"memory_{role}_password").write_text(uuid.uuid4().hex)
     (secrets / "memory_gateway_key").write_text(GATEWAY)
     port = live_names.port("PAPAIA_MEMORY_SERVICE_TEST_PORT")
@@ -305,6 +336,7 @@ def stack(tmp_path_factory) -> Iterator[Service]:
                 "-e", "MEMORY_SETTINGS_FILE=/world/run/settings.json",
                 "-e", "MEMORY_GROUPS_FILE=/world/platform/groups.json",
                 "-e", "MEMORY_MODEL_KEY_FILE=/world/run/model-key",
+                "-e", "MEMORY_TIDY_SECONDS=0.5", "-e", "MEMORY_AUDIT_ROUNDS=1",
                 "-v", f"{world}:/world:ro", image, "serve")
         for _ in range(60):
             try:
@@ -322,9 +354,12 @@ def stack(tmp_path_factory) -> Iterator[Service]:
 
 @pytest.fixture
 def service(stack) -> Service:
-    stack.sql("TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
-              "memory.suggestion, memory.team_editor, memory.request, memory.erasure, "
-              "memory.audit_outbox, memory.journal_outbox")
+    # The service tidies in the background; the lock keeps both from waiting for each other.
+    stack.sql("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('memory.gather', 0)); "
+              "TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
+              "memory.suggestion, memory.team_editor, memory.candidate, memory.observation, "
+              "memory.request, memory.erasure, "
+              "memory.audit_outbox, memory.journal_outbox; COMMIT")
     stack.switch()
     stack.groups(GROUPS)
     stack.members()
@@ -1570,6 +1605,37 @@ def test_a_restore_brings_back_nothing_that_was_erased(journal, way, tmp_path):
     assert len(replayed) == 1 and replayed[0]["detail"] == {"count": 5, "seq": 3}
     (tmp_path / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert refused_rows(tmp_path) == []
+
+
+@pytest.mark.parametrize("way", ["one", "all", "out"])
+def test_a_restore_brings_back_no_word_about_the_company_she_took_back(journal, way):
+    service = journal
+    service.switch(gather_company="review")
+    said = {ANNA: "Unsere Angebote rechnen wir immer in netto ab.",
+            BEN: "Bei uns werden Angebote netto geschrieben, wie immer."}
+    service.model(about_us={m: [{"text": "Angebote sind netto"}] for m in said.values()})
+    for sub, message in said.items():
+        service.learn(message, sub=sub)
+    waiting = "SELECT sub FROM memory.observation ORDER BY sub"
+    assert service.sql(waiting) == sorted(said)
+    point = _backup()
+    if way == "one":
+        [item] = service.me("GET", "/contributions/items").json["items"]
+        answer = service.me("POST", f"/contributions/items/{item['id']}/delete",
+                            etag=item["etag"])
+    elif way == "all":
+        etag = service.me("GET").json["groups"]["contributions"]["etag"]
+        answer = service.me("POST", "/contributions/delete_all", etag=etag)
+    else:
+        group = service.me("GET").json["groups"]["learning"]
+        answer = service.me("PUT", "/learning", {**group["values"], "contribute": False},
+                            etag=group["etag"])
+    assert answer.status == 200 and service.sql(waiting) == [BEN]
+    _journal(service, 1)
+    _restore(point)
+    assert service.sql(waiting) == sorted(said)
+    _start(service)
+    assert service.sql(waiting) == [BEN]
 
 
 def test_a_replay_leaves_what_the_person_wrote_after_her_erasure(journal):

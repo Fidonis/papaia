@@ -24,6 +24,20 @@ class Settings:
     # Modules get the entries of the company for requests without a person, all but these.
     modules: bool = False
     modules_off: tuple[str, ...] = ()
+    # What several persons say about the company or a team: `off`, `review` (an editor decides)
+    # or `auto` (a plain fact counts at once). Only while `learning` is on.
+    gather_company: str = "off"
+    gather_teams: str = "off"
+    # How many different persons have to say it, never fewer than two.
+    gather_min_company: int = 3
+    gather_min_team: int = 2
+    # Whether persons take part until they step out (`opt_out`) or once they join (`opt_in`).
+    gather_consent: str = "opt_in"
+
+
+_CHOICES = {"gather_company": ("off", "review", "auto"), "gather_teams": ("off", "review", "auto"),
+            "gather_consent": ("opt_out", "opt_in")}
+_NUMBERS = ("gather_min_company", "gather_min_team")
 
 
 class SettingsFile:
@@ -50,7 +64,15 @@ class SettingsFile:
         if data.pop("format", None) != FORMAT or set(data) != names:
             raise ValueError
         off = data.pop("modules_off")
-        if not isinstance(off, list) or not all(isinstance(name, str) for name in off) \
-                or not all(isinstance(value, bool) for value in data.values()):
+        if not isinstance(off, list) or not all(isinstance(name, str) for name in off):
             raise ValueError
+        for name, value in data.items():
+            if name in _CHOICES:
+                fits = value in _CHOICES[name]
+            elif name in _NUMBERS:
+                fits = type(value) is int and 2 <= value <= 100
+            else:
+                fits = isinstance(value, bool)
+            if not fits:
+                raise ValueError
         return Settings(**data, modules_off=tuple(off))

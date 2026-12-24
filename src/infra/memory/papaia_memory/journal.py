@@ -33,9 +33,11 @@ LONGEST_PAUSE = 60.0
 _FIELDS = {"id", "module", "seq", "kind", "object_ref", "subject_ref", "at", "reason"}
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 # `person`: papaia-ctl erased her. `memory`: she erased her memory, her switches stay.
+# `contributions`: she took back all she had said about the company and her teams.
 _LINE = {
     "id": re.compile(_UUID),
-    "object_ref": re.compile(rf"person|memory|(?:entry|suggestion):{_UUID}"),
+    "object_ref": re.compile(
+        rf"person|memory|contributions|(?:entry|suggestion|contribution):{_UUID}"),
     "subject_ref": re.compile(r"[0-9a-f]{64}"),
     "at": re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"),
 }

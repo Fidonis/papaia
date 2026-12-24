@@ -67,8 +67,7 @@ FOUR_EYES_KEY = "approvals.four_eyes"
 CHAT_TOOLS_KEY = chat_tools.SETTING_KEY
 CHAT_SERVERS_KEY = chat_tools.SERVERS_KEY
 CHAT_KEYS = (CHAT_TOOLS_KEY, CHAT_SERVERS_KEY)
-MEMORY_KEYS = tuple(f"memory.{name}" for name in memory_profile.SWITCHES)
-MODULES_OFF_KEY = "memory.modules_off"
+MEMORY_KEYS = tuple(f"memory.{name}" for name in memory_profile.DEFAULTS)
 KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS, *MEMORY_KEYS)
 UNSET_KEYS = (
     *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS, *MEMORY_KEYS
@@ -159,8 +158,7 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
         },
         "memory": {
             "installed": memory_profile.PROFILE in {p.strip() for p in active.split(",")},
-            **{name: (",".join(value) or "none") if isinstance(value, list)
-               else "on" if value else "off" for name, value in memory.items()},
+            **{name: memory_profile.shown(value) for name, value in memory.items()},
         },
     }
 
@@ -400,19 +398,19 @@ def _tell_memory(config_dir: Path) -> None:
         raise SettingsError(str(exc)) from None
 
 
-def _set_memory(config_dir: Path, key: str, value: bool | list[str] | None) -> bool:
-    """One switch of the memory; None brings back what a new installation has."""
+def _set_memory(config_dir: Path, key: str, value: bool | str | int | list[str] | None) -> bool:
+    """One setting of the memory; None brings back what a new installation has."""
     name = key.split(".", 1)[1]
     try:
         stored = memory_profile.stored_switches(config_dir)
     except memory_profile.MemoryProfileError as exc:
         raise SettingsError(f"{exc}; fix or remove the file first") from None
-    wanted = memory_profile.SWITCHES[name] if value is None else value
+    wanted = memory_profile.DEFAULTS[name] if value is None else value
     if stored[name] == wanted:
         return False
     data = yaml.safe_dump({**stored, name: wanted}, sort_keys=True).encode("ascii")
-    said = "written" if isinstance(wanted, list) else "on" if wanted else "off"
-    change = rs.Change("setting", key, f"{key} {said}", "memory_switch_write")
+    change = rs.Change("setting", key, f"{key} {memory_profile.shown(wanted)}",
+                       "memory_switch_write")
     _apply(config_dir, change, lambda: _write(config_dir / memory_profile.OVERLAY, data))
     _tell_memory(config_dir)
     return True
@@ -483,15 +481,12 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
         changed = _store_chat(config_dir, key, values)
         note = chat_tools.web_search_notice(config_dir) if key == CHAT_TOOLS_KEY else None
         return Outcome(changed, at_start=True, note=note)
-    if key == MODULES_OFF_KEY:
-        modules = [] if value == "none" else sorted(set(str(value).split(",")))
-        if not memory_profile.valid_switch("modules_off", modules):
-            raise SettingsError(f"{key}: names of modules separated by commas, or none")
-        return Outcome(_set_memory(config_dir, key, modules), at_once=True)
     if key in MEMORY_KEYS:
-        if value not in ("on", "off"):
-            raise SettingsError(f"{key}: the value must be on or off")
-        return Outcome(_set_memory(config_dir, key, value == "on"), at_once=True)
+        try:
+            parsed = memory_profile.parse(key.split(".", 1)[1], value)
+        except ValueError as exc:
+            raise SettingsError(f"{key}: {exc}") from None
+        return Outcome(_set_memory(config_dir, key, parsed), at_once=True)
     value = _check(key, value)
     if key == FOUR_EYES_KEY:
         if not _set_four_eyes(config_dir, value):

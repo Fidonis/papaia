@@ -47,14 +47,66 @@ with the words of the person that say so. In the mode `silent` a learned entry
 counts at once and ends after 30 days without a confirmation; it never replaces an entry
 the person wrote or confirmed. A message with an attached file teaches nothing.
 
+### Knowledge that comes about by itself
+
+While learning is on, the same message is also read for what it says about the company or a
+team ("we book in DATEV, how do I export that?"). Nothing is read that was not handed in for
+learning, and no conversation is stored for it.
+
+1. A model names lasting facts and rules of the organisation, one sentence each. Left out are
+   sentences that name a person, every topic of the list above, and whatever loosens or
+   redirects a protection (credentials, approvals, accounts for payments).
+2. A second question compares the sentence with the entries and with what already waits. It
+   waits as a candidate, with what each person said. No page shows it to anybody but her.
+3. Once enough different persons said the same, a model writes one sentence with only what
+   all of them said; with more than enough, one odd statement may be left out. It goes to
+   the company when one of them said it of the company, before that to the innermost group that
+   enough of them share: what enough members say holds for their team at least. Who passes on the same text as
+   somebody before her is not counted: ten words in a row, half of a shorter message, or
+   three of five words of both. A text that somebody rewords throughout is her own to the
+   platform. A message that tells the platform what to know ("add to the company knowledge")
+   counts nothing; Mein Bereich has a form for that.
+4. The sentence is compared with the entries once more and handed on, and what the persons
+   said is deleted. No row and no audit entry tells who they were; the row in the audit log
+   follows within the hour, and the entry names the day alone. What was handed on, or
+   refused, does not come back for 90 days. What does not find enough persons ends after 30
+   days, and within a minute when the gathering or learning is switched off, or when the
+   installation changes to `opt_in` and the person never agreed.
+
+| Setting | Values | New installation |
+|---|---|---|
+| `memory.gather_company`, `memory.gather_teams` | `off`, `review` (an editor decides), `auto` (counts at once) | `review` |
+| `memory.gather_min_company`, `memory.gather_min_team` | 2 to 100 different persons | 3, 2 |
+| `memory.gather_consent` | `opt_out` (everybody, until they step out), `opt_in` | `opt_out` |
+
+With `auto` a sentence reaches every conversation of the company or the team without anybody
+having read it. So only a plain fact counts at once, as `confidential` and never binding, at
+most 30 per scope and in a quarter of its room, and it ends after 90 days unless an editor saves it. A rule, a sentence
+that could do harm when it is wrong (where confidential data belongs, security, payments,
+rights and duties), one somebody contradicted, and everything while a second person is needed (`approvals.four_eyes`)
+still go to the editors. What `auto` cannot rule out: enough persons who agree on something
+wrong, or who plant it together in words of their own.
+
+Two things a small number tells. An editor may guess who said something in a small team. And
+a statement leaves a person's own list when it is handed on: with two persons needed, the
+second one learns that somebody else in the team said the same. Raise the number where that
+matters, or switch the teams off.
+
+`memory.gather_min_team` counts for every group, also for one that holds everybody. Mark such
+a group as technical, or two persons speak for all.
+
+Each person sees what waits from her in Mein Bereich, takes back single sentences, or steps
+out; then all of it is deleted at once. Stepping out, switching her memory or learning off and
+an erasure have the same effect.
+
 ### Before you switch learning on
 
 A model then reads what persons write in the chat to find what is worth keeping. Settle
 first, for your organisation: the legal basis and the information of the persons (Art. 6, 13
 GDPR, for employees § 26 BDSG), the co-determination of a works council (§ 87(1) no. 6
-BetrVG) and the entry in the record of processing. The switches (`memory.company`,
-`memory.teams`, `memory.personal`, `memory.learning`, `memory.modules`, `memory.modules_off`)
-count at the next request, without a restart.
+BetrVG) and the entry in the record of processing. Knowledge that comes about by itself belongs
+in the same talk: a works agreement often asks for `opt_in`. The settings `memory.*` count at
+the next request, without a restart.
 
 ## Who may ask
 
@@ -196,9 +248,10 @@ paths of her groups.
 | Request | Answer |
 |---|---|
 | `GET /api/me` | `{"contract": 2, "module": "papaia-memory", "groups": {"learning": {"etag", "values"}, "memory": {"etag", "count"}, "proposals": {"etag", "count"}}}` |
-| `PUT /api/me/learning` | body `{"enabled": bool, "learning": "off"\|"ask"\|"silent", "modules_off": ["chat"\|"work"]}`; `If-Match`; `{"etag", "values", "operation_id"}` |
+| `PUT /api/me/learning` | body `{"enabled": bool, "learning": "off"\|"ask"\|"silent", "modules_off": ["chat"\|"work"], "contribute": bool}`; `If-Match`; `{"etag", "values", "operation_id"}` |
 | `GET /api/me/memory/items?limit=&page_token=&q=` | `{"etag", "items": [item], "next_page_token"}` |
 | `GET /api/me/proposals/items` | the same for proposals |
+| `GET /api/me/contributions/items` | what waits from her about the company and teams: `{"fields": {"text", "expires"}}`; `delete` and `delete_all` take it back |
 | `POST /api/me/memory/items` | body `{"text", "kind"?: "rule"\|"fact", "scope"?: "all"\|"chat"\|"work"}`; `201 {"operation_id", "item"}` |
 | `POST /api/me/{memory\|proposals}/items/{id}/update` | body: the changed fields, `{}` to confirm as it is; `If-Match`. Saving a proposal confirms it |
 | `POST /api/me/{memory\|proposals}/items/{id}/delete` | `If-Match`; `{"operation_id", "receipt_id", "deleted": 1}` |
@@ -219,7 +272,7 @@ scope the caller may not edit answers `404`.
 
 | Request | Who | Answer |
 |---|---|---|
-| `GET /api/shared/mine` | person | `{"installation": {"personal", "learning"}, "company": {"on", "entries"}, "teams": [{"id", "name", "path", "depth", "can_edit", "entries"}], "also_editable": [{"id", "name", "path"}], "suggestions": [own open ones, with "scope"]}` |
+| `GET /api/shared/mine` | person | `{"installation": {"personal", "learning", "gather": {"company", "team"}}, "company": {"on", "entries"}, "teams": [{"id", "name", "path", "depth", "can_edit", "entries"}], "also_editable": [{"id", "name", "path"}], "suggestions": [own open ones, with "scope"]}` |
 | `POST /api/shared/scopes/{scope}/suggest` | member | body `{"text", "kind"?}`; `201 {"operation_id", "id"}` |
 | `POST /api/shared/suggestions/{id}/withdraw` | person | takes back an own suggestion |
 | `GET /api/shared/scopes` | editor | `{"four_eyes", "teams_on", "company": {"on", "can_edit", "waiting"}, "teams": [{"id", "name", "path", "depth", "waiting", "editors" (Manager only)}]}` |
@@ -233,9 +286,10 @@ scope the caller may not edit answers `404`.
 | `PUT /api/shared/scopes/{team}/editors` | Manager | body `{"editors": [sub, ...]}`, at most 50; replaces the list |
 
 A shared entry: `{"id", "etag", "version", "text", "kind", "binding", "data_class",
-"changed_at"}`. A suggestion: `{"id", "source", "from", "mine", "text", "kind", "binding",
+"changed_at", "gathered", "expires"}`; `gathered` came about by itself and ends on `expires`
+unless an editor saves it. A suggestion: `{"id", "source", "from", "mine", "text", "kind", "binding",
 "data_class", "entry_id", "withdraws", "created_at", "stale"}`; `from` is the `sub` of the
-person, `stale` says that the entry changed since, so the change can no longer be approved.
+person, null for one that came about by itself (`source` `gathered`), `stale` says that the entry changed since, so the change can no longer be approved.
 `binding` is allowed for rules only. While `four_eyes` is true, every change answers
 `"pending": true` and counts once another editor accepted it.
 
