@@ -696,8 +696,9 @@ _NOT_CALLED = "(Tool nicht aufgerufen / tool not called)"
 _ASK_HER = (
     "A tool was not called: the call would have carried something from [MEMORY] to a service "
     "outside this installation. No tool can be called now. Tell the person briefly, in their "
-    "language, which detail from [MEMORY] the call needs, and that they can write it in their "
-    "next message if the service may know it. Do not claim that you do not know it. If no "
+    "language, which detail from [MEMORY] the call needs, and that they can write that detail "
+    "itself in their next message if the service may know it; a yes alone is not enough. Do "
+    "not claim that you do not know it. If no "
     "such detail is needed, answer as well as you can without the tool."
 )
 _MCP = "_mcp_"
