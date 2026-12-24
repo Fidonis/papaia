@@ -717,7 +717,9 @@ bleibt beim Upgrade erhalten.
 - **Verschwundenes Modell.** Fehlt ein genanntes Modell später (aus dem Overlay entfernt oder
   mit seinem Add-on oder Download weggefallen), meldet `papaia-ctl doctor
   model_gateway_classes` das als Warnung, und der nächste `start` bricht ab, bis der Name aus
-  `WORK_EXTRA_MODELS` entfernt ist.
+  `WORK_EXTRA_MODELS` entfernt ist. `upgrade` prüft die Namen gegen die Gateway-Konfiguration
+  des Zielreleases und bricht ab, bevor etwas gesichert oder angehalten wird; stehen
+  Migrationen an, warnt es nur.
 
 ### Ablehnung am Modell-Gateway
 

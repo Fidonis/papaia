@@ -195,7 +195,9 @@ upgrade. Without it the workplace has the two aliases only.
   too, or the workplace does not offer them (`start` and `doctor` warn).
 - **A model that disappears** (taken out of the overlay, or gone with the add-on or the
   download that brought it): `papaia-ctl doctor model_gateway_classes` warns, and the next
-  `start` stops until the name is out of `WORK_EXTRA_MODELS`.
+  `start` stops until the name is out of `WORK_EXTRA_MODELS`. `upgrade` judges the names
+  against the gateway configuration of the target release and stops before anything is
+  backed up or stopped; while migrations are due it only warns.
 
 ## An inference host of your own
 

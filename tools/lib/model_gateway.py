@@ -853,6 +853,29 @@ def extra_models(config_dir: Path, module: str) -> list[str]:
     return _names_setting(config_dir, module, EXTRA_MODEL_VARS[module][0])
 
 
+def key_extra_models(config_dir: Path, module: str) -> list[str]:
+    """The named further models of a core module that go on its key: those the rendered
+    gateway configuration offers (model_routes.chat_aliases). `start` refuses every other
+    name before it renders (extra_model_problems); this judges what the key is made from, so
+    that a value changed since then never reaches it, where `all-proxy-models` would open
+    every model of the gateway."""
+    named = extra_models(config_dir, module)
+    if not named:
+        return []
+    try:
+        offered = set(model_routes.chat_aliases(model_routes.load_rendered(config_dir)))
+    except model_routes.ModelRoutesError as exc:
+        logger.warning("%s: no further model goes on its key: %s", module, exc)
+        return []
+    left_out = [name for name in named if name not in offered]
+    if left_out:
+        logger.warning(
+            "%s: not on its key, no chat model of the rendered gateway configuration: %s",
+            module, ", ".join(model_routes.shown(name) for name in left_out),
+        )
+    return [name for name in named if name in offered]
+
+
 def extra_model_problems(config_dir: Path, config: object) -> list[str]:
     """One message for each further model of an active core module that is no chat model of
     the rendered configuration `config` the module could offer."""
@@ -1201,7 +1224,7 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
                 aliases, classes = module_aliases(manifest), module_need_classes(manifest)
                 # The operator's further models carry no declared class: a request that
                 # names none is judged as the highest one, and the route decides.
-                aliases = sorted({*aliases, *extra_models(config_dir, module)})
+                aliases = sorted({*aliases, *key_extra_models(config_dir, module)})
                 hidden = hidden_extra_models(config_dir, module)
                 if hidden:
                     logger.warning("%s", hidden)

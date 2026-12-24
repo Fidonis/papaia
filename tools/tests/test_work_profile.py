@@ -27,6 +27,7 @@ import yaml
 
 from lib import (
     addon_azp,
+    backup_crypt,
     catalog,
     cli,
     common,
@@ -35,7 +36,9 @@ from lib import (
     ingress,
     me_area,
     model_gateway,
+    model_routes,
     modules,
+    render_core,
     resolve,
     sign_in,
     topology,
@@ -326,11 +329,22 @@ def test_the_compose_file_reads_the_key_the_sync_writes():
 # ── further models of the operator (Fidonis/papaia#926) ──────────────────────
 
 
+# The chat models of the rendered gateway configuration of `_naming`.
+SERVED = ("papaia-chat", "papaia-structured", "papaia-big", "papaia-code")
+
+
 def _naming(tmp_path: Path, **values: str) -> Path:
-    """The gateway and the workplace on, with `values` in infra/work/.env."""
+    """The gateway and the workplace on, rendered with the models SERVED and with `values`
+    in infra/work/.env."""
     config_dir = _key_config(tmp_path, "litellm,work")
     env = config_dir / "infra" / "work" / ".env"
     common.write_env_file(env, {**common.parse_env_file(env), **values})
+    rendered = config_dir / model_routes.LITELLM_CONFIG
+    rendered.parent.mkdir(parents=True, exist_ok=True)
+    rendered.write_text(yaml.safe_dump({"model_list": [
+        {"model_name": name, "litellm_params": {"model": f"hosted_vllm/{name}"}}
+        for name in SERVED
+    ]}), encoding="utf-8")
     return config_dir
 
 
@@ -350,6 +364,78 @@ def test_a_named_model_is_on_the_key_and_no_other(tmp_path):
     assert model_gateway.sync(config_dir, REAL_REPO, gateway) == (["papaia-work"], [])
     (row,) = gateway.keys.values()
     assert row["models"] == ["papaia-chat", "papaia-structured"]
+
+
+@pytest.mark.parametrize("name", ["all-proxy-models", "papaia-gone"])
+def test_a_value_changed_since_the_render_does_not_reach_the_key(tmp_path, caplog, name):
+    # `start` refuses such a name before it renders; the key is made minutes later.
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS=f"{name},papaia-big")
+    gateway = FakeLiteLLM()
+
+    with caplog.at_level(logging.WARNING):
+        model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-big", "papaia-chat", "papaia-structured"]
+    assert f"'{name}'" in caplog.text
+
+
+def test_without_a_rendered_configuration_no_further_model_goes_on_the_key(tmp_path, caplog):
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-big")
+    (config_dir / model_routes.LITELLM_CONFIG).unlink()
+    gateway = FakeLiteLLM()
+
+    with caplog.at_level(logging.WARNING):
+        model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat", "papaia-structured"]
+    assert "no further model goes on its key" in caplog.text
+
+
+@pytest.fixture
+def preflight(monkeypatch, tmp_path):
+    """The upgrade's preflight over the gateway configuration of this repository, the target,
+    with every other check passing."""
+    monkeypatch.setattr(render_core, "BASE_RENDER_TARGETS", [model_routes.LITELLM_CONFIG])
+    monkeypatch.setattr(backup_crypt, "require_recipients", lambda _config: ["ops"])
+    monkeypatch.setattr(cli, "_resolve_backup_dir", lambda _config, _override: tmp_path)
+    monkeypatch.setattr(backup_crypt, "check_target", lambda _config, _dir: "id")
+    monkeypatch.setattr(backup_crypt, "check_free_space", lambda _dir: None)
+
+    def run(profiles="litellm,work", *, migrations_due=False):
+        # The installed rendering serves papaia-big; the target's render does not.
+        config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-big")
+        (config_dir / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+        (config_dir / "deployment.yaml").write_text("addons: []\n", encoding="utf-8")
+        return cli.upgrade_preflight_findings(
+            config_dir, REAL_REPO, kept_restore_point=False, migrations_due=migrations_due
+        )
+
+    return run
+
+
+def test_the_upgrade_stops_at_once_for_a_named_model_the_target_lacks(preflight):
+    findings, warnings = preflight()
+
+    assert warnings == []
+    [finding] = findings
+    assert finding.startswith("the target release would not start: WORK_EXTRA_MODELS")
+    assert "'papaia-big' is not a model of the gateway" in finding
+
+
+def test_with_migrations_due_the_upgrade_only_warns_about_it(preflight):
+    findings, warnings = preflight(migrations_due=True)
+
+    assert findings == []
+    assert "'papaia-big' is not a model of the gateway" in warnings[0]
+
+
+@pytest.mark.parametrize("profiles", ["litellm", "work"])
+def test_without_the_workplace_or_the_gateway_the_upgrade_does_not_judge_the_names(
+    preflight, profiles
+):
+    assert preflight(profiles) == ([], [])
 
 
 @pytest.mark.parametrize(("offered", "warned"), [

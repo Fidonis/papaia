@@ -3894,6 +3894,21 @@ def _due_module_step_warnings(config_dir: Path) -> list[str]:
     ]
 
 
+def _extra_model_findings(config_dir: Path, litellm_text: str | None) -> list[str]:
+    """One finding for each further model of a core module that the target release's gateway
+    configuration, `litellm_text` (None when its render was refused, a finding of its own),
+    does not offer."""
+    from . import model_gateway
+
+    if litellm_text is None or not model_routes.gateway_on(config_dir):
+        return []
+    try:
+        problems = model_gateway.extra_model_problems(config_dir, yaml.safe_load(litellm_text))
+    except (yaml.YAMLError, model_routes.ModelRoutesError):
+        return []
+    return [f"the target release would not start: {problem}" for problem in problems]
+
+
 def upgrade_preflight_findings(
     config_dir: Path,
     repo_root: Path,
@@ -3911,7 +3926,8 @@ def upgrade_preflight_findings(
     An `external_proxy` installation that crosses the 1.10 removal of the core ports stops
     here unless the operator acknowledged it (lib/external_proxy.py). A RAG collection
     whose embedding model the upgrade would leave without an embedding route of the gateway
-    stops it too; one that had none before is a warning (lib/rag_models.py)."""
+    stops it too; one that had none before is a warning (lib/rag_models.py). So does a
+    further model of a core module that the target's gateway configuration does not offer."""
     findings: list[str] = []
     warnings: list[str] = []
     try:
@@ -3956,6 +3972,11 @@ def upgrade_preflight_findings(
     rag_findings, rag_warnings = rag_models.upgrade_findings(config_dir, litellm_text)
     (warnings if migrations_due else findings).extend(rag_findings)
     warnings.extend(rag_warnings)
+    # The further models the operator names for a core module (Fidonis/papaia#926): the
+    # `start` of stage 2 refuses one the gateway configuration lacks, with the stack stopped.
+    (warnings if migrations_due else findings).extend(
+        _extra_model_findings(config_dir, litellm_text)
+    )
     if not kept_restore_point:
         try:
             backup_crypt.require_recipients(config_dir)
