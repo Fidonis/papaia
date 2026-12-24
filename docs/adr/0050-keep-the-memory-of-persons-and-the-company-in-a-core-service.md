@@ -109,6 +109,14 @@ Constraints:
 
 12. **The memory of the chat is switched off** while the profile is on.
 
+13. **A tool is told only what its class allows.** Entries flow from the memory through the
+   model into the calls of tools, also without an attacker: in a test with twelve harmless
+   questions and a web search, four queries carried entries. An instruction in the prompt does
+   not hold that back. The gateway therefore makes a call again without the entries above the
+   class of the tool and passes on only that one. Leaving the entries out whenever a web search
+   is offered would be simpler, but the search is offered in most conversations, so there
+   would be no memory.
+
 ## Consequences
 
 - **Positive**: one place per person for all modules, covered by export and erasure; the
@@ -118,6 +126,7 @@ Constraints:
   and fails when it shows up anywhere behind the hook.
 - **Negative**: erasures are not in an erasure journal yet. A restore point from before one
   brings the data back, and `papaia-ctl` says so, as for the workplace.
+- **Negative**: a call of an outside tool costs a second request to the model.
 - **Neutral**: the add-on for assistants keeps its own memory for now and is a second source
   in the personal area.
 

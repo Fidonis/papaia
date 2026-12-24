@@ -61,6 +61,24 @@ opens nothing here. The gateway takes token and proof out of the request before 
 log or another service sees it. A run that outlives its token still reads for an hour, team
 entries for ten minutes; it never writes.
 
+## What a tool is told
+
+A model that knows something writes it into the calls of its tools: a web search for "moving
+companies" became one for "moving companies Linz", because the memory knew of the move. So
+the gateway holds back every call until the answer is complete and looks at the tools called.
+Each has a class: the one the platform catalog gives its server, `professional_secret` for
+the search in attached files, and `public` for everything else, such as the web search, the
+code interpreter and a server the catalog does not describe. When the entries in the request
+were above that class, the call is thrown away and made again by a request that never held
+them; sentences of earlier answers with a word only the memory could have brought are left out
+there as well. The person reads an answer that knows her, the tool gets a call that does not.
+This costs one more request to the model, and only when such a tool is called. If the second
+request fails, no tool is called.
+
+Not covered: what the person writes herself or a tool returned is part of the conversation
+and may be searched for. That a tool is called at all, and which, can depend on the memory. A
+model outside the chat, and tools the chat calls without the gateway, are not seen here.
+
 ## A person whose account is gone
 
 `papaia-ctl person export` and `person erase` include the memory. An erasure takes her
