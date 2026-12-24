@@ -602,6 +602,13 @@ def test_each_tool_is_told_what_its_class_allows(guarded, name, hidden):
         assert {w for w in ("Linz", "Nordstern") if w not in told(guarded)} == hidden
 
 
+@pytest.mark.parametrize("name", ["web_search", None, ""])
+def test_a_tool_that_was_not_offered_is_an_unknown_one(guarded, name):
+    guarded.answers = [answer("no tool then")]
+    turn(guarded, answer(None, call(name)), "file_search")
+    assert "Linz" not in told(guarded) and "Nordstern" not in told(guarded)
+
+
 def test_two_calls_at_once_are_judged_by_the_lower_one(guarded):
     first = answer(None, call("file_search"), call("web_search"))
     guarded.answers = [answer("nothing to look up")]
