@@ -367,6 +367,170 @@ def test_without_an_audit_log_nothing_is_deleted(world: World) -> None:
     assert world.realm.deleted == []
 
 
+def test_the_deletions_end_where_no_audit_row_can_be_written(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The outbox takes no more rows after the check before the first deletion."""
+    _acme(world)
+    new = _new(world, _exposes("acme-crm-user"))
+    _review(world, new, delete=True)
+    _switch(world, new, "acme-crm-user")
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(realm_sync.AuditLog, "write", full)
+
+    assert _settle(world, delete=True) == 1
+
+    assert world.realm.deleted == ["acme-crm-admin"]
+    out, err = capsys.readouterr()
+    assert "the audit row of role acme-crm-admin cannot be written" in out
+    assert "Realm role deleted: acme-crm-admin" in out
+    assert "acme-crm-legacy was not deleted: not tried" in err
+    assert "Keycloak cannot be asked" not in err
+
+
+def test_a_refusal_of_keycloak_without_an_audit_row_is_no_deletion(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    _acme(world)
+    new = _new(world, _exposes("acme-crm-user"))
+    _review(world, new, delete=True)
+    _switch(world, new, "acme-crm-user")
+    world.realm.refuse.add("acme-crm-admin")
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(realm_sync.AuditLog, "write", full)
+
+    assert _settle(world, delete=True) == 1
+
+    assert world.realm.deleted == []
+    assert "realm role acme-crm-admin was not deleted: the audit" in capsys.readouterr().err
+
+
+def _knowledge(checkout: Path, *sources: dict) -> None:
+    path = checkout / "papaia-app.yaml"
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    manifest["knowledge"] = {"sources": list(sources)}
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"id": "s", "required_roles": ["acme-crm-legacy"]},
+        {"id": "s", "access": [{"via": "mcp", "required_roles": ["acme-crm-legacy"]}]},
+    ],
+)
+def test_a_role_a_knowledge_source_names_stays(world: World, source: dict) -> None:
+    _acme(world)
+    new = _new(world)
+    _knowledge(new, source)
+
+    assert _upgrade(world, new, delete=True) == af.DONE
+    assert world.realm.deleted == []
+
+    # The same source in another add-on.
+    _knowledge(new)
+    world.install_entry(MODULE, world.tmp / "addons" / MODULE)
+    _register(world, _rows("acme-crm-user", "acme-crm-admin", "acme-crm-legacy"))
+    world.install("portal", {"id": "p"})
+    _knowledge(world.tmp / "addons" / "portal", source)
+
+    assert _upgrade(world, new, delete=True) == af.DONE
+    assert world.realm.deleted == []
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"id": "p", "ui": [{"visible_for_roles": "acme-crm-legacy"}]},
+        {"id": "p", "service_accounts": [{"id": "svc-portal-a", "roles": "acme-crm-legacy"}]},
+    ],
+)
+def test_a_reference_of_another_addon_that_cannot_be_read_keeps_every_role(
+    world: World, capsys: pytest.CaptureFixture, entry: dict
+) -> None:
+    _acme(world)
+    world.install("portal", entry)
+
+    new = _new(world)
+    assert _review(world, new, delete=True) == af.UNLISTED
+    _switch(world, new)
+    assert _settle(world, delete=True) == 1
+
+    assert world.realm.deleted == []
+    assert "add-on portal" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"id": "s", "required_roles": "acme-crm-legacy"},
+        {"id": "s", "required_roles": [{"name": "acme-crm-legacy"}]},
+        {"id": "s", "access": {"required_roles": ["acme-crm-legacy"]}},
+        {"id": "s", "access": ["acme-crm-legacy"]},
+    ],
+)
+def test_a_knowledge_source_that_cannot_be_read_keeps_every_role(
+    world: World, source: dict
+) -> None:
+    _acme(world)
+    new = _new(world)
+    # In the new version itself the upgrade is refused before anything changes.
+    _knowledge(new, source)
+    assert _review(world, new, delete=True) == af.REFUSED
+
+    # In another add-on the switch happens, and nothing is deleted.
+    _knowledge(new)
+    world.install("portal", {"id": "p"})
+    _knowledge(world.tmp / "addons" / "portal", source)
+    assert _upgrade(world, new, delete=True) == 1
+
+    assert world.realm.deleted == []
+
+
+def test_a_pairing_whose_roles_cannot_be_read_keeps_every_role(world: World) -> None:
+    _acme(world)
+    (world.config / "security").mkdir(exist_ok=True)
+    row = {"client": "librechat", "audience": "mcp-x", "roles": "acme-crm-legacy"}
+    realm_sync.pairings_path(world.config).write_text(
+        yaml.safe_dump({"pairings": [row]}), encoding="utf-8"
+    )
+
+    assert _upgrade(world, _new(world), delete=True) == 1
+
+    assert world.realm.deleted == []
+
+
+def test_a_role_an_uninstalled_addon_holds_stays(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    """Two add-ons may declare the paperless roles: what one kept at its uninstall is not
+    deleted by the upgrade of the other."""
+    world.install("paperless", _exposes("paperless-user"))
+    world.realm.add("paperless-user", "paperless")
+    world.uninstall("paperless")
+    world.synced("paperless")
+    world.plan.write_text('{"roles": []}', encoding="utf-8")
+    world.settle("paperless", delete=False)
+    world.plan.unlink()
+    assert world.tombstone("paperless").roles == ("paperless-user",)
+
+    world.install("paperless-connect", _exposes("paperless-user"))
+    new = _version(world, "v2", _exposes(), name="paperless-connect")
+    args = (world.config, world.repo, "paperless-connect")
+    assert dr.review(*args, new, world.plan, delete=True, people=False) == af.DONE
+    world.install_entry("paperless-connect", new)
+    assert dr.settle(*args, world.plan, delete=True, people=False) == af.DONE
+
+    assert world.realm.deleted == []
+    assert "paperless, whose name is held" in capsys.readouterr().out
+
+
 def test_a_retry_after_a_failed_recreate_still_offers_the_role(world: World) -> None:
     """The switch happened, the containers never came up: the registered version is the new
     one already, the register holds its rows, and the version before is named by the entry."""
@@ -636,6 +800,61 @@ def test_roles_go_only_where_no_old_container_can_be_left(
     assert "recreate" not in calls
     assert _deletes(calls) is deletes
     assert ("may still run" in done.stderr) is not deletes
+
+
+# A rollback with data: a restore point is recorded, the restore is a stub that ends with
+# @RESULT@, the previous version has the service `web` and docker shows @RUNNING_SERVICES@.
+_WITH_DATA = """
+eval "stub_$(declare -f py_cli)"
+py_cli() {
+    case "$1" in
+        addon-rollback-plan) printf 'PATH\\t@OLD@\\nRESTORE_POINT\\tp1\\n' ;;
+        *) stub_py_cli "$@" ;;
+    esac
+}
+cmd_restore_scoped() { echo "cmd_restore_scoped" >> "@LOG@"; RESTORE_RESULT=@RESULT@; }
+_addon_switch_certificates() { :; }
+_addon_compose() { printf 'web\\ndb\\n'; }
+docker() {
+    case "$*" in
+        "ps --filter label="*) printf '%b' "@RUNNING_SERVICES@" ;;
+        "ps -q "*) [ -z "@RUNNING_SERVICES@" ] || echo abc123 ;;
+    esac
+}
+"""
+
+
+@needs_bash
+@pytest.mark.parametrize("running", ["0", "1"])
+@pytest.mark.parametrize(
+    ("result", "services", "deletes", "told"),
+    [
+        ("ok", "web\\ndb\\n", True, ""),
+        ("ok", "", True, ""),
+        # A service only the version before has: the restore's `down` left its container.
+        ("ok", "web\\nworker\\n", False, "did not replace may still run"),
+        ("partial", "web\\n", False, "was not restored completely"),
+    ],
+)
+def test_a_rollback_with_data_deletes_only_after_a_complete_restore(
+    tmp_path: Path, running: str, result: str, services: str, deletes: bool, told: str
+) -> None:
+    before = (
+        _WITH_DATA.replace("@OLD@", (tmp_path / "addons" / "importer").as_posix())
+        .replace("@LOG@", (tmp_path / "calls.log").as_posix())
+        .replace("@RESULT@", result)
+        .replace("@RUNNING_SERVICES@", services)
+    )
+
+    done, calls = _run(
+        tmp_path, f"{_ROLLBACK} --restore-data -y --delete-roles", running=running, before=before
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "cmd_restore_scoped" in calls
+    assert _deletes(calls) is deletes
+    assert told in done.stderr
+    assert "version before" not in done.stderr
 
 
 @needs_bash

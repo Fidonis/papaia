@@ -1002,6 +1002,10 @@ cmd_restore() {
                         continue
                     fi
                     keycloak_restored=1
+                    # Noted before the first byte: a run cut off from here on is compared
+                    # by the next realm sync too.
+                    py_cli restore-compare-mark \
+                        || warn "The next realm sync will not compare the add-on names; see above."
                 fi
                 ;;
         esac
@@ -1022,9 +1026,9 @@ cmd_restore() {
         py_cli names-restore-merge \
             || warn "Names held by uninstalled add-ons are merged at the next start."
     fi
-    # The realm, the register or both are back at the restore point: the next realm sync
-    # compares the add-on names (lib/restore_compare.py).
-    if [ "$has_configdir" -eq 1 ] || [ "$keycloak_restored" -eq 1 ]; then
+    # The register is back at the restore point: the next realm sync compares the add-on
+    # names (lib/restore_compare.py).
+    if [ "$has_configdir" -eq 1 ]; then
         py_cli restore-compare-mark \
             || warn "The next realm sync will not compare the add-on names; see above."
     fi
@@ -1032,6 +1036,8 @@ cmd_restore() {
     local result="ok"
     [ "$failed" -gt 0 ] && result="partial"
     [ "$failed" -eq "${#kinds[@]}" ] && result="failed"
+    # shellcheck disable=SC2034  # read by `addon rollback --restore-data` (addon.sh)
+    RESTORE_RESULT="$result"
 
     local op="restore"
     [ -n "$only" ] && op="restore-scoped"

@@ -92,6 +92,16 @@ def test_a_switched_off_addon_is_not_taken_for_unknown(world: World) -> None:
     assert report.missing == ("role acme-user (add-on acme, switched off)",)
 
 
+def test_the_platform_roles_of_a_switched_off_addon_are_not_unknown(world: World) -> None:
+    """An add-on installed by an earlier core has no provenance record."""
+    world.install("papaia-flow", _exposes("flow-admin"), active=False)
+    world.realm.add("flow-admin", "flow")
+
+    report = restore_compare.compare(world.realm.call, _plan(), world.config)
+
+    assert not report
+
+
 def test_the_held_names_are_compared_too(world: World) -> None:
     _held(world, "acme", roles=("acme-user", "acme-lost"))
     world.realm.add("acme-user", "acme")  # kept by the uninstall: expected
@@ -245,7 +255,10 @@ def test_a_restore_of_the_realm_or_the_register_asks_for_it(
     assert any(c.startswith("py_cli restore-compare-mark") for c in calls) is marked
     if marked:
         mark = _index(calls, "py_cli restore-compare-mark")
-        assert _index(calls, "artifact a.tar.gz") < mark
+        # The database is noted before it is written, the replaced directory after the
+        # names were merged back.
+        written = _index(calls, "artifact a.tar.gz")
+        assert mark < written if "keycloak" in artifact else written < mark
         if not flags:
             assert mark < _index(calls, "cmd_start")
 

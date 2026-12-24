@@ -11,9 +11,11 @@ Deleting a role removes every assignment of it and cannot be undone. A role is t
 deleted only when all of this holds: the core marked it (`papaia.managed`), it was created
 for this module (`papaia.owner`), it is no platform role, the platform register does not
 give it to another module, no other installed add-on or core profile declares or refers to
-it (the `visible_for_roles` of their `ui` surfaces included), and no pairing of others names
-it. What others need is read from every entry of deployment.yaml, switched off ones
-included; if one of them or the pairings cannot be read, nothing is deleted here.
+it (the `visible_for_roles` of their `ui` surfaces and the `required_roles` of their
+knowledge sources included), and no pairing of others names it. What others need is read
+from every entry of deployment.yaml, switched off ones included; if one of them or the
+pairings cannot be read, nothing is deleted here. An audit row that cannot be written ends
+the deletions.
 
 An imported client carries no mark of the core. It is removed only when the module's export
 lists it under `client_secrets`, its name is the module's own (or the register gives it to
@@ -167,6 +169,28 @@ def referred(exposes: object) -> frozenset[str]:
         for account in entry.get("service_accounts") or []:
             if isinstance(account, dict):
                 found |= _recordable(account.get("roles"))
+    return frozenset(found)
+
+
+def knowledge_roles(manifest: dict) -> frozenset[str]:
+    """The roles the knowledge sources of a manifest name in `required_roles`, of a source
+    or of one of its access paths. ValueError when that cannot be read."""
+    section = manifest.get("knowledge") or {}
+    sources = (section.get("sources") or []) if isinstance(section, dict) else None
+    if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
+        raise ValueError("`knowledge` is no mapping with a list of sources")
+    found: set[str] = set()
+    for source in sources:
+        access = source.get("access") or []
+        if not isinstance(access, list) or not all(isinstance(a, dict) for a in access):
+            raise ValueError("`access` of a knowledge source is not a list of mappings")
+        for item in [source, *access]:
+            named = item.get("required_roles")
+            if named is not None and not (
+                isinstance(named, list) and all(isinstance(n, str) for n in named)
+            ):
+                raise ValueError("`required_roles` of a knowledge source is not a list of names")
+            found |= _recordable(named)
     return frozenset(found)
 
 
@@ -347,7 +371,12 @@ def others(config_dir: Path, repo_root: Path, module: str, *, stays: bool = Fals
         if manifest is None:
             unreadable.append(f"add-on {name}: {reason}")
             continue
-        add(name, declared(manifest.get("exposes")), referred(manifest.get("exposes")))
+        references = referred(manifest.get("exposes"))
+        try:
+            references |= knowledge_roles(manifest)
+        except ValueError as exc:
+            unreadable.append(f"add-on {name}: {exc}")
+        add(name, declared(manifest.get("exposes")), references)
         imported, by_hand, missing = client_exports(entry, manifest, repo_root)
         for client_id in imported + by_hand:
             clients.setdefault(client_id, name)
@@ -387,6 +416,12 @@ def others(config_dir: Path, repo_root: Path, module: str, *, stays: bool = Fals
     else:
         for name, pairing in paired.items():
             roles.setdefault(name, pairing)
+    if stays:
+        # A role an uninstalled add-on kept is held for its reinstall, with its assignments.
+        for owner, held in sorted(tombstones(config_dir).items()):
+            if owner != module and owner not in entries and not held.lifted:
+                for name in held.roles:
+                    roles.setdefault(name, f"the uninstalled add-on {owner}, whose name is held")
     return Others(
         roles, declared_roles, accounts, audiences, tuple(unreadable), clients,
         tuple(unreadable_clients),
@@ -409,6 +444,8 @@ def _paired_roles(
     named = [row for row in rows if row.get("roles")]
     if not named:
         return {}
+    if not all(isinstance(row["roles"], list) for row in named):
+        raise ValueError("`roles` of a pairing is not a list")
     if stays:
         return {
             role: f"the pairing {row.get('client')} -> {row.get('audience')}"
@@ -716,6 +753,28 @@ def _listing(
     }
 
 
+class _Unaudited(Exception):
+    """A row of the audit journal cannot be written: nothing else may be deleted. `applied`:
+    Keycloak had carried out the deletion already."""
+
+    def __init__(self, reason: str, *, applied: bool) -> None:
+        super().__init__(reason)
+        self.applied = applied
+
+
+class _Removals(realm_sync._Actions):
+    """Deletions that stop at the first row that cannot be written. The error of that write
+    must not pass for one of the call to Keycloak."""
+
+    def _audit(
+        self, change: realm_sync.Change, result: str, error_code: str | None = None
+    ) -> None:
+        try:
+            super()._audit(change, result, error_code)
+        except (OSError, realm_sync.RealmSyncError) as exc:
+            raise _Unaudited(str(exc), applied=result == "allowed") from exc
+
+
 def _deletion(actions: realm_sync._Actions, change: realm_sync.Change, path: str) -> str | None:
     """Delete the object at `path`; why it is still there, None when it is gone."""
     try:
@@ -745,28 +804,46 @@ def _delete(
     }
     if not targets and not listing["exports"]:
         return result
+    # (result key when gone, result key when not, the change, its path)
+    work: list[tuple[str, str, realm_sync.Change, str]] = []
+    for client_id, uid in sorted(listing["exports"].items()):
+        change = realm_sync.Change(
+            "client", client_id, "removed, its module was uninstalled", "delete_client",
+            effect="delete",
+        )  # fmt: skip
+        path = f"/clients/{urllib.parse.quote(uid, safe='')}"
+        work.append(("clients_deleted", "clients_failed", change, path))
+    for name in targets:
+        change = realm_sync.Change(
+            "role", name, note or "deleted with its assignments", "delete_role",
+            effect="delete",
+        )  # fmt: skip
+        work.append(("deleted", "failed", change, _role_path(name)))
     with realm_sync.AuditLog(
         realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(), writer=WRITER
     ) as audit:
-        actions = realm_sync._Actions(call, True, audit, master=True)
-        for client_id, uid in sorted(listing["exports"].items()):
-            change = realm_sync.Change(
-                "client", client_id, "removed, its module was uninstalled", "delete_client",
-                effect="delete",
-            )
-            if why := _deletion(actions, change, f"/clients/{urllib.parse.quote(uid, safe='')}"):
-                result["clients_failed"][client_id] = why
+        actions = _Removals(call, True, audit, master=True)
+        unaudited = False
+        for gone, stayed, change, path in work:
+            if unaudited:
+                result[stayed][change.name] = "not tried, the audit journal cannot be written"
+                continue
+            try:
+                why = _deletion(actions, change, path)
+            except _Unaudited as exc:
+                unaudited = True
+                why = None if exc.applied else "the audit journal cannot be written"
+                # On standard output: the one-shot container relays nothing else.
+                print(
+                    f"WARNING: the audit row of {change.kind} {change.name} cannot be written "
+                    f"({exc}); {'it is deleted, and ' if exc.applied else ''}nothing else is "
+                    "deleted",
+                    flush=True,
+                )
+            if why:
+                result[stayed][change.name] = why
             else:
-                result["clients_deleted"].append(client_id)
-        for name in targets:
-            change = realm_sync.Change(
-                "role", name, note or "deleted with its assignments", "delete_role",
-                effect="delete",
-            )  # fmt: skip
-            if why := _deletion(actions, change, _role_path(name)):
-                result["failed"][name] = why
-            else:
-                result["deleted"].append(name)
+                result[gone].append(change.name)
     return result
 
 

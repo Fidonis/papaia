@@ -93,12 +93,18 @@ def compare(call, plan: realm_sync.Plan, config_dir: Path) -> Report:
         known["role"] |= set(record.roles)
         known["client"] |= set(record.service_accounts) | set(record.audiences)
 
-    # The plan covers active add-ons only; the clients the platform register gives a
-    # switched-off one stay in the realm.
+    # The plan covers active add-ons only; the clients and roles the platform register
+    # gives a switched-off one stay in the realm.
+    register = realm_sync.load_register()
     known["client"] |= {
         name
-        for name, listed in realm_sync.load_register().clients.items()
+        for name, listed in register.clients.items()
         if any(listed.declared_by(module) for module in installed)
+    }
+    known["role"] |= {
+        name
+        for name, listed in register.roles.items()
+        if any(listed.declared_by(module) for module in switched_off)
     }
 
     held_owners = {realm_sync._owner_value(m): m for m in held}

@@ -401,12 +401,21 @@ Sicherungsstand des Upgrades noch `addon rollback` bringen die Zuweisungen zurü
 Gelöscht wird nur eine Rolle, die das Namensregister der Plattform oder das Register der
 Installation diesem Modul zuordnet, die der Core für dieses Modul angelegt hat und die kein
 installiertes Modul, kein Kernprofil und kein Pairing deklariert oder nennt, auch kein
-eigenes Pairing des Moduls. `--delete-roles` geht nicht zusammen mit `--no-restart`.
-Gelöscht wird erst, wenn kein Container der alten Version mehr laufen kann: nach dem
-Neuerstellen der Container oder wenn das Modul nachweislich gestoppt ist; sonst bleiben die
-Rollen. Eine verteilte Installation behält sie und lehnt `--delete-roles` ab. Die
+eigenes Pairing des Moduls und keine `required_roles` einer Wissensquelle. Eine Rolle, die
+ein entferntes Modul belegt hält, bleibt ebenfalls. `--delete-roles` geht nicht zusammen mit
+`--no-restart`. Gelöscht wird erst, wenn kein Container der alten Version mehr laufen kann:
+nach dem Neuerstellen der Container oder wenn das Modul nachweislich gestoppt ist; sonst
+bleiben die Rollen. `rollback --restore-data` behält sie auch dann, wenn nicht alles
+wiederhergestellt wurde oder noch ein Container eines Dienstes läuft, den nur die neuere
+Version hat. Eine verteilte Installation behält sie und lehnt `--delete-roles` ab. Die
 Modulschritte von `papaia-ctl upgrade` behalten die Rollen. Bei einem externen Identity
 Provider nennt der Befehl die Rollen und löscht nichts.
+
+Lässt sich die Audit-Zeile nicht schreiben, endet das Löschen; die noch nicht gelöschten
+Rollen bleiben. Bricht ein Lauf ab, nachdem die neue Version übernommen hat und bevor
+gelöscht wurde, bietet ein neuer Lauf die Rollen nicht noch einmal an: in der
+Keycloak-Administration löschen oder zusammen mit dem Modul
+(`addon uninstall --delete-roles`).
 
 ## Module entfernen
 
@@ -486,7 +495,7 @@ die höchste angenommene Seriennummer jedes Katalogs. Ein danach freigegebener N
 belegt, weil mit dem Stand auch dessen Realm zurückkommt.
 
 Der erste Realm-Abgleich nach einem Restore der Konfiguration oder der Keycloak-Datenbank
-meldet, wo die Namen der Module abweichen, bevor er etwas ändert: Namen im Realm, die der Core
+meldet, wo die Namen der Module abweichen, bevor er Rollen oder Clients ändert: Namen im Realm, die der Core
 nirgends verzeichnet hat, verzeichnete oder deklarierte Namen, die im Realm fehlen, und Rollen
 oder Clients eines entfernten Moduls, dessen Name belegt ist. Er meldet nur; aus diesem Bericht
 wird nichts gelöscht. Eine Rolle, die der Abgleich neu anlegt, hat keine Zuweisungen. Nach

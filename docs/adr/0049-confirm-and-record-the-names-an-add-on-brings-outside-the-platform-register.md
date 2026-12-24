@@ -205,8 +205,9 @@ confirmation: an answer on a terminal or `--delete-roles`, never `-y`. Without i
 stays, a module admin role only leaves `papaia-admin`, and the command says so. A role is
 deleted only when a register gives it to the module (the platform register or the
 installation register; the mark in the realm or a manifest alone is not enough), the core
-created it for the module and no installed module, core profile or pairing needs it. The
-pairings of the module itself count, because the module stays. The deletion reads the
+created it for the module and no installed module, core profile or pairing needs it and
+no uninstalled add-on holds it. The pairings of the module itself count, because the module
+stays. The deletion reads the
 registered version again, so a version that never took the place deletes nothing, and a
 failed recreate deletes nothing either. Roles go only after the containers were recreated or
 where the add-on is known to be stopped; a distributed installation keeps them, because the
@@ -227,7 +228,7 @@ higher accepted catalog serial.
 
 The first realm sync after a restore of the configuration directory or of Keycloak's
 database compares the installation register, the held names and what the installed add-ons
-declare with the realm, before it changes anything: a role it creates again would otherwise
+declare with the realm, before it changes roles or clients: a role it creates again would otherwise
 hide that its assignments are gone. It reports add-on names the core has no record of,
 recorded names the realm lacks and objects of an uninstalled add-on whose name is held, and
 deletes and creates nothing because of the report.

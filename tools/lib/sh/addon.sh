@@ -1437,6 +1437,39 @@ _addon_roles_unused() {
     echo 0
 }
 
+# The same after `rollback --restore-data` ($2 = 1 for confirmed roles), where the restore
+# took add-on $1 down and started it from the version at $3, also when it was stopped
+# before. Print 1 only where every archive was restored and no container of a service
+# runs that this version does not have: the restore's `down` leaves those.
+_addon_roles_after_restore() {
+    if [ "$2" -ne 1 ]; then echo 0; return 0; fi
+    if [ "${RESTORE_RESULT:-}" != ok ]; then
+        warn "The data of $1 was not restored completely; its dropped realm roles stay."
+    elif _addon_only_services_of "$1" "$3"; then
+        echo 1
+        return 0
+    else
+        warn "Containers of $1 that the restore did not replace may still run; its dropped realm roles stay."
+    fi
+    echo 0
+}
+
+# Whether every running container of add-on $1 belongs to a service of the version at $2.
+# What cannot be told counts as not.
+_addon_only_services_of() {
+    local project running known service
+    project="$(_addon_project "$1")" &&
+        running="$(docker ps --filter "label=com.docker.compose.project=$project" \
+            --format '{{.Label "com.docker.compose.service"}}')" || return 1
+    running="${running//$'\r'/}"
+    [ -n "${running//$'\n'/}" ] || return 0
+    known="$(_addon_compose config "$1" "$2" --services)" || return 1
+    known="${known//$'\r'/}"
+    while IFS= read -r service; do
+        grep -Fxq -- "$service" <<< "$known" || return 1
+    done <<< "$running"
+}
+
 # List the realm roles the version at $2 of add-on $1 no longer declares, with their
 # assignments, and decide about them (lib/addon_dropped_roles.py). $3 = plan file, $4 = 1
 # with --delete-roles, $5 = 1 where no question is asked. Returns 0 when they are to be
@@ -1681,7 +1714,11 @@ cmd_addon_rollback() {
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
-    delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
+    if [ "$restore_data" -eq 1 ]; then
+        delete_roles="$(_addon_roles_after_restore "$addon_name" "$delete_roles" "$to_path")"
+    else
+        delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
+    fi
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
         || warn "Not every realm role $addon_name dropped is deleted; see above."
     _me_web_reload_module_ca

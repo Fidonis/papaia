@@ -8,8 +8,8 @@ Deleting a role removes every assignment of it and cannot be undone. A role is t
 deleted only when all of this holds: a version of this add-on had it, the new one neither
 declares nor refers to it, the platform register names this module as a declarer of it or
 the installation register holds it for this module, no other installed module, core profile
-or pairing needs it, and the realm marks it as created by the core for this module
-(`addon_forget.keep_reason`).
+or pairing needs it, no uninstalled add-on holds it, and the realm marks it as created by
+the core for this module (`addon_forget.keep_reason`).
 
 Which roles the add-on had is read before the switch, which replaces the rows of the
 installation register, and is carried to the deletion in a plan file. The deletion reads the
@@ -51,11 +51,13 @@ def _mappings(entry: dict, key: str) -> list[dict]:
 
 
 def _used(manifest: dict) -> frozenset[str]:
-    """The roles a manifest declares or refers to. ValueError when the declaration cannot be
-    read completely: a role that is overlooked here would be taken for dropped."""
+    """The roles a manifest declares or refers to, in `exposes` and in its knowledge sources.
+    ValueError when that cannot be read completely: a role that is overlooked here would be
+    taken for dropped."""
+    known = af.knowledge_roles(manifest)
     section = manifest.get("exposes")
     if section is None:
-        return frozenset()
+        return known
     if not isinstance(section, list) or not all(isinstance(e, dict) for e in section):
         raise ValueError("`exposes` is not a list of entries")
     for entry in section:
@@ -68,7 +70,23 @@ def _used(manifest: dict) -> frozenset[str]:
                     isinstance(named, list) and all(isinstance(n, str) for n in named)
                 ):
                     raise ValueError(f"`{key}`: `{field}` is not a list of role names")
-    return af.declared(section).roles | af.referred(section)
+    return known | af.declared(section).roles | af.referred(section)
+
+
+def _needed(config_dir: Path, repo_root: Path, module: str) -> af.Others:
+    """`addon_forget.others` for a module that stays. ValueError when what the others declare
+    or refer to cannot be read completely."""
+    for name, entry in sorted(af._installed_entries(config_dir).items()):
+        manifest = af.manifest_of(entry, repo_root)[0] if name != module else None
+        if manifest is not None:
+            try:
+                _used(manifest)
+            except ValueError as exc:
+                raise ValueError(f"what needs them cannot be read (add-on {name}: {exc})") from None
+    needed = af.others(config_dir, repo_root, module, stays=True)
+    if needed.unreadable:
+        raise ValueError(f"what needs them cannot be read ({'; '.join(needed.unreadable)})")
+    return needed
 
 
 def _before_the_retry(entry: dict, repo_root: Path, module: str) -> tuple[set[str], set[str]]:
@@ -215,11 +233,9 @@ def review(
         return af.DONE
     _write_plan(plan_file, found.roles, None)
     try:
-        needed = af.others(config_dir, repo_root, module, stays=True)
-        if needed.unreadable:
-            raise af.Unavailable(f"what needs them cannot be read ({'; '.join(needed.unreadable)})")
+        needed = _needed(config_dir, repo_root, module)
         listing = _ask(config_dir, repo_root, _listing_request(module, set(found.roles), needed))
-    except (*af.STATE_ERRORS, af.Unavailable) as exc:
+    except (*af.STATE_ERRORS, ValueError, af.Unavailable) as exc:
         af._warn(
             f"the realm roles '{module}' drops ({', '.join(found.roles)}) cannot be listed: {exc}"
         )
@@ -263,9 +279,7 @@ def settle(
         if manifest is None:
             raise ValueError(reason)
         remaining = set(candidates) - _used(manifest)
-        needed = af.others(config_dir, repo_root, module, stays=True)
-        if needed.unreadable:
-            raise ValueError(f"what needs them cannot be read ({'; '.join(needed.unreadable)})")
+        needed = _needed(config_dir, repo_root, module)
     except (*af.STATE_ERRORS, ValueError) as exc:
         af._warn(f"no realm role of '{module}' is deleted: {exc}")
         _stay(module, candidates)
