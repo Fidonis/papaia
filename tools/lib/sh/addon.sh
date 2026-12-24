@@ -1480,8 +1480,16 @@ _addon_review_dropped_roles() {
     [ "$delete" -eq 1 ] && flags+=(--delete-roles)
     py_cli addon-dropped-roles-review ${flags[@]+"${flags[@]}"} || rc=$?
     case "$rc" in
-        # 11: the roles cannot be listed now, so nobody is asked about them.
-        0|11) ;;
+        0) ;;
+        # 11: the roles cannot be listed now, so nobody is asked about them, and a
+        # deletion that was asked for has nothing to take.
+        11)
+            if [ "$delete" -eq 1 ]; then
+                error "--delete-roles needs the list of the roles $addon_name drops, which cannot be had now. Nothing was changed."
+                info "Run the command without --delete-roles to go on and keep the roles."
+                exit 2
+            fi
+            ;;
         10)
             if [ "$delete" -eq 0 ] && [ "$quiet" -eq 0 ] && is_tty \
                 && confirm "Delete these realm roles and their assignments afterwards? This cannot be undone; neither the restore point nor 'addon rollback' brings the assignments back." "N"; then
@@ -1920,8 +1928,17 @@ _addon_review_roles() {
     py_cli join-stack-network || true
     py_cli addon-roles-review --name="$addon_name" --plan-file="$plan" || rc=$?
     case "$rc" in
-        # 11: the roles cannot be listed now, so nobody is asked about them.
-        0|11) ;;
+        0) ;;
+        # 11: the roles cannot be listed now, so nobody is asked about them, and a
+        # deletion that was asked for has nothing to take.
+        11)
+            if [ "$delete" -eq 1 ]; then
+                rm -f "$plan"
+                error "--delete-roles needs the list of the realm roles of $addon_name, which cannot be had now. Nothing was changed."
+                info "Run the command without --delete-roles to go on and keep the roles; they can be deleted later."
+                exit 2
+            fi
+            ;;
         10)
             if [ "$delete" -eq 0 ] && is_tty \
                 && confirm "Delete these realm roles and their assignments? This cannot be undone." "N"; then

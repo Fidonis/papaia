@@ -201,7 +201,8 @@ def review(
 ) -> int:
     """Before the switch: list the roles the version at `new_path` drops, with their
     assignments, and write them to `plan_file`. DONE: nothing to decide; CONFIRM: roles
-    were listed; UNLISTED: they cannot be listed now, so nobody can confirm them; REFUSED:
+    were listed; UNLISTED: which roles are dropped cannot be told, or they cannot be listed
+    now, so nobody can confirm them, and the shell stops a requested deletion; REFUSED:
     `delete` was asked for and which roles are dropped cannot be told."""
     try:
         manifest, reason = deployment.load_addon_manifest(new_path)
@@ -214,7 +215,7 @@ def review(
             print(f"ERROR: {text}. Nothing was changed.", file=sys.stderr)
             return af.REFUSED
         af._warn(f"{text}; none is deleted")
-        return af.DONE
+        return af.UNLISTED
     if not found.roles and not found.unattributed:
         return af.DONE
     if af._external(config_dir):
@@ -262,10 +263,9 @@ def settle(
     plan_file: Path,
     *,
     delete: bool,
-    people: bool,
 ) -> int:
-    """After the switch: delete the confirmed roles, or say that they stay. Returns 1 when a
-    requested deletion is not complete or the audit row of one could not be written."""
+    """After the switch: delete the roles `review` listed, or say that they stay. Returns 1
+    when a requested deletion is not complete or the audit row of one could not be written."""
     candidates, shown = _read_plan(plan_file)
     if not candidates:
         return af.DONE
@@ -286,14 +286,14 @@ def settle(
         return 1
     if not remaining:
         return af.DONE  # the registered version declares them
+    if shown is None:
+        af._warn(f"no realm role of '{module}' is deleted: they were not listed before the switch")
+        _stay(module, sorted(remaining))
+        return 1
+    targets = sorted(set(shown) & remaining)
+    if not targets:
+        return af.DONE
     try:
-        if shown is None:
-            listing = _ask(config_dir, repo_root, _listing_request(module, remaining, needed))
-            af._show(module, listing, people, _title(module))
-            shown = [u["name"] for u in listing["delete"]]
-        targets = sorted(set(shown) & remaining)
-        if not targets:
-            return af.DONE
         request = _listing_request(module, remaining, needed, roles=targets, note=NOTE)
         result = _ask(config_dir, repo_root, {**request, "action": "delete"})
     except af.Unavailable as exc:
@@ -341,5 +341,4 @@ def cmd_settle(args: argparse.Namespace) -> int:
         args.name,
         Path(args.plan_file),
         delete=args.delete_roles,
-        people=sys.stdout.isatty(),
     )

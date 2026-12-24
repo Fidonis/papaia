@@ -930,7 +930,8 @@ def _warn(text: str) -> None:
 
 def _show(module: str, listing: dict, people: bool, title: str | None = None) -> None:
     """The roles that would be deleted with their assignments, and the ones that stay.
-    `people` names the users; without a terminal (a job log) only their number is printed."""
+    `people` names the users, groups and containing roles; without a terminal (a job log)
+    only their numbers are printed."""
     if listing["delete"]:
         print(title or f"Realm roles of '{module}'; deleting one removes every assignment of it:")
     for use in listing["delete"]:
@@ -941,10 +942,11 @@ def _show(module: str, listing: dict, people: bool, title: str | None = None) ->
             text += f" ({', '.join(use['users'])}{more})"
         groups = use["groups"]
         text += f", {len(groups)} group(s)"
-        if groups:
+        if people and groups:
             text += f" ({', '.join(groups)})"
-        if use.get("included_in"):
-            text += f", included in {', '.join(use['included_in'])}"
+        if parents := use.get("included_in"):
+            named = ", ".join(parents) if people else f"{len(parents)} role(s)"
+            text += f", included in {named}"
         print(f"  {use['name']}: {text}")
     for name, reason in sorted(listing["keep"].items()):
         print(f"  {name} stays: {reason}")
@@ -1105,8 +1107,8 @@ def settle(
     delete: bool,
     people: bool,
 ) -> int:
-    """After the realm sync of an uninstall: remove the imported clients, delete the confirmed
-    roles, record what still waits and drop the confirmation of the add-on.
+    """After the realm sync of an uninstall: remove the imported clients, delete the roles
+    `review` listed, record what still waits and drop the confirmation of the add-on.
     1 when a client stays that should be gone, a requested deletion is not complete, or the
     audit row of a deletion could not be written."""
     try:
@@ -1140,10 +1142,6 @@ def settle(
             if blocked:
                 _warn(f"no client of '{module}' is removed: {'; '.join(blocked)}")
             try:
-                if delete and shown is None:
-                    listing = ask(config_dir, repo_root, _request("list", module, names, needed))
-                    _show(module, listing, people)
-                    shown = [u["name"] for u in listing["delete"]]
                 result = ask(
                     config_dir,
                     repo_root,
@@ -1152,7 +1150,7 @@ def settle(
                         module,
                         names,
                         needed,
-                        roles=shown if delete else [],
+                        roles=(shown or []) if delete else [],
                         exports=[] if blocked else gone,
                     ),
                 )
@@ -1160,6 +1158,11 @@ def settle(
                 if shown is None:
                     # Nobody saw them before the uninstall.
                     _show(module, {"delete": [], "keep": result["keep"]}, people)
+                    if delete and result["remaining"]:
+                        _warn(
+                            f"no realm role of '{module}' is deleted: they were not listed "
+                            "beforehand"
+                        )
                 for name in result["deleted"]:
                     print(f"Realm role deleted: {name}")
                 for name, why in sorted(result["failed"].items()):

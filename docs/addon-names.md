@@ -101,7 +101,9 @@ or `resource_access`.
 ## Roles a new version drops
 
 An `addon upgrade` or `addon rollback` to a version that no longer declares or names a realm
-role lists the role with the users and groups that hold it, before anything changes. It is
+role lists the role with the users and groups that hold it, before anything changes; without
+a terminal the list gives their numbers only. With `--delete-roles`, a command that cannot
+list the roles stops before it changes anything. The role is
 deleted, with all its assignments, once the new version runs, and only after confirmation:
 an answer to the question on a terminal, or `--delete-roles`. `-y` does not confirm it.
 Without confirmation the role and its assignments stay and the command says so. A deletion

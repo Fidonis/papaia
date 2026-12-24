@@ -96,7 +96,7 @@ def _review(world: World, new: Path, *, delete: bool = False) -> int:
 
 
 def _settle(world: World, *, delete: bool) -> int:
-    return dr.settle(world.config, world.repo, MODULE, world.plan, delete=delete, people=False)
+    return dr.settle(world.config, world.repo, MODULE, world.plan, delete=delete)
 
 
 def _upgrade(world: World, new: Path, *, delete: bool) -> int:
@@ -116,7 +116,7 @@ def test_a_confirmed_upgrade_deletes_the_dropped_role_only_and_audits_it(
 
     assert _review(world, new) == af.CONFIRM
     shown = capsys.readouterr().out
-    assert "acme-crm-legacy: 1 user(s), 1 group(s) (/sales)" in shown
+    assert "acme-crm-legacy: 1 user(s), 1 group(s)" in shown
     assert "acme-crm-user" not in shown and world.realm.deleted == []
 
     _switch(world, new)
@@ -275,7 +275,8 @@ def test_a_declaration_that_cannot_be_read_drops_nothing(
     )
 
     assert _review(world, checkout, delete=True) == af.REFUSED
-    assert _review(world, checkout) == af.DONE
+    # Without the flag the command goes on, and says "not listed", never "none".
+    assert _review(world, checkout) == af.UNLISTED
     assert _settle(world, delete=True) == af.DONE
 
     assert world.realm.deleted == []
@@ -319,18 +320,21 @@ def test_a_version_that_was_not_registered_keeps_its_roles(world: World) -> None
 
 def test_without_keycloak_the_role_stays(world: World, capsys: pytest.CaptureFixture) -> None:
     _acme(world)
-    world.realm.down = True
     new = _new(world)
 
-    assert _review(world, new) == af.UNLISTED
+    assert _review(world, new, delete=True) == af.CONFIRM
     _switch(world, new)
+    world.realm.down = True
     assert _settle(world, delete=True) == 1
 
     assert world.realm.deleted == []
     assert "Keycloak cannot be asked" in capsys.readouterr().err
 
 
-def test_roles_that_could_not_be_listed_before_are_deleted_with_the_flag(world: World) -> None:
+def test_roles_that_could_not_be_listed_before_stay(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    """The deletion takes what the review listed; without a list there is nothing to take."""
     _acme(world)
     world.realm.down = True
     new = _new(world)
@@ -338,9 +342,25 @@ def test_roles_that_could_not_be_listed_before_are_deleted_with_the_flag(world: 
     _switch(world, new)
     world.realm.down = False
 
-    assert _settle(world, delete=True) == af.DONE
+    assert _settle(world, delete=True) == 1
 
-    assert world.realm.deleted == ["acme-crm-legacy"]
+    assert world.realm.deleted == []
+    assert "were not listed" in capsys.readouterr().err
+
+
+def test_without_a_terminal_the_listing_prints_counts_only(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    _acme(world)
+    world.realm.add("acme-all", None, managed=False)
+    world.realm.roles["acme-all"]["composite"] = True
+    world.realm.composites["acme-all"] = ["acme-crm-legacy"]
+
+    assert _review(world, _new(world)) == af.CONFIRM
+
+    out = capsys.readouterr().out
+    assert "acme-crm-legacy: 1 user(s), 1 group(s), included in 1 role(s)" in out
+    assert "alice" not in out and "/sales" not in out and "acme-all" not in out
 
 
 def test_a_refused_deletion_is_reported(world: World, capsys: pytest.CaptureFixture) -> None:
@@ -572,7 +592,7 @@ def test_a_role_an_uninstalled_addon_holds_stays(
     args = (world.config, world.repo, "paperless-connect")
     assert dr.review(*args, new, world.plan, delete=True, people=False) == af.DONE
     world.install_entry("paperless-connect", new)
-    assert dr.settle(*args, world.plan, delete=True, people=False) == af.DONE
+    assert dr.settle(*args, world.plan, delete=True) == af.DONE
 
     assert world.realm.deleted == []
     assert "paperless, whose name is held" in capsys.readouterr().out
@@ -935,6 +955,22 @@ def test_a_review_that_crashes_stops_only_a_requested_deletion(
 
     assert done.returncode == 1, done.stderr
     assert not any("-apply" in c for c in calls)
+
+
+@needs_bash
+@pytest.mark.parametrize("command", [_UPGRADE, _ROLLBACK])
+def test_a_requested_deletion_stops_where_the_roles_cannot_be_listed(
+    tmp_path: Path, command: str
+) -> None:
+    done, calls = _run(
+        tmp_path, f"{command} -y --delete-roles", review="11", errexit=False,
+        before='_addon_backup() { echo "backup" >> "' + (tmp_path / "calls.log").as_posix()
+        + '"; }',
+    )  # fmt: skip
+
+    assert done.returncode == 2, done.stderr
+    assert "Nothing was changed" in done.stderr
+    assert not any("-apply" in c or "settle" in c or c in ("backup", "recreate") for c in calls)
 
 
 @needs_bash

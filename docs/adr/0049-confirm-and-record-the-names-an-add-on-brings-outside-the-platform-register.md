@@ -195,7 +195,10 @@ realm sync after the upgrade.
 Uninstall leaves no client or service account of the add-on in the realm and keeps the
 module name held for the identity it was installed from. It lists the realm roles of the
 module with their assignments and deletes them after confirmation; without a terminal it
-keeps them unless `--delete-roles` is given. Only roles the core manages for the module
+keeps them unless `--delete-roles` is given, and the list gives numbers of users, groups and
+containing roles, not their names. It deletes only what it listed: where the roles cannot be
+listed, `--delete-roles` stops before anything changes, for an upgrade and a rollback too.
+Only roles the core manages for the module
 and no other installed module declares are touched, and a deletion that cannot run stays
 recorded.
 

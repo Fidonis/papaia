@@ -391,7 +391,9 @@ kein Recht in Keycloak. Einzelheiten:
 
 Deklariert und nennt die Version, auf die `addon upgrade` oder `addon rollback` wechselt, eine
 Realm-Rolle nicht mehr, listet der Befehl die Rolle mit den Benutzern und Gruppen, die sie
-tragen, bevor er etwas ändert. Gelöscht wird sie mit allen Zuweisungen erst, wenn die neue
+tragen, bevor er etwas ändert; ohne Terminal nennt die Liste dafür nur Anzahlen. Mit
+`--delete-roles` bricht der Befehl ab, bevor er etwas ändert, wenn er die Rollen nicht
+auflisten kann. Gelöscht wird die Rolle mit allen Zuweisungen erst, wenn die neue
 Version läuft, und nur nach Bestätigung: mit „ja“ auf die Rückfrage am Terminal oder mit
 `--delete-roles`. `-y` bestätigt das nicht. Ohne Bestätigung bleiben Rolle und Zuweisungen
 stehen, und der Befehl sagt es. Das Löschen lässt sich nicht zurücknehmen; weder der
@@ -462,7 +464,8 @@ Jeder andere bleibt und wird genannt, ebenso ein von Hand importierter.
 Die Realm-Rollen listet der Befehl, bevor er etwas entfernt, mit den Benutzern und Gruppen,
 die sie tragen. Das Löschen einer Rolle entfernt jede Zuweisung und lässt sich nicht
 zurücknehmen, deshalb fragt er nach. Ohne Terminal bleiben die Rollen stehen, solange nicht
-`--delete-roles` angegeben ist. Gelöscht wird nur eine Rolle, die der Core für genau dieses
+`--delete-roles` angegeben ist, und die Liste nennt nur Anzahlen. Kann der Befehl die Rollen
+nicht auflisten, bricht er mit `--delete-roles` ab, bevor er etwas entfernt. Gelöscht wird nur eine Rolle, die der Core für genau dieses
 Modul angelegt hat, die kein anderes installiertes Modul (auch ein abgeschaltetes) und kein
 Kernprofil deklariert oder nennt (auch in `visible_for_roles`) und die kein Pairing anderer
 Beteiligter nennt. Ist ein solches Manifest oder `security/pairings.yaml` nicht lesbar, wird
