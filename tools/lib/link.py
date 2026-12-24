@@ -110,8 +110,8 @@ EDGES: tuple[Edge, ...] = (
     Edge("litellm", "voice", "chatterbox", 8004, "text-to-speech", required=False),
     Edge("localai", "keycloak", "keycloak", 8443, "API sign-in", required=False),
     Edge("websearch", "litellm", "litellm", 4000, "reranking and extraction", required=False),
-    Edge("websearch-mcp", "websearch", "searxng", 8080, "web search of the workplace"),
-    Edge("websearch-mcp", "keycloak", "keycloak", 8443, "JWKS fetch", required=False),
+    Edge("web-search-mcp", "websearch", "searxng", 8080, "web search of the workplace"),
+    Edge("web-search-mcp", "keycloak", "keycloak", 8443, "JWKS fetch", required=False),
     Edge("rag", "litellm", "litellm", 4000, "embeddings"),
     Edge("rag", "keycloak", "keycloak", 8443, "MCP sign-in", required=False),
     Edge(

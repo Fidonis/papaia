@@ -92,14 +92,16 @@ offering the server in a conversation above that class.
 There is no tool that fetches a page: an address a model chose can carry data out of the
 installation.
 
-Errors are the platform's error envelope (`code`, `error_class`, `message`, `hint`,
-`correlation_id`, `retryable`, `retry_after`):
+Errors are the platform's error envelope (`type`, `title`, `status`, `code`, `class`,
+`message`, `hint`, `correlation_id`, `retryable`, and `retry_after` where a later call helps):
 
 | Code | Meaning | Transport |
 |---|---|---|
+| `PK-INPUT-001` | the body is not a JSON-RPC message | HTTP 400 |
 | `PK-AUTH-001` | no token, or it is not valid for this server | HTTP 401 |
 | `PK-ACCESS-001`, `PK-IDENTITY-001` | the caller is not admitted | HTTP 403 |
 | `PK-UPSTREAM-001` | the revocation list is required and not current | HTTP 503 |
+| `PK-INTERNAL-001` | the request could not be handled | HTTP 500 |
 | `PK-INPUT-001` | the arguments are not valid | JSON-RPC error `-32602` |
 | `PK-HALT-001` | the platform is halted | JSON-RPC error `-32000` |
 | `PK-RATE-001` | too many searches; `retry_after` in seconds | JSON-RPC error `-32000` |
@@ -107,7 +109,8 @@ Errors are the platform's error envelope (`code`, `error_class`, `message`, `hin
 | `PK-CONTRACT-001` | unknown tool | JSON-RPC error `-32000` |
 | `PK-INTERNAL-001` | unexpected error | JSON-RPC error `-32000` |
 
-For the JSON-RPC errors the envelope is in `error.data`.
+For the JSON-RPC errors the envelope is in `error.data`; for the HTTP statuses it is the body
+(`application/problem+json`).
 
 ## Limits
 

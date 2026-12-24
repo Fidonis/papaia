@@ -617,7 +617,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--external-reverse-proxy` | _(auto from URL scheme)_ | Legacy alias for `--reverse-proxy-provider=external_proxy` |
 | `--no-external-reverse-proxy` | — | Legacy alias for `--reverse-proxy-provider=internal_nginx` |
 | `--allow-direct-port-access` | — | Skip the reverse proxy entirely; the core services publish ports directly through a generated override (expert, development only) |
-| `--librechat` / `--no-librechat` | _(prompted, default on)_ | Toggle the `librechat` profile: the chat, its stores and the [chat relay](docs/chat-relay.md). Web search stays for the workplace. Its data and settings are kept; `stop --clean-up --volumes --profiles=librechat` deletes the data |
+| `--librechat` / `--no-librechat` | _(prompted, default on)_ | Toggle the `librechat` profile: the chat, its stores and the [chat relay](docs/chat-relay.md). Web search stays for the workplace. The chat's data and settings are kept; `stop --clean-up --volumes --profiles=librechat` deletes the data |
 | `--web-search` / `--no-web-search` | _(prompted, default on)_ | Toggle the `web-search` profile: web search for the chat and for persons of the workplace ([docs/web-search.md](docs/web-search.md)) |
 | `--reranker-model=NAME` | _(prompted, optional)_ | LiteLLM model name used for reranking |
 | `--backup-dir=PATH` | `$PAPAIA_WORKSPACE_DIR/backup` | Default target of `papaia-ctl backup`; stored as `PAPAIA_BACKUP_DIR`. A later `setup` without the flag keeps the stored value, whatever path it names |

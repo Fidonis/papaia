@@ -192,12 +192,11 @@ CATALOGUE: dict[str, ServiceSpec] = {
             start_group=2,
         ),
         ServiceSpec(
-            "websearch-mcp",
+            "web-search-mcp",
             "Web search for persons (mcp-websearch)",
             ("web-search-mcp",),
             (),
             start_group=2,
-            certs=("trust/ca-bundle.pem",),
         ),
         ServiceSpec(
             "localai",
@@ -311,7 +310,7 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # mcp-websearch the last three.
 CONTROLLER_ONLY = (
     "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect",
-    "websearch-mcp",
+    "web-search-mcp",
 )
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.

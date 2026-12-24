@@ -5,7 +5,6 @@ status: Proposed
 date: 2026-12-23
 deciders:
   - marko-boehm
-  - WilhelmSebastian
 tags:
   - security
   - web-search

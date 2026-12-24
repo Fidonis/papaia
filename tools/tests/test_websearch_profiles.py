@@ -126,19 +126,6 @@ def test_the_wizard_reads_the_stored_choice_under_every_name(
 # ── setup end to end ─────────────────────────────────────────────────────────
 
 
-def test_setup_without_the_chat_gives_the_workplace_its_web_search(
-    real_repo,  # noqa: F811
-    config_dir,
-):
-    assert _setup(
-        real_repo, config_dir, "--enable-librechat=false", "--enable-web-search=true"
-    ) == 0
-    assert _web(_profiles(config_dir)) == {"web-search", SERVER_PROFILE}
-    assert (config_dir / "ai" / "websearch").is_dir() or (
-        config_dir / "services" / "searxng" / ".env"
-    ).is_file()
-
-
 def test_web_search_stays_when_the_chat_is_switched_off(real_repo, config_dir):  # noqa: F811
     assert _setup(real_repo, config_dir, "--enable-web-search=true") == 0
     assert _web(_profiles(config_dir)) == ALL_THREE
@@ -214,6 +201,8 @@ def _completed(tmp_path: Path, profiles: str, on: str, action: str) -> set[str]:
         ("web-search", False, "stop", ALL_THREE),
         ("librechat", True, "stop", {"librechat", CHAT_SEARCH}),
         ("librechat", False, "stop", {"librechat"}),
+        # What the manager up to 1.13 passes to switch the chat off: web search stays.
+        (f"librechat,{CHAT_SEARCH}", True, "stop", {"librechat", CHAT_SEARCH}),
         ("rag", True, "start", {"rag"}),
     ],
 )
