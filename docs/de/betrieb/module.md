@@ -707,6 +707,9 @@ bleibt beim Upgrade erhalten.
 - **Datenklasse.** Es gilt die Klasse der Route (oben). Eine Anfrage oberhalb dieser Klasse
   lehnt das Gateway mit `class_exceeded` ab, und der Arbeitsplatz bietet das Modell für ein
   solches Gespräch nicht an. Nennt eine Anfrage keine Klasse, gilt `professional_secret`.
+  Ein Modell, dessen Route unter der Klasse dessen liegt, was eine Person eingibt, lässt sich
+  gar nicht wählen: Diese Klasse ist `WORK_TEXT_DATA_CLASS`, bei einem papaia-work vor 0.6.0
+  `WORK_INPUT_DATA_CLASS`, das ohne Angabe `professional_secret` ist.
 - **Werkzeuge.** Der Arbeitsplatz erfährt nicht, welche Fähigkeiten ein weiteres Modell hat,
   und schickt ihm dieselben Werkzeuge wie `papaia-chat`. Nennen Sie nur Modelle, die
   Werkzeugaufrufe beherrschen.

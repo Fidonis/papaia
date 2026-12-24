@@ -187,6 +187,9 @@ upgrade. Without it the workplace has the two aliases only.
   further model, so a request that names none counts as `professional_secret`. The
   workplace names the class of each conversation: a route below it answers
   `403 class_exceeded`, and the workplace does not offer that model for the conversation.
+  A model whose route is below the class of what a person types cannot be chosen at all:
+  that class is `WORK_TEXT_DATA_CLASS`, and with a papaia-work before 0.6.0
+  `WORK_INPUT_DATA_CLASS`, which is `professional_secret` while not set.
 - **Features.** The workplace does not learn from the gateway which features a further
   model has and sends it the same tools as `papaia-chat`. Name models that support tool
   calls.
