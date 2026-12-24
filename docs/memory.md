@@ -55,11 +55,15 @@ restart.
 ## Who may ask
 
 The gateway takes the token of the person only from its request header, only together with the
-proof of the chat (`x-papaia-chat-key`, made by papaia-ctl), and hands it on with a key of
-its own. The chat gives the token to its tool servers as well; without that proof the token
-opens nothing here. The gateway takes token and proof out of the request before a model, a
-log or another service sees it. A run that outlives its token still reads for an hour, team
-entries for ten minutes; it never writes.
+proof of the calling module (`x-papaia-module-key`), and hands it on with a key of its own.
+The chat gives the token to its tool servers as well; without that proof the token opens
+nothing here. The chat and the workplace have a proof each, made by papaia-ctl, and it counts
+only with a token of that module's own client. The workplace finds its proof in the folder
+`/run/papaia-memory` (`WORK_MEMORY_KEY_FILE`), which is empty while the profile is off. To
+replace one, delete `infra/memory/gateway/chat-key` or `work-key` and run `papaia-ctl start`.
+The gateway takes token and proof out of the request before a model, a log or another service
+sees it. A run that outlives its token still reads for an hour, team entries for ten minutes;
+it never writes.
 
 ## What a tool is told
 
@@ -68,7 +72,8 @@ companies" became one for "moving companies Linz", because the memory knew of th
 the gateway holds back every call until the answer is complete and looks at the tools called.
 Each has a class: the one the platform catalog gives its server, `professional_secret` for
 the search in attached files, and `public` for everything else, such as the web search, the
-code interpreter and a server the catalog does not describe. When the entries in the request
+code interpreter and a server the catalog does not describe. The class never comes from the
+request, and a server is known by the name the calling module gives its tools. When the entries in the request
 were above that class, the call is thrown away and made again by a request that never held
 them; sentences of earlier answers with a word only the memory could have brought are left out
 there as well. The person reads an answer that knows her, the tool gets a call that does not.

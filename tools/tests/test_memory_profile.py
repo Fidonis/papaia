@@ -17,6 +17,7 @@ import yaml
 
 from lib import (
     audit,
+    chat_tools,
     cli,
     compat,
     me_area,
@@ -52,7 +53,7 @@ def _mode(path: Path) -> int:
 def test_the_secrets_are_made_once_and_differ(tmp_path):
     memory_profile.ensure_files(tmp_path, ON)
     first = {rel: (tmp_path / rel).read_text() for rel in memory_profile.FILE_SECRETS}
-    assert len(set(first.values())) == len(first) == 7
+    assert len(set(first.values())) == len(first) == 8
     assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in first.values())
     assert _mode(tmp_path / memory_profile.SECRETS_DIR) == 0o700
     assert _mode(tmp_path / memory_profile.GATEWAY_DIR) == 0o700
@@ -75,7 +76,7 @@ def test_switching_off_takes_the_key_from_the_gateway_and_keeps_the_store_open(t
 def test_without_the_profile_only_the_empty_folder_exists(tmp_path):
     memory_profile.ensure_files(tmp_path, OFF)
     assert [p.relative_to(tmp_path).as_posix() for p in sorted(tmp_path.rglob("*"))] == [
-        "infra", "infra/memory", "infra/memory/gateway"]
+        "infra", "infra/memory", "infra/memory/gateway", "infra/memory/work"]
 
 
 def test_nobody_else_on_the_host_reaches_the_files(tmp_path):
@@ -234,14 +235,14 @@ def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else():
         {"name": "Near", "baseURL": "http://litellm:4000.example.org/v1"},
         {"name": "Second", "baseURL": "http://litellm:4000/v1/",
          "headers": {"x-a": "1", "X-Papaia-Person-Token": "fixed",
-                                 "X-Papaia-Chat-Key": "fixed"}},
+                                 "X-Papaia-Module-Key": "fixed"}},
     ]
     before = copy.deepcopy(config)
     out = memory_profile.chat_configuration(config, ON)
     shipped, own, near, second = out["endpoints"]["custom"]
     token = {memory_profile.PERSON_TOKEN_HEADER: "{{LIBRECHAT_OPENID_ACCESS_TOKEN}}",
              memory_profile.CONVERSATION_HEADER: "{{LIBRECHAT_BODY_CONVERSATIONID}}",
-             memory_profile.CHAT_KEY_HEADER: "${PAPAIA_MEMORY_CHAT_KEY}"}
+             memory_profile.MODULE_KEY_HEADER: "${PAPAIA_MEMORY_CHAT_KEY}"}
     assert shipped["headers"] == token
     assert (own, near) == tuple(before["endpoints"]["custom"][1:3])
     assert second["headers"] == {"x-a": "1", **token}
@@ -290,8 +291,10 @@ def test_the_gateway_learns_which_tools_stay_inside(tmp_path):
     table = json.loads((tmp_path / memory_profile.TOOLS_FILE).read_text())
     # A server the catalog does not describe, the web search and the code interpreter are no
     # tools of the inside: the gateway tells them nothing.
-    assert table == {"format": "papaia.memory-tools/1", "servers": {},
-                     "tools": {"file_search": "professional_secret"}}
+    assert table["format"] == "papaia.memory-tools/1"
+    assert table["modules"]["chat"] == {"servers": {},
+                                        "tools": {"file_search": "professional_secret"}}
+    assert table["modules"]["work"]["tools"] == {}
     hooks = (REPO / "src/ai/litellm/papaia_hooks.py").read_text(encoding="utf-8")
     assert f'TOOLS_FILE = "{memory_profile.TOOLS_FILE.name}"' in hooks
     assert f'TOOLS_FORMAT = "{memory_profile.TOOLS_FORMAT}"' in hooks
@@ -307,7 +310,7 @@ def test_the_secrets_exist_before_what_names_them():
 def test_the_header_is_the_one_the_gateway_reads():
     hooks = (REPO / "src/ai/litellm/papaia_hooks.py").read_text(encoding="utf-8")
     assert f'PERSON_TOKEN_HEADER = "{memory_profile.PERSON_TOKEN_HEADER}"' in hooks
-    assert f'CHAT_KEY_HEADER = "{memory_profile.CHAT_KEY_HEADER}"' in hooks
+    assert f'MODULE_KEY_HEADER = "{memory_profile.MODULE_KEY_HEADER}"' in hooks
     assert f'CONVERSATION_HEADER = "{memory_profile.CONVERSATION_HEADER}"' in hooks
 
 
@@ -352,9 +355,9 @@ def test_the_running_service_never_holds_the_password_of_the_owner():
 def test_every_secret_of_the_compose_file_is_one_papaia_ctl_makes():
     files = {entry["file"].removeprefix("${PAPAIA_CONFIG_DIR}/")
              for entry in COMPOSE["secrets"].values()}
-    # The proof of the chat is between the chat and the gateway; the service never sees it.
+    # The proofs of the modules are between them and the gateway; the service never sees them.
     assert files == {rel.as_posix() for rel in memory_profile.FILE_SECRETS
-                     if rel != memory_profile.CHAT_KEY}
+                     if rel not in (memory_profile.CHAT_KEY, memory_profile.WORK_KEY)}
 
 
 def test_the_audit_source_reads_its_key_as_the_user_of_the_image():
@@ -381,3 +384,57 @@ def test_setup_switches_the_profile_and_keeps_the_choice(choice, before, after):
     args = type("Args", (), {"enable_memory": choice})()
     profiles = resolve.resolve_memory(tree, args)[""]["COMPOSE_PROFILES"].split(",")
     assert ("memory" in profiles) is after and "librechat" in profiles
+
+
+# ── The workplace ─────────────────────────────────────────────────────────
+
+
+def test_the_workplace_gets_its_own_key_and_nothing_else(tmp_path):
+    memory_profile.ensure_files(tmp_path, ON)
+    folder = tmp_path / memory_profile.WORK_DIR
+    assert [p.name for p in folder.iterdir()] == ["key"] and _mode(folder) == 0o700
+    key = (folder / "key").read_text()
+    assert key == (tmp_path / memory_profile.WORK_KEY).read_text()
+    assert key != (tmp_path / memory_profile.CHAT_KEY).read_text()
+    # Replacing one key leaves the other as it is.
+    chat = (tmp_path / memory_profile.CHAT_KEY).read_text()
+    (tmp_path / memory_profile.WORK_KEY).unlink()
+    memory_profile.ensure_files(tmp_path, ON)
+    assert (folder / "key").read_text() == (tmp_path / memory_profile.WORK_KEY).read_text() != key
+    assert (tmp_path / memory_profile.CHAT_KEY).read_text() == chat
+    memory_profile.ensure_files(tmp_path, OFF)
+    assert list(folder.iterdir()) == [] and not (tmp_path / memory_profile.WORK_KEY).exists()
+
+
+def test_the_backend_of_the_workplace_mounts_the_folder_of_its_key():
+    work = yaml.safe_load((REPO / "src/infra/work/docker-compose.yml").read_text("utf-8"))
+    service = work["services"]["papaia-work-bff"]
+    assert {"type": "bind", "source": "${PAPAIA_CONFIG_DIR}/infra/memory/work",
+            "target": "/run/papaia-memory", "read_only": True,
+            "bind": {"create_host_path": False}} in service["volumes"]
+    assert service["environment"]["WORK_MEMORY_KEY_FILE"] == "/run/papaia-memory/key"
+    others = [n for n, body in work["services"].items() if n != "papaia-work-bff"
+              and "infra/memory" in json.dumps(body)]
+    assert others == []
+
+
+@pytest.mark.parametrize(("entry", "slug"), [
+    ("mcp-qdrant", "mcp-qdrant"), ("Lager Bestand", "lager-bestand"), ("--", "server"),
+    ("a" * 40, "a" * 30), ("x_y.z", "x-y-z")])
+def test_a_server_has_the_name_the_workplace_gives_it(entry, slug):
+    assert memory_profile.work_slug(entry) == slug
+
+
+def test_the_classes_of_the_workplace_come_from_the_catalog(monkeypatch, tmp_path):
+    def entry(name, cls, kind="mcp"):
+        return {"kind": kind, "id": name,
+                "operations": [{"name": "t", "via": "tools", "data_class_max": cls}]}
+
+    services = [entry("wiki", "internal"), entry("Files", "confidential"),
+                entry("same.name", "personal"), entry("same-name", "internal"),
+                entry("page", "internal", "ui"), {"kind": "mcp", "id": "blank"}]
+    monkeypatch.setattr(chat_tools, "_catalog", lambda *_: {"services": services})
+    assert chat_tools.catalog_servers(tmp_path, REPO) == {
+        "wiki": "internal", "files": "confidential"}
+    monkeypatch.setattr(chat_tools, "_catalog", lambda *_: None)
+    assert chat_tools.catalog_servers(tmp_path, REPO) == {}
