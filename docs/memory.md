@@ -72,7 +72,9 @@ code interpreter and a server the catalog does not describe. When the entries in
 were above that class, the call is thrown away and made again by a request that never held
 them; sentences of earlier answers with a word only the memory could have brought are left out
 there as well. The person reads an answer that knows her, the tool gets a call that does not.
-This costs one more request to the model, and only when such a tool is called. If the second
+When the tool cannot be called without the memory ("hotels where I will work"), the model
+says which detail it would need, and the person writes it herself if the service may know it.
+This costs one or two more requests to the model, and only when such a tool is called. If the second
 request fails, no tool is called.
 
 The chat loads a picture an answer names at once, from any address. In an answer to a request

@@ -678,10 +678,41 @@ def test_a_stream_without_a_call_or_with_an_allowed_one_passes(guarded):
     assert guarded.again == []
 
 
-def test_a_second_answer_in_words_alone_is_read(guarded):
-    guarded.answers = [[piece("I need no search.")]]
-    given = turn(guarded, [piece("Well. "), piece(None, call("web_search"))], "web_search")
-    assert "".join(p.choices[0].delta.content or "" for p in given) == "Well. I need no search."
+NEEDS = "Dafür müsste ich Linz weitergeben. Schreiben Sie es, wenn das in Ordnung ist."
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_call_that_needs_the_memory_is_explained_and_never_denied(guarded, stream):
+    unknowing, explained = "I do not know where you are moving.", NEEDS
+    searching = call("web_search", '{"query": "hotels Linz"}')
+    if stream:
+        guarded.answers = [[piece(unknowing)], [piece(explained)]]
+        parts = turn(guarded, [piece("Well."), piece(None, searching)], "web_search")
+        text = "".join(p.choices[0].delta.content or "" for p in parts)
+        assert text == f"Well.\n\n{explained}"
+        assert not any(p.choices[0].delta.tool_calls for p in parts)
+    else:
+        guarded.answers = [answer(unknowing), answer(explained)]
+        given = turn(guarded, answer(None, searching), "web_search")
+        assert given.choices[0].message.content == explained
+        assert given.choices[0].message.tool_calls is None
+    clean, whole = guarded.again
+    assert "Linz" not in told(guarded, 0) and clean.get("tool_choice") != "none"
+    assert "Linz" in told(guarded, 1) and whole["tool_choice"] == "none"
+    assert "Do not claim that you do not know it" in told(guarded, 1)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_explanation_itself_never_calls_a_tool(guarded, stream):
+    searching = call("web_search", '{"query": "hotels Linz"}')
+    if stream:
+        guarded.answers = [[piece("Where?")], [piece(None, searching)]]
+        parts = turn(guarded, [piece(None, searching)], "web_search")
+        assert not any(p.choices[0].delta.tool_calls for p in parts)
+    else:
+        guarded.answers = [answer("Where?"), answer(None, searching)]
+        given = turn(guarded, answer(None, searching), "web_search")
+        assert given.choices[0].message.tool_calls is None
 
 
 def test_a_stream_that_fails_makes_no_call(guarded):
