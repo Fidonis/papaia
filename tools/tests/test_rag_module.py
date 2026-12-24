@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 RAG_DIR = REPO / "src" / "ai" / "rag"
 RAG_SERVICES = {
     "qdrant", "qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-init",
-    "qdrant-ingest-docling", "qdrant-mcp-tls",
+    "qdrant-ingest-docling", "qdrant-mcp-tls", "qdrant-ingest-tls",
 }
 # The optional layout extractor runs with its own profile beside rag; the Tika server is
 # the extraction service of the platform and runs for the workplace too (ADR 0050).
@@ -82,6 +82,7 @@ NETWORKS = {
     "qdrant": ["papaia-rag-net"],
     "qdrant-mcp": ["papaia-rag-net", "papaia-audit-ingest-net", "papaia-rag-extract-net"],
     "qdrant-mcp-tls": ["papaia-rag-net"],
+    "qdrant-ingest-tls": ["papaia-rag-net"],
     "qdrant-ingest": ["papaia-rag-net", "papaia-rag-extract-net"],
     "qdrant-ingest-tika": ["papaia-extract-net"],
     "qdrant-ingest-docling": ["papaia-rag-extract-net"],
