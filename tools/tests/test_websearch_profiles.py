@@ -23,6 +23,7 @@ import yaml
 
 from lib import (
     catalog,
+    chat_servers,
     cli,
     common,
     defaults,
@@ -138,6 +139,16 @@ def test_web_search_stays_when_the_chat_is_switched_off(real_repo, config_dir): 
 
     assert _setup(real_repo, config_dir, "--enable-web-search=false") == 0
     assert _web(_profiles(config_dir)) == set()
+
+
+def test_the_chat_is_not_given_the_workplaces_server(real_repo, config_dir):  # noqa: F811
+    assert _setup(real_repo, config_dir, "--enable-web-search=true") == 0
+    listed = {e["id"] for e in catalog.build(config_dir, real_repo)["services"]}
+    assert "websearch.web" in listed
+    offered = {s.audience for s in chat_servers.servers(config_dir, real_repo)}
+    assert "mcp-websearch" not in offered
+    rendered = (config_dir / "ai" / "librechat" / "librechat.yaml").read_text(encoding="utf-8")
+    assert "mcp-websearch" not in rendered
 
 
 @pytest.mark.parametrize("chat", ["true", "false"])
