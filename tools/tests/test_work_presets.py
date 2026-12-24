@@ -284,6 +284,17 @@ def test_a_preset_file_too_large_or_no_yaml_is_left_out(tmp_path):
     assert any("large.yaml: larger than" in m for m in messages)
 
 
+def test_an_alias_that_contains_itself_is_left_out(tmp_path):
+    config_dir = _install(tmp_path, "", [])
+    path = _operator(config_dir, "notes.yaml")
+    text = path.read_text(encoding="utf-8").replace("tools: []", "tools: &self [*self]")
+    path.write_text(text, encoding="utf-8")
+
+    (fault,) = work_presets.render(config_dir, REPO)
+
+    assert "no JSON form" in fault.message
+
+
 def test_presets_beyond_the_limits_are_left_out(tmp_path, monkeypatch):
     monkeypatch.setattr(work_presets, "MAX_PRESETS", 1)
     config_dir = _probe(tmp_path, {"probe.notes": PRESET})
@@ -305,14 +316,16 @@ def test_a_file_path_that_leaves_the_add_on_is_refused(tmp_path):
         {"id": "second.b", "title": TITLE, "file": "link.yaml"},
         {"id": "second.c", "title": TITLE, "file": str(tmp_path / "outside.yaml")},
         {"id": "second.d", "title": TITLE},
+        {"id": "second.e", "title": TITLE, "file": "a\0b"},
     ]
 
     faults, _ = _faults(config_dir, "second", path, manifest)
 
-    assert len(faults) == 4
+    assert len(faults) == 5
     assert all("leaves the add-on directory" in fault for fault in faults[:2])
     assert "must be a path relative" in faults[2]
     assert "exactly id, title and file" in faults[3]
+    assert "'file' cannot be followed" in faults[4] or "file not found" in faults[4]
 
 
 # ── the render never fails ────────────────────────────────────────────────

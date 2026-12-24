@@ -119,7 +119,8 @@ def _preset(data: dict, allowed: frozenset[str], source: dict, extra: dict, orig
     except schema_check.SchemaError as exc:
         hint = " (put the number in quotes)" if exc.path == "/version" else ""
         raise _Invalid(f"{exc.path.lstrip('/') or 'preset'}: {exc.reason}{hint}") from None
-    except (TypeError, ValueError) as exc:  # such as half of a surrogate pair
+    # Half of a surrogate pair, or an alias that contains itself.
+    except (TypeError, ValueError, RecursionError) as exc:
         raise _Invalid(f"holds a value that has no JSON form: {exc}") from None
     return Preset({key: doc[key] for key in _ORDER if key in doc}, origin)
 
@@ -134,12 +135,15 @@ def _inside(addon_path: Path, reference: object) -> Path:
     after its symbolic links are followed)."""
     if not isinstance(reference, str) or not reference or Path(reference).is_absolute():
         raise _Invalid("'file' must be a path relative to the add-on directory")
-    root = addon_path.resolve()
-    path = (root / reference).resolve()
-    if not path.is_relative_to(root):
-        raise _Invalid(f"'file' leaves the add-on directory: {reference}")
-    if not path.is_file():
-        raise _Invalid(f"file not found: {reference}")
+    try:
+        root = addon_path.resolve()
+        path = (root / reference).resolve()
+        if not path.is_relative_to(root):
+            raise _Invalid(f"'file' leaves the add-on directory: {reference}")
+        if not path.is_file():
+            raise _Invalid(f"file not found: {reference}")
+    except (OSError, ValueError, RuntimeError) as exc:  # a NUL, a loop of links
+        raise _Invalid(f"'file' cannot be followed: {exc}") from None
     return path
 
 
