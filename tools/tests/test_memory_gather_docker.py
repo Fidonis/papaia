@@ -462,7 +462,7 @@ def test_a_word_or_two_ask_no_model(world):
 
 @pytest.mark.parametrize(("levels", "where"), [
     (("company", "team", "company"), "company"), (("team", "company", "company"), "company"),
-    (("team", "team", "company"), None)])
+    (("team", "team", "company"), "company"), (("team", "team", "team"), None)])
 def test_who_says_it_of_her_team_is_one_voice_among_the_others(world, levels, where):
     """Three persons of three teams."""
     says = {m: {**i, "level": level}

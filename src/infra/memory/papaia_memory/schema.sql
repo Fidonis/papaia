@@ -608,12 +608,14 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Whether these statements are enough for a team, or for the company (`p_team_id` NULL): so
--- many persons, and at least half of them said it of just that. Never below two persons.
+-- many persons, never below two. Persons of several teams say "we" for the company as well,
+-- so one of them who names the company is enough; for a team it takes half of its voices.
 CREATE FUNCTION memory.gather_enough(p_candidate uuid, p_said uuid[], p_team_id text,
                                      p_need integer, p_default boolean) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT count(*) >= greatest(2, p_need)
-       AND 2 * count(*) FILTER (WHERE (o.level = 'team') = (p_team_id IS NOT NULL)) >= count(*)
+       AND CASE WHEN p_team_id IS NULL THEN bool_or(o.level = 'company')
+                ELSE 2 * count(*) FILTER (WHERE o.level = 'team') >= count(*) END
       FROM memory.gather_counts(p_candidate, p_default) o
      WHERE (p_said IS NULL OR o.id = ANY (p_said))
        AND (p_team_id IS NULL OR p_team_id = ANY (o.teams))
