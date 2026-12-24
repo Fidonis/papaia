@@ -163,11 +163,18 @@ def test_a_workplace_without_the_commands_names_the_version_needed(config):
         _clear(config, docker, dry_run=True)
 
 
-def test_a_failed_clearing_says_to_run_it_again(config):
-    docker = FakeDocker(rc=1, stderr="papaia-work-bff history-clear: failed\n")
+@pytest.mark.parametrize(
+    "reason",
+    ["failed", "work-db is behind the erasure journal; let the core replay the journal first"],
+)
+def test_a_failed_or_refused_clearing_says_to_run_it_again(config, reason):
+    docker = FakeDocker(rc=1, stderr=f"papaia-work-bff history-clear: {reason}\n")
 
-    with pytest.raises(ClearHistoryError, match="history-clear: failed.*run the command again"):
+    with pytest.raises(ClearHistoryError, match="run the command again") as raised:
         _clear(config, docker)
+    assert reason in str(raised.value)
+    # A refusal deletes nothing: the message must not claim otherwise.
+    assert "deleted" not in str(raised.value)
     assert _rows(config) == []
 
 
@@ -274,7 +281,7 @@ def test_the_summary_has_the_form_of_the_librechat_command():
         "  files              2",
         "  tool call records  4",
     ]
-    assert "1 conversation(s) with an answer being written would be kept" in lines[5]
+    assert "1 conversation(s) in use (for example an answer being written) would be" in lines[5]
     assert lines[-1] == "Nothing was changed (dry run)."
     done = work_history.format_result({**COUNTS, "dry_run": False, "email": MAIL})
     assert done.startswith(f"Removed from {MAIL}'s history:\n")

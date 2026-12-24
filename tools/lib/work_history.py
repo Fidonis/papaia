@@ -211,8 +211,9 @@ def _run(
         raise ClearHistoryError(
             f"This version of the workplace cannot clear a history; it needs {SINCE} or later."
         )
+    # True after a refusal, which deleted nothing, as after a run that broke off.
     hint = (
-        " Part of the history may be deleted already; run the command again to delete the rest."
+        " Once the cause is fixed, run the command again; it goes on with what is left."
         if command == "history-clear"
         else ""
     )
@@ -319,7 +320,7 @@ def format_result(document: dict, *, before: str | None = None) -> str:
     skipped = int(document.get("skipped") or 0)
     if skipped:
         lines.append(
-            f"  {skipped} conversation(s) with an answer being written "
+            f"  {skipped} conversation(s) in use (for example an answer being written) "
             f"{'would be' if dry_run else 'were'} kept; run the command again for them."
         )
     if dry_run:
