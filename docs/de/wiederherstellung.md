@@ -161,7 +161,8 @@ höchstens 60 Minuten.
   des Anmeldedienstes, und ein Sicherungspunkt hält nicht fest, was das Journal dort enthielt.
   Deshalb zählt die Zeit: Angewendet werden alle gelöschten Konten und entzogenen Gruppen und
   jede Änderung seit dem Tag vor dem Sicherungspunkt, und alle Personen werden abgemeldet.
-  Konten, deren Kennwort oder direkt zugewiesene Rolle sich seitdem geändert hat, sind danach
+  Steht der Rückweg einer früheren Wiederherstellung noch aus, gilt die frühere der beiden
+  Zeiten. Konten, deren Kennwort oder direkt zugewiesene Rolle sich seitdem geändert hat, sind danach
   deaktiviert, auch Administratoren; `restore` sagt das vor der Bestätigung
   ([Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben), dort auf dem
   Knoten des Anmeldedienstes). Chat und Modell-Gateway werden dort nicht erneut bereinigt.

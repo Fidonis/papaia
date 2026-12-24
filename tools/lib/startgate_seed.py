@@ -361,6 +361,17 @@ def write_plan(config_dir: Path, plan: dict) -> None:
     os.replace(staged, path)
 
 
+def keep_plan(config_dir: Path, plan: dict) -> None:
+    """`write_plan` for the plan of a distributed restore, without narrowing a set-back that
+    is still pending: of the two times the earlier counts, and a plan that names none, a
+    damaged one included, goes back to the beginning of the journal."""
+    pending = read_plan(config_dir)
+    if pending is not None:
+        times = [host_restore._timestamp(p.get("since")) for p in (pending, plan)]
+        plan = {**plan, "since": "" if None in times else min(times).isoformat()}
+    write_plan(config_dir, plan)
+
+
 def read_plan(config_dir: Path) -> dict | None:
     """The pending plan; None when there is none. A file that does not read as one goes back
     to the beginning of the journal: a damaged plan is never no plan."""

@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -608,6 +608,40 @@ def test_a_state_that_cannot_be_written_keeps_the_platform_closed_until_a_start_
     lines = _lines(gated)
     assert _position(lines, "startgate-state put") < _position(lines, "compose-up")
     assert [e["seq"] for e in _rewound(gated)["pending"]] == [2, 3]
+    assert not _marker(gated).exists()
+
+
+def test_a_pending_set_back_outlives_the_configuration_directory_of_a_second_restore(
+    gated, monkeypatch, capsys
+):
+    """The first set-back is still due when the next restore replaces the directory that
+    records it: its earlier time counts, also after a run that failed half-way."""
+    config = gated["inst"].config
+    earlier = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+    startgate_seed.write_plan(
+        config, {**startgate_seed._plan("first", 0, []), "since": earlier})
+
+    assert cli.main(
+        ["--config-dir", str(config), "--repo-root", str(gated["inst"].repo),
+         "cluster-restore", "--plan", f"--backup-dir={gated['backup_dir']}",
+         f"--restore-point={gated['id']}"]
+    ) == 0
+    assert "for an earlier restore yet" in capsys.readouterr().out
+
+    replaced = [False, True]
+
+    def replace(*args) -> bool:
+        _marker(gated).unlink(missing_ok=True)
+        return replaced.pop(0)
+
+    monkeypatch.setattr(cluster_data, "_restore_config_dir", replace)
+    with pytest.raises(cluster.ClusterError, match="could not be restored"):
+        _restore(gated)
+    assert startgate_seed.read_plan(config)["since"] == earlier
+
+    assert _restore(gated) == (gated["id"], "ok")
+    # Also the password changed a month before the second restore point.
+    assert [e["seq"] for e in _rewound(gated)["pending"]] == [1, 2, 3]
     assert not _marker(gated).exists()
 
 

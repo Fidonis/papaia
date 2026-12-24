@@ -573,7 +573,9 @@ def startgate_notes(cluster: Cluster, artifacts: list[backup.Artifact]) -> list[
     name = _lifecycle_node(cluster)
     if name is None or not _has_identity_database(artifacts):
         return []
-    return [
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
+    notes = [
         "Keycloak's database is replaced. Before the platform opens, the start gate applies"
         " again what was deleted since the restore point, and every change since the day"
         " before it was taken, and signs everyone out.",
@@ -582,6 +584,12 @@ def startgate_notes(cluster: Cluster, artifacts: list[backup.Artifact]) -> list[
         " How to activate them again: docs/de/wiederherstellung.md, 'Konten nach dem Rückweg"
         f" freigeben', on node '{name}' (the account admin of the realm master stays usable).",
     ]
+    if (cluster.config_dir / startgate_seed.PLAN_FILE).is_file():
+        notes.append(
+            "The start gate has not been set back for an earlier restore yet. The earlier of the"
+            " two times counts, so accounts changed since that one are deactivated too."
+        )
+    return notes
 
 
 def _check_startgate_node(cluster: Cluster) -> None:
@@ -631,13 +639,46 @@ def _mark_startgate(cluster: Cluster, restore_id: str, manifest: dict) -> None:
     if _lifecycle_node(cluster) is None:
         return
     try:
-        startgate_seed.write_plan(
+        startgate_seed.keep_plan(
             cluster.config_dir, startgate_seed.since_plan(restore_id, manifest))
     except OSError as exc:
         raise ClusterError(
             f"what the start gate has to apply again cannot be recorded ({exc}); Keycloak's"
             " database was not replaced"
         ) from None
+
+
+def _pending_startgate(cluster: Cluster) -> dict | None:
+    """A set-back the start gate still has to make for an earlier restore. The file that
+    records it is replaced with the configuration directory."""
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
+    try:
+        return startgate_seed.read_plan(cluster.config_dir)
+    except OSError as exc:
+        raise ClusterError(
+            f"the pending set-back of the start gate cannot be read ({exc}); the configuration"
+            " directory was not replaced"
+        ) from None
+
+
+def _keep_startgate(cluster: Cluster, pending: dict, replaced: bool) -> None:
+    """Record the pending set-back in the replaced configuration directory again. Without it
+    the next start opens on the old state, so a failure ends the restore; after one that
+    failed already, it is only said."""
+    from . import startgate_seed
+
+    try:
+        startgate_seed.keep_plan(cluster.config_dir, pending)
+    except OSError as exc:
+        lost = (
+            f"the pending set-back of the start gate cannot be recorded again ({exc}). Before"
+            f" anything is started, create {cluster.config_dir / startgate_seed.PLAN_FILE}, with"
+            " any content: the start gate then applies its whole journal"
+        )
+        if replaced:
+            raise ClusterError(lost) from None
+        _say(f"WARNING: {lost}")
 
 
 def run_restore(
@@ -705,8 +746,12 @@ def run_restore(
             _say(f"  config dir {cluster.config_dir}")
             # Names uninstalled add-ons hold outlive the replacement (lib/addon_forget.py).
             held = addon_forget.held_before_restore(cluster.config_dir)
+            # So does a set-back the start gate still owes an earlier restore.
+            pending = _pending_startgate(cluster)
+            replaced = False
             try:
-                if not _restore_config_dir(cluster, snapshot, configdir.archive):
+                replaced = _restore_config_dir(cluster, snapshot, configdir.archive)
+                if not replaced:
                     raise ClusterError("the configuration directory could not be restored")
             finally:
                 # Also after a failure: the directory may be wiped already.
@@ -714,6 +759,8 @@ def run_restore(
                     addon_forget.merge_after_restore(cluster.config_dir, held)
                 except addon_forget.RESTORE_ERRORS as exc:
                     _say(f"WARNING: held add-on names are not merged: {exc}")
+                if pending is not None:
+                    _keep_startgate(cluster, pending, replaced)
             # What a gateway loaded is on the node, not in a restored record: a link file
             # that changed since the backup must still get a restart.
             nodes.forget_gateway_restarts(cluster.config_dir)

@@ -295,7 +295,8 @@ platform opens ([lifecycle](./lifecycle.md#core-start-gate)); the node's checkou
 this release, and state and journal are asked for before anything is touched. The restore
 points of a distributed installation do not record what the journal held, so the time decides:
 every deleted account and removed group, and every change since the day before the point was
-taken, is applied again. Accounts whose password or directly assigned role changed since then
+taken, is applied again. Where the set-back of an earlier restore is still pending, the earlier
+of the two times counts. Accounts whose password or directly assigned role changed since then
 are deactivated, which `restore` says before the confirmation; how to activate them again is in
 [Wiederherstellung](./de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben). Nothing of
 chat or model gateway is replayed (`person erase` does not run in a distributed installation).

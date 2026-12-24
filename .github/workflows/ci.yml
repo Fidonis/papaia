@@ -127,9 +127,11 @@ jobs:
         # 263 s, live-network 212 s, unit 269 s. The unit shard grew since: 957 s of tests in
         # CI run 49911171609, which the old limit of 16 minutes cut off, hence 25; 1485 s in
         # CI run 50552278569, which passed and was cut off at 25 minutes, hence the cap of 30.
+        # cluster grew too: 575 s of tests in CI run 51630721938, and the limit of 16 minutes
+        # cut off CI run 51642174072 at 84 percent, hence 25.
         include:
           - shard: cluster
-            timeout: 16
+            timeout: 25
             subnets: 10.241.0.0/16
             compose: true
             haproxy: false

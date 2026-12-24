@@ -576,6 +576,36 @@ def test_a_damaged_plan_goes_back_to_the_beginning(tmp_path):
     assert (plan["seq"], plan["entries"]) == (0, [])
 
 
+def _timed_plan(restore_point: str, since: str) -> dict:
+    return {**startgate_seed._plan(restore_point, 0, []), "since": since}
+
+
+@pytest.mark.parametrize(
+    ("pending", "new", "kept"),
+    [
+        ("2026-10-01T00:00:00+00:00", "2026-11-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00"),
+        ("2026-11-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00"),
+        # Compared as instants: the first is the earlier one, although it reads as the later.
+        ("2026-10-01T01:00:00+02:00", "2026-10-01T00:00:00+00:00", "2026-09-30T23:00:00+00:00"),
+        # No time means every entry, whichever of the two says it.
+        ("", "2026-10-01T00:00:00+00:00", ""),
+        ("2026-10-01T00:00:00+00:00", "", ""),
+    ],
+)
+def test_a_pending_plan_is_not_narrowed_by_the_next_one(tmp_path, pending, new, kept):
+    startgate_seed.keep_plan(tmp_path, _timed_plan("first", pending))
+    assert startgate_seed.read_plan(tmp_path)["since"] == pending
+    startgate_seed.keep_plan(tmp_path, _timed_plan("second", new))
+    plan = startgate_seed.read_plan(tmp_path)
+    assert (plan["restore_point"], plan["since"]) == ("second", kept)
+
+
+def test_a_damaged_pending_plan_stays_one_that_goes_back_to_the_beginning(tmp_path):
+    (tmp_path / startgate_seed.PLAN_FILE).write_text("{", encoding="utf-8")
+    startgate_seed.keep_plan(tmp_path, _timed_plan("second", "2026-10-01T00:00:00+00:00"))
+    assert startgate_seed.read_plan(tmp_path)["since"] == ""
+
+
 def test_a_restore_cut_off_after_keycloaks_database_leaves_the_plan(tmp_path, installation):
     host._backup(tmp_path, installation)
     _entry(installation)
