@@ -22,6 +22,7 @@ from lib import (
     envtree,
     keycloak_role_sync,
     model_gateway,
+    rag_network,
     render_core,
     resolve,
     secrets,
@@ -33,8 +34,10 @@ RAG_SERVICES = {
     "qdrant", "qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-init",
     "qdrant-ingest-docling", "qdrant-mcp-tls",
 }
-# The optional layout extractor runs with its own profile beside rag.
-OWN_PROFILE = {"qdrant-ingest-docling": ["rag-docling"]}
+# The optional layout extractor runs with its own profile beside rag; the Tika server is
+# the extraction service of the platform and runs for the workplace too (ADR 0050).
+OWN_PROFILE = {"qdrant-ingest-docling": ["rag-docling"], "qdrant-ingest-tika": ["rag", "work"]}
+OWN_MODULE = {"qdrant-ingest-tika": "papaia-extract"}
 
 # Variables docker compose takes from the root .env or the environment of the
 # process, not from the module's own .env.
@@ -72,20 +75,22 @@ def test_the_root_compose_includes_the_module_under_the_rag_profile():
 # documents and sit on the internal extraction network alone, with the ingester and the
 # search server (the text of a person's own documents, ADR 0048 decision 13) as their only
 # peers. The other services have no route out either (ADR 0048 decision 19): they sit on the
-# internal papaia-rag-net, which the generated override joins to their callers.
+# internal papaia-rag-net, which the generated override joins to their callers. The Tika
+# server sits on the workplace's extraction network and joins the one of this module by the
+# same override (ADR 0050).
 NETWORKS = {
     "qdrant": ["papaia-rag-net"],
     "qdrant-mcp": ["papaia-rag-net", "papaia-audit-ingest-net", "papaia-rag-extract-net"],
     "qdrant-mcp-tls": ["papaia-rag-net"],
     "qdrant-ingest": ["papaia-rag-net", "papaia-rag-extract-net"],
-    "qdrant-ingest-tika": ["papaia-rag-extract-net"],
+    "qdrant-ingest-tika": ["papaia-extract-net"],
     "qdrant-ingest-docling": ["papaia-rag-extract-net"],
 }
 
 
 def test_every_service_is_labelled_for_the_module_and_joins_its_networks():
     for name, service in _compose()["services"].items():
-        assert service["labels"]["de.fidonis.module"] == "papaia-rag", name
+        assert service["labels"]["de.fidonis.module"] == OWN_MODULE.get(name, "papaia-rag"), name
         assert service["labels"]["de.fidonis.role"], name
         if service.get("network_mode") == "none":
             assert name == "qdrant-ingest-init", name  # the one-shot job needs no network
@@ -94,14 +99,23 @@ def test_every_service_is_labelled_for_the_module_and_joins_its_networks():
         assert service["profiles"] == OWN_PROFILE.get(name, ["rag"]), name
 
 
-def test_the_extraction_network_is_internal_and_holds_only_its_callers_and_extractors():
+def _override_services(tmp_path: Path) -> dict:
+    config = tmp_path / "cfg"
+    config.mkdir()
+    (config / ".env").write_text("COMPOSE_PROFILES=rag,work\n", encoding="utf-8")
+    return rag_network.override(config, connect=False)["services"]
+
+
+def test_the_extraction_network_is_internal_and_holds_only_its_callers_and_extractors(tmp_path):
     compose = _compose()
     assert compose["networks"]["papaia-rag-extract-net"] == {
         "driver": "bridge", "internal": True,
     }
+    added = _override_services(tmp_path)
     members = {
         name for name, service in compose["services"].items()
         if "papaia-rag-extract-net" in (service.get("networks") or [])
+        or "papaia-rag-extract-net" in added.get(name, {}).get("networks", {})
     }
     callers = {"qdrant-ingest", "qdrant-mcp"}
     assert members == callers | {"qdrant-ingest-tika", "qdrant-ingest-docling"}
@@ -123,7 +137,7 @@ def test_the_search_server_extracts_personal_documents_through_tika_with_a_size_
         "QI_TIKA_URL"
     ]
     assert int(env["RBAC_EXTRACT_MAX_BYTES"]) == 20 * 1024 * 1024
-    assert tika["networks"] == ["papaia-rag-extract-net"]
+    assert tika["networks"] == ["papaia-extract-net"]
     assert "ports" not in server
 
 

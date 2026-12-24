@@ -274,7 +274,7 @@ def _bff_environment(tmp_path: Path, work_env: str) -> dict:
     (tmp_path / "root.env").write_text("", encoding="utf-8")
     (tmp_path / "compose.yml").write_text(
         "include:\n  - path: ./work/docker-compose.yml\n"
-        "networks:\n  papaia-net: {}\n  papaia-audit-ingest-net: {}\n",
+        "networks:\n  papaia-net: {}\n  papaia-audit-ingest-net: {}\n  papaia-extract-net: {}\n",
         encoding="utf-8",
     )
     clean = {k: v for k, v in os.environ.items() if not k.endswith("_DATA_CLASS")}

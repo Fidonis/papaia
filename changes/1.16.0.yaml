@@ -17,3 +17,16 @@ entries:
       is on. Where WORK_INPUT_DATA_CLASS is set, it stays in force for text and files. To
       keep the former behaviour, set WORK_TEXT_DATA_CLASS=professional_secret in
       $PAPAIA_CONFIG_DIR/infra/work/.env and run `papaia-ctl start`.
+  - id: core.work-document-extraction
+    kind: info
+    title: The workplace reads documents; the address pool needs one more block
+    explanation: >
+      From this release on, the profile work brings papaia-extract and the Apache Tika server,
+      also without the profile rag: an image of 2.1 GB, about 0.9 GB of memory at rest and up
+      to about 2 GB while scans are read. Their internal network papaia-extract-net takes one
+      more block of the address pool. Where PAPAIA_SUBNET_POOL is set and every block is
+      taken, for example a /20 pool with an add-on or an exit (SIEM, federation, external
+      model server), enlarge the pool BEFORE the upgrade (`papaia-ctl setup
+      --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`);
+      otherwise start refuses after the upgrade and names the number of networks needed.
+      `papaia-ctl doctor network` warns when no block is free.

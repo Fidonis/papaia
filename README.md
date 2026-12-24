@@ -2556,6 +2556,7 @@ raw values behind its summary in `details`.
 | `env_files` | The `.env` files of the core and of every active add-on, in `PAPAIA_CONFIG_DIR` and in the checkouts, and the folder `infra/keycloak`: they hold passwords and keys, and no container reads them (Compose passes the values as environment), so each file is 600 and the folder 700. | `fail` for a file or the folder the group or others may read or write, with `papaia-ctl start` (which narrows them) as the fix; `warn` for a file another account than the owner of its folder owns, which a run with sudo before 1.14.0 left to root (`sudo tools/papaia-ctl start` hands it back); `skip` on Windows |
 | `rag` | The [RAG system](#rag-system) while its profile is on ([docs/rag.md](docs/rag.md)): its text extractors (Tika) sit on internal networks only, so they cannot open a connection out of the host (read with `docker inspect` and `docker network inspect`), and the search server and the ingester call the model gateway with module keys of their own, not with its master key. | `fail` for an extractor on a network that is not internal, with `papaia-ctl start` as the fix; `warn` when the networks cannot be read and while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY` still holds the master key (`papaia-ctl start` replaces it); `skip` while the profile is off or runs on another node |
 | `rag_encryption` | With the `rag` profile on a Linux host: Docker's data root, where the volumes of Qdrant and the ingester lie, is on dm-crypt/LUKS (`lsblk` shows a `crypt` device below it) or on an encrypted ZFS dataset. | `warn` when it is neither; `skip` off Linux, when it cannot be told (Docker's data root or its device unreadable), while the profile is off or runs on another node |
+| `extract` | The [text extraction of the workplace](docs/extraction.md): `papaia-extract` and the Tika server it has parse the files run and are healthy (the health of `papaia-extract` covers that Tika answers), and both sit on internal networks only. | `fail` for a service without a container, stopped or unhealthy, and for one on a network that is not internal, with `papaia-ctl start` as the fix; `warn` while a service starts or its networks cannot be read; `skip` while the profile `work` is off or runs on another node |
 | `approvals` | The four-eyes rule `approvals.four_eyes` as the platform catalog publishes it (see [`settings`](#settings)): `on` or `off`, and whether it is the default, set, or fixed by security profile `kritis`. | `fail` for a malformed `overlay/platform/approvals.yaml` and for a stored `off` in profile `kritis` (the catalog states `on` all the same) |
 | `contact_point` | A contact point for users is set (`contact.name`, see [`settings`](#settings)); without one every module shows "Ansprechstelle nicht hinterlegt". | `warn` while none is set or while it is still the one `setup` derived (`Verwaltung von <domain>`), `fail` for a malformed `overlay/platform/branding.yaml` |
 
@@ -2666,8 +2667,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 56 core services; with every core profile on, the core's logs therefore
-stay below 2800 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 57 core services; with every core profile on, the core's logs therefore
+stay below 2850 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.
@@ -4685,7 +4686,7 @@ at most 90 days. The sidecar image of `backup` is pinned the same way.
 
 **Own images of the core.** Services that run code of this repository (`papaia-egress`,
 `papaia-lifecycle`, `papaia-audit`, `papaia-people`, `papaia-chat-relay`,
-`papaia-docker-gate`) run it from images built here, `ghcr.io/fidonis/papaia-<service>`, listed
+`papaia-docker-gate`, `papaia-extract`) run it from images built here, `ghcr.io/fidonis/papaia-<service>`, listed
 in [`compat/own-images.yaml`](compat/own-images.yaml) and pinned with the core `VERSION` as
 tag. `tools/build-images` builds them for linux/amd64 and linux/arm64 (reproducibly: the same
 inputs give the same digest), signs them, pins the digests and prints their entries for the

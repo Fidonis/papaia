@@ -1,0 +1,19 @@
+{
+  "text-recognizers": [{ "tesseract-ocr-parser": { "skipOcr": true } }],
+  "parse-context": { "text-recognizers": { "enabled": false } },
+  "pipes": { "numClients": 4 },
+  "presets": {
+    "workplace-probe": {
+      "pdf-parser": { "maxPages": 1000 },
+      "embedded-limits": { "maxDepth": 0 },
+      "timeout-limits": { "totalTaskTimeoutMillis": 60000, "progressTimeoutMillis": 30000 }
+    },
+    "workplace": {
+      "text-recognizers": { "enabled": true },
+      "tesseract-ocr-parser": { "skipOcr": false, "language": "deu+eng", "timeoutMillis": 60000 },
+      "pdf-parser": { "maxPages": 1000 },
+      "embedded-limits": { "maxDepth": 3, "maxCount": 100 },
+      "timeout-limits": { "totalTaskTimeoutMillis": 170000, "progressTimeoutMillis": 90000 }
+    }
+  }
+}
