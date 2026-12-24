@@ -4877,11 +4877,13 @@ def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[st
 
 
 # Services of the profile rag that need no route out of the host (docs/rag.md "Networks").
-RAG_SEALED = ("qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest")
+RAG_SEALED = (
+    "qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest", "qdrant-ingest-tls",
+)
 
 
 def _rag_route_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
-    """(failures, warnings, details): Qdrant, the search server, its bridge and the ingester
+    """(failures, warnings, details): Qdrant, the search server, the ingester and their bridges
     are on internal networks only, apart from what the operator chose (a direct route for
     the ingester, direct port access), and the catalog names no source the ingester cannot
     reach (lib/rag_network.py)."""
@@ -5035,7 +5037,7 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
             "the lowest route class of the chat's models: collections up to "
             f"{rendered} reach every model the chat offers"
         )
-    shown = rendered or computed
+    shown = rendered or rag_chat.SERVER_DEFAULT_CLASS
     if web and model_routes.rank(shown) > model_routes.rank("public"):
         warns.append(
             f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "

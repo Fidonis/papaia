@@ -17,6 +17,27 @@ entries:
       is on. Where WORK_INPUT_DATA_CLASS is set, it stays in force for text and files. To
       keep the former behaviour, set WORK_TEXT_DATA_CLASS=professional_secret in
       $PAPAIA_CONFIG_DIR/infra/work/.env and run `papaia-ctl start`.
+  - id: core.chat-web-rag-separation
+    kind: info
+    title: A new chat with the knowledge base starts without web search
+    applies_to:
+      profiles: [librechat-websearch]
+    explanation: >
+      While the chat's route class (header X-Papaia-Route-Class) is above public, model specs
+      that name the search server Qdrant, themselves or through chat.default_mcp_servers, get
+      no web search and no scraper from the installation defaults. A person can still switch
+      the web search on in a chat. A spec that sets `webSearch: true` or names FirecrawlMCP
+      keeps them, and `papaia-ctl doctor rag` reports the combination.
+  - id: core.person-knowledge-base
+    kind: info
+    title: Information and erasure requests cover the person's own documents
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      `papaia-ctl person export` holds the documents of the person's own collection of the
+      search server and `person erase` removes them, with the grants that name the person.
+      The erasure has no journal entry yet: after a restore of Qdrant from before an erasure,
+      run the erasure again.
   - id: core.work-document-extraction
     kind: info
     title: The workplace reads documents; the address pool needs one more block
@@ -56,3 +77,14 @@ entries:
       search engines. "papaia-ctl settings set work.web_search_default off" keeps web search
       off in new conversations; under security profile kritis it is off unless set. See
       docs/web-search.md.
+  - id: core.rag-ingest-tls
+    kind: info
+    title: The ingester's tool server is addressed over TLS
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      With the profile rag one more container runs, qdrant-ingest-tls, a TLS bridge in front of
+      the ingester. The platform catalog names the ingester's tool server as
+      https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
+      `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
+      platform CA. The chat keeps the plain address.

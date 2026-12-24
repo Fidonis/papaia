@@ -85,8 +85,8 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    Daten mit Aufbewahrungspflicht bzw. Löschsperre das Datum, bis zu dem sie bleiben. Ohne
    `--transfer-to` bleiben eigene Objekte mit dem Kennzeichen „Eigentümer nicht mehr aktiv“
    stehen; scheitert eine Übergabe, wird nichts gelöscht. Am Ende steht der Abgleich: Chat,
-   Modell-Gateway und Anmeldedienst werden erneut nach der Kennung, den Chat-Konten und der
-   Mail-Adresse der Person gefragt. „reconciliation: nothing of the person left in the places
+   Modell-Gateway, Wissensbasis (mit Profil `rag`) und Anmeldedienst werden erneut nach der
+   Kennung, den Chat-Konten und der Mail-Adresse der Person gefragt. „reconciliation: nothing of the person left in the places
    checked“ heißt ohne Fund an den abgefragten Stellen; jede Zeile „left“ nennt Ort und
    Anzahl (nie Inhalte) und macht den Antrag „teilweise“. Jede Zeile „not checked“ nennt
    eine Stelle, die der Abgleich nicht abfragt; dort können Daten der Person liegen (siehe
@@ -144,12 +144,14 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
   (Chat-Konto-Kennung): Rotation nach Größe, 5 × 10 MiB je Container, ohne Frist; sie
   verschwinden mit dem Container. Die Seite im Manager zum Bestätigen folgt.
 - Mit Profil `rag`: die eigene Sammlung der Person im Suchserver (`core:rag`,
-  `qdrant-personal`, ab qdrant-mcp-rbac 0.7.0). Auskunft und Löschung je Person decken sie
-  nicht ab: `export_personal_data` und `erase_personal_data` brauchen das Recht `global
-  manage` des Suchservers, das noch keine Identität des Kerns hat (Fidonis/papaia#864,
-  #866). Die Person liest und löscht ihre Dokumente selbst (`export_personal_documents`,
-  `delete_personal_document`); ein Administrator des Suchservers löscht sie anhand des
-  `sub` mit `erase_personal_data`. Das Löschen des Kontos entfernt sie nicht.
+  `qdrant-personal`, ab qdrant-mcp-rbac 0.7.0) ist enthalten (Kernpfad `knowledge-base`,
+  Fidonis/papaia#866). Die Auskunft enthält ihre Dokumente (Titel, Metadaten, Zeitpunkt,
+  zusammengesetzter Text) und die Freigaben, die sie als `user:<sub>` nennen. Die Löschung
+  entfernt die Sammlung samt Eintrag in der Meta-Sammlung und diese Freigaben, vor dem
+  Löschen des Kontos; als gelöscht gemeldet wird das erst, wenn Qdrant davon nichts mehr
+  enthält. Sie steht noch nicht im Löschjournal: Wird Qdrant aus einer
+  Sicherung von vor der Löschung wiederhergestellt, sind die Dokumente wieder da, und die
+  Löschung muss erneut laufen. Die Ausgabe sagt das in einer `note`-Zeile.
 - Mit Profil `rag`: Dokumente geteilter Sammlungen, deren Freigabe die Person in
   `acl_users` nennt (`qdrant-shared`). Sie gehören zur Quelle, die der Ingester liest, und
   werden genannt, nicht gelöscht; die Freigabe endet mit dem Konto.
