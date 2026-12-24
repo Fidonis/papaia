@@ -146,6 +146,18 @@ def test_an_install_with_a_preset_that_does_not_pass_changes_nothing(
 # ── ids and tools across the installation ─────────────────────────────────
 
 
+@pytest.fixture
+def core_tool(tmp_path: Path, monkeypatch) -> str:
+    """A core profile `probe-core` that declares the MCP entry `probe-core.echo`."""
+    directory = tmp_path / "core-probe"
+    directory.mkdir()
+    section = yaml.safe_load((FIXTURES / "addon-probe" / "papaia-app.yaml").read_text())["exposes"]
+    section[0].update(id="probe-core.echo", audience="mcp-probe-core")
+    (directory / "exposes.yaml").write_text(yaml.safe_dump({"exposes": section}))
+    monkeypatch.setitem(catalog.CORE_PROFILES, "probe-core", str(directory))
+    return "probe-core.echo"
+
+
 def _second_addon(tmp_path: Path, presets: dict[str, dict]) -> tuple[Path, dict]:
     path = tmp_path / "second"
     shutil.copytree(FIXTURES / "addon-probe", path)
@@ -188,16 +200,16 @@ def test_an_add_on_that_uses_an_id_twice_is_refused(tmp_path):
     assert len(faults) == 1 and "id 'second.notes' is already used" in faults[0]
 
 
-def test_tools_of_the_own_an_installed_and_a_core_entry_are_accepted(tmp_path):
+def test_tools_of_an_installed_and_a_core_entry_are_accepted(tmp_path, core_tool):
     config_dir = _probe(tmp_path, {})
     path, manifest = _second_addon(
-        tmp_path, {"second.notes": {**PRESET, "tools": ["probe.echo", "firecrawl"]}}
+        tmp_path, {"second.notes": {**PRESET, "tools": ["probe.echo", core_tool]}}
     )
 
     faults, notes = _faults(config_dir, "second", path, manifest)
 
     assert faults == []
-    assert len(notes) == 1 and "hidden until the profile 'firecrawl' is on" in notes[0]
+    assert len(notes) == 1 and "hidden until the profile 'probe-core' is on" in notes[0]
 
 
 def test_an_upgrade_to_a_version_with_an_unknown_tool_is_refused(tmp_path, capsys):
@@ -323,11 +335,11 @@ def test_a_tool_that_goes_away_hides_the_preset_until_it_returns(tmp_path, caplo
     assert _ids(config_dir) == ["operator.notes"]
 
 
-def test_a_core_tool_needs_its_profile(tmp_path):
+def test_a_core_tool_needs_its_profile(tmp_path, core_tool):
     off = _install(tmp_path / "off", "", [])
-    on = _install(tmp_path / "on", "firecrawl", [])
+    on = _install(tmp_path / "on", "probe-core", [])
     for config_dir in (off, on):
-        _operator(config_dir, "web.yaml", tools=["firecrawl"])
+        _operator(config_dir, "web.yaml", tools=[core_tool])
 
     assert len(work_presets.render(off, REPO)) == 1
     assert work_presets.render(on, REPO) == []
@@ -360,7 +372,7 @@ def test_an_unchanged_file_is_not_written_again_and_each_write_is_audited(tmp_pa
         json.loads(line)
         for line in (config_dir / "audit" / "outbox" / "papaia-ctl.jsonl").read_text().splitlines()
     ]
-    assert [(r["operation"], r["target"]["id"]) for r in rows] == [
+    assert [(r["operation"], r["object_ref"]["id"]) for r in rows] == [
         ("catalog.presets_write", "platform/presets.json")
     ]
 
