@@ -40,6 +40,7 @@ from . import (
     envtree,
     erasure_journal,
     events,
+    exposes,
     gen_override,
     images,
     keycloak_admin_path,
@@ -471,6 +472,26 @@ def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
     return _paperless_gate_missing(name, addon_path) or _bom_withholds(
         name, repo_root, anchored
     )
+
+
+def _widgets_refuse(name: str, addon_path: Path) -> bool:
+    """Refuse a version that declares a widget no start page may offer. Only for a version
+    that is put in place anew (`addon install` of a new directory, `addon upgrade`): one
+    already registered keeps running and the catalog leaves the widget out. Not for
+    `addon rollback`, which returns to a version an earlier release accepted. A manifest
+    that cannot be read or whose section does not pass is left to the checks that say so."""
+    manifest, _ = deployment.load_addon_manifest(addon_path)
+    section = None if manifest is None else manifest.get("exposes")
+    if section is None:
+        return False
+    try:
+        exposes.check(section, name)
+    except exposes.ExposesError:
+        return False
+    faults = exposes.widget_faults(section)
+    for fault in faults.values():
+        print(f"ERROR: addon '{name}': {fault}", file=sys.stderr)
+    return bool(faults)
 
 
 def _data_refusal(
@@ -941,6 +962,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             return 2
 
     if _gate_refuses(name, addon_path, repo_root, _anchored(args)):
+        return 2
+    if (existing is None or addon_path != registered_at.resolve()) and _widgets_refuse(
+        name, addon_path
+    ):
         return 2
 
     node = getattr(args, "node", None)
@@ -1584,6 +1609,8 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
     if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args)):
+        return None
+    if _widgets_refuse(args.name, candidate.new_path):
         return None
     return deployed, candidate
 

@@ -208,6 +208,21 @@ def test_install_with_the_manifest_name_is_unchanged_and_silent(repo_root, confi
     assert "is the manifest of" not in err and "registered under a name" not in err
 
 
+def test_only_a_version_put_in_place_anew_is_checked_for_its_widgets(
+    repo_root, config_dir, monkeypatch
+):
+    """An add-on already registered from this directory keeps installing when a widget of it
+    can no longer be offered (Fidonis/papaia#938)."""
+    _setup(repo_root, config_dir)
+    asked: list[str] = []
+    monkeypatch.setattr(cli_addon, "_widgets_refuse", lambda name, _: asked.append(name) or False)
+
+    assert cmd_addon_install(_install_args(config_dir, repo_root)) == 0
+    assert asked == ["paperless"]
+    assert cmd_addon_install(_install_args(config_dir, repo_root)) == 0
+    assert asked == ["paperless"]
+
+
 def test_install_of_an_entry_under_another_name_warns_and_keeps_one_bundle(
     repo_root, config_dir, capsys
 ):

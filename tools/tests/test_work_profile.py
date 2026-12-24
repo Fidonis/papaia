@@ -17,6 +17,9 @@ import argparse
 import hashlib
 import json
 import logging
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -53,6 +56,7 @@ WORK_SETTINGS = WORK_COMPOSE.with_name("personal-settings.yaml")
 ME_COMPOSE = REAL_REPO / "src" / "infra" / "me" / "docker-compose.yml"
 URL = "https://work.papaia.test"
 BACKCHANNEL = "http://papaia-work-bff:8000/auth/backchannel-logout"
+REQUIRE_COMPOSE = os.environ.get("PAPAIA_REQUIRE_GOLDEN_COMPOSE") == "1"
 
 
 # ── the profile ──────────────────────────────────────────────────────────────
@@ -253,6 +257,59 @@ def test_a_new_key_restarts_the_workplace_service(tmp_path, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff" in out
     assert "MODEL_KEY_CHANGED=papaia-work" not in out
+
+
+def _bff_environment(tmp_path: Path, work_env: str) -> dict:
+    """The environment of papaia-work-bff as `docker compose config` resolves it with
+    `work_env` as infra/work/.env: through `include:`, as in the core's compose file."""
+    if shutil.which("docker") is None or subprocess.run(
+        ["docker", "compose", "version"], capture_output=True, check=False
+    ).returncode != 0:
+        if REQUIRE_COMPOSE:
+            pytest.fail("PAPAIA_REQUIRE_GOLDEN_COMPOSE is set but Docker Compose is missing")
+        pytest.skip("docker compose is not available")
+    (tmp_path / "work").mkdir()
+    shutil.copy(WORK_COMPOSE, tmp_path / "work" / "docker-compose.yml")
+    (tmp_path / "work" / ".env").write_text(work_env, encoding="utf-8")
+    (tmp_path / "root.env").write_text("", encoding="utf-8")
+    (tmp_path / "compose.yml").write_text(
+        "include:\n  - path: ./work/docker-compose.yml\n"
+        "networks:\n  papaia-net: {}\n  papaia-audit-ingest-net: {}\n",
+        encoding="utf-8",
+    )
+    clean = {k: v for k, v in os.environ.items() if not k.endswith("_DATA_CLASS")}
+    done = subprocess.run(
+        ["docker", "compose", "-p", "work-settings", "-f", str(tmp_path / "compose.yml"),
+         "--env-file", str(tmp_path / "root.env"), "--profile", "work",
+         "config", "--format", "json"],
+        capture_output=True, text=True, timeout=120, check=False, env=clean,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)["services"]["papaia-work-bff"]["environment"]
+
+
+HIGHEST = "professional_secret"
+
+
+@pytest.mark.parametrize(
+    ("work_env", "text", "file", "single"),
+    [
+        ("", "internal", HIGHEST, HIGHEST),
+        ("WORK_INPUT_DATA_CLASS=personal\n", "personal", "personal", "personal"),
+        ("WORK_INPUT_DATA_CLASS=personal\nWORK_TEXT_DATA_CLASS=public\n",
+         "public", "personal", "personal"),
+        ("WORK_INPUT_DATA_CLASS=\nWORK_FILE_DATA_CLASS=confidential\n",
+         "internal", "confidential", HIGHEST),
+    ],
+)
+def test_the_backend_gets_the_data_classes(tmp_path, work_env, text, file, single):
+    environment = _bff_environment(tmp_path, work_env)
+
+    assert environment["WORK_TEXT_DATA_CLASS"] == text
+    assert environment["WORK_FILE_DATA_CLASS"] == file
+    # The only one a workplace before 0.6.0 reads: never empty, and what the operator set.
+    assert environment["WORK_INPUT_DATA_CLASS"] == single
+    assert environment["WORK_MAIL_DATA_CLASS"] == HIGHEST
 
 
 def test_the_compose_file_reads_the_key_the_sync_writes():
