@@ -43,6 +43,11 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Page numbers for documents and an embedding model for the workplace.** `papaia-extract`
+  answers `page_offsets` for a PDF, where its pages lie in the text, and the key of the
+  workplace holds `papaia-embed` where the gateway has that route. papaia-work 0.6.0 uses both
+  to search long attached files and to name file and page; `WORK_FILE_SEARCH=off` switches the
+  search off ([papaia-work#74](https://github.com/Fidonis/papaia-work/issues/74)).
 - **The knowledge base in a person's information and erasure request.** With the profile
   `rag`, `papaia-ctl person export` holds the documents of the person's own collection of the
   search server and the grants that name the person, and `person erase` removes the

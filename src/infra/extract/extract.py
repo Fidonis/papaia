@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import html.parser
 import http.client
 import http.server
 import io
@@ -253,6 +254,64 @@ class Engine:
             connection.close()
 
 
+# ── the pages of a PDF ───────────────────────────────────────────────────────
+
+
+class _Body(html.parser.HTMLParser):
+    """The text in the body of Tika's XHTML of a PDF, and where its pages lie in it: the engine
+    puts one `<div class="page">` per page into the body, also for an empty one. What follows
+    the last of them (outline, form values, attached files) is on no page."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.starts: list[int] = []
+        self.end = 0  # of the last page
+        self.seen = False
+        self._length = 0
+        self._depth: int | None = None  # of the open elements below the body
+        self._page = False  # inside a page
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._depth is None:
+            if tag == "body":
+                self._depth, self.seen = 0, True
+            return
+        if self._depth == 0 and tag == "div" and ("class", "page") in attrs:
+            self.starts.append(self._length)
+            self._page = True
+        self._depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "body":
+            self._depth = None
+        elif self._depth:
+            self._depth -= 1
+            if self._depth == 0 and self._page:
+                self.end, self._page = self._length, False
+
+    def handle_data(self, data: str) -> None:
+        if self._depth is not None:
+            self.parts.append(data)
+            self._length += len(data)
+
+
+def pdf_text(content: str) -> tuple[str, list[int]]:
+    """The text of a PDF without markup, and the offsets of its pages in it: where each one
+    starts and, last, where the last one ends."""
+    body = _Body()
+    body.feed(content)
+    body.close()
+    if not body.seen:
+        return content.strip(), []
+    whole = "".join(body.parts)
+    text = whole.strip()
+    # What the strip took at the start moves every page.
+    lead = len(whole) - len(whole.lstrip())
+    offsets = [*body.starts, body.end] if body.starts else []
+    return text, [min(max(offset - lead, 0), len(text)) for offset in offsets]
+
+
 # ── one file ─────────────────────────────────────────────────────────────────
 
 
@@ -402,12 +461,13 @@ def plain_text(data: bytes, content_type: str) -> str | None:
 
 
 def _answer(media: str, text: str, *, form: str, pages: int | None, ocr_pages: int,
-            cut: bool = False) -> dict:
+            cut: bool = False, page_offsets: list[int] | None = None) -> dict:
     return {
         "media_type": media,
         "format": form,
         "text": text[:MAX_CHARS],
         "pages": pages,
+        "page_offsets": page_offsets and [min(offset, MAX_CHARS) for offset in page_offsets],
         "ocr_pages": ocr_pages,
         "truncated": cut or len(text) > MAX_CHARS,
     }
@@ -486,19 +546,25 @@ def extract(engine: Engine, limits: Limits, data: bytes, deadline: float) -> dic
 
     # Markdown keeps the tables of office files; elsewhere it would only escape the text.
     form = "markdown" if media in OFFICE else "plain"
-    metadata = engine.parse(EXTRACT, "md" if form == "markdown" else "text", data, deadline)
+    # XHTML for a PDF: its body holds the text of the plain handler, divided into pages.
+    handler = "xml" if media == PDF else "md" if form == "markdown" else "text"
+    metadata = engine.parse(EXTRACT, handler, data, deadline)
     failure = parse_failure(metadata)
     if failure is not None:
         raise failure
-    text = str(_first(metadata.get("tk:content")) or "").strip()
-    title = str(_first(metadata.get("dc:title")) or "").strip()
-    if media == PDF and title and text.partition("\n")[0].strip() == title:
-        # The plain handler puts the title of the file's metadata before the text.
-        text = text.partition("\n")[2].strip()
+    content = str(_first(metadata.get("tk:content")) or "")
+    page_offsets = None
+    if media == PDF:
+        text, offsets = pdf_text(content)
+        # Only where every page is accounted for does a position say which page it is on.
+        page_offsets = offsets if len(offsets) == pages + 1 else None
+    else:
+        text = content.strip()
     cut = "tk:rendering:failed-page" in metadata or any(
         key.endswith("limit-reached") for key in metadata)
     ocr_pages = (_number(metadata, "pdf:ocr-page-count") or 0) if media == PDF else pictures
-    return _answer(media, text, form=form, pages=pages, ocr_pages=ocr_pages, cut=cut)
+    return _answer(media, text, form=form, pages=pages, ocr_pages=ocr_pages, cut=cut,
+                   page_offsets=page_offsets)
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────

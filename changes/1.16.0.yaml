@@ -51,6 +51,20 @@ entries:
       --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`);
       otherwise start refuses after the upgrade and names the number of networks needed.
       `papaia-ctl doctor network` warns when no block is free.
+  - id: core.work-file-search
+    kind: info
+    title: The workplace searches attached files
+    applies_to:
+      profiles: [work]
+    explanation: >
+      From papaia-work 0.6.0 on, long and many attached files are searched instead of cut off,
+      in existing conversations too; WORK_FILE_SEARCH=off in $PAPAIA_CONFIG_DIR/infra/work/.env
+      switches that off. The search goes by words, and by meaning where the gateway has the
+      route papaia-embed (profile rag) and that route takes the class of files
+      (WORK_FILE_DATA_CLASS, default professional_secret). A route of papaia-embed below it
+      gets no request, and `papaia-ctl start` and `doctor model_gateway_classes` now name it,
+      also where papaia-chat and papaia-structured already have that class: give the route
+      the class in the overlay of the gateway, only for a model that may receive such data.
   - id: core.rag-ingest-tls
     kind: info
     title: The ingester's tool server is addressed over TLS

@@ -35,6 +35,7 @@ from lib import (
     ingress,
     me_area,
     model_gateway,
+    model_routes,
     modules,
     resolve,
     sign_in,
@@ -233,6 +234,33 @@ def test_the_workplace_gets_a_key_of_its_own_for_its_needs(tmp_path):
     assert "PAPAIA_MODEL_KEY" not in env
     # A second start finds the key valid and changes nothing.
     assert model_gateway.sync(config_dir, REAL_REPO, gateway) == ([], [])
+
+
+@pytest.mark.parametrize(("models", "embeds"), [
+    ([{"model_name": "papaia-chat"}], False),
+    ([{"model_name": "papaia-chat"}, {"model_name": "papaia-embed"}], True),
+    # Another embedding model under another name is not the one the workplace asks for.
+    ([{"model_name": "local-embed", "model_info": {"mode": "embedding"}}], False),
+], ids=["no embedding route", "papaia-embed", "another name"])
+def test_the_workplace_needs_the_embedding_model_only_where_it_has_a_route(
+    tmp_path, models, embeds
+):
+    config_dir = _key_config(tmp_path, "litellm,work")
+    rendered = config_dir / model_routes.LITELLM_CONFIG
+    rendered.parent.mkdir(parents=True, exist_ok=True)
+    models = [{**m, "litellm_params": {"model": "hosted_vllm/x"}} for m in models]
+    rendered.write_text(yaml.safe_dump({"model_list": models}), encoding="utf-8")
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    expected = ["papaia-chat", "papaia-embed", "papaia-structured"] if embeds else [
+        "papaia-chat", "papaia-structured"]
+    assert row["models"] == expected
+    aliases, judged, _ = model_gateway.core_module_judged(config_dir, REAL_REPO, "papaia-work")
+    assert sorted(aliases) == expected
+    assert set(judged.values()) == {"professional_secret"}
 
 
 def test_the_key_goes_with_the_profile(tmp_path):

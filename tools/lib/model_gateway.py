@@ -130,6 +130,12 @@ ALIASES: dict[str, str] = {
 }
 EMBED_ALIAS = "papaia-embed"
 RERANK_ALIAS = "papaia-rerank"
+# A need of a core module's exposes.yaml that it runs without: module -> alias. It counts
+# only while the rendered gateway configuration has an embedding route of that name. The
+# workplace searches attached files by words where there is none (Fidonis/papaia-work#74),
+# and a need without a route would make `start` and `doctor` report it on every
+# installation without an embedding model.
+OPTIONAL_EMBEDDING_NEEDS: dict[str, str] = {"papaia-work": EMBED_ALIAS}
 
 # The shipped default models (E-32) and where LocalAI downloads them. Each has a model
 # description in src/ai/localai/models/ whose `parameters.model` is the file name.
@@ -1172,6 +1178,30 @@ def core_manifest(repo_root: Path, directory: str) -> dict:
     return {"exposes": doc["exposes"]}
 
 
+def _without_unrouted(config_dir: Path | None, module: str, manifest: dict) -> dict:
+    """`manifest` without the module's optional need (OPTIONAL_EMBEDDING_NEEDS) where no
+    configuration is given or the rendered one has no embedding route of that name."""
+    optional = OPTIONAL_EMBEDDING_NEEDS.get(module)
+    if optional is None:
+        return manifest
+    if config_dir is not None and (Path(config_dir) / model_routes.LITELLM_CONFIG).is_file():
+        try:
+            config = model_routes.load_rendered(Path(config_dir))
+            if optional in model_routes.embedding_aliases(config):
+                return manifest
+        except model_routes.ModelRoutesError as exc:
+            raise ModelGatewayError(str(exc)) from None
+    exposes = manifest["exposes"]
+    for entry in exposes if isinstance(exposes, list) else []:
+        models = entry.get("models") if isinstance(entry, dict) else None
+        if isinstance(models, dict) and isinstance(models.get("needs"), list):
+            models["needs"] = [
+                need for need in models["needs"]
+                if not (isinstance(need, dict) and need.get("alias") == optional)
+            ]
+    return manifest
+
+
 def names_request_class(repo_root: Path, module: str) -> bool:
     """Whether the pinned release of a module of ROUTE_NEEDS names the class of each request
     (CLASS_HEADER_RELEASES)."""
@@ -1181,14 +1211,16 @@ def names_request_class(repo_root: Path, module: str) -> bool:
 
 def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
                       judged: bool = False) -> dict:
-    """The model needs of a core module in the form of a manifest: its exposes.yaml, or for a
-    module of ROUTE_NEEDS one need per route of the rendered gateway configuration that
+    """The model needs of a core module in the form of a manifest: its exposes.yaml (without
+    an optional need that has no route, OPTIONAL_EMBEDDING_NEEDS), or for a module of
+    ROUTE_NEEDS one need per route of the rendered gateway configuration that
     offers the feature, with the declared class. Without a rendered configuration such a
     module needs nothing yet. A module that names the class of each request declares the
     top of the scale (CLASS_HEADER_RELEASES); `judged` gives the class it is judged by in
     the warnings instead."""
     if module not in ROUTE_NEEDS:
-        return core_manifest(Path(repo_root), CORE_MODULES[module][1])
+        manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+        return _without_unrouted(config_dir, module, manifest)
     feature, declared = ROUTE_NEEDS[module]
     path = Path(config_dir) / model_routes.LITELLM_CONFIG
     if not path.is_file():
@@ -1275,6 +1307,7 @@ def core_module_needs(repo_root: Path, module: str, config_dir: Path | None = No
     when its exposes.yaml cannot be read or declares a malformed need."""
     if config_dir is None:
         manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+        manifest = _without_unrouted(None, module, manifest)
     else:
         manifest = core_manifest_for(config_dir, Path(repo_root), module)
     return module_aliases(manifest), module_need_classes(manifest)
