@@ -30,3 +30,14 @@ entries:
       --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`);
       otherwise start refuses after the upgrade and names the number of networks needed.
       `papaia-ctl doctor network` warns when no block is free.
+  - id: core.rag-ingest-tls
+    kind: info
+    title: The ingester's tool server is addressed over TLS
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      With the profile rag one more container runs, qdrant-ingest-tls, a TLS bridge in front of
+      the ingester. The platform catalog names the ingester's tool server as
+      https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
+      `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
+      platform CA. The chat keeps the plain address.

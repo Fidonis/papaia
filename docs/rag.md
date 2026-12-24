@@ -477,7 +477,9 @@ checks every token itself. The search server is unchanged.
 - **The ingester's tool server** gets the same bridge, `qdrant-ingest-tls` (Fidonis/papaia#868):
   `https://qdrant-ingest-tls:8443/mcp` in front of `qdrant-ingest:8300`, with a server
   certificate for that name (`src/ai/rag/pki.yaml`). The catalog entry `qdrant.ingest` names
-  it; the chat keeps `http://qdrant-ingest:8300/mcp` (`chat_servers._CHAT_ADDRESSES`). It joins
+  it; the chat keeps `http://qdrant-ingest:8300/mcp` (`chat_servers._CHAT_ADDRESSES`). It passes
+  the whole port through, not only `/mcp`: the ingester's REST API (`/v1`, its own static token)
+  and `/health` answer on the bridge too, on every network it joins. It joins
   Flow's `papaia-flow-p-link` while the pairing `flow-engine` -> `mcp-qdrant-ingest` counts.
   Renewal and placement as for `qdrant-mcp-tls`; Mein Bereich does not call the ingester.
 - **Distributed installations:** the bridge runs on the controller, like every service of the

@@ -52,6 +52,13 @@ based on merged pull requests; this file mirrors the published releases.
   English, within limits for size, pages and time, without keeping anything. The workplace's
   backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
   (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
+- **The ingester's tool server over TLS.** With the profile `rag`, `qdrant-ingest-tls` stands
+  in front of the ingester, and the catalog entry `qdrant.ingest` names
+  `https://qdrant-ingest-tls:8443/mcp` with a certificate of the platform PKI, as
+  `qdrant-mcp-tls` does for the search server. A pairing of `flow-engine` with
+  `mcp-qdrant-ingest` puts the bridge on papaia Flow's link network. The chat keeps the plain
+  address inside the stack (`docs/rag.md`, ADR 0048,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
 
 ### Changed
 
