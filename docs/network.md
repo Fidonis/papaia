@@ -171,7 +171,7 @@ tools/papaia-ctl start
   16 of them: /8 to /20 for blocks of /24, up to /24 for blocks of /28. The core networks
   take 15 of them, `papaia-extract-net` of the workplace a sixteenth, and the profile `rag`
   one more for `papaia-rag-extract-net` while it is on: a pool of 16 blocks holds neither
-  `rag` nor an add-on. The exits and the networks of add-ons need further blocks, so choose a pool of at least 32
+  `rag` nor an add-on nor an exit. The exits and the networks of add-ons need further blocks, so choose a pool of at least 32
   blocks (/19 for blocks of /24, /23 for blocks of /28). When the pool is too small, `setup`
   and `start` refuse and name both settings; `doctor network` warns once no block is left.
 - **The core networks** take the first blocks in a fixed order: `papaia-net` the first,

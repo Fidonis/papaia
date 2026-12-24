@@ -10,7 +10,7 @@ entries:
       also without the profile rag: an image of 2.1 GB, about 0.6 GB of memory at rest and up
       to about 2 GB while scans are read. Their internal network papaia-extract-net takes one
       more block of the address pool. Where PAPAIA_SUBNET_POOL is set and every block is taken,
-      for example a /20 pool with rag or with an add-on, enlarge the pool BEFORE the upgrade
+      for example a /20 pool with rag, an add-on or an exit (SIEM, federation, external model server), enlarge the pool BEFORE the upgrade
       (`papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`,
       `papaia-ctl start`); otherwise start refuses after the upgrade and names the number of
       networks needed. `papaia-ctl doctor network` warns when no block is free.

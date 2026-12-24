@@ -19,7 +19,7 @@ based on merged pull requests; this file mirrors the published releases.
   0.6 GB of memory at rest and up to about 2 GB while scans are read. Their internal network
   `papaia-extract-net` takes one more block of the address pool. An installation that sets
   `PAPAIA_SUBNET_POOL` and has no free block, such as one with a pool of 16 blocks (/20) and
-  `rag` or an add-on, enlarges the pool **before** the upgrade: `papaia-ctl setup
+  `rag`, an add-on or an exit (SIEM, federation, a model server outside the installation), enlarges the pool **before** the upgrade: `papaia-ctl setup
   --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`
   (`docs/network.md`); otherwise `start` refuses after the upgrade
   ([#924](https://github.com/Fidonis/papaia/issues/924)).

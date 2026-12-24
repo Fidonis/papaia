@@ -269,8 +269,8 @@ values mean the default; a value out of range stops the start of the service.
 | Variable | Purpose |
 |---|---|
 | `EXTRACT_MAX_BYTES` | Largest file in bytes (default 20971520, at most 104857600) |
-| `EXTRACT_MAX_PAGES` | Most pages of a PDF or a TIFF (default 500, at most 1000) |
-| `EXTRACT_MAX_OCR_PAGES` | Most pages without a text layer, which are read by OCR (default 50, at most 200) |
+| `EXTRACT_MAX_PAGES` | Most pages of a PDF (default 500, at most 1000) |
+| `EXTRACT_MAX_OCR_PAGES` | Most pages of a PDF that have to be read by OCR (scans), and most pages of a TIFF (default 50, at most 200) |
 
 The workplace receives the address as `WORK_EXTRACT_URL=http://papaia-extract:8000`, set in
 its compose file.

@@ -63,7 +63,7 @@ curl -sS --data-binary @scan.pdf http://papaia-extract:8000/v1/extract
 
 | Files | Handling |
 |---|---|
-| PDF | pages with a text layer are read from it; a page with fewer than 10 characters is rendered and read by OCR. Text inside pictures on a page that has a text layer is not read |
+| PDF | pages with a text layer are read from it; a page without one, or whose characters cannot be mapped to text, is rendered and read by OCR. Text inside pictures on a page that has a text layer is not read |
 | PNG, JPEG, TIFF, BMP, GIF | OCR. WebP is not taken |
 | Word, Excel, PowerPoint (also templates, slide shows and files with macros), ODF text, spreadsheet and presentation, RTF | Markdown. Pictures inside the file are read by OCR and appended under a heading with their name |
 | `doc`, `xls`, `ppt` | the same |
@@ -80,13 +80,19 @@ out as lines of text.
 |---|---|---|---|
 | Size of the file | 20 MiB | `EXTRACT_MAX_BYTES` (at most 100 MiB) | `413 file_too_large` |
 | Pages of a PDF | 500 | `EXTRACT_MAX_PAGES` (at most 1000) | `413 too_many_pages` |
-| Pages without text layer (PDF), pages of a TIFF | 50 | `EXTRACT_MAX_OCR_PAGES` (at most 200) | `413 too_many_scanned_pages` |
+| Pages read by OCR (PDF), pages of a TIFF | 50 | `EXTRACT_MAX_OCR_PAGES` (at most 200) | `413 too_many_scanned_pages` |
 | Pixels of a picture or TIFF page | 60,000,000 | fixed | `413 image_too_large` |
 | Unpacked size of an OOXML or ODF file | 200 MiB, 10,000 members | fixed | `413 content_too_large` |
 | Text of one answer | 2,000,000 characters | fixed | `200` with `truncated: true` |
 | Receiving the file | 60 s | fixed | connection closed |
 | Reading the file | 180 s | fixed | `504 timeout` |
 | Files in work at once | 2 | fixed | `429 busy` |
+
+The limit of pixels holds for a picture sent on its own and for a TIFF. It does not reach a
+picture inside an office file, which is read by OCR whatever its size: the time limit and the
+memory limit of the Tika container bound it. When a picture needs more memory than that, it
+adds no text to the answer and the kernel ends the process that read it; the service goes on,
+and the next file is read as usual.
 
 `GET /v1/limits` returns the values in force:
 
@@ -138,8 +144,9 @@ answer, else `503`.
   duration (`docker logs`).
 - The two parser processes of Tika are shared with the RAG system. While an ingestion run keeps
   both busy, a file of the workplace waits up to 60 seconds and then gets `429 busy`. Stopping
-  the profile `rag` alone (`papaia-ctl stop --profiles=rag`) also stops the Tika server until
-  the next `papaia-ctl start`; `papaia-extract` answers `503` meanwhile.
+  the profile `rag` or `work` alone (`papaia-ctl stop --profiles=rag`) also stops the Tika
+  server until the next `papaia-ctl start`; `papaia-extract` answers `503` meanwhile. Switching
+  `rag` off (`setup --no-rag`, then `start`) keeps it for the workplace.
 - Memory: Tika takes about 0.6 GB at rest and up to about 2 GB while it reads scans; its
   container is capped at `QI_TIKA_MEM_LIMIT` (6 GB). `papaia-extract` takes about 50 MB, up to
   400 MB with two files of 100 MiB, and is capped at 768 MB.

@@ -52,9 +52,6 @@ WORKERS = 2  # files in work at once, the parser processes of Tika
 MAX_CONNECTIONS = 32
 BUSY_RETRY_SECONDS = 5
 UNAVAILABLE_RETRY_SECONDS = 10
-# Tika reads a PDF page by OCR when its text layer has fewer characters than this (its
-# strategy AUTO). Such a page costs about a second, so their number has its own limit.
-SCANNED_BELOW_CHARS = 10
 
 # The presets of the engine (src/ai/rag/tika-config.json): a look without OCR and embedded
 # files, and the extraction with German and English OCR.
@@ -284,12 +281,16 @@ def check_archive(data: bytes) -> None:
     before anything unpacks it."""
     if not data.startswith(b"PK\x03\x04"):
         return
+    # zipfile builds an object for every entry of the directory as it opens the file, far
+    # larger than the entry: count the signature each entry starts with beforehand.
+    if data.count(b"PK\x01\x02") > MAX_MEMBERS:
+        raise _too_large_content()
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             members = archive.infolist()
     except (zipfile.BadZipFile, NotImplementedError, OSError, ValueError):
         raise _unreadable() from None
-    if len(members) > MAX_MEMBERS or sum(m.file_size for m in members) > MAX_EXPANDED_BYTES:
+    if sum(m.file_size for m in members) > MAX_EXPANDED_BYTES:
         raise _too_large_content()
 
 
@@ -368,19 +369,19 @@ def _check_pdf(metadata: dict, limits: Limits) -> int:
         raise Refusal(413, "too_many_pages",
                       f"the file has {pages} pages, at most {limits.max_pages} are taken",
                       limit=limits.max_pages)
-    per_page = metadata.get("pdf:chars-per-page") or []
-    per_page = per_page if isinstance(per_page, list) else [per_page]
-    scanned = sum(1 for c in per_page
-                  if str(c).isdigit() and int(str(c)) < SCANNED_BELOW_CHARS)
-    _check_ocr_pages(scanned, limits)
+    # The pages Tika reads by OCR, which it counts with OCR off too: those without a text
+    # layer and those whose characters have no Unicode meaning. Each costs about a second,
+    # so their number has a limit of its own. Without the count every page is taken for one.
+    scanned = _number(metadata, "pdf:ocr-page-count")
+    _check_ocr_pages(pages if scanned is None else scanned, limits)
     return pages
 
 
 def _check_ocr_pages(scanned: int, limits: Limits) -> None:
     if scanned > limits.max_ocr_pages:
         raise Refusal(413, "too_many_scanned_pages",
-                      f"the file has more than {limits.max_ocr_pages} pages that are only"
-                      " pictures", limit=limits.max_ocr_pages)
+                      f"the file has more than {limits.max_ocr_pages} pages that have to be"
+                      " read by OCR", limit=limits.max_ocr_pages)
 
 
 def _check_picture(media: str, metadata: dict, data: bytes, limits: Limits) -> int:

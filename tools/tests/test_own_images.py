@@ -54,6 +54,7 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
         "ghcr.io/fidonis/papaia-people",
         "ghcr.io/fidonis/papaia-chat-relay",
         "ghcr.io/fidonis/papaia-docker-gate",
+        "ghcr.io/fidonis/papaia-extract",
     }
     assert declared["ghcr.io/fidonis/papaia-egress"].services == ("papaia-egress",)
     assert declared["ghcr.io/fidonis/papaia-lifecycle"].services == (
@@ -69,6 +70,7 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
     assert declared["ghcr.io/fidonis/papaia-people"].services == ("papaia-people",)
     assert declared["ghcr.io/fidonis/papaia-chat-relay"].services == ("papaia-chat-relay",)
     assert declared["ghcr.io/fidonis/papaia-docker-gate"].services == ("papaia-docker-gate",)
+    assert declared["ghcr.io/fidonis/papaia-extract"].services == ("papaia-extract",)
     for image in declared.values():
         assert image.license == "MIT"
         assert image.license_class == "P"
@@ -156,6 +158,7 @@ DEBIAN_IMAGES = {
     "ghcr.io/fidonis/papaia-people",
     "ghcr.io/fidonis/papaia-chat-relay",
     "ghcr.io/fidonis/papaia-docker-gate",
+    "ghcr.io/fidonis/papaia-extract",
 }
 
 

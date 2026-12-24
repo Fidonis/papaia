@@ -58,7 +58,7 @@ no OCR engine.
    and answers `200`, answers `200` for an encrypted, damaged or timed-out file, has one limit
    of the request size for all callers, and no proxy can count pages. The gate looks at each
    file first with the preset `workplace-probe` (no OCR, no embedded files) and applies the
-   limits for size, pages, pages without a text layer, pixels and the unpacked size of a zip
+   limits for size, pages, pages read by OCR, pixels and the unpacked size of a zip
    container before anything is read with OCR. It takes two files at once, the number of
    parser processes, and answers `429` beyond.
 4. **One internal network** `papaia-extract-net` holds the workplace's backend, the gate and
@@ -88,6 +88,11 @@ no OCR engine.
   open connections to its HTTP port, and with `rag` on, also to the ingester and the search
   server. A second network would separate the gate's side from the backend's; the smallest
   address pool cannot hold it.
+- The gate's limit of pixels does not reach pictures inside office files: looking into every
+  container format would repeat the parser. Measured with embedded pictures of 0.9 and 4
+  gigapixels, two at once: the kernel ended processes in Tika's container, every request was
+  answered, nothing restarted and the next file was read as usual. Such a picture adds no
+  text. The ingester shares that container and its memory.
 - Tables of scans, pictures and PDFs arrive as lines of text. A layout engine for them would be
   a later decision; the gate's API does not name the engine.
 - The image is an upstream image: its scan findings are reported, not gated, and are the same

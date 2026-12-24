@@ -727,7 +727,7 @@ Fehlercodes: [docs/extraction.md](../../extraction.md), Entscheidung:
 - **Eigenes internes Netz** `papaia-extract-net` mit dem Backend des Arbeitsplatzes,
   `papaia-extract` und Tika: kein Weg nach außen, kein veröffentlichter Port, kein Modul darf
   den Dienst anbinden.
-- **Grenzen je Datei:** 20 MiB, 500 Seiten, davon 50 ohne Textebene (OCR), zwei Dateien
+- **Grenzen je Datei:** 20 MiB, 500 Seiten, davon 50 per OCR (Scans), zwei Dateien
   gleichzeitig. Die ersten drei stellt die Wurzel-`.env` ein (`EXTRACT_MAX_BYTES`,
   `EXTRACT_MAX_PAGES`, `EXTRACT_MAX_OCR_PAGES`). Nach der Antwort bleibt nichts gespeichert;
   Dateinamen und Inhalte werden nicht protokolliert.

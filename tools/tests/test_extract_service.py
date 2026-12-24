@@ -131,10 +131,9 @@ def code(answer: tuple[int, dict, dict]) -> tuple[int, str]:
     return answer[0], answer[1]["error"]["code"]
 
 
-def pdf_pages(chars: list[int], **extra: object) -> dict:
-    """The metadata of a PDF whose pages hold `chars` characters of text each."""
-    return {"Content-Type": PDF, "xmpTPg:NPages": str(len(chars)),
-            "pdf:chars-per-page": [str(c) for c in chars], **extra}
+def pdf_pages(total: int, ocr: int = 0) -> dict:
+    """The metadata of a PDF of `total` pages of which Tika reads `ocr` by OCR."""
+    return {"Content-Type": PDF, "xmpTPg:NPages": str(total), "pdf:ocr-page-count": str(ocr)}
 
 
 def tiff(sizes: list[tuple[int, int]], order: str = "<") -> bytes:
@@ -160,7 +159,7 @@ def archive(members: dict[str, bytes]) -> bytes:
 
 
 def test_a_pdf_is_looked_at_and_then_read_with_ocr(service, tika):
-    tika.probe = pdf_pages([700, 0])
+    tika.probe = pdf_pages(2, ocr=1)
     tika.full = {"Content-Type": PDF, "dc:title": "(anonymous)", "pdf:ocr-page-count": "1",
                  "tk:content": "(anonymous)\n\n\nJahresbericht\nÄnderungen an der Schließanlage\n"}
 
@@ -241,7 +240,7 @@ def test_a_utf_8_file_of_an_unknown_type_is_text(service, tika):
 
 
 def test_a_file_above_the_size_limit_is_refused_and_the_service_stays(service, tika):
-    tika.probe = pdf_pages([500])
+    tika.probe = pdf_pages(1)
 
     status, body, _ = service.post(b"x" * 4097)
 
@@ -268,8 +267,10 @@ def test_a_request_without_a_length_is_refused(service, headers, expected):
 @pytest.mark.parametrize(
     ("probe", "expected", "limit"),
     [
-        (pdf_pages([500] * 11), (413, "too_many_pages"), 10),
-        (pdf_pages([0, 5, 9, 9, 500]), (413, "too_many_scanned_pages"), 3),
+        (pdf_pages(11), (413, "too_many_pages"), 10),
+        (pdf_pages(5, ocr=4), (413, "too_many_scanned_pages"), 3),
+        # Without the count of pages read by OCR, each page is taken for one.
+        ({"Content-Type": PDF, "xmpTPg:NPages": "4"}, (413, "too_many_scanned_pages"), 3),
         ({"Content-Type": "image/png", "tiff:ImageWidth": "30000",
           "tiff:ImageLength": "30000"}, (413, "image_too_large"), ex.MAX_PIXELS),
     ],
@@ -285,7 +286,7 @@ def test_pages_and_pixels_have_limits(service, tika, probe, expected, limit):
 
 
 def test_a_pdf_within_the_scanned_page_limit_is_read(service, tika):
-    tika.probe = pdf_pages([0, 0, 9, 500, 500])
+    tika.probe = pdf_pages(5, ocr=3)
 
     assert service.post()[0] == 200
 
@@ -322,6 +323,14 @@ def test_a_container_that_unpacks_to_too_much_is_refused_first(
 
     assert code(service.post(archive(members))) == (413, "content_too_large")
     assert tika.calls == []
+
+
+def test_a_directory_of_many_entries_is_refused_before_it_is_read(service, tika, monkeypatch):
+    data = archive({f"m{index}": b"" for index in range(5)})
+    monkeypatch.setattr(ex, "MAX_MEMBERS", 4)
+    monkeypatch.setattr(ex.zipfile, "ZipFile", None)  # opening the file would fail
+
+    assert code(service.post(data)) == (413, "content_too_large")
 
 
 def test_a_broken_container_is_unreadable(service, tika):
@@ -373,7 +382,7 @@ def test_each_failure_of_the_parser_has_its_code(service, tika, probe, expected)
 
 
 def test_a_failure_of_the_reading_with_ocr_counts_as_well(service, tika):
-    tika.probe = pdf_pages([0])
+    tika.probe = pdf_pages(1, ocr=1)
     tika.full = {"Content-Type": PDF, FAILED: TIMED_OUT, "tk:content": "half of it"}
 
     assert code(service.post()) == (504, "timeout")
@@ -381,7 +390,7 @@ def test_a_failure_of_the_reading_with_ocr_counts_as_well(service, tika):
 
 def test_an_answer_of_the_parser_that_is_too_large_is_not_read(service, tika, monkeypatch):
     monkeypatch.setattr(ex, "MAX_ENGINE_BYTES", 10)
-    tika.probe = pdf_pages([500])
+    tika.probe = pdf_pages(1)
 
     assert code(service.post()) == (413, "content_too_large")
 
@@ -396,7 +405,7 @@ def test_an_answer_of_the_parser_that_is_too_large_is_not_read(service, tika, mo
 )
 def test_a_text_that_is_not_the_whole_file_says_so(service, tika, monkeypatch, extra):
     monkeypatch.setattr(ex, "MAX_CHARS", 10)
-    tika.probe = pdf_pages([500])
+    tika.probe = pdf_pages(1)
     tika.full = {"Content-Type": PDF, **extra}
 
     status, body, _ = service.post()
@@ -419,7 +428,7 @@ def test_a_third_file_waits_outside(service, tika):
     assert service.request("GET", "/healthz")[0] == 200
     for _ in range(ex.WORKERS):
         service.server.slots.release()
-    tika.probe = pdf_pages([500])
+    tika.probe = pdf_pages(1)
     assert service.post()[0] == 200
 
 
@@ -461,7 +470,7 @@ def test_the_limits_in_force_are_readable(service):
 
 
 def test_the_log_holds_neither_names_nor_content(service, tika, capsys):
-    tika.probe = pdf_pages([500])
+    tika.probe = pdf_pages(1)
     tika.full = {"Content-Type": PDF, "tk:content": "Gehaltsliste Anna"}
 
     service.request("POST", "/v1/extract?name=gehalt.pdf", b"Gehaltsliste",

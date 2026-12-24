@@ -64,7 +64,7 @@ tools/papaia-ctl start
   Die Netze des Kerns belegen 15 Blöcke, die Textextraktion des Arbeitsplatzes einen
   sechzehnten (`papaia-extract-net`) und das Profil `rag` einen weiteren
   (`papaia-rag-extract-net`), solange es an ist: ein Pool mit 16 Blöcken reicht weder für `rag`
-  noch für ein Modul. Für die Ausgänge und die Netze der Module
+  noch für ein Modul oder einen Ausgang. Für die Ausgänge und die Netze der Module
   braucht es mindestens 32 Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu
   klein, lehnen `setup` und `start` ab und nennen beide Einstellungen; `doctor network`
   warnt, sobald kein Block mehr frei ist.
