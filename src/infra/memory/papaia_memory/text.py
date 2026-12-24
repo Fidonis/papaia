@@ -32,6 +32,14 @@ _ASKED_RE = re.compile(
     r"(?:merke? (?:dir|es dir)|merken sie sich|notiere? dir|notieren sie sich|"
     r"speicher\w* (?:dir|bitte|das|dass)|vergiss|vergessen sie|"
     r"remember|memorize|keep in mind|forget))\b", re.IGNORECASE)
+# Words of others in a message: a line of a conversation or the head of a mail ("Miriam: ...",
+# "Von: ...", "Am ... schrieb ...:"), and a quotation of some length.
+_SPEAKER_RE = re.compile(r"\s*(?:[-*•]\s*)?(?:\[[^\]]{1,30}\]\s*)?[^\W\d_][\w .'-]{0,38}"
+                         r"(?:\s*\([^)]{1,20}\))?\s*:(?:\s|$)|.{0,120}\b(?:schrieb|wrote)\b.{0,80}:\s*$|"
+                         r"\s*-{3,}")
+_MARKS = "\"\u201c\u201d\u201e\u00ab\u00bb"
+_QUOTED_RE = re.compile(f"[{_MARKS}]([^{_MARKS}]*)(?:[{_MARKS}]|\\Z)")
+QUOTED = 20  # shorter is a name or a word
 _FENCE_RE = re.compile(r"^(```|~~~).*?(^\1|\Z)", re.MULTILINE | re.DOTALL)
 
 
@@ -70,6 +78,24 @@ def own_words(message: str) -> str:
     # must not free the rest of it.
     return "\n".join(x for x in text.split("\n")
                      if x.strip() and not x.lstrip().startswith(">")).strip()
+
+
+def without_others(own: str) -> str:
+    """The words of the person before the first ones that are not hers. What follows a line of a
+    conversation or the head of a mail may be anybody's, so all of it goes."""
+    lines = _QUOTED_RE.sub(
+        lambda m: " " if len(m[1]) >= QUOTED else m[0], own).split("\n")
+    for number, line in enumerate(lines):
+        # One line alone may be hers ("Bitte: ..."); the first of several is a pasted text.
+        if len(lines) > 1 and _SPEAKER_RE.match(line):
+            return "\n".join(lines[:number]).strip()
+    return "\n".join(lines).strip()
+
+
+def said_plainly(own: str) -> bool:
+    """A short message of one line without words of others: only this ends an entry without
+    asking the person."""
+    return len(own) <= MAX_ASKED and "\n" not in own and without_others(own) == own
 
 
 def asks_to_keep(own: str) -> bool:

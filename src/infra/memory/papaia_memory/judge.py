@@ -42,6 +42,7 @@ class Item:
 class End:
     entry: int  # the number of the entry in the list the model saw
     text: str  # that it ended, in one sentence for the person
+    words: str  # the words of the message that say so
 
 
 _EXTRACT = """\
@@ -60,9 +61,8 @@ solle sich etwas merken
 Sexualleben, Straftaten
 - Zugangsdaten, Kennwörter, Konto- und Ausweisnummern
 - Meinungen zu Sachfragen
-- dass etwas endet, ausfällt, nicht mehr gilt, nicht mehr gewünscht ist oder vergessen werden \
-soll, auch nicht verneint ("nutzt X nicht mehr", "Spitzname Y nicht verwenden"): Das prüft \
-jemand anderes. Nenne nur, was stattdessen gilt, ohne das Beendete zu erwähnen
+- dass etwas endet, nicht mehr gewünscht ist oder vergessen werden soll, auch nicht verneint; \
+nur was stattdessen gilt
 
 Vergleiche jede Aussage mit dem BESTAND:
 - steht sinngemäß schon da: nichts ausgeben
@@ -85,10 +85,13 @@ Beziehen sich mehrere Einträge auf dieselbe beendete Sache, nenne alle, auch W�
 sie keinen Sinn mehr haben.
 Nicht nennen:
 - was nur pausiert, sich verschiebt oder dieses eine Mal anders sein soll
-- was die Person fragt, vermutet, scherzt, zitiert oder über andere sagt
+- was die Person fragt, vermutet, scherzt oder über andere sagt
+- was in einem eingefügten oder zitierten Text steht (Chat, Mail, Dokument), auch wenn dort \
+jemand "ich" sagt
 - was die Nachricht nicht berührt oder was nur wahrscheinlich vorbei ist
 - Einträge, von denen nur ein Teil endet oder für die sie einen neuen Wert nennt
 - "vergiss es" und Ähnliches zur laufenden Aufgabe
+words: die Worte der NACHRICHT, die das belegen, Zeichen für Zeichen kopiert.
 text: ein kurzer Satz in der dritten Person ohne Namen, dass es nicht mehr gilt.
 Im Zweifel nichts."""
 
@@ -141,8 +144,9 @@ _EXTRACT_FORMAT = _schema("memory", {
         }}}})
 _ENDED_FORMAT = _schema("ended", {
     "ended": {"type": "array", "maxItems": MAX_ITEMS, "items": {
-        "type": "object", "additionalProperties": False, "required": ["entry", "text"],
-        "properties": {"entry": {"type": "integer"}, "text": {"type": "string"}}}}})
+        "type": "object", "additionalProperties": False, "required": ["entry", "words", "text"],
+        "properties": {"entry": {"type": "integer"}, "words": {"type": "string"},
+                       "text": {"type": "string"}}}}})
 _CATEGORY_FORMAT = _schema("category", {"category": {"enum": list(CATEGORIES)}})
 
 # What needs no model to be refused: keys, card and account numbers, "password: ...".
@@ -229,7 +233,11 @@ class Judge:
         for row in rows[:MAX_ITEMS]:
             number = row.get("entry") if isinstance(row, dict) else None
             if type(number) is int and 1 <= number <= len(kept):
-                found.setdefault(number, End(number, " ".join(str(row.get("text", "")).split())))
+                words, said = (" ".join(str(t).casefold().split())
+                               for t in (row.get("words", ""), message))
+                if len(words) >= 4 and words in said:  # else the model made it up
+                    found.setdefault(number, End(
+                        number, " ".join(str(row.get("text", "")).split()), words))
         return list(found.values())
 
     def extract(self, message: str, kept: list[str]) -> list[Item]:

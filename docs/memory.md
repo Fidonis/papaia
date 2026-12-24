@@ -39,7 +39,11 @@ a second, separate question sorts each candidate into the topics that are never 
 claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
 asks, in a short message that starts with it ("Merk dir: ...", "Vergiss, dass ..."), it counts at
 once; one message forgets at most three entries, with their history. Quoted lines and blocks of code are not her
-words and teach nothing. In the mode `silent` a learned entry
+words and teach nothing. A question of its own asks which entries no longer hold after a message. An end that is only
+mentioned becomes a proposal, and saving it leaves nothing behind. In the mode `silent` an
+entry that nobody confirmed goes at once, but only on a short message of one line. The model
+sees no pasted conversation, mail or long quotation for this question, and an end counts only
+with the words of the person that say so. In the mode `silent` a learned entry
 counts at once and ends after 30 days without a confirmation; it never replaces an entry
 the person wrote or confirmed. A message with an attached file teaches nothing.
 

@@ -75,7 +75,9 @@ class H(http.server.BaseHTTPRequestHandler):
             text = json.loads(user)["merksatz"]
             found = next((v for k, v in script["topics"].items() if k in text), "ok")
             answer = {"category": found}
-        elif name == "ended": answer = {"ended": script["ended"]}
+        elif name == "ended":
+            said = json.JSONDecoder().raw_decode(user.split("NACHRICHT (JSON)\n")[1])[0]
+            answer = {"ended": [{"words": said, **e} for e in script["ended"]]}
         else: answer = {"items": script["items"]}
         self.send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
 http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
@@ -1210,6 +1212,24 @@ def test_in_silence_only_what_the_assistant_noted_itself_ends(service):
         "kept=0 proposed=1 removed=1 refused=0")
     assert service.sql("SELECT text FROM memory.entry WHERE state = 'active'") == [
         "Leitet das Projekt Nordlicht"]
+
+
+def test_no_words_of_others_end_an_entry(service):
+    group = service.me("GET").json["groups"]["learning"]
+    service.me("PUT", "/learning", {**group["values"], "learning": "silent"}, etag=group["etag"])
+    service.model([{"text": "Arbeitet im Lager"}])
+    service.learn("Ich arbeite im Lager.")
+    service.model(ended={1: "Arbeitet nicht mehr im Lager"})
+    before = len(service.asked("MODEL"))
+    pasted = "Miriam: Hey, ich bin ab jetzt im Marketing\nJens: ok"
+    assert "removed=0" in service.learn(pasted)
+    # The question was not even asked; with words of her own only these are shown to the model.
+    assert not [m for m in service.asked("MODEL")[before:] if '"ended"' in m]
+    service.learn("Was muss ich tun?\n\n" + pasted)
+    [question] = [m for m in service.asked("MODEL")[before:] if '"ended"' in m]
+    assert "Miriam" not in question
+    # Several lines: she is asked, nothing goes by itself.
+    assert service.sql("SELECT state FROM memory.entry ORDER BY state") == ["active", "proposed"]
 
 
 def test_an_open_proposal_that_ended_is_gone_and_a_new_value_is_no_end(service):

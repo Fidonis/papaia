@@ -18,7 +18,14 @@ from papaia_memory.judge import WAITING_SECONDS, Item, Judge, Unavailable
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
 from papaia_memory.teams import Groups, Membership, Team
-from papaia_memory.text import acceptable, asks_to_keep, clean, own_words
+from papaia_memory.text import (
+    acceptable,
+    asks_to_keep,
+    clean,
+    own_words,
+    said_plainly,
+    without_others,
+)
 
 EVERYWHERE = "all"
 MAX_TEXT = 500
@@ -305,7 +312,9 @@ class Memory:
         asked = asks_to_keep(message)
         # A new value replaces an entry; unless she asked to forget it, that is all it needs.
         changed = set() if asked else {item.replaces for item in items}
-        ends = [end for end in self._judge.ended(message, texts) if end.entry not in changed]
+        hers, plainly = without_others(message), said_plainly(message)
+        ends = [end for end in (self._judge.ended(hers, texts) if hers else [])
+                if end.entry not in changed]
         if len(ends) > MAX_ENDS:
             ends = []  # "forget everything" is done in Mein Bereich
         gone = {end.entry for end in ends} if asked else set()
@@ -314,7 +323,7 @@ class Memory:
             if not asked and not (acceptable(text) and self._judge.category(text) == "ok"):
                 text = entry["text"]  # the sentence of the model says more than it should
             done = self._end_entry(sub, module, since, entry, text, asked,
-                                   source, request.person, correlation_id, now)
+                                   plainly, source, request.person, correlation_id, now)
             if done:
                 counts[done] += 1
         for item in items:
@@ -341,10 +350,11 @@ class Memory:
         return counts
 
     def _end_entry(self, sub: str, module: str, since: datetime, entry: dict[str, Any],
-                   text: str, asked: bool, source: str | None, person: Person,
+                   text: str, asked: bool, plainly: bool, source: str | None, person: Person,
                    correlation_id: str, now: float) -> str | None:
         """An entry that no longer holds: gone with its history when the person asked for it,
-        or when nobody but the assistant ever stood for it; else a proposal to drop it."""
+        or when nobody but the assistant ever stood for it and she said so plainly; else a
+        proposal to drop it."""
         with self._pool.person(sub) as cur:
             mode = self._learns(cur, module, since)
             cur.execute("SELECT * FROM memory.entry WHERE id = %s FOR UPDATE", (entry["id"],))
@@ -353,7 +363,9 @@ class Memory:
                     or old["text"] != entry["text"]:
                 return None  # changed while the model was thinking
             own = old["origin"] != "learned" or old["confirmed"]
-            if asked or old["state"] == "proposed" or (mode == "silent" and not own):
+            if old["state"] == "proposed" and not asked and not plainly:
+                return None
+            if asked or old["state"] == "proposed" or (mode == "silent" and plainly and not own):
                 cur.execute(_WITH_HISTORY, (old["id"],))
                 record(cur, person, correlation_id, now, "forget", "delete", str(old["id"]))
                 return "removed"

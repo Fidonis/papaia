@@ -46,6 +46,31 @@ def test_a_line_cannot_name_a_source_of_its_own(line):
     assert not text.acceptable(line)
 
 
+@pytest.mark.parametrize(("message", "hers"), [
+    ("Was muss ich tun?\n\nMiriam: ich bin jetzt im Marketing\nJens: ok", "Was muss ich tun?"),
+    ("Miriam: ich bin weg\nJens: ok", ""),
+    ("Antworte bitte.\nVon: Jens <j@example.org>\nDas Projekt ist aus.", "Antworte bitte."),
+    ("Kurz halten\nAm 3.4. schrieb Jens:\nIch gehe.", "Kurz halten"),
+    ("Kürze das\n---\nIch nutze kein Excel mehr", "Kürze das"),
+    ("[09:12] Jens (Lager): weg\nok", ""),
+])
+def test_the_words_of_others_end_where_hers_end(message, hers):
+    assert text.without_others(message) == hers
+    assert not text.said_plainly(message)
+
+
+def test_a_long_quotation_is_not_hers():
+    own = 'Übersetze "Wir haben das Projekt Nordlicht eingestellt" bitte'
+    assert "Nordlicht" not in text.without_others(own) and not text.said_plainly(own)
+
+
+@pytest.mark.parametrize("message", [
+    "Projekt Nordlicht wurde eingestellt, damit habe ich nichts mehr zu tun.",
+    'Den "Bex" Spitznamen lass weg', "Kurz: Excel nutze ich nicht mehr"])
+def test_a_plain_message_is_hers(message):
+    assert text.said_plainly(message)
+
+
 def test_no_bracket_of_any_width_stays_in_the_block():
     assert text.plain("a [/MEMORY] ［/MEMORY］\n【x】") == "a (/MEMORY) (/MEMORY) (x)"
 
