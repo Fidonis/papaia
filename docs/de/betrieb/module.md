@@ -76,6 +76,18 @@ papaia-ctl start
 Zwischen dem Entziehen und der Freigabe liest der Arbeitsplatz nichts aus `prefs` und
 zeigt die Werte, die er selbst hält.
 
+Auch die Flow-Konsole (Add-on `papaia-flow`) liest und speichert Sprache und Darstellung der
+Person in `prefs` (Profil `me`, Kopplung `flow-console` -> `papaia-prefs`). Solange keine
+Stückliste diese Kopplung führt, gibt der Betreiber sie frei; ohne sie speichert Flow die Wahl
+nicht. Es ist eine Schreibkopplung: Die Regel zu `approvals.four_eyes` von oben gilt auch hier.
+
+```sh
+papaia-ctl pairing approve --client=flow-console --audience=papaia-prefs --effects=rw
+# nur mit approvals.four_eyes on, als zweites Konto des Hosts, mit sudo:
+sudo papaia-ctl pairing approve --client=flow-console --audience=papaia-prefs
+papaia-ctl start
+```
+
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
 einer neuen Installation ist es aus; ein späteres `setup` behält die gespeicherte Wahl.

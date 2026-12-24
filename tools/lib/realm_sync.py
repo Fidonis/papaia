@@ -87,7 +87,8 @@ What it manages:
   `papaia-person` and Keycloak's `roles` scope (Flow reads module roles from
   `realm_access`) as its default scopes, `aud-flow` as an optional sign-in scope while
   Flow serves `flow`, and pairings only for the task sources `papaia-data` and
-  `papaia-studio`; no client with token exchange keeps an `aud-*` default scope;
+  `papaia-studio` and for `papaia-prefs` (the language and appearance its frame reads and
+  writes); no client with token exchange keeps an `aud-*` default scope;
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
   so the token of its own sign-in names it; never a default scope;
@@ -331,8 +332,8 @@ _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,254}$")
 # assertion (private_key_jwt, RFC 7523; the key pair is Flow's, Keycloak holds the public
 # key Flow registers), its default scopes are the shared person scope and Keycloak's
 # `roles`, `aud-flow` is an optional scope it asks for at sign-in, and it exchanges its own
-# tokens only for the task sources Data and Studio. It is never an audience (an exchange
-# client).
+# tokens only for the task sources Data and Studio and for `prefs`, where its frame keeps
+# the person's language and appearance. It is never an audience (an exchange client).
 # Clients that authenticate with a signed JWT (RFC 7523, `private_key_jwt`): Data's own
 # interface and Flow's console.
 PRIVATE_KEY_JWT = frozenset({DATA_UI, "flow-console"})
@@ -382,7 +383,7 @@ SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
 # carries the `roles` mapper of the shared person claims (`_exchange_mappers`). It shows only
 # the realm roles of the token scope, the ones `realm_access` already names, and the scope
 # still maps no role but its pairing roles: no token gets a role it would not have had.
-EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio")}
+EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-prefs")}
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
 # of a share notice, by Studio's gateway, effect x; the service binds each to its route.
