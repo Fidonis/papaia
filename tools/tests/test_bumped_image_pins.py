@@ -41,8 +41,8 @@ BUMPED = {
         "@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
-        "docker.io/apache/tika:4.3.0-1"
-        "@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864"
+        "docker.io/apache/tika:4.3.0-1-full"
+        "@sha256:e1355a6497d8250d76e62ec7e71eb9e48f3c6a713b2130a5ca1dd85c61a30aff"
     ),
     ("ai/rag", "qdrant-ingest-docling"): (
         "quay.io/docling-project/docling-serve-cpu:v1.40.0"

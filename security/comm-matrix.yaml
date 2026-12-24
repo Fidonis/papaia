@@ -288,3 +288,28 @@ rows:
       route out
     when: always (profile audit, bundled Keycloak)
     required: true
+
+  - id: K-22
+    direction: internal
+    from: papaia-work-bff
+    from_network: papaia-extract-net
+    to: papaia-extract
+    ports: [8000]
+    protocol: tcp
+    purpose: >-
+      the text of a document or picture handed to the workplace (docs/extraction.md); the
+      network holds the workplace's backend, papaia-extract and Tika alone and has no
+      route out
+    when: always (profile work)
+    required: true
+
+  - id: K-23
+    direction: internal
+    from: papaia-extract
+    from_network: papaia-extract-net
+    to: qdrant-ingest-tika
+    ports: [9998]
+    protocol: tcp
+    purpose: parsing and OCR of that file by the platform's Apache Tika server
+    when: always (profile work)
+    required: true

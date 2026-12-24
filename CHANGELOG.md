@@ -25,6 +25,15 @@ based on merged pull requests; this file mirrors the published releases.
   that value for text and files. To keep the former behaviour, set
   `WORK_TEXT_DATA_CLASS=professional_secret` in `$PAPAIA_CONFIG_DIR/infra/work/.env`, then run
   `papaia-ctl start` ([#939](https://github.com/Fidonis/papaia/issues/939)).
+- **Every installation gets the network and the parser for document text.** The profile `work` now
+  brings `papaia-extract` and Apache Tika, with or without `rag`: an image of 2.1 GB, about 0.9 GB
+  of memory at rest and up to about 2 GB while scans are read. Their internal network
+  `papaia-extract-net` takes one more block of the address pool. An installation that sets
+  `PAPAIA_SUBNET_POOL` and has no free block, such as one with a pool of 16 blocks (/20) and
+  an add-on or an exit (SIEM, federation, a model server outside the installation),
+  enlarges the pool **before** the upgrade: `papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl
+  stop --clean-up --addons`, `papaia-ctl start` (`docs/network.md`); otherwise `start` refuses
+  after the upgrade ([#924](https://github.com/Fidonis/papaia/issues/924)).
 
 ### Added
 
@@ -38,6 +47,20 @@ based on merged pull requests; this file mirrors the published releases.
   catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
   `knowledge-map` is on, whose server is such a module, no widget is rendered
   ([#938](https://github.com/Fidonis/papaia/issues/938)).
+- **Text of documents and pictures for the workplace.** `papaia-extract` takes a PDF, an office
+  file, a picture or a text file and returns its text, scans and pictures by OCR in German and
+  English, within limits for size, pages and time, without keeping anything. The workplace's
+  backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
+  (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
+
+### Changed
+
+- The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
+  their files as before. It now runs read-only with a memory limit (`QI_TIKA_MEM_LIMIT`, default
+  6 GB), and `QI_TIKA_HEAP` (default 2 GB for each of its JVMs) takes effect again, which it had not
+  with Tika 4. Until now a parser took up to 18 % of the host's memory instead; a RAG catalog with
+  very large files may need a higher value, with `QI_TIKA_MEM_LIMIT` raised along with it, as the
+  heaps of the five JVMs together can exceed the container limit.
 
 ## [1.15.0] - 2026-12-24
 

@@ -162,8 +162,9 @@ def test_every_core_network_gets_a_block_of_the_pool_once(tmp_path):
     pool = ipaddress.ip_network(POOL)
     subnets = _subnets(_core_override(inst.config))
     # A network of a profile that is off (rag here) gets no block.
-    off = {key for key, profile in subnet_pool.PROFILE_NETWORKS.items()
-           if profile not in common.cluster_profiles(common.parse_env_file(inst.config / ".env"))}
+    on = set(common.cluster_profiles(common.parse_env_file(inst.config / ".env")))
+    off = {key for key, profiles in subnet_pool.PROFILE_NETWORKS.items()
+           if not set(profiles) & on}
     assert _declared_core_networks(inst.repo) - off <= set(subnets)
     assert not off & set(subnets)
     for key, net in subnets.items():
@@ -747,15 +748,67 @@ def _core_subnets(config: Path) -> dict[str, ipaddress.IPv4Network]:
 
 def test_the_smallest_pool_stays_usable_with_rag_off(tmp_path):
     """An installation at the smallest pool (16 blocks) without the profile rag gets no
-    block for the extraction network, so the upgrade that brings it changes nothing."""
+    block for the networks of that profile. The extraction network of the workplace, which
+    every installation has, takes the last one (ADR 0050)."""
     inst = Installation(tmp_path, [APP_HOST])
     inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
     run_cli(inst.repo, inst.config, "render")
 
     subnets = _core_subnets(inst.config)
     assert "papaia-rag-extract-net" not in subnets
+    every = list(ipaddress.ip_network("10.212.0.0/20").subnets(new_prefix=24))
+    assert subnets["papaia-extract-net"] == every[len(subnet_pool.CORE_NETWORKS)]
     left, total = subnet_pool.free_blocks(inst.config, inst.repo)
-    assert total == 16 and left >= 1
+    assert total == 16 and left == 0
+
+
+def _state_of_the_previous_release(inst, addon_block: ipaddress.IPv4Network) -> None:
+    """The kept assignments as they were before the extraction network existed, with the
+    add-on `old` on `addon_block`."""
+    path = inst.config / subnet_pool.STATE_FILE
+    state = json.loads(path.read_text(encoding="utf-8"))
+    del state["networks"]["core:papaia-extract-net"]
+    state["networks"]["addon:old:net0"] = str(addon_block)
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_the_extraction_network_moves_no_network_that_has_a_block(tmp_path):
+    inst = Installation(tmp_path, [APP_HOST])
+    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/19", "--enable-rag=false")
+    _addon(inst, "old", {"net0": {}})
+    subnet_pool.generate_overrides(inst.config, inst.repo)
+    every = list(ipaddress.ip_network("10.212.0.0/19").subnets(new_prefix=24))
+    first_free = every[len(subnet_pool.CORE_NETWORKS)]
+    _state_of_the_previous_release(inst, first_free)
+
+    subnet_pool.generate_overrides(inst.config, inst.repo)
+
+    state = json.loads((inst.config / subnet_pool.STATE_FILE).read_text(encoding="utf-8"))
+    assert state["networks"]["addon:old:net0"] == str(first_free)
+    assert state["networks"]["core:papaia-extract-net"] == str(every[len(
+        subnet_pool.CORE_NETWORKS) + 1])
+
+
+def test_a_full_smallest_pool_is_refused_by_name_when_the_network_arrives(tmp_path):
+    inst = Installation(tmp_path, [APP_HOST])
+    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/19", "--enable-rag=false")
+    _addon(inst, "old", {"net0": {}})
+    subnet_pool.generate_overrides(inst.config, inst.repo)
+    every = list(ipaddress.ip_network("10.212.0.0/20").subnets(new_prefix=24))
+    _state_of_the_previous_release(inst, every[len(subnet_pool.CORE_NETWORKS)])
+    env = inst.config / ".env"
+    env.write_text(env.read_text(encoding="utf-8").replace("10.212.0.0/19", "10.212.0.0/20"),
+                   encoding="utf-8")
+    state = inst.config / subnet_pool.STATE_FILE
+    state.write_text(state.read_text(encoding="utf-8").replace("10.212.0.0/19",
+                                                               "10.212.0.0/20"),
+                     encoding="utf-8")
+
+    with pytest.raises(subnet_pool.SubnetPoolError) as err:
+        subnet_pool.generate_overrides(inst.config, inst.repo)
+    message = str(err.value)
+    assert "needs 17 networks" in message
+    assert subnet_pool.POOL_KEY in message and subnet_pool.POOL_DOCS in message
 
 
 def test_the_extraction_network_takes_the_next_free_block_with_rag_and_gives_it_back(tmp_path):
@@ -778,8 +831,7 @@ def test_the_extraction_network_takes_the_next_free_block_with_rag_and_gives_it_
 def test_a_pool_too_small_for_rag_names_the_setting_and_the_docs(tmp_path):
     inst = Installation(tmp_path, [APP_HOST])
     inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
-    left, _total = subnet_pool.free_blocks(inst.config, inst.repo)
-    _addon(inst, "big", {f"net{i}": {} for i in range(left)})
+    # The core and the extraction network of the workplace fill the smallest pool.
     assert subnet_pool.free_blocks(inst.config, inst.repo)[0] == 0
     env = inst.config / ".env"
     profiles = common.parse_env_file(env)["COMPOSE_PROFILES"]
@@ -796,8 +848,7 @@ def test_a_pool_too_small_for_rag_names_the_setting_and_the_docs(tmp_path):
 def test_doctor_warns_when_the_pool_has_no_block_left(tmp_path, monkeypatch):
     inst = Installation(tmp_path, [APP_HOST])
     inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
-    left, _total = subnet_pool.free_blocks(inst.config, inst.repo)
-    _addon(inst, "big", {f"net{i}": {} for i in range(left)})
+    assert subnet_pool.free_blocks(inst.config, inst.repo)[0] == 0
     monkeypatch.setattr(subnet_pool, "findings", lambda *a, **k: {
         "pool": ipaddress.ip_network("10.212.0.0/20"), "outside": [], "foreign": [],
         "unavailable": False,
