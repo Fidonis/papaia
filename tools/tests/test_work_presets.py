@@ -392,13 +392,17 @@ def test_an_unchanged_file_is_not_written_again_and_each_write_is_audited(tmp_pa
 
 def test_catalog_render_fails_for_a_preset_of_the_operator_alone(tmp_path, capsys):
     config_dir = _probe(tmp_path, {"probe.notes": {**PRESET, "tools": ["gone.tool"]}})
-    args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(REPO))
+    argv = ["--config-dir", str(config_dir), "--repo-root", str(REPO), "catalog-render"]
 
-    assert cli.cmd_catalog_render(args) == 0
+    assert cli.main([*argv, "--require-presets"]) == 0
 
     _operator(config_dir, "notes.yaml", tools=["gone.tool"])
-    assert cli.cmd_catalog_render(args) == 3
+    assert cli.main([*argv, "--require-presets"]) == 3
     assert "overlay/platform/presets was left out" in capsys.readouterr().err
+    # A render on behalf of another command (`delegations lifetime`) only warns.
+    assert cli.main(argv) == 0
+    lifecycle = (REPO / "tools" / "lib" / "sh" / "lifecycle.sh").read_text(encoding="utf-8")
+    assert "py_cli catalog-render --require-presets" in lifecycle
 
 
 def test_addon_check_names_a_preset_that_is_left_out(tmp_path, repo_root, config_dir, capsys):

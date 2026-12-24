@@ -1019,7 +1019,7 @@ cmd_catalog_render() {
     done
     CONFIG_DIR="$config_dir"
     _require_setup_done
-    py_cli catalog-render
+    py_cli catalog-render --require-presets
 }
 
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job

@@ -255,8 +255,7 @@ def _core_tools(repo_root: Path) -> dict[str, str]:
 
 def _active_profiles(config_dir: Path) -> set[str]:
     """As the catalog reads them, so a preset shows exactly when its core entry is listed."""
-    env = common.parse_env_file(config_dir / ".env")
-    return {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
+    return catalog._profiles(common.parse_env_file(config_dir / ".env"))
 
 
 def _document(presets: list[Preset]) -> dict:

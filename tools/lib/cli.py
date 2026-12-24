@@ -1095,9 +1095,10 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
     except catalog.CatalogError as exc:
         print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
         return 3
-    # This is how the operator applies a preset of their own, so one that was left out
-    # fails the command; every other render only warns.
-    if any(fault.operator for fault in left_out):
+    # `papaia-ctl catalog render` is how the operator applies a preset of their own, so
+    # one that was left out fails that command; a render on behalf of another command
+    # (`delegations lifetime`) only warns.
+    if args.require_presets and any(fault.operator for fault in left_out):
         print(
             f"ERROR: a preset of {work_presets.OPERATOR_DIR} was left out (see above).",
             file=sys.stderr,
@@ -5326,6 +5327,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_state.set_defaults(func=cli_addon.cmd_addon_state)
 
     p_catalog_render = sub.add_parser("catalog-render")
+    p_catalog_render.add_argument("--require-presets", action="store_true")
     p_catalog_render.set_defaults(func=cmd_catalog_render)
 
     p_rag_egress = sub.add_parser("rag-egress")
