@@ -143,7 +143,7 @@ def test_the_operator_decides_the_class_of_a_route_they_change(
     _install(repo_root, config_dir)
     entry: dict = {
         "model_name": "voice-tts",
-        "litellm_params": {"model": "openai/tts-1", "api_base": api_base, "api_key": "x"},
+        "litellm_params": {"model": "hosted_vllm/tts-1", "api_base": api_base, "api_key": "x"},
     }
     if declared:
         entry["model_info"] = {model_routes.CLASS_KEY: declared}

@@ -311,7 +311,7 @@ def _compose_file(
 
 @pytest.fixture
 def gateway(tmp_path, repo_root, config_dir, request):
-    """The gateway of an installation with local AI; parametrized with True also with the
+    """The gateway of an installation with the local engines; parametrized with True also with the
     profiles work and voice, and without LibreChat."""
     speech = getattr(request, "param", False)
     backup = tmp_path / "backup"
