@@ -169,9 +169,10 @@ tools/papaia-ctl start
   10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. It is cut into blocks of `/PAPAIA_SUBNET_BLOCK` (24
   to 28, default 24, `--subnet-block=N`) and must hold at least 16 of them: /8 to /20 for blocks
   of /24, up to /24 for blocks of /28. The core networks take 15 of them, `papaia-extract-net` of
-  the workplace a sixteenth, and the profile `rag` three more while it is on (`papaia-rag-net`,
-  `papaia-rag-extract-net` and the ingester's exit; a fourth while the ingester is linked to the
-  connection registry): a pool of 16 blocks holds neither `rag` nor an add-on nor an exit. The
+  the workplace a sixteenth, and the profile `rag` four more while it is on (`papaia-rag-net`,
+  `papaia-rag-extract-net`, the ingester's exit and the network of the TLS bridges with the
+  workplace; a fifth while the ingester is linked to the connection registry): a pool of 16
+  blocks holds neither `rag` nor an add-on nor an exit. The
   exits and the networks of add-ons need further blocks, so choose a pool of at least 32 blocks
   (/19 for blocks of /24, /23 for blocks of /28). When the pool is too small, `setup` and `start`
   refuse and name both settings; `doctor network` warns once no block is left.

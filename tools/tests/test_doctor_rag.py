@@ -326,3 +326,46 @@ def test_the_encryption_check_is_skipped_off_linux_and_without_the_profile(tmp_p
     other.mkdir()
     off = _config(other, profiles="litellm")
     assert doctor.check_rag_encryption(_ctx(off, Host({}))).summary == "the rag profile is off"
+
+
+WORK_NET = "papaia-papaia-rag-work"
+
+
+def _workplace(containers, attached: dict[str, list[str]]) -> Docker:
+    """The workplace and the two bridges as running containers with these networks."""
+    for service in ("papaia-work-bff", "qdrant-mcp-tls", "qdrant-ingest-tls"):
+        containers[service] = (f"papaia-{service}-1", "running")
+    return Docker(
+        {f"papaia-{s}-1": attached.get(s, [WORK_NET]) for s in containers},
+        {WORK_NET: True, "papaia-net": False, "papaia_papaia-rag-net": True},
+    )
+
+
+def test_the_opening_to_the_workplace_is_named(tmp_path, containers):
+    config = _config(tmp_path, profiles="rag,litellm,work")
+    docker = _workplace(containers, {"papaia-work-bff": ["papaia-net", WORK_NET]})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.PASS, result.summary
+    assert f"open to the workplace over {WORK_NET}" in result.summary
+    assert "qdrant-mcp-tls and qdrant-ingest-tls" in result.summary
+    assert result.details["rag_workplace_network"] == {
+        "network": WORK_NET, "from": "papaia-work-bff",
+        "to": ["qdrant-mcp-tls", "qdrant-ingest-tls"],
+    }
+
+
+@pytest.mark.parametrize("absent", ["papaia-work-bff", "qdrant-mcp-tls"])
+def test_a_workplace_or_bridge_outside_the_network_is_a_warning(tmp_path, containers, absent):
+    config = _config(tmp_path, profiles="rag,litellm,work")
+    docker = _workplace(containers, {absent: ["papaia_papaia-rag-net"]})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.WARN
+    assert f"not on {WORK_NET}: {absent};" in result.summary
+
+
+def test_without_the_workplace_nothing_is_said_about_an_opening(tmp_path, containers):
+    config = _config(tmp_path, profiles="rag,litellm")
+    result = doctor.check_rag(_ctx(config, Docker({}, {})))
+    assert result.status == doctor.PASS, result.summary
+    assert "workplace" not in result.summary
+    assert "rag_workplace_network" not in result.details
