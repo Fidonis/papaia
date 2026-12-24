@@ -28,7 +28,8 @@ Entries of a person are `personal`; shared entries are `public`, `internal` (def
 ## Learning
 
 Learning is off in a new installation: `papaia-ctl settings set memory.learning on`, or the
-card "Gedächtnis" of the Manager, switches it on. Each person then chooses `off`, `ask` (the
+card "Gedächtnis" of the Manager, switches it on; a fresh `papaia-ctl setup` asks (row 10
+of the question round). Each person then chooses `off`, `ask` (the
 default) or `silent` for herself.
 
 After a request the gateway hands the last message of the person, never an answer, a file or

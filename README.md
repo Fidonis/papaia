@@ -275,7 +275,7 @@ and 4 reuse it. Before command 4: install Docker, create the DNS entries `hostna
 target and, with internal TLS, plan to distribute the root certificate of the platform CA.
 With a SQL Server source for Data, building the SQL Server driver layer is one command more,
 documented by the Data module; accepting the vendor's licence there is one more input
-(typically 13, at most 15).
+(typically 14, at most 16).
 
 **On Linux, with an operator who is not root**, one step needs root. Some services run as a
 user of their own and read keys that only root can hand to them, so `start` stops before it
@@ -307,6 +307,7 @@ nothing else. Instead of answering on the terminal, give an answer file:
 | 7 | `size_profile` | Size profile | always | `small` |
 | 8 | `model_source` | Model source | only with a size profile without a local model (small-no-model, large) | `https://models.example.org/v1` |
 | 9 | `mail` | Mail answer file | always | `/root/papaia-answers/smtp.env` |
+| 10 | `memory` | Memory of the models | always | `manual` |
 | 11 | `backup_target` | Backup target | always | `/mnt/papaia-backup` |
 | 12 | `backup_key` | Backup key | always | `generate` |
 | 13 | `registry` | Registry | only from the answer file, for images not pulled publicly | `registry.example.com/papaia/` |
@@ -318,9 +319,9 @@ certificate bundle, an answer file) counts once: its format is shown here with a
 `setup` checks it at once and, when it does not pass, asks only that question again. Every
 switch on the command line of `setup` counts as one input too, so the guide above uses none.
 A typical installation (all modules, internal TLS, no upstream provider, profile `small`,
-public images, generated backup keys) takes rows 1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 14 and 15:
-**12 inputs**; without Studio 11; the largest case (`small-no-model`, a private registry, an
-upstream provider) 14. `setup` prints the count at the end.
+public images, generated backup keys) takes rows 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14 and 15:
+**13 inputs**; without Studio 12; the largest case (`small-no-model`, a private registry, an
+upstream provider) 15. `setup` prints the count at the end.
 
 What is not asked is derived: every public URL from the base domain (`auth.<domain>`,
 `chat.<domain>`, ...) behind the bundled proxy, the sender `papaia@<domain>` when the mail
@@ -343,6 +344,7 @@ modules: studio,data,flow,assist,paperless
 size_profile: small
 # model_source: https://models.example.org/v1   (only with small-no-model or large)
 mail: /root/papaia-answers/smtp.env              # or none
+memory: manual                    # none, manual or learning; see row 10 below
 backup_target: /mnt/papaia-backup
 backup_key: betrieb:age1...,notfall:age1...      # or generate (on a terminal only)
 # registry: registry.example.com/papaia/         (only for images not pulled publicly)
@@ -383,6 +385,13 @@ to the browsers and hosts that reach the installation (see
 bundle at once (names, key, mode) and records it, but the bundled proxy does not serve it
 yet: until it does, answer `internal`, or add the bundle as the custom certificate of the
 proxy hosts in Nginx Proxy Manager yourself.
+
+Row 10 switches the [memory](docs/memory.md) on: `none` (also an empty answer or a file without
+the key) leaves it off, `manual` is for entries that people and editors write themselves, with `learning` a model
+also reads what people write in the chat and suggests entries, which each person confirms for
+herself. Settle the works council and data protection before `learning`
+([what to settle](docs/memory.md#before-you-switch-learning-on)); the manager or `papaia-ctl
+settings set memory.learning on` switches it on later.
 
 Without a second domain (row 2 empty) the apps live under `apps.<base domain>` of the
 platform's own site (`INGRESS_APP_SINGLE_SITE=true`), and Studio shows a lasting warning:

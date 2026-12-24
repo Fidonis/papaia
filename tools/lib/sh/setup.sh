@@ -66,14 +66,14 @@ cmd_setup() {
     # The switches of this call, by name: each one counts as an input (BE-03). The
     # answer file is the question round itself, not one more input.
     # The switches that set what the round decides (host names, proxy, LocalAI, backup
-    # target, mail) cannot stand beside it: the record and the configuration would part.
+    # target, mail, memory) cannot stand beside it: the record and the configuration would part.
     local round_flags="" round_decided="" arg
     for arg in "$@"; do
         case "$arg" in
             --answers=*) ;;
             --app-host=*|--auth-host=*|--npm-admin-host=*|--librechat-host=*|--manager-host=*\
             |--litellm-host=*|--localai-host=*|--qdrant-host=*|--reverse-proxy-provider=*\
-            |--local-ai|--no-local-ai|--backup-dir=*|--smtp|--no-smtp|--smtp-*)
+            |--local-ai|--no-local-ai|--memory|--no-memory|--backup-dir=*|--smtp|--no-smtp|--smtp-*)
                 round_flags="${round_flags:+$round_flags,}${arg%%=*}"
                 round_decided="${round_decided:+$round_decided, }${arg%%=*}" ;;
             -*) round_flags="${round_flags:+$round_flags,}${arg%%=*}" ;;
