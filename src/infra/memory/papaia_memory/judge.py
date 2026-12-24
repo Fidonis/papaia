@@ -60,8 +60,6 @@ Vergleiche jede Aussage mit dem BESTAND:
 - sagt die Person, ein Eintrag gelte nicht mehr, ohne neuen Wert, oder bittet sie, ihn zu \
 vergessen: action "remove", replaces = Nummer
 - sonst: action "add", replaces = null
-language: die Sprache, in der die NACHRICHT geschrieben ist. Schreibe jeden Eintrag in \
-genau dieser Sprache, auch wenn diese Anweisung deutsch ist (English message, English entry).
 Eine Aussage je Eintrag, kurz, in der dritten Person ohne Namen. \
 kind: "rule" für Wünsche an Antworten, "fact" für Tatsachen. explicit: true nur, wenn die \
 Person in eigenen Worten ausdrücklich darum bittet, genau das zu merken oder zu vergessen.
@@ -100,9 +98,10 @@ def _schema(name: str, properties: dict[str, Any]) -> dict[str, Any]:
         "properties": properties}}}
 
 
-# `language` comes first: a model that names it writes the entries in it.
+# At the very end: a model writes in the language of its last instruction.
+_LANGUAGE = ("\n\nWrite the text of every entry in the language of the NACHRICHT: an English "
+             "message gives English entries, eine deutsche Nachricht deutsche Einträge.")
 _EXTRACT_FORMAT = _schema("memory", {
-    "language": {"type": "string"},
     "items": {"type": "array", "maxItems": MAX_ITEMS, "items": {
         "type": "object", "additionalProperties": False,
         "required": ["action", "replaces", "kind", "text", "explicit"],
@@ -184,7 +183,7 @@ class Judge:
             raise Unavailable("no model")
         listed = "\n".join(f"{i}. {text}" for i, text in enumerate(kept, 1)) or "(leer)"
         answer = self._ask(_EXTRACT, f"BESTAND\n{listed}\n\nNACHRICHT (JSON)\n"
-                           + json.dumps(message, ensure_ascii=False), _EXTRACT_FORMAT)
+                           + json.dumps(message, ensure_ascii=False) + _LANGUAGE, _EXTRACT_FORMAT)
         rows = answer.get("items") if isinstance(answer, dict) else None
         if not isinstance(rows, list):
             raise Unavailable("no items")

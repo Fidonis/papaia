@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src" / "infra" / "memory"))
 sys.path.insert(0, str(ROOT / "src" / "ai" / "litellm"))
 
-from papaia_memory import context  # noqa: E402
+from papaia_memory import context, teams  # noqa: E402
 from papaia_memory.context import (  # noqa: E402
     DATA_CLASSES,
     MAX_TEAM_CHARS,
@@ -127,3 +127,18 @@ def test_the_scale_is_that_of_the_model_gateway():
     scope: dict = {}
     exec(source[start : source.index(")", start) + 1], scope)
     assert scope["DATA_CLASSES"] == context.DATA_CLASSES
+
+
+# ── Teams of a run that outlives its token ────────────────────────────────
+
+
+def test_a_run_keeps_its_teams_for_ten_minutes_and_not_longer():
+    clock = [0.0]
+    membership = teams.Membership(lambda token: {"sub": "anna", "memory_groups": ["/A"]},
+                                  clock=lambda: clock[0])
+    assert membership.paths("anna", b"d", "t", expired=True) == ()  # never seen valid
+    assert membership.paths("anna", b"d", "t", expired=False) == ("/A",)
+    clock[0] = teams.GRACE_SECONDS - 1
+    assert membership.paths("anna", b"d", "t", expired=True) == ("/A",)
+    clock[0] = teams.GRACE_SECONDS
+    assert membership.paths("anna", b"d", "t", expired=True) == ()

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import time
 import uuid
@@ -677,6 +678,27 @@ def test_pages_show_every_entry_once(service):
     assert sorted(seen) == [f"Eintrag {i}" for i in range(7)]
 
 
+def test_an_unread_body_is_never_the_next_request(service):
+    """What follows a refused request on its connection belongs to that request."""
+    hidden = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n"
+    for path, more in (("/v1/context", b"Authorization: Bearer x\r\n"), ("/api/me", b"")):
+        with socket.create_connection(("127.0.0.1", service.port), timeout=5) as raw:
+            raw.sendall(b"POST " + path.encode() + b" HTTP/1.1\r\nHost: x\r\n" + more
+                        + f"Content-Length: {len(hidden)}\r\n\r\n".encode() + hidden)
+            answer = b""
+            while part := raw.recv(65536):
+                answer += part
+        assert answer.startswith(b"HTTP/1.1 401") and answer.count(b"HTTP/1.1 ") == 1
+
+
+def test_an_unknown_way_to_learn_is_refused(service):
+    group = service.me("GET").json["groups"]["learning"]
+    answer = service.me("PUT", "/learning", {**group["values"], "learning": "always"},
+                        etag=group["etag"])
+    assert (answer.status, answer.json["errors"]) == (
+        422, [{"pointer": "/learning", "code": "not_an_option"}])
+
+
 def test_a_large_or_doubled_request_is_refused(service):
     token = service.realm.token()
     assert service.send("POST", "/api/me/memory/items", token, b"x" * 32769).status == 400
@@ -889,6 +911,8 @@ def test_a_waiting_change_does_not_overwrite_a_newer_one(service):
     first = service.shared("POST", path, {"text": "Zwei"}, etag=entry["etag"]).json["id"]
     second = service.shared("POST", path, {"text": "Drei"}, etag=entry["etag"]).json["id"]
     accept = "/scopes/company/suggestions/{}/accept"
+    waiting = service.shared("GET", "/scopes/company").json["suggestions"]
+    assert [w["stale"] for w in waiting] == [False, False]
     assert service.shared("POST", accept.format(first), sub=DORA).status == 200
     waiting = service.shared("GET", "/scopes/company").json["suggestions"]
     assert [(w["text"], w["stale"]) for w in waiting] == [("Drei", True)]
