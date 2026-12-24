@@ -175,7 +175,8 @@ höchstens 60 Minuten.
   Personen, die seit dem Punkt gelöscht wurden, sind im Kern wieder da: jede mit
   `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie. Das gilt
   auch für den Arbeitsplatz: Er führt noch kein Löschjournal, deshalb kommen seine gelöschten
-  Daten mit der Datenbank zurück, und `person verify-erasures` prüft ihn nicht.
+  Daten mit der Datenbank zurück, und `person verify-erasures` prüft ihn nicht. Das Gedächtnis
+  wendet sein Löschjournal vor jedem Start selbst an; dafür ist nichts zu wiederholen.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.

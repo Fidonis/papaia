@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from papaia_memory.auth import MANAGER_CLIENT, Person
+from papaia_memory.journal import Journal, note
 from papaia_memory.judge import WAITING_SECONDS, Judge, Unavailable
 from papaia_memory.service import (
     MAX_TEXT,
@@ -93,9 +94,9 @@ def fields(body: Any, *, partial: bool, member: bool = False) -> dict[str, Any]:
 
 class Shared:
     def __init__(self, people: Pool, editors: Pool, settings: Callable[[], Settings],
-                 groups: Groups, judge: Judge) -> None:
+                 groups: Groups, judge: Judge, journal: Journal | None = None) -> None:
         self._people, self._editors, self._settings = people, editors, settings
-        self._groups, self._judge = groups, judge
+        self._groups, self._judge, self._journal = groups, judge, journal
 
     # ── Rights ────────────────────────────────────────────────────────────
 
@@ -191,6 +192,8 @@ class Shared:
                             (suggestion,))
                 if cur.fetchone() is None:
                     raise Problem(404, "unknown_item")
+                note(cur, self._journal, call.person.sub, [f"suggestion:{suggestion}"],
+                     "person_deleted")
                 finish(cur, operation, suggestion, 1)
                 self._record(cur, call, "suggest_withdraw", suggestion)
         return {"operation_id": operation, "deleted": 1}

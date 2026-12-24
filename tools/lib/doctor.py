@@ -4273,7 +4273,7 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     except erasure_journal.ErasureJournalError as exc:
         writers = []
         findings.append(erasure_journal.Finding("add-ons", WARN, str(exc)))
-    for module in writers:
+    for module in [*writers, *erasure_journal.core_modules(ctx.config_dir)]:
         problem = erasure_journal.missing_journal(folder, module)
         if problem:
             findings.append(erasure_journal.Finding(f"{module}.jsonl", FAIL, problem))
@@ -4296,6 +4296,8 @@ def _journal_mounts(
     """The bind mounts of every container of the core and the add-ons, from one
     `docker inspect`, judged by `erasure_journal.inspect_mounts`."""
     roles: dict[str, tuple[str, str | None]] = {}
+    core_owned = {service: name for name, services in erasure_journal.core_modules(
+        ctx.config_dir).items() for service in services}
     for module in report.core:
         for container in module.containers:
             if container.name:
@@ -4303,7 +4305,8 @@ def _journal_mounts(
                     "lifecycle" if container.service == erasure_journal.LIFECYCLE_SERVICE
                     else "core"
                 )
-                roles[container.name] = (role, None)
+                own = core_owned.get(container.service)
+                roles[container.name] = (role, own and f"{own}.jsonl")
     projects = {a.project: a.name for a in module_health.active_addons(
         ctx.config_dir, ctx.repo_root)}
     for module in report.addons:

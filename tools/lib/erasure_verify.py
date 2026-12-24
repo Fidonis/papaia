@@ -618,6 +618,9 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
         # lib/person.py: erasures of the workplace are in no journal, so nothing to compare.
         notes.append("the workplace is not checked: it keeps no erasure journal. After a "
                      "restore of its database, erase again who was erased since that point")
+    if "memory" in common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env")):
+        notes.append("the memory is not checked: papaia-memory applies its erasure journal "
+                     "itself before it starts, and does not start when that fails")
     identity: dict = {"state": "not_checked", "skipped": {}}
     found: dict[str, list[int]] = {"account_back": [], "account_enabled": [], "group_back": []}
     gate = None

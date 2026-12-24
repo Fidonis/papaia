@@ -683,15 +683,15 @@ SOURCE_READERS: dict[str, int] = {
     "papaia-work": 999,
     "papaia-connect": 10001,
     "litellm": 0,
-    "papaia-memory": 65532,
     # qdrant-mcp (the image's USER 999:999).
     "mcp-qdrant": 999,
 }
 # Sources whose services run as the host account `setup` stamps into the root .env
-# (compose `user: "${UID:-1000}:${GID:-1000}"`, papaia-manager): the key of the root .env
+# (compose `user: "${UID:-1000}:${GID:-1000}"`): the key of the root .env
 # and the default compose takes without it. source_reader() resolves them.
 ENV_READERS: dict[str, tuple[str, int]] = {
     "papaia-manager": ("UID", 1000),
+    "papaia-memory": ("UID", 1000),
 }
 
 

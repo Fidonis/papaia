@@ -20,6 +20,7 @@ from lib import (
     chat_tools,
     cli,
     compat,
+    erasure_journal,
     me_area,
     memory_profile,
     model_gateway,
@@ -417,10 +418,50 @@ def test_every_secret_of_the_compose_file_is_one_papaia_ctl_makes():
                      if rel not in (memory_profile.CHAT_KEY, memory_profile.WORK_KEY)}
 
 
-def test_the_audit_source_reads_its_key_as_the_user_of_the_image():
-    dockerfile = (REPO / "src/infra/memory/Dockerfile").read_text(encoding="utf-8")
-    user = int(re.search(r"^USER (\d+):", dockerfile, re.MULTILINE).group(1))
-    assert audit.SOURCE_READERS["papaia-memory"] == user
+def test_the_services_read_their_files_as_the_owner_of_the_configuration(tmp_path):
+    for name in ("papaia-memory", "papaia-memory-schema"):
+        assert COMPOSE["services"][name]["user"] == "${UID:-1000}:${GID:-1000}"
+    (tmp_path / ".env").write_text("UID=1234\n")
+    assert audit.source_reader(tmp_path, "papaia-memory") == 1234
+
+
+def _with_lifecycle(tmp_path, profiles):
+    config, backup = tmp_path / "config", tmp_path / "backup"
+    config.mkdir()
+    (backup / "erasure-journal").mkdir(parents=True)
+    (config / ".env").write_text(f"COMPOSE_PROFILES={profiles}\nPAPAIA_BACKUP_DIR={backup}\n")
+    return config, backup / "erasure-journal"
+
+
+def test_the_services_reach_their_own_journal_and_nothing_else_of_the_target(tmp_path):
+    config, folder = _with_lifecycle(tmp_path, "lifecycle,memory")
+    render_core.render_memory_journal(config)
+    override = config / render_core.MEMORY_JOURNAL_OVERRIDE
+    services = yaml.safe_load(override.read_text())["services"]
+    assert set(services) == {"papaia-memory", "papaia-memory-schema"}
+    for body in services.values():
+        journal, key = body["volumes"]
+        assert (journal["source"], journal["read_only"]) == (
+            f"{folder}/papaia-memory.jsonl", False)
+        assert (key["source"], key["read_only"]) == (f"{config}/security/erasure-hmac", True)
+        assert body["environment"]["MEMORY_JOURNAL"] == journal["target"]
+        assert body["environment"]["MEMORY_JOURNAL_KEY"] == key["target"]
+        mounts = [{"Type": "bind", "Source": journal["source"], "RW": True}]
+        assert erasure_journal.inspect_mounts(
+            "x", mounts, folder, role="core", own="papaia-memory.jsonl") == []
+    assert stat.S_IMODE((folder / "papaia-memory.jsonl").stat().st_mode) == 0o600
+    (config / ".env").write_text("COMPOSE_PROFILES=memory\n")
+    render_core.render_memory_journal(config)
+    assert not override.exists()
+
+
+def test_a_lost_journal_with_entries_stops_the_start(tmp_path):
+    config, folder = _with_lifecycle(tmp_path, "lifecycle,memory")
+    (folder / "epoch").write_text(json.dumps({
+        "format": "papaia.erasure-epoch/1", "generation": 1, "seq": {"papaia-memory": 3}}))
+    with pytest.raises(render_core.RenderError, match="journal_missing"):
+        render_core.render_memory_journal(config)
+    assert not (folder / "papaia-memory.jsonl").exists()
 
 
 # ── Names and setup ───────────────────────────────────────────────────────
