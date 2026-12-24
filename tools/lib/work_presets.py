@@ -253,10 +253,10 @@ def _core_tools(repo_root: Path) -> dict[str, str]:
     }
 
 
-def _active_profiles(config_dir: Path, deployed: dict) -> set[str]:
+def _active_profiles(config_dir: Path) -> set[str]:
+    """As the catalog reads them, so a preset shows exactly when its core entry is listed."""
     env = common.parse_env_file(config_dir / ".env")
-    stored = {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
-    return stored | {str(p) for p in ((deployed.get("core") or {}).get("profiles") or [])}
+    return {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
 
 
 def _document(presets: list[Preset]) -> dict:
@@ -302,7 +302,7 @@ def install_faults(
     declared = set(core) | _tool_ids(manifest.get("exposes"))
     for addon in others:
         declared |= _tool_ids(addon.manifest.get("exposes"))
-    profiles = _active_profiles(config_dir, deployed)
+    profiles = _active_profiles(config_dir)
     notes: list[str] = []
     for preset in own:
         if preset.id in taken:
@@ -342,7 +342,7 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Preset], list[Fault
         faults += problems
 
     core = _core_tools(repo_root)
-    profiles = _active_profiles(config_dir, deployed)
+    profiles = _active_profiles(config_dir)
     declared = {tool for tool, profile in core.items() if profile in profiles}
     for addon in addons:
         declared |= _tool_ids(addon.manifest.get("exposes"))
