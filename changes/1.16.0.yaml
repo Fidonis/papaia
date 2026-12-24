@@ -74,4 +74,6 @@ entries:
       the workplace offers dictation and reading aloud from papaia-work 0.6.0. To keep a
       lower class, add an entry of the same name and parameters with
       model_info.papaia_max_class to the overlay of ai/litellm/config.yaml and run
-      `papaia-ctl start`.
+      `papaia-ctl start`. Virtual keys that name no data class can use the two routes now.
+      Where every other route is declared above the default, the class the chat names to the
+      search server of rag rises with them, so the chat searches collections up to it.

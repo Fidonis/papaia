@@ -66,7 +66,7 @@ PLAIN_HTTP_CEILING = "internal"
 # The speech engines of the profile voice (src/ai/voice), which run inside the stack: a route
 # to one of them takes every class unless its entry names one, whatever
 # PAPAIA_MODEL_MAX_CLASS says for the other routes, so dictated text and answers of the
-# workplace reach them (ADR 0031, amendment 4).
+# workplace reach them (ADR 0031, amendment 5).
 LOCAL_SPEECH_ENGINES = frozenset({"http://speaches:8000/v1", "http://chatterbox:8004/v1"})
 # The smallest context of a shipped model, for a route that names none.
 DEFAULT_CONTEXT = 4096

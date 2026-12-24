@@ -101,10 +101,13 @@ next `start` replaces the key and empties both settings, and the workplace offer
 dictation nor reading aloud; `doctor` reports no missing route. LibreChat is not needed. The
 class guard judges both routes like a chat request, by the header `x-papaia-data-class`:
 dictated text takes the class of typed text, an answer read aloud the class of its
-conversation. The gateway stores no audio and no text (spend logs count requests per key),
-and the shipped engines log neither at their default log level. An error body an engine or a
-provider returns is written to the gateway's log, as for any model route: the shipped engines
-return none with content.
+conversation. A request that is answered leaves no audio and no text in the gateway's database
+or log (spend logs count requests per key), and the shipped engines log neither at their
+default log level. A request that fails can: the error body an engine or a provider returns is
+written to the gateway's log and into the spend-log row of that request, where only values
+under the names `input`, `messages` and `prompt` are removed. The shipped engines answer with
+fixed texts, except that the speech engine passes on the message of an unexpected internal
+error. A provider of your own relays what it answers.
 
 The search server and the ingester of the profile `rag` (modules `papaia-rag-search` and
 `papaia-rag-ingest`) get their keys the same way, stored in `$PAPAIA_CONFIG_DIR/ai/rag/.env`
@@ -342,7 +345,13 @@ the exception: the engines run inside the stack, so a route to
 the same name with the same `litellm_params` and the class to the overlay: the name then has
 two deployments and takes the lower class. A route you point elsewhere takes the class of its
 entry, else the default of steps 2 and 3, and a name with several deployments takes the
-lowest of them.
+lowest of them. Add a provider through the overlay, never under one of these two names in
+LiteLLM's admin interface: the render does not see such a model, and it would receive what the
+name takes.
+
+The speech routes count among the gateway's routes for the class the chat names to the search
+server of `rag`, the lowest of all of them, and a virtual key that names no class is judged at
+`professional_secret`, which these routes take.
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml

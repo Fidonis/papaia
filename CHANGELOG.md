@@ -19,7 +19,11 @@ based on merged pull requests; this file mirrors the published releases.
   `professional_secret`, since both engines run inside the stack, unless the overlay names a
   class for them; `PAPAIA_MODEL_MAX_CLASS` does not apply to them. The workplace's model key
   now holds both routes while the profile is on, and it offers dictation and reading aloud
-  from papaia-work 0.6.0. LibreChat is not needed for the profile
+  from papaia-work 0.6.0. Virtual keys that name no data class can use the two routes now.
+  Where every other route is declared above the default, the class the chat names to the
+  search server of `rag` rises with them, so the chat searches collections up to it; where
+  that class was `public`, the model specs that name the server lose web search. LibreChat is
+  not needed for the profile
   ([#956](https://github.com/Fidonis/papaia/issues/956)).
 - **A new chat that searches the knowledge base no longer starts with web search.** While
   the chat's route class is above `public`, a model spec that names the search server

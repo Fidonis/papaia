@@ -484,9 +484,9 @@ database (router settings of the admin interface or `/config/update`, of a key o
 models registered there) stays outside both checks, as a registered model stays outside the
 render.
 
-## Amendment 4 (2026-12-24): the speech routes of the profile voice
+## Amendment 5 (2026-12-24): the speech routes of the profile voice
 
-The text above and amendments 1 to 3 stand unchanged; this amendment gives the two speech
+The text above and amendments 1 to 4 stand unchanged; this amendment gives the two speech
 routes a class of their own and lets the workplace use them (Fidonis/papaia#956).
 
 **Context.** The routes `voice-stt` and `voice-tts` of the profile `voice` had the class
@@ -508,4 +508,13 @@ and an answer can belong to a conversation of any class. Both engines run inside
 **Consequences.** After the update, `voice-stt` and `voice-tts` change from `internal` to
 `professional_secret` on an installation that declared nothing for them (one
 `model_route.class` row each). LibreChat calls them with the master key, which the guard does
-not judge, as before.
+not judge, as before. Two things follow without a step by the operator:
+
+- A virtual key that declares no class and names none in `x-papaia-data-class` is judged at
+  `professional_secret`. On an installation without a declared class it was refused on these
+  routes and is now served.
+- The chat names the lowest class of all gateway routes to the search server of `rag`
+  (`X-Papaia-Route-Class`), the speech routes included, since the chat sends answers to them.
+  Where every other route was declared above the default, the speech routes held that class
+  down; it now rises, and the chat searches collections up to it. Where it was `public`, the
+  model specs that name the search server lose web search.
