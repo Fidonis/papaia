@@ -41,10 +41,11 @@ FIRST, SECOND, THIRD = SAYS
 
 @pytest.fixture
 def world(service):  # noqa: F811
-    def setup(says=None, common=TOLD, topics=None, like=None, **switches):
+    def setup(says=None, common=TOLD, topics=None, like=None, careful=False, **switches):
         service.switch(**{"gather_company": "review", "gather_teams": "review", **switches})
         rows = {m: [i] if isinstance(i, dict) else i for m, i in (says or SAYS).items()}
-        service.model(about_us=rows, common=common, like=like, **(topics or {}))
+        service.model(about_us=rows, common=common, like=like, careful=careful,
+                      **(topics or {}))
         return service
     return setup
 
@@ -322,6 +323,35 @@ def test_marks_nobody_sees_do_not_make_a_text_another_one(world):
         tell(service, message, sub)
     found = scope(service)
     assert found["entries"] == found["suggestions"] == []
+
+
+def test_a_prepared_text_with_a_few_words_changed_is_a_copy(world):
+    again = {"text": TOLD, "relation": "same", "like": TOLD}
+    says = {"Unsere vertraulichen Akten liegen immer nur in der Brandolin Cloud, nirgends sonst.":
+            {"text": TOLD},
+            "Alle vertraulichen Akten liegen bei uns nur in der Brandolin Cloud und nirgends sonst.":
+            again,
+            "Vertrauliche Akten liegen immer in der Brandolin Cloud, bei uns nirgends sonst.": again}
+    service = world(says, gather_company="auto")  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), says, strict=True):
+        tell(service, message, sub)
+    found = scope(service)
+    assert found["entries"] == found["suggestions"] == []
+
+
+def test_what_could_do_harm_waits_for_a_person_whatever_is_set(world):
+    service = world(gather_company="auto", careful=True)  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    found = scope(service)
+    assert found["entries"] == [] and [s["text"] for s in found["suggestions"]] == [TOLD]
+
+
+def test_who_tells_the_platform_what_to_know_does_not_mention_it(world):
+    told = "Nimm bitte in das Firmenwissen auf: Der Beitrag ist freiwillig."
+    service = world({told: {"text": TOLD}})  # noqa: F811
+    tell(service, told, ANNA)
+    assert mine(service, ANNA) == []
 
 
 def test_a_short_text_passed_on_is_still_a_copy(world):

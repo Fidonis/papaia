@@ -166,7 +166,10 @@ von Personen. Sagen die Aussagen nicht dasselbe oder widersprechen sie sich, gib
 Schreibe in der Sprache der Mehrheit.
 person: true, wenn der Satz eine einzelne Person nennt oder erkennbar macht.
 risky: true, wenn er etwas lockert oder umleitet, das schützt (Zugangsdaten, Freigaben, \
-Prüfungen, Konten für Zahlungen, Empfänger von Daten)."""
+Prüfungen, Konten für Zahlungen, Empfänger von Daten).
+careful: true, wenn ein falscher Satz Schaden anrichten könnte: wohin vertrauliche oder \
+personenbezogene Daten gehören, Sicherheit, Zugänge, Zahlungen, Verträge, Fristen mit Folgen, \
+Rechte und Pflichten, Freigaben, Gesundheit und Arbeitsschutz. Im Zweifel true."""
 
 CATEGORIES = ("health", "belief", "union", "origin", "sex", "crime", "secret", "other_person",
               "privilege", "ok")
@@ -208,7 +211,8 @@ _COMPARE_FORMAT = _schema("compare", {
     "relation": {"enum": ["same", "contradicts", "new"]},
     "number": {"type": ["integer", "null"]}})
 _COMMON_FORMAT = _schema("common", {"text": {"type": "string"}, "person": {"type": "boolean"},
-                                    "risky": {"type": "boolean"}})
+                                    "risky": {"type": "boolean"},
+                                    "careful": {"type": "boolean"}})
 _CATEGORY_FORMAT = _schema("category", {"category": {"enum": list(CATEGORIES)}})
 
 # What needs no model to be refused: keys, card and account numbers, "password: ...".
@@ -341,8 +345,9 @@ class Judge:
             return "new", None
         return relation, number - 1
 
-    def common(self, said: list[str]) -> str:
-        """One sentence with only what all of them say, or nothing."""
+    def common(self, said: list[str]) -> tuple[str, bool]:
+        """One sentence with only what all of them say, or nothing, and whether a person has to
+        decide about it in any case."""
         if self._ask is None:
             raise Unavailable("no model")
         answer = self._ask(_COMMON, "AUSSAGEN (JSON)\n" + json.dumps(said, ensure_ascii=False),
@@ -351,5 +356,5 @@ class Judge:
         if not isinstance(text, str):
             raise Unavailable("no text")
         if answer.get("person") is not False or answer.get("risky") is not False:
-            return ""
-        return " ".join(text.split())
+            return "", True
+        return " ".join(text.split()), answer.get("careful") is not False

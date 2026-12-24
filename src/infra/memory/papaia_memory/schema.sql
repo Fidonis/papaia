@@ -484,8 +484,9 @@ CREATE TABLE memory.observation (
     text        text           NOT NULL CHECK (memory.valid_text(text)),
     -- Her teams when she said it, the outermost first.
     teams       text[]         NOT NULL,
-    -- Keyed numbers of the message's runs of four and of ten words (text.py). They go with
-    -- the row.
+    -- Keyed numbers of the message's words and of its runs of four and of ten words
+    -- (text.py). They go with the row.
+    words       bigint[]       NOT NULL,
     marks       bigint[]       NOT NULL,
     long_marks  bigint[]       NOT NULL,
     -- She passed on the same text as somebody before her: kept like any other, so that her
@@ -530,8 +531,8 @@ $$;
 -- NULL for a new one; `p_against`: the one it contradicts. Returns the candidate, or NULL
 -- when there was nothing to take up or no room.
 CREATE FUNCTION memory.gather_note(p_candidate uuid, p_against uuid, p_level text, p_kind text,
-                                   p_text text, p_contested boolean, p_marks bigint[],
-                                   p_long_marks bigint[]) RETURNS uuid
+                                   p_text text, p_contested boolean, p_words bigint[],
+                                   p_marks bigint[], p_long_marks bigint[]) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_sub    text := memory.current_sub();
@@ -548,12 +549,17 @@ BEGIN
         IF NOT FOUND THEN
             RETURN NULL;
         END IF;
-        -- The same text: ten words in a row, or half of the runs of the shorter message.
+        -- The same text: ten words in a row, half of the runs of the shorter message, or three
+        -- of five words of both. Who says it in passing has a request of her own around
+        -- it; a prepared text with a few words changed has not.
         v_copied := EXISTS (
             SELECT 1 FROM memory.observation o WHERE o.candidate = v_id AND o.sub <> v_sub
                AND (o.long_marks && p_long_marks
                     OR 2 * (SELECT count(*) FROM unnest(o.marks) m WHERE m = ANY (p_marks))
-                       >= least(cardinality(o.marks), cardinality(p_marks))));
+                       >= least(cardinality(o.marks), cardinality(p_marks))
+                    OR 5 * (SELECT count(*) FROM unnest(o.words) w WHERE w = ANY (p_words))
+                       >= cardinality(o.words) + cardinality(p_words)
+                          + (cardinality(o.words) + cardinality(p_words)) / 2));
     END IF;
     IF p_against IS NOT NULL THEN
         UPDATE memory.candidate c SET contested = true
@@ -570,9 +576,10 @@ BEGIN
             RETURNING id INTO v_id;
     END IF;
     -- Said again by the same person, it counts once and lasts longer.
-    INSERT INTO memory.observation (candidate, sub, level, kind, text, teams, marks, long_marks,
-                                    copied)
-        VALUES (v_id, v_sub, p_level, p_kind, p_text, v_teams, p_marks, p_long_marks, v_copied)
+    INSERT INTO memory.observation (candidate, sub, level, kind, text, teams, words, marks,
+                                    long_marks, copied)
+        VALUES (v_id, v_sub, p_level, p_kind, p_text, v_teams, p_words, p_marks, p_long_marks,
+                v_copied)
         ON CONFLICT (candidate, sub) DO UPDATE
             SET valid_until = excluded.valid_until, teams = excluded.teams;
     UPDATE memory.candidate c SET valid_until = clock_timestamp() + interval '30 days'
@@ -812,7 +819,7 @@ GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.note_erasure(), memory.erased_since(timestamptz), memory.sweep(),
                           memory.hold_person(),
                           memory.gather_note(uuid, uuid, text, text, text, boolean, bigint[],
-                                             bigint[])
+                                             bigint[], bigint[])
     TO memory_person;
 GRANT EXECUTE ON FUNCTION
     memory.gather_open(text[]), memory.gather_unaudited(),

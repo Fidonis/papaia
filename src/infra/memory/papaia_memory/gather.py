@@ -22,7 +22,7 @@ from papaia_memory.audit import audit_row
 from papaia_memory.judge import Judge
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
-from papaia_memory.text import acceptable, clean, marks
+from papaia_memory.text import acceptable, clean, marks, tells_to_know
 
 # So many words a statement about the organisation takes at least.
 MIN_WORDS = 4
@@ -37,9 +37,10 @@ MAX_TRIED = 8
 
 
 def says_something(own: str) -> bool:
-    """Nothing but the length tells without a model: "gate 3 only, please" says as much about
+    """A message that tells the platform what to know is no mention. Else nothing but the length
+    tells without a model: "gate 3 only, please" says as much about
     the organisation as "we use gate 3"."""
-    return len(own.split()) >= MIN_WORDS
+    return len(own.split()) >= MIN_WORDS and not tells_to_know(own)
 
 
 def closest(text: str, lines: list[str], speakers: list[int | None] | None = None,
@@ -108,11 +109,12 @@ class Gather:
                 with self._people.person(sub, teams=teams) as cur:
                     if not allowed(cur):
                         return
-                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s, %s) AS id",
+                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s, %s, %s) AS id",
                                 (met if relation == "same" else None,
                                  met if relation == "contradicts" else None, said.level,
                                  said.kind, text, relation == "contradicts",
-                                 marks(own, self._key, 4), marks(own, self._key, 10)))
+                                 marks(own, self._key, 1), marks(own, self._key, 4),
+                                 marks(own, self._key, 10)))
                     candidate = cur.fetchone()["id"]
             except Rejected:
                 continue
@@ -134,18 +136,20 @@ class Gather:
         return [*((entries[i], None) for i in closest(text, entries)),
                 *((rows[i]["text"], rows[i]) for i in near)]
 
-    def _common(self, said: list[dict[str, str]], need: int) -> tuple[str, list[str]]:
-        """The sentence, and the ids of the statements it was written from. One odd statement
+    def _common(self, said: list[dict[str, str]], need: int) -> tuple[str, list[str], bool]:
+        """The sentence, the ids of the statements it was written from, and whether a person has
+        to look at it in any case. One odd statement
         does not hold up the others when enough of them are left."""
         tries = [said]
         if need < len(said) <= MAX_TRIED:
             tries += [[s for s in said if s is not odd] for odd in said]
         for some in tries:
-            text = clean(self._judge.common([s["text"] for s in some]))
+            found, careful = self._judge.common([s["text"] for s in some])
+            text = clean(found)
             if text and acceptable(text) and len(text) <= 500 \
                     and self._judge.category(text) == "ok":
-                return text, [s["id"] for s in some]
-        return "", []
+                return text, [s["id"] for s in some], careful
+        return "", [], True
 
     def _hand_on(self, candidate: Any, sub: str, teams: list[str]) -> None:
         settings = self._settings()
@@ -157,7 +161,7 @@ class Gather:
             ready = cur.fetchone()["found"]
         if ready is None:
             return
-        text, used = self._common(ready["said"], ready["need"])
+        text, used, careful = self._common(ready["said"], ready["need"])
         if not text:
             return
         # The entries may have changed while it waited, and the sentence is a new one.
@@ -175,7 +179,7 @@ class Gather:
                 cur.execute(
                     "SELECT memory.gather_hand_on(%s, %s::uuid[], %s, %s, %s, %s, %s, %s)",
                     (candidate, used, ready["team"], *rules, text,
-                     mode == "auto" and relation == "new"))
+                     mode == "auto" and relation == "new" and not careful))
         except Rejected:
             return  # the editors have enough to do; it waits until somebody says it again
 

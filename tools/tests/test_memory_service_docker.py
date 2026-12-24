@@ -90,7 +90,8 @@ class H(http.server.BaseHTTPRequestHandler):
             text = script["common"] if script["common"] is not None else said[0]
             if isinstance(text, dict):  # no common sentence with an odd one among them
                 text = "" if text["odd"] in said else text["text"]
-            answer = {"text": text, "person": False, "risky": False}
+            answer = {"text": text, "person": False, "risky": False,
+                      "careful": script.get("careful", False)}
         else: answer = {"items": script["items"]}
         self.send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
 http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
@@ -160,7 +161,7 @@ class Service:
 
     def model(self, items: list[dict[str, Any]] | None = None, down: bool = False,
               delay: float = 0, about_us: dict[str, list[dict[str, Any]]] | None = None,
-              common: str | dict[str, str] | None = None,
+              common: str | dict[str, str] | None = None, careful: bool = False,
               like: dict[str, list[str]] | None = None, **topics: str) -> None:
         said = {m: [{"level": "company", "kind": "fact", "person": False, "risky": False,
                      **{k: v for k, v in i.items() if k not in ("relation", "like")}}
@@ -171,7 +172,8 @@ class Service:
         full = [{"action": "add", "replaces": None, "kind": "fact", "explicit": False, **i}
                 for i in items or []]
         self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay,
-                                  "about_us": said, "common": common, "like": like})
+                                  "about_us": said, "common": common, "like": like,
+                                  "careful": careful})
 
     def asked(self, kind: str) -> list[str]:
         lines = _docker("logs", f"{PROJECT}-stub").splitlines()

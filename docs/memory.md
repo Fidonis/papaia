@@ -58,8 +58,10 @@ learning, and no conversation is stored for it.
    all of them said; with more than enough, one odd statement may be left out. It goes to
    the company when one of them said it of the company, before that to the innermost group that
    enough of them share: what enough members say holds for their team at least. Who passes on the same text as
-   somebody before her is not counted: ten words in a row, or half of a shorter message. A
-   text that somebody rewords is her own to the platform.
+   somebody before her is not counted: ten words in a row, half of a shorter message, or
+   three of five words of both. A text that somebody rewords throughout is her own to the
+   platform. A message that tells the platform what to know ("add to the company knowledge")
+   counts nothing; Mein Bereich has a form for that.
 4. The sentence is compared with the entries once more and handed on, and what the persons
    said is deleted. No row and no audit entry tells who they were; the row in the audit log
    follows within the hour, and the entry names the day alone. What was handed on, or
@@ -76,7 +78,8 @@ learning, and no conversation is stored for it.
 With `auto` a sentence reaches every conversation of the company or the team without anybody
 having read it. So only a plain fact counts at once, as `confidential` and never binding, at
 most 30 per scope and in a quarter of its room, and it ends after 90 days unless an editor saves it. A rule, a sentence
-somebody contradicted, and everything while a second person is needed (`approvals.four_eyes`)
+that could do harm when it is wrong (where confidential data belongs, security, payments,
+rights and duties), one somebody contradicted, and everything while a second person is needed (`approvals.four_eyes`)
 still go to the editors. What `auto` cannot rule out: enough persons who agree on something
 wrong, or who plant it together in words of their own.
 
