@@ -153,6 +153,8 @@ class Shared:
             return [_entry(r) for r in rows if r["team"] == team]
 
         return {
+            # So that the page can say what the installation has switched off.
+            "installation": {"personal": now.personal, "learning": now.learning},
             "company": {"on": now.company, "entries": entries(None) if now.company else []},
             "teams": [{"id": t.id, "name": t.name, "path": t.path, "depth": t.depth,
                        "can_edit": t.id in editable, "entries": entries(t.id)} for t in teams],
@@ -218,6 +220,7 @@ class Shared:
                     named.setdefault(r["team"], []).append(r["sub"])
         out: dict[str, Any] = {
             "four_eyes": now.four_eyes,
+            "teams_on": now.teams,
             "company": {"on": now.company, "can_edit": COMPANY in editable,
                         "waiting": counts.get(COMPANY, 0)},
             "teams": [{"id": t.id, "name": t.name, "path": t.path, "depth": t.depth,
@@ -235,7 +238,12 @@ class Shared:
             entries = [_entry(r) for r in cur.fetchall()]
             cur.execute("SELECT * FROM memory.suggestion WHERE team IS NOT DISTINCT FROM %s "
                         "ORDER BY created_at, id", (team,))
-            waiting = [_suggestion(r, call.person.sub) for r in cur.fetchall()]
+            versions = {e["id"]: e["version"] for e in entries}
+            # `stale`: the entry changed since, so the change can no longer be approved.
+            waiting = [{**_suggestion(r, call.person.sub),
+                        "stale": r["entry_id"] is not None
+                        and versions.get(str(r["entry_id"])) != r["base_version"]}
+                       for r in cur.fetchall()]
         return {"scope": scope, "four_eyes": self._settings().four_eyes, "entries": entries,
                 "suggestions": waiting,
                 "characters": sum(len(e["text"]) for e in entries),

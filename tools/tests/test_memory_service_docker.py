@@ -464,6 +464,29 @@ def test_a_proposal_counts_only_once_confirmed_and_takes_the_old_place(service):
     assert service.sql("SELECT count(*) FROM memory.entry") == ["0"]
 
 
+def test_items_have_the_form_of_the_contract_and_say_what_they_replace_and_when_they_end(service):
+    papaia_kit = pytest.importorskip("papaia_kit")
+    schema = json.loads((Path(papaia_kit.__file__).parent / "_data" / "schemas" /
+                         "me-contract.v2.schema.json").read_text())
+    page = {**schema, "$ref": "#/$defs/items_page"}
+    for name in ("type", "required", "properties", "additionalProperties", "allOf",
+                 "unevaluatedProperties"):
+        page.pop(name, None)
+    old = service.add("Arbeitet im Einkauf")
+    service.propose("Arbeitet im Vertrieb", replaces=old["id"])
+    service.sql(f"INSERT INTO memory.entry (sub, kind, text, origin, valid_until) VALUES "
+                f"('{ANNA}', 'fact', 'Nutzt Rust', 'learned', '2099-05-06T12:00Z')")
+    kept = service.me("GET", "/memory/items").json
+    waiting = service.me("GET", "/proposals/items").json
+    for answer in (kept, waiting):
+        jsonschema.Draft202012Validator(page).validate(answer)
+    assert waiting["items"][0]["fields"]["instead_of"] == "Arbeitet im Einkauf"
+    ends = {i["fields"]["text"]: i["fields"].get("expires") for i in kept["items"]}
+    assert ends == {"Arbeitet im Einkauf": None, "Nutzt Rust": "2099-05-06"}
+    answer = service.me("POST", "/memory/items", {"text": "x", "expires": "2099-01-01"})
+    assert answer.json["errors"] == [{"pointer": "/expires", "code": "read_only"}]
+
+
 def test_a_rejected_proposal_is_gone_and_none_is_made_by_hand(service):
     service.propose("Arbeitet im Vertrieb")
     proposal = service.me("GET", "/proposals/items").json["items"][0]
@@ -867,6 +890,8 @@ def test_a_waiting_change_does_not_overwrite_a_newer_one(service):
     second = service.shared("POST", path, {"text": "Drei"}, etag=entry["etag"]).json["id"]
     accept = "/scopes/company/suggestions/{}/accept"
     assert service.shared("POST", accept.format(first), sub=DORA).status == 200
+    waiting = service.shared("GET", "/scopes/company").json["suggestions"]
+    assert [(w["text"], w["stale"]) for w in waiting] == [("Drei", True)]
     late = service.shared("POST", accept.format(second), sub=DORA)
     assert (late.status, late.json["code"]) == (412, "stale")
     assert _facts(service.context()) == ["Zwei"]

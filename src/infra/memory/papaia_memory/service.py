@@ -23,7 +23,7 @@ from papaia_memory.text import acceptable, asks_to_keep, clean, own_words
 EVERYWHERE = "all"
 MAX_TEXT = 500
 LEARNING = ("off", "ask", "silent")
-SETTINGS = {"enabled": True, "learning": "ask", "modules_off": [], "company_patterns": True}
+SETTINGS = {"enabled": True, "learning": "ask", "modules_off": []}
 GROUPS = {"memory": "active", "proposals": "proposed"}
 _KEY_RE = re.compile(r'"?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"?')
 SILENT_DAYS = 30
@@ -136,7 +136,7 @@ def _settings_etag(values: dict[str, Any]) -> str:
     return f'"s-{hashlib.sha256(text.encode()).hexdigest()[:32]}"'
 
 
-def _item(row: dict[str, Any]) -> dict[str, Any]:
+def _item(row: dict[str, Any], replaced: dict[Any, str] | None = None) -> dict[str, Any]:
     kinds = {"manual": ("me", "person"), "said": ("conversation", "person"),
              "learned": ("conversation", "assistant")}
     kind, by = kinds[row["origin"]]
@@ -146,13 +146,18 @@ def _item(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
         "etag": _etag(row),
-        "state": row["state"],
+        # A proposal is told by its collection; the contract knows no state for it.
+        "state": "active",
         "fields": {
             "text": row["text"],
             "kind": row["kind"],
             "scope": row["module"] or EVERYWHERE,
             "origin": {"source": source, "created_at": _time(row["created_at"]),
                        "created_by": by},
+            **({"expires": row["valid_until"].astimezone(timezone.utc).strftime("%Y-%m-%d")}
+               if row["valid_until"] else {}),
+            **({"instead_of": replaced[row["replaces"]]}
+               if replaced and row["replaces"] in replaced else {}),
         },
         "operations": ["update", "delete"],
     }
@@ -171,8 +176,8 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
         raise Problem(400, "malformed_request")
     errors: list[tuple[str, str]] = []
     for name in body:
-        if name == "origin":
-            errors.append(("/origin", "read_only"))
+        if name in ("origin", "expires", "instead_of"):
+            errors.append((f"/{name}", "read_only"))
         elif name not in ("text", "kind", "scope"):
             errors.append((unknown(name), "unknown_key"))
     if "text" not in body and not partial:
@@ -378,8 +383,7 @@ class Memory:
 
     @staticmethod
     def _settings(cur: Any) -> dict[str, Any]:
-        cur.execute("SELECT enabled, learning, modules_off, company_patterns "
-                    "FROM memory.person_setting")
+        cur.execute("SELECT enabled, learning, modules_off FROM memory.person_setting")
         return dict(cur.fetchone() or SETTINGS)
 
     @staticmethod
@@ -419,8 +423,11 @@ class Memory:
                         "ORDER BY created_at DESC, id LIMIT %s OFFSET %s",
                         (state, text, limit + 1, offset))
             rows = cur.fetchall()
+            cur.execute("SELECT id, text FROM memory.entry WHERE id = ANY(%s)",
+                        ([r["replaces"] for r in rows if r["replaces"]],))
+            replaced = {r["id"]: r["text"] for r in cur.fetchall()}
         following = str(offset + limit) if len(rows) > limit else None
-        return {"etag": etag, "items": [_item(r) for r in rows[:limit]],
+        return {"etag": etag, "items": [_item(r, replaced) for r in rows[:limit]],
                 "next_page_token": following}
 
     # ── Writing ───────────────────────────────────────────────────────────
@@ -563,9 +570,8 @@ class Memory:
             raise Problem(400, "malformed_request")
         errors = [(f"/{k}", "required") for k in SETTINGS if k not in values]
         errors += [(unknown(k), "unknown_key") for k in values if k not in SETTINGS]
-        for name in ("enabled", "company_patterns"):
-            if name in values and not isinstance(values[name], bool):
-                errors.append((f"/{name}", "wrong_type"))
+        if "enabled" in values and not isinstance(values["enabled"], bool):
+            errors.append(("/enabled", "wrong_type"))
         if "learning" in values and values["learning"] not in LEARNING:
             errors.append(("/learning", "not_an_option"))
         off = values.get("modules_off", [])
@@ -581,13 +587,12 @@ class Memory:
             if not first:
                 self._match(call, _settings_etag(self._settings(cur)))
                 cur.execute(
-                    "INSERT INTO memory.person_setting (sub, enabled, learning, modules_off, "
-                    "company_patterns) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (sub) DO UPDATE "
+                    "INSERT INTO memory.person_setting (sub, enabled, learning, modules_off) "
+                    "VALUES (%s, %s, %s, %s) ON CONFLICT (sub) DO UPDATE "
                     "SET enabled = excluded.enabled, learning = excluded.learning, "
-                    "modules_off = excluded.modules_off, "
-                    "company_patterns = excluded.company_patterns, changed_at = clock_timestamp()",
+                    "modules_off = excluded.modules_off, changed_at = clock_timestamp()",
                     (call.person.sub, values["enabled"], values["learning"],
-                     values["modules_off"], values["company_patterns"]))
+                     values["modules_off"]))
                 self._end(cur, call, operation, "settings", "write")
             now = self._settings(cur)
             return {"etag": _settings_etag(now), "values": now, "operation_id": operation}

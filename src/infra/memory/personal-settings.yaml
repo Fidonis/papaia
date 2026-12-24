@@ -38,12 +38,6 @@ personal_settings:
             - {value: chat, title: {de: "Chat", en: "Chat"}}
             - {value: work, title: {de: "Arbeitsplatz", en: "Workplace"}}
           title: {de: "Hier nicht verwenden", en: "Do not use here"}
-        - key: company_patterns
-          type: boolean
-          default: true
-          title:
-            de: "Meine Chats für namenlose Muster zählen"
-            en: "Count my chats for nameless patterns"
     - id: memory
       kind: collection
       role: memory
@@ -72,6 +66,10 @@ personal_settings:
               - {value: work, title: {de: "Nur am Arbeitsplatz", en: "Only in the workplace"}}
             title: {de: "Gilt", en: "Counts"}
           - {key: origin, type: provenance, editable: false, title: {de: "Herkunft", en: "Origin"}}
+          - key: expires
+            type: date
+            editable: false
+            title: {de: "Endet ohne Ihre Bestätigung", en: "Ends without your confirmation"}
       operations: [create, update, delete]
       delete_all: true
       empty_hint:
@@ -109,6 +107,12 @@ personal_settings:
               - {value: work, title: {de: "Nur am Arbeitsplatz", en: "Only in the workplace"}}
             title: {de: "Gilt", en: "Counts"}
           - {key: origin, type: provenance, editable: false, title: {de: "Herkunft", en: "Origin"}}
+          - key: instead_of
+            type: multiline_text
+            max_length: 500
+            content: true
+            editable: false
+            title: {de: "Tritt an die Stelle von", en: "Takes the place of"}
       operations: [update, delete]
       delete_all: true
       empty_hint:

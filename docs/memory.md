@@ -82,7 +82,7 @@ carries `If-Match` with its `etag`. A repeat with the same key answers the first
 | `module_code` | Meaning |
 |---|---|
 | `memory.full` | the limit of the level or of open proposals is reached |
-| `memory.invalid` | the text holds hidden characters or line breaks |
+| `memory.invalid` | the text holds characters a page does not show, or line breaks, or starts like the source of a line ("(organisation) ...") |
 | `memory.topic.<topic>` | a topic that is not kept: `health`, `belief`, `union`, `origin`, `sex`, `crime`, `secret`, `other_person`, `privilege` |
 | `memory.check_unavailable` | no model to check a shared entry; try again later |
 | `memory.second_person` | another editor has to approve the change |
@@ -95,7 +95,7 @@ paths of her groups.
 | Request | Answer |
 |---|---|
 | `GET /api/me` | `{"contract": 2, "module": "papaia-memory", "groups": {"learning": {"etag", "values"}, "memory": {"etag", "count"}, "proposals": {"etag", "count"}}}` |
-| `PUT /api/me/learning` | body `{"enabled": bool, "learning": "off"\|"ask"\|"silent", "modules_off": ["chat"\|"work"], "company_patterns": bool}`; `If-Match`; `{"etag", "values", "operation_id"}` |
+| `PUT /api/me/learning` | body `{"enabled": bool, "learning": "off"\|"ask"\|"silent", "modules_off": ["chat"\|"work"]}`; `If-Match`; `{"etag", "values", "operation_id"}` |
 | `GET /api/me/memory/items?limit=&page_token=&q=` | `{"etag", "items": [item], "next_page_token"}` |
 | `GET /api/me/proposals/items` | the same for proposals |
 | `POST /api/me/memory/items` | body `{"text", "kind"?: "rule"\|"fact", "scope"?: "all"\|"chat"\|"work"}`; `201 {"operation_id", "item"}` |
@@ -105,8 +105,9 @@ paths of her groups.
 | `GET /api/me/preview?module=chat\|work&class=personal` | what the model gets, in its order: `{"entries": [{"text", "kind", "level": "company"\|"team"\|"person"\|"module", "binding", "team"}], "left_out": [...]}` |
 | `GET /api/me/data/summary`, `GET /api/me/data/export`, `POST /api/me/data/memory/erase` | as the personal-area contract; export and erase need a fresh sign-in |
 
-An item: `{"id", "etag", "state": "active"|"proposed", "fields": {"text", "kind", "scope",
-"origin": {"source": {"kind": "me"|"conversation", "ref"?}, "created_at", "created_by":
+An item: `{"id", "etag", "state": "active", "fields": {"text", "kind", "scope",
+"expires"? (date, a learned entry without a confirmation), "instead_of"? (the text of the entry
+a proposal takes the place of), "origin": {"source": {"kind": "me"|"conversation", "ref"?}, "created_at", "created_by":
 "person"|"assistant"}}, "operations"}`.
 
 ### Company and teams
@@ -117,10 +118,10 @@ scope the caller may not edit answers `404`.
 
 | Request | Who | Answer |
 |---|---|---|
-| `GET /api/shared/mine` | person | `{"company": {"on", "entries"}, "teams": [{"id", "name", "path", "depth", "can_edit", "entries"}], "also_editable": [{"id", "name", "path"}], "suggestions": [own open ones, with "scope"]}` |
+| `GET /api/shared/mine` | person | `{"installation": {"personal", "learning"}, "company": {"on", "entries"}, "teams": [{"id", "name", "path", "depth", "can_edit", "entries"}], "also_editable": [{"id", "name", "path"}], "suggestions": [own open ones, with "scope"]}` |
 | `POST /api/shared/scopes/{scope}/suggest` | member | body `{"text", "kind"?}`; `201 {"operation_id", "id"}` |
 | `POST /api/shared/suggestions/{id}/withdraw` | person | takes back an own suggestion |
-| `GET /api/shared/scopes` | editor | `{"four_eyes", "company": {"on", "can_edit", "waiting"}, "teams": [{"id", "name", "path", "depth", "waiting", "editors" (Manager only)}]}` |
+| `GET /api/shared/scopes` | editor | `{"four_eyes", "teams_on", "company": {"on", "can_edit", "waiting"}, "teams": [{"id", "name", "path", "depth", "waiting", "editors" (Manager only)}]}` |
 | `GET /api/shared/scopes/{scope}` | editor | `{"scope", "four_eyes", "entries", "suggestions", "characters", "limits"}` |
 | `POST /api/shared/scopes/{scope}/entries` | editor | body `{"text", "kind"?, "binding"?, "data_class"?}`; `201 {"operation_id", "pending", "id", "entry"?}` |
 | `POST /api/shared/scopes/{scope}/entries/{id}/update` | editor | changed fields, `If-Match` |
@@ -132,7 +133,8 @@ scope the caller may not edit answers `404`.
 
 A shared entry: `{"id", "etag", "version", "text", "kind", "binding", "data_class",
 "changed_at"}`. A suggestion: `{"id", "source", "from", "mine", "text", "kind", "binding",
-"data_class", "entry_id", "withdraws", "created_at"}`; `from` is the `sub` of the person.
+"data_class", "entry_id", "withdraws", "created_at", "stale"}`; `from` is the `sub` of the
+person, `stale` says that the entry changed since, so the change can no longer be approved.
 `binding` is allowed for rules only. While `four_eyes` is true, every change answers
 `"pending": true` and counts once another editor accepted it.
 

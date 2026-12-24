@@ -97,8 +97,6 @@ CREATE TABLE memory.person_setting (
                                     CHECK (learning IN ('off', 'ask', 'silent')),
     modules_off      text[]         NOT NULL DEFAULT '{}'
                                     CHECK (cardinality(modules_off) <= 64),
-    -- Whether chats of this person may count towards patterns for company proposals.
-    company_patterns boolean        NOT NULL DEFAULT true,
     changed_at       timestamptz(3) NOT NULL DEFAULT clock_timestamp()
 );
 
@@ -243,7 +241,7 @@ GRANT INSERT (sub, module, kind, text, origin, source_ref, state, replaces, vali
 GRANT UPDATE (module, kind, text, state, replaces, replaced_by, confirmed, valid_until)
     ON memory.entry TO memory_person;
 GRANT SELECT, INSERT, DELETE ON memory.person_setting TO memory_person;
-GRANT UPDATE (enabled, learning, modules_off, company_patterns, changed_at)
+GRANT UPDATE (enabled, learning, modules_off, changed_at)
     ON memory.person_setting TO memory_person;
 GRANT SELECT, INSERT, DELETE ON memory.request TO memory_person, memory_editor;
 GRANT UPDATE (entry_id, deleted) ON memory.request TO memory_person, memory_editor;
