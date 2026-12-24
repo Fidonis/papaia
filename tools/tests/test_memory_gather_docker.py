@@ -460,6 +460,15 @@ def test_a_word_or_two_ask_no_model(world):
     assert len([a for a in service.asked("MODEL") if '"about_us"' in a]) == before
 
 
+def test_what_enough_members_say_of_the_company_holds_for_their_team_first(world):
+    service = world()  # noqa: F811
+    service.members(anna_0001=["/Sales"], ben_0002=["/Sales"])
+    tell(service, FIRST, ANNA)
+    tell(service, SECOND, BEN)
+    assert [s["text"] for s in scope(service, SALES)["suggestions"]] == [TOLD]
+    assert scope(service)["suggestions"] == []
+
+
 @pytest.mark.parametrize(("levels", "where"), [
     (("company", "team", "company"), "company"), (("team", "company", "company"), "company"),
     (("team", "team", "company"), "company"), (("team", "team", "team"), None)])

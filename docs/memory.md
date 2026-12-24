@@ -56,8 +56,8 @@ learning, and no conversation is stored for it.
    waits as a candidate, with what each person said. No page shows it to anybody but her.
 3. Once enough different persons said the same, a model writes one sentence with only what
    all of them said; with more than enough, one odd statement may be left out. It goes to
-   the company when one of them said it of the company, else to the innermost group that enough
-   of them share. Who passes on the same text as
+   the company when one of them said it of the company, before that to the innermost group that
+   enough of them share: what enough members say holds for their team at least. Who passes on the same text as
    somebody before her is not counted: ten words in a row, or half of a shorter message. A
    text that somebody rewords is her own to the platform.
 4. The sentence is compared with the entries once more and handed on, and what the persons

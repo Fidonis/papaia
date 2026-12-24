@@ -609,13 +609,13 @@ $$;
 
 -- Whether these statements are enough for a team, or for the company (`p_team_id` NULL): so
 -- many persons, never below two. Persons of several teams say "we" for the company as well,
--- so one of them who names the company is enough; for a team it takes half of its voices.
+-- so one of them who names the company is enough. What enough members of a team say holds for
+-- the team at least, whatever they called it.
 CREATE FUNCTION memory.gather_enough(p_candidate uuid, p_said uuid[], p_team_id text,
                                      p_need integer, p_default boolean) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT count(*) >= greatest(2, p_need)
-       AND CASE WHEN p_team_id IS NULL THEN bool_or(o.level = 'company')
-                ELSE 2 * count(*) FILTER (WHERE o.level = 'team') >= count(*) END
+       AND (p_team_id IS NOT NULL OR bool_or(o.level = 'company'))
       FROM memory.gather_counts(p_candidate, p_default) o
      WHERE (p_said IS NULL OR o.id = ANY (p_said))
        AND (p_team_id IS NULL OR p_team_id = ANY (o.teams))
