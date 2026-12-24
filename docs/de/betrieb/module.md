@@ -908,7 +908,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant. Der Render
   liest sie nicht dort, sondern aus `platform/rag-collections.json`, die papaia-manager
   stündlich und nach einer Änderung von Rechten oder Datenklasse schreibt
-  (`docs/knowledge-map.md`): Mit einer aktuellen Datei nennt der Eintrag die Datenklasse
+  (`docs/knowledge-map.md`); ändern sich Klasse, Rollen oder der Tag eines letzten Laufs,
+  stößt er ein neues Rendern an. Mit einer aktuellen Datei nennt der Eintrag die Datenklasse
   (`data_class`), ist für `qdrant-admin` und die lesenden Rollen sichtbar und nennt den
   letzten erfolgreichen Ingest-Lauf, Stand des letzten Renders. Fehlt die Datei, ist sie
   älter als 7 Tage oder unbrauchbar, bleibt der Eintrag nur für `qdrant-admin` sichtbar und

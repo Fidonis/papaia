@@ -171,10 +171,14 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
 
 `$PAPAIA_CONFIG_DIR/platform/rag-collections.json` is the contract between papaia-manager,
 which writes it, and the render and `doctor rag`, which read it. A manager release that
-writes it does so once an hour and after a change of a collection's grants or data class,
-and queues a new render after such a change while the knowledge map runs. Otherwise the map
-takes the file up with the next render (`setup`, `start`, `addon`), so the freshness an entry
-names is the one of that render.
+writes it does so shortly after its start, then once an hour, and after a change of a
+collection's grants or data class on its Collections page. While the knowledge map is
+switched on it queues a render when the classes, the roles or the day of a last run differ
+from the file before. When it cannot write the file after such a change, or the render it
+queued fails, it deletes the file, so that the map drops the roles taken from it. A later run
+of the same day reaches the map with its next render (`setup`, `start`, `addon`), so an entry
+may name an earlier run of that day. While the ingester cannot be asked, the manager keeps
+the run times it knows.
 
 ```json
 {
