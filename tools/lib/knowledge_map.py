@@ -903,11 +903,12 @@ def _same_address(url: object, address: object) -> bool:
 
 
 # Catalog entries whose server the chat calls at another internal address than the one the
-# catalog names: entry id -> the chat's address. The catalog names the TLS bridge of the
-# search server for the modules; the chat calls the search server directly (docs/rag.md,
-# ADR 0048 decision 14).
+# catalog names: entry id -> the chat's address. The catalog names the TLS bridges of the
+# search server and of the ingester for the modules; the chat calls both servers directly
+# (docs/rag.md, ADR 0048 decision 14).
 CHAT_ADDRESSES: dict[str, str] = {
     "qdrant.collections": "http://qdrant-mcp:8000/mcp",
+    "qdrant.ingest": "http://qdrant-ingest:8300/mcp",
 }
 
 

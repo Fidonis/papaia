@@ -240,9 +240,10 @@ def test_the_command_prints_the_services(tmp_path, capsys):
 
 
 # ── a core server on the network of the add-on whose client is paired with it ─────────
-# The search server of `rag` has no TLS listener; papaia Flow sends a person's token only
-# over TLS. Its TLS bridge joins Flow's network once `flow-engine -> mcp-qdrant` counts
-# (ADR 0048 decision 14); the plain search server never does.
+# The search server and the ingester of `rag` have no TLS listener; papaia Flow sends a
+# person's token only over TLS. Their TLS bridges join Flow's network once
+# `flow-engine -> mcp-qdrant` or `-> mcp-qdrant-ingest` counts (ADR 0048 decision 14); the
+# plain servers never do.
 
 FLOW = {"name": "papaia-flow", "networks": {"app_network": "papaia-papaia-flow-net"}}
 FLOW_ENGINE = ("flow-engine", "mcp-qdrant", ["r"], "confirmed")
@@ -283,6 +284,23 @@ def test_a_counted_flow_pairing_puts_the_search_bridge_on_flows_link_network(tmp
     assert _override(config_dir, "paperless")["services"].keys() == {
         "nginx-proxy-manager", "librechat",
     }
+
+
+def test_a_counted_flow_pairing_with_the_ingester_puts_its_bridge_on_flows_link_network(
+    tmp_path,
+):
+    # The ingester's tool server has no TLS listener either (Fidonis/papaia#868): its own
+    # bridge joins the same network for `flow-engine -> mcp-qdrant-ingest`, and only that one.
+    config_dir, repo_root = _install_flow(tmp_path)
+    _pair(config_dir, ("flow-engine", "mcp-qdrant-ingest", ["r"], "confirmed"))
+
+    _render(config_dir, repo_root)
+
+    override = _override(config_dir, "papaia-flow")
+    assert override["services"] == {
+        "qdrant-ingest-tls": {"networks": ["papaia-papaia-flow-p-link"]}
+    }
+    assert override["networks"] == {"papaia-papaia-flow-p-link": {"external": True}}
 
 
 @pytest.mark.parametrize(
