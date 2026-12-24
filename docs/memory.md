@@ -38,7 +38,7 @@ a second, separate question sorts each candidate into the topics that are never 
 (health, belief, union, origin, sexual life, offences, secrets, statements about others,
 claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
 asks, in a short message that starts with it ("Merk dir: ...", "Vergiss, dass ..."), it counts at
-once; one message forgets at most one entry. Quoted lines and blocks of code are not her
+once; one message forgets at most three entries, with their history. Quoted lines and blocks of code are not her
 words and teach nothing. In the mode `silent` a learned entry
 counts at once and ends after 30 days without a confirmation; it never replaces an entry
 the person wrote or confirmed. A message with an attached file teaches nothing.

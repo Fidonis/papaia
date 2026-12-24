@@ -24,6 +24,8 @@ EVERYWHERE = "all"
 MAX_TEXT = 500
 LEARNING = ("off", "ask", "silent")
 SETTINGS = {"enabled": True, "learning": "ask", "modules_off": []}
+# More than this in one message is no single thing that ended.
+MAX_ENDS = 3
 GROUPS = {"memory": "active", "proposals": "proposed"}
 _KEY_RE = re.compile(r'"?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"?')
 SILENT_DAYS = 30
@@ -33,8 +35,10 @@ MAX_MESSAGE = 4000
 # learned from such a message.
 FILE_MARK = "Attached document(s):"
 _LIVE = "(valid_until IS NULL OR valid_until > now())"
+# With its older versions, and with an open proposal that says it ended.
 _WITH_HISTORY = ("WITH RECURSIVE line(id) AS (SELECT %s::uuid UNION SELECT e.id "
-                 "FROM memory.entry e JOIN line l ON e.replaced_by = l.id) "
+                 "FROM memory.entry e JOIN line l ON e.replaced_by = l.id "
+                 "OR (e.ends AND e.replaces = l.id)) "
                  "DELETE FROM memory.entry WHERE id IN (SELECT id FROM line)")
 
 
@@ -296,21 +300,29 @@ class Memory:
                         "WHERE state IN ('active', 'proposed') ORDER BY created_at, id")
             known = cur.fetchall()
         # The models are asked outside of any transaction.
-        items = self._judge.extract(message, [row["text"] for row in known])
+        texts = [row["text"] for row in known]
+        items = self._judge.extract(message, texts)
         asked = asks_to_keep(message)
+        # A new value replaces an entry; unless she asked to forget it, that is all it needs.
+        changed = set() if asked else {item.replaces for item in items}
+        ends = [end for end in self._judge.ended(message, texts) if end.entry not in changed]
+        if len(ends) > MAX_ENDS:
+            ends = []  # "forget everything" is done in Mein Bereich
+        gone = {end.entry for end in ends} if asked else set()
+        for end in ends:
+            entry, text = known[end.entry - 1], clean(end.text)
+            if not asked and not (acceptable(text) and self._judge.category(text) == "ok"):
+                text = entry["text"]  # the sentence of the model says more than it should
+            done = self._end_entry(sub, module, since, entry, text, asked,
+                                   source, request.person, correlation_id, now)
+            if done:
+                counts[done] += 1
         for item in items:
             explicit = item.explicit and asked
-            old = known[item.replaces - 1] if item.replaces else None
-            if item.action == "remove" and not explicit and not item.text:
-                continue
-            if item.action == "remove" and explicit and counts["removed"]:
-                continue  # one message forgets one entry; more is done in Mein Bereich
+            old = known[item.replaces - 1] if item.replaces and item.replaces not in gone \
+                else None
             item = replace(item, text=clean(item.text))
-            if item.text and not acceptable(item.text):
-                counts["refused"] += 1
-                continue
-            if item.text and not (item.action == "remove" and explicit) \
-                    and self._judge.category(item.text) != "ok":
+            if not acceptable(item.text) or self._judge.category(item.text) != "ok":
                 counts["refused"] += 1
                 continue
             try:
@@ -323,10 +335,37 @@ class Memory:
                     if done:
                         counts[done[0]] += 1
                         record(cur, request.person, correlation_id, now, done[1],
-                               "delete" if done[0] == "removed" else "write", done[2])
+                               "write", done[2])
             except Rejected:
                 counts["refused"] += 1
         return counts
+
+    def _end_entry(self, sub: str, module: str, since: datetime, entry: dict[str, Any],
+                   text: str, asked: bool, source: str | None, person: Person,
+                   correlation_id: str, now: float) -> str | None:
+        """An entry that no longer holds: gone with its history when the person asked for it,
+        or when nobody but the assistant ever stood for it; else a proposal to drop it."""
+        with self._pool.person(sub) as cur:
+            mode = self._learns(cur, module, since)
+            cur.execute("SELECT * FROM memory.entry WHERE id = %s FOR UPDATE", (entry["id"],))
+            old = cur.fetchone()
+            if mode is None or old is None or old["state"] == "replaced" \
+                    or old["text"] != entry["text"]:
+                return None  # changed while the model was thinking
+            own = old["origin"] != "learned" or old["confirmed"]
+            if asked or old["state"] == "proposed" or (mode == "silent" and not own):
+                cur.execute(_WITH_HISTORY, (old["id"],))
+                record(cur, person, correlation_id, now, "forget", "delete", str(old["id"]))
+                return "removed"
+            cur.execute("SELECT 1 FROM memory.entry WHERE replaces = %s AND ends", (old["id"],))
+            if cur.fetchone():
+                return None
+            cur.execute("INSERT INTO memory.entry (sub, kind, text, origin, source_ref, state, "
+                        "replaces, ends) VALUES (%s, %s, %s, 'learned', %s, 'proposed', %s, true) "
+                        "RETURNING id", (sub, old["kind"], text, source, old["id"]))
+            record(cur, person, correlation_id, now, "propose", "write",
+                   str(cur.fetchone()["id"]))
+            return "proposed"
 
     def _learns(self, cur: Any, module: str, since: datetime) -> str | None:
         """How the person lets it learn now, or None. Holds back an erasure until the end of
@@ -348,9 +387,6 @@ class Memory:
             old = cur.fetchone()
             if old is None or old["state"] == "replaced":
                 return None  # changed while the model was thinking
-        if item.action == "remove" and explicit and old is not None:
-            cur.execute(_WITH_HISTORY, (old["id"],))
-            return "removed", "forget", str(old["id"])
         replaces = None
         if old is not None:
             if old["state"] == "proposed":
@@ -523,11 +559,19 @@ class Memory:
             old = self._one(cur, entry, state)
             self._match(call, _etag(old))
             new = {**old, **values}
+            if old["ends"] and new["text"] == old["text"]:
+                shown = _item(old)
+                for gone in (old["replaces"], entry):
+                    if gone:
+                        cur.execute(_WITH_HISTORY, (gone,))
+                self._end(cur, call, operation, "confirm", "delete", entry)
+                return {"operation_id": operation, "item": shown}
             if state == "proposed" and old["replaces"]:
                 cur.execute("UPDATE memory.entry SET state = 'replaced', replaced_by = %s "
                             "WHERE id = %s AND state = 'active'", (entry, old["replaces"]))
             cur.execute("UPDATE memory.entry SET text = %s, kind = %s, module = %s, "
-                        "state = 'active', replaces = NULL, confirmed = true, valid_until = NULL "
+                        "state = 'active', replaces = NULL, ends = false, confirmed = true, "
+                        "valid_until = NULL "
                         "WHERE id = %s RETURNING *",
                         (new["text"], new["kind"], new["module"], entry))
             row = cur.fetchone()
@@ -556,7 +600,8 @@ class Memory:
                 self._match(call, self._collection(cur, state)[0])
                 cur.execute("SELECT memory.note_erasure()")
                 states = ["active", "replaced"] if state == "active" else [state]
-                cur.execute("DELETE FROM memory.entry WHERE state = ANY(%s)", (states,))
+                cur.execute("DELETE FROM memory.entry WHERE state = ANY(%s) OR (ends AND %s)",
+                            (states, state == "active"))
                 count = cur.rowcount
                 self._end(cur, call, operation, "delete_all", "delete", None, count)
             return {"operation_id": operation, "receipt_id": operation, "deleted": count}
