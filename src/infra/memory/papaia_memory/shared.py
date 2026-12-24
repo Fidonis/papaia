@@ -31,6 +31,7 @@ from papaia_memory.service import (
     claim,
     finish,
     record,
+    unknown,
 )
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool
@@ -68,7 +69,7 @@ def fields(body: Any, *, partial: bool, member: bool = False) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise Problem(400, "malformed_request")
     known = ("text", "kind") if member else ("text", "kind", "binding", "data_class")
-    errors = [("", "unknown_key") for name in body if name not in known]
+    errors = [(unknown(name), "unknown_key") for name in body if name not in known]
     text = body.get("text")
     if "text" in body or not partial:
         if not isinstance(text, str):

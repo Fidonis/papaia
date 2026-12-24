@@ -77,3 +77,40 @@ personal_settings:
       empty_hint:
         de: "Noch nichts gemerkt, etwa: Antworten bitte kurz und mit Beispiel."
         en: "Nothing kept yet, for example: short answers with an example, please."
+    # What papaia-memory would like to keep from a conversation. Nothing here counts until
+    # the person saves it (update), which moves it to the collection above; delete refuses it.
+    - id: proposals
+      kind: collection
+      title: {de: "Vorschläge", en: "Suggestions"}
+      description:
+        de: "Aus Ihren Gesprächen vorgeschlagen. Zählt erst, wenn Sie es bestätigen."
+        en: "Suggested from your conversations. Counts only once you confirm it."
+      data_class: personal
+      item:
+        fields:
+          - key: text
+            type: multiline_text
+            max_length: 500
+            content: true
+            title: {de: "Vorschlag", en: "Suggestion"}
+          - key: kind
+            type: choice
+            default: fact
+            options:
+              - {value: fact, title: {de: "Tatsache", en: "Fact"}}
+              - {value: rule, title: {de: "Wunsch an Antworten", en: "Wish for answers"}}
+            title: {de: "Art", en: "Kind"}
+          - key: scope
+            type: choice
+            default: all
+            options:
+              - {value: all, title: {de: "Überall", en: "Everywhere"}}
+              - {value: chat, title: {de: "Nur im Chat", en: "Only in the chat"}}
+              - {value: work, title: {de: "Nur am Arbeitsplatz", en: "Only in the workplace"}}
+            title: {de: "Gilt", en: "Counts"}
+          - {key: origin, type: provenance, editable: false, title: {de: "Herkunft", en: "Origin"}}
+      operations: [update, delete]
+      delete_all: true
+      empty_hint:
+        de: "Keine offenen Vorschläge."
+        en: "No open suggestions."

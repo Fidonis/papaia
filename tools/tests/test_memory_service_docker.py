@@ -434,9 +434,11 @@ def test_the_body_cannot_name_a_person_or_a_module(service):
                               {"route_class": "personal", **more},
                               {"X-Papaia-Gateway-Key": GATEWAY})
         assert answer.status == 400
-    answer = service.me("POST", "/memory/items", {"text": "x", "sub": BEN})
-    assert answer.status == 422 and answer.json["errors"] == [
-        {"pointer": "", "code": "unknown_key"}]
+    # A name of the usual form is named, anything else the caller sent is not repeated.
+    for name, pointer in (("sub", "/sub"), ("<b>x</b>", ""), ("a" * 65, "")):
+        answer = service.me("POST", "/memory/items", {"text": "x", name: BEN})
+        assert answer.status == 422 and answer.json["errors"] == [
+            {"pointer": pointer, "code": "unknown_key"}]
 
 
 # ── Proposals ─────────────────────────────────────────────────────────────
@@ -566,6 +568,24 @@ def test_the_operator_erases_a_person_who_is_gone(service):
         "Von Carla-"]
     assert service.once("person-erase", "").returncode != 0
     assert "Meins" not in done.stderr
+
+
+def test_the_personal_area_passes_the_suite_of_the_contract(service):
+    """The suite of the platform kit against the running service and its declaration."""
+    me_v2 = pytest.importorskip("papaia_kit.conformance.me_v2")
+    service.add("Eintrag vor der Prüfung")
+
+    class Tokens:
+        def token(self, *, sub, azp, aud, roles, auth_age=0):
+            return service.realm.token(sub=sub, azp=azp, aud=aud, roles=roles,
+                                       auth_time=int(time.time()) - auth_age)
+
+    result = me_v2.run_me_v2_suite(me_v2.MeTarget(
+        url=f"http://127.0.0.1:{service.port}/api/me",
+        declaration=me_v2.load_me_declaration(SOURCE / "personal-settings.yaml"),
+        tokens=Tokens(), audience="papaia-memory", subject=ANNA))
+    assert [(c.group, c.failures) for c in result.cases if not c.ok] == []
+    assert len(result.cases) >= 9 and result.properties == ()
 
 
 # ── Faults ────────────────────────────────────────────────────────────────

@@ -116,6 +116,11 @@ def finish(cur: Any, operation: str, entry: str | None = None, deleted: int | No
                 (entry, deleted, operation))
 
 
+def unknown(key: str) -> str:
+    """The pointer to a key nobody declared; a key of no usual form is not repeated."""
+    return f"/{key}" if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) else ""
+
+
 def _time(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -167,8 +172,7 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
         if name == "origin":
             errors.append(("/origin", "read_only"))
         elif name not in ("text", "kind", "scope"):
-            # Only the known part of the name goes back, never what the caller sent.
-            errors.append(("", "unknown_key"))
+            errors.append((unknown(name), "unknown_key"))
     if "text" not in body and not partial:
         errors.append(("/text", "required"))
     if "text" in body:
@@ -537,7 +541,7 @@ class Memory:
         if not isinstance(values, dict):
             raise Problem(400, "malformed_request")
         errors = [(f"/{k}", "required") for k in SETTINGS if k not in values]
-        errors += [("", "unknown_key") for k in values if k not in SETTINGS]
+        errors += [(unknown(k), "unknown_key") for k in values if k not in SETTINGS]
         for name in ("enabled", "company_patterns"):
             if name in values and not isinstance(values[name], bool):
                 errors.append((f"/{name}", "wrong_type"))
@@ -609,4 +613,4 @@ class Memory:
                 "state": "done", "deleted": count}
 
 
-__all__ = ["Call", "Memory", "Problem", "Rejected", "claim", "finish", "record"]
+__all__ = ["Call", "Memory", "Problem", "Rejected", "claim", "finish", "record", "unknown"]
