@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from lib import secrets
+from lib import model_gateway, secrets
 
 REPO = Path(__file__).resolve().parents[2]
 ADR = (
@@ -26,8 +26,6 @@ CANONICAL = ("ai/litellm", KEY)
 HANDED_ON = {
     ("ai/librechat", "LITELLM_API_KEY"): "the chat's model calls; no key of its own yet (M-02)",
     ("ai/jinaai", "LITELLM_API_KEY"): "the chat's reranker; rerank is not on a module key",
-    ("ai/rag", "QDRANT_MCP_EMBEDDING_API_KEY"): "embeddings of the RAG search server",
-    ("ai/rag", "QI_EMBEDDING_API_KEY"): "embeddings of the RAG ingest",
     ("ai/knowledge-map", "KM_EMBEDDING_API_KEY"): "embeddings of the knowledge map",
 }
 
@@ -74,11 +72,28 @@ def _files_naming_the_key() -> dict[str, int]:
     return found
 
 
-def _amendment() -> str:
+# Settings amendment 1 listed that have a module key since amendment 2.
+LEFT = {
+    ("ai/rag", "QDRANT_MCP_EMBEDDING_API_KEY"): "papaia-rag-search",
+    ("ai/rag", "QI_EMBEDDING_API_KEY"): "papaia-rag-ingest",
+}
+
+
+def _amendment(number: int = 1) -> str:
     text = ADR.read_text(encoding="utf-8")
-    parts = text.split("\n## Amendment 1 (", 1)
-    assert len(parts) == 2, "ADR 0031 has no amendment 1"
+    parts = text.split(f"\n## Amendment {number} (", 1)
+    assert len(parts) == 2, f"ADR 0031 has no amendment {number}"
     return parts[1].split("\n## ", 1)[0]
+
+
+def test_the_settings_that_left_the_list_have_module_keys_and_amendment_2_says_so():
+    amendment = _amendment(2)
+    aliases = secrets.SECRET_ALIASES[CANONICAL]
+    for (directory, setting), module in LEFT.items():
+        assert (directory, setting) not in aliases
+        assert model_gateway.CORE_MODULES[module][2:4] == (directory, setting)
+        assert f"`{setting}`" in amendment and f"`{module}`" in amendment, setting
+    assert secrets.GATEWAY_MASTER_KEY == CANONICAL
 
 
 def test_the_key_reaches_only_the_listed_settings():

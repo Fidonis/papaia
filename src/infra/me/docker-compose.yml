@@ -46,7 +46,7 @@ services:
 
   me-web:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-me:0.3.0@sha256:b61d55b8edc8636a9e7b1d2901bd9aef23c5f243ed2c39faffdfa4cf59c0d392
+    image: ghcr.io/fidonis/papaia-me:0.4.0@sha256:80764cd3324c6a556202e5a772da2e2c02aa18336d6dcd7e8b75e9aec1e0cea6
     restart: unless-stopped
     environment:
       OIDC_ISSUER: ${OIDC_ISSUER}
@@ -138,7 +138,7 @@ services:
 
   prefs:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-me:0.3.0@sha256:b61d55b8edc8636a9e7b1d2901bd9aef23c5f243ed2c39faffdfa4cf59c0d392
+    image: ghcr.io/fidonis/papaia-me:0.4.0@sha256:80764cd3324c6a556202e5a772da2e2c02aa18336d6dcd7e8b75e9aec1e0cea6
     entrypoint: ["python", "-m", "prefs"]
     restart: unless-stopped
     depends_on:

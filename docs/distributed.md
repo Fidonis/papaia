@@ -244,7 +244,8 @@ rule set -- plain `ufw` among them -- does not apply to the link port at all.
 | `start [--node=NAME] [--addons]` | Renders, hands each node its release and bundle, then starts in order: link gateways, Keycloak and the mail relay, LiteLLM, the application, the proxy last. A failing node stops the sequence and is named. Without `--profiles`, each node first removes the containers of services that no longer run there (a profile switched off, or a service placed on another node); their volumes stay. |
 | `stop [--node=NAME] [--clean-up] [--addons]` | The same order backwards. |
 | `status [--json]` | One report, a section per node; JSON adds `node` and `nodes`. |
-| `doctor [--json]` | The controller's checks plus `nodes` (each node's own checks, version skew, clock), `links` (a TLS handshake per link, certificate expiry) and `file_modes` (the config dir keeps the mode 600 of the link keys; not the case on a Windows drive in WSL2 without `metadata`). |
+| `doctor [--json]` | The controller's checks plus `nodes` (each node's own checks, named in the summary when they warn or fail, version skew, clock), `links` (a TLS handshake per link, certificate expiry) and `file_modes` (the config dir keeps the mode 600 of the link keys; not the case on a Windows drive in WSL2 without `metadata`). |
+| `audit deliver` | Takes over the audit rows that wait in the outbox of the other nodes, delivers the controller's outbox and has each node remove the rows papaia-audit acknowledged ([`audit.md`](audit.md#rows-of-other-nodes)); `start` does the same once the nodes run. |
 | `node list --check` | Every node, its address, its services, whether it answers. |
 | `node renew-link NAME` | A new link certificate for the node; `doctor` warns 30 days before one expires. |
 | `node remove NAME` | Stops the node's link gateway and deletes its SSH key and link certificate. Follow it with `node sync --all` (see the security notes). |
@@ -342,6 +343,17 @@ runs a proxy. An add-on on a remote node travels
 in that node's bundle, and `start --addons`, `addon start` and `addon stop` run it there.
 `ADDON_API` and the manifest contract are unchanged.
 
+A pairing can bring a core server onto an add-on's network as well: the TLS bridge
+`qdrant-mcp-tls` of the profile `rag` for `flow-engine -> mcp-qdrant`, papaia-manager for a
+pairing with `papaia-manager-api`. Both run on the controller (their profiles are
+controller-only), so the add-on that uses them belongs on the controller, which is where it goes
+without `--node`. On another node the render leaves the server off the add-on's network and
+warns with the pairing; the link gateway carries no route for an add-on. Mein Bereich (`me`)
+runs on the controller as well and reaches the bridge there directly.
+
+What an add-on brings for LibreChat travels in the bundle of the node that runs
+LibreChat, which need not be the add-on's node. `start` installs them there.
+
 ## Security notes
 
 - **The edge is the trust anchor of whatever runs there.** With Keycloak at the edge, a
@@ -382,6 +394,11 @@ in that node's bundle, and `start --addons`, `addon start` and `addon stop` run 
   node of Keycloak also holds the secrets of the clients that sign in there, in
   `infra/keycloak/.env` of its bundle, as Keycloak's own database does: with Keycloak at the
   edge those of Mein Bereich and the workplace too, which the role sync sets in the realm.
+- **The audit rows of a node** (the realm sync, the proxy hosts) reach papaia-audit through
+  the controller, which reads them over the control channel and takes them over as rows of the
+  source `papaia-ctl` (two more verbs of the shim, `audit-outbox-read` and `audit-outbox-drop`;
+  [`audit.md`](audit.md#rows-of-other-nodes)). Only rows of `papaia-ctl` are taken, but a
+  compromised node can write false ones; the row after each batch names the node.
 
 ## Recovering the controller
 

@@ -14,7 +14,8 @@ STARTTLS and a login -- no mail is sent) and `postqueue -p` in the mail relay's 
 `iptables -S` of the SQL uplink's chain and of `DOCKER-USER`, `docker network inspect`,
 `GET /healthz` and `GET /metrics` of the catalog's modules from a short-lived probe
 container on each module's network (lib/module_health.py), the `selftest` of a SQL Server
-source, plus everything `status` reads. Inside a container,
+source, the embedding models of the RAG collections read inside the search server's
+container (lib/rag_models.py), plus everything `status` reads. Inside a container,
 where the host's driver tools and `timedatectl` are out of reach, the NVIDIA GPU
 is read with a `docker exec` of `nvidia-smi` into the LocalAI container and the
 clock with `adjtimex(2)`, which only reads.
@@ -53,6 +54,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import yaml
+
 from . import (
     addon_core_env,
     addon_data,
@@ -78,6 +81,7 @@ from . import (
     gpu_detect,
     halt,
     host_size,
+    hosted_model,
     images,
     ingress,
     local_ca,
@@ -85,8 +89,11 @@ from . import (
     me_area,
     model_gateway,
     module_health,
+    overlay_drift,
     pki,
     render_core,
+    revocations,
+    security_profile,
     semver,
     setup_answers,
     smtp,
@@ -429,6 +436,12 @@ def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
     return code, out.getvalue()
 
 
+def _checks_timer_state(config_dir: Path) -> str:
+    from . import checks_timer
+
+    return checks_timer.state(status.compose_project(config_dir))
+
+
 @dataclass
 class Probes:
     disk_usage: Callable[[Path], tuple[int, int]] = _disk_usage
@@ -452,6 +465,8 @@ class Probes:
     realm_check: Callable[[Path, Path], tuple[int, str]] = _realm_check
     # (edge address, URL, CA file) -> (status, Set-Cookie headers, Location); one GET.
     http_get: Callable[..., edge_guard.Answer] = edge_guard.http_get
+    # The state of the timer that runs `papaia-ctl checks run` (lib/checks_timer.py).
+    checks_timer: Callable[[Path], str] = _checks_timer_state
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -471,8 +486,14 @@ class Context:
         run: Runner,
         probes: Probes,
         now: datetime,
+        files_dir: Path | None = None,
     ):
+        # `config_dir` says what runs on this host. `files_dir` holds the installation's
+        # files. They differ on the controller of a distributed installation only: its view
+        # is its node's bundle, while `render` and `start` write to the configuration
+        # directory, which the controller's services mount.
         self.config_dir = config_dir
+        self.files_dir = files_dir or config_dir
         self.repo_root = repo_root
         self.run = run
         self.probes = probes
@@ -543,6 +564,20 @@ class Context:
     @property
     def active_profiles(self) -> set[str]:
         return status.active_profiles(self.config_dir)
+
+    @property
+    def installation_profiles(self) -> set[str]:
+        """The profiles switched on in the installation, on whichever node they run."""
+        return common.cluster_profiles(common.parse_env_file(self.config_dir / ".env"))
+
+    def elsewhere(self, profile: str) -> bool:
+        """Whether `profile` is on, but its services run on another node."""
+        return profile in self.installation_profiles and profile not in self.active_profiles
+
+    def not_here(self, profile: str) -> bool:
+        """Whether this host has neither the services of `profile` nor their files: a node
+        other than the controller, for a profile that runs elsewhere."""
+        return self.files_dir == self.config_dir and self.elsewhere(profile)
 
     def status_report(self) -> status.StatusReport:
         if self._status is None:
@@ -1882,8 +1917,8 @@ def check_certs(ctx: Context) -> CheckResult:
     them."""
     result = _check_certificates(ctx)
     exposed = [
-        path.relative_to(ctx.config_dir).as_posix()
-        for path in local_ca.keys_in_certs(ctx.config_dir)
+        path.relative_to(ctx.files_dir).as_posix()
+        for path in local_ca.keys_in_certs(ctx.files_dir)
     ]
     if not exposed:
         return result
@@ -1899,13 +1934,13 @@ def check_certs(ctx: Context) -> CheckResult:
 
 def _check_certificates(ctx: Context) -> CheckResult:
     name = "certs"
-    files = _certificate_files(ctx.config_dir)
+    files = _certificate_files(ctx.files_dir)
     if not files:
         return CheckResult(name, SKIP, "no certificates found in the configuration directory")
 
     items: list[dict[str, Any]] = []
     for path in files:
-        label = path.relative_to(ctx.config_dir).as_posix()
+        label = path.relative_to(ctx.files_dir).as_posix()
         try:
             not_after = ctx.probes.cert_enddate(path, ctx.run)
         except CertReadError as exc:
@@ -1914,7 +1949,7 @@ def _check_certificates(ctx: Context) -> CheckResult:
         days = (not_after - ctx.now).days
         # The platform PKI renews its leaves with 30 days left and stages a new CA a year
         # ahead, so it warns later for a leaf and earlier for a CA (docs/pki.md).
-        warn = pki.warn_days(ctx.config_dir, path) or CERT_WARN_DAYS
+        warn = pki.warn_days(ctx.files_dir, path) or CERT_WARN_DAYS
         if days < CERT_FAIL_DAYS:
             verdict = FAIL
         elif days < warn:
@@ -1975,7 +2010,9 @@ def check_smtp(ctx: Context) -> CheckResult:
     name = "smtp"
     if not ctx.configured:
         return _not_set_up(name)
-    relay = smtp.Settings.load(ctx.config_dir)
+    if ctx.elsewhere(smtp.PROFILE):
+        return CheckResult(name, SKIP, "the mail relay runs on another node")
+    relay = smtp.Settings.load(ctx.files_dir)
     if not relay.profile_on:
         return CheckResult(name, SKIP, "not configured (the smtp profile is off)")
     details: dict[str, Any] = {
@@ -2008,7 +2045,7 @@ def check_smtp(ctx: Context) -> CheckResult:
             relay.port or smtp.DEFAULT_PORTS[relay.security],
             relay.security,
             relay.user,
-            smtp.read_password(ctx.config_dir),
+            smtp.read_password(ctx.files_dir),
             True,
         )
         details["upstream"] = {
@@ -2407,12 +2444,85 @@ def _count_field(report: dict[str, Any], key: str, *, optional: bool = False) ->
 
 def check_lifecycle(ctx: Context) -> CheckResult:
     """papaia-lifecycle (`doctor lifecycle`): its reconciliation independent of events and
-    the revocation list, as the service's own health command reports them.
+    the revocation list, as the service's own health command reports them, and who can reach
+    the volumes of the list (lib/revocations.py, ADR 0043).
 
     `fail` when the last reconciliation is older than 2 h or never ran, a deactivated
-    account still holds a consent, the list is old or does not verify, or the service
-    does not run; `warn` for a gap revoke in the last 7 days and for accounts it could
-    not revoke (parked events, accounts outside the persons group)."""
+    account still holds a consent, the list is old or does not verify, the service does not
+    run, or a container other than papaia-lifecycle can write a volume of the list; `warn`
+    for a gap revoke in the last 7 days, for accounts it could not revoke (parked events,
+    accounts outside the persons group) and for a container that reads a volume of the list
+    without a claim to it or an add-on service that declares `revocations:` and runs without
+    the list."""
+    found = _lifecycle_health(ctx)
+    if found.status == SKIP:
+        return found
+    mounts = _revocation_mounts(ctx)
+    if not mounts:
+        return found
+    details = {**found.details, "revocation_mounts": [
+        {"status": m.status, "text": m.text} for m in mounts]}
+    texts = [m.text for m in mounts]
+    # The health line keeps its words; a pass has nothing to say beside the mounts.
+    summary = "; ".join([*([found.summary] if found.status != PASS else []), *texts])
+    return CheckResult(
+        found.name, _worst([found.status, *(m.status for m in mounts)]), summary, details)
+
+
+def _revocation_mounts(ctx: Context) -> list[revocations.MountFinding]:
+    """The mounts of every container of the core and the add-ons, from one `docker inspect`,
+    judged by `revocations.inspect_mounts`. A static look at the add-on's compose file (the
+    compatibility gate) cannot see a mount that Compose builds from a variable, `extends` or
+    `include`; the container shows it."""
+    report = ctx.status_report()
+    env = common.parse_env_file(ctx.config_dir / ".env")
+    roles: dict[str, dict[str, Any]] = {}
+    for module in report.core:
+        for container in module.containers:
+            if container.name:
+                roles[container.name] = {"service": container.service}
+    addons = {a.project: a for a in module_health.active_addons(ctx.config_dir, ctx.repo_root)}
+    for module in report.addons:
+        owner = addons.get(module.compose_project)
+        try:
+            declared = set(revocations.declared_services(owner.manifest)) if owner else set()
+        except revocations.RevocationsError:
+            declared = set()  # `addon_compat` reports the declaration
+        for container in module.containers:
+            if container.name:
+                roles[container.name] = {
+                    "service": container.service,
+                    "addon": owner.name if owner else module.name,
+                    "declared": container.service in declared,
+                }
+    if not roles:
+        return []
+    done = ctx.run(
+        ["docker", "inspect", "--format", "{{.Name}}\t{{json .Mounts}}", *sorted(roles)],
+        DOCKER_PROBE_TIMEOUT_SECONDS,
+    )
+    findings: list[revocations.MountFinding] = []
+    seen: set[str] = set()
+    for line in done.stdout.splitlines():
+        container, _, raw = line.partition("\t")
+        container = container.strip().lstrip("/")
+        if container not in roles:
+            continue
+        try:
+            mounts = json.loads(raw)
+        except ValueError:
+            continue
+        seen.add(container)
+        findings.extend(revocations.inspect_mounts(container, mounts, env, **roles[container]))
+    # A container Docker names in no line, with an exit status that says it could not read it.
+    unread = sorted(set(roles) - seen) if done.returncode != 0 else []
+    if unread:
+        findings.append(revocations.MountFinding(
+            WARN, f"the mounts of {', '.join(unread)} could not be read"))
+    return findings
+
+
+def _lifecycle_health(ctx: Context) -> CheckResult:
     name = "lifecycle"
     if not ctx.configured:
         return _not_set_up(name)
@@ -2611,7 +2721,7 @@ def check_siem(ctx: Context) -> CheckResult:
         warnings.append(f"the hourly chain verification {when} ('papaia-ctl audit verify' "
                         "checks every chain now)")
     if ctx.env.get(OPERATIONS_MAIL_KEY, "").strip() and not smtp.Settings.load(
-        ctx.config_dir
+        ctx.files_dir
     ).active:
         warnings.append(f"{OPERATIONS_MAIL_KEY} is set, but the mail relay is not active "
                         "(profile smtp with a mail server): no warning mail can be sent")
@@ -2642,7 +2752,7 @@ def check_approvals(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        profile = catalog.profile_name(common.parse_env_file(ctx.config_dir / ".env"))
+        profile = catalog.profile_name(common.parse_env_file(ctx.files_dir / ".env"))
     except catalog.CatalogError as exc:
         return CheckResult(
             name, FAIL,
@@ -2650,7 +2760,7 @@ def check_approvals(ctx: Context) -> CheckResult:
             {"security_profile": None},
         )
     try:
-        stored = catalog.stored_four_eyes(ctx.config_dir)
+        stored = catalog.stored_four_eyes(ctx.files_dir)
     except catalog.CatalogError as exc:
         return CheckResult(name, FAIL, f"{exc} (papaia-ctl settings set approvals.four_eyes)",
                            {"security_profile": profile})
@@ -2678,7 +2788,7 @@ def check_contact_point(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        contact = catalog.current_branding(ctx.config_dir).get("contact")
+        contact = catalog.current_branding(ctx.files_dir).get("contact")
     except catalog.CatalogError as exc:
         return CheckResult(name, FAIL, str(exc))
     if not contact:
@@ -2688,7 +2798,7 @@ def check_contact_point(ctx: Context) -> CheckResult:
             "('papaia-ctl settings set contact.name <name>', then contact.mail or contact.phone)",
             {"contact": None},
         )
-    if contact.get("name") == setup_answers.derived_contact(ctx.config_dir):
+    if contact.get("name") == setup_answers.derived_contact(ctx.files_dir):
         return CheckResult(
             name, WARN,
             f"the contact point is still the one setup derived ({contact['name']}); set the "
@@ -2696,6 +2806,71 @@ def check_contact_point(ctx: Context) -> CheckResult:
             {"contact": contact, "derived": True},
         )
     return CheckResult(name, PASS, f"contact point: {contact['name']}", {"contact": contact})
+
+
+# ─── alerting ────────────────────────────────────────────────────────────
+
+# Without a check run for this long, no timer is taken to run them.
+ALERT_RUN_STALE_SECONDS = 15 * 60
+# With an active timer a run finishes well within this: it starts no check after 15 minutes
+# and systemd ends it after 30.
+ALERT_RUN_OVERDUE_SECONDS = 60 * 60
+
+
+def check_alerting(ctx: Context) -> CheckResult:
+    """Operator alerting (lib/checks.py, docs/alerting.md). Without `ALERT_MAIL_TO` nothing
+    is sent: `skip`. With it, `warn` while an address is malformed, while the mail relay
+    cannot take the mail, and while nothing runs `papaia-ctl checks run`: no active timer
+    of `checks timer enable` and no check run in the last 15 minutes (a host without
+    systemd, or papaia-manager's container, sees only the runs); otherwise `pass`."""
+    from . import checks, checks_timer
+
+    name = "alerting"
+    if not ctx.configured:
+        return _not_set_up(name)
+    root = common.parse_env_file(ctx.files_dir / ".env")
+    if not root.get(checks.ENV_MAIL_TO, "").strip():
+        return CheckResult(name, SKIP, f"no alert address ({checks.ENV_MAIL_TO} is not set)")
+    if topology.is_distributed(ctx.files_dir):
+        return CheckResult(name, SKIP, "not available in a distributed installation yet")
+    settings = checks.Settings.from_env(root)
+    issues = list(settings.problems)
+    relay = smtp.Settings.load(ctx.files_dir)
+    if not relay.profile_on or not relay.configured:
+        issues.append(
+            "alert mails go through the mail relay, which is not set up"
+            " ('papaia-ctl setup --smtp')"
+        )
+    timer = (
+        "not seen from a container" if ctx.probes.in_container()
+        else ctx.probes.checks_timer(ctx.files_dir)
+    )
+    last = checks.last_run(ctx.files_dir)
+    now = ctx.now if ctx.now.tzinfo else ctx.now.replace(tzinfo=timezone.utc)
+    recent = last is not None and (now - last).total_seconds() <= ALERT_RUN_STALE_SECONDS
+    details: dict[str, Any] = {
+        "recipients": len(settings.mail_to),
+        "timer": timer,
+        "last_run": checks.stamp(last) if last else None,
+    }
+    if timer != checks_timer.ACTIVE and not recent:
+        issues.append(
+            "no timer runs the checks and none ran in the last 15 minutes"
+            f" ('{checks.TIMER_HINT}')"
+        )
+    elif last is not None and (now - last).total_seconds() > ALERT_RUN_OVERDUE_SECONDS:
+        issues.append(
+            f"no check run has finished since {checks.stamp(last)}"
+            " (journalctl -u 'papaia-checks-*' shows why)"
+        )
+    if issues:
+        return CheckResult(name, WARN, "; ".join(issues), details)
+    return CheckResult(
+        name, PASS,
+        f"alerts go to {len(settings.mail_to)} address(es); last check run"
+        f" {details['last_run'] or 'not yet'}",
+        details,
+    )
 
 
 def check_mail_answer_file(ctx: Context) -> CheckResult:
@@ -2709,7 +2884,7 @@ def check_mail_answer_file(ctx: Context) -> CheckResult:
         return CheckResult(name, SKIP, "only checked on the host (a container does not see "
                                        "the host's files)")
     try:
-        path = setup_answers.recorded_mail_file(ctx.config_dir)
+        path = setup_answers.recorded_mail_file(ctx.files_dir)
     except setup_answers.AnswerError as exc:
         return CheckResult(name, WARN, f"the record of the question round cannot be read: {exc}")
     if path is None:
@@ -2905,7 +3080,18 @@ def _subnet_pool_findings(ctx: Context) -> tuple[list[str], list[str], dict[str,
                     f" {pool} not checked"], details
     fails = [subnet_pool.outside_message(pool, n) for n in found["outside"]]
     fails += [subnet_pool.foreign_message(pool, n) for n in found["foreign"]]
-    return fails, [], details
+    warns: list[str] = []
+    room = subnet_pool.free_blocks(ctx.config_dir, ctx.repo_root)
+    if room is not None:
+        left, total = room
+        details["free_blocks"] = left
+        if left == 0:
+            warns.append(
+                f"{subnet_pool.POOL_KEY} {pool} has no block left of its {total}: a new add-on,"
+                " an exit or the profile rag (papaia-rag-extract-net) would make 'setup' and"
+                f" 'start' refuse; enlarge it before switching one on ({subnet_pool.POOL_DOCS})"
+            )
+    return fails, warns, details
 
 
 def check_network(ctx: Context) -> CheckResult:
@@ -2997,6 +3183,13 @@ def check_startgate(ctx: Context) -> CheckResult:
         return _not_set_up(name)
     if LIFECYCLE_PROFILE not in ctx.active_profiles:
         return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    if (ctx.config_dir / startgate.REWIND_PLAN_FILE).exists():
+        return CheckResult(
+            name, FAIL,
+            "a restore has not set the start gate back yet: what was deleted since the restore "
+            "point is not applied again. Run 'papaia-ctl stop', then 'papaia-ctl start'",
+            {"status": "rewind_pending"},
+        )  # fmt: skip
     found = _lifecycle_container(ctx)
     if found is None:
         return CheckResult(name, SKIP, "papaia-lifecycle does not run on this host")
@@ -3045,18 +3238,18 @@ def check_state_epoch(ctx: Context) -> CheckResult:
     name = "state_epoch"
     if not ctx.configured:
         return _not_set_up(name)
-    backup_dir = common.parse_env_file(ctx.config_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
+    backup_dir = common.parse_env_file(ctx.files_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
     if not backup_dir or common.is_placeholder(backup_dir):
         return CheckResult(name, SKIP, "no backup target set (PAPAIA_BACKUP_DIR)")
     target = Path(backup_dir) / erasure_mirror.JOURNAL_FOLDER
-    lifecycle_on = LIFECYCLE_PROFILE in ctx.active_profiles
+    lifecycle_on = LIFECYCLE_PROFILE in ctx.installation_profiles
     fails: list[str] = []
     warns: list[str] = []
     details: dict[str, Any] = {}
     sentence = f"{STATE_EPOCH_BEHIND_MESSAGE} (Handbuch §S-10)"
 
     try:
-        pending = module_actions.load(ctx.config_dir)
+        pending = module_actions.load(ctx.files_dir)
     except module_actions.ModuleActionError:
         fails.append(f"the add-ons' pending restore steps cannot be read. {sentence}")
     else:
@@ -3067,31 +3260,35 @@ def check_state_epoch(ctx: Context) -> CheckResult:
         behind = []
         for module in due:
             try:
-                if erasure_targetless.find_target(ctx.config_dir, module) == \
+                if erasure_targetless.find_target(ctx.files_dir, module) == \
                         erasure_targetless.KEPT:
                     behind.append(module)
                 else:
                     fails.append(f"{module}: its deletions since the last restore are not applied "
                                  f"again yet. Run 'papaia-ctl addon start {module}'")
             except erasure_targetless.TargetRefused as exc:
-                fails.append(erasure_targetless.refusal(ctx.config_dir, module, exc))
+                fails.append(erasure_targetless.refusal(ctx.files_dir, module, exc))
         if behind:
             fails.append(f"{', '.join(behind)}: erasure journal not applied yet. {sentence}")
 
     try:
-        not_applied = erasure_targetless.load(ctx.config_dir)
+        not_applied = erasure_targetless.load(ctx.files_dir)
     except ValueError as exc:
         warns.append(str(exc))
     else:
         if not_applied:
             details["not_applied"] = sorted(not_applied)
         for module, records in sorted(not_applied.items()):
-            warns.append(f"{erasure_targetless.describe(module, records[0])}. "
-                         f"{erasure_targetless.advice(module)}")
+            # Every case of the add-on: a journal at the target that ends too early and an
+            # own copy that is behind are two different things to repeat.
+            described = ". ".join(dict.fromkeys(
+                erasure_targetless.describe(module, record) for record in records))
+            warns.append(f"{described}. "
+                         f"{erasure_targetless.advice(module, [r['reason'] for r in records])}")
 
     epoch = None
     kept = lifecycle_on or (target.parent.is_dir()
-                            and erasure_targetless.ever_kept(ctx.config_dir))
+                            and erasure_targetless.ever_kept(ctx.files_dir))
     try:
         epoch = read_epoch(target) if kept else None
     except JournalUnavailableError:
@@ -3119,7 +3316,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
                               "target (see doctor startgate)")
 
     try:
-        settings = erasure_mirror.load_settings(ctx.config_dir)
+        settings = erasure_mirror.load_settings(ctx.files_dir)
     except erasure_mirror.MirrorError as exc:
         fails.append(str(exc))
     else:
@@ -3130,7 +3327,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
             warns.append(f"the erasure journal mirror {settings.mirror} is not reachable")
 
     if epoch is not None:
-        confirmed = erasure_mirror.confirmed_generation(ctx.config_dir)
+        confirmed = erasure_mirror.confirmed_generation(ctx.files_dir)
         details.update({"generation": epoch.generation, "confirmed": confirmed})
         if epoch.generation > (confirmed or 0):
             warns.append(
@@ -3141,7 +3338,7 @@ def check_state_epoch(ctx: Context) -> CheckResult:
     # The last `person verify-erasures`, which restore, rollback and recover-snapshot run.
     from . import erasure_verify
 
-    verified = erasure_verify.doctor_line(ctx.config_dir)
+    verified = erasure_verify.doctor_line(ctx.files_dir)
     passed = ""
     if verified is not None:
         level, text = verified
@@ -3169,12 +3366,12 @@ def check_identity(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        fed = federation.load(ctx.config_dir)
+        fed = federation.load(ctx.files_dir)
     except federation.FederationError as exc:
         return CheckResult(name, FAIL, f"the federation is not usable: {exc}")
     if fed is None:
         return CheckResult(name, SKIP, "no federation (no security/idp.yaml)")
-    if LIFECYCLE_PROFILE not in ctx.active_profiles:
+    if LIFECYCLE_PROFILE not in ctx.installation_profiles:
         return CheckResult(
             name, FAIL,
             "federation without the lifecycle profile: no status sync, locks in the company "
@@ -3235,9 +3432,9 @@ def check_rollback_window(ctx: Context) -> CheckResult:
         return _not_set_up(name)
     now = ctx.now.timestamp()
     try:
-        hours = rollback_key.window_hours(ctx.config_dir)
-        state = upgrade_stages.load_state(ctx.config_dir)
-        keys = rollback_key.classify(ctx.config_dir, state, hours, now)
+        hours = rollback_key.window_hours(ctx.files_dir)
+        state = upgrade_stages.load_state(ctx.files_dir)
+        keys = rollback_key.classify(ctx.files_dir, state, hours, now)
     except (rollback_key.RollbackKeyError, upgrade_stages.StageError, OSError) as exc:
         return CheckResult(name, FAIL, str(exc))
     details: dict[str, Any] = {
@@ -3255,13 +3452,13 @@ def check_rollback_window(ctx: Context) -> CheckResult:
     problems: list[str] = []
     warnings: list[str] = []
     passes: list[str] = []
-    folder = rollback_key.key_dir(ctx.config_dir)
+    folder = rollback_key.key_dir(ctx.files_dir)
     try:
         if os.lstat(folder).st_mode & 0o077:
             problems.append(f"{folder} is open to others than its owner (0700 expected)")
     except OSError as exc:
         problems.append(f"{folder} cannot be read ({exc.strerror})")
-    for entry in rollback_key.list_keys(ctx.config_dir):
+    for entry in rollback_key.list_keys(ctx.files_dir):
         if entry.mode & 0o077:
             problems.append(f"{entry.path.name} is readable by others than its owner")
     for key in keys:
@@ -3321,12 +3518,16 @@ class _ModuleScan:
     # origin -> (status, text, why) of a core entry whose container is not on the network
     # the probe runs on: Docker's health of the container stands in for the probe.
     off_network: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    # origins of modules that run on another node of a distributed installation
+    remote: set[str] = field(default_factory=set)
     # https origins verified against the CA of their module's own as well
     own_ca: set[str] = field(default_factory=set)
 
 
 def _unprobed(scan: _ModuleScan, origin: str, network: str | None) -> tuple[str, str] | None:
     """(status, text) when a running *origin* has no probe answer, else None."""
+    if origin in scan.remote:
+        return SKIP, f"{origin}: not probed, its module runs on another node"
     if origin in scan.off_network:
         return scan.off_network[origin][:2]
     if origin in scan.refused:
@@ -3342,7 +3543,7 @@ def _unprobed(scan: _ModuleScan, origin: str, network: str | None) -> tuple[str,
 
 def _provider_network(ctx: Context, provider: str, addons: dict[str, module_health.Addon]):
     if provider.startswith(module_health.CORE_PROVIDER_PREFIX):
-        return module_health.core_network(ctx.config_dir)
+        return module_health.core_network(ctx.files_dir)
     addon = addons.get(provider)
     return addon.network if addon is not None else None
 
@@ -3417,8 +3618,13 @@ def _module_scan(ctx: Context) -> _ModuleScan:
     """Raises module_health.ModuleHealthError for a catalog that cannot be used."""
     if ctx._modules is not None:
         return ctx._modules
-    entries = module_health.load_entries(ctx.config_dir)
-    addons = {a.name: a for a in module_health.active_addons(ctx.config_dir, ctx.repo_root)}
+    entries = module_health.load_entries(ctx.files_dir)
+    addons = {a.name: a for a in module_health.active_addons(ctx.files_dir, ctx.repo_root)}
+    remote_addons: set[str] = set()
+    if ctx.files_dir != ctx.config_dir:  # the controller's view names the add-ons it runs
+        placed = deployment.active_addons(deployment.load(ctx.config_dir) or {})
+        remote_addons = set(addons) - {str(entry.get("name")) for entry in placed}
+        addons = {n: a for n, a in addons.items() if n not in remote_addons}
     scan = _ModuleScan(entries, addons, {}, {}, {}, {})
     # (network, CA of the module's own or None) -> origins: a module's own CA counts for the
     # addresses of this module only, so they share no probe container with another module.
@@ -3428,24 +3634,29 @@ def _module_scan(ctx: Context) -> _ModuleScan:
         scan.networks[entry.provider] = network
         if entry.state != catalog.RUNNING or entry.origin is None:
             continue
+        core = entry.provider.startswith(module_health.CORE_PROVIDER_PREFIX)
+        profile = entry.provider.removeprefix(module_health.CORE_PROVIDER_PREFIX)
+        if ctx.elsewhere(profile) if core else entry.provider in remote_addons:
+            scan.remote.add(entry.origin)
+            continue
         refused = module_health.outside_the_stack(entry.origin)
         if refused is not None:
             scan.refused[entry.origin] = refused
             continue
         if network is None:
             continue
-        if entry.provider.startswith(module_health.CORE_PROVIDER_PREFIX):
+        if core:
             off = _off_the_probe_network(ctx, entry.origin, network)
             if off is not None:
                 scan.off_network[entry.origin] = off
                 continue
-        untrusted = module_health.without_trust(ctx.config_dir, entry.origin)
+        untrusted = module_health.without_trust(ctx.files_dir, entry.origin)
         if untrusted is not None:
             scan.refused[entry.origin] = untrusted
             continue
         own_ca = None
         if entry.origin.startswith("https://") and entry.provider in addons:
-            own_ca = me_area.module_ca(ctx.config_dir, entry.provider)
+            own_ca = me_area.module_ca(ctx.files_dir, entry.provider)
             if own_ca is not None:
                 scan.own_ca.add(entry.origin)
         origins = batches.setdefault((network, own_ca), [])
@@ -3457,7 +3668,7 @@ def _module_scan(ctx: Context) -> _ModuleScan:
             try:
                 argv = module_health.probe_argv(
                     ctx.repo_root, network, batch,
-                    module_health.trust_bundle(ctx.config_dir), own_ca,
+                    module_health.trust_bundle(ctx.files_dir), own_ca,
                 )
             except module_health.ModuleHealthError as exc:
                 scan.failures[network] = (WARN, f"cannot probe from network {network}: {exc}")
@@ -3709,11 +3920,13 @@ def check_egress(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        declared = egress.declarations(ctx.config_dir, ctx.repo_root)
+        declared = egress.declarations(ctx.files_dir, ctx.repo_root)
     except egress.EgressError as exc:
         return CheckResult(name, FAIL, f"an egress declaration is not usable: {exc}")
     names = [d["name"] for d in declared]
     details: dict[str, Any] = {"declared": names}
+    if ctx.elsewhere(egress.PROFILE):
+        return CheckResult(name, SKIP, f"{egress.SERVICE} runs on another node", details)
     if egress.PROFILE not in ctx.active_profiles:
         if names:
             return CheckResult(
@@ -3732,7 +3945,7 @@ def check_egress(ctx: Context) -> CheckResult:
             name, FAIL, f"{egress.SERVICE} is {found[1] or 'not created'}: nothing leaves the "
             "stack", details,
         )
-    path = ctx.config_dir / egress.CONFIG_FILE
+    path = ctx.files_dir / egress.CONFIG_FILE
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(config, dict) or config.get("format") != egress.CONFIG_FORMAT:
@@ -3753,7 +3966,7 @@ def check_egress(ctx: Context) -> CheckResult:
         f"{n} has no source in {egress.CONFIG_FILE}" for n in names if n not in present
     ] + [
         f"{n} has no attachment override" for n in names
-        if not egress.override_path(ctx.config_dir, n).is_file()
+        if not egress.override_path(ctx.files_dir, n).is_file()
     ]
     if problems:
         return CheckResult(
@@ -3782,11 +3995,11 @@ def _platform_cookies(
 ) -> tuple[list[str], list[str]]:
     """(cookies whose Domain covers an app host, hosts that could not be read)."""
     tree = {**ctx.tree, "": root}
-    found = edge_guard.platform_urls(tree, ctx.config_dir, ctx.repo_root)
+    found = edge_guard.platform_urls(tree, ctx.files_dir, ctx.repo_root)
     # The edge's own certificates come from the edge CA where the installation has one.
-    ca_file = edge_pki.trust_bundle_path(ctx.config_dir)
+    ca_file = edge_pki.trust_bundle_path(ctx.files_dir)
     if not ca_file.is_file():
-        ca_file = ctx.config_dir / "certs" / "local-ca.crt"
+        ca_file = ctx.files_dir / "certs" / "local-ca.crt"
 
     def read(start: str) -> tuple[list[str], str | None]:
         return edge_guard.read_cookies(
@@ -3881,15 +4094,15 @@ def check_edge_app_origin(ctx: Context) -> CheckResult:
         elif found[0] is None or found[1] != "running":
             unchecked.append(f"the write refusal: {EDGE_SERVICE} is {found[1] or 'not created'}")
         else:
-            missing = edge_guard.guard_in_place(ctx.config_dir, bases)
+            missing = edge_guard.guard_in_place(ctx.files_dir, bases)
             if missing:
                 problems.append(
                     "the proxy does not refuse writes from the app hosts ("
                     + "; ".join(missing)
                     + "); run 'papaia-ctl npm-provision'"
                 )
-            details["refused_writes"] = edge_guard.refusals(ctx.config_dir)
-            untimed = edge_guard.lines_without_time(ctx.config_dir)
+            details["refused_writes"] = edge_guard.refusals(ctx.files_dir)
+            untimed = edge_guard.lines_without_time(ctx.files_dir)
             if untimed:
                 unchecked.append(
                     f"{untimed} audit line(s) of the edge without a UTC time; remove the TZ"
@@ -4128,6 +4341,43 @@ def _journal_mounts(
     return findings
 
 
+def check_people_members(ctx: Context) -> CheckResult:
+    """Modules that list their persons at papaia-people (`doctor people_members`,
+    Fidonis/papaia#792): `warn` while the profile `people` is off or the operator has not
+    confirmed a module that declares it, so that its directory stays empty; `skip` without
+    such a module."""
+    name = "people_members"
+    if not ctx.configured:
+        return _not_set_up(name)
+    from . import people_members
+
+    try:
+        declared = people_members.declared(ctx.files_dir, ctx.repo_root)
+        confirmed = people_members.confirmed(ctx.files_dir)
+    except (people_members.rs.RealmSyncError, OSError) as exc:
+        return CheckResult(name, WARN, f"cannot be checked: {exc}")
+    if not declared:
+        return CheckResult(name, SKIP, "no module lists persons of the realm")
+    modules = ", ".join(sorted(declared))
+    if "people" not in common.cluster_profiles(common.parse_env_file(ctx.files_dir / ".env")):
+        return CheckResult(
+            name, WARN,
+            f"{modules} lists persons through papaia-people, but the profile 'people' is off "
+            "(add it to COMPOSE_PROFILES in src/.env, docs/people.md)",
+        )
+    waiting = sorted(
+        module for module, accounts in declared.items()
+        if not all(people_members.covers(confirmed, account) for account in accounts)
+    )
+    if waiting:
+        return CheckResult(
+            name, WARN,
+            "waits for the operator's confirmation: "
+            + ", ".join(f"'papaia-ctl addon members allow {m}'" for m in waiting),
+        )
+    return CheckResult(name, PASS, f"confirmed: {modules}")
+
+
 def check_person_export(ctx: Context) -> CheckResult:
     """Archives of information requests (`doctor person_export`, security 1.14 no. 2b):
     `warn` while one waits for its hand-over in state/person-export/, `fail` for one
@@ -4139,7 +4389,7 @@ def check_person_export(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        found = person_request.archives(ctx.config_dir)
+        found = person_request.archives(ctx.files_dir)
     except (person_request.RequestError, OSError) as exc:
         return CheckResult(name, FAIL, str(exc))
     if not found:
@@ -4295,6 +4545,105 @@ def check_model_ready(ctx: Context) -> CheckResult:
 
 
 
+# One connection per declared inference host (TLS, or plain http for a host declared so),
+# made by the interpreter of LiteLLM's container: through its proxy (papaia-egress) and with
+# its trust store, with no path, key or body of its own; redirects are not followed. An
+# answer of papaia-egress itself (X-Papaia-Error) is a refusal, not the host -- except
+# redirect_refused: there the host did answer. One line of fixed words.
+_ENDPOINT_PROBE = (
+    "import json,sys,urllib.error,urllib.request\n"
+    "class N(urllib.request.HTTPRedirectHandler):\n"
+    "    def redirect_request(self,*a): return None\n"
+    "o=urllib.request.build_opener(N)\n"
+    "out=[]\n"
+    "for t in sys.argv[1:]:\n"
+    "    try:\n"
+    "        with o.open(t+'/',timeout=10): r='ok'\n"
+    "    except urllib.error.HTTPError as e:\n"
+    "        r=('ok' if e.headers.get('X-Papaia-Error') in (None,'redirect_refused')\n"
+    "           else 'exit')\n"
+    "    except Exception as e:\n"
+    "        s=str(getattr(e,'reason',e))\n"
+    "        r=('exit' if 'Tunnel connection failed' in s\n"
+    "           else 'tls' if 'CERTIFICATE' in s else 'unreachable')\n"
+    "    out.append(r)\n"
+    "print(json.dumps(out))\n"
+)
+ENDPOINT_PROBE_TIMEOUT_SECONDS = 100.0  # at most 8 hosts of 10 s each
+_ENDPOINT_PROBLEMS = {
+    "exit": "papaia-egress refused it or cannot reach it",
+    "tls": "its certificate is not trusted",
+    "unreachable": "it does not answer",
+}
+
+
+def check_model_endpoints(ctx: Context) -> CheckResult:
+    """The declared inference hosts that a model route uses answer LiteLLM over TLS, or
+    over plain http for a host declared so (`doctor model_endpoints`,
+    docs/model-gateway.md). `warn` while a route goes over plain http."""
+    name = "model_endpoints"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if not ctx.env.get(hosted_model.TRUSTED_VAR, "").strip():
+        return CheckResult(name, SKIP, "no inference host declared")
+    if ctx.not_here(model_gateway.SERVICE):
+        return CheckResult(name, SKIP, "the model gateway runs on another node")
+    try:
+        names = hosted_model.rendered_stack_names(ctx.files_dir, ctx.repo_root)
+        found = hosted_model.declared_routes(ctx.files_dir, names)
+        plain = hosted_model.plain_http_routes(ctx.files_dir, names)
+    except hosted_model.HostedModelError as exc:
+        return CheckResult(name, FAIL, str(exc))
+    if not found:
+        return CheckResult(name, SKIP, "no model route uses a declared inference host")
+    targets = [f"[{h}]:{p}" if ":" in h else f"{h}:{p}" for h, p in found]
+    over_http = {(h, p) for _, h, p in plain}
+    urls = [
+        ("http://" if (h, p) in over_http else "https://") + target
+        for (h, p), target in zip(found, targets, strict=True)
+    ]
+    details: dict[str, Any] = {"endpoints": targets}
+    if plain:
+        details["plain_http"] = [
+            f"{model} ({f'[{h}]:{p}' if ':' in h else f'{h}:{p}'})" for model, h, p in plain
+        ]
+    gateway = _gateway_container(ctx)
+    if gateway is None or gateway[0] is None or gateway[1] != "running":
+        return CheckResult(name, SKIP, "the model gateway does not run (see model_gateway)",
+                           details)
+    argv = ["docker", "exec", gateway[0], "python", "-I", "-c", _ENDPOINT_PROBE, *urls]
+    done = ctx.run(argv, ENDPOINT_PROBE_TIMEOUT_SECONDS)
+    try:
+        answer = json.loads(status.first_line(done.stdout)) if done.returncode == 0 else None
+    except ValueError:
+        answer = None
+    if (
+        not isinstance(answer, list)
+        or len(answer) != len(targets)
+        or any(a != "ok" and a not in _ENDPOINT_PROBLEMS for a in answer)
+    ):
+        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+    problems = [
+        f"{target}: {_ENDPOINT_PROBLEMS[a]}"
+        for target, a in zip(targets, answer, strict=True)
+        if a != "ok"
+    ]
+    if problems:
+        return CheckResult(name, FAIL, "; ".join(problems), details)
+    from . import model_routes
+
+    answered = f"{', '.join(targets)} answer(s) through papaia-egress"
+    if plain:
+        return CheckResult(
+            name, WARN,
+            f"{answered}; model route(s) {', '.join(details['plain_http'])} go over plain"
+            " http: their traffic crosses the LAN unencrypted and they receive at most"
+            f" '{model_routes.PLAIN_HTTP_CEILING}'",
+            details,
+        )
+    return CheckResult(name, PASS, answered, details)
+
+
 def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
     """The rendered gateway configuration keeps no request or response content
     (`doctor model_gateway_content`, security 1.14 no. 2a, PLT-67, RE-100): prompts out of
@@ -4345,7 +4694,9 @@ def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
 def check_model_gateway_content(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_content")
-    return check_model_gateway_content_file(ctx.config_dir)
+    if ctx.not_here(model_gateway.SERVICE):
+        return CheckResult("model_gateway_content", SKIP, "the model gateway runs on another node")
+    return check_model_gateway_content_file(ctx.files_dir)
 
 
 def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> CheckResult:
@@ -4445,7 +4796,343 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
 def check_model_gateway_classes(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_classes")
-    return check_model_gateway_classes_file(ctx.config_dir, ctx.repo_root)
+    if ctx.not_here(model_gateway.SERVICE):
+        return CheckResult("model_gateway_classes", SKIP, "the model gateway runs on another node")
+    return check_model_gateway_classes_file(ctx.files_dir, ctx.repo_root)
+
+
+# ─── rag ─────────────────────────────────────────────────────────────────
+
+RAG_PROFILE = "rag"
+# The services of the profile rag that parse foreign documents. They sit on internal
+# networks only, with the ingester as their one peer (docs/rag.md).
+RAG_EXTRACTORS = ("qdrant-ingest-tika", "qdrant-ingest-docling")
+# The core modules of the profile rag that call the model gateway (lib/model_gateway.py).
+RAG_KEY_MODULES = ("papaia-rag-search", "papaia-rag-ingest")
+
+
+def _container_networks(ctx: Context, container: str) -> tuple[dict[str, bool] | None, str]:
+    """(network -> internal flag, reason) for the networks of `container`; None with the
+    reason when they cannot be read."""
+    listed = ctx.run(
+        ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container],
+        DOCKER_PROBE_TIMEOUT_SECONDS,
+    )
+    if listed.returncode != 0:
+        return None, status.first_line(listed.stderr) or f"exit {listed.returncode}"
+    try:
+        attached = json.loads(listed.stdout or "{}")
+    except ValueError:
+        return None, "unreadable answer"
+    if not isinstance(attached, dict):
+        return None, "unreadable answer"
+    found: dict[str, bool] = {}
+    for name in sorted(n for n in attached if isinstance(n, str)):
+        inspected = ctx.run(
+            ["docker", "network", "inspect", "--format", "{{json .}}", name],
+            DOCKER_PROBE_TIMEOUT_SECONDS,
+        )
+        try:
+            data = json.loads(inspected.stdout or "{}") if inspected.returncode == 0 else None
+        except ValueError:
+            data = None
+        if isinstance(data, list):
+            data = data[0] if data else None
+        if not isinstance(data, dict):
+            return None, f"docker network inspect {name} failed"
+        found[name] = data.get("Internal") is True
+    return found, ""
+
+
+def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
+    """(failures, warnings, details): every running text extractor of the profile rag is on
+    internal networks only, so it has no route out of the host."""
+    fails: list[str] = []
+    warns: list[str] = []
+    seen: dict[str, list[str]] = {}
+    for service in RAG_EXTRACTORS:
+        found = _core_container(ctx, service)
+        if found is None or found[0] is None or found[1] != "running":
+            continue
+        networks, reason = _container_networks(ctx, found[0])
+        if networks is None:
+            warns.append(f"the networks of {service} could not be read: {reason}")
+            continue
+        seen[service] = sorted(networks)
+        routed = [n for n, internal in sorted(networks.items()) if not internal]
+        if routed:
+            fails.append(
+                f"{service} is on {', '.join(routed)}, which is not internal: it can open "
+                "connections out of the host (run 'papaia-ctl start' to recreate it)"
+            )
+    return fails, warns, {"extractor_networks": seen}
+
+
+# Services of the profile rag that need no route out of the host (docs/rag.md "Networks").
+RAG_SEALED = ("qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest")
+
+
+def _rag_route_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
+    """(failures, warnings, details): Qdrant, the search server, its bridge and the ingester
+    are on internal networks only, apart from what the operator chose (a direct route for
+    the ingester, direct port access), and the catalog names no source the ingester cannot
+    reach (lib/rag_network.py)."""
+    from . import direct_ports, rag_network
+
+    root = common.parse_env_file(ctx.files_dir / ".env")
+    direct = rag_network.direct_route(root)
+    ports = direct_ports.direct_mode(root) is not None
+    external = rag_network.external_issuer(root)
+    chosen = {"qdrant-ingest": direct or ports or external, "qdrant": ports,
+              "qdrant-mcp": external}
+    fails: list[str] = []
+    warns: list[str] = []
+    seen: dict[str, list[str]] = {}
+    for service in RAG_SEALED:
+        found = _core_container(ctx, service)
+        if found is None or found[0] is None or found[1] != "running":
+            continue
+        networks, reason = _container_networks(ctx, found[0])
+        if networks is None:
+            warns.append(f"the networks of {service} could not be read: {reason}")
+            continue
+        seen[service] = sorted(networks)
+        routed = [n for n, internal in sorted(networks.items()) if not internal]
+        if not routed:
+            continue
+        if chosen.get(service):
+            if service == "qdrant-ingest" and direct:
+                why = rag_network.DIRECT_KEY
+            elif ports and service in ("qdrant", "qdrant-ingest"):
+                why = "direct port access"
+            else:
+                why = "the external identity provider"
+            warns.append(f"{service} is on {', '.join(routed)}, which has a route out of the "
+                         f"host ({why})")
+        else:
+            fails.append(f"{service} is on {', '.join(routed)}, which is not internal: it can "
+                         "open connections out of the host (run 'papaia-ctl start' to recreate "
+                         "it)")
+    try:
+        _, blocked = rag_network.catalog_targets(ctx.files_dir)
+    except rag_network.RagNetworkError as exc:
+        blocked = [str(exc)]
+    if blocked and not direct:
+        warns.append("the ingester cannot reach these sources through papaia-egress: "
+                     + "; ".join(blocked) + f" (docs/rag.md, {rag_network.DIRECT_KEY})")
+    return fails, warns, {"rag_networks": seen, "rag_blocked_sources": blocked}
+
+
+def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
+    """(warnings, details): the search server and the ingester call the gateway with module
+    keys of their own (ADR 0031 amendment 2), never with its master key. Without an
+    embedding route in the gateway configuration they get no key."""
+    from . import model_routes
+
+    warns: list[str] = []
+    path = ctx.files_dir / model_routes.LITELLM_CONFIG
+    if model_routes.gateway_on(ctx.files_dir) and path.is_file():
+        try:
+            routes = model_routes.embedding_aliases(model_routes.load_rendered(ctx.files_dir))
+        except model_routes.ModelRoutesError:
+            routes = None  # doctor model_gateway_classes names the fault
+        if routes == []:
+            warns.append(
+                "the gateway configuration lists no embedding route, so the search server "
+                "and the ingester get no module key and cannot embed; a model added in "
+                "LiteLLM's Admin UI is not on their keys, and an overlay entry counts only "
+                "with model_info.mode: embedding (docs/rag.md#model-keys)"
+            )
+    held: list[str] = []
+    for module in RAG_KEY_MODULES:
+        if model_gateway.holds_master_key(ctx.files_dir, module):
+            setting = model_gateway.CORE_MODULES[module][3]
+            held.append(module)
+            warns.append(
+                f"{setting} in ai/rag/.env still holds the gateway's master key, so the class "
+                "guard does not judge its embeddings; 'papaia-ctl start' replaces it with the "
+                f"module key of {module}"
+            )
+    return warns, {"master_key_held_by": held}
+
+
+def _rag_collection_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
+    """(failures, warnings, details): every RAG collection embeds with a model that is an
+    embedding route of the rendered gateway configuration, the only models the module keys
+    of the search server and the ingester hold (lib/rag_models.py, Fidonis/papaia#915).
+    Read inside the search server's container; a search server this host does not run is
+    not looked at, one that is stopped or cannot read Qdrant is a warning."""
+    from . import model_routes, rag_models
+
+    path = ctx.files_dir / model_routes.LITELLM_CONFIG
+    if not model_routes.gateway_on(ctx.files_dir) or not path.is_file():
+        return [], [], {}
+    try:
+        routes = model_routes.embedding_aliases(model_routes.load_rendered(ctx.files_dir))
+    except model_routes.ModelRoutesError:
+        return [], [], {}  # doctor model_gateway_classes names the fault
+    found = _core_container(ctx, rag_models.SEARCH_SERVICE)
+    if found is None:
+        return [], [], {}
+    container, state = found
+    if container is None or state != "running":
+        reason = f"{rag_models.SEARCH_SERVICE} is {state or 'not created'}"
+        return [], [rag_models.unread_message(reason)], {}
+    models, reason = rag_models.read_collection_models(container, ctx.run)
+    if models is None:
+        return [], [rag_models.unread_message(reason)], {}
+    missing = rag_models.unrouted(models, routes)
+    details: dict[str, Any] = {
+        "collection_models": {rag_models.shown(c): rag_models.shown(m)
+                              for c, m in sorted(models.items())},
+        "unrouted_embedding_models": {rag_models.shown(m): [rag_models.shown(c) for c in cs]
+                                      for m, cs in missing.items()},
+    }
+    if missing:
+        return [rag_models.unrouted_message(missing, "the gateway configuration")], [], details
+    return [], [], details
+
+
+def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
+    """(warnings, details): the route class the chat hands to the search server
+    (lib/rag_chat.py). Warns when the overlay set it above the lowest route class of the
+    chat's models, and while the chat's web tools run beside a class above `public`."""
+    from . import model_routes, rag_chat
+
+    path = ctx.files_dir / render_core.LIBRECHAT_CONFIG
+    try:
+        librechat = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return [], {}
+    if rag_chat.server_entry(librechat) is None:
+        return [], {}
+    gateway = None
+    if model_routes.gateway_on(ctx.files_dir):
+        try:
+            gateway = model_routes.load_rendered(ctx.files_dir)
+        except model_routes.ModelRoutesError:
+            gateway = None
+    computed = rag_chat.chat_route_class(librechat, gateway)
+    rendered = rag_chat.rendered_class(librechat)
+    web = rag_chat.web_tools(librechat, ctx.installation_profiles)
+    warns: list[str] = []
+    if rendered is None:
+        warns.append(
+            f"the chat's MCP server {rag_chat.SERVER} has no {rag_chat.HEADER} header, so the "
+            "search server takes its default route class; run 'papaia-ctl start' to render it"
+        )
+    elif rag_chat.raised_by_overlay(rendered, computed):
+        warns.append(
+            f"the overlay sets {rag_chat.HEADER} of the chat to {rendered}, above {computed}, "
+            "the lowest route class of the chat's models: collections up to "
+            f"{rendered} reach every model the chat offers"
+        )
+    shown = rendered or computed
+    if web and model_routes.rank(shown) > model_routes.rank("public"):
+        warns.append(
+            f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "
+            "a conversation can combine both (docs/rag.md)"
+        )
+    return warns, {"chat_route_class": rendered, "chat_lowest_route_class": computed,
+                   "chat_web_tools": web}
+
+
+def check_rag(ctx: Context) -> CheckResult:
+    """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
+    of the host, its servers call the gateway with keys of their own, and every collection
+    embeds with a model those keys hold."""
+    name = "rag"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if RAG_PROFILE not in ctx.installation_profiles:
+        return CheckResult(name, SKIP, "the rag profile is off")
+    if ctx.not_here(RAG_PROFILE):
+        return CheckResult(name, SKIP, "the rag profile runs on another node")
+    fails, warns, details = _rag_extractor_findings(ctx)
+    more_fails, route_warns, route_details = _rag_route_findings(ctx)
+    fails += more_fails
+    warns += route_warns
+    details.update(route_details)
+    collection_fails, collection_warns, collection_details = _rag_collection_findings(ctx)
+    fails += collection_fails
+    warns += collection_warns
+    details.update(collection_details)
+    for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
+        warns += more_warns
+        details.update(more_details)
+    if fails:
+        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+    if warns:
+        return CheckResult(name, WARN, "; ".join(warns), details)
+    summary = (
+        "the services of the profile and its text extractors have no route out of the "
+        "host; the servers hold no master key"
+    )
+    if "collection_models" in details:
+        summary += "; every collection embeds with an embedding route of the gateway"
+    return CheckResult(name, PASS, summary, details)
+
+
+def _data_root_encryption(ctx: Context) -> tuple[bool | None, str, dict[str, Any]]:
+    """(encrypted, how, details) of the file system under Docker's data root, where the
+    named volumes of the profile rag lie: True on dm-crypt/LUKS or an encrypted ZFS dataset,
+    False when neither is found, None with the reason when it cannot be told."""
+    info = ctx.run(["docker", "info", "--format", "{{.DockerRootDir}}"],
+                   DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    root = (info.stdout or "").strip() if info.returncode == 0 else ""
+    if not root.startswith("/"):
+        return None, "Docker's data root could not be read", {}
+    found = ctx.run(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "--target", root],
+                    DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+    fields = (found.stdout or "").split() if found.returncode == 0 else []
+    if len(fields) < 2:
+        return None, f"the file system of {root} could not be read", {"data_root": root}
+    source, fstype = fields[0].split("[", 1)[0], fields[1]
+    details = {"data_root": root, "device": source, "fstype": fstype}
+    if fstype == "zfs":
+        zfs = ctx.run(["zfs", "get", "-H", "-o", "value", "encryption", source],
+                      DOCKER_PROBE_TIMEOUT_SECONDS)  # fmt: skip
+        value = (zfs.stdout or "").strip() if zfs.returncode == 0 else ""
+        if not value:
+            return None, f"the encryption of the ZFS dataset {source} could not be read", details
+        details["zfs_encryption"] = value
+        return value not in ("off", "-"), f"ZFS dataset {source} ({value})", details
+    if not source.startswith("/dev/"):
+        return None, f"{root} lies on {source} ({fstype}), which is no block device", details
+    chain = ctx.run(["lsblk", "-n", "-s", "-o", "TYPE", source], DOCKER_PROBE_TIMEOUT_SECONDS)
+    if chain.returncode != 0:
+        return None, f"the devices below {source} could not be read", details
+    types = [line.strip() for line in (chain.stdout or "").splitlines() if line.strip()]
+    details["device_types"] = types
+    return "crypt" in types, f"{source} ({fstype})", details
+
+
+def check_rag_encryption(ctx: Context) -> CheckResult:
+    """The volumes of the profile rag (`doctor rag_encryption`, docs/rag.md): the vectors,
+    the texts in their payload and the ingester's state lie under Docker's data root, which
+    should be encrypted at rest (dm-crypt/LUKS or an encrypted ZFS dataset). A warning
+    only: papaia cannot encrypt the host's disks itself."""
+    name = "rag_encryption"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if RAG_PROFILE not in ctx.installation_profiles:
+        return CheckResult(name, SKIP, "the rag profile is off")
+    if ctx.not_here(RAG_PROFILE):
+        return CheckResult(name, SKIP, "the rag profile runs on another node")
+    if not sys.platform.startswith("linux"):
+        return CheckResult(name, SKIP, "checked on Linux hosts only")
+    encrypted, how, details = _data_root_encryption(ctx)
+    if encrypted is None:
+        return CheckResult(name, SKIP, f"not determined: {how}", details)
+    if not encrypted:
+        return CheckResult(
+            name, WARN,
+            f"the volumes of the rag profile lie on {how}, which is not encrypted at rest; "
+            "put Docker's data root on dm-crypt/LUKS or an encrypted ZFS dataset (docs/rag.md)",
+            details,
+        )
+    return CheckResult(name, PASS, f"the volumes of the rag profile lie on {how}, encrypted",
+                       details)
 
 
 # ─── halt ────────────────────────────────────────────────────────────────
@@ -4458,7 +5145,7 @@ def check_halt(ctx: Context) -> CheckResult:
     name = "halt"
     if not ctx.configured:
         return _not_set_up(name)
-    path = halt.state_path(ctx.config_dir)
+    path = halt.state_path(ctx.files_dir)
     if not path.parent.is_dir():
         return CheckResult(name, SKIP, "no halt folder yet ('papaia-ctl start' creates it)")
     state = halt.read(path)
@@ -4494,7 +5181,7 @@ def check_audit_outbox(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        problems, details = audit_outbox.findings(ctx.config_dir)
+        problems, details = audit_outbox.findings(ctx.files_dir)
     except audit_outbox.OutboxError as exc:
         return CheckResult(name, WARN, str(exc))
     if not details:
@@ -4531,6 +5218,26 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     if not re.fullmatch(r"[0-9a-f]{64}", target) or not (runtime / target).is_dir():
         return CheckResult(name, FAIL, f"the environment is missing ({link}){fix}")
     env = runtime / target
+    if common.in_container() and ctl_runtime.built_elsewhere(str(env)):
+        # papaia-manager runs papaia-ctl in its own container against the host's checkout:
+        # the environment there is built on the host's interpreter, which the image does
+        # not have, and lib.cli runs on the image's own Python (lib/sh/runtime.sh).
+        problem = ctl_runtime.image_problem(str(tools))
+        built = (f"the environment ({target[:12]}) was built on an interpreter this "
+                 "container does not have")
+        if problem:
+            return CheckResult(
+                name, FAIL,
+                f"{built}, and the container's Python {sys.executable} is refused: {problem}",
+            )
+        version = ".".join(str(part) for part in sys.version_info[:3])
+        return CheckResult(
+            name, PASS,
+            f"{built}; lib.cli runs on the container's Python {version} ({sys.executable}), "
+            "kit and PyYAML import",
+            {"lock_sha256": target, "python": version, "base": sys.executable,
+             "in_container": True},
+        )
     try:
         owners = ctl_runtime.allowed_owners(str(tools))
         problem = (ctl_runtime.unsafe(str(runtime), owners, recursive=False)
@@ -4565,8 +5272,8 @@ def check_upgrade_changes(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     try:
-        entries = change_manifest.installed_entries(ctx.config_dir, ctx.repo_root)
-        open_keys = change_manifest.open_actions(ctx.config_dir)
+        entries = change_manifest.installed_entries(ctx.files_dir, ctx.repo_root)
+        open_keys = change_manifest.open_actions(ctx.files_dir)
     except change_manifest.ManifestError as exc:
         return CheckResult(name, FAIL, str(exc))
     if not entries and not open_keys:
@@ -4579,15 +5286,15 @@ def check_upgrade_changes(ctx: Context) -> CheckResult:
             "then run 'papaia-ctl upgrade --verify-changes'",
             {"open": open_keys},
         )
-    ctx_installed = change_manifest.installation_context(ctx.config_dir)
+    ctx_installed = change_manifest.installation_context(ctx.files_dir)
     versions = {change_manifest.CORE: change_manifest.installed_core_version(
-        ctx.config_dir, ctx.repo_root)}
+        ctx.files_dir, ctx.repo_root)}
     gaps: list[change_manifest.Entry] = []
     for component in sorted({e.component for e in entries.values()}):
         if component not in versions:
             try:
                 versions[component], _ = change_manifest.registered_addon(
-                    ctx.config_dir, ctx.repo_root, component)
+                    ctx.files_dir, ctx.repo_root, component)
             except change_manifest.ManifestError:
                 continue
         own = [e for e in entries.values() if e.component == component]
@@ -4604,6 +5311,77 @@ def check_upgrade_changes(ctx: Context) -> CheckResult:
         )
     return CheckResult(name, PASS, "no open required action and no known gap",
                        {"open": [], "known_gaps": []})
+
+
+# ─── overlay_drift ───────────────────────────────────────────────────────
+
+# Keys named in the message of overlay_drift; the rest is in the details.
+_DRIFT_SHOWN = 4
+
+
+def _drift_names(pairs: list[tuple[str, str]]) -> str:
+    shown = ", ".join(f"{file}: {path}" for file, path in pairs[:_DRIFT_SHOWN])
+    more = len(pairs) - _DRIFT_SHOWN
+    return shown + (f" and {more} more" if more > 0 else "")
+
+
+def check_overlay_drift(ctx: Context) -> CheckResult:
+    """How far the overlay and the Compose overrides you added are from the standard
+    (`doctor overlay_drift`, ADR 0039, lib/overlay_drift.py): `pass` with nothing redundant,
+    conflicting or orphaned (overriding and additive keys are customising, which is allowed);
+    `warn` for redundant keys, which do nothing, for a file that cannot be compared and for a
+    baseline that does not read; `warn` for a conflicting or orphaned key, which `fail`s
+    under security profile kritis (`security_profile.overlay_drift_fails`); `skip` without a
+    setup or without the core's Compose file."""
+    name = "overlay_drift"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if not (ctx.repo_root / "src" / "docker-compose.yml").is_file():
+        return CheckResult(name, SKIP, "no src/docker-compose.yml: there is no standard to "
+                                       "compare the overlay and override files with")
+    try:
+        report = overlay_drift.build(ctx.files_dir, ctx.repo_root)
+    except overlay_drift.DriftError as exc:
+        return CheckResult(
+            name, WARN,
+            f"{exc}; remove changes/drift-baseline.json to go on without a baseline, 'papaia-ctl "
+            "setup' writes a new one")
+    try:
+        profile = security_profile.load(common.parse_env_file(ctx.files_dir / ".env"))
+    except security_profile.ProfileError:
+        profile = security_profile.PROFILES[security_profile.DEFAULT]
+    hard = [(f.file, u.path) for f, u in
+            report.units_of(overlay_drift.CONFLICTING, overlay_drift.ORPHANED)]
+    redundant = [(f.file, u.path) for f, u in report.units_of(overlay_drift.REDUNDANT)]
+    broken = [f"{f.file}: {f.error}" for f in report.files if f.error]
+    details = {
+        "classes": report.counts(), "baseline": report.baseline is not None,
+        "security_profile": profile.name,
+        "conflicting_or_orphaned": [f"{file}#{path}" for file, path in hard],
+        "redundant": len(redundant), "not_compared": broken,
+    }
+    if not report.files:
+        return CheckResult(name, PASS, "no overlay file and no Compose override of your own",
+                           details)
+    parts: list[str] = []
+    status = PASS
+    if hard:
+        status = FAIL if profile.overlay_drift_fails else WARN
+        parts.append(f"{len(hard)} key(s) conflict with the standard or name what it lost: "
+                     f"{_drift_names(hard)} (see 'papaia-ctl overlay drift')")
+    if redundant:
+        status = _worst([status, WARN])
+        parts.append(f"{len(redundant)} redundant key(s) do nothing, the standard has the same "
+                     "value (put them aside with 'papaia-ctl overlay archive FILE "
+                     "--redundant-only')")
+    if broken:
+        status = _worst([status, WARN])
+        parts.append("not compared: " + "; ".join(broken[:_DRIFT_SHOWN]))
+    summary = report.summary()
+    if status == PASS:
+        return CheckResult(name, PASS, summary, details)
+    return CheckResult(name, status, "; ".join(parts) + f". {summary[0].upper()}{summary[1:]}",
+                       details)
 
 
 # ─── rendered_files ──────────────────────────────────────────────────────
@@ -4624,12 +5402,12 @@ def check_rendered_files(ctx: Context) -> CheckResult:
     if os.name == "nt":
         return CheckResult(name, SKIP, "file modes are not checked on Windows")
     if not any(
-        (ctx.config_dir / rel).exists() or (ctx.config_dir / rel).is_symlink()
+        (ctx.files_dir / rel).exists() or (ctx.files_dir / rel).is_symlink()
         for rel in render_core.CONTAINER_READ_PATHS
     ):
         return CheckResult(name, SKIP, "nothing rendered yet ('papaia-ctl start' renders)")
     try:
-        found = render_core.unreadable_paths(ctx.config_dir)
+        found = render_core.unreadable_paths(ctx.files_dir)
     except OSError as exc:
         return CheckResult(name, FAIL, f"the rendered files cannot be checked: {exc}")
     if not found:
@@ -4751,7 +5529,7 @@ def check_realm(ctx: Context) -> CheckResult:
     )
     if not healthy:
         return CheckResult(name, SKIP, "Keycloak is not healthy (see container_health)")
-    code, output = ctx.probes.realm_check(ctx.config_dir, ctx.repo_root)
+    code, output = ctx.probes.realm_check(ctx.files_dir, ctx.repo_root)
     deviations = [line.strip() for line in output.splitlines()
                   if line.strip().startswith("fail: ")]
     details: dict[str, Any] = {
@@ -4789,7 +5567,7 @@ def check_paperless_gate(ctx: Context) -> CheckResult:
     from . import paperless_gate_users
 
     level, message, details = paperless_gate_users.health(
-        ctx.config_dir, ctx.repo_root, ctx.tree.get("", {})
+        ctx.files_dir, ctx.repo_root, ctx.tree.get("", {})
     )
     status_of = {"pass": PASS, "warn": WARN, "fail": FAIL, "skip": SKIP}
     return CheckResult(name, status_of[level], message, details)
@@ -4812,6 +5590,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("certs", check_certs),
     ("smtp", check_smtp),
     ("mail_answer_file", check_mail_answer_file),
+    ("alerting", check_alerting),
     ("addon_compat", check_addon_compat),
     ("addon_data", check_addon_data),
     ("container_health", check_container_health),
@@ -4819,6 +5598,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("model_ready", check_model_ready),
     ("model_gateway_content", check_model_gateway_content),
     ("model_gateway_classes", check_model_gateway_classes),
+    ("model_endpoints", check_model_endpoints),
     ("modules", check_modules),
     ("revocations_age", check_revocations_age),
     ("image_signatures", check_image_signatures),
@@ -4836,8 +5616,10 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("identity", check_identity),
     ("realm", check_realm),
     ("paperless_gate", check_paperless_gate),
+    ("people_members", check_people_members),
     ("rollback_window", check_rollback_window),
     ("upgrade_changes", check_upgrade_changes),
+    ("overlay_drift", check_overlay_drift),
     ("person_export", check_person_export),
     ("erasure_journal", check_erasure_journal),
     ("edge_app_origin", check_edge_app_origin),
@@ -4845,6 +5627,8 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("ctl_runtime", check_ctl_runtime),
     ("rendered_files", check_rendered_files),
     ("env_files", check_env_files),
+    ("rag", check_rag),
+    ("rag_encryption", check_rag_encryption),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)
@@ -4931,6 +5715,7 @@ def run_checks(
     run: Runner | None = None,
     probes: Probes | None = None,
     now: datetime | None = None,
+    files_dir: Path | None = None,
 ) -> DoctorReport:
     skipped = set(parse_skip(skip))
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -4940,6 +5725,7 @@ def run_checks(
         run=run or status.run_command,
         probes=probes or Probes(),
         now=moment,
+        files_dir=files_dir,
     )
     results: list[CheckResult] = []
     for name, check in CHECKS:

@@ -154,8 +154,14 @@ def _register(config_dir: Path, tmp_path: Path, *addons: tuple[dict, bool]) -> N
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     config_dir = tmp_path / "papaia-config"
-    _write_env(config_dir / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "rag"})
+    # Without the profile rag: its ingester is a sender of its own, next to the add-ons.
+    _write_env(config_dir / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "litellm"})
     return config_dir
+
+
+@pytest.fixture
+def rag_on(config: Path) -> None:
+    _write_env(config / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "rag"})
 
 
 def _bundle(config_dir: Path, name: str) -> dict[str, str]:
@@ -760,3 +766,137 @@ def test_the_key_is_emptied_without_a_delivery(config, tmp_path):
     _register(config, tmp_path, (_provider(), True), (consumer, False))
     events.render(config, REPO)
     assert _bundle(config, "flow")["FLOW_EVENT_SECRETS"] == ""
+
+
+# ── a core profile as provider (Fidonis/papaia#867) ──────────────────────────────
+
+
+def _core_catalog(monkeypatch, scheme: str = "https") -> None:
+    """The catalog once the ingester's entry is declared: qdrant.ingest of core:rag with
+    events, and the receiving entry of Flow."""
+    from lib import catalog
+
+    doc = {"services": [
+        {"id": "qdrant.ingest", "provider": "core:rag", "events": [
+            {"name": n, "version": 1} for n in
+            ("document.added", "document.updated", "document.removed")]},
+        {"id": "flow.links", "provider": "flow",
+         "address": f"{scheme}://link-receiver:8080/api"},
+    ]}
+    monkeypatch.setattr(catalog, "build", lambda config_dir, repo_root: doc)
+    monkeypatch.setattr(events, "_declares_events", lambda repo_root, core: True)
+
+
+def _rag_env(config_dir: Path) -> dict[str, str]:
+    return common.parse_env_file(config_dir / "ai" / "rag" / ".env")
+
+
+@pytest.mark.usefixtures("rag_on")
+def test_the_pinned_rag_profile_sends_the_events_of_the_ingester(config, tmp_path):
+    _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
+    _register(config, tmp_path, (_consumer(), True))
+    active, idle = events.core_sends(config, REPO)
+    assert [c.send.entry for c in active] == ["qdrant.ingest"] and idle == []
+
+    assert events.render(config, REPO) == ["core:rag", "flow"]
+
+    env = _rag_env(config)
+    secret = (config / events.secret_ref("qdrant.ingest", "flow")).read_text(encoding="ascii")
+    assert env["QI_API_TOKEN"] == "x" and env["QI_EVENTS_SECRET"] == secret
+    assert env["QI_EVENTS_TARGET_URL"].endswith("/links/qdrant-ingest/events")
+    assert env["QI_EVENTS_SOURCE"] == "urn:papaia:addon:qdrant-ingest"
+
+
+def test_without_the_profile_rag_the_env_file_of_the_ingester_stays(config, tmp_path):
+    _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
+    before = (config / "ai" / "rag" / ".env").read_bytes()
+    _register(config, tmp_path, (_consumer(), True))
+    active, idle = events.core_sends(config, REPO)
+    assert active == [] and [c.send.entry for c in idle] == ["qdrant.ingest"]
+    assert events.render(config, REPO) == []
+    assert (config / "ai" / "rag" / ".env").read_bytes() == before
+
+
+@pytest.mark.usefixtures("rag_on")
+def test_without_a_receiver_the_env_file_of_the_ingester_gets_no_key(config, capsys):
+    _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
+    before = (config / "ai" / "rag" / ".env").read_bytes()
+
+    assert events.render(config, REPO) == []
+
+    assert (config / "ai" / "rag" / ".env").read_bytes() == before
+    assert "NOTE" not in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("rag_on")
+def test_a_receiver_that_goes_away_empties_the_ingesters_keys(config, tmp_path, monkeypatch):
+    _register(config, tmp_path, (_consumer(), True))
+    _core_catalog(monkeypatch)
+    events.render(config, REPO)
+    _register(config, tmp_path, (_consumer(), False))
+
+    assert "core:rag" in events.render(config, REPO)
+
+    assert set(_rag_env(config).values()) == {""}
+
+
+@pytest.mark.usefixtures("rag_on")
+def test_the_ingester_gets_address_secret_source_and_ca(config, tmp_path, monkeypatch, capsys):
+    _write_env(config / "ai" / "rag" / ".env", {"QI_API_TOKEN": "x"})
+    _register(config, tmp_path, (_consumer(), True))
+    _core_catalog(monkeypatch)
+
+    assert events.render(config, REPO, operation="start") == ["core:rag", "flow"]
+
+    secret = (config / events.secret_ref("qdrant.ingest", "flow")).read_text(encoding="ascii")
+    assert len(base64.b64decode(secret)) == 32
+    assert _rag_env(config) == {
+        "QI_API_TOKEN": "x",
+        "QI_EVENTS_TARGET_URL": "https://link-receiver:8080/links/qdrant-ingest/events",
+        "QI_EVENTS_SECRET": secret,
+        "QI_EVENTS_SOURCE": "urn:papaia:addon:qdrant-ingest",
+        "QI_EVENTS_CA_FILE": "/certs/trust/ca-bundle.pem",
+    }
+    assert _bundle(config, "flow") == {"KEEP": "1", "FLOW_EVENT_SECRET_QDRANT_INGEST": secret}
+    err = capsys.readouterr().err
+    assert "'core:rag' changed" in err and "('papaia-ctl start')" in err
+    assert secret not in err
+
+
+@pytest.mark.usefixtures("rag_on")
+def test_the_source_is_the_link_the_receiver_derives_from_the_entry(
+    config, tmp_path, monkeypatch
+):
+    """Flow's receiver derives the link `qdrant-ingest` from the entry and refuses a
+    structured CloudEvent with another source (`wrong_source`, CORE-P09): the source is
+    `urn:papaia:addon:<entry slug>`, the slug of the receiver's path."""
+    _register(config, tmp_path, (_consumer(), True))
+    _core_catalog(monkeypatch)
+    events.render(config, REPO)
+    env = _rag_env(config)
+    slug = env["QI_EVENTS_TARGET_URL"].rsplit("/links/", 1)[1].split("/")[0]
+    assert env["QI_EVENTS_SOURCE"] == f"urn:papaia:addon:{slug}" == events.event_source(
+        "qdrant.ingest"
+    )
+
+
+@pytest.mark.usefixtures("rag_on")
+def test_an_http_receiver_gets_no_ca_file(config, tmp_path, monkeypatch):
+    _register(config, tmp_path, (_consumer(), True))
+    _core_catalog(monkeypatch, scheme="http")
+    events.render(config, REPO)
+    assert _rag_env(config)["QI_EVENTS_CA_FILE"] == ""
+
+
+@pytest.mark.usefixtures("rag_on")
+def test_switching_the_profile_off_empties_the_ingesters_keys(config, tmp_path, monkeypatch):
+    _register(config, tmp_path, (_consumer(), True))
+    _core_catalog(monkeypatch)
+    events.render(config, REPO)
+    _write_env(config / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "litellm"})
+
+    events.render(config, REPO)
+
+    assert set(_rag_env(config).values()) == {""}
+    assert not events.stored(config)
+    assert "FLOW_EVENT_SECRET_QDRANT_INGEST" not in _bundle(config, "flow")

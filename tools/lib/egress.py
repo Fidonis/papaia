@@ -111,8 +111,10 @@ class EgressError(ValueError):
 
 def normalise_host(value: object, *, networks: bool = False) -> str:
     """A host name in lower case without its trailing dot, or an IP address (or, with
-    `networks`, an address range) in normal form. Wildcards and URLs are refused."""
-    if not isinstance(value, str) or not value or len(value) > 253:
+    `networks`, an address range) in normal form. Wildcards, URLs, IPv6 zones and a name
+    with a final line feed are refused: papaia-egress refuses a whole configuration with
+    one of these in it."""
+    if not isinstance(value, str) or not value or len(value) > 253 or "%" in value:
         raise ValueError(f"not a host: {value!r}")
     try:
         return str(ipaddress.ip_address(value))
@@ -124,7 +126,7 @@ def normalise_host(value: object, *, networks: bool = False) -> str:
         except ValueError:
             raise ValueError(f"not an address range: {value!r}") from None
     host = value.lower().rstrip(".")
-    if not _HOST_RE.match(host):
+    if not _HOST_RE.fullmatch(host):  # `$` would also match before a final line feed
         raise ValueError(f"not a host: {value!r}")
     return host
 
@@ -368,6 +370,10 @@ def claims_of(manifest: dict, fallback: str, config_dir: Path) -> list[tuple[str
             found.append(
                 (gen_override.resolve_app_network(raw, config_dir), name, "isolated network")
             )
+    audit = networks.get("audit")
+    if isinstance(audit, dict) and isinstance(audit.get("network"), str):
+        raw = audit["network"]
+        found.append((gen_override.resolve_app_network(raw, config_dir), name, "audit network"))
     return found
 
 
@@ -487,7 +493,8 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         }
         for d in declarations(config_dir, repo_root)
     ]
-    # The test stack's hosted model: LiteLLM is one more source, allowed to its one host.
+    # A model outside the stack (a declared inference host, or the test stack's hosted
+    # model): LiteLLM is one more source, allowed to exactly those hosts.
     try:
         gateway = hosted_model.egress_source(config_dir, repo_root)
     except hosted_model.HostedModelError as exc:
@@ -496,9 +503,12 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         if any(s["name"] == gateway["name"] for s in sources):
             raise EgressError(
                 f"add-on '{gateway['name']}': networks.egress: the name is the source of the"
-                " model gateway while the hosted test model is on"
+                " model gateway while it has a route outside the stack"
             )
-        sources.append(gateway)
+        # The ranges the operator opened for the gateway, next to the declared addresses.
+        _refuse_targets_in_pool(env, {gateway["name"]: gateway["internal"]})
+        ranges = {*gateway["internal"], *opened.get(gateway["name"], [])}
+        sources.append({**gateway, "internal": sorted(ranges)})
     # papaia-audit to its SIEM target, while one is set (lib/audit.py).
     from . import audit
 
@@ -510,6 +520,14 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         if any(s["name"] == siem["name"] for s in sources):
             raise EgressError(f"the source name '{siem['name']}' belongs to papaia-audit")
         sources.append(siem)
+    # The RAG ingester to the hosts of its job catalog (lib/rag_network.py).
+    from . import rag_network
+
+    rag = rag_network.egress_source(config_dir)
+    if rag is not None:
+        if any(s["name"] == rag["name"] for s in sources):
+            raise EgressError(f"the source name '{rag['name']}' belongs to the RAG ingester")
+        sources.append(rag)
     # The federation's status sync: papaia-lifecycle to the host of the directory.
     from . import federation
 
@@ -574,8 +592,6 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             },
             "networks": {network: {"external": True}},
         }
-        common.atomic_write(
-            out, yaml.safe_dump(override, sort_keys=False, default_flow_style=False)
-        )
+        common.atomic_write(out, common.generated_override_text(override))
         written.append(out)
     return written

@@ -34,10 +34,20 @@ Welcome to the papAIa documentation.
   TLS, with a fixed chat role, counts only
 - [Federation with the company directory](./federation.md) — sign-in through an upstream
   OpenID Connect provider, groups mapped by immutable id, the status sync of locks
+- [Attached add-on catalogs](./attached-catalogs.md) — `papaia-ctl catalog add | confirm |
+  refresh | detach`: catalogs as core state, publisher name registers and their signature
+- [Source and names of an add-on](./addon-names.md) — the confirmation at `addon install` and
+  `upgrade`, `--accept-names`, what starts and which clients an add-on may export
 - [Model gateway](./model-gateway.md) — LiteLLM for the modules: aliases, the default model,
   one key per module, no stored contents
+- [RAG system: networks, keys and data classes](./rag.md) — the internal extraction network,
+  the module keys of the search server and the ingester, the route class header of the chat,
+  the separation from web search, encryption at rest and the optional docling-serve
 - [Platform halt](./halt.md) — `papaia-ctl halt`: stop every write, send and delete of the
   installation with one host command
+- [Operator alerting](./alerting.md) — `papaia-ctl checks`: the checks add-ons declare and
+  the core's own, run by a timer of the host; mails through the relay to `ALERT_MAIL_TO`
+  and the results file `platform/checks.json` (`papaia.checks/1`)
 - [The Docker socket broker](./docker-gate.md) — papaia-docker-gate: the manager's only way to
   Docker, status and start/stop of the installation's containers
 - [The audit store](./audit.md) — papaia-audit: ingest over mutual TLS, hash chain per source,

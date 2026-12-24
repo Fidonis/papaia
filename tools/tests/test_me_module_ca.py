@@ -1,4 +1,5 @@
-"""The module CA of Mein Bereich after the first `addon start` (Fidonis/papaia#746).
+"""The module CA of Mein Bereich after the first `addon start` (Fidonis/papaia#746), and for
+the personal area of a declaration of contract 2 (`kind: me` entry, Fidonis/papaia#713).
 
 The render that writes `personal-settings/registry.yaml` and `module-ca/` runs before the
 platform PKI issues the certificates of an add-on that starts for the first time, so the
@@ -152,6 +153,237 @@ def test_an_area_that_cannot_be_written_leaves_the_certificates_issued(tmp_path,
     assert _issued_ca(config).is_file()
     assert "the module CAs were not copied" in capsys.readouterr().err
     assert list(elsewhere.iterdir()) == []
+
+
+# ── the personal area of a declaration of contract 2 (ADR 0044) ───────────────
+
+FAKE_CA = (
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBszCCAVmgAwIBAgIUXRTEST0000000000000000000000000wCgYIKoZIzj0E\n"
+    "-----END CERTIFICATE-----\n"
+)
+ME_ENTRY = {
+    "id": "paperless.me",
+    "kind": "me",
+    "title": {"de": "Dokumente in Mein Bereich", "en": "Documents in my area"},
+    "address": {"service": SERVICE, "port": 8443, "scheme": "https", "path": "/api/v1/me"},
+    "audience": "mcp-paperless-me",
+    "identity": ["person"],
+}
+TOOLS_ENTRY = {
+    "id": "paperless.tools",
+    "kind": "api",
+    "address": {"service": SERVICE, "port": 8443, "scheme": "https", "path": "/mcp"},
+    "audience": "mcp-paperless",
+    "identity": ["person", "service"],
+}
+SETTINGS_V2 = {
+    "api": 2,
+    "module": "paperless",
+    "title": {"de": "Dokumente", "en": "Documents"},
+    "exposes": "paperless.me",
+    "data": {"erasure": "request"},
+    "groups": [],
+}
+
+
+def _install_v2(
+    tmp_path: Path,
+    *,
+    settings: dict | None = None,
+    exposes: list[dict] | None = None,
+    pki: dict | None = PKI,
+    profiles: str = "keycloak,me",
+) -> tuple[Path, Path]:
+    """As `_install`, with a personal area of contract 2: `exposes:` names the entry."""
+    repo, config = _install(tmp_path, profiles)
+    _write_v2(tmp_path, settings=settings, exposes=exposes, pki=pki)
+    return repo, config
+
+
+def _write_v2(
+    tmp_path: Path,
+    *,
+    settings: dict | None = None,
+    exposes: list[dict] | None = None,
+    pki: dict | None = PKI,
+) -> None:
+    """The manifest of the add-on `paperless` of `_install`, with a personal area of
+    contract 2."""
+    manifest = {
+        "name": "paperless",
+        "personal_settings": SETTINGS_V2 if settings is None else settings,
+        "exposes": [ME_ENTRY, TOOLS_ENTRY] if exposes is None else exposes,
+    }
+    if pki is not None:
+        manifest["pki"] = pki
+    (tmp_path / "addons" / "paperless" / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
+
+
+def _issue_fake(config: Path, service: str = SERVICE) -> None:
+    folder = config / "pki" / "paperless" / service
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ca.crt").write_text(FAKE_CA)
+
+
+def _listed(config: Path, repo: Path) -> list[str]:
+    return [m["module"] for m in me_area.registry(config, repo)[0]["modules"]]
+
+
+def test_the_ca_of_the_service_a_kind_me_entry_names_is_copied(tmp_path):
+    repo, config = _install_v2(tmp_path)
+    _issue_fake(config)
+
+    assert me_area.render(config, repo) is True
+
+    assert _module_ca(config).read_text() == FAKE_CA
+    assert _listed(config, repo) == ["paperless"]
+    assert me_area.render(config, repo) is False  # nothing left to write
+
+
+def test_the_service_of_the_entry_is_the_one_whose_ca_is_copied(tmp_path):
+    other = {**ME_ENTRY, "address": {**ME_ENTRY["address"], "service": "paperless-me"}}
+    pki = {"services": [*PKI["services"], {"name": "paperless-me", "uid": 1000}]}
+    repo, config = _install_v2(tmp_path, exposes=[other, TOOLS_ENTRY], pki=pki)
+    _issue_fake(config)  # the tool server's certificate: not the one of this area
+    folder = config / "pki" / "paperless" / "paperless-me"
+    folder.mkdir(parents=True)
+    (folder / "ca.crt").write_text(FAKE_CA.replace("TEST", "DONE"))
+
+    me_area.render(config, repo)
+
+    assert "DONE" in _module_ca(config).read_text()
+
+
+def test_an_entry_over_plain_http_gets_no_ca(tmp_path):
+    http = {**ME_ENTRY, "address": {"service": SERVICE, "port": 8000}}
+    repo, config = _install_v2(tmp_path, exposes=[http])
+    _issue_fake(config)
+
+    me_area.render(config, repo)
+
+    assert not _module_ca(config).exists()
+    assert _listed(config, repo) == ["paperless"]
+
+
+def test_a_named_entry_of_another_kind_gets_no_ca(tmp_path):
+    repo, config = _install_v2(tmp_path, settings={**SETTINGS_V2, "exposes": "paperless.tools"})
+    _issue_fake(config)
+
+    me_area.render(config, repo)
+
+    # The tool server is served over https as well, but it is no personal area.
+    assert not _module_ca(config).exists()
+
+
+@pytest.mark.parametrize("named", ["paperless.nowhere", None, 7])
+def test_a_declaration_that_names_no_entry_gets_no_ca(tmp_path, named):
+    settings = {**SETTINGS_V2, "exposes": named}
+    repo, config = _install_v2(tmp_path, settings=settings)
+    _issue_fake(config)
+
+    me_area.render(config, repo)
+
+    assert not _module_ca(config).exists()
+
+
+def test_an_endpoint_in_a_declaration_of_contract_2_is_not_read(tmp_path):
+    endpoint = {"service": "legacy", "scheme": "https", "port": 1, "base_path": "/x",
+                "audience": "flow"}
+    http = {**ME_ENTRY, "address": {"service": SERVICE, "port": 8000}}
+    repo, config = _install_v2(
+        tmp_path, settings={**SETTINGS_V2, "endpoint": endpoint}, exposes=[http]
+    )
+    _issue_fake(config, "legacy")
+
+    me_area.render(config, repo)
+
+    assert not _module_ca(config).exists()
+
+
+def test_a_declaration_of_contract_1_still_reads_its_endpoint(tmp_path):
+    repo, config = _install(tmp_path)  # SETTINGS: api 1, endpoint https on SERVICE
+    # An `exposes` entry of kind me next to it is not what a version 1 reads.
+    manifest = yaml.safe_load((tmp_path / "addons" / "paperless" / "papaia-app.yaml").read_text())
+    manifest["exposes"] = [{**ME_ENTRY, "address": {"service": "elsewhere", "port": 1}}]
+    (tmp_path / "addons" / "paperless" / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
+    _issue_fake(config)
+
+    me_area.render(config, repo)
+
+    assert _module_ca(config).read_text() == FAKE_CA
+
+
+def test_the_ca_goes_when_the_entry_is_no_longer_served_over_https(tmp_path):
+    repo, config = _install_v2(tmp_path)
+    _issue_fake(config)
+    me_area.render(config, repo)
+    assert _module_ca(config).exists()
+
+    http = {**ME_ENTRY, "address": {"service": SERVICE, "port": 8000}}
+    _write_v2(tmp_path, exposes=[http])
+    assert me_area.render(config, repo) is True
+
+    assert not _module_ca(config).exists()
+
+
+def test_an_https_entry_without_a_certificate_request_is_named_in_a_warning(tmp_path, caplog):
+    repo, config = _install_v2(tmp_path, pki=None)
+
+    me_area.render(config, repo)
+
+    assert not _module_ca(config).exists()
+    [warning] = [r.getMessage() for r in caplog.records if "pki:" in r.getMessage()]
+    assert _listed(config, repo) == ["paperless"]
+    assert "paperless" in warning and SERVICE in warning
+
+
+def test_a_certificate_that_is_only_not_issued_yet_is_no_warning(tmp_path, caplog):
+    # The first render of an add-on runs before the PKI: the request is there, the file not.
+    repo, config = _install_v2(tmp_path)
+
+    me_area.render(config, repo)
+
+    assert not _module_ca(config).exists()
+    assert not [r for r in caplog.records if "pki:" in r.getMessage()]
+
+
+def test_a_declaration_of_contract_1_without_a_request_warns_as_well(tmp_path, caplog):
+    repo, config = _install(tmp_path)
+    manifest = yaml.safe_load((tmp_path / "addons" / "paperless" / "papaia-app.yaml").read_text())
+    del manifest["pki"]
+    (tmp_path / "addons" / "paperless" / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
+
+    me_area.render(config, repo)
+
+    assert [r for r in caplog.records if "pki:" in r.getMessage()]
+
+
+@needs_openssl
+def test_the_ca_of_a_kind_me_entry_issued_in_the_same_start_reaches_the_area(tmp_path):
+    repo, config = _install_v2(tmp_path)
+    # The render of `addon start` runs first: the module is listed, its certificate not issued.
+    me_area.render(config, repo)
+    assert _listed(config, repo) == ["paperless"]
+    assert not _module_ca(config).exists()
+
+    assert _pki_issue(config, repo) == 0
+
+    assert _issued_ca(config).is_file()
+    assert _module_ca(config).read_bytes() == _issued_ca(config).read_bytes()
+    assert me_area.render(config, repo) is False
+
+
+@needs_openssl
+def test_a_new_ca_reaches_the_area_of_a_kind_me_entry(tmp_path):
+    repo, config = _install_v2(tmp_path)
+    assert _pki_issue(config, repo) == 0
+    before = _module_ca(config).read_bytes()
+
+    assert _pki_issue(config, repo, "--rotate-ca") == 0
+
+    after = _module_ca(config).read_bytes()
+    assert after != before and after == _issued_ca(config).read_bytes()
 
 
 # ── whether a running me-web has to start again ──────────────────────────────
@@ -359,3 +591,64 @@ def test_a_second_run_finds_nothing_to_do(tmp_path):
     done, calls = _run(tmp_path, due_rc=1)
     assert done.returncode == 0, done.stderr
     assert _restarts(calls) == []
+
+
+# ── the TLS bridge of the search server (ADR 0048 decision 14) ─────────────────
+
+
+def _search_ca(config: Path) -> Path:
+    return config / "personal-settings" / "module-ca" / "qdrant.collections.pem"
+
+
+def _issue_bridge(config: Path) -> None:
+    folder = config / "pki" / "core" / "qdrant-mcp-tls"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ca.crt").write_text(FAKE_CA)
+
+
+def test_the_ca_of_the_search_bridge_is_copied_for_its_catalog_entry(tmp_path):
+    # Me calls qdrant.collections at https://qdrant-mcp-tls:8443/mcp under every security
+    # profile and trusts `module-ca/<entry id>.pem` for that entry alone.
+    repo, config = _install(tmp_path, "keycloak,me,rag")
+    _issue_bridge(config)
+
+    assert me_area.render(config, repo) is True
+
+    assert _search_ca(config).read_text() == FAKE_CA
+    assert _listed(config, repo) == ["paperless"]  # no module of the area: only the CA
+    assert me_area.render(config, repo) is False
+
+
+def test_the_ca_of_the_search_bridge_goes_with_the_profile_rag(tmp_path):
+    repo, config = _install(tmp_path, "keycloak,me,rag")
+    _issue_bridge(config)
+    me_area.render(config, repo)
+    (config / ".env").write_text(
+        "COMPOSE_PROFILES=keycloak,me\nPAPAIA_SECURITY_PROFILE=standard\n", encoding="utf-8"
+    )
+
+    assert me_area.render(config, repo) is True
+
+    assert not _search_ca(config).exists()
+
+
+def test_no_ca_of_the_search_bridge_before_the_pki_issued_it(tmp_path):
+    repo, config = _install(tmp_path, "keycloak,me,rag")
+
+    me_area.render(config, repo)
+
+    assert not _search_ca(config).exists()
+
+
+def test_the_bridge_is_the_service_of_the_catalog_entry():
+    exposes = yaml.safe_load((TOOLS.parent / "src" / "ai" / "rag" / "exposes.yaml").read_text())
+    entry = next(e for e in exposes["exposes"] if e["id"] == "qdrant.collections")
+    pki_doc = yaml.safe_load((TOOLS.parent / "src" / "ai" / "rag" / "pki.yaml").read_text())
+    profile, service = me_area.CORE_ENTRY_CAS["qdrant.collections"]
+    assert entry["address"] == {
+        "service": service, "port": 8443, "scheme": "https", "path": "/mcp",
+    }
+    assert pki_doc["profile"] == profile
+    assert pki_doc["pki"]["services"][0] == {"name": service, "server": {"dns": [service]}}
+    # The second entry is the ingester's client certificate for the connection registry.
+    assert all("server" not in s for s in pki_doc["pki"]["services"][1:])

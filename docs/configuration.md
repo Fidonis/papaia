@@ -95,6 +95,7 @@ next to it, even when it has an inline `:-` default.
 | `LOCALAI_IMAGE_VARIANT` | LocalAI accelerator image chosen during setup (`cpu`, `nvidia-cuda-12`, `nvidia-cuda-13`, `intel`, `hipblas`, `vulkan`); drives the generated GPU override |
 | `PAPAIA_DEFAULT_MODEL` | Model the aliases `papaia-chat` and `papaia-structured` map onto (a `model_name` of LiteLLM's model list). `setup --local-ai` names the shipped default model when it is empty (`qwen2.5-7b-instruct-q4`, or `qwen2.5-7b-instruct-q8` with an accelerator variant), and the render adds its download to LocalAI's list; `--no-local-ai` drops a shipped default. See [model gateway](./model-gateway.md) |
 | `PAPAIA_DEFAULT_EMBED_MODEL` | Model the alias `papaia-embed` maps onto (an embedding model); empty means no `papaia-embed` |
+| `PAPAIA_DEFAULT_RERANK_MODEL` | Model the alias `papaia-rerank` maps onto (a reranker, used by the search server of the profile `rag`); empty means no reranking. `setup --local-ai` names the shipped `bge-reranker-v2-m3` when it is empty, and the render adds its download to LocalAI's list; `--no-local-ai` drops the shipped one. See [RAG](./rag.md) |
 | `LOCALAI_RUNTIME` | Where LocalAI runs: `container` (default) or `native`, a process on an Apple Silicon Mac with Docker Desktop (ADR 0012); drives the generated runtime override |
 | `VOICE_TTS_IMAGE_VARIANT` | Voice TTS accelerator image chosen during setup (`cpu`, `nvidia`, `hipblas`; set via `setup --voice-variant`); drives the generated GPU override, which only materializes while the `voice` profile is active — the image pins live in `src/ai/voice/docker-compose.yml` |
 | `NPM_ADMIN_HOST` | Public URL of the Nginx Proxy Manager admin UI |
@@ -331,9 +332,9 @@ file reads every key through `${VAR}` interpolation (path 1).
 |---|---|
 | `CONNECT_OWNER_DB_PASSWORD` | Generated. The owner of the schema; only the one-shot container `connect-migrate` uses it |
 | `CONNECT_SERVICE_DB_PASSWORD` | Generated. The registry's own login, with data rights only. Both passwords reach the database as secret files; a new value locks the registry out of its database |
-| `CONNECT_PERSON_CLIENTS`, `CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS` | The OIDC clients whose tokens the registry accepts: as a person, as a service account (`client=service`), or as a gate with the person's own token. Empty in the core; a module that uses the registry names its entries. While the profile `me` is on, `papaia-ctl` adds `papaia-me` to the person clients in a generated override and keeps the value set here; while it is off, `papaia-me` is taken out ([README, Mein Bereich](../README.md#mein-bereich-me)) |
+| `CONNECT_PERSON_CLIENTS`, `CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS` | The OIDC clients whose tokens the registry accepts: as a person, as a service account (`client=service`), or as a gate with the person's own token. Empty in the core; a module that uses the registry names its entries. While the profile `me` is on, `papaia-ctl` adds `papaia-me` to the person clients in a generated override and keeps the value set here; while it is off, `papaia-me` is taken out ([README, Mein Bereich](../README.md#mein-bereich-me)). `papaia-manager` is added the same way while the profile `manager` is on. While the profile `rag` is on and the core's naming register lists `svc-rag-ingest` for `papaia-rag`, `svc-rag-ingest=rag` is added to the service clients (Fidonis/papaia#879) |
 | `CONNECT_MANDATE_DAYS` | Days after which a mandate ends unless the person is active. Empty: the registry's default |
-| `CONNECT_PERSON_TOKEN_SERVICES` | Services that never use an account without the person's own token |
+| `CONNECT_PERSON_TOKEN_SERVICES` | Services that never use an account without the person's own token. `rag` is added under the same condition as `svc-rag-ingest`, so the ingester reads only the accounts it owns |
 | `CONNECT_USE_PERSONS_PER_HOUR` | Brake: a service asking for credentials of more persons within an hour is held until an administrator releases it (default 500, 0 = off) |
 | `CONNECT_PROFILE` | `standard` or `kritis`. Empty: `PAPAIA_SECURITY_PROFILE`. It may be stricter than the platform, never weaker |
 | `CONNECT_TLS_CLIENT_CA` | The CA whose client certificates every caller needs (default: the platform CA). Empty allows one-sided TLS; `kritis` refuses that |
@@ -389,6 +390,27 @@ Root `.env`, read by `papaia-ctl` while `$PAPAIA_CONFIG_DIR/security/idp.yaml` e
 |---|---|
 | `PAPAIA_OPERATIONS_MAIL` | The operations address. `papaia-lifecycle` sends one warning mail to it through the mail relay (profile `smtp`) when the status sync with the upstream directory fails for longer than 300 s. One address; anything else stops the render. Empty sends no mail; `doctor identity` reports the failure either way |
 
+## Alerting variables
+
+Root `.env`, read by `papaia-ctl checks run` and `doctor alerting`
+([alerting.md](alerting.md)). A value out of range is named and its default used.
+
+| Variable | Purpose |
+|---|---|
+| `ALERT_MAIL_TO` | The addresses the alert mails go to through the mail relay (profile `smtp`), plain addresses separated by commas. Empty (the default) keeps the results in `platform/checks.json` and sends no mail. With it set, `setup` and `upgrade` print how to start the timer (`sudo papaia-ctl checks timer enable`) while none runs, and `doctor alerting` warns |
+| `ALERT_REPEAT_HOURS` | Hours after which a persisting problem is mailed again: 1 to 720, default 24 |
+| `ALERT_DISK_PERCENT` | The check `core/disk` fails when a measured path (configuration, backup target, Docker's data root) is at least this full: 50 to 99, default 90 |
+| `ALERT_CHECKS_DISABLED` | Checks that do not run, as `<add-on>/<id>` or `core/<id>`, separated by commas. Empty: every check runs |
+
+## Model endpoint variable
+
+Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)). Empty by default.
+
+| Variable | Purpose |
+|---|---|
+| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. Single-host installations only |
+
 ## Hosted test model variable
 
 Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
@@ -432,6 +454,8 @@ switch of their own. The table is the same as in that module (a test compares th
 | Platform certificates | issued for every `pki:` request | issued for every `pki:` request |
 | Add-on without a `pki:` request | allowed | refused |
 | Admin console window at the edge (`papaia-ctl keycloak-console`) | up to `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` (default 0: off) | refused |
+| A key of the overlay or override files conflicts with the standard or names what the standard lost (`papaia-ctl doctor overlay_drift`) | warns | fails |
+| Web search preselected in a new chat (model specs, `chat.default_tools`) | by default, while its profile is on | only if the operator sets it |
 
 The table says what the core enforces today. Under `kritis` an add-on cannot run without
 certificates of the platform PKI ([pki.md](pki.md)). The proxy forwards to the interfaces

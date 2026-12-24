@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -19,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 from lib import catalog, cli, doctor, schema_check, settings
 from lib import realm_sync as rs
@@ -538,7 +540,8 @@ def test_the_settings_commands_set_show_and_unset(tmp_path, capsys):
     capsys.readouterr()
     assert _cli(config_dir, "settings-show") == 0
     out = capsys.readouterr().out
-    assert "approvals.four_eyes  on" in out and "contact              not set" in out
+    assert re.search(r"^approvals\.four_eyes +on$", out, re.M)
+    assert re.search(r"^contact +not set$", out, re.M)
 
 
 def test_the_settings_commands_exit_1_on_a_refusal_and_2_on_bad_input(tmp_path, capsys):
@@ -649,3 +652,154 @@ def test_doctor_skips_both_checks_before_setup(tmp_path):
     config_dir.mkdir()
     assert _check(config_dir, "approvals").status == doctor.SKIP
     assert _check(config_dir, "contact_point").status == doctor.SKIP
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# chat.default_tools
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def test_the_chat_tools_are_web_and_file_search_by_default(tmp_path):
+    config_dir = _config(tmp_path)
+
+    shown = settings.show(config_dir)
+
+    assert shown["chat"] == {
+        "default_tools": ["webSearch", "fileSearch"], "default": True,
+        "web_search_by_default": True,
+        "default_mcp_servers": [], "servers_default": True, "available_mcp_servers": None,
+    }
+    table = settings.format_table(shown)
+    assert re.search(r"^chat\.default_tools +webSearch,fileSearch \(default\)$", table, re.M)
+    assert re.search(r"^chat\.default_mcp_servers +none \(default\)$", table, re.M)
+
+
+def test_setting_and_unsetting_the_chat_tools_is_stored_and_audited(tmp_path):
+    config_dir = _config(tmp_path)
+    services = config_dir / "platform" / "services.json"
+    catalog_before = services.read_bytes() if services.exists() else None
+
+    outcome = _set(config_dir, "chat.default_tools", "fileSearch, artifacts,fileSearch")
+
+    assert outcome == settings.Outcome(True, at_start=True)
+    chat = settings.show(config_dir)["chat"]
+    assert (chat["default_tools"], chat["default"]) == (["fileSearch", "artifacts"], False)
+    assert _set(config_dir, "chat.default_tools", "fileSearch,artifacts").changed is False
+    assert _set(config_dir, "chat.default_tools", "none").changed is True
+    assert settings.show(config_dir)["chat"]["default_tools"] == []
+    assert settings.unset(config_dir, REPO, "chat.default_tools").changed is True
+    assert not (config_dir / "overlay" / "platform" / "chat.yaml").exists()
+    assert settings.unset(config_dir, REPO, "chat.default_tools").changed is False
+
+    rows = _settings_rows(config_dir)
+    assert [r["operation"] for r in rows] == [
+        "settings.chat_tools_write", "settings.chat_tools_write", "settings.chat_tools_delete",
+    ]
+    for row in rows:
+        assert "fileSearch" not in json.dumps(row)
+    # Not a catalog setting: the catalog stays as it was.
+    assert (services.read_bytes() if services.exists() else None) == catalog_before
+
+
+@pytest.mark.parametrize("value", ["", " , ", "webSearch,codeRunner", "WebSearch"])
+def test_an_unknown_or_empty_chat_tool_is_refused(tmp_path, value):
+    config_dir = _config(tmp_path)
+
+    with pytest.raises(settings.SettingsError):
+        _set(config_dir, "chat.default_tools", value)
+
+    assert not (config_dir / "overlay" / "platform" / "chat.yaml").exists()
+    assert _settings_rows(config_dir) == []
+
+
+def test_the_settings_command_says_when_the_chat_tools_apply(tmp_path, capsys):
+    config_dir = _config(tmp_path)
+
+    assert _cli(config_dir, "settings-set", "--key", "chat.default_tools",
+                "--value", "fileSearch") == 0
+
+    assert "after the next 'papaia-ctl start'" in capsys.readouterr().out
+
+
+def test_kritis_shows_the_default_without_web_search(tmp_path):
+    config_dir = _config(tmp_path, "kritis")
+
+    shown = settings.show(config_dir)
+
+    assert shown["chat"]["default_tools"] == ["fileSearch"]
+    assert (shown["chat"]["default"], shown["chat"]["web_search_by_default"]) == (True, False)
+    assert re.search(
+        r"^chat\.default_tools +fileSearch \(default; no web search in this security profile\)$",
+        settings.format_table(shown), re.M,
+    )
+
+
+def test_kritis_stores_web_search_the_operator_asks_for_and_notes_it(tmp_path, capsys):
+    config_dir = _config(tmp_path, "kritis")
+
+    assert _cli(config_dir, "settings-set", "--key", "chat.default_tools",
+                "--value", "webSearch,fileSearch") == 0
+
+    out = capsys.readouterr().out
+    assert "chat.default_tools stored" in out
+    assert "NOTE:" in out and "settings unset chat.default_tools" in out
+    shown = settings.show(config_dir)
+    assert shown["chat"]["default_tools"] == ["webSearch", "fileSearch"]
+    assert "(set; web search despite the security profile)" in settings.format_table(shown)
+    assert _set(config_dir, "chat.default_tools", "fileSearch").note is None
+    assert settings.show(config_dir)["chat"]["default_tools"] == ["fileSearch"]
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# chat.default_mcp_servers
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _rendered_chat(config_dir, servers):
+    path = config_dir / "ai" / "librechat" / "librechat.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"mcpServers": {
+        name: {"title": name, "url": f"https://{name}.example/mcp"} for name in servers
+    }}), encoding="utf-8")
+
+
+def test_the_chat_servers_are_listed_and_chosen_beside_the_tools(tmp_path):
+    config_dir = _config(tmp_path)
+    _rendered_chat(config_dir, ["mcp-wiki", "mcp-paperless"])
+    _set(config_dir, "chat.default_tools", "fileSearch")
+
+    assert _set(config_dir, "chat.default_mcp_servers", "mcp-paperless").changed is True
+
+    chat = settings.show(config_dir, REPO)["chat"]
+    assert chat["default_tools"] == ["fileSearch"]
+    assert (chat["default_mcp_servers"], chat["servers_default"]) == (["mcp-paperless"], False)
+    assert [a["name"] for a in chat["available_mcp_servers"]] == ["mcp-paperless", "mcp-wiki"]
+    assert settings.unset(config_dir, REPO, "chat.default_mcp_servers").changed is True
+    assert settings.show(config_dir)["chat"]["default_tools"] == ["fileSearch"]
+    assert [r["operation"] for r in _settings_rows(config_dir)] == [
+        "settings.chat_tools_write", "settings.chat_mcp_servers_write",
+        "settings.chat_mcp_servers_delete",
+    ]
+
+
+def test_a_server_the_chat_does_not_define_is_refused(tmp_path):
+    config_dir = _config(tmp_path)
+    _rendered_chat(config_dir, ["mcp-wiki"])
+
+    with pytest.raises(settings.SettingsError, match="no MCP server mcp-gone"):
+        _set(config_dir, "chat.default_mcp_servers", "mcp-gone")
+
+    assert _settings_rows(config_dir) == []
+
+
+def test_a_stored_server_whose_add_on_is_away_can_be_saved_again(tmp_path):
+    config_dir = _config(tmp_path)
+    _rendered_chat(config_dir, ["mcp-wiki", "mcp-paperless"])
+    _set(config_dir, "chat.default_mcp_servers", "mcp-paperless")
+    _rendered_chat(config_dir, ["mcp-wiki"])
+
+    assert _set(config_dir, "chat.default_mcp_servers", "mcp-paperless,mcp-wiki").changed
+
+    assert settings.show(config_dir)["chat"]["default_mcp_servers"] == [
+        "mcp-paperless", "mcp-wiki",
+    ]

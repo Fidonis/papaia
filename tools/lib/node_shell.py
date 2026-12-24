@@ -58,7 +58,17 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from . import addon_core_env, backup, common, deployment, envtree, link, migrations, topology
+from . import (
+    addon_core_env,
+    backup,
+    common,
+    deployment,
+    envtree,
+    link,
+    migrations,
+    node_audit_outbox,
+    topology,
+)
 
 # One word of a command. No path separators, no shell metacharacters, no leading dash
 # except for the few `--name=value` options a verb declares.
@@ -75,6 +85,7 @@ IMAGE_LIMIT = 16 * 1024 * MiB
 # A compressed archive may expand; the members together may not exceed this multiple.
 EXPANSION_FACTOR = 8
 LOG_TAIL_MAX = 10000
+MODEL_REQUEST_LIMIT = 1 * MiB
 KEEP_RELEASES = 2
 
 BUNDLE_FILES = ".bundle-files"
@@ -411,7 +422,11 @@ def verb_doctor(ctx: Context, args: list[str]) -> int:
     _no_args(args)
     from . import doctor
 
-    report = doctor.run_checks(ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP)
+    # The controller's services read the configuration directory, not its node's bundle.
+    report = doctor.run_checks(
+        ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP,
+        files_dir=None if ctx.remote else ctx.config_dir,
+    )
     links = _probe_links(ctx)
     own = link.cert_not_after(ctx.bundle / link.LINK_DIR / "node.crt")
     print(
@@ -461,7 +476,7 @@ def materialize(ctx: Context) -> None:
         override = {"services": {link.GATEWAY_SERVICE: {"user": f"{os.getuid()}:{os.getgid()}"}}}
         common.atomic_write(
             ctx.bundle / "overrides" / RUNTIME_OVERRIDE,
-            json.dumps(override, indent=2) + "\n",
+            common.with_generated_marker(json.dumps(override, indent=2) + "\n"),
         )
 
 
@@ -947,6 +962,70 @@ def verb_hook(ctx: Context, args: list[str]) -> int:
     )
 
 
+# --- audit outbox -------------------------------------------------------
+
+
+def verb_audit_outbox_read(ctx: Context, args: list[str]) -> int:
+    """The first rows of this node's audit outbox as JSON, for the controller to deliver
+    (docs/audit.md, "Rows of other nodes"). Nothing changes here."""
+    _no_args(args)
+    _remote_only(ctx, "audit-outbox-read")
+    try:
+        answer = node_audit_outbox.read_rows(ctx.config_dir)
+    except (node_audit_outbox.OutboxError, OSError) as exc:
+        raise Failed(str(exc)) from None
+    print(json.dumps(answer), flush=True)
+    return 0
+
+
+def verb_audit_outbox_drop(ctx: Context, args: list[str]) -> int:
+    """Remove the first rows of this node's audit outbox once papaia-audit acknowledged
+    them: `audit-outbox-drop <count> <sha256 of those lines>`."""
+    _remote_only(ctx, "audit-outbox-drop")
+    if len(args) != 2 or not args[0].isdigit():
+        raise Refused("audit-outbox-drop needs the number of rows and their SHA-256")
+    try:
+        left = node_audit_outbox.drop_rows(ctx.config_dir, int(args[0]), args[1])
+    except node_audit_outbox.RequestError as exc:
+        raise Refused(str(exc)) from None
+    except (node_audit_outbox.OutboxError, OSError) as exc:
+        raise Failed(str(exc)) from None
+    print(json.dumps({"dropped": int(args[0]), "left": left}), flush=True)
+    return 0
+
+
+# --- model gateway ------------------------------------------------------
+
+
+def verb_model_admin(ctx: Context, args: list[str]) -> int:
+    """One key management call of LiteLLM for the controller (docs/model-gateway.md):
+    the request as JSON on stdin, `{"status": .., "body": ..}` on stdout. Only on LiteLLM's
+    node and only the calls lib/model_gateway.py allows; the master key stays in the
+    container."""
+    _no_args(args)
+    if "litellm" not in ctx.services:
+        raise Refused(f"LiteLLM does not run on node '{ctx.node}'")
+    from . import model_gateway
+
+    raw = ctx.stdin.read(MODEL_REQUEST_LIMIT + 1)
+    if len(raw) > MODEL_REQUEST_LIMIT:
+        raise Refused("request too large")
+    try:
+        request = json.loads(raw)
+        method, path, body = str(request["method"]), str(request["path"]), request["body"]
+    except (ValueError, KeyError, TypeError):
+        raise Refused("not a management request") from None
+    try:
+        model_gateway.check_call(method, path)
+        status, payload = model_gateway.local_admin(ctx.bundle).call(method, path, body)
+    except model_gateway.Unavailable as exc:
+        raise Failed(str(exc)) from None
+    except model_gateway.ModelGatewayError as exc:
+        raise Refused(str(exc)) from None
+    print(json.dumps({"status": status, "body": json.dumps(payload)}), flush=True)
+    return 0
+
+
 # --- backup and restore -------------------------------------------------
 
 
@@ -1198,6 +1277,9 @@ VERBS: dict[str, Verb] = {
     "checkout-put": verb_checkout_put,
     "image-load": verb_image_load,
     "hook": verb_hook,
+    "audit-outbox-read": verb_audit_outbox_read,
+    "audit-outbox-drop": verb_audit_outbox_drop,
+    "model-admin": verb_model_admin,
     "backup-stream": verb_backup_stream,
     "restore-put": verb_restore_put,
     "upgrade-step": verb_upgrade_step,

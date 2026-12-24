@@ -185,6 +185,8 @@ reason and the retention, in the output and in `not_connected[]` of an archive:
 | `core:model-gateway` (`litellm-usage`) | per-request usage rows (`LiteLLM_SpendLogs.end_user`) and daily usage sums (`LiteLLM_DailyEndUserSpend`) under her chat account id; counts and cost, never content | as long as the gateway database; no retention period is set | the gateway's erase removes only the end-user record (proof MN-17); no narrower erase path for these tables is countersigned. The erasure proof says `not erased model-gateway/usage_rows` |
 | `core:chat` (`librechat-logs`) | the chat logs `sub`, user name and mail at sign-in, in its container log and in its log files on the volume `librechat-logs` | container log: rotated by size, 5 x 10 MiB per container, no period, removed with the container; log files: the chat's own rotation | no path for one person; retention of logs is governance GV-24 |
 | `core:model-gateway` (`litellm-logs`) | the chat account id of a request, in the gateway's container log | rotated by size, 5 x 10 MiB per container, no period, removed with the container | as above |
+| `core:rag` (`qdrant-personal`) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (qdrant-mcp-rbac 0.7.0 on) | until deleted by the person (`delete_personal_document`) or with `erase_personal_data` | `export_personal_data` and `erase_personal_data` need a token with the search server's global manage right, which no identity of the core holds yet (Fidonis/papaia#864, #866); an administrator of the search server runs them by `sub`. Erasing the account does not remove the documents |
+| `core:rag` (`qdrant-shared`) | documents in shared collections whose grant names her user name in `acl_users` | as long as the source the ingester reads | the documents belong to their source and would be written again; they are named, not deleted, and the grant ends with the account |
 
 **Audit.** Every call of a core path is one row with the request id as the correlation id:
 `person.export` (`detail.bytes`), `person.identity_revoke` and `person.identity_delete`
@@ -192,6 +194,17 @@ reason and the retention, in the output and in `not_connected[]` of an archive:
 (`detail.objects`, `count`, the journal `kind` and `seq`), and `person.reconcile`. A failed
 call is a row with `result: error` and a code (`backend_failed`, `not_running`,
 `invalid_answer`, `journal_failed`).
+
+**The workplace** (`work`). `papaia-work-bff` answers the person actions of the module
+contract itself ([The module side](#the-module-side-contract-generation-15)). `papaia-ctl` runs them with the core's Compose
+files (`docker compose run --rm -T --no-deps papaia-work-bff person-export|person-erase`), so
+the workplace and its database have to run. Its part of an archive is `papaia-work.json`; its
+erasure is checked and listed like the one of an add-on (module `papaia-work`, the categories
+of `src/infra/work/exposes.yaml`). One thing differs: **the workplace keeps no erasure journal
+yet.** The proof says `not journaled`, and a `note` line says so as well: restoring a restore
+point taken before the erasure, or going back to an earlier VM snapshot, brings the data back,
+so erase that person again afterwards. `person verify-erasures` does not check the workplace
+and says so in its result; `restore` warns when it brings back the workplace database.
 
 **Content in the gateway.** `doctor model_gateway_content` fails when the rendered gateway
 configuration would keep request or response content (prompts in the spend logs, message
@@ -289,7 +302,8 @@ of `backup --retention-period-days` or `--keep`, or by `backup-delete`). Until t
 erased data is still in the backups. The erasure journal keeps it from coming back:
 `restore` and `rollback` run every module's `erasure-replay` before the module starts, so
 the entries the modules wrote here are applied again (see
-[Wiederherstellung](de/wiederherstellung.md)).
+[Wiederherstellung](de/wiederherstellung.md)). The workplace is the exception: it writes no
+entry yet ("The workplace" above).
 
 ## Erasure check after a restore
 
@@ -361,4 +375,6 @@ know it offers it as a plain action, which only reads.
 - The reconciliation over every volume, log and backup (governance GV-30 in full); the
   reconciliation after an erasure covers the core services.
 - A central deletion lock in the core; modules report their own (`legal_hold`).
+- The erasure journal of the workplace: an erasure there is not applied again after a restore
+  (see "The workplace" above).
 - Distributed installations.

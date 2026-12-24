@@ -606,25 +606,54 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
     or those in `names`), each with the secret from the add-on's `.env`.
 
     A client whose export cannot be read, or whose secret is not generated yet, is left out
-    with a warning: the next run picks it up once it is in place."""
+    with a warning: the next run picks it up once it is in place. So is a client the add-on
+    may not export (lib/client_bounds.py, ADR 0049)."""
+    from . import addon_names, client_bounds  # they import this module
+
     clients: list[dict] = []
-    for addon in deployment.active_addons(deployment.load(config_dir)):
+    deployed = deployment.load(config_dir)
+    known, unread = None, False
+    for addon in deployment.active_addons(deployed):
         name = addon.get("name")
         if not name or (names is not None and name not in names):
             continue
         addon_path = deployment.resolve_addon_path(addon, repo_root)
+        if (found := addon_names.unverified(config_dir, name, addon_path)) is not None:
+            print(f"  clients of add-on {name} skipped: {found[0]}", file=sys.stderr)
+            continue
         manifest, _ = deployment.load_addon_manifest(addon_path)
         entries = managed_clients(manifest or {})
         if not entries:
             continue
         env_path = config_dir / "addons" / name / ".env"
         env = common.parse_env_file(env_path)
-        for entry in entries:
-            export = addon_path / entry["path"]
+        if known is None:
+            installed = [a["name"] for a in deployed.get("addons") or [] if a.get("name")]
             try:
-                client = json.loads(export.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                print(f"  client of add-on {name} skipped: {export}: {exc}", file=sys.stderr)
+                records = addon_names.read_records(config_dir)
+            except addon_names.NamesError as exc:
+                print(f"  held add-on names cannot be read: {exc}", file=sys.stderr)
+                records, unread = None, True
+            held = addon_names.held_modules(records)
+            known = client_bounds.bounds(repo_root, [*installed, *held])
+        restricted = addon_names.restricted(config_dir, name, addon_path, manifest)
+        for entry in entries:
+            try:
+                client = client_bounds.read_export(addon_path, entry["path"])
+            except ValueError as exc:
+                print(f"  client of add-on {name} skipped: {exc}", file=sys.stderr)
+                continue
+            client_id = client.get("clientId")
+            refusal = client_bounds.client_refusal(client_id, name, known)
+            # Without the held names, a longer id may be one an uninstalled add-on left.
+            if refusal is None and unread and client_id != name:
+                if client_id not in known.register.clients:
+                    refusal = "the names uninstalled add-ons hold cannot be read"
+            if refusal is None and restricted:
+                refusal = client_bounds.grant_refusal(client)
+            if refusal:
+                print(f"  client of add-on {name} skipped: {entry['path']}: {refusal}",
+                      file=sys.stderr)
                 continue
             if entry["secret_env"] not in env:
                 print(

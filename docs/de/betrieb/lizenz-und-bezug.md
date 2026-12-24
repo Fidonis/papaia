@@ -31,7 +31,7 @@ Nutzung nötig ist, Hinweis zum Bezug.
 | Assistant | MIT | ja | nein | Images über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Mein Bereich | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-me` (persönlicher Bereich `me-web` und Einstellungsspeicher `prefs`, Profil `me`) über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Arbeitsplatz | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-work`, Images `ghcr.io/fidonis/papaia-work-web` (Oberfläche `work-web`) und `ghcr.io/fidonis/papaia-work-bff` (Anmeldung, Unterhaltungen, Werkzeuge und Modellaufrufe), Profil `work` |
-| Kit | MIT | ja | nein | Bibliothek der Module; Version 0.4.1 (Commit `b1e050e`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
+| Kit | MIT | ja | nein | Bibliothek der Module; Version 0.5.0 (Commit `6ca6c8a`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
 | Verbindungsregister | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-connect`, Image `ghcr.io/fidonis/papaia-connect` (Verbindungsregister `connect` und Migrationsschritt `connect-migrate`, Profil `connect`) |
 | KI-Landkarte | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-knowledge-map` |
 | Add-on-Sammlung | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-addons`; die Fremdprodukte der Add-ons stehen in Abschnitt 1.2, n8n in Abschnitt 2 |
@@ -80,6 +80,7 @@ Abschnitt 8.
 | curl (`curlimages/curl`) | curl (MIT-artig) | ja | nein | keine |
 | Qdrant (`qdrant/qdrant`) | Apache-2.0 | ja | nein | keine |
 | Apache Tika (`docker.io/apache/tika`) | Apache-2.0 | ja | nein | keine |
+| docling-serve (`quay.io/docling-project/docling-serve-cpu`) | MIT; enthält HAProxy (GPL-2.0, Paket `ray-haproxy`) und LGPL-Bibliotheken | ja | nein | unverändert betreiben; nur mit dem Profil `rag-docling` |
 | speaches (`ghcr.io/speaches-ai/speaches`) | MIT; enthält espeak-ng (GPL-3.0) und ffmpeg (GPL) | ja | nein | unverändert betreiben; nur mit dem Profil `voice` |
 | Chatterbox TTS Server (`ghcr.io/devnen/chatterbox-tts-server`) | MIT | ja | nein | nur mit dem Profil `voice` |
 | Firecrawl (`ghcr.io/firecrawl/firecrawl`) | AGPL-3.0 | ja | nein | unverändert betreiben; Quellangebot (Abschnitt 6) |
@@ -206,7 +207,11 @@ gemeldet.
   Standardzweigs und prüft ihn erneut gegen die aktuellen Schwachstellendatenbanken
   (`.github/workflows/images.yml`). Die Fremd-Images, die der Kern unverändert bezieht, und die
   Images der Module, die der Kern pinnt (etwa Mein Bereich), werden wöchentlich und bei jeder
-  Änderung unter `src/` geprüft (`.github/workflows/image-scan.yml`).
+  Änderung unter `src/` geprüft (`.github/workflows/image-scan.yml`). Bei einem Modul-Image, das
+  Fidonis selbst veröffentlicht (`ghcr.io/fidonis/`), schlägt die Prüfung bei einem kritischen oder
+  hohen Befund mit verfügbarer Korrektur fehl, nach derselben Regel wie bei den eigenen Images; die
+  Korrektur ist ein neuer Build des Images und ein neuer Pin. Bei einem Fremd-Image wird nur
+  berichtet: Die Zusammenfassung des Laufs nennt je Image die Zahl der Befunde mit Korrektur.
 - **Meldeweg.** Schwachstellen bitte nie als öffentliches Issue melden, sondern über
   <https://github.com/Fidonis/papaia/security/advisories/new> oder an `security@fidonis.de`. Die
   Eingangsbestätigung folgt innerhalb von 3 Arbeitstagen ([Sicherheitsrichtlinie](../../../SECURITY.md)).

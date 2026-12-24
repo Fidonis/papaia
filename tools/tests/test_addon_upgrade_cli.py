@@ -47,7 +47,10 @@ py_cli() {
         addon-project) echo "${2#--name=}" ;;
         addon-upgrade-plan)
             for a in "$@"; do
-                case "$a" in --answers-out=*) echo "KEY=secret-value" > "${a#*=}" ;; esac
+                case "$a" in
+                    --answers-out=*) echo "KEY=secret-value" > "${a#*=}" ;;
+                    --names-out=*) printf '%s' "@NAMES@" > "${a#*=}" ;;
+                esac
             done
             echo "PLAN"
             return @PLAN_RC@
@@ -56,14 +59,17 @@ py_cli() {
             for a in "$@"; do
                 case "$a" in --answers-file=*) cp "${a#*=}" "@LOG@.answers" ;; esac
             done
+            @APPLY_HOOK@
             return @APPLY_RC@
             ;;
         addon-rollback-plan)
             printf 'FROM\\t1.1.0\\nTO\\t1.0.0\\nPATH\\t@ADDON_PATH@\\nRESTORE_POINT\\t@POINT@\\n'
+            [ -z "@NAMES@" ] || printf 'NAMES\\t%s\\n' "@NAMES@"
             return @PLAN_RC@
             ;;
-        addon-rollback-apply) return @ROLLBACK_RC@ ;;
+        addon-rollback-apply) @APPLY_HOOK@; return @ROLLBACK_RC@ ;;
         image-accept) return @ACCEPT_RC@ ;;
+        addon-install) return @INSTALL_RC@ ;;
         restore-resolve) return @RESOLVE_RC@ ;;
         addon-dependents) return @DEPS_RC@ ;;
         pki-issue) return @PKI_RC@ ;;
@@ -73,6 +79,8 @@ py_cli() {
 docker() {
     echo "docker $*" >> "@LOG@"
     case " $* " in
+        *" ps "*" papaia-egress "*) [ "@EGRESS_RUNNING@" = 1 ] && echo e9 || true ;;
+        *" up -d --no-deps papaia-egress "*) return @EGRESS_UP_RC@ ;;
         *" -f @ROOT@/src/docker-compose.yml "*" ps "*)  # the core
             [ "@CORE_RUNNING@" = 1 ] && echo c0re || true ;;
         *" ps "*) [ "@RUNNING@" = 1 ] && echo abc123 || true ;;
@@ -100,7 +108,15 @@ _verify_images() {
     case "@IMAGES_REFUSE@" in *"[$n]"*) return 2 ;; esac
 }
 # lifecycle.sh's core overrides (the Docker gate's refresh, test_addon_start_docker_gate.py).
-_core_overrides() { CORE_OVERRIDES=(); }
+# The files that exist stand for the usable ones (their networks exist).
+_core_overrides() {
+    local f
+    CORE_OVERRIDES=()
+    for f in "$CONFIG_DIR"/overrides/docker-compose.*.override.yml; do
+        [ -f "$f" ] && CORE_OVERRIDES+=(-f "$f")
+    done
+    return 0
+}
 # lifecycle.sh's npm-provision and keycloak-role-sync; test_addon_start_core.py covers what
 # connects an add-on to the core. STEP_FAILS names the step that fails.
 _provisioning_step() {
@@ -125,9 +141,16 @@ _DEFAULTS = {
     "POINT": "2026-10-25_10-00-00",
     "DEPS_RC": "0",
     "PKI_RC": "0",
+    "INSTALL_RC": "0",
+    # The confirmed hash of source and names, for an add-on that needs one (ADR 0049).
+    "NAMES": "",
     "ROLLBACK_RC": "0",
     "ACCEPT_RC": "0",
     "IMAGES_REFUSE": "",
+    # What the apply step does to the egress attachment (test_addon_upgrade_egress.py).
+    "APPLY_HOOK": ":",
+    "EGRESS_RUNNING": "0",
+    "EGRESS_UP_RC": "0",
     "CID": "0b5c8a52-6f0e-4d4e-9a77-2f1f3e1d2c3b",
 }
 
@@ -501,7 +524,7 @@ def test_images_refused_after_the_switch_move_the_registration_back(tmp_path: Pa
     assert not any(" up " in c for c in calls)
     verbs = _verbs(calls)
     assert verbs[-2:] == ["py_cli addon-rollback-apply", "py_cli addon-upgrade-record"]
-    assert calls[-2] == "py_cli addon-rollback-apply --name=paperless"
+    assert calls[-2] == "py_cli addon-rollback-apply --automatic --name=paperless"
     assert calls[-1].endswith("--outcome=rolled-back")
     assert "moved back" in done.stderr
     assert "OK: addon upgrade complete" not in done.stdout
@@ -573,7 +596,7 @@ def test_a_failed_acceptance_moves_the_registration_back(tmp_path: Path) -> None
 
     assert done.returncode == 3
     assert not any(" up " in c for c in calls)
-    assert calls[-2] == "py_cli addon-rollback-apply --name=paperless"
+    assert calls[-2] == "py_cli addon-rollback-apply --automatic --name=paperless"
     assert calls[-1].endswith("--outcome=rolled-back")
 
 
@@ -651,7 +674,7 @@ def test_the_move_back_after_refused_images_reads_the_offer_with_the_anchor(
                        IMAGES_REFUSE="[2]")
 
     assert done.returncode == 3
-    assert calls[-2] == f"py_cli addon-rollback-apply --name=paperless {_ANCHOR_FLAGS}"
+    assert calls[-2] == f"py_cli addon-rollback-apply --automatic --name=paperless {_ANCHOR_FLAGS}"
 
 
 def test_rollback_hands_the_anchor_to_the_plan_and_the_switch(tmp_path: Path) -> None:
@@ -690,7 +713,7 @@ def test_a_failed_move_back_is_reported_as_a_failed_recreate(tmp_path: Path) -> 
                        IMAGES_REFUSE="[2]", ROLLBACK_RC="2")
 
     assert done.returncode == 3
-    assert "py_cli addon-rollback-apply --name=paperless --force" in calls
+    assert "py_cli addon-rollback-apply --automatic --name=paperless --force" in calls
     assert calls[-1].endswith("--outcome=recreate-failed")
     assert "papaia-ctl addon rollback paperless" in done.stderr
 
@@ -969,3 +992,59 @@ def test_force_hands_the_override_on_and_continues(tmp_path: Path, verb: str) ->
     assert done.returncode == 0, done.stderr
     assert calls[0] == "py_cli addon-dependents --name=paperless --force"
     assert f"py_cli addon-{verb} --name=paperless" in [" ".join(c.split()[:3]) for c in calls]
+
+
+# ── confirmation of source and names (ADR 0049) ───────────────────────────────
+
+_HASH = "sha256:" + "a" * 64
+
+
+def _call(calls: list[str], verb: str) -> str:
+    return next(c for c in calls if c.startswith(f"py_cli {verb} "))
+
+
+def test_the_confirmed_hash_travels_from_the_plan_to_the_switch(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, f"cmd_addon_upgrade paperless --path=@V2@ -y "
+                       f"--accept-names={_HASH}", NAMES=_HASH)
+
+    assert done.returncode == 0, done.stderr
+    assert f"--accept-names={_HASH}" in _call(calls, "addon-upgrade-plan")
+    assert f"--accept-names={_HASH}" in _call(calls, "addon-upgrade-apply")
+
+
+def test_an_upgrade_without_the_confirmation_stops_with_its_status(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y", PLAN_RC="4")
+
+    assert done.returncode == 4
+    assert not any(c.startswith(("cmd_backup", "py_cli addon-upgrade-apply")) for c in calls)
+
+
+def test_the_hash_of_a_rollback_reaches_the_switch(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_rollback paperless -y", NAMES=_HASH)
+
+    assert done.returncode == 0, done.stderr
+    assert f"--accept-names={_HASH}" in _call(calls, "addon-rollback-apply")
+
+
+def test_a_rollback_without_the_confirmation_stops_with_its_status(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_rollback paperless -y", PLAN_RC="4")
+
+    assert done.returncode == 4
+    assert not any(c.startswith("py_cli addon-rollback-apply") for c in calls)
+
+
+def test_an_install_without_the_confirmation_stops_with_its_status(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, "cmd_addon_install paperless --path=@V2@", INSTALL_RC="4")
+
+    assert done.returncode == 4, done.stderr
+    assert _call(calls, "addon-install")
+
+
+def test_a_dry_run_of_an_install_checks_no_image(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, f"cmd_addon_install paperless --path=@V2@ --dry-run --json "
+                       f"--accept-names={_HASH}")
+
+    assert done.returncode == 0, done.stderr
+    install = _call(calls, "addon-install")
+    assert "--dry-run" in install and "--json" in install
+    assert not any(c.startswith(("image-verify", "docker ")) for c in calls)

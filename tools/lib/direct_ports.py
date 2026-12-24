@@ -312,7 +312,8 @@ def render(root: dict[str, str]) -> str | None:
     if mode is None:
         return None
     body = render_body(root)
-    return _HEADER.format(mode=mode) + f"{_DIGEST_PREFIX}{_digest(body)}\n" + body
+    header = _HEADER.format(mode=mode) + f"{_DIGEST_PREFIX}{_digest(body)}\n"
+    return common.with_generated_marker(header + body)
 
 
 def write(config_dir: Path, root: dict[str, str]) -> Path | None:

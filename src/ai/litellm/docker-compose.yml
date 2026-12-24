@@ -92,9 +92,10 @@ services:
           create_host_path: false
     entrypoint: ["/bin/sh", "-c"]
     # SSL_CERT_FILE replaces Python's trust store, so the bundle starts from the
-    # public roots. The local CA is generated only for the bundled Keycloak.
+    # public roots. The local CA is generated only for the bundled Keycloak. The override of
+    # a declared inference host names the installation's trust bundle (lib/hosted_model.py).
     command:
-      - "python -c 'import certifi,shutil; shutil.copy(certifi.where(), \"/tmp/ca-bundle.crt\")' && if [ -e /certs/local-ca.crt ]; then cat /certs/local-ca.crt >> /tmp/ca-bundle.crt; fi && exec litellm --config=/app/config.yaml"
+      - "python -c 'import certifi,shutil; shutil.copy(certifi.where(), \"/tmp/ca-bundle.crt\")' && if [ -e /certs/local-ca.crt ]; then cat /certs/local-ca.crt >> /tmp/ca-bundle.crt; fi && if [ -r \"$${PAPAIA_GATEWAY_CA_BUNDLE:-}\" ]; then cat \"$$PAPAIA_GATEWAY_CA_BUNDLE\" >> /tmp/ca-bundle.crt; fi && exec litellm --config=/app/config.yaml"
     depends_on:
       litellm-db:
         condition: service_healthy
@@ -114,7 +115,7 @@ services:
     logging: *papaia-logging
     # With the Debian release in the tag: the bill of materials lists one digest per tag, and
     # postgres:16.16 stays the digest an installed papaia-data 0.1.0 runs.
-    image: postgres:16.16-trixie@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+    image: postgres:16.16-trixie@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     restart: unless-stopped
     environment:
       POSTGRES_DB: litellm

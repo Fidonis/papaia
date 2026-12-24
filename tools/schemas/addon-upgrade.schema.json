@@ -116,6 +116,11 @@
           }
         },
         "replace_secrets_added": { "type": "array", "items": { "type": "string" } },
+        "install_notes_added": {
+          "type": "array",
+          "description": "Entries of the candidate's install_notes that the installed version's install_notes lacks (same text, same note), in the order written. The upgrade prints them with its follow-ups. Absent in plans of earlier versions.",
+          "items": { "type": "string" }
+        },
         "keycloak": {
           "type": "object",
           "required": ["clients_added", "mappers_added"],

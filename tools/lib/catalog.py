@@ -19,6 +19,16 @@ and rules come from papaia-kit, whose schemas are vendored under tools/schemas/k
   expiry dates from it). An operation carries the lower of its declared `data_class_max`
   and the operator's confirmed ceilings for it (lib/class_ceiling.py); each entry lowered
   that way has a platform notice `class-ceiling.<id>`.
+- `azp` of an entry with an `audience`: the approved callers, the clients of the pairings
+  with that audience that the realm sync counts (`realm_sync.counted_pairings`: confirmed,
+  a self-approved write pairing only while approvals.four_eyes is off) and assigns (the
+  plan of the installation, `realm_sync.installation_plan`: both sides installed), sorted,
+  at most 100 (Fidonis/papaia#880). Rendered from the pairings, never from a manifest
+  (the `exposes` schema has no such field); an audience without such a pairing has no
+  `azp`. With an external identity provider the same plan is the rule: the confirmed
+  pairings whose sides are both installed. `pairing approve`, `pairing revoke` and the
+  realm sync render the catalog again, so the field follows the pairings without an
+  add-on operation. A pairings file the realm sync refuses renders no `azp` (warning).
 - `groups.json` (`papaia.platform-groups/1`): the realm's groups with `id`, `path`,
   `display_name` and `technical` only, written by `realm sync` from the identity
   provider; no member lists, no personal data.
@@ -79,6 +89,9 @@ CORE_PROFILES: dict[str, str] = {
     "librechat-websearch": "src/ai/mcp-firecrawl",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
+    # papaia-manager's service routes for other modules (`rag.uploads`, audience
+    # papaia-manager-api; Fidonis/papaia#881).
+    "manager": "src/manager",
 }
 # Pages of the core for every signed-in person, listed by the core itself while their
 # profile is on: profile -> file holding the `ui` entry in the catalog's own form
@@ -121,6 +134,7 @@ TEST_MODE_NOTICE = {
 }
 
 TEXT_LIMIT = 200  # characters per language of a catalog text
+AZP_MAX = 100  # approved callers per entry (schema platform-services.v1)
 WRITER = "papaia-ctl/catalog"
 GROUP_PAGE = 100
 
@@ -837,6 +851,9 @@ def build(
     modules = module_names(
         repo_root, deployment.load(config_dir) if deployed is None else deployed
     )
+    from . import realm_sync as rs  # it imports the render path
+
+    register = rs.reading_register(config_dir)
     for source in sources:
         try:
             exposes.check(source.section, source.provider)
@@ -845,7 +862,7 @@ def build(
         # An add-on serves only audiences of its own (naming register owner).
         refused = (
             [] if source.provider.startswith("core:")
-            else audience_refusals(source.provider, source.section, modules)
+            else audience_refusals(source.provider, source.section, modules, register)
         )
         if refused:
             raise CatalogError(f"{source.provider}: {'; '.join(refused)}")
@@ -871,6 +888,10 @@ def build(
                 f"and {page['provider']}"
             )
         entries[page["id"]] = page
+    if deployed is None:
+        # Only for the installation as saved: an add-on verb's check builds a registration
+        # that is not saved yet, and the pairings follow the saved one.
+        _apply_azp(config_dir, repo_root, entries)
     notices = [TEST_MODE_NOTICE] if hosted_model.enabled(env) else []
     notices += _apply_ceilings(config_dir, entries)
 
@@ -904,6 +925,76 @@ def build(
         "platform_notices": notices,
         "delegations": delegations,
     }
+
+
+def approved_callers(
+    config_dir: Path, repo_root: Path, doc: dict | None = None
+) -> dict[str, list[str]]:
+    """{audience: clients}: the clients of the pairings the realm sync counts and assigns
+    for each audience, with the platform's own pairings, sorted. `doc`: the catalog
+    being built (the audiences an opt-in of the chat relay may name come from it).
+    RealmSyncError for a declaration or pairings file the realm sync refuses."""
+    from . import (  # they reach this module
+        addon_azp,
+        audit_report_account,
+        envtree,
+        me_area,
+        rag_manager_access,
+    )
+    from . import realm_sync as rs
+
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    # The catalog only reads `azp` here; refusing a shared audience is the realm
+    # sync's part, so a declaration it refuses does not stop the catalog.
+    plan, pairings = rs.installation_plan(
+        tree, config_dir, repo_root, catalog_doc=doc, person_policies=False
+    )
+    counted = (
+        pairings
+        + audit_report_account.platform_pairings(tree)
+        + me_area.platform_pairings(tree)
+        + rag_manager_access.platform_pairings(tree)
+    )
+    found: dict[str, list[str]] = {}
+    for audience in sorted({p.audience for p in counted if p.confirmed}):
+        clients = sorted(addon_azp.released(plan, counted, audience))
+        if clients:
+            found[audience] = clients
+    return found
+
+
+def _apply_azp(config_dir: Path, repo_root: Path, entries: dict[str, dict]) -> None:
+    """Set `azp` of every entry with an audience from approved_callers. A pairings file
+    or declaration the realm sync refuses leaves every entry without `azp`: the catalog
+    still renders, and the realm sync names the fault."""
+    from . import realm_sync as rs  # it imports the render path
+
+    if not any(entry.get("audience") for entry in entries.values()):
+        return
+    try:
+        callers = approved_callers(
+            config_dir, repo_root, {"services": list(entries.values())}
+        )
+    except (rs.RealmSyncError, CatalogError, OSError, ValueError, yaml.YAMLError) as exc:
+        logger.warning("approved callers (azp) not rendered: %s", exc)
+        return
+    for entry in entries.values():
+        clients = callers.get(entry.get("audience") or "")
+        if not clients:
+            continue
+        if len(clients) > AZP_MAX:
+            logger.warning(
+                "entry '%s': %d approved callers, the catalog lists the first %d",
+                entry["id"], len(clients), AZP_MAX,
+            )
+        # Beside `audience`, as the schema lists it; the hash covers the new field.
+        fields = {k: v for k, v in entry.items() if k not in ("azp", "content_hash")}
+        entry.clear()
+        for key, value in fields.items():
+            entry[key] = value
+            if key == "audience":
+                entry["azp"] = clients[:AZP_MAX]
+        entry["content_hash"] = content_hash(entry)
 
 
 def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
@@ -1107,6 +1198,19 @@ def audience_refusals(
     return found
 
 
+def _unchecked_audiences(provider: str, section: object, register) -> list[str]:
+    """While the names of installed add-ons cannot be used, nobody knows whose an audience
+    outside the platform register is: no add-on takes one."""
+    named = {
+        e["audience"] for e in (section if isinstance(section, list) else ())
+        if isinstance(e, dict) and isinstance(e.get("audience"), str)
+    }
+    return [
+        f"{provider}: audience '{audience}' cannot be checked: {register.degraded}"
+        for audience in sorted(named - register.audiences)
+    ]
+
+
 def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> list[str]:
     """What add-on `name` would duplicate in the installation `deployed` describes: a
     catalog `id` another provider declares, an audience another service serves or that
@@ -1174,11 +1278,17 @@ def conflicts(config_dir: Path, repo_root: Path, deployed: dict, name: str) -> l
             continue
         claim_exposes(provider, manifest.get("exposes"))
         if provider == name:
+            from . import realm_sync as rs  # it imports the render path
+
+            register = rs.reading_register(config_dir)
             found.extend(
                 f"{provider}: {reason}" for reason in audience_refusals(
-                    provider, manifest.get("exposes"), module_names(repo_root, deployed)
+                    provider, manifest.get("exposes"), module_names(repo_root, deployed),
+                    register,
                 )
             )
+            if register.degraded:
+                found.extend(_unchecked_audiences(provider, manifest.get("exposes"), register))
         for service in sorted(_addon_compose_names(addon_path / "docker-compose.yml", provider)):
             other = owners.setdefault(service, provider)
             if other != provider and name in (other, provider):

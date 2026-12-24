@@ -57,7 +57,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, smtp, status
+from . import common, config_owner, smtp, status
 
 SERVICE = "papaia-audit"
 PROFILE = "audit"
@@ -124,6 +124,48 @@ SOURCES = (
     *AUDIENCE_SOURCES,
     "papaia-ctl",
 )
+
+
+# The add-on sources of an installation also hold the confirmed `mcp-*` audiences of its
+# installed add-ons (the installation register, ADR 0049). They are read when asked for,
+# never at import: the tuples above are the platform's alone.
+def installed_audience_sources(config_dir: Path) -> tuple[str, ...]:
+    """The audit sources of the MCP servers of installed add-ons; none while the
+    installation register cannot be used (realm_sync.reading_register warns)."""
+    from . import realm_sync as rs
+
+    register = rs.reading_register(Path(config_dir))
+    return tuple(
+        sorted(
+            name
+            for name, kind in register.installed
+            if kind == "audience"
+            and name.startswith(MCP_AUDIENCE_PREFIX)
+            and _SOURCE_NAME_RE.fullmatch(name)
+            and name not in SOURCES
+        )
+    )
+
+
+def audience_sources(config_dir: Path) -> tuple[str, ...]:
+    """AUDIENCE_SOURCES and those of the installed add-ons."""
+    return AUDIENCE_SOURCES + installed_audience_sources(config_dir)
+
+
+def addon_sources(config_dir: Path) -> tuple[str, ...]:
+    """ADDON_SOURCES and those of the installed add-ons."""
+    return ADDON_SOURCES + installed_audience_sources(config_dir)
+
+
+def former_addon_source(source: str) -> bool:
+    """Whether `source` can only be the source of an add-on's MCP server that the platform
+    does not know: its certificate may be taken back after its names are gone."""
+    return (
+        source.startswith(MCP_AUDIENCE_PREFIX)
+        and bool(_SOURCE_NAME_RE.fullmatch(source))
+        and source not in SOURCES
+    )
+
 
 # Secret file -> mode. Each is read by its owner only: the owner's password by the
 # database entrypoint (root) and by papaia-audit-schema, the role passwords and the
@@ -533,7 +575,7 @@ def generate_siem_override(config_dir: Path) -> Path | None:
         })
         override["services"][smtp.SERVICE] = {"networks": {"papaia-net": {}, net: {}}}
     out.parent.mkdir(parents=True, exist_ok=True)
-    common.atomic_write(out, yaml.safe_dump(override, sort_keys=False, default_flow_style=False))
+    common.atomic_write(out, common.generated_override_text(override))
     return out
 
 
@@ -548,7 +590,10 @@ def operations_mail(env: dict[str, str]) -> str:
 def issue_source_certificate(config_dir: Path, source: str) -> Path:
     """A new client certificate for `source`; it replaces the source's previous one."""
     if source not in SOURCES:
-        raise AuditError(f"'{source}' is not an audit source. Known: {', '.join(SOURCES)}.")
+        installed = installed_audience_sources(config_dir)
+        if source not in installed:
+            known = ", ".join(SOURCES + installed)
+            raise AuditError(f"'{source}' is not an audit source. Known: {known}.")
     prepare(config_dir)
     base = audit_dir(config_dir)
     out_dir = _client_dir(base / "clients" / source, source)
@@ -566,7 +611,7 @@ def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
     sources.json, which papaia-audit re-reads at once, and its client folder is removed.
     Returns the fingerprint that was listed, or None when nothing was. Only an add-on
     source: a core source is rotated with `audit cert`, never revoked here."""
-    if source not in ADDON_SOURCES:
+    if source not in ADDON_SOURCES and not former_addon_source(source):
         raise AuditError(f"'{source}' is not an add-on that is an audit source.")
     sources = load_sources(config_dir)
     _refuse_foreign_revocation(config_dir, source, source in sources)
@@ -582,10 +627,10 @@ def revoke_source_certificate(config_dir: Path, source: str) -> str | None:
 def _refuse_foreign_revocation(config_dir: Path, source: str, listed: bool) -> None:
     """Run as another account than root: refuse the revocation before anything changes
     when what it has to change belongs to another account, as after a `start` as root.
-    papaia-audit's `service/` folder (its key, the token keys) stays root's then, and so
-    do `clients/` and the client folder, which a module's init reads as root; neither is
-    handed to the account. Only the folders the revocation touches count: `service/` when
-    the source is listed in sources.json, `clients/` and the client folder when it exists."""
+    `clients/` and the client folder stay root's then, which a module's init reads as root;
+    they are not handed to the account (`service/` is, see give_back). Only the folders the
+    revocation touches count: `service/` when the source is listed in sources.json,
+    `clients/` and the client folder when it exists."""
     if not hasattr(os, "geteuid") or _is_root():
         return
     euid = os.geteuid()
@@ -618,6 +663,10 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "connect": ("papaia-connect",),
     "litellm": ("litellm",),
     "manager": ("papaia-manager",),
+    # The search server of the profile rag delivers as the source of the audience it serves
+    # (src/ai/rag/exposes.yaml). While the profile is on no add-on owns that audience
+    # (lib/cli_addon.py, addon_source_owners), so the core issues its certificate.
+    "rag": ("mcp-qdrant",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
@@ -632,6 +681,8 @@ SOURCE_READERS: dict[str, int] = {
     "papaia-work": 999,
     "papaia-connect": 10001,
     "litellm": 0,
+    # qdrant-mcp (the image's USER 999:999).
+    "mcp-qdrant": 999,
 }
 # Sources whose services run as the host account `setup` stamps into the root .env
 # (compose `user: "${UID:-1000}:${GID:-1000}"`, papaia-manager): the key of the root .env
@@ -670,7 +721,7 @@ MODULE_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow"
 ADDON_SOURCES: tuple[str, ...] = MODULE_SOURCES + AUDIENCE_SOURCES
 # Sources on the host itself, per core profile: papaia-ctl delivers its own outbox
 # (lib/audit_delivery.py) while the audit store runs. Nothing is handed over: papaia-ctl
-# reads the folder as the account that runs it (root's, 0700, after a run as root).
+# reads the folder as the account that runs it (give_back returns it after a run as root).
 HOST_SOURCES: dict[str, tuple[str, ...]] = {PROFILE: ("papaia-ctl",)}
 _CLIENT_FILES = ("client.key", "client.crt", "ca.crt")
 CERT_WRITER = "papaia-ctl/audit-cert"
@@ -818,6 +869,14 @@ def _handed_over(folder: Path, uid: int) -> bool:
         return False
 
 
+def give_back(config_dir: Path) -> None:
+    """Run as root: what papaia-ctl reads and writes itself below `infra/audit/` goes back
+    to the owner of the configuration directory, its own client folders included. The client
+    folders of the services stay as _hand_over left them."""
+    own = [f"infra/audit/clients/{s}" for sources in HOST_SOURCES.values() for s in sources]
+    config_owner.give_back(config_dir, ("infra/audit/pki", "infra/audit/service", *own))
+
+
 def core_compose_files(repo_root: Path) -> list[Path]:
     """Every compose file of the core: `src/**/docker-compose*.yml`."""
     src = repo_root / "src"
@@ -934,12 +993,15 @@ def _certificate_problem(base: Path, source: str, listed: Sequence[str]) -> str 
 
 
 def _wanted_sources(
-    profiles: Sequence[str], known_profiles: Collection[str], addons: Sequence[str] = ()
+    profiles: Sequence[str],
+    known_profiles: Collection[str],
+    addons: Sequence[str] = (),
+    installed: Collection[str] = (),
 ) -> list[str]:
     """The sources of the enabled profiles, in the order of PROFILE_SOURCES and
     HOST_SOURCES, then the add-on sources `addons`. A malformed or unknown profile, a
     table entry for an unknown source and an add-on that is no add-on source
-    (ADDON_SOURCES) are refused."""
+    (ADDON_SOURCES or `installed`, the sources of installed add-ons) are refused."""
     known = set(known_profiles)
     enabled = set()
     for profile in profiles:
@@ -961,7 +1023,7 @@ def _wanted_sources(
                 if source not in wanted:
                     wanted.append(source)
     for name in addons:
-        if name not in ADDON_SOURCES or name not in SOURCES:
+        if name not in installed and (name not in ADDON_SOURCES or name not in SOURCES):
             raise AuditError(f"'{name}' is not an add-on that is an audit source.")
         if name not in wanted:
             wanted.append(name)
@@ -999,7 +1061,10 @@ def ensure_source_certificates(
     Each issue or hand-over writes one `papaia.audit/1` row (source, reason, fingerprint)
     to the outbox of papaia-ctl; the outbox is opened at the first one, so a run with
     nothing to do writes nothing. Runs after `prepare`: without the ingest CA it refuses."""
-    wanted = _wanted_sources(profiles, known_profiles, addons)
+    installed: tuple[str, ...] = ()
+    if any(name not in ADDON_SOURCES for name in addons):
+        installed = installed_audience_sources(config_dir)
+    wanted = _wanted_sources(profiles, known_profiles, addons, installed)
     if not wanted:
         return SourceCertificates([], [])
     base = audit_dir(config_dir)
@@ -1096,8 +1161,8 @@ def _reader_warnings(config_dir: Path, sources: Sequence[str]) -> list[str]:
         if reader != 0 and folder.is_dir() and _uid_of(folder) == os.geteuid() != reader:
             warnings.append(
                 f"audit source {source}: the folder {folder} belongs to uid {os.geteuid()}, "
-                f"its services run as uid {reader} and cannot read it; run 'papaia-ctl "
-                "start' as root to hand it over"
+                f"its services run as uid {reader} and cannot read it; run 'sudo "
+                "tools/papaia-ctl pki renew' to hand it over"
             )
     return warnings
 

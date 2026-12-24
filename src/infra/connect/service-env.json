@@ -1,9 +1,9 @@
 {
   "format": "papaia.connect-service-env/1",
-  "image": "ghcr.io/fidonis/papaia-connect:0.1.1@sha256:2a59b9d1e5fb0c91598b8b967d23fe26b1deacc63166616d1fee54edba24844c",
+  "image": "ghcr.io/fidonis/papaia-connect:0.2.0@sha256:96a108f329e25d44499de4ff6315206507c19bb7402c347ee77ca5d31bb76bab",
   "source": {
     "repository": "papaia-connect",
-    "commit": "238c5e3c0699bfbcb1c6fed4e7a7f39da5148143"
+    "commit": "43c0a2ecdd67b64dc4d97d107042d6c48e017d4d"
   },
   "reads": [
     "CONNECT_AUDIENCE",

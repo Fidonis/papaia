@@ -508,11 +508,8 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
         check_module_name(name)
         ensure_journal_file(folder, name, owner, create=create)
         out.parent.mkdir(parents=True, exist_ok=True)
-        common.atomic_write(
-            out,
-            yaml.safe_dump(module_override(folder, name, services), sort_keys=False,
-                           default_flow_style=False),
-        )
+        override = module_override(folder, name, services)
+        common.atomic_write(out, common.generated_override_text(override))
         written.append(out)
     return written
 

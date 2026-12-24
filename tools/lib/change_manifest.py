@@ -583,13 +583,17 @@ def listing(entries: list[Entry], targets: dict[str, str], stop: str | None) -> 
 # ── handing over and recording ─────────────────────────────────────────────
 
 
-def write_pending(path: Path, decisions: list[Decision], targets: dict[str, str]) -> None:
-    """The decisions of stage 0, for `record` once R0 is taken (file 0600)."""
+def write_pending(path: Path, decisions: list[Decision], targets: dict[str, str],
+                  drift: dict | None = None) -> None:
+    """The decisions of stage 0, for `record` once R0 is taken (file 0600). `drift` is what
+    stage 0 decided about the overlay and override files (lib/overlay_upgrade.py)."""
     doc = {"format": PENDING_FORMAT, "targets": targets,
            "decisions": [{"component": d.entry.component, "id": d.entry.id,
                           "kind": d.entry.kind, "version": d.entry.version,
                           "answer": d.answer, "sets": d.entry.sets if d.answer == YES else {}}
                          for d in decisions]}
+    if drift:
+        doc["drift"] = drift
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.write(fd, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))

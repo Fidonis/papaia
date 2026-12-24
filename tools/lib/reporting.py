@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import (
+    addons,
     chat_servers,
     common,
     envtree,
@@ -38,17 +39,17 @@ def print_model_location(config_dir: Path, repo_root: Path) -> None:
     model server papaia does not run counts as outside, so the notice is never missed."""
     names = hosted_model.rendered_stack_names(config_dir, repo_root)
     try:
-        found = hosted_model.route(config_dir, names)
+        found = hosted_model.routes(config_dir, names)
     except hosted_model.HostedModelError as exc:
         print(f"Model source: cannot be determined ({exc})")
         return
-    if found is None:
+    if not found:
         print(
             "Model source: inside the installation (the models run in the stack or on this host)."
         )
         return
-    host, port = found
-    print(f"Model source: outside the installation ({host}:{port}).")
+    targets = ", ".join(f"{host}:{port}" for host, port in found)
+    print(f"Model source: outside the installation ({targets}).")
     print(f"  {MODEL_OUTSIDE_NOTICE}")
 
 
@@ -59,7 +60,8 @@ def _prefs_pairing_lines(config_dir: Path, repo_root: Path) -> list[str]:
     from . import me_area, realm_sync  # both import the render path, which imports this
 
     try:
-        pairings, _ = realm_sync.counted_pairings(config_dir, realm_sync.load_register())
+        register = realm_sync.reading_register(config_dir)
+        pairings, _ = realm_sync.counted_pairings(config_dir, register)
     except (realm_sync.RealmSyncError, OSError) as exc:
         return [f"(the pairings cannot be read: {exc}; see 'papaia-ctl pairing list')"]
     lines = []
@@ -366,6 +368,15 @@ def print_keycloak_checklist(
     # Clients named under `client_secrets` are created by `start` (keycloak_role_sync);
     # the others remain a manual import.
     managed_entries = keycloak_role_sync.managed_clients(manifest)
+    # In a distributed installation the sync runs on Keycloak's node with that node's
+    # bundle: the clients of an add-on on another node are not created there, so they stay
+    # the manual import they are without `client_secrets`, and the step says why.
+    from . import deployment, topology  # topology imports the render path, which imports this
+
+    elsewhere = topology.off_keycloak_node(deployment.load(config_dir), name)
+    by_hand: list[dict] = []
+    if elsewhere and managed_entries:
+        by_hand, managed_entries = managed_entries, []
     managed = [c["path"] for c in managed_entries]
     clients = [c for c in keycloak_cfg.get("clients") or [] if c not in managed]
     mappers = keycloak_cfg.get("client_mappers") or {}
@@ -403,12 +414,15 @@ def print_keycloak_checklist(
         for k, v in bundle_vals.items()
         if v.startswith("REPLACE_WITH_") and k not in managed_keys
     ]
+    # A client that is imported by hand: its secret is entered whatever the .env holds now,
+    # also a value generated for it, which the imported client does not have.
+    replace_keys += [
+        k for k in dict.fromkeys(c["secret_env"] for c in by_hand) if k not in replace_keys
+    ]
 
-    notes = manifest.get("install_notes") or []
     # Written by hand in the manifest: a single step as a plain string is a list of one,
     # not one step per character.
-    if isinstance(notes, str):
-        notes = [notes]
+    notes = addons.install_notes(manifest)
 
     if managed:
         print()
@@ -436,6 +450,12 @@ def print_keycloak_checklist(
             print(f"   {addon_path / rel}")
         print()
         print("   Keycloak Admin UI → Clients → Import client.")
+        if by_hand and elsewhere:
+            print()
+            node, keycloak = elsewhere
+            print(f"   Add-on '{name}' runs on node '{node}', Keycloak on node '{keycloak}'.")
+            print("   'papaia-ctl start' creates the clients of add-ons on Keycloak's node only,")
+            print("   so its clients are imported by hand.")
         print()
         step += 1
     if mappers:
@@ -463,6 +483,8 @@ def print_keycloak_checklist(
         key_w = max(len(k) for k in replace_keys) + 2
         for key in replace_keys:
             hint = (replace_secret_cfg.get(key) or {}).get("hint", "")
+            if not hint and any(c["secret_env"] == key for c in by_hand):
+                hint = "the secret of the client you imported (Clients → <client> → Credentials)"
             suffix = f"  {hint}" if hint else ""
             print(f"   {key:<{key_w}}{suffix}")
         print()

@@ -9,6 +9,9 @@ with Trivy and runs this gate over the report:
   with an unexpired, dated entry in security/exceptions.yaml;
 - for a third-party image only a digest-scoped entry of at most 14 days waives a
   finding with a fix;
+- an image the core pins but does not build (image-scan.yml) is gated when the project
+  publishes it (ghcr.io/fidonis/), like a third-party image with entries scoped to the
+  digest that never name CRITICAL, and only counted otherwise;
 - an expired entry fails, and so does an exception file with an unknown field.
 
 Trivy is replaced by a recording runner here; the CI job runs the pinned image.
@@ -214,7 +217,14 @@ def test_a_wrong_version_is_refused(tmp_path: Path):
 
 
 def test_the_shipped_exception_file_is_valid_and_unexpired():
-    accepted = image_scan.load_exceptions(REPO / image_scan.EXCEPTIONS_PATH, date.today())
+    # Read as `scan-images check` reads it: an entry scoped to a digest must name an
+    # image the checkout pins, which only the checkout's own pins can tell.
+    accepted = image_scan.load_exceptions(
+        REPO / image_scan.EXCEPTIONS_PATH,
+        date.today(),
+        image_scan.pinned_keys(REPO),
+        image_scan.own_image_names(REPO),
+    )
 
     assert image_scan.expired(accepted, date.today()) == []
 
@@ -749,3 +759,341 @@ def test_scan_fails_an_entry_that_covers_only_findings_without_a_fix(tmp_path: P
                                tmp_path / "out", tmp_path / "cache", TODAY, run=run)
 
     assert len(problems) == 1 and "covers only findings without a fix" in problems[0]
+
+
+# ── pinned images the core does not build (image-scan.yml) ───────────────────
+
+PUB = "ghcr.io/fidonis/papaia-me"
+PUB_DIGEST = "sha256:" + "3" * 64
+PUB_ARTIFACT = f"{PUB}:0.3.0@{PUB_DIGEST}"
+PUB_SOURCE = "https://github.com/Fidonis/papaia-me"
+UPSTREAM_ARTIFACT = f"docker.io/library/redis:8.8.0@sha256:{'4' * 64}"
+
+
+def _pub_pinned() -> frozenset[str]:
+    return frozenset({image_scan.pin_key(PUB_ARTIFACT)})
+
+
+def _labelled_report(path: Path, vulns: list[dict], artifact: str,
+                     source: str | None = PUB_SOURCE) -> Path:
+    """A report of `artifact` whose image config carries the source label."""
+    _report(path, vulns, artifact)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if source is not None:
+        doc["Metadata"] = {"ImageConfig": {"config": {"Labels": {image_scan.SOURCE_LABEL: source}}}}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def _review(tmp_path: Path, vulns: list[dict], artifact: str = PUB_ARTIFACT,
+            entries: list[dict] | None = None, source: str | None = PUB_SOURCE,
+            ) -> image_scan.ImageRow:
+    accepted = image_scan.load_exceptions(_exceptions(tmp_path / "exc.yaml", entries or []),
+                                          TODAY, pinned=_pub_pinned() | _pinned())
+    report = image_scan.load_report(_labelled_report(tmp_path / "r.json", vulns, artifact,
+                                                     source))
+    return image_scan.review(report, accepted, TODAY,
+                             own_names=("ghcr.io/fidonis/papaia-egress",))
+
+
+@pytest.mark.parametrize("artifact, published", [
+    (PUB_ARTIFACT, True),
+    (f"{PUB}@{PUB_DIGEST}", True),
+    ("ghcr.io/fidonis/jina-reranker-api:0.1.4", True),
+    (ARTIFACT, False),  # the own images of a build under a local registry prefix
+    (UPSTREAM_ARTIFACT, False),
+    ("ghcr.io/berriai/litellm:1.113.4", False),
+    ("ghcr.io/fidonisx/papaia-me:1.0.0", False),
+    ("docker.io/fidonis/papaia-me:1.0.0", False),
+    ("quay.io/ghcr.io/fidonis/papaia-me:1.0.0", False),
+    ("not an image", False),
+])
+def test_an_image_is_published_when_it_lives_under_ghcr_io_fidonis(artifact: str,
+                                                                    published: bool):
+    assert image_scan.is_published(artifact) is published
+
+
+@pytest.mark.parametrize("label, repository", [
+    ("https://github.com/Fidonis/papaia-me", "Fidonis/papaia-me"),
+    ("https://github.com/Fidonis/papaia-me.git", "Fidonis/papaia-me"),
+    ("https://github.com/Fidonis/papaia-work/", "Fidonis/papaia-work"),
+    ("  https://github.com/Fidonis/jina-reranker-api ", "Fidonis/jina-reranker-api"),
+    ("http://github.com/Fidonis/papaia-me", ""),
+    ("https://gitlab.com/Fidonis/papaia-me", ""),
+    ("https://github.com/Fidonis", ""),
+    ("https://github.com/Fidonis/papaia-me/tree/main", ""),
+    ("https://github.com/Fidonis/a|b", ""),
+    ("https://github.com/Fidonis/a`b", ""),
+    ("https://github.com/Fidonis/papaia-me\n- injected", ""),
+    ("", ""),
+    (None, ""),
+    (7, ""),
+])
+def test_the_source_label_names_a_github_repository_or_nothing(label, repository: str):
+    assert image_scan.source_repository(label) == repository
+
+
+def test_the_report_keeps_the_repository_of_the_source_label(tmp_path: Path):
+    report = image_scan.load_report(_labelled_report(tmp_path / "r.json", [], PUB_ARTIFACT))
+    bare = image_scan.load_report(_labelled_report(tmp_path / "b.json", [], PUB_ARTIFACT, None))
+
+    assert report.artifact == PUB_ARTIFACT and report.source == "Fidonis/papaia-me"
+    assert bare.source == ""
+
+
+def test_a_high_finding_with_a_fix_fails_a_published_image_and_only_counts_for_another(
+        tmp_path: Path):
+    """The same seeded report: a job of an image under ghcr.io/fidonis/ fails, any other
+    image passes."""
+    vulns = [_vuln("CVE-2026-1001", "libexample", "HIGH")]
+    (tmp_path / "published").mkdir()
+    (tmp_path / "other").mkdir()
+
+    published = _review(tmp_path / "published", vulns)
+    other = _review(tmp_path / "other", vulns, UPSTREAM_ARTIFACT)
+
+    assert published.result == "fails" and published.high == 1 and published.critical == 0
+    assert len(published.problems) == 1 and "HIGH CVE-2026-1001" in published.problems[0]
+    assert other.result == "report only" and other.problems == () and other.high == 1
+
+
+def test_a_critical_finding_with_a_fix_fails_a_published_image(tmp_path: Path):
+    row = _review(tmp_path, [_vuln("CVE-2026-1001", "libexample", "CRITICAL")])
+
+    assert row.critical == 1 and row.result == "fails"
+    assert "rebuild the image in its repository" in row.problems[0]
+
+
+def test_findings_without_a_fix_and_other_severities_pass_a_published_image(tmp_path: Path):
+    row = _review(tmp_path, [_vuln("CVE-2026-1", "a", "CRITICAL", fixed=None),
+                             _vuln("CVE-2026-2", "b", "HIGH", fixed=None),
+                             _vuln("CVE-2026-3", "c", "MEDIUM"),
+                             _vuln("CVE-2026-4", "d", "LOW")])
+
+    assert row.result == "passes" and row.no_fix == 2
+    assert (row.critical, row.high, row.excepted) == (0, 0, 0)
+
+
+def test_a_14_day_entry_for_the_digest_waives_a_high_finding_of_a_published_image(
+        tmp_path: Path):
+    entry = _third(image=f"{PUB}@{PUB_DIGEST}", id="CVE-2026-1001", package="libexample")
+    vulns = [_vuln("CVE-2026-1001", "libexample", "HIGH"),
+             _vuln("CVE-2026-1002", "libother", "HIGH")]
+
+    row = _review(tmp_path, vulns, entries=[entry])
+
+    assert row.excepted == 1 and row.high == 2
+    assert len(row.problems) == 1 and "CVE-2026-1002" in row.problems[0]
+
+
+def test_an_entry_never_excepts_a_critical_finding_of_a_published_image(tmp_path: Path):
+    entry = _third(image=f"{PUB}@{PUB_DIGEST}", id="CVE-2026-1001", package="libexample",
+                   severity="CRITICAL")
+
+    with pytest.raises(image_scan.ScanError, match="never excepted"):
+        _review(tmp_path, [], entries=[entry])
+
+
+def test_an_entry_of_an_own_image_does_not_waive_a_finding_of_a_published_image(
+        tmp_path: Path):
+    row = _review(tmp_path, [_vuln("CVE-2026-1001", "libexample", "HIGH")], entries=[_entry()])
+
+    assert row.result == "fails" and row.excepted == 0
+
+
+def test_an_entry_for_another_digest_does_not_fail_or_waive_a_published_image(tmp_path: Path):
+    """The expiry and the no-fix check of one entry concern the image it names: the job of
+    every other image does not fail on it (`check` reads the whole file)."""
+    expired_own = _entry(expires=TODAY - timedelta(days=1))
+    other_digest = _third(added=TODAY - timedelta(days=20), expires=TODAY - timedelta(days=6))
+    only_no_fix = _third(image=f"{PUB}@sha256:{'5' * 64}", id="CVE-2026-1002",
+                         package="libother")
+    pinned = _pub_pinned() | _pinned() | {image_scan.pin_key(f"{PUB}:0.2.0@sha256:{'5' * 64}")}
+    accepted = image_scan.load_exceptions(
+        _exceptions(tmp_path / "exc.yaml", [expired_own, other_digest, only_no_fix]), TODAY,
+        pinned=pinned)
+    report = image_scan.load_report(_labelled_report(tmp_path / "r.json", [
+        _vuln("CVE-2026-1002", "libother", "HIGH", fixed=None)], PUB_ARTIFACT))
+
+    row = image_scan.review(report, accepted, TODAY)
+
+    assert row.result == "passes"
+    assert image_scan.expired(accepted, TODAY), "the file as a whole still reports them"
+
+
+def test_an_expired_entry_for_the_digest_fails_the_published_image(tmp_path: Path):
+    entry = _third(image=f"{PUB}@{PUB_DIGEST}", id="CVE-2026-1001", package="libexample",
+                   added=TODAY - timedelta(days=15), expires=TODAY - timedelta(days=1))
+
+    row = _review(tmp_path, [_vuln("CVE-2026-1001", "libexample", "HIGH")], entries=[entry])
+
+    assert any("expired on" in problem for problem in row.problems)
+    assert any("CVE-2026-1001 in libexample" in problem for problem in row.problems)
+
+
+def test_a_core_image_in_the_list_is_gated_by_the_rules_of_an_own_image(tmp_path: Path):
+    artifact = f"ghcr.io/fidonis/papaia-egress@sha256:{'6' * 64}"
+
+    row = _review(tmp_path, [_vuln("CVE-2026-1001", "libexample", "CRITICAL")], artifact)
+
+    assert row.result == "fails" and "rebuild on a fixed base" in row.problems[0]
+
+
+# The command line of the workflow: `pinned` per image, `summary` once per run.
+
+
+def _pinned_cli(tmp_path: Path, artifact: str, vulns: list[dict],
+                source: str | None = PUB_SOURCE) -> subprocess.CompletedProcess[str]:
+    report = _labelled_report(tmp_path / "report.json", vulns, artifact, source)
+    return _cli("pinned", "--report", str(report), "--artifact", artifact)
+
+
+def test_the_cli_fails_a_published_image_with_a_seeded_finding_with_a_fix(tmp_path: Path):
+    done = _pinned_cli(tmp_path, PUB_ARTIFACT, [_vuln("CVE-2099-1", "seeded", "HIGH")])
+
+    assert done.returncode == 1, done.stderr
+    assert "CVE-2099-1" in done.stderr
+    assert "in the repository Fidonis/papaia-me" in done.stderr
+    assert "pin the new digest" in done.stderr
+    assert "0 CRITICAL and 1 HIGH finding(s) with a fix" in done.stdout
+
+
+def test_the_cli_passes_a_third_party_image_with_the_same_seeded_finding(tmp_path: Path):
+    done = _pinned_cli(tmp_path, UPSTREAM_ARTIFACT, [_vuln("CVE-2099-1", "seeded", "HIGH"),
+                                                     _vuln("CVE-2099-2", "seeded", "CRITICAL")],
+                       source=None)
+
+    assert done.returncode == 0, done.stderr
+    assert "1 CRITICAL and 1 HIGH finding(s) with a fix" in done.stdout
+    assert "report only" in done.stdout and "FAIL" not in done.stderr
+
+
+def test_the_cli_names_a_published_image_without_a_source_label(tmp_path: Path):
+    done = _pinned_cli(tmp_path, PUB_ARTIFACT, [_vuln("CVE-2099-1", "seeded", "HIGH")],
+                       source=None)
+
+    assert done.returncode == 1
+    assert "carries no source label" in done.stderr
+
+
+def test_the_cli_fails_the_seeded_fixtures_of_a_published_image_and_passes_the_rest(
+        tmp_path: Path):
+    """The self test of the workflow: the seeded report, renamed."""
+    def renamed(fixture: str, artifact: str) -> subprocess.CompletedProcess[str]:
+        doc = json.loads((FIXTURES / fixture).read_text(encoding="utf-8"))
+        doc["ArtifactName"] = artifact
+        path = tmp_path / f"{len(artifact)}-{fixture}"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return _cli("pinned", "--report", str(path), "--artifact", artifact)
+
+    published = renamed("seeded-critical.json", PUB_ARTIFACT)
+    other = renamed("seeded-critical.json", UPSTREAM_ARTIFACT)
+    no_fix = renamed("seeded-no-fix.json", PUB_ARTIFACT)
+
+    assert published.returncode == 1
+    assert "CVE-2099-0001" in published.stderr and "CVE-2099-0002" in published.stderr
+    assert other.returncode == 0, other.stderr
+    assert no_fix.returncode == 0, no_fix.stderr
+
+
+def test_the_cli_refuses_a_report_of_another_image(tmp_path: Path):
+    report = _labelled_report(tmp_path / "r.json", [], PUB_ARTIFACT)
+
+    done = _cli("pinned", "--report", str(report), "--artifact", UPSTREAM_ARTIFACT)
+
+    assert done.returncode == 2 and "not of" in done.stderr
+
+
+def _summary_inputs(tmp_path: Path) -> tuple[Path, Path]:
+    """Reports of a failing and a passing published image (one without a source label),
+    a third-party image with findings with a fix, and the list of the run."""
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    second = f"ghcr.io/fidonis/papaia-connect:0.1.1@sha256:{'7' * 64}"
+    _labelled_report(reports / "a.json", [_vuln("CVE-2099-1", "x", "HIGH"),
+                                         _vuln("CVE-2099-2", "y", "CRITICAL"),
+                                         _vuln("CVE-2099-3", "z", "HIGH", fixed=None)],
+                     PUB_ARTIFACT)
+    _labelled_report(reports / "b.json", [], second, source=None)
+    _labelled_report(reports / "c.json", [_vuln("CVE-2099-4", "w", "HIGH"),
+                                         _vuln("CVE-2099-5", "v", "HIGH"),
+                                         _vuln("CVE-2099-6", "u", "MEDIUM")],
+                     UPSTREAM_ARTIFACT, source=None)
+    (reports / "notes.txt").write_text("not a report", encoding="utf-8")
+    missing = f"ghcr.io/fidonis/qdrant-ingest:1.1.3@sha256:{'8' * 64}"
+    listing = tmp_path / "images.json"
+    listing.write_text(json.dumps([
+        {"image": PUB_ARTIFACT, "scope": "project"}, {"image": second, "scope": "project"},
+        {"image": UPSTREAM_ARTIFACT, "scope": "third-party"},
+        {"image": missing, "scope": "project"}]), encoding="utf-8")
+    return reports, listing
+
+
+def test_the_summary_has_one_line_per_image_with_its_counts(tmp_path: Path):
+    reports, listing = _summary_inputs(tmp_path)
+    out = tmp_path / "summary.md"
+
+    done = _cli("summary", "--reports", str(reports), "--images", str(listing),
+                "--summary", str(out))
+
+    assert done.returncode == 0, done.stderr
+    text = out.read_text(encoding="utf-8")
+    rows = [line for line in text.splitlines() if line.startswith("| ghcr.io/")
+            or line.startswith("| docker.io/")]
+    assert len(rows) == 4
+    assert f"| {PUB_ARTIFACT} | project | Fidonis/papaia-me | 1 | 1 | 0 | 1 | fails |" in rows
+    assert any("papaia-connect" in row and "| project | no source label | 0 | 0 | 0 | 0 | passes |"
+               in row for row in rows)
+    assert f"| {UPSTREAM_ARTIFACT} | third party | - | 0 | 2 | - | 0 | report only |" in rows
+    assert any("qdrant-ingest" in row and row.endswith("| no report |") for row in rows)
+    assert rows[0].startswith(f"| {PUB_ARTIFACT}"), "a failing image comes first"
+
+
+def test_the_summary_names_the_failing_images_and_their_repositories(tmp_path: Path):
+    reports, listing = _summary_inputs(tmp_path)
+
+    done = _cli("summary", "--reports", str(reports), "--images", str(listing))
+
+    assert done.returncode == 0, done.stderr
+    assert f"- `{PUB_ARTIFACT}`: repository `Fidonis/papaia-me`; 2 problem(s)" in done.stdout
+    assert done.stdout.count("\n- `") == 1, "only a failing image is named"
+    assert "No report" in done.stdout
+
+
+def test_the_summary_without_a_failing_image_names_none(tmp_path: Path):
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    _labelled_report(reports / "a.json", [], PUB_ARTIFACT)
+
+    done = _cli("summary", "--reports", str(reports))
+
+    assert done.returncode == 0 and "Failing images" not in done.stdout
+    row = f"| {PUB_ARTIFACT} | project | Fidonis/papaia-me | 0 | 0 | 0 | 0 | passes |"
+    assert row in done.stdout
+
+
+def test_the_summary_refuses_a_run_without_any_report(tmp_path: Path):
+    (tmp_path / "reports").mkdir()
+
+    done = _cli("summary", "--reports", str(tmp_path / "reports"))
+
+    assert done.returncode == 2 and "no report" in done.stderr
+
+
+def test_the_summary_refuses_an_invalid_report(tmp_path: Path):
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "a.json").write_text("{}", encoding="utf-8")
+
+    done = _cli("summary", "--reports", str(reports))
+
+    assert done.returncode == 2 and "SchemaVersion" in done.stderr
+
+
+def test_the_summary_keeps_an_image_name_inside_its_table_cell():
+    rows = [image_scan.ImageRow("evil|name`x", False, "", 0, 0, 0, 0, ())]
+
+    text = image_scan.pinned_summary(rows, ["other|`image"])
+
+    assert "evil|name" not in text and "other|`image" not in text
+    assert text.count("\n| ") == 3  # the header and the two rows

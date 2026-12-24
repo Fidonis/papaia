@@ -37,7 +37,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import yaml
 
-from . import addon_core_env, common, compat, deployment
+from . import addon_core_env, common, compat, deployment, revocations
 
 INDEX_NAME = "backup.yaml"
 LOG_NAME = "backup.log"
@@ -175,7 +175,9 @@ KEY_VOLUMES: dict[str, str] = {
     "papaia-lifecycle-key": "signing key of the revocation list (RE-05)",
     "papaia-erasure": "local copy of the erasure journal; the journal is kept at the target",
 }
-EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES)
+# The copy of the revocation list the add-ons read: papaia-lifecycle writes it again every
+# 15 s, and it names persons, so no archive needs it.
+EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES) | {"papaia-revocations"}
 
 
 def _key_volume(name: str) -> str | None:
@@ -700,7 +702,10 @@ def build_plan(
     for name in labelled_keys:
         if not any(e["volume"] == name for e in plan.excluded):
             plan.excluded.append({"volume": name, "reason": _key_volume(name)})
-    core_names = [n for n in core_names if n not in labelled_keys]
+    # The add-ons' copy of the revocation list has a fixed name without the project prefix,
+    # so only the project label finds it.
+    copy = revocations.volume_name(root_env)
+    core_names = [n for n in core_names if n not in labelled_keys and n != copy]
     for name in core_names:
         # A volume that carries the project label but is no longer declared has
         # no owner record. It keeps its data and stays restorable by name; it is

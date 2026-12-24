@@ -396,6 +396,123 @@ def test_an_empty_credential_list_is_no_route(repo_root, config_dir):
     assert _rendered_models(config_dir)[-1]["model_name"] == "inside"
 
 
+def _with_param(entry: dict, key: str, value: object) -> dict:
+    return {**entry, "litellm_params": {**entry["litellm_params"], key: value}}
+
+
+ELSEWHERE = {"model": "hosted_vllm/other", "api_base": "https://api.example.org/v1",
+             "api_key": "synthetic-fallback-key"}
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("fallbacks", [ELSEWHERE]),
+        ("fallbacks", ["inside"]),
+        ("fallbacks", []),
+        ("fallbacks", None),
+        ("context_window_fallbacks", [{"inside": ["other"]}]),
+        ("content_policy_fallbacks", [{"inside": ["other"]}]),
+        ("context_window_fallback_dict", {"inside-model": "other-model"}),
+        ("silent_model", "other-model"),
+    ],
+)
+def test_fallbacks_of_a_model_are_refused(repo_root, config_dir, key, value):
+    _stack_service(repo_root, "pruefmodell")
+    _setup(repo_root, config_dir)
+    _overlay(config_dir, _with_param(_inside("http://pruefmodell:8080/v1"), key, value))
+
+    with pytest.raises(
+        render_core.RenderError, match=rf"model 'inside': litellm_params\.{key} is not supported"
+    ) as caught:
+        render_core.render(config_dir, repo_root)
+    assert "synthetic-fallback-key" not in str(caught.value)
+    assert "api.example.org" not in str(caught.value)
+
+
+def test_fallbacks_of_a_model_from_a_profile_fragment_are_refused(repo_root, config_dir):
+    _stack_service(repo_root, "pruefmodell")
+    _setup(repo_root, config_dir)
+    fragment = repo_root / "src" / "ai" / "rag" / "integration" / "ai" / "litellm" / "config.yaml"
+    fragment.parent.mkdir(parents=True, exist_ok=True)
+    entry = _with_param(_inside("http://pruefmodell:8080/v1"), "fallbacks", [ELSEWHERE])
+    fragment.write_text(yaml.safe_dump({"model_list": [entry]}), encoding="utf-8")
+    profiles = common.parse_env_file(config_dir / ".env")["COMPOSE_PROFILES"]
+    _set_root(config_dir, COMPOSE_PROFILES=f"{profiles},rag")
+
+    with pytest.raises(render_core.RenderError, match=r"'inside': litellm_params\.fallbacks"):
+        render_core.render(config_dir, repo_root)
+
+
+def test_fallbacks_of_a_model_from_an_addon_fragment_are_refused(tmp_path, repo_root, config_dir):
+    _stack_service(repo_root, "pruefmodell")
+    _setup(repo_root, config_dir)
+    addon = tmp_path / "addons" / "modelserver"
+    fragment = addon / "integration" / "ai" / "litellm" / "config.yaml"
+    fragment.parent.mkdir(parents=True)
+    entry = _with_param(_inside("http://pruefmodell:8080/v1"), "fallbacks", [ELSEWHERE])
+    fragment.write_text(yaml.safe_dump({"model_list": [entry]}), encoding="utf-8")
+    (addon / "papaia-app.yaml").write_text(
+        yaml.safe_dump({"name": "modelserver", "version": "1.0.0"}), encoding="utf-8"
+    )
+    (addon / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"modelserver": {"image": "stub"}}}), encoding="utf-8"
+    )
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    deployed["addons"] = [{"name": "modelserver", "path": str(addon), "active": True}]
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed), encoding="utf-8")
+
+    with pytest.raises(render_core.RenderError, match=r"'inside': litellm_params\.fallbacks"):
+        render_core.render(config_dir, repo_root)
+
+
+@pytest.mark.parametrize("model", ["auto_router/complexity_router", "auto_router/own"])
+def test_a_strategy_router_is_refused(repo_root, config_dir, model):
+    _stack_service(repo_root, "pruefmodell")
+    _setup(repo_root, config_dir)
+    entry = _with_param(_inside("http://pruefmodell:8080/v1"), "model", model)
+    _overlay(config_dir, _with_param(entry, "custom_llm_provider", "hosted_vllm"))
+
+    with pytest.raises(render_core.RenderError, match=r"'inside': auto_router/ models"):
+        render_core.render(config_dir, repo_root)
+
+
+@pytest.mark.parametrize(
+    "defaults",
+    [{"fallbacks": [ELSEWHERE]}, {"api_base": "https://api.example.org/v1"}, {"timeout": 30}],
+)
+def test_router_default_parameters_are_refused(repo_root, config_dir, defaults):
+    _stack_service(repo_root, "pruefmodell")
+    _setup(repo_root, config_dir)
+    _overlay_settings(
+        config_dir,
+        {"router_settings": {"default_litellm_params": defaults}},
+        _inside("http://pruefmodell:8080/v1"),
+    )
+
+    with pytest.raises(
+        render_core.RenderError, match="router_settings.default_litellm_params is not supported"
+    ) as caught:
+        render_core.render(config_dir, repo_root)
+    assert "api.example.org" not in str(caught.value)
+
+
+def test_fallbacks_between_models_of_the_list_stay(repo_root, config_dir):
+    _stack_service(repo_root, "pruefmodell")
+    _setup(repo_root, config_dir)
+    other = {**_inside("http://pruefmodell:8080/v1"), "model_name": "other"}
+    _overlay_settings(
+        config_dir,
+        {"router_settings": {"fallbacks": [{"inside": ["other"]}], "default_litellm_params": {}}},
+        _inside("http://pruefmodell:8080/v1"),
+        other,
+    )
+
+    render_core.render(config_dir, repo_root)
+
+    assert {"inside", "other"} <= {m["model_name"] for m in _rendered_models(config_dir)}
+
+
 @pytest.mark.parametrize(
     "name", ["NO_PROXY", "no_proxy", "HTTPS_PROXY", "Http_Proxy", "ALL_PROXY", "all_proxy"]
 )

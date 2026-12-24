@@ -113,6 +113,7 @@ def fake(distributed, monkeypatch):
     fakes = {name: FakeNode(name, log) for name in ("internal", "edge")}
     monkeypatch.setattr(executor, "for_node", lambda topo, name, **kw: fakes[name])
     monkeypatch.setattr(cluster, "push", lambda c, names: log.append(("push", list(names))))
+    monkeypatch.setattr(cluster, "_model_keys", lambda *a, **k: None)
 
     def archive(found, snapshot, archive_name):
         (snapshot / archive_name).write_bytes(b"config archive")

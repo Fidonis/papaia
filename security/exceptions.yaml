@@ -1,6 +1,6 @@
 # Accepted vulnerability findings of the core's images (tools/scan-images,
-# lib/image_scan.py; CI workflow images.yml). The rule, the report and the monthly
-# review: docs/compatibility.md, section "Image scan rule".
+# lib/image_scan.py; CI workflows images.yml and image-scan.yml). The rule, the report
+# and the monthly review: docs/compatibility.md, section "Image scan rule".
 #
 # A CRITICAL or HIGH finding with a fix fails the scan unless an entry below covers
 # it. A finding without a fix passes and is reported (no-fix.txt); it gets no entry,
@@ -19,7 +19,9 @@
 #     approved_by: security officer  # countersignature of the security officer
 #
 # Third-party image whose distribution ships the fix but whose upstream image is not
-# rebuilt yet (scoped to a pinned digest, at most 14 days):
+# rebuilt yet, or an image under ghcr.io/fidonis/ that the core pins and does not build
+# and whose repository has not rebuilt it yet (HIGH only). Scoped to a pinned digest, at
+# most 14 days:
 #
 #   - image: docker.io/library/example@sha256:<digest>  # pinned digest, no tag
 #     id: CVE-2026-12345
@@ -34,45 +36,81 @@
 # Every entry is added in a pull request the security officer reviews.
 version: 1
 exceptions:
-  # papaia-audit for arm64 only; the entry goes once Alpine serves 3.54.1-r1 for aarch64.
-  - id: CVE-2026-119586
-    package: sqlite-libs
+  # papaia-manager 1.13.0 until a Compose release with the fixes is published.
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-78661
+    package: golang.org/x/net
     severity: HIGH
     reason: >-
-      papaia-audit for arm64 carries sqlite-libs 3.54.1-r0, because Alpine 3.24 serves the
-      fixed 3.54.1-r1 for x86_64 only. The flaw is in the .recover command of the sqlite3
-      command-line shell. That program is a package of its own (sqlite), and the image contains
-      neither the package nor the program, checked in the built image for both platforms.
-    expires: 2026-12-31
-    approved_by: ISB, Fidonis GmbH, 2026-12-16
-  # papaia-audit for arm64 only; the entries go once Alpine serves busybox 1.37.0-r33 or later for aarch64.
-  - id: CVE-2026-38754
-    package: busybox
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97044
+    package: golang.org/x/net
     severity: HIGH
     reason: >-
-      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
-      version (from 1.37.0-r33 on) for x86_64 only. The flaw is in the word splitting of the
-      ash shell on crafted input. The image starts Python, not a shell; the health check runs
-      one fixed shell command without any input from outside.
-    expires: 2026-12-31
-    approved_by: ISB, Fidonis GmbH, 2026-12-16
-  - id: CVE-2026-38754
-    package: busybox-binsh
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97044
+    package: stdlib
     severity: HIGH
     reason: >-
-      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
-      version (from 1.37.0-r33 on) for x86_64 only. The flaw is in the word splitting of the
-      ash shell on crafted input. The image starts Python, not a shell; the health check runs
-      one fixed shell command without any input from outside.
-    expires: 2026-12-31
-    approved_by: ISB, Fidonis GmbH, 2026-12-16
-  - id: CVE-2026-38754
-    package: ssl_client
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97048
+    package: stdlib
     severity: HIGH
     reason: >-
-      papaia-audit for arm64 carries busybox 1.37.0-r32, because Alpine 3.24 serves the fixed
-      version (from 1.37.0-r33 on) for x86_64 only. The flaw is in the word splitting of the
-      ash shell on crafted input. The image starts Python, not a shell; the health check runs
-      one fixed shell command without any input from outside.
-    expires: 2026-12-31
-    approved_by: ISB, Fidonis GmbH, 2026-12-16
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97049
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97050
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23
+  - image: ghcr.io/fidonis/papaia-manager@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    id: CVE-2026-97053
+    package: stdlib
+    severity: HIGH
+    reason: >-
+      papaia-manager 1.13.0 installs the newest published Docker Compose plugin (5.8.1); no
+      release with the fixed Go standard library and golang.org/x/net exists yet. The plugin
+      runs only the operator's own papaia-ctl calls inside the panel.
+    added: 2026-12-23
+    expires: 2027-01-06
+    approved_by: ISB, Fidonis GmbH, 2026-12-23

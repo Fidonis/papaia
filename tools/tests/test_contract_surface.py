@@ -159,7 +159,25 @@ _SURFACE_CHANGED = (
 # for every `mcp-*` audience of the register. The realm sync of an older core stops at a
 # role its register does not name, so an add-on that declares one of them declares
 # addon_api 24 and an older core refuses it at the gate.
-ADDON_API_WINDOW = (1, 24)
+#
+# Gen 25 (additive): `checks:` -- an add-on declares health checks, each a command run in the
+# running container of one of its services on an interval (5m to 7d); the core runs them from
+# one host timer and mails the operator through the internal relay; lib/checks.py,
+# docs/alerting.md. A core below 25 would install the add-on and never run its checks, so
+# the gate refuses the key there (GENERATION_FEATURES).
+# Gen 26 (additive, no manifest key): the CA of the service behind the personal area of a
+# `personal_settings` declaration of contract 2 (the `address` of its `exposes` entry of kind
+# `me`) reaches Mein Bereich in `module-ca/`, as for the `endpoint` of contract 1. An older
+# core writes none, so an add-on that serves a contract-2 area over https declares
+# addon_api 26 and an older core refuses it at the gate.
+# Gen 28 (additive): a declared service account may name the audience `papaia-people` and,
+# once the operator confirmed it, lists the persons of its module (lib/people_members.py),
+# with the fields `module_members.fields` declares. A core below 28 refuses the realm sync over
+# such an account, so the add-on declares addon_api 28 and the gate refuses it there
+# (GENERATION_FEATURES).
+# Gen 30 names no manifest key: an add-on with names of its own declares it, and the core
+# refuses one that does not (lib/addon_names.py).
+ADDON_API_WINDOW = (1, 30)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -250,6 +268,39 @@ ADDON_API_GENERATIONS = {
         " can check the module role of an exchanged token; every `mcp-*` audience of the"
         " register is an audit source"
     ),
+    25: (
+        "`checks:` (docs/alerting.md): an add-on declares health checks, each a command run"
+        " in the running container of one of its services; the core runs them on an interval"
+        " and mails the operator when one fails"
+        ),
+    26: (
+        "personal area of kind `me` over https: the core hands Mein Bereich the CA of the"
+        " service a `personal_settings` declaration of contract 2 names through its"
+        " `exposes` entry of kind `me` (`personal-settings/module-ca/<add-on>.pem`, as for"
+        " the `endpoint` of contract 1; ADR 0044)"
+    ),
+    27: (
+        "`revocations:`: an add-on names the services that run the kit's check chain; while"
+        " the profile `lifecycle` is on the core mounts the signed revocation list read-only"
+        " into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR`"
+        " (ADR 0043)"
+    ),
+    28: (
+        "a service account in `exposes[].service_accounts[]` may name the audience"
+        " `papaia-people`, and `module_members.fields` the fields of a person it needs: after"
+        " `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on"
+        " (docs/people.md)"
+    ),
+    29: (
+        "`networks.audit`: an internal network of the add-on for its audit rows, which only"
+        " `papaia-audit` joins, next to the services the entry names (docs/audit.md)"
+    ),
+    30: (
+        "roles, service accounts and audiences the platform register does not list: an add-on"
+        " declaring one declares this generation; `addon install` and `addon upgrade` show its"
+        " source and names and register them only once the operator confirmed them"
+        " (`--accept-names`), and it starts only unchanged (docs/addon-names.md)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -272,6 +323,11 @@ GENERATION_FEATURES = {
     "actions.on_uninstall": 19,
     "networks.join_addons.optional": 22,
     "events": 23,
+    "checks": 25,
+    "revocations": 27,
+    "exposes.service_accounts.audiences.papaia-people": 28,
+    "module_members": 28,
+    "networks.audit": 29,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
@@ -349,8 +405,15 @@ ATTACHABLE_SERVICES = {
     "prefs-db": ["me"],
     "qdrant": ["rag"],
     "qdrant-ingest": ["rag"],
+    "qdrant-ingest-init": ["rag"],
     "qdrant-ingest-tika": ["rag"],
+    # The optional layout extractor (profile rag-docling); no add-on may attach it
+    # (compat.NEVER_ATTACHABLE). Additive.
+    "qdrant-ingest-docling": ["rag-docling"],
     "qdrant-mcp": ["rag"],
+    # The TLS bridge in front of the search server (ADR 0048 decision 14); the core joins
+    # it to the network of an add-on whose client is paired with mcp-qdrant. Additive.
+    "qdrant-mcp-tls": ["rag"],
     "searxng": ["librechat-websearch"],
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],
@@ -436,6 +499,12 @@ MANIFEST_KEYS = [
     "networks.join_addons[].optional",
     # Since addon_api 23: event deliveries between add-ons (lib/events.py).
     "events",
+    # Since addon_api 27: the services that read the signed revocation list (ADR 0043).
+    "revocations",
+    # Since addon_api 28: the fields of the persons of the module it lists (docs/people.md).
+    "module_members",
+    # Since addon_api 29: the network for the audit rows of a tool server (docs/audit.md).
+    "networks.audit",
 ]
 
 # Cross-service secret alias map -- the env-naming contract addon .env
@@ -449,8 +518,8 @@ SECRET_ALIASES = {
     ("ai/litellm", "LITELLM_MASTER_KEY"): [
         ("ai/librechat", "LITELLM_API_KEY"),
         ("ai/jinaai", "LITELLM_API_KEY"),
-        ("ai/rag", "QDRANT_MCP_EMBEDDING_API_KEY"),
-        ("ai/rag", "QI_EMBEDDING_API_KEY"),
+        # The two settings of ai/rag hold module keys since ADR 0031 amendment 2; the
+        # module is core-only, so no add-on read them.
         ("ai/knowledge-map", "KM_EMBEDDING_API_KEY"),
     ],
     ("ai/jinaai", "JINAAI_RERANKER_API_KEY"): [("ai/librechat", "JINA_API_KEY")],
@@ -544,4 +613,4 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 31, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 34, _SURFACE_CHANGED

@@ -14,14 +14,20 @@ While the profile is on:
   the contract (the area keeps no copy, nor does the core). An entry that fails here is
   left out and named in a warning; an inactive add-on and a profile that is off have no
   entry. `me-web` reads the list again when it changes, without a restart.
-- `personal-settings/module-ca/<module>.pem`: for a module whose endpoint is `https`, the
-  public CA certificate the platform PKI issued its endpoint service with
-  (`pki/<module>/<service>/ca.crt`). `me-web` trusts it for that module alone. A file that
+- `personal-settings/module-ca/<module>.pem`: for a module whose personal area is served
+  over `https`, the public CA certificate the platform PKI issued the service behind it with
+  (`pki/<module>/<service>/ca.crt`). The service is the `endpoint` of a declaration of
+  contract 1, and the `address` of the `exposes` entry of kind `me` that a declaration of
+  contract 2 names (ADR 0044); a contract-2 declaration's `endpoint` is not read. `me-web`
+  trusts the file for that module alone. A file that
   holds anything but certificates is never copied. The render runs before the PKI issues
   the certificates of an add-on that starts for the first time, so `pki-issue` runs it
   again once it has issued (lib/cli_pki.py, Fidonis/papaia#746): the copy follows every
   issue, renewal and new CA of `setup`, `start`, `addon start`, `addon upgrade`, `addon
-  rollback` and `pki renew`.
+  rollback` and `pki renew`. The same folder holds `<entry>.pem` for a catalog entry of a
+  core profile that Me calls over https under every security profile (`CORE_ENTRY_CAS`,
+  today `qdrant.collections` behind the TLS bridge `qdrant-mcp-tls` of the profile `rag`):
+  the `ca.crt` of that service, while its profile is on.
   `me-web` reads a module's CA once, when it first calls the module, and keeps it while
   it runs. So these commands restart a running `me-web` on one host when `module-ca/`
   changed after it started (`reload_due`, `_me_web_reload_module_ca` in
@@ -102,6 +108,14 @@ ALLOWLIST_VERSION = 1
 # The effect letters of a pairing as the kit's allow-list names them (security 1.4:
 # r read, w write, d delete, x a call of the module interface, checked by the server).
 EFFECT_NAMES = {"r": "read", "w": "write", "d": "delete", "x": "check"}
+
+# Catalog entries of core profiles that Mein Bereich calls over https under every security
+# profile: entry id -> (profile, service of the platform PKI). Me trusts `<entry>.pem` of
+# `module-ca/` for that entry alone; under `standard` it trusts no platform CA otherwise.
+# The search server's TLS bridge (docs/rag.md, ADR 0048 decision 14).
+CORE_ENTRY_CAS: dict[str, tuple[str, str]] = {
+    "qdrant.collections": ("rag", "qdrant-mcp-tls"),
+}
 
 MAX_REGISTRY_BYTES = 1 << 20
 MAX_CA_BYTES = 64 * 1024
@@ -416,13 +430,43 @@ def _core_declarations(config_dir: Path, repo_root: Path) -> list[dict]:
     return found
 
 
-def _https_service(section: dict) -> str | None:
-    """The endpoint service of a contract-1 declaration served over https."""
-    endpoint = section.get("endpoint")
-    if not isinstance(endpoint, dict) or endpoint.get("scheme") != "https":
+def _me_entry(section: dict, manifest: dict) -> dict | None:
+    """The `exposes` entry of kind `me` that a contract-2 declaration names (`exposes:` of
+    the declaration is its id); None when the add-on has no such entry. An entry of another
+    kind is never taken for it."""
+    named = section.get("exposes")
+    entries = manifest.get("exposes")
+    for entry in entries if isinstance(entries, list) else ():
+        if isinstance(entry, dict) and entry.get("kind") == "me" and entry.get("id") == named:
+            return entry
+    return None
+
+
+def _https_service(section: dict, manifest: dict | None = None) -> str | None:
+    """The service behind the personal area of an add-on that is served over https.
+
+    Contract 1: the `endpoint` of the declaration. Contract 2: the `address` of the
+    `exposes` entry of kind `me` it names, from nowhere else (ADR 0044): an `endpoint` in a
+    contract-2 declaration is ignored, as the contract ignores it. The scheme must be
+    `https`; an address without one is plain http."""
+    if section.get("api") == 2:
+        entry = _me_entry(section, manifest or {})
+        where = entry.get("address") if entry is not None else None
+    else:
+        where = section.get("endpoint")
+    if not isinstance(where, dict) or where.get("scheme") != "https":
         return None
-    service = endpoint.get("service")
+    service = where.get("service")
     return service if isinstance(service, str) and _SERVICE_RE.match(service) else None
+
+
+def _pki_names(manifest: dict) -> set[str]:
+    """The services the add-on's `pki:` block asks the platform PKI certificates for."""
+    block = manifest.get("pki")
+    services = block.get("services") if isinstance(block, dict) else None
+    if not isinstance(services, list):
+        return set()
+    return {s["name"] for s in services if isinstance(s, dict) and isinstance(s.get("name"), str)}
 
 
 def _module_ca(config_dir: Path, module: str, service: str) -> bytes | None:
@@ -490,10 +534,24 @@ def registry(config_dir: Path, repo_root: Path) -> tuple[dict, dict[str, bytes]]
             logger.warning("personal settings of %s left out: %s", name, reason)
             continue
         modules.append(section)
-        service = _https_service(section)
+        service = _https_service(section, manifest)
         ca = _module_ca(config_dir, name, service) if service else None
         if ca is not None:
             cas[f"{name}.pem"] = ca
+        elif service and service not in _pki_names(manifest):
+            # Not for a certificate that is only not issued yet (the first render of an
+            # add-on runs before the PKI does): Me would refuse a module nothing certifies.
+            logger.warning(
+                "personal settings of %s: its personal area is served over https by %s, "
+                "but the add-on's pki: block asks for no certificate of that service; "
+                "Mein Bereich has no CA to trust for it",
+                name, service,
+            )
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for entry, (profile, service) in sorted(CORE_ENTRY_CAS.items()):
+        ca = _module_ca(config_dir, "core", service) if profile in profiles else None
+        if ca is not None:
+            cas[f"{entry}.pem"] = ca
     modules.sort(key=lambda m: m["module"])
     return {"registry": REGISTRY_FORMAT, "modules": modules}, cas
 

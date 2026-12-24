@@ -343,6 +343,8 @@ _post_restore_hint() {
 # shellcheck disable=SC2034  # POST_RESTORE_STATUS is read by restore (backup.sh)
 _post_restore_before_modules() {
     local insecure="${1:-0}" since
+    # A restore that stopped on the way, or one with --no-restart (lib/sh/backup.sh).
+    [ ! -f "$CONFIG_DIR/startgate-rewind.pending" ] || _startgate_rewind_pending 0 || return 3
     since="$(_post_restore_pending)" || return 0
     POST_RESTORE_STATUS="failed"
     info "A restore left post-restore pending; running it before any module starts..."
@@ -418,6 +420,11 @@ cmd_start() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    # Left by a restore that was cut off before it merged the held add-on names.
+    if [ -f "$CONFIG_DIR/state/names-restore/names-tombstones.json" ]; then
+        py_cli names-restore-merge \
+            || warn "Names held by uninstalled add-ons are not merged yet; see above."
+    fi
 
     local mode
     mode="$(_topology_mode)" || exit 3
@@ -479,6 +486,7 @@ cmd_start() {
     # Without --profiles, `up` below takes an exported COMPOSE_PROFILES over the env file,
     # as Compose does; the certificates follow the same profiles.
     _audit_source_certs "${profiles:-${COMPOSE_PROFILES:-}}"
+    _require_readable_service_files "${profiles:-${COMPOSE_PROFILES:-}}"
 
     # The native LocalAI of an Apple Silicon Mac (LOCALAI_RUNTIME=native): its binary and
     # start script, before `up` so a failed download is reported before the stack moves.
@@ -608,7 +616,11 @@ cmd_start() {
     # command ends non-zero with the cause and the retry command instead of the success
     # line. The proxy hosts of npm-provision grant nothing; a failure there stays a warning.
     local -a failed_steps=()
-    if ! py_cli npm-provision; then
+    local -a npm_flags=()
+    # A partial start that does not name nginx touches the proxy only when this
+    # installation's own proxy manager runs.
+    [ -n "$profiles" ] && npm_flags+=(--profiles="$profiles")
+    if ! py_cli npm-provision ${npm_flags[@]+"${npm_flags[@]}"}; then
         warn "NPM proxy-host provisioning failed. Once the stack is healthy, run 'papaia-ctl npm-provision' to retry."
     fi
 
@@ -669,8 +681,12 @@ cmd_start() {
             fi
         fi
     fi
+    # An add-on that did not start is the one failure that leaves the core as `start` meant
+    # it: the exit status says so (4, below) as long as no other step failed.
+    local addons_not_started=""
     if [ "${#failed_addons[@]}" -gt 0 ]; then
-        failed_steps+=("Add-on(s) not started: ${failed_addons[*]}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each.")
+        addons_not_started="${failed_addons[*]}"
+        failed_steps+=("Add-on(s) not started: ${addons_not_started}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each (or upgrade the add-on to a version that starts).")
     fi
 
     # papaia-ctl's own audit rows (this start's included) to papaia-audit, once it answers
@@ -682,6 +698,12 @@ cmd_start() {
         for step_error in ${failed_steps[@]+"${failed_steps[@]}"}; do
             error "$step_error"
         done
+        # Exit status 4: the core runs and only add-ons did not start. `upgrade` goes on
+        # with a warning (docs/troubleshooting.md); every other failed step is 3.
+        if [ -n "$addons_not_started" ] && [ "${#failed_steps[@]}" -eq 1 ]; then
+            error "start ended without the add-on(s) above: the core runs."
+            return 4
+        fi
         error "start did not complete: the containers run, but the step(s) above failed."
         return 3
     fi
@@ -755,12 +777,17 @@ _model_keys_sync() {
             MODEL_KEY_CHANGED_CORE=*) core_changed+=" ${line#MODEL_KEY_CHANGED_CORE=}" ;;
         esac
     done <<< "$out"
-    # A core module (the workplace): its services are recreated so they read the new key.
+    # A core module (the workplace, the search server, the ingester): its services are
+    # recreated so they read the new key. The sync writes the key into the configuration
+    # bundle, and Compose reads the checkout copy the start materialised before `up`: copy
+    # the bundle again first, or the services come back with the old key (the master key
+    # of an installation up to 1.14, none on a first start).
     if [ -n "$core_changed" ]; then
         info "  new model key for core service(s):${core_changed}; starting them again"
         _core_compose_args "$addons"
         # shellcheck disable=SC2086  # the service names are single words
-        if ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
+        if ! py_cli materialize-core \
+            || ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
                 up -d --no-deps --force-recreate $core_changed; then
             error "Core service(s)${core_changed} not started again with the new model key."
             MODEL_KEYS_NOT_RESTARTED+="${core_changed}"
@@ -994,6 +1021,23 @@ cmd_catalog_render() {
     py_cli catalog-render
 }
 
+# papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
+# catalog again (after a source was added or changed in papaia-manager); nothing restarts.
+cmd_rag_egress() {
+    local config_dir="$DEFAULT_CONFIG_DIR"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for rag egress: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    py_cli rag-egress
+}
+
 # papaia-ctl catalog ceiling list|request|approve|revoke: the operator's ceilings for the
 # data class of a catalog entry (lib/class_ceiling.py). A ceiling only lowers a declared
 # class; another host account than the one that requested it confirms it, and the next
@@ -1156,11 +1200,21 @@ _person_run() {
         [ -n "$line" ] || break
         IFS=$'\t' read -r -a parts <<< "$line"
         addon_name="${parts[0]}"
-        addon_path="$(_addon_path "$addon_name")" || exit 2
-        info "  addon $addon_name: ${parts[$((${#parts[@]} - 1))]}"
         status=0
-        (umask 077 && _addon_compose run "$addon_name" "$addon_path" --rm -T \
-            "${parts[@]:1}" < /dev/null > "$work/step.out") || status=$?
+        if [ "$addon_name" = "core:work" ]; then
+            # The workplace is a core service (lib/person.py): the core's compose files, and
+            # nothing that runs is started or recreated for it.
+            info "  workplace: ${parts[$((${#parts[@]} - 1))]}"
+            _core_compose_args 0
+            (umask 077 && docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
+                run --rm -T --no-deps "${parts[@]:1}" < /dev/null > "$work/step.out") \
+                || status=$?
+        else
+            addon_path="$(_addon_path "$addon_name")" || exit 2
+            info "  addon $addon_name: ${parts[$((${#parts[@]} - 1))]}"
+            (umask 077 && _addon_compose run "$addon_name" "$addon_path" --rm -T \
+                "${parts[@]:1}" < /dev/null > "$work/step.out") || status=$?
+        fi
         code=(--exit-code="$status")
     done
     py_cli person-finish --work="$work" || rc=$?
@@ -1340,6 +1394,14 @@ _audit_source_certs() {
     fi
 }
 
+# A service whose key belongs to another user restarts without end; only root can hand the
+# files over (lib/service_files.py). Refuse before anything starts, naming the command.
+_require_readable_service_files() {
+    local -a flags=()
+    [ -n "$1" ] && flags+=(--profiles="$1")
+    py_cli service-files-check ${flags[@]+"${flags[@]}"} || exit 2
+}
+
 # --node belongs to a distributed installation; on one host it is a mistake worth naming.
 _require_no_node() {
     if [ -n "$1" ]; then
@@ -1369,6 +1431,7 @@ _start_distributed() {
     # cluster-start below takes --profiles or the installation's `.env` and never an exported
     # COMPOSE_PROFILES (cluster.load), so the certificates follow the same two and no more.
     _audit_source_certs "$profiles"
+    _require_readable_service_files "$profiles"
     # Every pin of the tree (the nodes start their own services) and the active add-ons,
     # each add-on with its own list.
     local verified=0
@@ -1383,6 +1446,10 @@ _start_distributed() {
     [ -n "$profiles" ] && extra+=(--profiles="$profiles")
     [ "$addons" -eq 1 ] && extra+=(--addons)
     py_cli cluster-start ${extra[@]+"${extra[@]}"} || exit $?
+    # The rows the steps above wrote on other nodes (the role sync, the proxy hosts) and
+    # the controller's own to papaia-audit once it answers (lib/audit_nodes.py). Rows that
+    # do not go now wait; `doctor audit_outbox` of the node warns.
+    py_cli audit-deliver --wait=60 --quiet || true
     # The realm's signing keys for papaia-audit's read API (service/token-keys.json) on the
     # controller, where papaia-audit runs, from the realm's public address: the controller
     # does not reach Keycloak's admin port on another node. Only when this start took in
@@ -1655,6 +1722,12 @@ cmd_uninstall() {
             info "Removing the addon networks the core was attached to..."
             _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
         fi
+    fi
+
+    # A timer of 'checks timer enable' would keep running without its configuration.
+    if compgen -G '/etc/systemd/system/papaia-checks-*.service' >/dev/null \
+        && [ -f "$CONFIG_DIR/.env" ]; then
+        py_cli checks --action=uninstall || warn "The check timer could not be looked at."
     fi
 
     if [ -d "$CONFIG_DIR" ]; then

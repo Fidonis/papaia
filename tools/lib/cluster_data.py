@@ -42,6 +42,7 @@ import yaml
 
 from . import (
     addon_core_env,
+    addon_forget,
     backup,
     backup_crypt,
     common,
@@ -597,8 +598,17 @@ def run_restore(
         configdir = next((a for a in artifacts if a.kind == "configdir"), None)
         if configdir is not None:
             _say(f"  config dir {cluster.config_dir}")
-            if not _restore_config_dir(cluster, snapshot, configdir.archive):
-                raise ClusterError("the configuration directory could not be restored")
+            # Names uninstalled add-ons hold outlive the replacement (lib/addon_forget.py).
+            held = addon_forget.held_before_restore(cluster.config_dir)
+            try:
+                if not _restore_config_dir(cluster, snapshot, configdir.archive):
+                    raise ClusterError("the configuration directory could not be restored")
+            finally:
+                # Also after a failure: the directory may be wiped already.
+                try:
+                    addon_forget.merge_after_restore(cluster.config_dir, held)
+                except addon_forget.RESTORE_ERRORS as exc:
+                    _say(f"WARNING: held add-on names are not merged: {exc}")
             # What a gateway loaded is on the node, not in a restored record: a link file
             # that changed since the backup must still get a restart.
             nodes.forget_gateway_restarts(cluster.config_dir)

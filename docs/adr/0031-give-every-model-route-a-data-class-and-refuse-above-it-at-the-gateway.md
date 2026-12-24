@@ -334,3 +334,152 @@ decision with a reason, and the test shows the next one in review before it ship
   this amendment: each needs declared needs and classes like a module, and the reranker
   needs a route the class guard does not judge yet; each is a change with a proof of its
   own. Until then they are named here.
+
+## Amendment 2 (2026-12-18): module keys for the search server and the ingester of `rag`
+
+The text above and amendment 1 stand unchanged; this amendment takes two settings off the
+list of amendment 1.
+
+**Context.** Amendment 1 named `QDRANT_MCP_EMBEDDING_API_KEY` and `QI_EMBEDDING_API_KEY` of
+`ai/rag` as uses of the master key: the search server `qdrant-mcp` and the ingester
+`qdrant-ingest` had no key of their own, so the class guard judged none of their embeddings.
+Both embed with the model each collection names, so their needs are not a fixed list of
+aliases: a collection may name any embedding route of the gateway.
+
+**Decision.**
+
+- The two servers are core modules with module keys of their own, made like the key of the
+  workplace (`CORE_MODULES` in `tools/lib/model_gateway.py`): `papaia-rag-search` writes
+  `QDRANT_MCP_EMBEDDING_API_KEY`, `papaia-rag-ingest` writes `QI_EMBEDDING_API_KEY`, both in
+  `ai/rag/.env`. Each key has the route allowlist of a module key and is replaced like any
+  module key when its needs change; `start` starts the service again with the new key.
+- Their needs follow the rendered gateway configuration (`ROUTE_NEEDS`): every model name that
+  serves embeddings (`papaia-embed`, a LocalAI model with `embeddings: true`, an entry with
+  `model_info.mode: embedding` or `model_info.papaia_features` naming `embeddings`). A model
+  added in LiteLLM's admin interface is not on the key. Without such a route the key is not
+  made, and the setting stays empty.
+- Each need declares `internal`, the default class of a collection. The pinned images send no
+  `x-papaia-data-class`, so the class guard judges every request at the declared class; a
+  declaration above the default route class would refuse every embedding of a fresh
+  installation. One exception follows the pinned release: from qdrant-mcp-rbac 0.7.0 on, the
+  search server's need of its personal model `papaia-embed` declares at least `personal`
+  ([ADR 0048](0048-separate-the-rag-system-by-network-key-and-route-class.md) decision 8). The declaration rises to `professional_secret` together with the images that
+  name the class of each collection per request (Fidonis/papaia#864). Until then a route below
+  `internal` (a hosted route at `public`) refuses the servers' embeddings, and a collection
+  above `internal` is embedded on a route the operator raised, judged as `internal`.
+- `setup` no longer copies the master key into either setting (`secrets.SECRET_ALIASES`). A
+  value the gateway did not make for the module (the master key of an earlier release, a value
+  a setup generated) is taken out of the `.env` by the next `papaia-ctl start` before the key
+  is made, never revoked in the module's name, and the service is started again.
+- `papaia-ctl doctor rag` warns while either setting still holds the master key.
+
+**Consequences.** The master key has the uses of amendment 1 less these two settings. The
+servers' embeddings are judged and refused like those of any module (403 `class_exceeded`,
+one audit row each); the servers report the refusal of a query or a document as an embedding
+error.
+
+## Amendment 3 (2026-12-22): plain http to a declared inference host in the LAN
+
+The text above and amendments 1 and 2 stand unchanged; this amendment adds one kind of route
+and its class ceiling (Fidonis/papaia#916).
+
+**Context.** Since 1.15 the RAG servers embed only with routes of the rendered gateway
+configuration (amendment 2, Fidonis/papaia#915), and a model server outside the stack is a
+route only when the operator declares it in `PAPAIA_MODEL_TRUSTED_ENDPOINTS` and the overlay
+addresses it. That declaration took `https` only, because `papaia-egress` only tunnelled
+`CONNECT`. An installation of 1.14 that connected an embedding server in the LAN without TLS
+in LiteLLM's admin interface had no way to keep its collections after the upgrade. Its
+choices were to put the server behind TLS or to lose the collections.
+
+**Decision.**
+
+1. `PAPAIA_MODEL_TRUSTED_ENDPOINTS` also takes `http://address[:port]` (port 80 by default),
+   and only for an IP address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or
+   `fc00::/7`; an IPv4-mapped IPv6 address is refused, as `papaia-egress` never reaches
+   one. A host name is
+   refused for `http`: at render time nothing shows that it resolves, then and later, to a
+   private address, and `papaia-egress` resolves it only when it connects. Link-local,
+   loopback and every other address stay refused, link-local because `papaia-egress` never
+   reaches it. The scheme is part of the declaration: an overlay entry is a route only with
+   the declared scheme, host and port, and one address and port cannot be declared with both
+   schemes. Everything else keeps requiring `https` as before.
+2. The render marks such an entry `model_info.plain_http: true` (a mark from any layer is
+   dropped first, as `test_backend` is) and caps its class at `internal`. A higher class from
+   the overlay or `PAPAIA_MODEL_MAX_CLASS` is lowered with a report, not refused, as for the
+   hosted test backend; a missing class takes the default and then the cap, so it never ends
+   above `internal`. Aliases and fallbacks that reach the route get the lowest class as
+   before, and the gateway's class guard refuses requests above `internal` on it.
+3. Every render (`papaia-ctl start`, `papaia-ctl render`) warns once per such route that its
+   traffic crosses the LAN unencrypted and that it receives at most `internal`.
+   `papaia-ctl doctor model_endpoints` probes the host over plain http through the exit and
+   reports `warn`, naming the routes; an answer of `papaia-egress` itself counts as a refusal.
+4. The route leaves through `papaia-egress` like an `https` one (row K-20 stays `via: egress`).
+   An HTTP client sends a plain-http request to its proxy in absolute form, which a
+   `CONNECT`-only proxy refuses with `405`. The source `litellm` therefore gets `http` targets,
+   a subset of its allow list, and the proxy forwards a plain-http request of that source to
+   exactly those targets after the same checks as a tunnel: one request per connection, sent
+   on in origin form with `Connection: close`, without `Proxy-*` and hop-by-hop headers and
+   with exactly the bytes of its `Content-Length` (`Transfer-Encoding` is refused); the
+   response goes back with `Connection: close` and the connection ends. Such a request never
+   goes through a corporate proxy (`plain_http_upstream`). Every other source still gets `405`
+   for anything but `CONNECT`. The `http` field is written only while such a route exists.
+5. A redirect of a plain-http target is not passed on: the proxy answers `502` and writes a
+   `denied` audit row (`redirect_refused`). LiteLLM follows a redirect of a model server with
+   the whole request body, also to a name it reaches without the proxy, and a plain-http
+   response can be written by anyone on the way.
+
+**Alternatives considered.**
+
+- *TLS in front of the server only* (reverse proxy with a company certificate). Stays the
+  recommendation and the only way above `internal`, but leaves an installation without such
+  a proxy no way through the upgrade.
+- *`NO_PROXY` for the address*, so that LiteLLM connects directly over `papaia-net`. Rejected:
+  it bypasses the protected hosts, the allow list and the audit of the exit, and contradicts
+  the communication matrix, where K-20 goes through the exit and direct routes are limited to
+  K-12, K-14 and K-15.
+- *Host names for `http`*. Rejected for now: the private address of a name cannot be shown at
+  render time.
+- *Refusing a class above `internal` instead of capping it.* Rejected for consistency with the
+  hosted test backend, and because an overlay that uses `PAPAIA_MODEL_MAX_CLASS` for local
+  routes would otherwise stop the render for a declared http route without a class of its own.
+
+**Consequences.** Requests and answers of such a route, prompts and embedded text included,
+cross the LAN in plain text, and `papaia-egress` sees them (it logs host and port only, as for
+every decision). Collections above `internal` cannot embed with such a route; they need the
+server behind TLS and an `https` declaration. The forwarding is new code in the image of
+`papaia-egress`: an installation whose exit still runs an image without it refuses the whole
+configuration of the exit while a plain-http route is rendered (it does not know the `http`
+field and fails closed), so the route needs the `papaia-egress` image of this release.
+
+## Amendment 4 (2026-12-23): a request does not choose its own route
+
+The text above and amendments 1 to 3 stand unchanged; this amendment states where the route
+of a request comes from.
+
+**Context.** The class of a route is derived from the model name and from the fallbacks of
+`router_settings` and `litellm_settings`. Routing is therefore configured there and nowhere
+else: neither by the caller of a request nor by the parameters of a model.
+
+**Decision.**
+
+1. The class guard refuses a request of any key but the master key whose body names a
+   routing field, with `400 routing_field_refused` and one audit row: `fallbacks`,
+   `context_window_fallbacks`, `content_policy_fallbacks`, `context_window_fallback_dict`,
+   `silent_model`, `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`,
+   `custom_llm_provider`, `specific_deployment`. The value does not matter. The guard reads
+   the names of the fields of the body as the caller sent it (`proxy_server_request.body`),
+   not the request LiteLLM has completed with the router settings of a key or team; a
+   judged call without that body is refused.
+2. The render refuses `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`,
+   `context_window_fallback_dict` and `silent_model` in the `litellm_params` of a model, a
+   `model` starting with `auto_router/` and `router_settings.default_litellm_params`, from
+   every layer. Fallbacks between models of
+   `model_list` stay in `router_settings` and `litellm_settings`, where the class of a route
+   counts them.
+
+**Consequences.** A client that sends one of these fields with a virtual key is refused; no
+module of the platform does. An overlay or a fragment with one of these settings stops the
+render and has to be changed. What is set while the gateway runs and kept in LiteLLM's
+database (router settings of the admin interface or `/config/update`, of a key or team,
+models registered there) stays outside both checks, as a registered model stays outside the
+render.

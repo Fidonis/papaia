@@ -16,18 +16,6 @@ mcpServers:
     # handling timeout per retry cycle.
     startup: false
 
-  QdrantIngest:
-    title: 'Qdrant Ingest'
-    description: 'Inspect and trigger the document ingestion jobs feeding your Qdrant collections.'
-    type: streamable-http
-    url: http://qdrant-ingest:8300/mcp
-    headers:
-      Authorization: "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
-    # Lazy init for the same reason as above. qdrant-ingest additionally requires
-    # the qdrant-ingest-operator realm role in the token.
-    startup: false
-
 mcpSettings:
   allowedDomains:
     - "http://qdrant-mcp:8000"
-    - "http://qdrant-ingest:8300"

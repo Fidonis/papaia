@@ -21,6 +21,8 @@ carries the realm hardening of the security profile (realm_hardening).
 
 from __future__ import annotations
 
+import copy
+import functools
 import hashlib
 import json
 import logging
@@ -31,7 +33,7 @@ import shutil
 import stat
 import sys
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 import yaml
@@ -41,6 +43,7 @@ from . import (
     chat_optin,
     chat_relay,
     chat_servers,
+    chat_tools,
     common,
     delegation_lifetime,
     deployment,
@@ -56,6 +59,8 @@ from . import (
     me_profile,
     model_gateway,
     model_routes,
+    name_layers,
+    rag_chat,
     realm_hardening,
     replay_access,
     service_account_keys,
@@ -224,6 +229,12 @@ def _localai_models(
         }
         if model.get("embeddings") is True:
             entry["model_info"] = {"mode": "embedding"}
+        elif model.get("reranking") is True:
+            # LocalAI answers `/v1/rerank` in the request and answer shape of LiteLLM's
+            # `hosted_vllm` rerank (`{api_base}/rerank`), a provider whose only endpoint
+            # is api_base, so the route stays local (lib/hosted_model.py).
+            entry["litellm_params"]["model"] = f"hosted_vllm/{name}"
+            entry["model_info"] = {"mode": "rerank"}
         entries.append(entry)
     return sorted(entries, key=lambda e: e["model_name"])
 
@@ -303,6 +314,50 @@ def unreadable_paths(config_dir: Path) -> list[str]:
     return found
 
 
+def ensure_names_folder(config_dir: Path) -> None:
+    """The folder of the installation register, which papaia-connect mounts: made before
+    Compose would create it as root. A link in its place would mount whatever it points
+    to. Where a root run takes no state file (a linked or group-writable configuration
+    directory), the folder is made by `_open_names_folder`."""
+    from . import config_owner  # POSIX only
+
+    folder = name_layers.installation_register_path(config_dir).parent
+    if folder.is_symlink():
+        raise RenderError(f"names of installed add-ons: {folder} is a link; remove it")
+    try:
+        name_layers.ensure_shared_folder(config_dir)
+    except (name_layers.StateError, OSError) as exc:
+        if not config_owner.refused_for_root(config_dir, "security"):
+            raise RenderError(f"names of installed add-ons: {exc}") from exc
+        try:
+            _open_names_folder(Path(config_dir), folder)
+        except (OSError, config_owner.OwnerError) as failed:
+            raise RenderError(f"names of installed add-ons: {failed}") from failed
+
+
+def _open_names_folder(config_dir: Path, folder: Path) -> None:
+    """The folder of the installation register for a root run where the group may write:
+    every folder is opened below its parent, never through a link, a missing one is handed
+    to the owner of the configuration directory (lib/config_owner.py), and only the folder
+    of the register is made readable for the service that mounts it."""
+    from . import config_owner  # POSIX only
+
+    # The configuration directory is the one the command was given, linked or not.
+    path = config_dir.resolve()
+    fd = os.open(path, config_owner.DIR_FLAGS)
+    try:
+        owner = config_owner.owner_of(os.fstat(fd))
+        for part in folder.relative_to(config_dir).parts:
+            path = path / part
+            below = config_owner.open_folder(fd, part, owner, path, create=True)
+            os.close(fd)
+            fd = below
+            config_owner.check_folder(fd, (0, owner[0]), path, private=False)
+        os.fchmod(fd, 0o755)
+    finally:
+        os.close(fd)
+
+
 def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
@@ -341,6 +396,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
         raise RenderError(f"model gateway: {exc}") from exc
 
     render_litellm_config_label(config_dir)
+    render_librechat_config_label(config_dir)
     render_librechat_addon_content(config_dir, repo_root)
     for warning in render_docker_gate_projects(config_dir, repo_root):
         logger.warning("%s", warning)
@@ -395,6 +451,8 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_me_mail(config_dir, repo_root)
 
     profiles = _active_profiles(config_dir)
+    if "connect" in profiles:
+        ensure_names_folder(config_dir)
     # The knowledge map is a generated artifact like the baked realm, not a
     # merge target; it is rendered only while its profile is active so a lean
     # installation's output stays byte-identical.
@@ -442,6 +500,14 @@ def render(config_dir: Path, repo_root: Path) -> None:
         addon_azp.render(config_dir, repo_root)
     except (addon_azp.rs.RealmSyncError, OSError) as exc:
         raise RenderError(f"add-on azp allow lists: {exc}") from exc
+    # The list of the accounts that may list the persons of their module: the folder
+    # papaia-people mounts and, until the realm sync writes it, an empty list.
+    from . import people_members  # it imports realm_sync, like me_area
+
+    try:
+        people_members.render(config_dir, _active_profiles(config_dir))
+    except (addon_azp.rs.RealmSyncError, OSError) as exc:
+        raise RenderError(f"module members: {exc}") from exc
 
 
 LIFECYCLE_ACCOUNT = "svc-papaia-lifecycle"
@@ -826,7 +892,9 @@ _QuotedStrings.add_representer(
 
 def _dump_override(override: dict) -> str:
     """A generated Compose override whose labels carry a hash or a random value."""
-    return yaml.dump(override, Dumper=_QuotedStrings, sort_keys=False, default_flow_style=False)
+    return common.with_generated_marker(
+        yaml.dump(override, Dumper=_QuotedStrings, sort_keys=False, default_flow_style=False)
+    )
 
 
 # LiteLLM reads its configuration, a bind mount, only when it starts, and a changed file
@@ -835,6 +903,31 @@ def _dump_override(override: dict) -> str:
 # LocalAI model line activated, an edit of the LiteLLM overlay) and leaves it running
 # otherwise.
 LITELLM_CONFIG_OVERRIDE = "overrides/docker-compose.litellm-config.override.yml"
+
+
+# LibreChat reads librechat.yaml only at its start, and a running container keeps the file it
+# mounted. The hash label recreates it at the next `start` when the rendered file changed (an
+# overlay edit, the tools of chat.default_tools) and leaves it running otherwise.
+LIBRECHAT_CONFIG_OVERRIDE = "overrides/docker-compose.librechat-config.override.yml"
+
+
+def render_librechat_config_label(config_dir: Path) -> None:
+    """Write the override that labels `librechat` with a hash of its rendered configuration,
+    or remove it while there is no rendered configuration."""
+    override_path = config_dir / LIBRECHAT_CONFIG_OVERRIDE
+    try:
+        content = (config_dir / LIBRECHAT_CONFIG).read_bytes()
+    except FileNotFoundError:
+        override_path.unlink(missing_ok=True)
+        return
+    override = {
+        "services": {
+            "librechat": {
+                "labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}
+            }
+        }
+    }
+    common.atomic_write(override_path, _dump_override(override))
 
 
 def render_litellm_config_label(config_dir: Path) -> None:
@@ -1021,6 +1114,26 @@ def render_librechat_addon_content(config_dir: Path, repo_root: Path) -> list[st
     return warnings
 
 
+def librechat_addon_override_for(
+    config_dir: Path, host_config_dir: str
+) -> tuple[str, list[str]] | None:
+    """The override of the add-ons' LibreChat content for a host whose config directory is
+    `host_config_dir`, and the content directories it mounts there, relative to a config
+    directory; None without add-on content (lib/topology.py)."""
+    path = config_dir / LIBRECHAT_ADDON_OVERRIDE
+    if not path.is_file():
+        return None
+    override = yaml.safe_load(path.read_text(encoding="utf-8"))
+    content: list[str] = []
+    for mount in override["services"]["librechat"]["volumes"]:
+        # The mount target names the directory: `source` is spelled as the render's
+        # --config-dir was, which need not be how this run spells it.
+        rel = f"ai/librechat/{PurePosixPath(mount['target']).name}"
+        mount["source"] = f"{host_config_dir}/{rel}"
+        content.append(rel)
+    return _dump_override(override), content
+
+
 def _parse_structured(suffix: str, text: str, label: str):
     """Parse one layer. A layer that does not parse is a RenderError that names it (`label`)
     and, when the parser says, the line -- not a traceback: `start` renders before it brings
@@ -1127,18 +1240,58 @@ def _merge_layer(merged, layer, label: str):
     return _deep_merge(merged, layer)
 
 
+def _chat_route_class(
+    repo_root: Path, config_dir: Path, active_addons: list[dict], librechat: object
+) -> str:
+    """The route class the chat hands to the RAG search server (lib/rag_chat.py): the lowest
+    class of the gateway configuration this render writes, `public` when it has none or
+    cannot be rendered (its own render then reports why)."""
+    return rag_chat.chat_route_class(
+        librechat, _gateway_config(repo_root, config_dir, active_addons)
+    )
+
+
+def _gateway_config(
+    repo_root: Path, config_dir: Path, active_addons: list[dict]
+) -> object | None:
+    """The gateway configuration this render writes, for a render step that needs its
+    routes before the file is written; None without the gateway or when it cannot be
+    rendered."""
+    if not model_routes.gateway_on(config_dir):
+        return None
+    try:
+        text = _effective_text(LITELLM_CONFIG, repo_root, config_dir, active_addons, quiet=True)
+        return yaml.safe_load(text) if text else None
+    except (RenderError, yaml.YAMLError):
+        return None
+
+
+def _gateway_routes(
+    repo_root: Path, config_dir: Path, active_addons: list[dict]
+) -> dict[str, str]:
+    """Model name -> class of the gateway configuration this render writes."""
+    try:
+        return model_routes.routes_of(_gateway_config(repo_root, config_dir, active_addons) or {})
+    except model_routes.ModelRoutesError:
+        return {}
+
+
 def _effective_text(
     rel_path: str,
     repo_root: Path,
     config_dir: Path,
     active_addons: list[dict],
     overlay_text=_ON_DISK,
+    *,
+    quiet: bool = False,
 ) -> str | None:
     """What `rel_path` renders to, or None when the repository has no such file.
 
     `overlay_text` stands in for the overlay: the default reads it from disk, as `render`
     does, a string is used as if the file held it, and None means there is no overlay.
-    Shared by `render` and `preview`, so a preview cannot drift from what a render writes."""
+    Shared by `render` and `preview`, so a preview cannot drift from what a render writes.
+    `quiet` leaves the warnings out, for a second look at a file the render reports on its
+    own (the gateway configuration, which the chat's route class is taken from)."""
     base_path = repo_root / "src" / rel_path
     if not base_path.is_file():
         return None  # missing-source: mirrors sync-config.sh's [missing-source] skip
@@ -1158,10 +1311,21 @@ def _effective_text(
                 layer = _load_structured(overlay_path, overlay_label)
         elif overlay_text is not None:
             layer = _parse_structured(base_path.suffix, overlay_text, overlay_label)
+        computed: str | None = None
         if rel_path == LIBRECHAT_CONFIG:
             generated_chat = _chat_layer(config_dir, repo_root)
             if generated_chat:
                 merged = _merge_layer(merged, generated_chat, "platform catalog (generated)")
+            if rag_chat.server_entry(merged) is not None:
+                # The route class of the chat for the RAG search server, below the overlay so
+                # the operator can set it; judged on the endpoints the overlay leaves.
+                whole = copy.deepcopy(merged)
+                if layer is not None:
+                    whole = _merge_layer(whole, copy.deepcopy(layer), overlay_label)
+                computed = _chat_route_class(repo_root, config_dir, active_addons, whole)
+                merged = _merge_layer(
+                    merged, rag_chat.header_layer(computed), "route class of the chat (generated)"
+                )
         if rel_path == LITELLM_CONFIG:
             generated = _localai_models(repo_root, config_dir, active_addons)
             if generated is not None:
@@ -1173,7 +1337,10 @@ def _effective_text(
             # Only the overlay sets the data class of a route: an add-on or a profile
             # cannot raise it (ADR 0031).
             for report in model_routes.drop_layer_classes(merged):
-                logger.warning("%s", report)
+                if not quiet:
+                    logger.warning("%s", report)
+            # Only an entry the overlay adds may address a declared inference host.
+            below = hosted_model.layer_entries(merged)
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
@@ -1181,6 +1348,33 @@ def _effective_text(
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))
+            if rag_chat.server_entry(merged) is not None:
+                try:
+                    rendered = rag_chat.check_rendered(merged)
+                except rag_chat.RagChatError as exc:
+                    raise RenderError(f"{rel_path}: {exc}") from exc
+                if computed is None:  # the overlay alone defines the server
+                    computed = _chat_route_class(repo_root, config_dir, active_addons, merged)
+                if rag_chat.raised_by_overlay(rendered, computed) and not quiet:
+                    logger.warning(
+                        "%s: the overlay sets %s of the MCP server %s to %s, above %s, the "
+                        "lowest route class of the chat's models: the search server returns "
+                        "collections up to %s to every model the chat offers (docs/rag.md)",
+                        rel_path, rag_chat.HEADER, rag_chat.SERVER, rendered, computed, rendered,
+                    )
+            # What a new chat starts with (installation settings chat.default_tools and
+            # chat.default_mcp_servers, the servers only where the model's class allows).
+            try:
+                merged = chat_tools.apply(merged, chat_tools.for_specs(config_dir))
+                merged = chat_tools.apply_servers(
+                    merged, config_dir, repo_root,
+                    functools.partial(_gateway_routes, repo_root, config_dir, active_addons),
+                )
+                notice = chat_tools.web_search_notice(config_dir)
+                if notice and chat_tools.has_specs(merged) and not quiet:
+                    logger.warning("%s", notice)
+            except chat_tools.ChatToolsError as exc:
+                raise RenderError(str(exc)) from exc
         if rel_path == LITELLM_CONFIG:
             # The aliases map onto the named default models of every layer; the settings
             # that keep contents out of the gateway hold whichever layer touched them.
@@ -1191,12 +1385,16 @@ def _effective_text(
             except model_gateway.ModelGatewayError as exc:
                 raise RenderError(str(exc)) from exc
             for warning in warnings:
-                logger.warning("%s", warning)
+                if not quiet:
+                    logger.warning("%s", warning)
             # Every layer is in: a route outside the stack is refused here whichever
-            # layer brought it, unless the test stack switched the hosted model on.
+            # layer brought it, unless the overlay addresses a declared inference host or
+            # the test stack switched the hosted model on.
             try:
                 names = hosted_model.stack_names(repo_root, config_dir, active_addons)
-                merged = hosted_model.guard(merged, config_dir, names)
+                merged = hosted_model.guard(
+                    merged, config_dir, names, overlay=layer, below=below
+                )
             except hosted_model.HostedModelError as exc:
                 raise RenderError(str(exc)) from exc
             # The data class of every route, after the aliases and the hosted marks.
@@ -1207,7 +1405,8 @@ def _effective_text(
             except model_routes.ModelRoutesError as exc:
                 raise RenderError(f"model gateway: {exc}") from exc
             for report in reports:
-                logger.warning("%s", report)
+                if not quiet:
+                    logger.warning("%s", report)
         return _dump_structured(base_path.suffix, merged)
 
     # Non-structured file: the highest layer present replaces the base

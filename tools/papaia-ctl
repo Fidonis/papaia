@@ -22,7 +22,7 @@
 #                       [--localai-variant=cpu|nvidia-cuda-12|nvidia-cuda-13|intel|hipblas|vulkan|auto]
 #                       [--localai-runtime=container|native]
 #                       [--manager|--no-manager] [--manager-host=URL]
-#                       [--rag|--no-rag] [--qdrant-host=URL]
+#                       [--rag|--no-rag] [--rag-docling|--no-rag-docling] [--qdrant-host=URL]
 #                       [--voice|--no-voice] [--voice-variant=cpu|nvidia|hipblas|auto]
 #                       [--knowledge-map|--no-knowledge-map] [--ca-bundle=FILE]
 #                       [--me-account-url=URL] [--connect|--no-connect]
@@ -49,7 +49,8 @@
 #   papaia-ctl upgrade       [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] [--insecure-images]
 #                            [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] [--accept-unlisted-images=ADDON]
 #                            [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]]
-#                            [--addon-path=NAME=DIR] [--answers=FILE] [--config-dir=PATH] — stages: core, me,
+#                            [--addon-path=NAME=DIR] [--accept-names=NAME=HASH] [--answers=FILE]
+#                            [--config-dir=PATH] — stages: core, me,
 #                            data, studio, flow, assist, finish; rollback key, restore point
 #                            R0 and write lock first (--identity needed with --no-rollback-key)
 #   papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
@@ -109,6 +110,8 @@
 #                            a module wrote for the clients in its client_keys
 #   papaia-ctl catalog render [--config-dir=PATH] — write platform/services.json from
 #                            the exposes declarations (setup, start and addon do it too)
+#   papaia-ctl rag egress    [--config-dir=PATH] — the RAG ingester's allow list at
+#                            papaia-egress follows its job catalog (after a new source)
 #   papaia-ctl catalog ceiling list [--json] [--config-dir=PATH] — the ceilings that lower
 #                            the data class of a catalog entry (the catalog never raises
 #                            a declared class)
@@ -118,13 +121,35 @@
 #                            — a second host account confirms the request
 #   papaia-ctl catalog ceiling revoke --entry=ID [--operation=NAME] [--config-dir=PATH]
 #                            — back to the declared class
+#   The add-on catalogs attached to the installation (not the platform catalog of services
+#   above); exit 4 when a confirmation is missing, -y never confirms names:
+#   papaia-ctl catalog add <url|dir> [--name=NAME] [--ref=REF] [--key=FILE]
+#                            [--token-env=VAR] [--accept=HASH] [--json] [--config-dir=PATH]
+#                            — attach an https or ssh Git repository or a directory
+#   papaia-ctl catalog confirm <name> [--ref=REF] [--key=FILE] [--token-env=VAR]
+#                            [--accept=HASH] [--json] [--config-dir=PATH] — accept a change
+#                            of namespaces, publisher or contact, a new key or ref
+#   papaia-ctl catalog refresh [<name>] [--json] [--config-dir=PATH] — fetch again
+#   papaia-ctl catalog detach <name> [--config-dir=PATH] — refused while add-ons of the
+#                            catalog are installed
+#   papaia-ctl catalog list [--json] [--config-dir=PATH]
 #   papaia-ctl settings show [--json] [--config-dir=PATH] — contact point, brand, four eyes
 #   papaia-ctl settings set  <key> <value> [--config-dir=PATH] — keys: branding.name,
 #                            branding.suffix, branding.logo (a PNG, JPEG or WebP file),
 #                            contact.name, contact.mail, contact.phone, approvals.four_eyes
-#                            (on|off; always on in security profile kritis)
+#                            (on|off; always on in security profile kritis),
+#                            chat.default_tools (webSearch,fileSearch,... or none),
+#                            chat.default_mcp_servers (servers of the chat, or none)
 #   papaia-ctl settings unset <key> [--config-dir=PATH] — branding.name, branding.suffix,
-#                            branding.logo, contact, contact.mail, contact.phone
+#                            branding.logo, contact, contact.mail, contact.phone,
+#                            chat.default_tools, chat.default_mcp_servers
+#   papaia-ctl overlay drift [--json] [--config-dir=PATH] — how far the overlay files and
+#                            the Compose overrides you added are from the standard:
+#                            redundant, overriding, conflicting, additive, orphaned;
+#                            changes nothing
+#   papaia-ctl overlay archive FILE [--redundant-only] [-y] [--config-dir=PATH] — put one of
+#                            those files aside under overlay-archive/ (moved, or written
+#                            without the keys that do nothing); never deletes; asks first
 #   papaia-ctl privacy-pack  [--lang=de] [--out=DIR] [--check] — the data protection package
 #                            docs/de/datenschutz/ from the storage declarations
 #   papaia-ctl privacy-pack  --installation --out=FILE --backup-retention=DAYS
@@ -185,6 +210,12 @@
 #   papaia-ctl certs renew|status — older names of pki renew|status (--ca: pki rotate-ca)
 #   papaia-ctl status        [--json] [--profiles=LIST] [--addons] [--config-dir=PATH]
 #   papaia-ctl doctor        [CHECK...] [--json] [--skip=CHECK[,CHECK]] [--config-dir=PATH]
+#   papaia-ctl checks run    [--json] [--no-mail] [--all] [--config-dir=PATH] — the checks of
+#                            the core and the add-ons that are due (every one with --all);
+#                            mails ALERT_MAIL_TO through the mail relay (docs/alerting.md)
+#   papaia-ctl checks list   [--json] [--config-dir=PATH] — every check and its last result
+#   papaia-ctl checks timer enable|disable|status [--config-dir=PATH] — the systemd timer
+#                            that runs 'checks run' every 5 minutes (enable, disable: root)
 #   papaia-ctl logs          <module|service> [--since=30m|DATE] [--lines=N] [--follow]
 #                            [--config-dir=PATH] — every container of it, merged in time
 #                            order, with the correlation id of each line
@@ -207,7 +238,8 @@
 #   papaia-ctl node renew-link <name> [--config-dir=PATH]
 #   papaia-ctl node sync     <name>|--all [--checkout] [--config-dir=PATH]
 #   papaia-ctl node-shell    the forced command of a node's SSH key; never run by hand
-#   papaia-ctl addon install   <name> --path=PATH [--version=VER] [--node=NAME] [--force]
+#   papaia-ctl addon install   <name> --path=PATH|--catalog=NAME [--version=VER] [--node=NAME]
+#                              [--accept-names=HASH] [--dry-run [--json]] [--force]
 #                              [--insecure-images] [--accept-unlisted-images]
 #                              [--config-dir=PATH]
 #   papaia-ctl addon start     <name> [--force] [--insecure-images] [--config-dir=PATH]
@@ -215,21 +247,28 @@
 #                              [--target-addon-api=N [--target-min-addon-api=M]]
 #                              [--json] [--force] [--config-dir=PATH]
 #   papaia-ctl addon components [<name>] [--json] [--config-dir=PATH]
-#   papaia-ctl addon upgrade   <name> --path=DIR [--dry-run [--json]] [--no-backup] [--no-restart]
-#                              [--answers-file=FILE] [--force]
+#   papaia-ctl addon upgrade   <name> --path=DIR|--catalog=NAME [--dry-run [--json]]
+#                              [--no-backup] [--no-restart] [--answers-file=FILE]
+#                              [--accept-names=HASH] [--force]
 #                              [--insecure-images | --accept-unlisted-images] [-y]
 #                              [--config-dir=PATH]
-#   papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--force]
+#   papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--force]
 #                              [--insecure-images] [-y] [--config-dir=PATH]
 #   papaia-ctl addon list      [--json] [--config-dir=PATH]
 #   papaia-ctl addon stop      <name> [--clean-up] [--config-dir=PATH]
 #   papaia-ctl addon remove    <name> [--force] [--config-dir=PATH]
-#   papaia-ctl addon uninstall <name> [--purge-data] [--force] [--config-dir=PATH]
+#   papaia-ctl addon uninstall <name> [--purge-data] [--delete-roles] [--force] [--config-dir=PATH]
+#   papaia-ctl addon forget    <name> [-y] [--config-dir=PATH] — release the name of an
+#                              uninstalled add-on and remove its settings
 #   papaia-ctl addon run       <name> [<action>] [--json] [--config-dir=PATH]
 #   papaia-ctl addon chat allow  <name> [--approve=AUDIENCE] [--config-dir=PATH] — let the chat
 #                              reach a tool server outside the suite through the chat relay
 #   papaia-ctl addon chat revoke <name> [--config-dir=PATH]
 #   papaia-ctl addon chat list   [--json] [--config-dir=PATH]
+#   papaia-ctl addon members allow  <name> [--approve=ACCOUNT] [--config-dir=PATH] — let an
+#                              add-on list the persons who hold one of its roles (papaia-people)
+#   papaia-ctl addon members revoke <name> [--config-dir=PATH]
+#   papaia-ctl addon members list   [--json] [--config-dir=PATH]
 #   papaia-ctl suite verify  --bom=FILE [--signature=FILE] [--json]
 #                            [--key=FILE | --fingerprint=sha256:HEX]
 #                            [--suite=VERSION] [--scope=delivery|test]
@@ -290,7 +329,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,283p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,322p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -331,8 +370,14 @@ source "$SH_LIB/librechat.sh"
 source "$SH_LIB/secrets.sh"
 # shellcheck source=lib/sh/halt.sh
 source "$SH_LIB/halt.sh"
+# shellcheck source=lib/sh/checks.sh
+source "$SH_LIB/checks.sh"
 # shellcheck source=lib/sh/settings.sh
 source "$SH_LIB/settings.sh"
+# shellcheck source=lib/sh/overlay.sh
+source "$SH_LIB/overlay.sh"
+# shellcheck source=lib/sh/catalog.sh
+source "$SH_LIB/catalog.sh"
 # shellcheck source=lib/sh/audit.sh
 source "$SH_LIB/audit.sh"
 # shellcheck source=lib/sh/pairing.sh
@@ -412,6 +457,7 @@ case "$cmd" in
     keycloak-role-sync) cmd_keycloak_role_sync "$@" ;;
     status)        cmd_status "$@" ;;
     doctor)        cmd_doctor "$@" ;;
+    checks)        cmd_checks "$@" ;;
     logs)          cmd_logs "$@" ;;
     support-bundle) cmd_support_bundle "$@" ;;
     metrics)       cmd_metrics "$@" ;;
@@ -437,9 +483,11 @@ case "$cmd" in
             stop)      cmd_addon_stop "$@" ;;
             remove)    cmd_addon_remove "$@" ;;
             uninstall) cmd_addon_uninstall "$@" ;;
+            forget)    cmd_addon_forget "$@" ;;
             run)       cmd_addon_run "$@" ;;
             chat)      cmd_addon_chat "$@" ;;
-            *) error "Unknown 'addon' subcommand: '${sub:-<none>}'. Valid: install, start, upgrade, rollback, list, check, components, stop, remove, uninstall, run, chat."; exit 2 ;;
+            members)   cmd_addon_members "$@" ;;
+            *) error "Unknown 'addon' subcommand: '${sub:-<none>}'. Valid: install, start, upgrade, rollback, list, check, components, stop, remove, uninstall, forget, run, chat, members."; exit 2 ;;
         esac
         ;;
     realm)
@@ -455,10 +503,19 @@ case "$cmd" in
         case "$sub" in
             render)    cmd_catalog_render "$@" ;;
             ceiling)   cmd_catalog_ceiling "$@" ;;
-            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling."; exit 2 ;;
+            add|confirm|refresh|detach|list) cmd_catalog_attached "$sub" "$@" ;;
+            *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling, add, confirm, refresh, detach, list."; exit 2 ;;
+        esac
+        ;;
+    rag)
+        sub="${1:-}"; shift || true
+        case "$sub" in
+            egress)    cmd_rag_egress "$@" ;;
+            *) error "Unknown 'rag' subcommand: '${sub:-<none>}'. Valid: egress."; exit 2 ;;
         esac
         ;;
     settings)      cmd_settings "$@" ;;
+    overlay)       cmd_overlay "$@" ;;
     privacy-pack)  cmd_privacy_pack "$@" ;;
     person)        cmd_person "$@" ;;
     service-account) cmd_service_account "$@" ;;

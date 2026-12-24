@@ -37,12 +37,16 @@ BUMPED = {
         "@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439"
     ),
     ("ai/rag", "qdrant-ingest"): (
-        "ghcr.io/fidonis/qdrant-ingest:1.1.3"
-        "@sha256:4a38e850a2c8b69e2c02bb4eb1a4a751185702d4a8b4d149cc45e5994d9ae924"
+        "ghcr.io/fidonis/qdrant-ingest:1.4.0"
+        "@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
         "docker.io/apache/tika:4.3.0-1"
         "@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864"
+    ),
+    ("ai/rag", "qdrant-ingest-docling"): (
+        "quay.io/docling-project/docling-serve-cpu:v1.40.0"
+        "@sha256:b41479e52136ae0d0d9aeb1fa68fcb49f022393b3b6472a080c3d7359c7052b6"
     ),
     ("services/firecrawl", "firecrawl"): (
         "ghcr.io/firecrawl/firecrawl:2.11.987"

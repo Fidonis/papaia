@@ -1,0 +1,20 @@
+# The certificate the TLS bridge of the search server requests from the platform PKI
+# (docs/pki.md, contract papaia.platform-pki/1): a server certificate for
+# https://qdrant-mcp-tls:8443, the address of the catalog entry qdrant.collections
+# (docs/rag.md, ADR 0048 decision 14). Issued while the profile `rag` is on, into
+# $PAPAIA_CONFIG_DIR/pki/core/qdrant-mcp-tls/. No `uid`: the bridge runs as the user that
+# owns the configuration directory, the same user that runs papaia-ctl.
+profile: rag
+pki:
+  services:
+    - name: qdrant-mcp-tls
+      server:
+        dns: [qdrant-mcp-tls]
+    # The ingester's client certificate for the connection registry, which asks every
+    # caller for one of the platform CA (mutual TLS). Issued only while the profile
+    # `connect` is on as well; lib/rag_network.py mounts the folder read-only into
+    # qdrant-ingest while the registry runs on the host and the naming register lists the
+    # ingester's service account. No `uid`: the ingester runs as the configuration's owner.
+    - name: qdrant-ingest
+      client:
+        with_profiles: [connect]

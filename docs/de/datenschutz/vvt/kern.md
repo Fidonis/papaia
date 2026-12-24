@@ -18,7 +18,12 @@ Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
 
 Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
 
+- rag.uploads (core:manager)
+
+Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
+
 - qdrant.collections (core:rag)
+- qdrant.ingest (core:rag)
 
 ### Arbeitsplatz (work, core:work)
 

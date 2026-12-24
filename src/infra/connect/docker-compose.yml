@@ -50,12 +50,12 @@ services:
 
   connect:
     logging: *papaia-logging
-    # The published papaia-connect 0.1.1 (linux/amd64, linux/arm64), built from
-    # papaia-connect 238c5e3 (tag v0.1.1), the source commit recorded in
+    # The published papaia-connect 0.2.0 (linux/amd64, linux/arm64), built from
+    # papaia-connect 43c0a2e (tag v0.2.0), the source commit recorded in
     # service-env.json next to every variable the image reads
     # (`python -m lib.connect_env check`). Settings the core leaves at the image's
     # default, and why: DEFAULTS in tools/lib/connect_env.py.
-    image: ghcr.io/fidonis/papaia-connect:0.1.1@sha256:2a59b9d1e5fb0c91598b8b967d23fe26b1deacc63166616d1fee54edba24844c
+    image: ghcr.io/fidonis/papaia-connect:0.2.0@sha256:96a108f329e25d44499de4ff6315206507c19bb7402c347ee77ca5d31bb76bab
     restart: unless-stopped
     user: "10001:10001"
     depends_on:
@@ -113,6 +113,9 @@ services:
       - ${PAPAIA_CONFIG_DIR}/pki/core/connect:/run/papaia/tls:ro
       - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/papaia-connect:/run/papaia/audit:ro
       - ${PAPAIA_CONFIG_DIR}/platform:/etc/papaia/platform:ro
+      # The confirmed names of installed add-ons (ADR 0049): this folder of security/ and
+      # nothing else of it, which also holds private keys. papaia-ctl creates it before up.
+      - ${PAPAIA_CONFIG_DIR}/security/names:/etc/papaia/names:ro
       - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
     read_only: true
     tmpfs:
@@ -145,7 +148,7 @@ services:
 
   connect-migrate:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-connect:0.1.1@sha256:2a59b9d1e5fb0c91598b8b967d23fe26b1deacc63166616d1fee54edba24844c
+    image: ghcr.io/fidonis/papaia-connect:0.2.0@sha256:96a108f329e25d44499de4ff6315206507c19bb7402c347ee77ca5d31bb76bab
     command: ["migrate"]
     restart: "no"
     user: "10001:10001"

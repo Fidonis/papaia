@@ -87,8 +87,9 @@ höchstens 60 Minuten.
   Modul seine eigene Kopie ein, wenn seine Version das kann. Kann sie es nicht, startet das
   Add-on trotzdem, und `papaia-ctl` warnt: Was seit dem Sicherungspunkt im Add-on selbst
   gelöscht wurde, kann wieder da sein (bei papaia-flow ein Lauf, Benachrichtigungen). Nach
-  `rollback` und `restore --restart-clean` ist das immer so, denn sie löschen auch die eigene
-  Kopie. (Auf 1.13.0 startet es nicht: [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).)
+  `rollback` und `restore --restart-clean` ist das so, denn sie löschen auch die eigene Kopie,
+  es sei denn, das Add-on benennt deren Volume (Label `de.fidonis.erasure.volume`,
+  [lifecycle.md](../lifecycle.md#restore-without-the-lifecycle-profile)). (Auf 1.13.0 startet es nicht: [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).)
   Vollmachten gelten nach jedem Zurückspielen nicht mehr, auch widerrufene nicht. Das
   ist dann zu tun:
   1. Diese Löschungen im Add-on wiederholen. Soweit das Add-on sie aufzeichnet, stehen sie im
@@ -104,6 +105,13 @@ höchstens 60 Minuten.
   eingeschaltet ist: `lifecycle` in `COMPOSE_PROFILES` eintragen, dann `papaia-ctl start` und
   `papaia-ctl addon start <name>`. Wer sich auf das Zurückspielen verlassen will, schaltet das Profil vorher ein.
   Einzelheiten: [docs/lifecycle.md](../lifecycle.md#restore-without-the-lifecycle-profile).
+- **Endet das Löschjournal am Ziel zu früh, startet das Add-on mit Warnung.** Meldet das Modul,
+  dass sein Journal am Sicherungsziel vor dem Stand seiner Daten endet, fehlen darin Einträge:
+  Was sie gelöscht haben, kann wieder da sein. `papaia-ctl` warnt, und `papaia-ctl doctor
+  state_epoch` meldet `warn`, bis die fehlenden Löschungen wiederholt und mit
+  `papaia-ctl erasure-journal accept-loss --module=<name> --confirm` bestätigt sind. Fehlt
+  zugleich eine Journaldatei, bestätigt ein Lauf zuerst diesen Verlust und nennt den zweiten
+  Fall; er wird mit einem weiteren Lauf bestätigt.
 - **Jedes Modul schreibt nur sein eigenes Löschjournal.** Ein Modul sieht am Sicherungsziel
   nur seine eigene Datei `erasure-journal/<modul>.jsonl`; `epoch`, die Journale des Kerns und
   die anderer Module erreicht es nicht. So kann kein Modul Einträge eines anderen entfernen
@@ -139,6 +147,19 @@ höchstens 60 Minuten.
   von vor 1.14.0) oder das Journal passt nicht dazu. Dann sind auch Konten deaktiviert, deren
   Änderung länger zurückliegt: weiter unter
   [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben).
+- **Konten nach einem normalen `restore`** (Profil `lifecycle`). Das Volume von
+  `papaia-lifecycle` bleibt dabei stehen. Schreibt `restore` die Datenbank des Anmeldedienstes
+  zurück (ganz oder mit `--only`), setzt `papaia-ctl` den Stand des Dienstes auf den des
+  Sicherungspunkts zurück. Vor dem Öffnen der Plattform wird dann alles erneut angewendet, was
+  seitdem im Löschjournal steht: Löschungen, Deaktivierungen, entzogene Rollen und Gruppen und
+  geänderte Kennwörter (diese Konten sind danach deaktiviert). Die Löschungen in Chat und
+  Modell-Gateway werden von Anfang an angewendet, und alle Personen werden abgemeldet. Enthält
+  der Punkt keine Angabe zum Journal (vor 1.14.0) oder passt sie nicht, gilt das ganze
+  Journal, mit den Folgen wie oben („replays the whole erasure journal“). Bricht der Lauf ab
+  oder läuft er mit `--no-restart`, holt der nächste `papaia-ctl start` das nach; vorher
+  `papaia-ctl stop` ausführen. Nicht erfasst sind verteilte Installationen und ein `--only`,
+  das Chat- oder Gateway-Daten ohne die Datenbank des Anmeldedienstes ersetzt: dort die
+  Löschungen seit dem Punkt von Hand wiederholen.
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.
@@ -152,7 +173,9 @@ höchstens 60 Minuten.
   Startete ein Add-on ohne Profil `lifecycle`, ohne seine Löschungen nachzuholen, warnt die
   Probe (`erasure_probe=open`), fällt deshalb aber nicht durch.
   Personen, die seit dem Punkt gelöscht wurden, sind im Kern wieder da: jede mit
-  `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie.
+  `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie. Das gilt
+  auch für den Arbeitsplatz: Er führt noch kein Löschjournal, deshalb kommen seine gelöschten
+  Daten mit der Datenbank zurück, und `person verify-erasures` prüft ihn nicht.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.
@@ -292,7 +315,7 @@ aus). Einspielen geschieht nur über `restore`, `rollback` und `recover-snapshot
 | Ergebnis | Bedeutung | Was tun |
 |---|---|---|
 | `fail` | Ein Add-on hat sein Löschjournal noch nicht eingespielt, die Startsperre ist im Rückstand oder ihr Nachspielen scheiterte, oder `epoch` am Ziel ist beschädigt. Satz: „Datenstand älter als das Löschjournal (z. B. nach Rückspielen einer VM-Sicherung). Ausführen: papaia-ctl recover-snapshot“. | `papaia-ctl recover-snapshot`; bei beschädigtem `epoch` das Sicherungsziel prüfen. Hält die letzte Löschprüfung die Startsperre: erneut löschen und `papaia-ctl person verify-erasures`, oder `--ack --reason=<Text>`. |
-| `warn` | Das Löschjournal am Ziel oder der Spiegel ist nicht erreichbar (die Prüfung ist dann nur vorläufig), oder die Startsperre hat nach einem Schnappschuss nachgespielt und `recover-snapshot` steht noch aus, oder die letzte Löschprüfung fand Daten oder konnte nicht alles prüfen, oder ein Add-on startete ohne Profil `lifecycle`, ohne seine Löschungen nachzuholen. | Ziel bzw. Spiegel einhängen; `papaia-ctl recover-snapshot`; `papaia-ctl person verify-erasures`; Löschungen wiederholen und mit `accept-loss` bestätigen (siehe oben). |
+| `warn` | Das Löschjournal am Ziel oder der Spiegel ist nicht erreichbar (die Prüfung ist dann nur vorläufig), oder die Startsperre hat nach einem Schnappschuss nachgespielt und `recover-snapshot` steht noch aus, oder die letzte Löschprüfung fand Daten oder konnte nicht alles prüfen, oder ein Add-on startete ohne Profil `lifecycle`, ohne seine Löschungen nachzuholen, oder sein Löschjournal am Ziel endete vor dem Stand seiner Daten. | Ziel bzw. Spiegel einhängen; `papaia-ctl recover-snapshot`; `papaia-ctl person verify-erasures`; Löschungen wiederholen und mit `accept-loss` bestätigen (siehe oben). |
 | `pass` | Kein Add-on und kein Kerndienst steht hinter dem Löschjournal. | – |
 
 ## Kopien außer Haus
@@ -568,7 +591,7 @@ Konten, sobald das Profil nach dem Rückweg wieder an ist.
 
 **Wen es trifft.** Nur Installationen, bei denen das Profil `lifecycle` beim Upgrade an blieb und
 die von 1.14.0 auf 1.13.0 zurückgehen. Ein Upgrade ohne Rückweg ist nicht betroffen. Dasselbe
-geschieht nach `restore --restart-clean` und nach dem Verlust des Hosts, wenn `restore` meldet
+geschieht nach jedem `restore` und nach dem Verlust des Hosts, wenn `restore` meldet
 „The start gate replays the whole erasure journal“.
 
 **Was geschieht.** Der Rückweg läuft mit dem Code von 1.13.0. Dessen `papaia-lifecycle` beginnt

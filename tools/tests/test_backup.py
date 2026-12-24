@@ -1451,3 +1451,24 @@ def test_stamp_backup_dir_without_a_workspace_keeps_the_placeholder():
         envtree.stamp_backup_dir(tree)[""]["PAPAIA_BACKUP_DIR"]
         == envtree._BACKUP_DIR_PLACEHOLDER
     )
+
+
+def test_stamp_backup_dir_keeps_the_placeholder_path_of_a_configured_installation():
+    # An operator who chose /srv/papaia/backup chose it: a setup that wrote the root .env
+    # before keeps the value, wherever the workspace is.
+    tree = {"": {"PAPAIA_WORKSPACE_DIR": "/opt/workspace",
+                 "PAPAIA_BACKUP_DIR": envtree._BACKUP_DIR_PLACEHOLDER}}
+    kept = envtree.stamp_backup_dir(tree, configured=True)[""]["PAPAIA_BACKUP_DIR"]
+    assert kept == envtree._BACKUP_DIR_PLACEHOLDER
+
+
+def test_stamp_backup_dir_derives_an_empty_value_even_when_configured():
+    tree = {"": {"PAPAIA_WORKSPACE_DIR": "/opt/workspace", "PAPAIA_BACKUP_DIR": ""}}
+    derived = envtree.stamp_backup_dir(tree, configured=True)[""]["PAPAIA_BACKUP_DIR"]
+    assert derived == "/opt/workspace/backup"
+
+
+def test_stamp_backup_dir_override_wins_when_configured():
+    tree = {"": {"PAPAIA_WORKSPACE_DIR": "/opt/workspace", "PAPAIA_BACKUP_DIR": "/mnt/old"}}
+    stamped = envtree.stamp_backup_dir(tree, override="/mnt/new", configured=True)
+    assert stamped[""]["PAPAIA_BACKUP_DIR"] == "/mnt/new"

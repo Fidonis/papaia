@@ -34,7 +34,7 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from lib import halt, model_gateway, model_routes
+from lib import halt, hosted_model, model_gateway, model_routes
 
 REPO = Path(__file__).resolve().parents[2]
 HOOKS = REPO / "src" / "ai" / "litellm" / "papaia_hooks.py"
@@ -101,6 +101,10 @@ def _declared(**classes) -> dict:
     return {"tags": ["module:flow"], "papaia_need_classes": dict(classes)}
 
 
+def _module_key(**fields) -> Key:
+    return Key(metadata=_declared(**{"papaia-chat": "personal"}), **fields)
+
+
 MASTER = Key(alias=None, metadata={}, role="proxy_admin", api_key="litellm_proxy_master_key")
 
 
@@ -136,7 +140,11 @@ class Gateway:
         self.routes_path.write_text(json.dumps(doc), encoding="utf-8")
 
     def call(self, key: Key, alias="papaia-chat", headers: dict | None = None,
-             call_type="acompletion") -> dict:
+             call_type="acompletion", *, body: dict | None = None, added: dict | None = None,
+             snapshot: object = ...) -> dict:
+        """`body` are further fields of the caller's body, which LiteLLM holds in the request
+        and in its snapshot; `added` are fields the gateway puts into the request itself;
+        `snapshot` replaces the snapshot."""
         data = {
             "model": alias,
             "messages": [{"role": "user", "content": f"confidential note {MARKER}"}],
@@ -145,8 +153,10 @@ class Gateway:
                 "url": "http://litellm:4000/v1/chat/completions",
                 "method": "POST",
                 "headers": {"content-type": "application/json", **(headers or {})},
-                "body": {"model": alias},
+                "body": {"model": alias, **(body or {})} if snapshot is ... else snapshot,
             },
+            **(body or {}),
+            **(added or {}),
         }
         for hook in (self.halt, self.guard):
             data = asyncio.run(hook.async_pre_call_hook(key, None, data, call_type))
@@ -156,6 +166,12 @@ class Gateway:
     def refused(self, key: Key, alias="papaia-chat", headers: dict | None = None):
         with pytest.raises(self.hooks.HTTPException) as caught:
             self.call(key, alias, headers)
+        return caught.value
+
+    def refused_body(self, body: dict, key: Key, *, headers: dict | None = None,
+                     snapshot: object = ...):
+        with pytest.raises(self.hooks.HTTPException) as caught:
+            self.call(key, headers=headers, body=body, snapshot=snapshot)
         return caught.value
 
     def rows(self) -> list[dict]:
@@ -370,7 +386,11 @@ def test_the_class_is_never_taken_from_the_body(gw):
         "metadata": {"headers": {"x-papaia-data-class": "public"},
                      "papaia_data_class": "public"},
         "user": "public",
-        "proxy_server_request": {"headers": {}},
+        "proxy_server_request": {
+            "headers": {},
+            "body": {"model": "papaia-chat", "user": "public",
+                     "metadata": {"papaia_data_class": "public"}},
+        },
     }
     with pytest.raises(gw.hooks.HTTPException) as caught:
         asyncio.run(gw.guard.async_pre_call_hook(key, None, data, "acompletion"))
@@ -602,6 +622,47 @@ def test_a_key_without_alias_or_hash_is_the_unidentified_key(gw):
     assert row["sub"] == row["azp"] == row["service_account"] == "unidentified-key"
 
 
+@pytest.mark.parametrize(
+    "code, alias, headers",
+    [
+        ("class_exceeded", "papaia-chat", {}),
+        ("class_exceeded", "papaia-chat", {"x-papaia-data-class": "confidential"}),
+        ("route_class_unknown", "papaia-not-routed", {}),
+        ("route_class_unknown", "sk-" + "A" * 24, {}),
+        ("invalid_data_class", "papaia-chat", {"x-papaia-data-class": "bogus"}),
+        ("invalid_data_class", "papaia-chat", {"x-papaia-data-class": ""}),
+    ],
+)
+@pytest.mark.parametrize(
+    "key",
+    [
+        Key(alias="module-flow", metadata={}),
+        Key(alias=None, metadata={}),
+        Key(alias="", metadata={}),
+        Key(alias="abc def", metadata={}),
+        Key(alias="a" * 129, metadata={}),
+        Key(alias="sk-" + "A" * 24, metadata={}),
+        Key(alias=None, metadata={}, api_key=None),
+        Key(alias=None, metadata=None),
+    ],
+    ids=["alias", "no-alias", "empty-alias", "space", "long", "key-shaped", "no-hash",
+         "no-metadata"],
+)
+def test_every_refusal_row_the_guard_can_write_is_accepted_by_the_audit_schema(
+    gw, code, alias, headers, key
+):
+    """papaia-audit refuses a row the schema does not take with 422 and the delivery would
+    hold every later row of the source: whatever the key and the request, a refusal writes a
+    row `papaia.audit/1` accepts, with an actor in sub, azp and service_account."""
+    gw.refused(key, alias, headers)
+    (row,) = gw.rows()
+    _valid_audit(row)
+    assert row["error_code"] == code
+    assert isinstance(row["sub"], str) and row["sub"]
+    assert row["sub"] == row["azp"] == row["service_account"]
+    assert row["identity_kind"] == "service" and row["event"] == "operation"
+
+
 def test_source_seq_is_gapless_and_survives_a_drained_outbox(gw, hooks):
     for _ in range(3):
         gw.refused(Key(metadata={}))
@@ -752,6 +813,7 @@ def test_a_module_key_is_made_with_the_judged_routes_only(config_dir, tmp_path):
     assert row["allowed_routes"] == [
         "/v1/chat/completions", "/chat/completions",
         "/v1/embeddings", "/embeddings",
+        "/v1/rerank", "/rerank",
         "/v1/models", "/models",
     ]
     assert list(model_gateway.MODULE_ROUTES) == row["allowed_routes"]
@@ -787,3 +849,84 @@ def test_a_key_with_the_route_list_is_kept(config_dir, tmp_path):
     model_gateway.ensure_module_key(config_dir, REAL_REPO, "flow", ["papaia-chat"], gateway)
     assert model_gateway.ensure_module_key(
         config_dir, REAL_REPO, "flow", ["papaia-chat"], gateway) == "unchanged"
+
+
+# ── fields by which a caller would choose the route ───────────────────────
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("fallbacks", ["papaia-structured"]),
+        ("fallbacks", [{"model": "papaia-structured"}]),
+        ("fallbacks", []),
+        ("fallbacks", None),
+        ("context_window_fallbacks", [{"papaia-chat": ["papaia-structured"]}]),
+        ("content_policy_fallbacks", [{"papaia-chat": ["papaia-structured"]}]),
+        ("context_window_fallback_dict", {"one-model": "another-model"}),
+        ("router_settings_override", {"fallbacks": [{"papaia-chat": ["papaia-structured"]}]}),
+        ("router_settings_override", {}),
+        ("user_config", {"model_list": []}),
+        ("model_list", []),
+        ("api_base", "http://elsewhere:8000/v1"),
+        ("base_url", "http://elsewhere:8000/v1"),
+        ("custom_llm_provider", "hosted_vllm"),
+        ("specific_deployment", False),
+        ("silent_model", "another-model"),
+    ],
+)
+def test_a_body_that_names_a_routing_field_is_refused(gw, field, value):
+    exc = gw.refused_body({field: value}, _module_key(), headers={
+        "x-papaia-data-class": "internal", "x-papaia-correlation-id": CORRELATION,
+    })
+    _assert_refusal(gw, exc, 400, "routing_field_refused", "internal", CORRELATION)
+
+
+def test_every_routing_field_has_a_case(hooks):
+    marks = test_a_body_that_names_a_routing_field_is_refused.pytestmark
+    assert {field for field, _ in marks[0].args[1]} == set(hooks.ROUTING_FIELDS)
+
+
+def test_the_fields_the_render_counts_or_refuses_are_refused_in_a_request(hooks):
+    assert set(model_routes._FALLBACK_KEYS) <= set(hooks.ROUTING_FIELDS)
+    assert set(hosted_model._ROUTING_PARAMS) <= set(hooks.ROUTING_FIELDS)
+
+
+def test_a_routing_field_is_refused_for_a_virtual_key_of_an_admin_as_well(gw):
+    key = _module_key(role="proxy_admin")
+    exc = gw.refused_body({"fallbacks": ["papaia-structured"]}, key)
+    _assert_refusal(gw, exc, 400, "routing_field_refused", "personal")
+
+
+def test_the_master_key_may_name_its_own_routing(gw):
+    gw.call(MASTER, body={"fallbacks": ["papaia-structured"]})
+    assert len(gw.backend) == 1
+    assert gw.rows() == []
+
+
+def test_router_settings_the_gateway_adds_itself_do_not_refuse_a_request(gw):
+    """LiteLLM puts the router settings of a key or a team into the request after it took
+    the snapshot of the body."""
+    gw.call(_module_key(), added={"router_settings_override": {"num_retries": 1}})
+    assert len(gw.backend) == 1
+    assert gw.rows() == []
+
+
+@pytest.mark.parametrize("snapshot", [None, "not a mapping", ["fallbacks"]])
+def test_a_request_without_the_snapshot_of_its_body_is_refused(gw, snapshot):
+    exc = gw.refused_body({}, _module_key(), snapshot=snapshot)
+    _assert_refusal(gw, exc, 400, "routing_field_refused", "personal")
+
+
+def test_a_malformed_header_is_named_before_a_routing_field(gw):
+    exc = gw.refused_body(
+        {"fallbacks": []}, _module_key(), headers={"x-papaia-data-class": "secret"}
+    )
+    _assert_refusal(gw, exc, 400, "invalid_data_class", None)
+
+
+def test_the_halt_is_named_before_a_routing_field(gw):
+    halt.set_halt(gw.halt_dir, None)
+    exc = gw.refused_body({"fallbacks": []}, _module_key())
+    assert exc.detail["error"]["code"] == "platform_halt"
+    assert gw.rows() == []

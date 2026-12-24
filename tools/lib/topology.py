@@ -202,7 +202,7 @@ CATALOGUE: dict[str, ServiceSpec] = {
         ServiceSpec(
             "rag",
             "RAG system",
-            ("rag",),
+            ("rag", "rag-docling"),
             ("ai/rag",),
             start_group=2,
             public_url=("", "QDRANT_PUBLIC_URL"),
@@ -324,6 +324,7 @@ CORE_OVERRIDES = (
     "docker-compose.voice-gpu.override.yml",
     "docker-compose.image-mirror.override.yml",
     "docker-compose.litellm-config.override.yml",
+    "docker-compose.librechat-config.override.yml",
 )
 
 # Root keys that point at the controller's own directories. On another node they are
@@ -1278,14 +1279,44 @@ def addon_node(topo: Topology, entry: dict) -> str:
     return str(entry.get("node") or "") or topo.controller
 
 
+def off_keycloak_node(deployed: dict | None, name: str) -> tuple[str, str] | None:
+    """In a distributed installation with the bundled Keycloak: (the node of add-on `name`,
+    Keycloak's node) when the add-on does not run on Keycloak's node, else None.
+
+    `keycloak-role-sync` runs as a hook on Keycloak's node with that node's bundle, which
+    carries only the add-ons placed there, so the Keycloak clients of an add-on on another
+    node are not created by `start` or by that command (docs/architecture.md): they are
+    imported by hand. None on a single host, without the bundled Keycloak (an external
+    identity provider has no clients of the core's making either), for an add-on that is
+    not registered and for a topology that cannot be read (`validate` reports it)."""
+    try:
+        topo = load(deployed)
+    except TopologyError:
+        return None
+    if not topo.distributed:
+        return None
+    profiles = ((deployed or {}).get("core") or {}).get("profiles") or []
+    if "keycloak" not in active_services(profiles):
+        return None
+    entry = next((a for a in (deployed or {}).get("addons") or [] if a.get("name") == name), None)
+    if entry is None:
+        return None
+    node, keycloak = addon_node(topo, entry), topo.node_of("keycloak")
+    return (node, keycloak) if node != keycloak else None
+
+
 def attached_services(repo_root: Path, manifest: dict) -> list[str]:
     """The catalogue services whose containers an add-on's Seam-1 override attaches to its
-    network (`networks.attach`). Names the core does not have are left to the
-    compatibility check, which reports them."""
-    attach = ((manifest or {}).get("networks") or {}).get("attach") or []
+    networks (`networks.attach`, papaia-audit for `networks.audit`). Names the core does not
+    have are left to the compatibility check, which reports them."""
+    networks = (manifest or {}).get("networks") or {}
+    attach = networks.get("attach") or []
+    attach = list(attach) if isinstance(attach, list) else []
+    if isinstance(networks.get("audit"), dict):
+        attach.append(compat.AUDIT_SERVICE)
     by_name = {s.name: s for s in compose_services(repo_root)}
     found: list[str] = []
-    for name in attach if isinstance(attach, list) else []:
+    for name in attach:
         service = by_name.get(str(name))
         if service is None:
             continue
@@ -1304,6 +1335,14 @@ def placement_problem(
     several proxies, the proxy on the add-on's node is the one it attaches to."""
     if node not in topo.nodes:
         return f"unknown node '{node}'"
+    # The revocation list is a volume on the node of papaia-lifecycle (ADR 0043).
+    lists = "lifecycle"
+    if (manifest.get("revocations") is not None and lists in active
+            and node not in topo.nodes_of(lists)):
+        return (
+            f"not placeable on '{node}': it declares revocations:, and the revocation list"
+            f" is a volume on the node of papaia-lifecycle ({', '.join(topo.nodes_of(lists))})"
+        )
     elsewhere = [
         f"{service} ({', '.join(topo.nodes_of(service))})"
         for service in attached_services(repo_root, manifest)
@@ -1438,6 +1477,20 @@ def _copy_path(source: Path, dest: Path) -> None:
         shutil.copy2(source, dest)
 
 
+def _ship_addon_chat_content(config_dir: Path, staging: Path, node_dir: str) -> None:
+    """What the add-ons bring for LibreChat, for the node of LibreChat: the
+    override `render` wrote, with the paths of that node, and the directories it mounts.
+    The controller's own are in place in its config directory."""
+    shipped = render_core.librechat_addon_override_for(config_dir, node_dir)
+    if shipped is None:
+        return
+    override, content = shipped
+    common.atomic_write(staging / render_core.LIBRECHAT_ADDON_OVERRIDE, override)
+    if node_dir != str(config_dir):
+        for rel in content:
+            _copy_path(config_dir / rel, staging / rel)
+
+
 @dataclass
 class NodeBundle:
     node: str
@@ -1557,6 +1610,8 @@ def project_node(
         source = config_dir / "overrides" / name
         if source.is_file():
             _copy_path(source, staging / "overrides" / name)
+    if "librechat" in services:
+        _ship_addon_chat_content(config_dir, staging, node_config_dir(topo, node, config_dir))
 
     # --- add-ons placed on this node ------------------------------------
     node_addons: list[dict] = []

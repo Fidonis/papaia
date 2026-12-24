@@ -37,6 +37,12 @@ files = [
   "test_doctor_modules.py",
   "test_restore_test_trust_anchor.py",
   "test_setup_test_trust_anchor.py",
+  "test_name_layers.py",
+  "test_names_layers_merge.py",
+  "test_catalog_fetch.py",
+  "test_catalog_state.py",
+  "test_addon_names.py",
+  "test_addon_forget.py",
 ]
 
 # 297 s
@@ -62,6 +68,7 @@ files = [
   "test_person_core.py",
   "test_setup_refused_first_run.py",
   "test_multi_proxy.py",
+  "test_rag_tls_bridge.py",
 ]
 
 # 314 s: the registry and image builds, the golden snapshot and the other files that

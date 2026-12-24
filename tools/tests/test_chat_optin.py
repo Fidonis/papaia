@@ -25,7 +25,7 @@ import yaml
 from install_helpers import REPO, Installation
 from jsonschema import Draft202012Validator
 
-from lib import catalog, chat_optin, cli, cli_addon, render_core
+from lib import catalog, chat_optin, cli, cli_addon, common, render_core
 from lib import pairing_approval as pa
 from lib import realm_sync as rs
 from tests.test_ctl_standalone_commands import BASH, needs_bash
@@ -100,8 +100,26 @@ def _in_the_suite(repo: Path) -> None:
     (repo / "compat" / "suite.yaml").write_text(yaml.safe_dump(matrix, sort_keys=False))
 
 
+def _listed_in_the_register(repo: Path) -> None:
+    """The platform register of this installation lists the probe's names, so it installs
+    without a confirmation (ADR 0049), also as a component of the suite. An add-on with
+    names of its own serves no platform audience such as mcp-wiki."""
+    register = json.loads(
+        (REPO / "tools" / "lib" / "names_register.json").read_text(encoding="utf-8")
+    )
+    register["entries"] += [
+        {"name": "probe-user", "kind": "role", "owner": "probe"},
+        {"name": "svc-probe-sync", "kind": "service-account", "owner": "probe"},
+        {"name": "mcp-probe", "kind": "audience", "owner": "probe"},
+    ]
+    path = repo / "tools" / "lib" / "names_register.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(register), encoding="utf-8")
+
+
 def _installation(tmp_path: Path, *, in_suite: bool = False) -> Installation:
     inst = Installation(tmp_path, ["--app-host=https://papaia.example.org"])
+    _listed_in_the_register(inst.repo)
     if in_suite:
         _in_the_suite(inst.repo)
     inst.setup(*inst.flags)
@@ -570,7 +588,9 @@ def test_the_relay_joins_the_app_network_of_a_served_add_on_only(tmp_path):
 
     _allow(inst, ANNA)
     gen_override.generate_overrides(inst.config, inst.repo)
-    doc = yaml.safe_load((inst.config / OVERRIDE).read_text(encoding="utf-8"))
+    text = (inst.config / OVERRIDE).read_text(encoding="utf-8")
+    assert text.startswith(common.GENERATED_MARKER + "\n")
+    doc = yaml.safe_load(text)
     assert doc == {
         "services": {RELAY: {"networks": ["papaia-probe-net"]}},
         "networks": {"papaia-probe-net": {"external": True}},

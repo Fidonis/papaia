@@ -58,12 +58,19 @@ ADMIN_COMMANDS = frozenset(
         "service-account-list",
         "service-account-rotate",
         "addon-clients-sync",
+        # The realm roles of an add-on that is uninstalled or forgotten: list and delete,
+        # the request on standard input (lib/addon_forget.py).
+        "addon-roles-step",
         # The realm's signing keys for papaia-audit's read API, fetched where the admin
         # steps reach Keycloak and printed; papaia-ctl writes them on the host.
         "audit-token-keys-fetch",
         # `person verify-erasures`: whether accounts the erasure journal deleted,
         # deactivated or took out of a group are back; references and states only.
         "erasure-verify-keycloak",
+        # `breakglass create|rotate|status`: the host generates the password, hands it over on
+        # standard input and shows it on its own terminal once Keycloak holds it; the step
+        # never sees a terminal (lib/breakglass.py).
+        "breakglass-step",
     }
 )
 
@@ -213,10 +220,17 @@ def _read_only_mounts(config_dir: Path, repo_root: Path) -> list[Path]:
 
 
 def oneshot_argv(
-    root: dict[str, str], config_dir: Path, repo_root: Path, command: list[str]
+    root: dict[str, str],
+    config_dir: Path,
+    repo_root: Path,
+    command: list[str],
+    *,
+    stdin: bool = False,
 ) -> list[str]:
     """The `docker run` command line of one admin step. AdminPathError for a command
-    that is not an admin step or values that cannot be used."""
+    that is not an admin step or values that cannot be used. With `stdin` the container
+    reads standard input (`docker run -i`): the way a step takes a value that must not
+    appear in the command line, the environment or `docker inspect`."""
     if not command or command[0] not in ADMIN_COMMANDS:
         raise AdminPathError(f"not an admin step: {command[:1]}")
     network = (root.get("DOCKER_NETWORK") or DEFAULT_NETWORK).strip()
@@ -235,6 +249,7 @@ def oneshot_argv(
     uid, gid = _runner_ids(root, config)
     return [
         "docker", "run", "--rm",
+        *(["--interactive"] if stdin else []),
         "--network", network,
         "--user", f"{uid}:{gid}",
         "--read-only",
@@ -291,14 +306,20 @@ def run_output(
     command: list[str],
     *,
     runner: Runner | None = None,
+    stdin: str | None = None,
 ) -> tuple[int, str, str]:
     """`run` for a step whose output the caller reads: (exit status, stdout, stderr),
     printing nothing itself. Status 1 with the reason on stderr when the container cannot
-    run."""
+    run. `stdin` is handed to the step on its standard input and nowhere else."""
     try:
-        argv = oneshot_argv(root, config_dir, repo_root, command)
+        if stdin is None:
+            argv, extra = oneshot_argv(root, config_dir, repo_root, command), {}
+        else:
+            argv = oneshot_argv(root, config_dir, repo_root, command, stdin=True)
+            extra = {"input": stdin}
         done = (runner or subprocess.run)(
-            argv, capture_output=True, text=True, check=False, timeout=STEP_TIMEOUT_SECONDS
+            argv, capture_output=True, text=True, check=False, timeout=STEP_TIMEOUT_SECONDS,
+            **extra,
         )
     except AdminPathError as exc:
         return 1, "", f"the step cannot run in the one-shot container: {exc}"

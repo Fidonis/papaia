@@ -12,13 +12,29 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
-from lib import common, compat, envtree, keycloak_role_sync, render_core, resolve, secrets
+from lib import (
+    common,
+    compat,
+    doctor,
+    envtree,
+    keycloak_role_sync,
+    model_gateway,
+    render_core,
+    resolve,
+    secrets,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 RAG_DIR = REPO / "src" / "ai" / "rag"
-RAG_SERVICES = {"qdrant", "qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika"}
+RAG_SERVICES = {
+    "qdrant", "qdrant-mcp", "qdrant-ingest", "qdrant-ingest-tika", "qdrant-ingest-init",
+    "qdrant-ingest-docling", "qdrant-mcp-tls",
+}
+# The optional layout extractor runs with its own profile beside rag.
+OWN_PROFILE = {"qdrant-ingest-docling": ["rag-docling"]}
 
 # Variables docker compose takes from the root .env or the environment of the
 # process, not from the module's own .env.
@@ -49,15 +65,111 @@ def _documented_keys(example: Path) -> set[str]:
 def test_the_root_compose_includes_the_module_under_the_rag_profile():
     services = compat.resolve_core_services(REPO)
     assert {name for name in services if name in RAG_SERVICES} == RAG_SERVICES
-    assert all(services[name] == ["rag"] for name in RAG_SERVICES)
+    assert all(services[name] == OWN_PROFILE.get(name, ["rag"]) for name in RAG_SERVICES)
 
 
-def test_every_service_is_labelled_for_the_module_and_joins_papaia_net():
+# The networks of each service (Fidonis/papaia#861): the text extractors parse foreign
+# documents and sit on the internal extraction network alone, with the ingester and the
+# search server (the text of a person's own documents, ADR 0048 decision 13) as their only
+# peers. The other services have no route out either (ADR 0048 decision 19): they sit on the
+# internal papaia-rag-net, which the generated override joins to their callers.
+NETWORKS = {
+    "qdrant": ["papaia-rag-net"],
+    "qdrant-mcp": ["papaia-rag-net", "papaia-audit-ingest-net", "papaia-rag-extract-net"],
+    "qdrant-mcp-tls": ["papaia-rag-net"],
+    "qdrant-ingest": ["papaia-rag-net", "papaia-rag-extract-net"],
+    "qdrant-ingest-tika": ["papaia-rag-extract-net"],
+    "qdrant-ingest-docling": ["papaia-rag-extract-net"],
+}
+
+
+def test_every_service_is_labelled_for_the_module_and_joins_its_networks():
     for name, service in _compose()["services"].items():
         assert service["labels"]["de.fidonis.module"] == "papaia-rag", name
         assert service["labels"]["de.fidonis.role"], name
-        assert service["networks"] == ["papaia-net"], name
-        assert service["profiles"] == ["rag"], name
+        if service.get("network_mode") == "none":
+            assert name == "qdrant-ingest-init", name  # the one-shot job needs no network
+        else:
+            assert service["networks"] == NETWORKS[name], name
+        assert service["profiles"] == OWN_PROFILE.get(name, ["rag"]), name
+
+
+def test_the_extraction_network_is_internal_and_holds_only_its_callers_and_extractors():
+    compose = _compose()
+    assert compose["networks"]["papaia-rag-extract-net"] == {
+        "driver": "bridge", "internal": True,
+    }
+    members = {
+        name for name, service in compose["services"].items()
+        if "papaia-rag-extract-net" in (service.get("networks") or [])
+    }
+    callers = {"qdrant-ingest", "qdrant-mcp"}
+    assert members == callers | {"qdrant-ingest-tika", "qdrant-ingest-docling"}
+    for name in members - callers:
+        extractor = compose["services"][name]
+        assert extractor["cap_drop"] == ["ALL"], name
+        assert extractor["security_opt"] == ["no-new-privileges:true"], name
+        assert set(doctor.RAG_EXTRACTORS) == members - callers
+
+
+def test_the_search_server_extracts_personal_documents_through_tika_with_a_size_limit():
+    # Fidonis/papaia-me#101: the search server takes a file for a person's own document and
+    # has Tika extract it on the internal network; nothing else of the server changes.
+    server = _compose()["services"]["qdrant-mcp"]
+    env = server["environment"]
+    tika = _compose()["services"]["qdrant-ingest-tika"]
+    assert env["RBAC_EXTRACT_URL"] == "http://qdrant-ingest-tika:9998"
+    assert env["RBAC_EXTRACT_URL"] == _compose()["services"]["qdrant-ingest"]["environment"][
+        "QI_TIKA_URL"
+    ]
+    assert int(env["RBAC_EXTRACT_MAX_BYTES"]) == 20 * 1024 * 1024
+    assert tika["networks"] == ["papaia-rag-extract-net"]
+    assert "ports" not in server
+
+
+def test_docling_opens_no_connection_of_its_own_and_writes_only_to_memory():
+    docling = _compose()["services"]["qdrant-ingest-docling"]
+    env = docling["environment"]
+    for setting in ("DOCLING_SERVE_ENABLE_CALLBACKS", "DOCLING_SERVE_ENABLE_REMOTE_SERVICES",
+                    "DOCLING_SERVE_ALLOW_EXTERNAL_PLUGINS", "DOCLING_SERVE_ENABLE_UI"):
+        assert env[setting] == "false", setting
+    assert env["DOCLING_SERVE_SINGLE_USE_RESULTS"] == "true"
+    assert env["DOCLING_SERVE_SCRATCH_PATH"] == "/scratch"
+    assert env["UVICORN_WORKERS"] == env["DOCLING_SERVE_ENG_LOC_NUM_WORKERS"] == "1"
+    assert docling["read_only"] is True
+    assert {entry.split(":", 1)[0] for entry in docling["tmpfs"]} == {"/scratch", "/tmp"}
+    assert "ports" not in docling and "volumes" not in docling
+    assert "qdrant-ingest-docling" in compat.NEVER_ATTACHABLE
+
+
+def _setup_tree(profiles: str) -> dict:
+    return {"": {"COMPOSE_PROFILES": profiles}, "ai/rag": {}}
+
+
+def test_setup_switches_docling_on_with_the_address_of_the_ingester(tmp_path):
+    args = resolve.SetupArgs(config_dir=tmp_path, enable_rag_docling=True)
+    tree = resolve.resolve_rag_docling(_setup_tree("litellm,rag"), args)
+    assert tree[""]["COMPOSE_PROFILES"] == "litellm,rag,rag-docling"
+    assert tree["ai/rag"]["QI_DOCLING_URL"] == "http://qdrant-ingest-docling:5001"
+
+    args = resolve.SetupArgs(config_dir=tmp_path, enable_rag_docling=False)
+    tree = resolve.resolve_rag_docling(tree, args)
+    assert tree[""]["COMPOSE_PROFILES"] == "litellm,rag"
+    assert "QI_DOCLING_URL" not in tree["ai/rag"]
+
+
+def test_docling_needs_rag_and_goes_with_it(tmp_path):
+    args = resolve.SetupArgs(config_dir=tmp_path, enable_rag_docling=True)
+    with pytest.raises(resolve.SetupError, match="--rag"):
+        resolve.resolve_rag_docling(_setup_tree("litellm"), args)
+    sticky = resolve.SetupArgs(config_dir=tmp_path)
+    tree = _setup_tree("litellm,rag-docling")
+    tree["ai/rag"]["QI_DOCLING_URL"] = "http://qdrant-ingest-docling:5001"
+    tree = resolve.resolve_rag_docling(tree, sticky)
+    assert tree[""]["COMPOSE_PROFILES"] == "litellm"
+    assert "QI_DOCLING_URL" not in tree["ai/rag"]
+    kept = resolve.resolve_rag_docling(_setup_tree("rag,rag-docling"), sticky)
+    assert kept[""]["COMPOSE_PROFILES"] == "rag,rag-docling"
 
 
 def test_every_interpolated_variable_is_documented():
@@ -112,19 +224,32 @@ def test_root_env_example_carries_the_derivable_urls_and_ports():
     assert "QDRANT_INGEST_PUBLIC_URL" not in root
 
 
-def test_alias_targets_in_the_module_are_generated_placeholders():
-    """An alias fan-out only writes into a key that exists, and the external
-    OIDC path only recognises a GENERATE_ marker as a value to replace."""
-    seed = envtree.load_seed_tree(REPO)["ai/rag"]
+def test_no_secret_of_another_service_is_copied_into_the_module():
+    """The search server and the ingester embed with module keys of their own
+    (ADR 0031 amendment 2): neither setting receives the gateway's master key."""
     targets = [
         key
         for aliases in secrets.SECRET_ALIASES.values()
         for alias_dir, key in aliases
         if alias_dir == "ai/rag"
     ]
-    assert sorted(targets) == ["QDRANT_MCP_EMBEDDING_API_KEY", "QI_EMBEDDING_API_KEY"]
-    for key in targets:
-        assert common.marks_generated_secret(seed[key]), key
+    assert targets == []
+
+
+def test_the_module_key_settings_are_the_ones_the_services_read():
+    services = _compose()["services"]
+    search = model_gateway.CORE_MODULES["papaia-rag-search"]
+    ingest = model_gateway.CORE_MODULES["papaia-rag-ingest"]
+    assert search[:3] == ingest[:3] == ("rag", "src/ai/rag", "ai/rag")
+    assert services["qdrant-mcp"]["environment"]["EMBEDDING_API_KEY"] == (
+        "${" + search[3] + ":-}"
+    )
+    assert search[4] == ("qdrant-mcp",)
+    # The ingester reads its key from ai/rag/.env through env_file:, under its own name.
+    assert ingest[3] == "QI_EMBEDDING_API_KEY"
+    assert ingest[3] not in services["qdrant-ingest"]["environment"]
+    assert services["qdrant-ingest"]["env_file"] == ["./.env"]
+    assert ingest[4] == ("qdrant-ingest",)
 
 
 def test_every_secret_of_the_module_is_generated_by_setup():
@@ -207,10 +332,11 @@ def test_compose_constants_match_the_realm_and_the_librechat_fragment():
     )
     servers = fragment["mcpServers"]
     assert servers["Qdrant"]["url"] == f"http://qdrant-mcp:{mcp['MCP_PORT']}{mcp['MCP_PATH']}"
-    ingest_port = services["qdrant-ingest"]["environment"]["QI_HTTP_PORT"]
-    assert servers["QdrantIngest"]["url"] == f"http://qdrant-ingest:{ingest_port}/mcp"
+    # The ingester reaches the chat through its catalog entry qdrant.ingest
+    # (lib/chat_servers.py), not through this fragment.
+    assert set(servers) == {"Qdrant"}
     allowed = set(fragment["mcpSettings"]["allowedDomains"])
-    assert allowed == {f"http://qdrant-mcp:{mcp['MCP_PORT']}", f"http://qdrant-ingest:{ingest_port}"}
+    assert allowed == {f"http://qdrant-mcp:{mcp['MCP_PORT']}"}
 
 
 def _interpolation(value: str) -> tuple[str, str]:
@@ -263,3 +389,61 @@ def test_the_collection_name_keys_are_documented_and_the_derived_names_are_not()
 def test_the_profile_fragment_registered_with_render_core_exists():
     path = REPO / render_core.PROFILE_FRAGMENTS["rag"]
     assert (path / "integration/ai/librechat/librechat.yaml").is_file()
+
+
+def test_the_ingester_waits_for_the_job_that_hands_over_its_volumes():
+    # Fidonis/papaia#788: the named volumes take the owner the image presets (1000:1000),
+    # the service runs as ${UID}:${GID} of the root .env.
+    services = _compose()["services"]
+    init, ingest = services["qdrant-ingest-init"], services["qdrant-ingest"]
+    assert ingest["depends_on"]["qdrant-ingest-init"] == {
+        "condition": "service_completed_successfully"
+    }
+    assert init["image"] == ingest["image"]
+    assert init["user"] == "0:0" and init["restart"] == "no"
+    assert init["cap_drop"] == ["ALL"] and set(init["cap_add"]) == {"CHOWN", "DAC_READ_SEARCH"}
+    assert init["read_only"] is True and init["network_mode"] == "none"
+    assert "entrypoint" not in init
+    # The same two volumes, at the same paths, and the outbox of the search server.
+    named = ("qdrant-ingest-cache:", "qdrant-ingest-state:")
+    assert sorted(v for v in init["volumes"] if v.startswith(named)) == sorted(
+        v for v in ingest["volumes"] if v.startswith(named)
+    )
+    # Without nocopy Docker gives a volume that is still empty the image's owner again when
+    # a container is created for it, after the job handed it over.
+    assert len(init["volumes"]) == 3
+    assert all(v.endswith(":nocopy") for v in init["volumes"])
+    script = " ".join(init["command"])
+    for needle in ("/data/state", "/data/cache", "${UID:-1000}", "${GID:-1000}", "chown -h"):
+        assert needle in script
+    assert ingest["user"] == "${UID:-1000}:${GID:-1000}"
+
+
+def test_the_audit_outbox_of_the_search_server_belongs_to_its_user_before_it_starts():
+    """qdrant-mcp runs as its image's 999:999; a volume Docker made while 0.5.3 ran (no such
+    folder in that image) would be root's. The init job hands it over first."""
+    services = _compose()["services"]
+    init, search = services["qdrant-ingest-init"], services["qdrant-mcp"]
+    assert "qdrant-mcp-audit:/data/mcp-audit:nocopy" in init["volumes"]
+    assert "qdrant-mcp-audit:/var/lib/qdrant-mcp-rbac:nocopy" in search["volumes"]
+    assert search["depends_on"]["qdrant-ingest-init"] == {
+        "condition": "service_completed_successfully"
+    }
+    assert "user" not in search
+    script = " ".join(init["command"])
+    assert "/data/mcp-audit" in script and "chown -h 999:999" in script
+
+
+def test_add_personal_document_declares_a_file_for_the_extraction():
+    # Mein Bereich offers PDF, DOCX and ODT only while the catalog declares `file`
+    # (Fidonis/papaia-me#101); the server takes exactly one of `text` and `file`.
+    doc = yaml.safe_load((RAG_DIR / "exposes.yaml").read_text(encoding="utf-8"))
+    entry = next(e for e in doc["exposes"] if e["id"] == "qdrant.collections")
+    op = next(o for o in entry["operations"] if o["name"] == "add_personal_document")
+    schema = op["input_schema"]
+    assert "required" not in schema
+    file = schema["properties"]["file"]
+    assert file["required"] == ["name", "content_base64", "media_type"]
+    assert "application/pdf" in file["properties"]["media_type"]["enum"]
+    limit = int(_compose()["services"]["qdrant-mcp"]["environment"]["RBAC_EXTRACT_MAX_BYTES"])
+    assert file["properties"]["content_base64"]["maxLength"] >= (limit + 2) // 3 * 4

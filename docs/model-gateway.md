@@ -57,6 +57,11 @@ default from `PAPAIA_DEFAULT_MODEL`; a model the operator named stays. Without e
 `setup` leaves the variable alone, so an existing installation does not start a download
 on its own.
 
+The same applies to the reranker: `setup --local-ai` names the shipped
+`bge-reranker-v2-m3` (about 440 MB) in `PAPAIA_DEFAULT_RERANK_MODEL` (alias
+`papaia-rerank`, [RAG](./rag.md)) unless a reranker is named there already, the render adds
+its download line, and `--no-local-ai` drops it again; a reranker the operator named stays.
+
 ## One key per module
 
 A module that declares model needs in its manifest (`exposes[].models.needs`, contract
@@ -80,8 +85,27 @@ its name, and so is the add-on's start.
 The workplace (core profile `work`, module `papaia-work`) gets its key the same way, from the
 needs in `src/infra/work/exposes.yaml`: alias `module-papaia-work`, stored in
 `$PAPAIA_CONFIG_DIR/infra/work/.env` as `WORK_LITELLM_API_KEY`. `start` makes or checks it
-with the add-ons' keys and recreates `papaia-work-bff` when it changed; with the profile off,
+with the add-ons' keys and recreates `papaia-work-bff` when it changed. `work-web` is restarted
+with it (`depends_on.restart` in its Compose file): nginx resolves the backend once, when it
+starts, and would answer 502 on the address of the old container. With the profile off,
 the key is revoked.
+
+The search server and the ingester of the profile `rag` (modules `papaia-rag-search` and
+`papaia-rag-ingest`) get their keys the same way, stored in `$PAPAIA_CONFIG_DIR/ai/rag/.env`
+as `QDRANT_MCP_EMBEDDING_API_KEY` and `QI_EMBEDDING_API_KEY`; `start` recreates `qdrant-mcp`
+or `qdrant-ingest` when its key changed. Their needs are not declared in a file: each
+collection names its own embedding model, so the key holds every model name of the rendered
+configuration that serves embeddings (`papaia-embed`, a LocalAI model with
+`embeddings: true`, an entry with `model_info.mode: embedding` or with
+`model_info.papaia_features` naming `embeddings`), each declared `internal` (amendment 2 of
+[ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md)),
+or `professional_secret` from the releases that name the class of each collection in
+`x-papaia-data-class` (search server 0.7.0, ingester 1.4.0; [rag.md](rag.md)).
+A model added in LiteLLM's admin interface is not on the key; add it in the overlay with
+`mode: embedding` instead. Without an embedding route no key is made. Up to 1.14 both
+settings held the master key: the first `start` after the update takes it out of the `.env`,
+makes the keys and recreates both services, and `doctor rag` warns while a setting still
+holds it ([rag.md](rag.md#model-keys)).
 
 `papaia-ctl addon start <name>` makes or checks the key before the add-on starts.
 `papaia-ctl start` does the same for every active module once LiteLLM is up, and starts
@@ -104,16 +128,185 @@ no longer declares needs, its key is revoked.
 
 The calls run inside the LiteLLM container (`docker exec`) with the master key of that
 container's own environment: the master key does not travel over the network, and no
-module and no add-on file ever receives it. The calls need LiteLLM on the host where
-`papaia-ctl` runs; in a distributed installation with LiteLLM on another node, `start`
-reports that the keys could not be checked.
+module and no add-on file ever receives it.
+
+In a distributed installation with LiteLLM on another node than the controller, the
+controller makes the same calls through that node's shell (the verb `model-admin`, the
+request on stdin, the same list of calls checked on both sides) and writes the keys into
+its own `.env` files. `start` does this after the services are up; a module whose key
+changed gets its node's new bundle and is started again (an add-on with `--addons`, the
+default of a whole start). When LiteLLM does not answer, `start` ends with an error that
+says so; once it is healthy, run `papaia-ctl start` again.
 
 Besides these calls the master key has a fixed list of uses: the chat (LibreChat; a key
-of its own is planned), the reranker of its web search, the embeddings of `rag` and the
-knowledge map, the probe of `doctor`, `papaia-replay` and the gateway's metrics.
+of its own is planned), the reranker of its web search, the embeddings of the knowledge
+map, the probe of `doctor`, `papaia-replay` and the gateway's metrics.
 [ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md),
-amendment 1, gives each with its reason, and a test fails on a new one. papaia-work calls
-with a module key of its own.
+amendments 1 and 2, give each with its reason, and a test fails on a new one. papaia-work
+and the two servers of `rag` call with module keys of their own.
+
+## An inference host of your own
+
+A model server outside the stack, for example a GPU host in the company network, is a
+production route once the operator declares it. The declaration is the root variable, a
+comma-separated list of at most eight `https://host[:port]` addresses (an `http://` address
+is possible only in the LAN, see **Plain http in the LAN** below):
+
+```
+# $PAPAIA_CONFIG_DIR/.env
+PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
+```
+
+and the route is an entry of the overlay:
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: papaia-chat
+    litellm_params:
+      model: hosted_vllm/my-large-model
+      api_base: https://inference.example.lan:8443/v1
+      api_key: os.environ/INFERENCE_HOST_API_KEY
+    model_info:
+      papaia_max_class: professional_secret
+```
+
+The key goes into `$PAPAIA_CONFIG_DIR/ai/litellm/.env` as `INFERENCE_HOST_API_KEY=...`; a
+host without authentication takes `api_key: none`. `papaia-ctl start` applies both.
+
+The render keeps an entry that leaves the stack only when all of these hold:
+
+- it comes from the overlay; an entry of the repository, a profile or an add-on fragment
+  cannot use the declaration;
+- its provider sends to `api_base` and nowhere else (the prefixes are listed in
+  [hosted-test-model.md](hosted-test-model.md#production-installations-no-route-outside-the-stack))
+  and `litellm_params` names no other endpoint;
+- `api_base` is a URL with the declared scheme on a declared host and port (`https`, or
+  `http` for a host declared as `http://`);
+- `api_key` is `os.environ/INFERENCE_HOST_<NAME>` (upper case) or `none`. Without a key
+  LiteLLM would fall back to a provider variable, and no other secret of the gateway may go
+  to the host. LiteLLM resolves `os.environ/` in any value, so every other reference in
+  `litellm_params` (a header, for instance) must name such a variable too. Each one needs a
+  value in `ai/litellm/.env`; `environment_variables` of the configuration may not set it;
+- it does not set `ssl_verify`: the certificate of the host is always verified.
+
+A declared host is a full name or an IP address: no short name, no loopback or link-local
+address, no user, path or query. By declaring it the operator states that the host may
+receive what the route's class allows: the class is the one of the overlay
+([Data class of a route](#data-class-of-a-route)), up to `professional_secret`, for the
+entry's name and for an alias that `PAPAIA_DEFAULT_MODEL` and its siblings point at it. An
+entry without `model_info.papaia_max_class` gets `PAPAIA_MODEL_MAX_CLASS` like every other
+route, so set the class on the entry where that default is meant for local models.
+
+**The way out.** LiteLLM reaches a declared host only through `papaia-egress` (row K-20 of the
+[communication matrix](network.md)), which opens exactly the declared hosts and ports. An
+address written as a private IP address is opened as that one address; a name that resolves
+to a private address needs an [internal target](egress.md#internal-targets-operators) for
+`litellm`:
+
+```yaml
+# $PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml
+- name: inference
+  ranges: [10.20.0.15/32]
+  addons: [litellm]
+```
+
+While a route leaves the stack, `HTTPS_PROXY` and `HTTP_PROXY` of LiteLLM point at
+`papaia-egress`. The model services of the stack, the native LocalAI and the identity
+provider (the hosts of `OIDC_ISSUER` and `OIDC_TOKEN_URL`) are still reached directly, and
+so is the delivery of the audit rows. Every other HTTP call of LiteLLM that honours these
+variables goes to the exit, which refuses any target that is not a declared host: a webhook
+configured in the overlay, but also an MCP server or another service of the stack registered
+in LiteLLM.
+
+**Certificates.** The gateway trusts the public roots. While a declared host is a route it
+also trusts the installation's trust bundle, which holds the platform CA and the company
+roots imported with `papaia-ctl setup --ca-bundle=FILE` ([pki.md](pki.md)); it has one trust
+store, so this holds for every TLS connection it opens with that store. It reads the bundle
+at its start: after a later import, restart LiteLLM.
+
+**Checking it.** `papaia-ctl doctor model_endpoints` opens a TLS connection (plain http for a
+host declared so) from the gateway to every declared host a route uses and names one it
+cannot reach, one the exit refuses, or one whose certificate it does not trust; it reports
+`warn` while a route goes over plain http. `papaia-ctl topology firewall` lists the connection, and `setup` ends with
+`Model source: outside the installation`.
+
+**Plain http in the LAN.** A model server inside the company network that speaks only `http`
+(an embedding server connected in the LiteLLM Admin UI of 1.14, for example) can be declared
+with the scheme `http://`, under these conditions:
+
+- the host is written as an IP address in a private range of the LAN: `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16` (RFC 1918) or `fc00::/7` (RFC 4193), not in its
+  IPv4-mapped IPv6 form (`::ffff:…`), which the exit never reaches. A name is refused
+  for `http`: the render cannot show that it keeps resolving to a private address, and the
+  exit resolves it only later. Loopback and link-local addresses stay refused as for `https`,
+  and so does every other address, public, shared (`100.64.0.0/10`) or benchmark
+  (`198.18.0.0/15`) alike; such a server needs TLS in front of it;
+- the overlay entry uses `http://` with exactly that address and port; a host declared for
+  `http` is not reached over `https`, nor the other way round, and one address and port
+  cannot be declared with both;
+- every other rule of the list above holds as for `https` (except that there is no
+  certificate to verify).
+
+```
+# $PAPAIA_CONFIG_DIR/.env
+PAPAIA_MODEL_TRUSTED_ENDPOINTS=http://10.20.0.15:8080
+```
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: lan-embed
+    litellm_params:
+      model: hosted_vllm/bge-m3
+      api_base: http://10.20.0.15:8080/v1
+      api_key: none
+    model_info:
+      papaia_max_class: internal
+      papaia_features: [embeddings]
+```
+
+The requests and answers of such a route cross the LAN unencrypted, so the route receives
+at most `internal`: the render lowers a higher class of the overlay or of
+`PAPAIA_MODEL_MAX_CLASS` to `internal` and says so, and an alias that reaches the route
+(`PAPAIA_DEFAULT_MODEL`, a fallback) gets the lower class too. The gateway then refuses a
+request above `internal` on it ([Refusal above the route class](#refusal-above-the-route-class)),
+and a RAG collection above `internal` cannot embed with it. Every render (`papaia-ctl start`,
+`papaia-ctl render`) warns while such a route exists:
+
+```
+model 'lan-embed': its route goes to a declared inference host over plain http; its traffic
+crosses the LAN unencrypted and it receives at most 'internal'
+(docs/model-gateway.md#an-inference-host-of-your-own)
+```
+
+and `papaia-ctl doctor model_endpoints` reports `warn`, naming each such route.
+
+Plain http does more than show the traffic to others on the LAN: nothing authenticates the
+server, so whoever can intercept the connection can also change requests and answers, and a
+key of the host (`INFERENCE_HOST_<NAME>`) travels readable. A redirect of an `http` host is
+not passed on: the gateway would follow it with the whole request, also to a name it reaches
+without the exit. The exit answers `502` (`redirect_refused`) instead, so name the final
+address of the server in `api_base`.
+
+The way out is
+the same as for `https`: `papaia-egress`, which opens the address as an internal target of
+`litellm` and forwards one plain-HTTP request per connection to exactly the declared `http`
+hosts and ports ([egress.md](egress.md#plain-http-to-a-declared-inference-host)). With a
+corporate proxy configured, list the address in `PAPAIA_EGRESS_NO_PROXY`: a plain-http
+request never goes through the corporate proxy.
+
+**Limits.**
+
+- `https`, or `http` to a private address of the LAN with the class cap above; nothing else
+  passes `papaia-egress`.
+- Single-host installations only; a distributed installation refuses the route.
+- The content of the requests leaves the host. Processing agreement and transfer are the
+  operator's matter.
+- Removing the variable while the overlay still names the host stops the render; remove both.
+- A model registered in the LiteLLM Admin UI does not pass through the render, and the exit
+  is only as firm as LiteLLM honouring the proxy variables; see
+  [the limits of the render rule](hosted-test-model.md#limits).
 
 ## Data class of a route
 
@@ -153,7 +346,18 @@ Rules of the render:
 - An alias that reaches more than one model (several entries with its name, `fallbacks`,
   `context_window_fallbacks`, `content_policy_fallbacks`, `default_fallbacks` or
   `model_group_alias` in `router_settings` or `litellm_settings`) gets the lowest class of
-  every model it can reach.
+  every model it can reach. The keys of fallback rules count as LiteLLM matches them: a
+  generic `"*"` rule applies to every model, and a provider prefix does not tell two names
+  apart (`hosted_vllm/x` and `x`).
+- Fallbacks are named between models of `model_list`, in `router_settings` or
+  `litellm_settings`, where the class of a route counts them. The render refuses, whichever
+  layer brought it: `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`,
+  `context_window_fallback_dict` or `silent_model` in the `litellm_params` of a model, a
+  `model` starting with `auto_router/`, and `router_settings.default_litellm_params`.
+- Settings made while the gateway runs do not reach the route file: fallbacks of "Router
+  Settings" in LiteLLM's admin interface (or `/config/update`), router settings of a key
+  or team and models registered there are kept in its database. Set routing in the overlay
+  only.
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format
@@ -249,6 +453,12 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   larger than 256 KiB or not of the format `papaia.model-routes/1` counts as missing.
   Like `config.yaml`, the file is a single-file mount: a running gateway reads a changed
   route file after it is restarted, together with the configuration it describes.
+- **Routing fields.** A request goes where the configuration routes its model name; the
+  caller does not choose. A body that names `fallbacks`, `context_window_fallbacks`,
+  `content_policy_fallbacks`, `context_window_fallback_dict`, `silent_model`,
+  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider` or
+  `specific_deployment` is refused, whatever the value. Router settings stored with a key
+  or team are not part of the body and refuse nothing.
 - **Refusals**, before any backend call:
 
   | Case | Status | Code |
@@ -257,6 +467,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   | header above the module's declared class for the alias | 403 | `class_exceeded` |
   | header empty, a list, too long, not ASCII, with control characters or off the scale | 400 | `invalid_data_class` |
   | route file missing, unreadable or malformed; model name not in it | 503 | `route_class_unknown` |
+  | the body names a routing field (below) | 400 | `routing_field_refused` |
 
   While the platform halt is active, `503 platform_halt` comes first and the class is not
   judged. A request at or below both classes passes unchanged.
@@ -267,7 +478,8 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   `error.message`. Modules recognise a refusal by `x-papaia-error-code` (or that body
   field), never by the status alone or words of the message: `class_exceeded` is the
   error class `class_exceeded`, `invalid_data_class` is `invalid_input`,
-  `route_class_unknown` is `upstream_unavailable`.
+  `route_class_unknown` is `upstream_unavailable`, `routing_field_refused` is
+  `invalid_input`.
 - **Audit.** Every refusal is one `papaia.audit/1` row (writer `litellm/class-guard`,
   operation `model.request`, effect `check`, `object_ref` `model_alias`/`<model name>`
   (`unknown` for a name outside the pattern or shaped like a credential),
@@ -304,6 +516,12 @@ Behaviour of the pinned LiteLLM (`1.114.2`), checked with the image and covered 
 - The hook receives the request headers as `data["proxy_server_request"]["headers"]`, a
   dict with lower-case names that LiteLLM builds from the HTTP request; a
   `proxy_server_request` or `metadata.headers` in the request body is replaced by it.
+- The hook receives the body as the caller sent it as
+  `data["proxy_server_request"]["body"]`, taken before LiteLLM adds the router settings of
+  the key or team to the request. A judged call that reaches the hook without it is
+  refused.
+- `api_base` and `base_url` in a body are refused by LiteLLM itself (401) before the hook,
+  unless a setting of the gateway lifts that.
 - A header sent twice reaches the hook as one entry with the last value, so a repeat
   cannot be told apart; a comma list in one header is refused as `invalid_data_class`.
   Either way the value is judged against the declared class and the route class.

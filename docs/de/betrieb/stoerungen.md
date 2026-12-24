@@ -278,6 +278,14 @@ Nach dem Upgrade Flow mit
 eintragen (das startet Flow nicht) und wie oben auf 0.2.0 heben, samt erneutem
 `papaia-ctl recover-snapshot`; der Realm-Abgleich legt dabei die Einträge von Flow wieder an.
 
+Ein Upgrade auf 1.15.0 oder später bleibt in diesem Fall nicht stehen: Endet der Schlussstart
+mit Ausgang 4 (der Kern läuft, nur Add-ons sind nicht gestartet), nennt das Upgrade die
+Add-ons, schließt den Kernschritt ab, führt die Modulschritte aus und hebt die Schreibsperre
+auf. Das Add-on bleibt aus und sein Schritt offen; es startet mit `papaia-ctl addon start <name>`,
+sobald die Ursache behoben oder das Add-on gehoben ist. Endet der Schlussstart mit Ausgang 3,
+führt `papaia-ctl upgrade --resume` den Kernschritt erneut aus (die bereits ausgeführten
+Migrationen entfallen) und danach die Modulschritte.
+
 **Rückkehr.** `papaia-ctl doctor startgate` und `papaia-ctl doctor state_epoch` melden `pass`;
 danach die Neuerteilung der Vollmachten nach
 [Sicherung durch den Hypervisor](sicherung.md#sicherung-durch-den-hypervisor).

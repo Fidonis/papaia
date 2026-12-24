@@ -23,6 +23,7 @@ from lib import (
     npm_provision,
     realm_hardening,
     realm_sync,
+    render_core,
     secrets,
     support,
     topology,
@@ -1163,3 +1164,129 @@ def test_the_runtime_override_belongs_to_the_core():
 def test_the_litellm_config_override_belongs_to_the_core():
     """LiteLLM may run on another node; its label must travel with its configuration."""
     assert "docker-compose.litellm-config.override.yml" in topology.CORE_OVERRIDES
+
+
+# ── where the Keycloak clients of an add-on are created ──────────────────────
+
+
+def _clients_deployment(**fields) -> dict:
+    """A distributed installation: Keycloak on `hub`, the add-ons `wiki` (no `node`: the
+    controller `hub`) and `crm` (on `edge`)."""
+    block = {
+        "mode": "distributed",
+        "controller": "hub",
+        "nodes": {"hub": {"address": "10.0.0.1", "executor": "local"}, "edge": {"address": "e"}},
+        "placement": {"keycloak": "hub"},
+    }
+    block.update(fields)
+    return {
+        "core": {"profiles": ["keycloak", "librechat"]},
+        "topology": block,
+        "addons": [{"name": "wiki"}, {"name": "crm", "node": "edge"}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("crm", ("edge", "hub")), ("wiki", None), ("unknown", None)],
+)
+def test_an_addon_off_the_node_of_keycloak_is_named_with_both_nodes(name, expected):
+    assert topology.off_keycloak_node(_clients_deployment(), name) == expected
+
+
+def test_keycloak_may_run_on_another_node_than_the_controller():
+    deployed = _clients_deployment(placement={"keycloak": "edge"})
+
+    assert topology.off_keycloak_node(deployed, "wiki") == ("hub", "edge")
+    assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+def test_nothing_is_off_the_node_of_keycloak_on_a_single_host():
+    deployed = _clients_deployment()
+    del deployed["topology"]
+
+    assert topology.off_keycloak_node(deployed, "crm") is None
+    assert topology.off_keycloak_node({}, "crm") is None
+    assert topology.off_keycloak_node(None, "crm") is None
+
+
+def test_nothing_is_off_the_node_of_keycloak_without_the_bundled_keycloak():
+    deployed = _clients_deployment()
+    deployed["core"]["profiles"] = ["librechat"]
+
+    assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+def test_a_topology_that_cannot_be_read_names_no_node():
+    deployed = _clients_deployment(nodes=["hub"])
+
+    assert topology.off_keycloak_node(deployed, "crm") is None
+
+
+# What an add-on brings for LibreChat: its subdirectory -> (rendered directory, suffixes).
+CHAT_CONTENT = render_core.LIBRECHAT_ADDON_CONTENT
+CHAT_DIRS = [f"ai/librechat/{dirname}" for dirname, _ in CHAT_CONTENT.values()]
+
+
+def _chat_content_addon(inst: Installation, *, active: bool = True) -> None:
+    """An add-on with one LibreChat file of each kind, rendered as `start` does."""
+    content = inst.repo / "addons" / "notes" / "integration" / "ai" / "librechat"
+    for kind, (_, suffixes) in CHAT_CONTENT.items():
+        (content / kind).mkdir(parents=True, exist_ok=True)
+        (content / kind / f"helper{suffixes[0]}").write_text(
+            "id: notes_helper\nname: Notes\nprovider: Private-LLM\nmodel: m\n", encoding="utf-8"
+        )
+    manifest = deployment.load(inst.config)
+    manifest["addons"] = [{"name": "notes", "path": "addons/notes", "active": active}]
+    deployment.save(inst.config, manifest)
+    render_core.render_librechat_addon_content(inst.config, inst.repo)
+
+
+def _chat_mounts(bundle: Path) -> dict[str, str]:
+    text = (bundle / render_core.LIBRECHAT_ADDON_OVERRIDE).read_text(encoding="utf-8")
+    assert common.is_generated_override(text)
+    librechat = yaml.safe_load(text)["services"]["librechat"]
+    assert isinstance(librechat["labels"]["org.papaia.addon-content"], str)
+    return {v["target"]: v["source"] for v in librechat["volumes"]}
+
+
+def _mounted_from(config_dir: object) -> dict[str, str]:
+    return {
+        f"/app/api/data/{dirname}": f"{config_dir}/ai/librechat/{dirname}"
+        for dirname, _ in CHAT_CONTENT.values()
+    }
+
+
+def test_the_node_of_librechat_gets_what_the_addons_bring_for_it(full: Installation):
+    topo = two_nodes(librechat="edge", websearch="edge")
+    _chat_content_addon(full)
+    project(full, topo)
+    edge = topology.bundle_dir(full.config, "edge")
+    internal = topology.bundle_dir(full.config, "internal")
+
+    assert _chat_mounts(edge) == _mounted_from(topo.nodes["edge"].config_dir)
+    for dirname, suffixes in CHAT_CONTENT.values():
+        assert (edge / "ai/librechat" / dirname / f"notes__helper{suffixes[0]}").is_file()
+    assert not (internal / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not any((internal / rel).exists() for rel in CHAT_DIRS)
+
+    # The add-on gone, the next render takes its content off the node again.
+    _chat_content_addon(full, active=False)
+    project(full, topo)
+    assert not (edge / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not any((edge / rel).exists() for rel in CHAT_DIRS)
+
+
+def test_librechat_on_the_controller_mounts_the_addon_content_of_its_config_dir(
+    full: Installation,
+):
+    """The controller's Compose reads the overrides of its bundle, not of its config dir."""
+    _chat_content_addon(full)
+    project(full, two_nodes(localai="edge"))
+    internal = topology.bundle_dir(full.config, "internal")
+    edge = topology.bundle_dir(full.config, "edge")
+
+    assert _chat_mounts(internal) == _mounted_from(full.config)
+    assert not any((internal / rel).exists() for rel in CHAT_DIRS)
+    assert not (edge / render_core.LIBRECHAT_ADDON_OVERRIDE).exists()
+    assert not any((edge / rel).exists() for rel in CHAT_DIRS)

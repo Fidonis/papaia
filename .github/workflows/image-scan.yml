@@ -1,15 +1,30 @@
 name: Image scan
 
+# Scans every image the compose files pin, except the own images of
+# compat/own-images.yaml, which images.yml builds, scans and gates on the built digest.
+# The images split in two (docs/compatibility.md, "Image scan rule"):
+# - an image the project publishes (ghcr.io/fidonis/: papaia-me, papaia-manager, ...) is
+#   built in another repository and can be rebuilt on a fixed base: a CRITICAL or HIGH
+#   finding with a fix fails its job, decided by the gate of "Core images"
+#   (tools/lib/image_scan.py, security/exceptions.yaml);
+# - any other image is an upstream image: a new upstream tag fixes it, so it is only
+#   reported.
+# The step summary of the run has one table with the counts of every image.
+
 on:
   pull_request:
     branches: [main, "releases/**"]
-    paths: ["src/**", ".github/workflows/image-scan.yml"]
+    paths: ["src/**", ".github/workflows/image-scan.yml", "security/exceptions.yaml", "tools/lib/image_scan.py"]
   schedule:
     - cron: "0 5 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  UV_VERSION: "0.13.6"
+  PYTHON_VERSION: "3.12"
 
 jobs:
   list-images:
@@ -19,32 +34,97 @@ jobs:
       images: ${{ steps.list.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The own images of compat/own-images.yaml are built, scanned and gated on the
       # built digest by images.yml; this workflow lists every other pinned image, the
-      # module images the core pins (papaia-me, papaia-connect, ...) included.
+      # module images the core pins (papaia-me, papaia-connect, ...) included. The scope
+      # splits the list: "project" for an image under ghcr.io/fidonis/, which a new pin
+      # of the compose files joins without a change here, "third-party" for the rest.
       - name: Read the pinned images from the compose files
         id: list
         run: |
           own=$(grep -oP '^\s*- name:\s*\K\S+' compat/own-images.yaml | sed 's/$/:/')
           images=$(grep -rhoP '^\s*image:\s*\K\S+' src --include='docker-compose*.yml' \
             | grep -vF "${own}" \
-            | sort -u | jq -Rcs 'split("\n") | map(select(length > 0))')
+            | sort -u \
+            | jq -Rcs 'split("\n") | map(select(length > 0))
+                | map({image: ., scope: (if startswith("ghcr.io/fidonis/") then "project" else "third-party" end)})')
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
+  # Self test, once per run: the decision must fail a seeded finding with a fix of an image
+  # under ghcr.io/fidonis/ and pass it for any other image, and must pass an image whose
+  # findings have no fix, so a gate that stopped gating fails here and not silently.
+  self-test:
+    name: Gate self test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Seeded findings with a fix fail a published image and pass any other
+        working-directory: tools
+        run: |
+          digest="sha256:$(printf '%064d' 0)"
+          decide() {
+            # decide <fixture> <image>: the exit status of the decision over the fixture
+            # renamed to the image; the output is kept in $RUNNER_TEMP/decision.txt.
+            jq --arg name "$2" '.ArtifactName = $name' "$1" > "${RUNNER_TEMP}/report.json"
+            status=0
+            uv run --locked python -m lib.image_scan pinned \
+              --report "${RUNNER_TEMP}/report.json" --artifact "$2" \
+              > "${RUNNER_TEMP}/decision.txt" 2>&1 || status=$?
+            cat "${RUNNER_TEMP}/decision.txt"
+            return "${status}"
+          }
+          fixable=tests/fixtures/trivy/seeded-critical.json
+          unfixed=tests/fixtures/trivy/seeded-no-fix.json
+
+          status=0
+          decide "${fixable}" "ghcr.io/fidonis/seeded-module:1.0.0@${digest}" || status=$?
+          if [[ "${status}" -ne 1 ]] || ! grep -q "CVE-2099-0001" "${RUNNER_TEMP}/decision.txt" \
+            || ! grep -q "CVE-2099-0002" "${RUNNER_TEMP}/decision.txt"; then
+            echo "the seeded findings with a fix of a published image were not rejected (exit ${status})" >&2
+            exit 1
+          fi
+
+          status=0
+          decide "${fixable}" "docker.io/library/seeded:1.0.0@${digest}" || status=$?
+          if [[ "${status}" -ne 0 ]]; then
+            echo "the seeded findings with a fix of a third-party image failed the job (exit ${status})" >&2
+            exit 1
+          fi
+
+          status=0
+          decide "${unfixed}" "ghcr.io/fidonis/seeded-module:1.0.0@${digest}" || status=$?
+          if [[ "${status}" -ne 0 ]]; then
+            echo "the seeded findings without a fix of a published image failed the job (exit ${status})" >&2
+            exit 1
+          fi
+          echo "published image fails on a fix, any other image only reports, no fix passes"
+
   scan:
-    name: Scan ${{ matrix.image }}
+    name: Scan ${{ matrix.image }} (${{ matrix.scope }})
     needs: list-images
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        image: ${{ fromJson(needs.list-images.outputs.images) }}
+        include: ${{ fromJson(needs.list-images.outputs.images) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check the runner's sign-in to Docker Hub
         run: .github/scripts/check-docker-hub-sign-in.sh
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
       - name: Name the report
         id: report
         env:
@@ -75,3 +155,45 @@ jobs:
           ignore-unfixed: true
           exit-code: "0"
           timeout: 10m
+      # The decision runs after the report is kept, so a failing image keeps its report. An
+      # image under ghcr.io/fidonis/ fails on a CRITICAL or HIGH finding with a fix that no
+      # entry of security/exceptions.yaml covers, as in "Core images"; any other image only
+      # prints its counts. Rebuild the failing image in its repository and pin the new digest.
+      - name: Fail a published image on a fixable critical or high finding
+        working-directory: tools
+        env:
+          IMAGE: ${{ matrix.image }}
+          REPORT: ${{ steps.report.outputs.name }}
+        run: >-
+          uv run --locked python -m lib.image_scan pinned
+          --report "../trivy-${REPORT}.json" --artifact "${IMAGE}"
+
+  # One table over every report: each image with its counts, and the images and
+  # repositories to rebuild when a published image fails.
+  summary:
+    name: Summary
+    needs: [list-images, scan]
+    if: ${{ !cancelled() && needs.list-images.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: trivy-*
+          path: reports
+          merge-multiple: true
+      - name: Write the table of every image
+        working-directory: tools
+        env:
+          IMAGES: ${{ needs.list-images.outputs.images }}
+        run: |
+          printf '%s' "${IMAGES}" > "${RUNNER_TEMP}/images.json"
+          uv run --locked python -m lib.image_scan summary \
+            --reports ../reports --images "${RUNNER_TEMP}/images.json" \
+            --summary "${GITHUB_STEP_SUMMARY}"

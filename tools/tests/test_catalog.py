@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import catalog, cli_addon, compat, exposes, schema_check, suite
+from lib import addon_names, catalog, cli_addon, compat, exposes, schema_check, suite
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).parent / "fixtures" / "catalog"
@@ -310,8 +310,12 @@ def test_addon_start_refused_by_the_catalog_keeps_the_recorded_state(tmp_path, c
 
 def _probe_copy(target: Path, name: str, catalog_id: str, version: str) -> Path:
     shutil.copytree(FIXTURES / "addon-probe", target)
-    manifest = yaml.safe_load((target / "papaia-app.yaml").read_text())
-    manifest.update(name=name, version=version)
+    # Its roles, account and audience carry its own name; only the entry id can collide.
+    text = (target / "papaia-app.yaml").read_text()
+    for probe in ("probe-user", "mcp-probe", "svc-probe-sync"):
+        text = text.replace(probe, probe.replace("probe", name, 1))
+    manifest = yaml.safe_load(text)
+    manifest.update(name=name, version=version, requires={"addon_api": [30]})
     manifest["exposes"][0]["id"] = catalog_id
     (target / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
     return target
@@ -328,9 +332,13 @@ def test_addon_upgrade_to_a_colliding_id_changes_nothing(tmp_path, capsys):
     _write_env(config_dir / "addons" / "other" / ".env", {"PROBE_TOKEN": "other-probe-token"})
     catalog.render(config_dir, REPO, now=NOW)
     new = _probe_copy(tmp_path / "v2" / "other", "other", "probe.echo", "1.1.0")
+    confirmed = addon_names.review(
+        config_dir, REPO, "other", new, yaml.safe_load((new / "papaia-app.yaml").read_text()),
+        current_path=current,
+    ).offer.confirmation  # fmt: skip
     args = argparse.Namespace(
         config_dir=str(config_dir), repo_root=str(REPO), name="other", path=str(new),
-        force=False, answers_file=None, restore_point=None,
+        force=False, answers_file=None, restore_point=None, accept_names=confirmed,
     )
 
     def run() -> None:
@@ -432,7 +440,10 @@ def test_render_matches_the_golden_catalog(tmp_path, monkeypatch, case, profiles
     config_dir = _install(tmp_path, profiles, addons)
     assert catalog.render(config_dir, REPO, now=NOW) is True
     rendered = _services(config_dir)
-    golden = json.loads((GOLDEN / f"{case}.services.json").read_text())
+    path = GOLDEN / f"{case}.services.json"
+    if os.environ.get("PAPAIA_UPDATE_GOLDEN") == "1":
+        path.write_text(json.dumps(rendered, indent=2, ensure_ascii=False) + "\n")
+    golden = json.loads(path.read_text())
     assert rendered == golden
     schema_check.validate(rendered, _schema("platform-services.v1.schema.json"))
     for entry in rendered["services"]:
@@ -839,7 +850,7 @@ def test_a_removed_addon_disappears_from_the_catalog(tmp_path):
     deployed["addons"][0]["active"] = False
     (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed))
     catalog.render(config_dir, REPO, now=NOW)
-    assert list(_hashes(config_dir)) == ["qdrant.collections"]
+    assert list(_hashes(config_dir)) == ["qdrant.collections", "qdrant.ingest"]
 
 
 def test_the_web_crawler_is_listed_only_while_its_profile_is_active(tmp_path):
@@ -861,7 +872,7 @@ def test_the_web_crawler_is_listed_only_while_its_profile_is_active(tmp_path):
 
     _write_env(config_dir / ".env", {**ROOT_ENV, "COMPOSE_PROFILES": "rag"})
     catalog.render(config_dir, REPO, now=NOW)
-    assert list(_hashes(config_dir)) == ["qdrant.collections"]
+    assert list(_hashes(config_dir)) == ["qdrant.collections", "qdrant.ingest"]
 
 
 def test_the_web_crawler_declaration_passes_the_exposes_check():

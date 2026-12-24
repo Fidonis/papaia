@@ -9,6 +9,7 @@ reduced to what LibreChat accepts.
 
 from __future__ import annotations
 
+import dataclasses
 import unicodedata
 from pathlib import Path
 
@@ -95,3 +96,25 @@ def test_the_shipped_configuration_holds_only_accepted_titles():
         title = (body or {}).get("title")
         if title is not None:
             assert _accepted(title), f"mcpServers.{name}.title {title!r}"
+
+
+def test_a_fragment_describes_only_the_servers_it_names():
+    # The profile rag names its search server in its fragment; the ingester's catalog
+    # server of the same provider is generated.
+    search = dataclasses.replace(
+        _server("Search", "mcp-qdrant"), provider="core:rag", url="http://qdrant-mcp:8000/mcp"
+    )
+    ingest = dataclasses.replace(
+        _server("Ingest", "mcp-qdrant-ingest"),
+        provider="core:rag",
+        url="http://qdrant-ingest:8300/mcp",
+    )
+    shipped = {"core:rag": {"http://qdrant-mcp:8000/mcp"}}
+    layer = chat_servers.fragment([search, ingest], shipped)
+    assert set(layer["mcpServers"]) == {"mcp-qdrant-ingest"}
+    assert layer["mcpSettings"]["allowedDomains"] == ["http://qdrant-ingest:8300"]
+    # A plain set still counts every server of the provider.
+    assert chat_servers.fragment([search, ingest], {"core:rag"}) == {}
+    # The catalog names the TLS bridge of the search server; the fragment names the server.
+    bridged = dataclasses.replace(search, url="https://qdrant-mcp-tls:8443/mcp")
+    assert chat_servers.fragment([bridged], shipped) == {}

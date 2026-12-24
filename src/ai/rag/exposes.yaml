@@ -4,10 +4,11 @@
 # key as an add-on's `exposes:`. `papaia-ctl catalog render` reads this file while the
 # profile is active and renders the entry into $PAPAIA_CONFIG_DIR/platform/services.json.
 #
-# The operations are exactly those the tool server qdrant-mcp-rbac serves from version
-# 0.5.0 on: its operations.json, which `tools/list` reports and every call is checked
-# against, is generated from this file. `address.service` names the service of this
-# profile's docker-compose.yml.
+# The operations are those the tool server qdrant-mcp-rbac serves: its operations.json,
+# which `tools/list` reports and every call is checked against, is generated from this
+# file. Operations of a later release than the pinned one are marked where they start;
+# a call of one before that release is refused by the server as unknown.
+# `address.service` names the service of this profile's docker-compose.yml.
 exposes:
   - id: qdrant.collections
     kind: mcp
@@ -15,7 +16,9 @@ exposes:
     description:
       de: "Sammlungen und Punkte einer Qdrant-Instanz suchen, lesen und pflegen, mit den Rechten der Person aus der Rechteliste des Servers."
       en: "Search, read and maintain collections and points of a Qdrant instance with the rights of the person from the grant list of the server."
-    address: {service: qdrant-mcp, port: 8000, scheme: http, path: /mcp}
+    # The TLS bridge in front of qdrant-mcp (ADR 0048 decision 14): a module sends a
+    # person's token only over TLS. The chat calls qdrant-mcp:8000 directly.
+    address: {service: qdrant-mcp-tls, port: 8443, scheme: https, path: /mcp}
     audience: mcp-qdrant
     identity: [person]
     standard_operations: [describe_access, check_access]
@@ -127,6 +130,68 @@ exposes:
         output_schema: {type: object}
         data_class_max: confidential
         rights_check: server
+      # From qdrant-mcp-rbac 0.7.0 on (search_my_collections, search_collection_by_keyword,
+      # read_document).
+      - name: search_my_collections
+        version: 1
+        title: {de: "In eigenen Sammlungen suchen", en: "Search own collections"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [query]
+          properties:
+            query: {type: string, minLength: 1, maxLength: 8000}
+            limit: {type: integer, minimum: 1, maximum: 1000}
+            collections:
+              type: [array, "null"]
+              minItems: 1
+              maxItems: 100
+              items: {type: string, minLength: 1, maxLength: 255}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        timeout: 60s
+      - name: search_collection_by_keyword
+        version: 1
+        title: {de: "Nach Stichwort suchen", en: "Search by keyword"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [collection, query]
+          properties:
+            collection: {type: string, minLength: 1, maxLength: 255}
+            query: {type: string, minLength: 1, maxLength: 1000}
+            limit: {type: integer, minimum: 1, maximum: 1000}
+            offset: {type: [string, integer, "null"], maxLength: 255}
+            query_filter: {type: [object, "null"]}
+            with_payload: {type: boolean}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+      - name: read_document
+        version: 1
+        title: {de: "Dokument lesen", en: "Read document"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [collection, source]
+          properties:
+            collection: {type: string, minLength: 1, maxLength: 255}
+            source: {type: string, minLength: 1, maxLength: 4096}
+            offset: {type: integer, minimum: 0, maximum: 1000000}
+            limit: {type: integer, minimum: 1, maximum: 200}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
       - name: upsert_points
         version: 1
         title: {de: "Punkte schreiben", en: "Upsert points"}
@@ -176,6 +241,181 @@ exposes:
         data_class_max: confidential
         resource: {type: collection, id_field: collection}
         rights_check: server
+      # From qdrant-mcp-rbac 0.7.0 on: documents written as text, and the personal
+      # collection of the signed-in person (`personal-<SHA-256 of sub>`), which no
+      # operation that names a collection reaches.
+      - name: upsert_documents
+        version: 1
+        title: {de: "Dokumente schreiben", en: "Upsert documents"}
+        via: tools
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [collection, documents]
+          properties:
+            collection: {type: string, minLength: 1, maxLength: 255}
+            documents:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, text]
+                properties:
+                  id: {type: [string, integer], maxLength: 64, minimum: 0}
+                  text: {type: string, minLength: 1, maxLength: 100000}
+                  payload: {type: [object, "null"]}
+        output_schema: {type: object}
+        data_class_max: confidential
+        resource: {type: collection, id_field: collection}
+        rights_check: server
+        timeout: 60s
+      - name: add_personal_document
+        version: 1
+        title: {de: "Eigenes Dokument ablegen", en: "Add own document"}
+        via: tools
+        effect: write
+        retry: at_most_once
+        # Exactly one of `text` and `file` (checked by the server, not by a top-level
+        # oneOf, which several model APIs refuse in a tool schema). A file is extracted by
+        # the search server through Tika (RBAC_EXTRACT_URL, Fidonis/qdrant-mcp-rbac#129);
+        # Mein Bereich offers PDF, DOCX and ODT once `file` is declared here.
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            text: {type: [string, "null"], minLength: 1, maxLength: 1000000}
+            file:
+              type: [object, "null"]
+              additionalProperties: false
+              required: [name, content_base64, media_type]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 255}
+                # 50 MiB, the largest RBAC_EXTRACT_MAX_BYTES the server takes, in base64.
+                content_base64:
+                  type: string
+                  minLength: 1
+                  maxLength: 69905068
+                  contentEncoding: base64
+                media_type:
+                  type: string
+                  enum:
+                    - application/pdf
+                    - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+                    - application/vnd.oasis.opendocument.text
+                    - text/plain
+                    - text/markdown
+            document_id: {type: [string, "null"], minLength: 1, maxLength: 255}
+            title: {type: [string, "null"], maxLength: 500}
+            metadata: {type: [object, "null"], maxProperties: 32}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: personal_document}
+        rights_check: server
+        timeout: 60s
+      - name: list_personal_documents
+        version: 1
+        title: {de: "Eigene Dokumente auflisten", en: "List own documents"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            limit: {type: integer, minimum: 1, maximum: 1000}
+            offset: {type: [string, "null"], maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        rights_check: server
+      - name: search_personal_documents
+        version: 1
+        title: {de: "In eigenen Dokumenten suchen", en: "Search own documents"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [query]
+          properties:
+            query: {type: string, minLength: 1, maxLength: 8000}
+            limit: {type: integer, minimum: 1, maximum: 100}
+        output_schema: {type: object}
+        data_class_max: personal
+        rights_check: server
+        timeout: 60s
+      - name: export_personal_documents
+        version: 1
+        title: {de: "Eigene Dokumente exportieren", en: "Export own documents"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            limit: {type: integer, minimum: 1, maximum: 100}
+            offset: {type: [string, "null"], maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        rights_check: server
+      - name: delete_personal_document
+        version: 1
+        title: {de: "Eigenes Dokument löschen", en: "Delete own document"}
+        via: tools
+        effect: delete
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [document_id]
+          properties:
+            document_id: {type: string, minLength: 1, maxLength: 255}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: personal_document, id_field: document_id}
+        rights_check: server
+      # Rights of the person (papaia-ctl person export|erase): the personal collection of
+      # one subject; collection administrators only, every call is audited at the server.
+      - name: export_personal_data
+        version: 1
+        title: {de: "Daten einer Person exportieren", en: "Export a person's data"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [subject]
+          properties:
+            subject: {type: string, minLength: 1, maxLength: 255}
+            limit: {type: integer, minimum: 1, maximum: 100}
+            offset: {type: [string, "null"], maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        rights_check: server
+        role_hint: "Collection administrators only"
+      - name: erase_personal_data
+        version: 1
+        title: {de: "Daten einer Person löschen", en: "Erase a person's data"}
+        via: tools
+        effect: delete
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [subject]
+          properties:
+            subject: {type: string, minLength: 1, maxLength: 255}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: personal_collection, id_field: subject}
+        rights_check: server
+        role_hint: "Collection administrators only"
       - name: list_acl
         version: 1
         title: {de: "Freigaben auflisten", en: "List grants"}
@@ -265,6 +505,27 @@ exposes:
         data_class_max: internal
         rights_check: server
         role_hint: "Collection administrators only"
+      # From qdrant-mcp-rbac 0.7.0 on; 0.5.3 does not offer it.
+      - name: set_collection_class
+        version: 1
+        title: {de: "Datenklasse festlegen", en: "Set data class"}
+        via: tools
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [collection, data_class]
+          properties:
+            collection: {type: string, minLength: 1, maxLength: 255}
+            data_class:
+              enum: [public, internal, partner_contact, personal, employee, confidential,
+                     special, professional_secret]
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: collection, id_field: collection}
+        rights_check: server
+        role_hint: "Collection administrators only"
       - name: describe_access
         version: 1
         title: {de: "Eigene Rechte anzeigen", en: "Describe own access"}
@@ -305,3 +566,222 @@ exposes:
         data_class_max: internal
         resource: {type: collection, id_field: resources}
         rights_check: server
+  # The ingester's tool server (qdrant-ingest 1.4.0, entry of its docs/catalog.md):
+  # its jobs and runs, a re-index, and the change events its documents send.
+  - id: qdrant.ingest
+    kind: mcp
+    title: {de: "Dokumentaufnahme", en: "Document ingestion"}
+    description:
+      de: "Aufnahmeaufträge und ihre Läufe einsehen, eine Neuindizierung starten und über neue, geänderte und entfernte Dokumente benachrichtigen."
+      en: "Inspect ingestion jobs and their runs, start a re-index and announce new, changed and removed documents."
+    address: {service: qdrant-ingest, port: 8300, scheme: http, path: /mcp}
+    audience: mcp-qdrant-ingest
+    identity: [person]
+    standard_operations: [describe_access, check_access]
+    operations:
+      - name: list_ingest_jobs
+        version: 1
+        title: {de: "Aufträge auflisten", en: "List jobs"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: get_ingest_job
+        version: 1
+        title: {de: "Auftrag anzeigen", en: "Show job"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [job_id]
+          properties:
+            job_id: {type: string, minLength: 1, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: trigger_reindex
+        version: 1
+        title: {de: "Neuindizierung starten", en: "Start re-index"}
+        via: tools
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [job_id]
+          properties:
+            job_id: {type: string, minLength: 1, maxLength: 64}
+            mode: {enum: [full, append, upsert, null]}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: job, id_field: job_id}
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: get_ingest_status
+        version: 1
+        title: {de: "Status anzeigen", en: "Show status"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            job_id: {type: [string, "null"], minLength: 1, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: list_ingest_runs
+        version: 1
+        title: {de: "Läufe auflisten", en: "List runs"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            job_id: {type: [string, "null"], minLength: 1, maxLength: 64}
+            limit: {type: integer}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: get_ingest_run
+        version: 1
+        title: {de: "Lauf anzeigen", en: "Show run"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [run_id]
+          properties:
+            run_id: {type: string, minLength: 1, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: confidential
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: list_ingest_collections
+        version: 1
+        title: {de: "Sammlungen auflisten", en: "List collections"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: reload_ingest_config
+        version: 1
+        title: {de: "Konfiguration neu laden", en: "Reload configuration"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+        role_hint: "Ingestion operators only"
+      - name: describe_access
+        version: 1
+        title: {de: "Eigene Rechte anzeigen", en: "Describe own access"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: check_access
+        version: 1
+        title: {de: "Rechte prüfen", en: "Check access"}
+        via: tools
+        effect: check
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [resources, right]
+          properties:
+            resources:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, id]
+                properties:
+                  type: {enum: [job, collection]}
+                  id: {type: string, minLength: 1, maxLength: 255}
+            right: {enum: [read, write, delete]}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: job, id_field: resources}
+        rights_check: server
+    events:
+      - name: document.added
+        version: 1
+        title: {de: "Dokument aufgenommen", en: "Document added"}
+        payload_schema:
+          type: object
+          additionalProperties: false
+          required: [job, collection, document_id, content_sha256, run_id]
+          properties:
+            job: {type: string, minLength: 1, maxLength: 64}
+            collection: {type: string, minLength: 1, maxLength: 128}
+            document_id: {type: string, format: uuid}
+            content_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+            run_id: {type: [string, "null"], maxLength: 64}
+        data_class_max: internal
+      - name: document.updated
+        version: 1
+        title: {de: "Dokument geändert", en: "Document updated"}
+        payload_schema:
+          type: object
+          additionalProperties: false
+          required: [job, collection, document_id, content_sha256, run_id]
+          properties:
+            job: {type: string, minLength: 1, maxLength: 64}
+            collection: {type: string, minLength: 1, maxLength: 128}
+            document_id: {type: string, format: uuid}
+            content_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+            run_id: {type: [string, "null"], maxLength: 64}
+        data_class_max: internal
+      - name: document.removed
+        version: 1
+        title: {de: "Dokument entfernt", en: "Document removed"}
+        payload_schema:
+          type: object
+          additionalProperties: false
+          required: [job, collection, document_id, content_sha256, run_id]
+          properties:
+            job: {type: string, minLength: 1, maxLength: 64}
+            collection: {type: string, minLength: 1, maxLength: 128}
+            document_id: {type: string, format: uuid}
+            content_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+            run_id: {type: [string, "null"], maxLength: 64}
+        data_class_max: internal
