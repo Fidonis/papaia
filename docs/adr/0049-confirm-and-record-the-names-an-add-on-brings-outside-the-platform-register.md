@@ -199,11 +199,16 @@ keeps them unless `--delete-roles` is given. Only roles the core manages for the
 and no other installed module declares are touched, and a deletion that cannot run stays
 recorded.
 
-Handling a role that an upgrade drops in the same way is still open (#903): no upgrade
-deletes it. The role and its assignments stay in the realm, and a module admin role only
-leaves `papaia-admin`. After the add-on is uninstalled, `papaia-ctl addon uninstall <name>
---delete-roles` deletes such a role where the core created it for the module and nothing
-else names it.
+An upgrade or a rollback to a version that no longer declares or names a role lists it with
+its assignments before anything changes and deletes it, once the new version runs, after
+confirmation: an answer on a terminal or `--delete-roles`, never `-y`. Without it the role
+stays, a module admin role only leaves `papaia-admin`, and the command says so. A role is
+deleted only when a register gives it to the module (the platform register or the
+installation register; the mark in the realm or a manifest alone is not enough), the core
+created it for the module and no installed module, core profile or pairing needs it. The
+pairings of the module itself count, because the module stays. The deletion reads the
+registered version again, so a version that never took the place deletes nothing, and a
+failed recreate deletes nothing either.
 
 The same strong identity may install the module again. Another identity, or a weak one (a
 directory), needs `papaia-ctl addon forget <module>`. It first checks that the realm holds
@@ -218,9 +223,12 @@ A restore brings the realm back as it was at the restore point, so a name held t
 held again, also when it was released since. Otherwise the newer record counts, as does the
 higher accepted catalog serial.
 
-A comparison of the confirmed register with the realm after a restore is still open (#903).
-The first sync afterwards reports what it changes and warns about, as every sync does; it
-does not name a realm role that nothing declares any more.
+The first realm sync after a restore of the configuration directory or of Keycloak's
+database compares the installation register, the held names and what the installed add-ons
+declare with the realm, before it changes anything: a role it creates again would otherwise
+hide that its assignments are gone. It reports add-on names the core has no record of,
+recorded names the realm lacks and objects of an uninstalled add-on whose name is held, and
+deletes and creates nothing because of the report.
 
 ### Contract generation
 
@@ -240,8 +248,10 @@ that an older core refuses it at the compatibility gate instead of in the realm 
   (#903).
 - `forget` removes bindings in papaia-connect only through a removal that service offers,
   and keeps the lifted hold as a record (#903).
-- Deleting the roles an upgrade drops and comparing register and realm after a restore are
-  not implemented yet (#903).
+- An upgrade or rollback deletes the roles the version drops only after confirmation, and
+  the add-on stages of `papaia-ctl upgrade` keep them (#903).
+- The comparison after a restore also takes the held names and the declarations of the
+  installed add-ons, and it only reports (#903).
 
 ## Consequences
 

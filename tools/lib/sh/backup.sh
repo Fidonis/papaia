@@ -1022,6 +1022,12 @@ cmd_restore() {
         py_cli names-restore-merge \
             || warn "Names held by uninstalled add-ons are merged at the next start."
     fi
+    # The realm, the register or both are back at the restore point: the next realm sync
+    # compares the add-on names (lib/restore_compare.py).
+    if [ "$has_configdir" -eq 1 ] || [ "$keycloak_restored" -eq 1 ]; then
+        py_cli restore-compare-mark \
+            || warn "The next realm sync will not compare the add-on names; see above."
+    fi
 
     local result="ok"
     [ "$failed" -gt 0 ] && result="partial"

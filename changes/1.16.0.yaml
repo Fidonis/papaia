@@ -62,3 +62,12 @@ entries:
       https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
       `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
       platform CA. The chat keeps the plain address.
+  - id: core.addon-dropped-roles
+    kind: info
+    title: An add-on upgrade can delete the roles it drops; a restore is followed by a name check
+    explanation: >
+      From this release on, `papaia-ctl addon upgrade` and `addon rollback` list the realm
+      roles the new version no longer declares, with their assignments, and delete them only
+      after confirmation on a terminal or with --delete-roles (-y does not confirm it).
+      Otherwise they stay, as before. The first realm sync after a restore reports where the
+      add-on names in the realm and in the records of the core differ, and deletes nothing.

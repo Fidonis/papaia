@@ -98,6 +98,32 @@ or `resource_access`.
   audiences `mcp-<namespace>[-<surface>]`. Outside a catalog with a name register the
   namespace is the module name.
 
+## Roles a new version drops
+
+An `addon upgrade` or `addon rollback` to a version that no longer declares or names a realm
+role lists the role with the users and groups that hold it, before anything changes. It is
+deleted, with all its assignments, once the new version runs, and only after confirmation:
+an answer to the question on a terminal, or `--delete-roles`. `-y` does not confirm it.
+Without confirmation the role and its assignments stay and the command says so. A deletion
+cannot be undone; neither the restore point of an upgrade nor `addon rollback` brings the
+assignments back. `addon upgrade --dry-run` names the roles.
+
+A role is deleted only when the platform register or the installation register gives it to
+the add-on, the core created it for the add-on, and no installed module, core profile or
+pairing declares or names it, the add-on's own pairings included. `--delete-roles` does not
+go with `--no-restart` while the add-on runs. The add-on stages of `papaia-ctl upgrade` keep
+the roles. Where an external identity provider is configured, the command names them and
+deletes nothing.
+
+## After a restore
+
+The first realm sync after a restore of the configuration or of Keycloak's database reports
+where the add-on names differ, before it changes anything: add-on names in the realm that no
+record of the core knows, recorded or declared names the realm lacks, and objects of an
+uninstalled add-on whose name is held. It only reports; nothing is deleted because of it.
+A role the sync creates again has no assignments. After `papaia-ctl realm sync --check` the
+report comes again with the next sync.
+
 ## State
 
 | Path under `$PAPAIA_CONFIG_DIR` | Content |

@@ -72,6 +72,17 @@ based on merged pull requests; this file mirrors the published releases.
   `mcp-qdrant-ingest` puts the bridge on papaia Flow's link network. The chat keeps the plain
   address inside the stack (`docs/rag.md`, ADR 0048,
   [#868](https://github.com/Fidonis/papaia/issues/868)).
+- **Roles a new version of an add-on drops can be deleted.** `papaia-ctl addon upgrade` and
+  `addon rollback` list a realm role the version they switch to no longer declares, with the
+  users and groups that hold it, and delete it once that version runs, only after confirmation
+  on a terminal or with the new `--delete-roles`, never through `-y`. Without it the role and
+  its assignments stay. A role is deleted only when a register gives it to the add-on, the
+  core created it for the add-on and nothing else installed needs it (`docs/addon-names.md`,
+  [#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Add-on names are checked after a restore.** The first realm sync after a restore of the
+  configuration or of Keycloak's database reports where the realm and the records of the core
+  differ: unknown names in the realm, missing ones, and objects of an uninstalled add-on whose
+  name is held. It deletes nothing ([#903](https://github.com/Fidonis/papaia/issues/903)).
 
 ### Changed
 

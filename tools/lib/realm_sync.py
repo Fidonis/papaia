@@ -5558,6 +5558,9 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         print("Realm sync skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
+        from . import restore_compare  # it imports this module
+
+        restore_compare.external_provider(config_dir, clear=not check)
         return sync_external_allowlist(tree, config_dir, repo_root, check=check)
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
@@ -5684,6 +5687,13 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             changes += sync_platform_groups(
                 master.call, config_dir, apply=not check, audit=audit
             )
+            from . import restore_compare  # it imports this module
+
+            # Before the first change to roles and clients, which would hide differences.
+            restore_compare.after_restore(
+                MasterAdmin(base_url, ctx, admin_password).call, plan, config_dir,
+                clear=not check,
+            )  # fmt: skip
             api = AdminApi(base_url, ctx, token)
             reconciler = _Reconciler(
                 api.call,

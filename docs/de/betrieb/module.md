@@ -387,6 +387,24 @@ kein Recht in Keycloak. Einzelheiten:
 - Verteilte Installation: Läuft Keycloak auf einem anderen Knoten als der Controller, erreicht
   die Bestätigung den Realm-Abgleich dort nicht, und jede Anfrage wird abgelehnt.
 
+## Rollen, die eine neue Version nicht mehr hat
+
+Deklariert und nennt die Version, auf die `addon upgrade` oder `addon rollback` wechselt, eine
+Realm-Rolle nicht mehr, listet der Befehl die Rolle mit den Benutzern und Gruppen, die sie
+tragen, bevor er etwas ändert. Gelöscht wird sie mit allen Zuweisungen erst, wenn die neue
+Version läuft, und nur nach Bestätigung: mit „ja“ auf die Rückfrage am Terminal oder mit
+`--delete-roles`. `-y` bestätigt das nicht. Ohne Bestätigung bleiben Rolle und Zuweisungen
+stehen, und der Befehl sagt es. Das Löschen lässt sich nicht zurücknehmen; weder der
+Sicherungsstand des Upgrades noch `addon rollback` bringen die Zuweisungen zurück.
+`addon upgrade --dry-run` nennt die Rollen.
+
+Gelöscht wird nur eine Rolle, die das Namensregister der Plattform oder das Register der
+Installation diesem Modul zuordnet, die der Core für dieses Modul angelegt hat und die kein
+installiertes Modul, kein Kernprofil und kein Pairing deklariert oder nennt, auch kein
+eigenes Pairing des Moduls. `--delete-roles` geht nicht zusammen mit `--no-restart`, solange
+das Modul läuft. Die Modulschritte von `papaia-ctl upgrade` behalten die Rollen. Bei einem
+externen Identity Provider nennt der Befehl die Rollen und löscht nichts.
+
 ## Module entfernen
 
 ```sh
@@ -463,6 +481,13 @@ bleibt dessen Client; kein anderes Modul darf ihn exportieren.
 Ein Restore der Konfiguration behält die Namen, die seit dem Sicherungsstand belegt wurden, und
 die höchste angenommene Seriennummer jedes Katalogs. Ein danach freigegebener Name ist wieder
 belegt, weil mit dem Stand auch dessen Realm zurückkommt.
+
+Der erste Realm-Abgleich nach einem Restore der Konfiguration oder der Keycloak-Datenbank
+meldet, wo die Namen der Module abweichen, bevor er etwas ändert: Namen im Realm, die der Core
+nirgends verzeichnet hat, verzeichnete oder deklarierte Namen, die im Realm fehlen, und Rollen
+oder Clients eines entfernten Moduls, dessen Name belegt ist. Er meldet nur; aus diesem Bericht
+wird nichts gelöscht. Eine Rolle, die der Abgleich neu anlegt, hat keine Zuweisungen. Nach
+`papaia-ctl realm sync --check` erscheint der Bericht beim nächsten Abgleich noch einmal.
 
 ### Ganze Installation entfernen
 

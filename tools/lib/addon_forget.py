@@ -56,6 +56,7 @@ from . import (
     keycloak_admin_path,
     name_layers,
     realm_sync,
+    restore_compare,
     uninstall_journal,
 )
 from . import keycloak_role_sync as kcs
@@ -312,9 +313,10 @@ def manifest_of(entry: dict, repo_root: Path) -> tuple[dict | None, str | None]:
     return (manifest if isinstance(manifest, dict) else None), reason
 
 
-def others(config_dir: Path, repo_root: Path, module: str) -> Others:
+def others(config_dir: Path, repo_root: Path, module: str, *, stays: bool = False) -> Others:
     """Every other entry of deployment.yaml, switched off ones included, the active core
-    profiles and what the core recorded for installed add-ons."""
+    profiles and what the core recorded for installed add-ons. `stays`: the module itself
+    remains installed, so its own pairings count as well."""
     roles: dict[str, str] = {}
     declared_roles: dict[str, str] = {}
     accounts: dict[str, str] = {}
@@ -379,7 +381,7 @@ def others(config_dir: Path, repo_root: Path, module: str) -> Others:
     for name, owner in (audiences | accounts).items():
         clients.setdefault(name, owner)
     try:
-        paired = _paired_roles(config_dir, repo_root, module)
+        paired = _paired_roles(config_dir, repo_root, module, stays=stays)
     except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as exc:
         unreadable.append(f"the pairings in security/pairings.yaml: {exc}")
     else:
@@ -391,10 +393,12 @@ def others(config_dir: Path, repo_root: Path, module: str) -> Others:
     )  # fmt: skip
 
 
-def _paired_roles(config_dir: Path, repo_root: Path, module: str) -> dict[str, str]:
+def _paired_roles(
+    config_dir: Path, repo_root: Path, module: str, *, stays: bool = False
+) -> dict[str, str]:
     """role -> the pairing that names it (ADR 0040), for the pairings of others: one whose
-    client or audience is the module's own goes with it. ValueError for a file that is no
-    pairing list."""
+    client or audience is the module's own goes with it, unless the module `stays`.
+    ValueError for a file that is no pairing list."""
     path = realm_sync.pairings_path(config_dir)
     if not path.is_file():
         return {}
@@ -405,6 +409,12 @@ def _paired_roles(config_dir: Path, repo_root: Path, module: str) -> dict[str, s
     named = [row for row in rows if row.get("roles")]
     if not named:
         return {}
+    if stays:
+        return {
+            role: f"the pairing {row.get('client')} -> {row.get('audience')}"
+            for row in named
+            for role in _recordable(row["roles"])
+        }
     entry = _installed_entries(config_dir).get(module)
     manifest = manifest_of(entry, repo_root)[0] if entry else None
     register = realm_sync.load_register()
@@ -641,6 +651,8 @@ def _listing(
     needed: dict[str, str],
     declared_elsewhere: set[str],
     exports: list[str],
+    *,
+    only_candidates: bool = False,
 ) -> dict:
     register = realm_sync.load_register()
     owner = realm_sync._owner_value(module)
@@ -651,7 +663,8 @@ def _listing(
         if realm_sync._is_managed(role) and _attribute(role, realm_sync.OWNER) == owner
     }
     delete, keep = [], {}
-    present = sorted((set(candidates) | mine) & set(roles))
+    # For a module that stays, its other roles are in use and are not looked at.
+    present = sorted((set(candidates) if only_candidates else set(candidates) | mine) & set(roles))
     left = [
         name
         for name in present
@@ -714,7 +727,9 @@ def _deletion(actions: realm_sync._Actions, change: realm_sync.Change, path: str
     return None
 
 
-def _delete(call, config_dir: Path, listing: dict, shown: set[str]) -> dict:
+def _delete(
+    call, config_dir: Path, listing: dict, shown: set[str], note: str | None = None
+) -> dict:
     """Delete the imported clients and the listed roles that were shown; a role that became
     deletable since stays."""
     targets = [u["name"] for u in listing["delete"] if u["name"] in shown]
@@ -745,8 +760,9 @@ def _delete(call, config_dir: Path, listing: dict, shown: set[str]) -> dict:
                 result["clients_deleted"].append(client_id)
         for name in targets:
             change = realm_sync.Change(
-                "role", name, "deleted with its assignments", "delete_role", effect="delete"
-            )
+                "role", name, note or "deleted with its assignments", "delete_role",
+                effect="delete",
+            )  # fmt: skip
             if why := _deletion(actions, change, _role_path(name)):
                 result["failed"][name] = why
             else:
@@ -766,9 +782,12 @@ def step(tree: dict, config_dir: Path, request: dict) -> dict:
             dict(request["needed"]),
             set(request["declared"]),
             list(request["exports"]),
+            only_candidates=bool(request.get("only_candidates")),
         )
         if request["action"] == "delete":
-            answer = _delete(call, config_dir, listing, set(request["roles"]))
+            answer = _delete(
+                call, config_dir, listing, set(request["roles"]), request.get("note")
+            )
         else:
             answer = listing
     except (Unavailable, TimeoutError, OSError, realm_sync.RealmSyncError) as exc:
@@ -822,11 +841,11 @@ def _warn(text: str) -> None:
     print(f"WARNING: {text}", file=sys.stderr, flush=True)
 
 
-def _show(module: str, listing: dict, people: bool) -> None:
+def _show(module: str, listing: dict, people: bool, title: str | None = None) -> None:
     """The roles that would be deleted with their assignments, and the ones that stay.
     `people` names the users; without a terminal (a job log) only their number is printed."""
     if listing["delete"]:
-        print(f"Realm roles of '{module}'; deleting one removes every assignment of it:")
+        print(title or f"Realm roles of '{module}'; deleting one removes every assignment of it:")
     for use in listing["delete"]:
         count = use["user_count"]
         text = f"{'at least ' if count >= USER_LIMIT else ''}{count} user(s)"
@@ -1402,6 +1421,7 @@ def merge_after_restore(config_dir: Path, kept: Kept | None = None) -> None:
         if not copy.is_file():
             return
         kept = Kept(_copied_tombstones(config_dir), _copied_serials(config_dir))
+        restore_compare.mark(config_dir)
     if kept.tombstones or kept.serials:
         with name_layers.lock(config_dir):
             restored = tombstones(config_dir)
