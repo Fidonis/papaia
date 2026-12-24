@@ -5027,7 +5027,7 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
             "the lowest route class of the chat's models: collections up to "
             f"{rendered} reach every model the chat offers"
         )
-    shown = rendered or computed
+    shown = rendered or rag_chat.SERVER_DEFAULT_CLASS
     if web and model_routes.rank(shown) > model_routes.rank("public"):
         warns.append(
             f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "

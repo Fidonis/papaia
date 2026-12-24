@@ -76,16 +76,32 @@ def test_the_search_server_the_spec_names_itself_counts_too():
     assert _by_name(merged)["own"]["webSearch"] is False
 
 
-@pytest.mark.parametrize("rag_class", [None, "public"])
-def test_nothing_changes_while_the_search_server_returns_only_public(rag_class):
+def test_nothing_changes_while_the_search_server_returns_only_public():
     merged = _merged(_spec("local"))
     own = _defaults(merged, [QDRANT, SCRAPER])
 
-    assert chat_tools.separate_web(merged, own, rag_class) == []
+    assert chat_tools.separate_web(merged, own, "public") == []
 
     spec = _by_name(merged)["local"]
     assert spec["webSearch"] is True
     assert spec["mcpServers"] == [QDRANT, SCRAPER]
+
+
+def test_a_missing_header_counts_as_the_search_servers_default_class():
+    # The search server applies RBAC_DEFAULT_ROUTE_CLASS to a request without the header,
+    # so a missing header is not `public`.
+    merged = _merged(_spec("local"))
+    own = _defaults(merged, [QDRANT, SCRAPER])
+
+    assert chat_tools.separate_web(merged, own, None) == ["local"]
+    assert _by_name(merged)["local"]["mcpServers"] == [QDRANT]
+
+
+def test_the_default_class_is_the_one_of_the_search_server():
+    compose = Path(__file__).resolve().parents[2] / "src" / "ai" / "rag" / "docker-compose.yml"
+    services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
+    env = services["qdrant-mcp"]["environment"]
+    assert env["RBAC_DEFAULT_ROUTE_CLASS"] == rag_chat.SERVER_DEFAULT_CLASS
 
 
 def test_what_the_spec_sets_itself_stays():
@@ -113,8 +129,13 @@ def test_a_file_without_model_specs_is_left_alone():
     assert merged == {"mcpServers": {QDRANT: {}}}
 
 
+@pytest.mark.parametrize(
+    "header",
+    [f"    headers:\n      {rag_chat.HEADER}: internal\n", ""],
+    ids=["header", "no-header"],
+)
 def test_the_render_separates_them_in_the_written_file(
-    repo_root: Path, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    repo_root: Path, config_dir: Path, header: str
 ):
     from test_render_core import _set_profiles, _setup_minimal
 
@@ -128,8 +149,7 @@ def test_the_render_separates_them_in_the_written_file(
         "mcpServers:\n"
         f"  {QDRANT}:\n"
         "    url: http://qdrant-mcp:8000/mcp\n"
-        "    headers:\n"
-        f"      {rag_chat.HEADER}: internal\n"
+        f"{header}"
         "modelSpecs:\n"
         "  list:\n"
         "    - name: rag\n"

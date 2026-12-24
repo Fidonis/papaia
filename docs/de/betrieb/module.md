@@ -890,7 +890,13 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   der berechneten Klasse, warnen Render und `doctor rag`, denn dann lesen alle Modelle des
   Chats Sammlungen bis zu dieser Klasse.
 - **Websuche.** Laufen Websuche oder Scraper des Chats (Profil `librechat-websearch`) neben
-  einer Routenklasse über `public`, warnt `doctor rag`.
+  einer Routenklasse über `public`, warnt `doctor rag`. Ein neuer Chat hält beides getrennt
+  (Fidonis/papaia#862): Ein Model-Spec, der den Suchserver `Qdrant` nennt, selbst oder über
+  `chat.default_mcp_servers`, bekommt dann keine Websuche und keinen Scraper aus den Vorgaben
+  der Installation; ohne den Kopf gilt die Standardklasse `internal` des Suchservers, also
+  ebenso. Setzt ein Model-Spec `webSearch: true` oder nennt er `FirecrawlMCP` selbst, bleiben
+  beide, und die Warnung bleibt. Das ist eine Vorauswahl, keine Sperre: Im Chat lässt sich die
+  Websuche wieder einschalten.
 - **Eigene Sammlung je Person.** Ab qdrant-mcp-rbac 0.7.0 bettet der Suchserver die eigenen
   Dokumente einer Person mit `papaia-embed` und der Klasse `personal` ein. Ab diesem
   gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die Route

@@ -329,10 +329,12 @@ def separate_web(merged: object, own: list[Own], rag_class: str | None) -> list[
     (Fidonis/papaia#862). A spec that names the search server, itself or by
     `chat.default_mcp_servers`, gets no web search and no scraper by default while the
     search server returns collections above `public` (`rag_class`, the route class header
-    of the chat). What the spec sets itself stays: `webSearch: true` in the spec, or the
-    scraper among its own servers, keeps the combination, and `doctor rag` reports it.
-    Returns the names of the specs it changed."""
-    if rag_class is None or model_routes.rank(rag_class) <= model_routes.rank("public"):
+    of the chat; None, a missing header, counts as the search server's default class).
+    What the spec sets itself stays: `webSearch: true` in the spec, or the scraper among
+    its own servers, keeps the combination, and `doctor rag` reports it. Returns the names
+    of the specs it changed."""
+    effective = rag_class or rag_chat.SERVER_DEFAULT_CLASS
+    if model_routes.rank(effective) <= model_routes.rank("public"):
         return []
     changed = []
     for index, spec in enumerate(_specs(merged)):
