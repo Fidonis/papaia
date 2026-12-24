@@ -76,6 +76,7 @@ from . import (
     common,
     compat,
     envtree,
+    hosted_model,
     keycloak_role_sync,
     paperless_gate,
     render_core,
@@ -1610,6 +1611,13 @@ def project_node(
         source = config_dir / "overrides" / name
         if source.is_file():
             _copy_path(source, staging / "overrides" / name)
+    # LiteLLM behind papaia-egress while a declared inference host is a route
+    # (lib/hosted_model.py). The override changes both services, so it goes only to the
+    # controller, and only while LiteLLM runs there.
+    if controller and hosted_model.SERVICE in services:
+        source = hosted_model.override_path(config_dir)
+        if source.is_file():
+            _copy_path(source, staging / "overrides" / source.name)
     if "librechat" in services:
         _ship_addon_chat_content(config_dir, staging, node_config_dir(topo, node, config_dir))
 

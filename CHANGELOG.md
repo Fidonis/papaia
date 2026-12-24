@@ -52,6 +52,11 @@ based on merged pull requests; this file mirrors the published releases.
   English, within limits for size, pages and time, without keeping anything. The workplace's
   backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
   (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
+- **An inference host of your own in a distributed installation.** A host declared in
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
+  node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
+  lists the connection to the model server. With LiteLLM on another node, as in both presets, the
+  route stays refused ([#829](https://github.com/Fidonis/papaia/issues/829)).
 
 ### Changed
 

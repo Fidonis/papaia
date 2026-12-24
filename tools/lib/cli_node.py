@@ -20,6 +20,7 @@ from . import (
     envtree,
     executor,
     federation,
+    hosted_model,
     link,
     nodes,
     sql_uplink,
@@ -353,10 +354,30 @@ def cmd_topology_firewall(args: argparse.Namespace) -> int:
         env = topology.validation_env(config_dir, repo_root)
         profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
         plan = link.plan(topo, profiles, env)
-    except (nodes.NodeError, link.LinkError) as exc:
+        rules = link.firewall_rules(plan) + _model_host_rules(config_dir, repo_root, topo)
+    except (nodes.NodeError, link.LinkError, hosted_model.HostedModelError) as exc:
         return _fail(exc, 2)
-    print(link.format_rules(link.firewall_rules(plan), args.format))
+    print(link.format_rules(rules, args.format))
     return 0
+
+
+def _model_host_rules(
+    config_dir: Path, repo_root: Path, topo: topology.Topology
+) -> list[link.Rule]:
+    """Row K-20 of the communication matrix in a distributed installation: the model servers
+    outside the stack, which the controller's papaia-egress connects to."""
+    names = hosted_model.rendered_stack_names(config_dir, repo_root)
+    return [
+        link.Rule(
+            topo.controller,
+            "model server",
+            host,
+            port,
+            "tcp",
+            "K-20: LiteLLM to a declared inference host, through papaia-egress",
+        )
+        for host, port in hosted_model.routes(config_dir, names)
+    ]
 
 
 def add_parsers(sub) -> None:

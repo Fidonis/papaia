@@ -300,7 +300,12 @@ request never goes through the corporate proxy.
 
 - `https`, or `http` to a private address of the LAN with the class cap above; nothing else
   passes `papaia-egress`.
-- Single-host installations only; a distributed installation refuses the route.
+- In a distributed installation the route needs LiteLLM on the controller node, where
+  `papaia-egress` runs: the controller's bundle then starts LiteLLM behind the exit, `topology
+  firewall` lists the connection from the controller, and `doctor` asks the host from there.
+  With LiteLLM on another node the render refuses the route. Both presets, `dmz-split` and
+  `dmz-edge`, place LiteLLM at the edge; a [topology file](distributed.md#the-topology-file)
+  without that placement keeps it on the controller.
 - The content of the requests leaves the host. Processing agreement and transfer are the
   operator's matter.
 - Removing the variable while the overlay still names the host stops the render; remove both.
