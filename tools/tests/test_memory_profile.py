@@ -1,4 +1,4 @@
-"""The core profile `memory` (tools/lib/memory_profile.py, src/infra/memory, docs/adr/0050):
+"""The core profile `memory` (tools/lib/memory_profile.py, src/infra/memory, docs/adr/0052):
 its secrets, the switch the gateway reads, and the chat's configuration."""
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 """papaia-memory as it runs: the image built from its Dockerfile, a real PostgreSQL and
-requests over HTTP (docs/adr/0050).
+requests over HTTP (docs/adr/0052).
 
 Needs Docker; skipped without it. The service listens on one loopback port of the host.
 """

@@ -730,7 +730,7 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),
     # The memory of persons, teams and the company: the audience papaia-memory and the role
-    # memory-editor (ADR 0050).
+    # memory-editor (ADR 0052).
     "memory": ("papaia-memory", "src/infra/memory"),
 }
 

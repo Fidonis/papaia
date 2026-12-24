@@ -91,7 +91,7 @@ PROFILE_NETWORKS: dict[str, tuple[str, ...]] = {
     "papaia-rag-extract-net": ("rag",),
     # The internal network of Qdrant, the search server and the ingester (docs/rag.md).
     "papaia-rag-net": ("rag",),
-    # papaia-memory and its database (ADR 0050).
+    # papaia-memory and its database (ADR 0052).
     "papaia-memory-db-net": ("memory",),
 }
 # Where the docs explain the pool and how to enlarge it.

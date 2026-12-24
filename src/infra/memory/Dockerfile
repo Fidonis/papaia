@@ -1,4 +1,4 @@
-# papaia-memory: the memory of the company and of each person (docs/adr/0050).
+# papaia-memory: the memory of the company and of each person (docs/adr/0052).
 #
 # Built by tools/build-images from the files listed for it in compat/own-images.yaml,
 # nothing else is in the build context. The build is reproducible: the same inputs give

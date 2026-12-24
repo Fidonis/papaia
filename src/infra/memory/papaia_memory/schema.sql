@@ -1,4 +1,4 @@
--- papaia-memory store (docs/adr/0050). The schema step runs it once, in one transaction,
+-- papaia-memory store (docs/adr/0052). The schema step runs it once, in one transaction,
 -- as the database owner, when the schema memory does not exist yet.
 --
 -- Four service roles, none of which owns anything:

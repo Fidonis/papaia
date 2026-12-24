@@ -1,4 +1,4 @@
-"""The core profile `memory` (docs/adr/0050): its file secrets, the key it shares with the
+"""The core profile `memory` (docs/adr/0052): its file secrets, the key it shares with the
 model gateway, and what the chat's configuration needs while it is on.
 
 Two folders below `infra/memory/`, mounted as folders so that a new file counts at once:

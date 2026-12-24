@@ -63,7 +63,7 @@
 # QUARANTINE_LIMIT quarantines within QUARANTINE_WINDOW seconds or a full quarantine,
 # which say that something other than one bad row is wrong.
 #
-# The fourth, the memory (docs/adr/0050), runs before the halt and the class guard: it takes
+# The fourth, the memory (docs/adr/0052), runs before the halt and the class guard: it takes
 # the access token a person's chat sent along (header x-papaia-person-token) out of every
 # place LiteLLM copied the request headers to, so that also a request refused afterwards
 # carries it nowhere. While the profile `memory` is on (its key file exists) it then asks

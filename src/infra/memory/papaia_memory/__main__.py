@@ -1,4 +1,4 @@
-"""papaia-memory over HTTP (docs/adr/0050).
+"""papaia-memory over HTTP (docs/adr/0052).
 
     python -I -m papaia_memory schema   creates the store and sets the role passwords
     python -I -m papaia_memory serve    listens on port 8080

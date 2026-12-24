@@ -3,7 +3,7 @@
 # by Fidonis GmbH · https://fidonis.de
 # ═══════════════════════════════════════════════════════════════════════════
 #
-# Core profile `memory` (ADR 0050), off until `papaia-ctl setup --memory`:
+# Core profile `memory` (ADR 0052), off until `papaia-ctl setup --memory`:
 #   COMPOSE_PROFILES=...,memory
 #
 #   papaia-memory         Keeps the memory of the company and of each person. The model
