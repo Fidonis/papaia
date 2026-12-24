@@ -690,6 +690,16 @@ TOOLS_FORMAT = "papaia.memory-tools/1"
 # What nobody described may leave the house.
 OUTSIDE = "public"
 _NOT_CALLED = "(Tool nicht aufgerufen / tool not called)"
+# Without the memory the model may find that it cannot call the tool: "I do not know where you
+# are moving". The person would read that as an answer, and it is wrong. Then the model that
+# knows says what the tool would need, and she writes it herself if the tool may know it.
+_ASK_HER = (
+    "A tool was not called: the call would have carried something from [MEMORY] to a service "
+    "outside this installation. No tool can be called now. Tell the person briefly, in their "
+    "language, which detail from [MEMORY] the call needs, and that they can write it in their "
+    "next message if the service may know it. Do not claim that you do not know it. If no "
+    "such detail is needed, answer as well as you can without the tool."
+)
 _MCP = "_mcp_"
 _HELD_KEY = "papaia_memory_call"
 _HELD_MAX = 2000
@@ -789,14 +799,29 @@ def _refuse(choice, body):
     choice.finish_reason = "stop"
 
 
-async def _silent(chunks):
-    """A second answer after words the person has read already: when it calls a tool, its own
-    words are left out."""
+async def _calling(chunks, spoken):
+    """The second answer whole when it calls a tool, else None. After words the person has
+    read already its own words are left out."""
     held = [chunk async for chunk in chunks]
     choices = [c for chunk in held for c in getattr(chunk, "choices", None) or []]
-    if any(_calls(c, "delta") for c in choices):
+    if not any(_calls(c, "delta") for c in choices):
+        return None
+    if spoken:
         for choice in choices:
             choice.delta.content = None
+    return held
+
+
+async def _apart(chunks, spoken):
+    """After words the person has read already the next ones start a paragraph."""
+    async for chunk in chunks:
+        for choice in getattr(chunk, "choices", None) or []:
+            if spoken and getattr(choice.delta, "content", None):
+                choice.delta.content, spoken = f"\n\n{choice.delta.content}", False
+        yield chunk
+
+
+async def _pieces(held):
     for chunk in held:
         yield chunk
 
@@ -884,8 +909,9 @@ async def _linked(chunks):
 class _Held:
     """A request as each of its tools may see it."""
 
-    def __init__(self, since, fields, versions, classes):
+    def __init__(self, since, fields, versions, classes, whole):
         self.since, self.fields = since, fields
+        self.whole = whole  # with every entry, to tell the person what a tool would need
         self._versions, self._classes = versions, classes
         self._made = len(_RANK)  # the class the entries of the current answer came from
 
@@ -1108,7 +1134,8 @@ class _PersonMemory(CustomLogger):
             metadata = data["metadata"] = {}
         number = metadata[_HELD_KEY] = secrets.token_hex(16)
         fields = {k: copy.deepcopy(data[k]) for k in _AGAIN_FIELDS if data.get(k) is not None}
-        self._held[number] = _Held(now, fields, versions, classes)
+        self._held[number] = _Held(now, fields, versions, classes,
+                                   add_block(messages, f"{block}\n\n{_ASK_HER}"))
 
     def _release(self, data):
         metadata = data.get("metadata") if isinstance(data, dict) else None
@@ -1120,6 +1147,8 @@ class _PersonMemory(CustomLogger):
         fields = dict(held.fields)
         if not stream:
             fields.pop("stream_options", None)
+        if messages is held.whole:
+            fields["tool_choice"] = "none"
         metadata = {k: v for k, v in (data.get("metadata") or {}).items() if k != _HELD_KEY}
         return await self._live_router().acompletion(
             **fields, messages=messages, stream=stream, metadata=metadata)
@@ -1137,6 +1166,11 @@ class _PersonMemory(CustomLogger):
                     break
                 response = await self._again(held, messages, data, False)
                 names = [n for c in response.choices for n in _calls(c, "message")]
+                if not names:
+                    response = await self._again(held, held.whole, data, False)
+                    for choice in response.choices:
+                        if _calls(choice, "message"):
+                            _refuse(choice, choice.message)
         except Exception as error:  # noqa: BLE001 - no call is better than one that tells
             _memory_log(f"a tool call was not made ({type(error).__name__})")
             for choice in choices:
@@ -1157,7 +1191,7 @@ class _PersonMemory(CustomLogger):
             yield chunk
 
     async def _guarded(self, held, response, request_data):
-        spoken, first, last = False, None, None
+        spoken, first, last, asking = False, None, None, False
         while True:
             kept, names = [], []
             try:
@@ -1174,13 +1208,21 @@ class _PersonMemory(CustomLogger):
                     said = any(getattr(c.delta, "content", None) for c in choices)
                     spoken = spoken or said
                     yield chunk
+                if names and asking:
+                    raise ValueError("called a tool again")
                 messages = held.version(names) if names else None
                 if messages is None:
                     for chunk in kept:
                         yield chunk
                     return
-                again = await self._again(held, messages, request_data, True)
-                response = _silent(again) if spoken else again
+                again = await _calling(
+                    await self._again(held, messages, request_data, True), spoken)
+                if again is None:
+                    asking = True
+                    response = _apart(
+                        await self._again(held, held.whole, request_data, True), spoken)
+                else:
+                    response = _pieces(again)
             except Exception as error:  # noqa: BLE001 - no call is better than one that tells
                 if last is None or not names:
                     raise
