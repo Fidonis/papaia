@@ -1602,11 +1602,24 @@ def web_search_revocations(config_dir: Path) -> str:
     return "on" if here else "elsewhere"
 
 
+def chat_safe_search(config_dir: Path) -> str | None:
+    """`webSearch.safeSearch` of the rendered librechat.yaml, the operator's overlay included,
+    as SearXNG's `safesearch`; None without a usable value: the web search server of the
+    workplace then takes LibreChat's default."""
+    path = config_dir / "ai" / "librechat" / "librechat.yaml"
+    try:
+        value = yaml.safe_load(path.read_text(encoding="utf-8"))["webSearch"]["safeSearch"]
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError):
+        return None
+    return str(value) if type(value) is int and value in (0, 1, 2) else None
+
+
 def generate_web_search_override(config_dir: Path) -> Path | None:
     """Write or remove the override of the workplace's web search (profile `web-search-mcp`):
-    the value of `work.web_search_default` in effect for the workplace, and, where the server
-    can have it (web_search_revocations), the revocation list, which makes the server refuse
-    every call without a current one."""
+    the value of `work.web_search_default` in effect for the workplace, the chat's safe search
+    value for the server (chat_safe_search), and, where the server can have it
+    (web_search_revocations), the revocation list, which makes the server refuse every call
+    without a current one."""
     out_path = config_dir / "overrides" / WEB_SEARCH_OVERRIDE
     if "web-search-mcp" not in common.cluster_profiles(
         common.parse_env_file(config_dir / ".env")
@@ -1618,6 +1631,11 @@ def generate_web_search_override(config_dir: Path) -> Path | None:
             "environment": {"WORK_WEB_SEARCH_DEFAULT": work_settings.in_effect(config_dir)}
         }
     }
+    environment: dict[str, str] = {}
+    server: dict[str, object] = {"environment": environment}
+    safe_search = chat_safe_search(config_dir)
+    if safe_search is not None:
+        environment["WEBSEARCH_SAFE_SEARCH"] = safe_search
     state = web_search_revocations(config_dir)
     if state == "elsewhere":
         print(
@@ -1627,17 +1645,17 @@ def generate_web_search_override(config_dir: Path) -> Path | None:
             file=sys.stderr,
         )
     elif state == "on":
-        services["mcp-websearch"] = {
-            "environment": {"WEBSEARCH_REVOCATIONS_DIR": "/run/papaia/revocations"},
-            "volumes": [
-                {
-                    "type": "volume",
-                    "source": "papaia-security-state",
-                    "target": "/run/papaia/revocations",
-                    "read_only": True,
-                }
-            ],
-        }
+        environment["WEBSEARCH_REVOCATIONS_DIR"] = "/run/papaia/revocations"
+        server["volumes"] = [
+            {
+                "type": "volume",
+                "source": "papaia-security-state",
+                "target": "/run/papaia/revocations",
+                "read_only": True,
+            }
+        ]
+    if environment:
+        services["mcp-websearch"] = server
     common.atomic_write(out_path, common.generated_override_text({"services": services}))
     return out_path
 

@@ -84,11 +84,13 @@ COPY src/ai/websearch/websearch.py /opt/papaia-websearch/websearch.py
 
 # What the base image sets for Python (python:3.12.16-alpine3.24; its GPG_KEY and
 # PYTHON_SHA256 only serve the build of Python and are left out). The version follows the
-# base's tag: a test keeps the two alike.
+# base's tag: a test keeps the two alike. WEBSEARCH_VERSION is the core's version, which the
+# server names itself with (serverInfo).
 ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
     LANG=C.UTF-8 \
     PYTHON_VERSION=3.12.16 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    WEBSEARCH_VERSION="${VERSION}"
 USER 65532:65532
 EXPOSE 8443
 ENTRYPOINT ["python3", "-I", "/opt/papaia-websearch/websearch.py"]

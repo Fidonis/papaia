@@ -215,7 +215,27 @@ def test_search_returns_the_sources_and_marks_the_result_internal(build, fake):
     ]
     assert json.loads(result["content"][0]["text"]) == payload
     assert result["_meta"] == {"papaia/data_class": "internal"}
-    assert fake.searches == [{"q": QUERY, "format": "json", "language": "de"}]
+    assert fake.searches == [{"q": QUERY, "format": "json", "safesearch": "1", "language": "de"}]
+
+
+def test_a_search_carries_the_safe_search_value_of_the_chat(build, fake):
+    chat = yaml.safe_load(
+        (REPO / "src" / "ai" / "librechat" / "librechat.yaml").read_text(encoding="utf-8")
+    )
+    call(build())
+    call(build(WEBSEARCH_SAFE_SEARCH="2"))
+    sent = [search["safesearch"] for search in fake.searches]
+    assert sent == [str(chat["webSearch"]["safeSearch"]), "2"]
+    with pytest.raises(ValueError, match="WEBSEARCH_SAFE_SEARCH"):
+        build(WEBSEARCH_SAFE_SEARCH="3")
+
+
+def test_the_server_names_itself_with_the_version_of_its_image(build, monkeypatch):
+    monkeypatch.setenv("WEBSEARCH_VERSION", "9.8.7")
+    _, reply = rpc(build(), "initialize", {"protocolVersion": "2025-11-25"})
+    assert reply["result"]["serverInfo"] == {"name": "papaia-websearch", "version": "9.8.7"}
+    dockerfile = (MODULE_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert 'WEBSEARCH_VERSION="${VERSION}"' in dockerfile
 
 
 def test_a_search_is_traced_to_the_person_without_its_text(build, caplog):

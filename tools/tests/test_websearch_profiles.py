@@ -149,6 +149,10 @@ def test_the_chat_is_not_given_the_workplaces_server(real_repo, config_dir):  # 
     assert "mcp-websearch" not in offered
     rendered = (config_dir / "ai" / "librechat" / "librechat.yaml").read_text(encoding="utf-8")
     assert "mcp-websearch" not in rendered
+    # The server still searches as the chat does: setup wrote the override after the render.
+    override = config_dir / "overrides" / gen_override.WEB_SEARCH_OVERRIDE
+    server = yaml.safe_load(override.read_text(encoding="utf-8"))["services"]["mcp-websearch"]
+    assert server["environment"] == {"WEBSEARCH_SAFE_SEARCH": "1"}
 
 
 @pytest.mark.parametrize("chat", ["true", "false"])
@@ -374,6 +378,21 @@ def test_the_operator_decides_under_either_security_profile(tmp_path):
     (config / work_settings.OVERLAY).write_text("web_search_default: off\n", encoding="utf-8")
     with pytest.raises(work_settings.WorkSettingsError, match="quoted text"):
         work_settings.in_effect(config)
+
+
+def test_the_server_takes_the_safe_search_value_the_chat_has(tmp_path):
+    config = _installation(tmp_path, f"work,{SERVER_PROFILE}")
+    chat = config / "ai" / "librechat" / "librechat.yaml"
+    chat.parent.mkdir(parents=True)
+    for value in (0, 2):
+        chat.write_text(f"webSearch:\n  safeSearch: {value}\n", encoding="utf-8")
+        assert _override(config)["mcp-websearch"] == {
+            "environment": {"WEBSEARCH_SAFE_SEARCH": str(value)}
+        }
+    # Nothing usable: the server keeps LibreChat's default.
+    for text in ("webSearch:\n  safeSearch: strict\n", "webSearch: {}\n", "version: 1.3.0\n"):
+        chat.write_text(text, encoding="utf-8")
+        assert "mcp-websearch" not in _override(config)
 
 
 def test_without_the_server_there_is_no_override(tmp_path):

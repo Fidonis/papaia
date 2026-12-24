@@ -3,7 +3,8 @@
 Profile `web-search-mcp` (ADR 0050, docs/web-search.md). An MCP server, JSON-RPC over
 `POST /mcp`, with the reading tool `web_search` (SearXNG) and the standard operations
 `describe_access` and `check_access`. It opens no address a caller names: a page address chosen
-by a model can carry data out of the installation.
+by a model can carry data out of the installation. A search carries the safe search value of
+the chat (`WEBSEARCH_SAFE_SEARCH`), else LibreChat's default, moderate.
 
 Every request runs the check chain of papaia-kit: a person's access token whose only audience
 is `mcp-websearch`, from a client a confirmed pairing releases, with the role `work-user`, not
@@ -202,6 +203,8 @@ class Settings:
     audit_ca: Path
     calls_per_minute: int
     concurrency: int
+    # SearXNG's `safesearch`: "0" off, "1" moderate, "2" strict.
+    safe_search: str
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
@@ -230,6 +233,9 @@ class Settings:
             raise ValueError("WEBSEARCH_TLS_CERT_FILE and WEBSEARCH_TLS_KEY_FILE go together")
         if cert is None and host not in ("127.0.0.1", "::1"):
             raise ValueError("without a certificate the server listens on loopback only")
+        safe_search = text("WEBSEARCH_SAFE_SEARCH", "1")
+        if safe_search not in ("0", "1", "2"):
+            raise ValueError("WEBSEARCH_SAFE_SEARCH must be 0, 1 or 2")
         return cls(
             host=host,
             port=number("WEBSEARCH_PORT", 8443),
@@ -251,6 +257,7 @@ class Settings:
             audit_ca=Path(required("WEBSEARCH_AUDIT_CA_FILE")),
             calls_per_minute=number("WEBSEARCH_CALLS_PER_MINUTE", 30),
             concurrency=number("WEBSEARCH_CONCURRENCY", 8),
+            safe_search=safe_search,
         )
 
 
@@ -367,8 +374,9 @@ def _web_address(value: object) -> str | None:
 class Upstream:
     """SearXNG of the stack."""
 
-    def __init__(self, searxng: str) -> None:
+    def __init__(self, searxng: str, safe_search: str) -> None:
         self._searxng = searxng
+        self._safe_search = safe_search
         self._opener = _opener()
 
     def _call(self, request: urllib.request.Request, seconds: float, limit: int) -> Any:
@@ -383,7 +391,7 @@ class Upstream:
 
     def search(self, query: str, language: str | None, limit: int) -> dict[str, Any]:
         # POST: the search text is in no request line and so in no access log.
-        form = {"q": query, "format": "json"}
+        form = {"q": query, "format": "json", "safesearch": self._safe_search}
         if language:
             form["language"] = language
         request = urllib.request.Request(
@@ -572,7 +580,7 @@ class App:
         self.audit = Audit(settings)
         self.keys = JwksCache(jwks_fetcher(settings))
         self.revocations = RevocationFiles(settings.revocations_dir)
-        self.upstream = Upstream(settings.searxng)
+        self.upstream = Upstream(settings.searxng, settings.safe_search)
         self.halt = HaltGuard.from_env()
         self.limit = RateLimit(settings.calls_per_minute)
         self.slots = threading.BoundedSemaphore(settings.concurrency)

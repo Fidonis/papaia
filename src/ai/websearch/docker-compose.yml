@@ -18,7 +18,7 @@ x-papaia-logging: &papaia-logging
 services:
   mcp-websearch:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-websearch:1.15.0@sha256:f7f7f1a4aba46daa8531261c649e20f6b10ed47c0ef4d4fc37f1ce1d723f9533
+    image: ghcr.io/fidonis/papaia-websearch:1.15.0@sha256:a2940176d5cf49061cfc25cf8d2e59ceeb0a6759ee51941644f031eadad9b8ce
     restart: unless-stopped
     environment:
       # The token check: issuer exact, signing keys at the identity provider's internal
@@ -48,8 +48,9 @@ services:
       # required.
       PAPAIA_MODE: suite
       PAPAIA_HALT_DIR: /run/papaia-halt
-      # With the profile lifecycle on this host, docker-compose.web-search.override.yml
-      # adds WEBSEARCH_REVOCATIONS_DIR and its volume: the revocation list is then
+      # docker-compose.web-search.override.yml (written at `start`) adds
+      # WEBSEARCH_SAFE_SEARCH, the chat's value, and, with the profile lifecycle on this
+      # host, WEBSEARCH_REVOCATIONS_DIR and its volume: the revocation list is then
       # required (docs/lifecycle.md).
     volumes:
       # The folders, not the files: each is replaced atomically.

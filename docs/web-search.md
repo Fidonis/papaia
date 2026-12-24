@@ -73,6 +73,9 @@ returns no result.
 
 - To SearXNG, as a form field, and from there to the external search engines: that is the
   search. The installation does not add the person's identity.
+- A search carries the safe search value of the chat, `webSearch.safeSearch` of
+  `librechat.yaml` with the operator's overlay (shipped: 1, moderate). A change applies to
+  both at the next `start`.
 - **SearXNG's own log can hold the text:** when an engine refuses or fails a request,
   SearXNG logs the address it called, which contains the search terms. This is Docker's log
   of the container (rotated, 5 files of 10 MB). It names no person, but its times can be set
