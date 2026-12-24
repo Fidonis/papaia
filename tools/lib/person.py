@@ -1327,7 +1327,7 @@ def _result(config_dir: Path, repo_root: Path, work: Path, state: dict, gate: pr
         reconciled=state["core"]["reconciled"], notes=list(state["core"]["notes"]),
     )
     if operation == "export":
-        modules += [_profile_module(repo_root, p) for p in state["core"]["paths"]]
+        modules += [_core_module(repo_root, p) for p in state["core"]["paths"]]
         parts = [
             (m, state["modules"][m.name], _read_private(work / f"part-{m.name}.json",
                                                         MAX_EXPORT_BYTES))

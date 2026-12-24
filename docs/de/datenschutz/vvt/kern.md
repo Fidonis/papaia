@@ -20,6 +20,14 @@ Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
 
 - rag.uploads (core:manager)
 
+### Gedächtnis (memory.me, core:memory)
+
+Aufbewahrung insgesamt: bis die Person die Daten löscht (Einträge, bis die Person sie löscht; Gelerntes ohne Bestätigung 30 Tage; Schlüssel gegen doppelte Anfragen 24 Stunden. Die Schalter bleiben nach einer Löschung stehen, damit nichts Abgeschaltetes wieder angeht.)
+
+| Datenkategorie | Betroffene Personen | Zweck | Ort (Dienst, Volume) | Aufbewahrung | Empfänger | Löschweg | Zugriffsweg der Person | Rechtsgrundlage | Datenklasse | Klartext/verschlüsselt |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Gedächtnis | angemeldete Personen | Tatsachen und Wünsche, die die Person selbst einträgt oder bestätigt, damit Antworten der Modelle zu ihr und ihrer Arbeit passen; dazu ihre Schalter und ihre Vorschläge für Team und Unternehmen. | Dienst papaia-memory; Volume memory-pgdata (in der Sicherung) | bis die Person die Daten löscht | intern: Kern; Modell-Gateway; extern: nur nach der Liste der Auftragsverarbeiter der Installation | durch die Person in Mein Bereich | Mein Bereich (Meine Daten) | Vorschlag des Moduls: Art. 6 Abs. 1 lit. b DSGVO als Vorlage; bei Beschäftigten prüft der Betreiber § 26 BDSG und die Mitbestimmung nach § 87 Abs. 1 Nr. 6 BetrVG. Verantwortlicher ist der Betreiber; er führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.; vom Verantwortlichen zu prüfen | personenbezogen | Klartext im Volume (keine Verschlüsselung deklariert) |
+
 Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
 
 - qdrant.collections (core:rag)
