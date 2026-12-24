@@ -57,7 +57,8 @@ Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
 Mit dem Profil `rag` zeigt die Startseite des Arbeitsplatzes das Widget „Meine Dokumente“, die
 Zahl der eigenen Dokumente in der Wissensbasis (höchstens 1000), nur Personen mit der Rolle
 `rag-user` („Wissensbasis nutzen“). Der Realm-Abgleich legt sie an, solange das Profil an ist;
-Sie weisen sie zu wie `work-user`. Sie steuert nur die Anzeige, der Suchserver prüft jeden
+Sie weisen sie zu wie `work-user`. Wird das Profil wieder abgeschaltet, bleibt die Rolle
+im Realm stehen (nur ohne Wirkung); löschen Sie sie dort, wenn sie nicht mehr gebraucht wird. Sie steuert nur die Anzeige, der Suchserver prüft jeden
 Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem getauschten Token
 der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
 mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Solange das Profil

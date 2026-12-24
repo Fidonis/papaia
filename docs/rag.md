@@ -523,6 +523,9 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
   it, like `work-user`. With an external identity provider, create it there (`setup` names
   it). The profile has no module of its own: the sync plans only its roles, the clients
   `mcp-qdrant` and `mcp-qdrant-ingest` stay the realm template's.
+  The sync creates roles and does not delete them: once the profile is off again, the role
+  stays in the realm with its assignments, out of every token scope; delete it there if it is
+  no longer wanted.
 - **The call.** The workplace calls the operation as the person who looks at the start page,
   with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
   `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
