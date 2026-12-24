@@ -8,6 +8,7 @@ import io
 import json
 import os
 import random
+import re
 import stat
 import subprocess
 import tarfile
@@ -17,9 +18,9 @@ from pathlib import Path
 import pytest
 import yaml
 from install_helpers import REPO, Installation
-from test_topology import FULL, dmz_split, write_topology
+from test_topology import FULL, dmz_split, two_nodes, write_topology
 
-from lib import common, node_shell, nodes, topology
+from lib import common, executor, node_shell, nodes, topology
 from lib.node_shell import Context, Refused
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -114,8 +115,83 @@ def test_the_allowlist_is_exactly_the_documented_verbs():
         "model-admin",
         "backup-stream",
         "restore-put",
+        "startgate-state",
         "upgrade-step",
     }
+
+
+@pytest.fixture
+def gate_docker(monkeypatch):
+    """What Docker answers about the volume of papaia-lifecycle and who uses it."""
+    volume = "papaia_papaia-lifecycle-key"
+    answers = {"volume": ["other", volume, f"{volume}-old"], "ps": [f"/srv/config,{volume}-old"],
+               "code": 0}
+
+    def fake(argv, **kwargs):
+        listed = answers["volume" if argv[1] == "volume" else "ps"]
+        return subprocess.CompletedProcess(argv, answers["code"], "\n".join(listed), "daemon")
+
+    monkeypatch.setattr(node_shell.subprocess, "run", fake)
+    return answers
+
+
+def _gate_ctx(inst: Installation, services=("keycloak", "lifecycle")) -> Context:
+    ctx = controller_ctx(inst, "edge")
+    ctx._manifest = {"services": list(services), "profiles": []}
+    return ctx
+
+
+def test_the_state_of_the_start_gate_is_read_and_replaced(projected, gate_docker):
+    ctx = _gate_ctx(projected)
+    assert run(ctx, "startgate-state get") == 0
+    argv = ctx.run.calls[-1]
+    assert "papaia_papaia-lifecycle-key:/volume:ro" in argv
+    assert argv[-1] == node_shell.STARTGATE_READ
+
+    received = {}
+    ctx.run = lambda argv, **kwargs: received.update(argv=argv, **kwargs) or 0
+    assert run(ctx, "startgate-state put", stdin=b"archive") == 0
+    assert "papaia_papaia-lifecycle-key:/volume" in received["argv"]
+    assert received["argv"][-1] == node_shell.STARTGATE_WRITE
+    assert received["input"] == b"archive"
+
+
+def test_the_state_of_the_start_gate_is_not_replaced_under_a_running_service(
+        projected, gate_docker):
+    gate_docker["ps"] = ["/srv/config,papaia_papaia-lifecycle-key"]
+    ctx = _gate_ctx(projected)
+    assert run(ctx, "startgate-state put", stdin=b"archive") == node_shell.EXIT_BUSY
+    assert ctx.run.calls == []
+
+
+def test_without_the_volume_there_is_no_state(projected, gate_docker):
+    gate_docker["volume"] = []
+    ctx = _gate_ctx(projected)
+    assert run(ctx, "startgate-state get") == node_shell.EXIT_MISSING
+    assert ctx.run.calls == []
+
+
+def test_a_docker_that_does_not_answer_is_not_an_empty_volume(projected, gate_docker):
+    gate_docker.update(volume=[], code=1)
+    assert run(_gate_ctx(projected), "startgate-state get") == 3
+
+
+@pytest.mark.parametrize("command", [
+    "startgate-state", "startgate-state delete", "startgate-state get signing.key",
+])
+def test_nothing_else_of_the_volume_can_be_asked_for(projected, gate_docker, command):
+    ctx = _gate_ctx(projected)
+    assert run(ctx, command) == 2
+    assert ctx.run.calls == []
+
+
+def test_a_node_without_the_service_refuses_its_state(projected, gate_docker):
+    assert run(_gate_ctx(projected, services=["librechat"]), "startgate-state get") == 2
+
+
+def test_the_node_writes_the_state_as_one_host_does():
+    shell = (REPO / "tools/lib/sh/backup.sh").read_text(encoding="utf-8")
+    assert f"_STARTGATE_REWIND_WRITE='{node_shell.STARTGATE_WRITE}'" in shell
 
 
 @pytest.mark.parametrize(
@@ -668,3 +744,46 @@ def test_the_doctor_of_a_node_runs_every_check(node_python: Path, edge: Context)
     assert [c for c in checks.values() if "check crashed" in c["summary"]] == []
     # Both need the runtime environment; the controller's doctor runs them.
     assert checks["ctl_runtime"]["status"] == checks["state_epoch"]["status"] == "skip"
+
+
+@pytest.mark.skipif(common.in_container(), reason="a container runs the step in place")
+def test_the_state_of_the_start_gate_passes_the_controller_node_unchanged(
+    projected: Installation, tmp_path: Path, monkeypatch
+):
+    """The controller's own node is a `node-shell` process too: what is uploaded arrives
+    byte for byte, and the state comes back on stdout."""
+    env = projected.config / ".env"
+    changed = re.sub(r"(?m)^(COMPOSE_PROFILES=.+)$", r"\1,lifecycle", env.read_text("utf-8"))
+    env.write_text(changed, encoding="utf-8")
+    topo = two_nodes(**topology.preset_placement("dmz-edge", "edge"))
+    write_topology(projected.config, topo)
+    # The node's manifest says which services it has.
+    topology.project(projected.config, projected.repo, topo)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "state").write_text('{"generation": 4}', encoding="utf-8")
+    (bin_dir / "docker").write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  volume) echo papaia_papaia-lifecycle-key ;;\n"
+        "  run)\n"
+        '    case "$*" in\n'
+        f"      *'tar xf'*) cat > {tmp_path}/received ;;\n"
+        f"      *) cat {tmp_path}/state ;;\n"
+        "    esac ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    node = executor.LocalExecutor(
+        topology.Node("internal", address="10.0.2.10", executor="local"),
+        repo_root=REPO, config_dir=projected.config,
+    )
+    payload = bytes(range(256)) * 64
+
+    put = node.run(["startgate-state", "put"], stdin=payload, capture=True)
+    assert put.returncode == 0, put.stderr
+    assert (tmp_path / "received").read_bytes() == payload
+    got = node.run(["startgate-state", "get"], capture=True)
+    assert (got.returncode, got.stdout) == (0, '{"generation": 4}'), got.stderr

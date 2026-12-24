@@ -3308,6 +3308,12 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         if args.check_release or args.host_loss:
             warnings.extend(_check_release(entry, release, args))
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
+        # Before the confirmation and before anything is touched.
+        host_restore.check_erased_stay_erased(
+            config_dir, backup_dir, manifest,
+            selection.artifacts if selection is not None
+            else backup.manifest_artifacts(manifest),
+        )
         if selection is not None and args.check_release:
             warnings.extend(backup.moved_dir_notes(
                 selection.artifacts, config_dir, Path(args.repo_root)))
@@ -3322,7 +3328,7 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
                 snapshot, manifest, [a.archive for a in chosen], identities or []
             )
     except (backup.ScopedRestorePointError, backup.EncryptedRestorePointError,
-            host_restore.CheckoutMismatchError) as exc:
+            host_restore.CheckoutMismatchError, host_restore.ErasedDataError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except backup.BackupError as exc:
@@ -3657,7 +3663,8 @@ def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     try:
         generation = erasure_mirror.confirm_generation(
-            config_dir, _journal_target(config_dir, args.backup_dir), by=args.by
+            config_dir, _journal_target(config_dir, args.backup_dir), by=args.by,
+            replay_of=args.replay_of,
         )
     except (erasure_mirror.MirrorError, backup.BackupError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -3670,8 +3677,8 @@ def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
 def cmd_startgate_seed(args: argparse.Namespace) -> int:
     """The start gate's state for a restore into an empty volume (lib/startgate_seed.py):
     `VOLUME` with the name, nothing without the lifecycle profile. With --output also
-    `SEED`, the entries still due and those the point holds; exit 4 with the reason when
-    the state cannot be prepared."""
+    `SEED`, the entries still due, those the point holds and the state's generation; exit 4
+    with the reason when the state cannot be prepared."""
     from . import startgate_seed  # it imports papaia_kit, which a node does not have
 
     config_dir = Path(args.config_dir)
@@ -3694,7 +3701,7 @@ def cmd_startgate_seed(args: argparse.Namespace) -> int:
         return 4
     except (backup.BackupError, images.ImageError, OSError) as exc:
         return _fail(exc)
-    print(f"SEED\t{seed.due}\t{seed.contained}")
+    print(f"SEED\t{seed.due}\t{seed.contained}\t{seed.generation}")
     return 0
 
 
@@ -3703,9 +3710,9 @@ def cmd_startgate_rewind(args: argparse.Namespace) -> int:
     (lib/startgate_seed.py): `--mark` records that the whole journal is due, `--plan` narrows
     that to what the restore point does not hold, neither prints anything else than `VOLUME`
     with the name of the service's volume. Without either, `VOLUME` while a plan is pending.
-    With --state and --output the archive for the volume and `DONE`, the entries due and the
-    last one that stays applied; exit 4 with the reason when the state cannot be read, 3 when
-    the plan could not be applied to a state that reads."""
+    With --state and --output the archive for the volume and `DONE`, the entries due, the
+    last one that stays applied and the state's generation; exit 4 with the reason when the
+    state cannot be read, 3 when the plan could not be applied to a state that reads."""
     from . import startgate_seed  # it imports papaia_kit, which a node does not have
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
@@ -3747,7 +3754,7 @@ def cmd_startgate_rewind(args: argparse.Namespace) -> int:
         return 3
     except (backup.BackupError, images.ImageError, OSError) as exc:
         return _fail(exc)
-    print(f"DONE\t{rewind.due}\t{rewind.seq}")
+    print(f"DONE\t{rewind.due}\t{rewind.seq}\t{rewind.generation}")
     return 0
 
 
@@ -4859,7 +4866,8 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
             no_restart=args.no_restart,
         )
     except (
-        backup.ScopedRestorePointError, backup.EncryptedRestorePointError, backup.SelectionError
+        backup.ScopedRestorePointError, backup.EncryptedRestorePointError, backup.SelectionError,
+        host_restore.ErasedDataError,
     ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -5845,6 +5853,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_epoch_confirm = sub.add_parser("state-epoch-confirm")
     p_epoch_confirm.add_argument("--backup-dir", default=None)
     p_epoch_confirm.add_argument("--by", choices=["recover-snapshot", "restore"], required=True)
+    p_epoch_confirm.add_argument("--replay-of", type=int, default=None)
     p_epoch_confirm.set_defaults(func=cmd_state_epoch_confirm)
 
     p_seed = sub.add_parser("startgate-seed")

@@ -97,6 +97,7 @@ class Seed:
     archive: bytes
     due: int
     contained: int
+    generation: int
 
 
 @dataclass
@@ -104,6 +105,7 @@ class Rewind:
     archive: bytes
     due: int
     seq: int
+    generation: int  # of the state it was applied to, 0 for one that has none yet
 
 
 def volume_name(config_dir: Path) -> str | None:
@@ -279,7 +281,8 @@ def prepare(config_dir: Path, repo_root: Path, backup_dir: Path, restore_point: 
         ],
         _owner(root, "UID"), _owner(root, "GID"),
     )
-    return Seed(archive, len(due), sum(e["seq"] <= last["seq"] for e in ordered))
+    return Seed(archive, len(due), sum(e["seq"] <= last["seq"] for e in ordered),
+                epoch["generation"])
 
 
 def record(config_dir: Path, restore_point: str, seed: Seed, correlation_id: str) -> None:
@@ -389,7 +392,7 @@ def apply_rewind(config_dir: Path, repo_root: Path, plan: dict, state: bytes) ->
         [(lifecycle.GATE_STATE_FILE + REWIND_SUFFIX, data, 0o600)],
         _owner(root, "UID"), _owner(root, "GID"),
     )
-    return Rewind(archive, len(doc["pending"]), applied[source])
+    return Rewind(archive, len(doc["pending"]), applied[source], doc["generation"] or 0)
 
 
 def record_rewind(config_dir: Path, plan: dict, rewind: Rewind, correlation_id: str) -> None:

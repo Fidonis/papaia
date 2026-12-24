@@ -157,9 +157,17 @@ höchstens 60 Minuten.
   der Punkt keine Angabe zum Journal (vor 1.14.0) oder passt sie nicht, gilt das ganze
   Journal, mit den Folgen wie oben („replays the whole erasure journal“). Bricht der Lauf ab
   oder läuft er mit `--no-restart`, holt der nächste `papaia-ctl start` das nach; vorher
-  `papaia-ctl stop` ausführen. Nicht erfasst sind verteilte Installationen und ein `--only`,
-  das Chat- oder Gateway-Daten ohne die Datenbank des Anmeldedienstes ersetzt: dort die
-  Löschungen seit dem Punkt von Hand wiederholen.
+  `papaia-ctl stop` ausführen. In einer verteilten Installation gilt dasselbe; der Stand liegt
+  auf dem Knoten des Anmeldedienstes.
+- **Chat- oder Gateway-Daten nicht ohne die Datenbank des Anmeldedienstes.** Die Löschungen in
+  Chat und Modell-Gateway werden nur zusammen mit dieser Datenbank erneut angewendet, denn ihre
+  Konten benennen die Personen. Steht im Löschjournal eine Löschung nach dem
+  Sicherungspunkt, lehnt `restore --only=…` das Ersetzen von `librechat-mongodb` oder
+  `litellm-postgresql` ohne die Datenbank ab („Restore refused“), bevor etwas angefasst wird,
+  ebenso bei einem nicht lesbaren Journal oder (Profil `lifecycle`) bei nicht eingehängtem
+  Sicherungsziel. Dann die Datenbank mit auswählen (`volume:<Projekt>_keycloak-postgresql`) oder
+  den ganzen Punkt zurücksichern. Enthält der Punkt diese Datenbank nicht, einen anderen Punkt
+  wählen oder Chat und Gateway weglassen.
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.

@@ -444,9 +444,21 @@ The change is kept as `startgate-rewind.pending` in the configuration directory 
 written, so a restore that stopped on the way is made up by the next `start`. With
 `--no-restart` a running service is left alone and the next `start` sets the state back;
 run `papaia-ctl stop` first, so that Keycloak reads the restored database. When the state
-cannot be written the service stays stopped and the edge closed. Not covered: a restore of a
-distributed installation, and an `--only` that replaces chat or gateway data without
-Keycloak's database; repeat the erasures since the restore point there.
+cannot be written the service stays stopped and the edge closed.
+
+In a distributed installation the state lies on the node of Keycloak; the controller reads and
+writes it through the verb `startgate-state` of the node shell and does the rest as on one
+host ([distributed](./distributed.md#backups)).
+
+**Chat or gateway data alone is not restored over an erasure.** The journals `core-chat` and
+`model-gateway` are applied again only together with Keycloak's database, whose accounts name
+the people in them. A restore that replaces the volume `librechat-mongodb` or
+`litellm-postgresql` without that database is therefore refused, before anything is touched,
+while the journal of the store records an erasure after the restore point. It is also refused
+when that journal cannot be read or, with the profile `lifecycle`, its folder at the backup
+target is missing. Add Keycloak's database to `--only`, or restore the whole point. Revoked
+model keys do not count: every `start` deletes them again
+([model gateway](./model-gateway.md#revocation-and-the-erasure-journal)).
 
 **The hold after a restore.** When `papaia-ctl person verify-erasures` finds data of erased
 persons back after `restore`, `rollback` or `recover-snapshot`
@@ -585,7 +597,9 @@ shows every state with its id (`CORE-STARTGATE-CHECK`, `-BEHIND`, `-UNVERIFIED`,
 add-ons' data and the realm-wide not-before are left to `papaia-ctl recover-snapshot`
 (README), which an operator runs after a returned VM or volume snapshot. It records the
 generation of `epoch` it found in `$PAPAIA_CONFIG_DIR/state/state-epoch.json`
-(`papaia.state-epoch-confirmed/1`); `restore` does the same. `doctor state_epoch` warns while
+(`papaia.state-epoch-confirmed/1`); `restore` does the same, and where it makes the gate
+replay (the state set back, or an empty volume) it records the generation that replay
+reaches. `doctor state_epoch` warns while
 the gate has raised the generation beyond that value, so a replay of the gate after a
 snapshot is visible until `recover-snapshot` ran. The command does not raise the
 generation itself: a raise would make the gate compare and replay again on its next start.

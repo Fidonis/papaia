@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from lib import backup, doctor, module_actions, startgate_seed
+from lib import backup, doctor, erasure_mirror, module_actions, startgate_seed
 from tests import test_host_loss_restore as host
 from tests import test_restore_journal_cli as harness
 from tests.test_lifecycle import GROUP, OTHER, PERSON, FakeKeycloak
@@ -343,6 +343,7 @@ def test_a_restore_into_an_empty_volume_prepares_the_gate(tmp_path, installation
 
     state = _state(installation)
     assert state is not None, "the start gate would replay the whole journal"
+    assert erasure_mirror.confirmed_generation(installation["config"]) == 5
     assert state["generation"] == 4 and state["pending_core"] is True
     assert [e["seq"] for e in state["pending"]] == [2]
     assert "1 entries of the erasure journal are replayed, 1 are older" in done.stdout
@@ -454,6 +455,8 @@ def test_no_restart_leaves_a_running_service_and_the_next_start_takes_it_back(
     assert _state(installation)["applied"]["identity"] == 1
     assert not _marker(installation).exists()
     assert "docker stop lifecycle-1" in calls and "docker start lifecycle-1" in calls
+    # Set back by the start, so the replay is expected from here on.
+    assert erasure_mirror.confirmed_generation(installation["config"]) == 5
 
 
 def test_a_state_that_cannot_be_written_leaves_the_service_stopped(tmp_path, installation):
@@ -486,6 +489,41 @@ def test_a_restore_without_keycloaks_database_leaves_the_state_of_the_gate(
     assert _state(installation)["applied"]["identity"] == 2
     assert not _marker(installation).exists()
     assert not any("startgate-rewind" in c for c in calls)
+
+
+def _state_epoch(stack: dict, monkeypatch, generation: int) -> doctor.CheckResult:
+    """`doctor state_epoch` with the start gate at `generation`."""
+    lc.write_epoch(stack["target"] / "erasure-journal", generation, {"identity": 2})
+    monkeypatch.setattr(doctor, "_lifecycle_container", lambda _ctx: None)
+    return doctor.check_state_epoch(doctor.Context(
+        stack["config"], stack["repo"], run=lambda *a, **k: None, probes=doctor.Probes(),
+        now=datetime.now(timezone.utc),
+    ))
+
+
+@pytest.mark.parametrize("flags", ["", "--restart-clean", "--no-restart"])
+def test_the_replay_after_a_restore_is_not_taken_for_a_returned_snapshot(
+        tmp_path, installation, monkeypatch, flags):
+    host._backup(tmp_path, installation)
+    _entry(installation)
+    _own_state(installation)
+    done, _calls = _restart_clean(tmp_path, installation, flags)
+    assert done.returncode == 0, done.stderr + done.stdout
+
+    # The gate replayed what the restore left due, which raises its generation by one.
+    result = _state_epoch(installation, monkeypatch, 5)
+    assert "returned snapshot" not in result.summary, result.summary
+    # A replay after that one is not the restore's.
+    assert "returned snapshot" in _state_epoch(installation, monkeypatch, 6).summary
+
+
+def test_a_restore_without_keycloaks_database_expects_no_replay_of_the_gate(
+        tmp_path, installation, monkeypatch):
+    host._backup(tmp_path, installation)
+    _own_state(installation)
+    done, _calls = _restart_clean(tmp_path, installation, "--only=addon:flow")
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert "returned snapshot" in _state_epoch(installation, monkeypatch, 5).summary
 
 
 def test_a_damaged_plan_goes_back_to_the_beginning(tmp_path):
@@ -567,6 +605,7 @@ def test_after_a_plain_restore_the_gate_deletes_again_and_only_then_opens(stack,
     (stack.key_dir / (lc.GATE_STATE_FILE + startgate_seed.REWIND_SUFFIX)).replace(path)
 
     # The service's volume and the lease volume stay; Keycloak is the one of the point.
+    generation = lc.read_epoch(stack.target)["generation"]
     copy = tmp_path / "kept"
     for name, folder in (("key", stack.key_dir), ("state", stack.state_dir)):
         shutil.copytree(folder, copy / name)
@@ -579,6 +618,8 @@ def test_after_a_plain_restore_the_gate_deletes_again_and_only_then_opens(stack,
     assert _enabled(keycloak) == {OTHER: False}
     assert "erase_subject" in {j["kind"] for j in stack.replay.jobs}
     assert _open_for(stack, "core") and stack.gate.status()["status"] == "open"
+    # One generation per replay: what `restore` expects in `doctor state_epoch`.
+    assert lc.read_epoch(stack.target)["generation"] == generation + 1
 
 
 def test_a_state_no_start_has_used_is_not_taken_for_another_point(tmp_path, installation):

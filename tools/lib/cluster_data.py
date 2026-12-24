@@ -48,6 +48,7 @@ from . import (
     common,
     envtree,
     halt,
+    host_restore,
     migrations,
     nodes,
     topology,
@@ -497,6 +498,7 @@ def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only:
         artifacts = chosen
     else:
         backup.require_whole_stack(manifest)
+    host_restore.check_erased_stay_erased(cluster.config_dir, backup_dir, manifest, artifacts)
     for artifact in artifacts:
         if artifact.kind == "volume":
             backup.validate_target(artifact, cluster.config_dir)
@@ -553,6 +555,49 @@ def _put(cluster: Cluster, snapshot: Path, artifact: backup.Artifact) -> bool:
     return result.ok
 
 
+def _lifecycle_node(cluster: Cluster) -> str | None:
+    """The node papaia-lifecycle runs on; None without it."""
+    return cluster.topology.node_of("lifecycle") if "lifecycle" in cluster.active else None
+
+
+def _check_startgate_node(cluster: Cluster) -> None:
+    """Before anything is touched: the node of papaia-lifecycle answers for the state that
+    has to be set back with Keycloak's database. A node on an older checkout does not."""
+    from . import node_shell
+
+    name = _lifecycle_node(cluster)
+    if name is None:
+        return
+    found = cluster.executor(name).run(["startgate-state", "get"], capture=True)
+    if found.returncode not in (0, node_shell.EXIT_MISSING):
+        raise ClusterError(
+            f"node '{name}' cannot set the start gate back ({found.stderr.strip()}); nothing"
+            " was changed. Bring its checkout to this release and start it first."
+        )
+
+
+def _mark_startgate(cluster: Cluster, backup_dir: Path, restore_id: str) -> None:
+    """Before the first byte of Keycloak's database: record what the start gate has to apply
+    again, so that a restore cut off from here on is made up by the next `start`."""
+    from . import startgate_seed  # it imports papaia_kit, which a node does not have
+
+    if _lifecycle_node(cluster) is None:
+        return
+    plan, reason = startgate_seed.plan_rewind(
+        cluster.config_dir, cluster.repo_root, backup_dir, restore_id)
+    if reason is not None:
+        print(f"WARNING: {reason}\nWARNING: The start gate replays the whole erasure journal:"
+              " accounts whose password or role ever changed may be deactivated, see"
+              " docs/de/wiederherstellung.md.", file=sys.stderr, flush=True)
+    try:
+        startgate_seed.write_plan(cluster.config_dir, plan)
+    except OSError as exc:
+        raise ClusterError(
+            f"what the start gate has to apply again cannot be recorded ({exc}); Keycloak's"
+            " database was not replaced"
+        ) from None
+
+
 def run_restore(
     cluster: Cluster,
     backup_dir: Path,
@@ -569,9 +614,19 @@ def run_restore(
     restore_id = str(entry.get("id"))
     node_artifacts = [a for a in artifacts if a.kind != "configdir"]
     failed = 0
+    keys_left: str | None = None
+    database = any(
+        a.kind == "volume" and a.source.endswith("_keycloak-postgresql") for a in node_artifacts
+    )
+    if database:
+        _check_startgate_node(cluster)
 
     if only:
         affected = _affected(node_artifacts)
+        gate = _lifecycle_node(cluster) if database else None
+        if gate is not None:
+            # It holds its state open: down for the change, and up again with the others.
+            affected.setdefault(gate, ([], []))[0].append("lifecycle")
         if not no_restart:
             for node, (services, addons) in affected.items():
                 for addon in addons:
@@ -580,9 +635,13 @@ def run_restore(
                     _say(f"node {node}: removing {', '.join(services)}")
                     if cluster.executor(node).run(["compose-down", *services]).returncode != 0:
                         raise ClusterError(f"node '{node}': could not stop {', '.join(services)}")
+        if database:
+            _mark_startgate(cluster, backup_dir, restore_id)
         for artifact in node_artifacts:
             if not _put(cluster, snapshot, artifact):
                 failed += 1
+        # Before anything starts again; raises, and leaves the platform closed, on failure.
+        cluster_module.set_startgate_back(cluster, stop_service=not no_restart)
         if not no_restart:
             for node, (services, addons) in affected.items():
                 for addon in addons:
@@ -591,6 +650,12 @@ def run_restore(
                     ordered = sorted(services, key=lambda s: CATALOGUE[s].start_group)
                     _say(f"node {node}: starting {', '.join(ordered)}")
                     cluster.executor(node).run(["compose-up", *ordered])
+            if any(a.kind == "volume" and a.source.endswith("_litellm-postgresql")
+                   for a in node_artifacts):
+                # What `start` does: the database brought back the keys revoked since the
+                # point, and no `start` follows that would delete them again.
+                keys_left = cluster_module._model_keys(
+                    cluster, list(cluster.topology.nodes), addons=True)
     else:
         if not no_restart:
             _say("Stopping and removing the containers of every node...")
@@ -619,9 +684,12 @@ def run_restore(
         if cli._project_bundles(restored.config_dir, restored.repo_root) != 0:
             raise ClusterError("the restored configuration does not render")
         cluster_module.push(restored, list(restored.topology.nodes))
+        if database:
+            _mark_startgate(restored, backup_dir, restore_id)
         for artifact in node_artifacts:
             if not _put(restored, snapshot, artifact):
                 failed += 1
+        cluster_module.set_startgate_back(restored, stop_service=not no_restart)
         if not no_restart:
             cluster_module.start(restored, addons=True)
 
@@ -634,6 +702,11 @@ def run_restore(
         outcome,
         f"artifacts={total - failed}/{total} duration={int(time.monotonic() - started)}s",
     )
+    if keys_left:
+        raise ClusterError(
+            "the data is restored, but the model keys are not in order, and a key revoked "
+            f"since the restore point may work until they are: {keys_left}"
+        )
     return restore_id, outcome
 
 
