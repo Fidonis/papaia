@@ -90,6 +90,13 @@ based on merged pull requests; this file mirrors the published releases.
   very large files may need a higher value, with `QI_TIKA_MEM_LIMIT` raised along with it, as the
   heaps of the five JVMs together can exceed the container limit.
 
+### Fixed
+
+- **A distributed installation gets the networks of the profile `rag`.** The override that
+  holds them was written but not part of the node bundles, so no node applied it. The
+  services of the profile still reach peers on the controller only (`docs/distributed.md`,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
+
 ## [1.15.0] - 2026-12-24
 
 Release of suite 1.15.0: the RAG system (profile `rag`) runs on internal networks of its own

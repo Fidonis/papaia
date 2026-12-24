@@ -62,6 +62,17 @@ entries:
       https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
       `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
       platform CA. The chat keeps the plain address.
+  - id: core.rag-networks-distributed
+    kind: info
+    title: A distributed installation gets the networks of the RAG system
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      The override with the networks of the profile rag was written but not part of the node
+      bundles of a distributed installation. It is now, so the next `papaia-ctl start`
+      recreates the containers it names with their networks. The services of the profile still
+      reach peers on the controller only (docs/distributed.md, Limits). Nothing to do on a
+      single host.
   - id: core.rag-workplace-network
     kind: info
     title: The workplace reaches the RAG tool servers; the address pool needs one more block
