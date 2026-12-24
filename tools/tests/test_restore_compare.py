@@ -68,6 +68,30 @@ def test_both_directions_are_reported(world: World) -> None:
     assert world.realm.deleted == []
 
 
+def test_a_switched_off_addon_is_not_taken_for_unknown(world: World) -> None:
+    """The plan leaves it out; its clients and roles stay in the realm."""
+    world.install("papaia-flow", _exposes("flow-admin"), active=False)
+    world.install("acme", _exposes("acme-user"), active=False)
+    register = realm_sync.load_register()
+    (login, *_) = [n for n, e in register.clients.items() if e.declared_by("papaia-flow")]
+    world.realm.client(login, "flow")
+    digest = "sha256:" + "0" * 64
+    row = name_layers.InstalledName(
+        "acme-user", "role", "acme", "acme", "addon", name_layers.PATH_IDENTITY, "1.0",
+        digest, digest,
+    )  # fmt: skip
+    world.state(
+        name_layers.installation_register_path(world.config),
+        name_layers.InstallationRegister((row,)).document(),
+        mode=0o644,
+    )
+
+    report = restore_compare.compare(world.realm.call, _plan(), world.config)
+
+    assert report.unknown == ()
+    assert report.missing == ("role acme-user (add-on acme, switched off)",)
+
+
 def test_the_held_names_are_compared_too(world: World) -> None:
     _held(world, "acme", roles=("acme-user", "acme-lost"))
     world.realm.add("acme-user", "acme")  # kept by the uninstall: expected

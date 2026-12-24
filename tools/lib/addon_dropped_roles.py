@@ -40,6 +40,16 @@ class Dropped:
     unattributed: tuple[str, ...] = ()  # not declared any more, and they stay
 
 
+def _mappings(entry: dict, key: str) -> list[dict]:
+    """The list of mappings at `key` of an `exposes` entry, [] when it has none."""
+    rows = entry.get(key)
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f"`{key}` of an `exposes` entry is not a list of mappings")
+    return rows
+
+
 def _used(manifest: dict) -> frozenset[str]:
     """The roles a manifest declares or refers to. ValueError when the declaration cannot be
     read completely: a role that is overlooked here would be taken for dropped."""
@@ -49,13 +59,15 @@ def _used(manifest: dict) -> frozenset[str]:
     if not isinstance(section, list) or not all(isinstance(e, dict) for e in section):
         raise ValueError("`exposes` is not a list of entries")
     for entry in section:
-        roles = entry.get("roles")
-        if roles is None:
-            continue
-        if not isinstance(roles, list) or not all(
-            isinstance(r, dict) and isinstance(r.get("name"), str) for r in roles
-        ):
+        if not all(isinstance(r.get("name"), str) for r in _mappings(entry, "roles")):
             raise ValueError("`roles` of an `exposes` entry is not a list of named roles")
+        for key, field in (("ui", "visible_for_roles"), ("service_accounts", "roles")):
+            for row in _mappings(entry, key):
+                named = row.get(field)
+                if named is not None and not (
+                    isinstance(named, list) and all(isinstance(n, str) for n in named)
+                ):
+                    raise ValueError(f"`{key}`: `{field}` is not a list of role names")
     return af.declared(section).roles | af.referred(section)
 
 

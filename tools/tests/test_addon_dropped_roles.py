@@ -7,7 +7,6 @@ real ones in a temporary configuration directory.
 
 from __future__ import annotations
 
-import argparse
 import sys
 from pathlib import Path
 
@@ -23,7 +22,14 @@ from test_addon_forget import BASH, SH, World, _at, _exposes, _shell  # noqa: E4
 
 from lib import addon_dropped_roles as dr  # noqa: E402
 from lib import addon_forget as af  # noqa: E402
-from lib import addon_upgrade, cli_addon, name_layers, realm_sync  # noqa: E402
+from lib import (  # noqa: E402
+    addon_upgrade,
+    cli,
+    cli_addon,
+    name_layers,
+    realm_sync,
+    restore_compare,
+)
 
 world = forget.world  # the fixture of the uninstall tests
 MODULE = "acme-crm"
@@ -431,23 +437,25 @@ def test_the_upgrade_plan_names_the_dropped_roles(
     assert cli_addon.addon_dropped_roles is dr
 
 
-def test_the_commands_reach_review_and_settle(world: World) -> None:
+def test_the_commands_reach_review_and_settle(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the parser, as `py_cli` calls them: a path relative to where the operator
+    stands, as `--path` may be."""
     _acme(world)
     new = _new(world)
-    args = argparse.Namespace(
-        config_dir=str(world.config),
-        repo_root=str(world.repo),
-        name=MODULE,
-        path=str(new),
-        plan_file=str(world.plan),
-        delete_roles=True,
-    )
+    top = ["--repo-root", str(world.repo), "--config-dir", str(world.config)]
+    plan = ["--name", MODULE, "--plan-file", str(world.plan), "--delete-roles"]
 
-    assert dr.cmd_review(args) == af.CONFIRM
+    monkeypatch.chdir(world.tmp)
+    relative = str(new.relative_to(world.tmp))
+    assert cli.main([*top, "addon-dropped-roles-review", "--path", relative, *plan]) == af.CONFIRM
     _switch(world, new)
-    assert dr.cmd_settle(args) == af.DONE
+    assert cli.main([*top, "addon-dropped-roles-settle", *plan]) == af.DONE
 
     assert world.realm.deleted == ["acme-crm-legacy"]
+    assert cli.main([*top, "restore-compare-mark"]) == 0
+    assert (world.config / restore_compare.MARKER).is_file()
 
 
 # ─── the shell commands ──────────────────────────────────────────────────

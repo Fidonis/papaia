@@ -1616,7 +1616,7 @@ cmd_addon_rollback() {
     local roles_plan
     roles_plan="$(mktemp)"
     _ADDON_TMPFILES+=("$roles_plan")
-    trap _addon_cleanup EXIT INT TERM
+    trap _addon_cleanup EXIT
     if _addon_review_dropped_roles "$addon_name" "$to_path" "$roles_plan" "$delete_roles" \
             "$(( assume_yes || old_runs ))"; then
         delete_roles=1

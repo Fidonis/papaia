@@ -71,11 +71,13 @@ def compare(call, plan: realm_sync.Plan, config_dir: Path) -> Report:
     """Compare the realm behind `call` (read only) with the records of the core and with what
     the installed add-ons declare (`plan`). The core's own roles and clients are left out."""
     records = addon_names.read_records(config_dir)
+    deployed = deployment.load(config_dir) or {}
     installed = {
         str(e.get("name"))
-        for e in (deployment.load(config_dir) or {}).get("addons") or []
+        for e in deployed.get("addons") or []
         if isinstance(e, dict) and e.get("name")
     }
+    switched_off = installed - {str(a.get("name")) for a in deployment.active_addons(deployed)}
     held = {m: t for m, t in records.tombstones.items() if not t.lifted and m not in installed}
     core = {realm_sync._owner_value(o) for o in realm_sync.CORE_OWNERS}
     roles = {r["name"]: r for r in call("GET", "/roles?briefRepresentation=false") or []}
@@ -90,6 +92,14 @@ def compare(call, plan: realm_sync.Plan, config_dir: Path) -> Report:
     for record in records.provenance.values():
         known["role"] |= set(record.roles)
         known["client"] |= set(record.service_accounts) | set(record.audiences)
+
+    # The plan covers active add-ons only; the clients the platform register gives a
+    # switched-off one stay in the realm.
+    known["client"] |= {
+        name
+        for name, listed in realm_sync.load_register().clients.items()
+        if any(listed.declared_by(module) for module in installed)
+    }
 
     held_owners = {realm_sync._owner_value(m): m for m in held}
     # A role the uninstall kept is expected to be there.
@@ -130,7 +140,10 @@ def compare(call, plan: realm_sync.Plan, config_dir: Path) -> Report:
             lacks("role", name, module)
     return Report(
         tuple(unknown),
-        tuple(f"{what} (add-on {owner})" for what, owner in sorted(missing.items())),
+        tuple(
+            f"{what} (add-on {owner}{', switched off' if owner in switched_off else ''})"
+            for what, owner in sorted(missing.items())
+        ),
         tuple(back),
     )
 
