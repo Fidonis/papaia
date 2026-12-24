@@ -12,7 +12,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
-## [1.15.0] - 2026-12-23
+## [1.15.0] - 2026-12-24
 
 Release of suite 1.15.0: the RAG system (profile `rag`) runs on internal networks of its own
 with keys of its own and comes with new releases of its modules, an add-on can bring roles,
