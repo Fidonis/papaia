@@ -82,6 +82,14 @@ based on merged pull requests; this file mirrors the published releases.
   very large files may need a higher value, with `QI_TIKA_MEM_LIMIT` raised along with it, as the
   heaps of the five JVMs together can exceed the container limit.
 
+### Fixed
+
+- **The Flow console can be paired with the preference store.** `papaia-ctl pairing approve
+  --client=flow-console --audience=papaia-prefs --effects=rw` was refused, so the language and
+  appearance a person chose in the frame of the console were never stored. It is a write pairing
+  and is approved like any other; the bill of materials of a suite does not list it yet
+  ([#933](https://github.com/Fidonis/papaia/issues/933)).
+
 ## [1.15.0] - 2026-12-24
 
 Release of suite 1.15.0: the RAG system (profile `rag`) runs on internal networks of its own
