@@ -200,6 +200,7 @@ BEGIN
     DELETE FROM memory.entry WHERE valid_until < now();
     DELETE FROM memory.request WHERE created_at < now() - interval '24 hours';
     DELETE FROM memory.erasure WHERE at < now() - interval '24 hours';
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
     DELETE FROM memory.observation WHERE valid_until < now();
     DELETE FROM memory.candidate WHERE valid_until < now();
 END
@@ -741,6 +742,8 @@ CREATE FUNCTION memory.gather_forget(p_company boolean, p_teams boolean, p_defau
 RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+    -- One after the other with whoever notes or hands on: they touch the same rows.
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
     DELETE FROM memory.observation o
      WHERE NOT CASE WHEN o.level = 'company' THEN p_company ELSE p_teams END
         OR NOT memory.takes_part(o.sub, p_default);

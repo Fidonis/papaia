@@ -324,10 +324,12 @@ def stack(tmp_path_factory) -> Iterator[Service]:
 
 @pytest.fixture
 def service(stack) -> Service:
-    stack.sql("TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
+    # The service tidies in the background; the lock keeps both from waiting for each other.
+    stack.sql("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('memory.gather', 0)); "
+              "TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
               "memory.suggestion, memory.team_editor, memory.candidate, memory.observation, "
               "memory.request, memory.erasure, "
-              "memory.audit_outbox")
+              "memory.audit_outbox; COMMIT")
     stack.switch()
     stack.groups(GROUPS)
     stack.members()
