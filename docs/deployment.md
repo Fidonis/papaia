@@ -237,7 +237,7 @@ tools/papaia-ctl work clear-history trainee@example.org --before=2026-06-01 -y
 
 The same for the workplace (profile `work`): conversations with their messages, files and tool
 results go; the account, its settings, connections, mail accounts and analyses stay. It needs
-the running workplace, papaia-work 0.6.0 or later and the bundled Keycloak. See the
+the running workplace, papaia-work 0.6.0 or later and the bundled Keycloak on the controller. See the
 [README](../README.md#work-clear-history) for the details. A retention period for all accounts is
 `WORK_RETENTION_DAYS` in `$PAPAIA_CONFIG_DIR/infra/work/.env`
 ([configuration](configuration.md)).

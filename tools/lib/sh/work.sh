@@ -1,7 +1,6 @@
 # shellcheck shell=bash
 # papaia-ctl — workplace maintenance: work clear-history.
 # Sourced by tools/papaia-ctl; not executable on its own.
-# shellcheck disable=SC2154  # globals (colors, CONFIG_DIR, ...) come from the entrypoint
 
 cmd_work() {
     local sub="${1:-}"
@@ -42,8 +41,7 @@ cmd_work_clear_history() {
         error "Usage: papaia-ctl work clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]"
         exit 2
     fi
-    # shellcheck disable=SC2034  # read by py_cli
-    CONFIG_DIR="$config_dir"
+    export CONFIG_DIR="$config_dir"
     if [ "$before_given" = true ] && [ -z "$before" ]; then
         # An unset variable in --before="$CUTOFF" must not turn into "everything".
         error "--before needs a date as YYYY-MM-DD; it was given empty."

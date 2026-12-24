@@ -4,7 +4,8 @@ The workplace deletes itself: its image has the commands `history-count` and `hi
 (`PAPAIA_PERSON_SUB`, `PAPAIA_HISTORY_BEFORE`), run here in the running container of
 papaia-work-bff. Its database, files, erasure journal and audit rows stay its concern. The
 profile `work` runs on the controller only (topology.CONTROLLER_ONLY), so the container is
-always on the host of this command.
+always on the host of this command. Keycloak may be placed on another node; the controller does
+not reach its admin API there, and the command says so.
 
 The workplace knows a person by the account id of the identity provider, so this module asks
 the bundled Keycloak for the account of the address first. That is an admin step
@@ -18,6 +19,7 @@ address nor content.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import sys
@@ -25,7 +27,9 @@ import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
-from . import common, envtree, keycloak_admin_path, status
+import yaml
+
+from . import common, envtree, keycloak_admin_path, status, topology
 from . import keycloak_role_sync as kcs
 from . import realm_sync as rs
 from .librechat_history import (
@@ -37,7 +41,6 @@ from .librechat_history import (
     validate_email,
 )
 
-PROFILE = "work"
 SERVICE = "papaia-work-bff"
 BINARY = "papaia-work-bff"
 STEP = "work-account-step"
@@ -125,9 +128,30 @@ def cmd_step(repo_root: Path, config_dir: Path, text: str) -> str:
         request = json.loads(text)
         tree = envtree.load_config_dir_tree(config_dir, repo_root)
         answer = step(tree, config_dir, request)
-    except Exception as exc:  # noqa: BLE001 - every failure is an answer
+    except (
+        ClearHistoryError,
+        rs.RealmSyncError,
+        OSError,
+        http.client.HTTPException,
+        yaml.YAMLError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
         answer = {"format": STEP_FORMAT, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
     return json.dumps(answer)
+
+
+def _refuse_remote_keycloak(config_dir: Path) -> None:
+    try:
+        topo = topology.load_config(config_dir)
+    except (topology.TopologyError, yaml.YAMLError, AttributeError, TypeError, OSError) as exc:
+        raise ClearHistoryError(f"deployment.yaml cannot be read: {exc}") from None
+    if topo.distributed and topo.node_of("keycloak") != topo.controller:
+        raise ClearHistoryError(
+            f"Keycloak runs on node '{topo.node_of('keycloak')}'; the controller does not reach "
+            "its admin API, so the account of an address cannot be looked up."
+        )
 
 
 def lookup_account(repo_root: Path, config_dir: Path, email: str) -> str:
@@ -138,6 +162,7 @@ def lookup_account(repo_root: Path, config_dir: Path, email: str) -> str:
             "The installation uses an external identity provider, which this command cannot "
             "ask for the account of an address."
         )
+    _refuse_remote_keycloak(config_dir)
     request = json.dumps({"email": email})
     if keycloak_admin_path.needs_oneshot(root):
         code, out, err = keycloak_admin_path.run_output(
@@ -253,8 +278,6 @@ def clear_history(
     email = validate_email(email)
     if before is not None:
         before = validate_before(before)
-    if PROFILE not in status.active_profiles(config_dir):
-        raise ClearHistoryError("This installation has no workplace (profile 'work').")
     # Before the identity provider is asked: without the workplace there is nothing to do.
     container = find_container(config_dir, runner)
     sub = lookup(repo_root, config_dir, email)

@@ -13,10 +13,11 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from lib import cli, keycloak_admin_path, status, work_history
+from lib import cli, keycloak_admin_path, status, topology, work_history
 from lib import realm_sync as rs
 from lib.librechat_history import ClearHistoryError
 
@@ -155,15 +156,6 @@ def test_a_workplace_that_is_not_running_is_an_error_and_nobody_is_looked_up(con
     assert asked == []
 
 
-def test_an_installation_without_the_workplace_is_refused(config):
-    (config / ".env").write_text("COMPOSE_PROFILES=librechat\n", encoding="utf-8")
-    docker = FakeDocker()
-
-    with pytest.raises(ClearHistoryError, match="no workplace"):
-        _clear(config, docker)
-    assert docker.calls == []
-
-
 def test_a_workplace_without_the_commands_names_the_version_needed(config):
     docker = FakeDocker(rc=2, stderr="usage: papaia-work-bff [serve | erasure-replay]\n")
 
@@ -242,6 +234,14 @@ def test_an_address_without_one_account_is_refused(config, monkeypatch, given, m
     _oneshot(monkeypatch, **given)
 
     with pytest.raises(ClearHistoryError, match=message):
+        work_history.lookup_account(REPO, config, MAIL)
+
+
+def test_keycloak_on_another_node_cannot_be_asked(config, monkeypatch):
+    placed = SimpleNamespace(distributed=True, controller="a", node_of=lambda _service: "b")
+    monkeypatch.setattr(topology, "load_config", lambda _config: placed)
+
+    with pytest.raises(ClearHistoryError, match="Keycloak runs on node 'b'"):
         work_history.lookup_account(REPO, config, MAIL)
 
 
