@@ -118,6 +118,12 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
     `provider-link`, which is on that network alone (Fidonis/papaia-flow#69). The bridge
     stays the only core service there (`gen_override.PAIRED_SERVER_NETWORKS`); an add-on
     without such an entry keeps the bridge on its app network.
+    *Amended (Fidonis/papaia#868):* the ingester's tool server gets the same bridge,
+    `qdrant-ingest-tls` in front of `qdrant-ingest:8300`, with its own server certificate.
+    The catalog entry `qdrant.ingest` names `https://qdrant-ingest-tls:8443/mcp`; the chat
+    keeps the plain address. It joins Flow's `papaia-flow-p-link` while the pairing
+    `flow-engine -> mcp-qdrant-ingest` counts. Mein Bereich does not call the ingester, so no
+    module CA is written for it.
 15. **The ingester reaches Flow's event receiver.** While the core send of `rag` counts,
     the core override of the add-on that receives events at an own service puts
     `qdrant-ingest` on the internal networks with a name that this service joins, without
