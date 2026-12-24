@@ -2016,15 +2016,18 @@ _restore_artifact() {
             fi
             info "  volume $target ($owner)"
             docker volume inspect "$target" >/dev/null 2>&1 || docker volume create "$target" >/dev/null
-            # lib/person.py: erasures of the workplace and the memory are in no journal.
+            # lib/person.py: erasures of the workplace are in no journal, those of the memory
+            # with the lifecycle profile (papaia-memory applies them before it starts).
             case "$owner:$target" in
                 addon:*) ;;
                 *_work-pgdata)
                     warn "  $target: the workplace keeps no erasure journal. What was erased of a"
                     warn "  person after this restore point is back in it: erase those persons again." ;;
                 *_memory-pgdata)
-                    warn "  $target: the memory keeps no erasure journal. What was erased of a"
-                    warn "  person after this restore point is back in it: erase those persons again." ;;
+                    if [ ! -f "${CONFIG_DIR:-}/overrides/docker-compose.memory-erasure-journal.override.yml" ]; then
+                        warn "  $target: without the lifecycle profile the memory keeps no erasure journal. What"
+                        warn "  was erased of a person after this restore point is back in it: erase it again."
+                    fi ;;
             esac
             if [ "$encrypted" -eq 1 ]; then
                 _restore_open_archive "$snapshot" "$archive" \

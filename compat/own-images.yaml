@@ -109,6 +109,7 @@ images:
       - src/infra/memory/papaia_memory/auth.py
       - src/infra/memory/papaia_memory/context.py
       - src/infra/memory/papaia_memory/delivery.py
+      - src/infra/memory/papaia_memory/journal.py
       - src/infra/memory/papaia_memory/judge.py
       - src/infra/memory/papaia_memory/service.py
       - src/infra/memory/papaia_memory/settings.py

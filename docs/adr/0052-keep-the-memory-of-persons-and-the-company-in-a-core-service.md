@@ -124,8 +124,10 @@ Constraints:
 - **Negative**: the gateway depends on one more service per request, and the hook has to
   follow the places where a new LiteLLM release keeps headers. A test sends a marked token
   and fails when it shows up anywhere behind the hook.
-- **Negative**: erasures are not in an erasure journal yet. A restore point from before one
-  brings the data back, and `papaia-ctl` says so, as for the workplace.
+- **Neutral**: papaia-memory writes and applies an erasure journal of its own at the backup
+  target, as a module does, so that a restore brings back nothing a person erased. It needs
+  the profile `lifecycle`, and both services run as the account that owns the configuration
+  directory, the only one that may write the file.
 - **Negative**: a call of an outside tool costs a second request to the model.
 - **Neutral**: the add-on for assistants keeps its own memory for now and is a second source
   in the personal area.
