@@ -113,6 +113,7 @@ files = [
   "test_pki_docker.py",
   "test_isolated_network_docker.py",
   "test_audit_docker.py",
+  "test_memory_gather_docker.py",
   "test_memory_isolation_docker.py",
   "test_memory_service_docker.py",
   "test_memory_store_docker.py",

@@ -116,6 +116,12 @@ Constraints:
    class of the tool and passes on only that one. Leaving the entries out whenever a web search
    is offered would be simpler, but the search is offered in most conversations, so there
    would be no memory.
+14. **Knowledge of the company and of teams may come about by itself.** What several persons
+   say in their conversations becomes one sentence, for an editor or, where the installation
+   wants that, at once. It hangs on the message handed in for learning, so no job reads stored
+   conversations. A statement below the threshold is seen by nobody, and the link to the
+   persons is deleted when it is handed on, not hidden. A database role of its own reaches
+   the candidates through three functions that never name a person.
 
 ## Consequences
 
