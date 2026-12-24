@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from lib import cli, doctor, hosted_model, node_shell, topology
+from lib import cli, cluster, doctor, hosted_model, node_shell, topology
 from tests.install_helpers import Installation, run_cli
 from tests.test_hosted_model import _overlay, _set_root
 from tests.test_model_endpoints import (
@@ -24,7 +24,7 @@ from tests.test_model_endpoints import (
     _entry,
     _gateway_key,
 )
-from tests.test_topology import FULL, two_nodes, write_topology
+from tests.test_topology import FULL, dmz_split, two_nodes, write_topology
 
 
 @pytest.fixture
@@ -81,6 +81,84 @@ def test_removing_the_route_removes_the_override_from_the_bundle(installation):
     run_cli(installation.repo, installation.config, "render")
 
     assert not _override_in(installation, "internal").exists()
+
+
+def _project(inst: Installation) -> int:
+    return cli.main(
+        ["--repo-root", str(inst.repo), "--config-dir", str(inst.config), "topology-project"]
+    )
+
+
+@pytest.mark.parametrize("placement", [{"nginx": "edge"}, {}])
+def test_a_projection_with_litellm_on_the_controller_keeps_the_exit(installation, placement):
+    write_topology(installation.config, two_nodes(**placement))
+
+    assert _project(installation) == 0
+    assert _override_in(installation, "internal").is_file()
+
+
+def test_a_projection_without_a_render_refuses_litellm_off_the_controller(installation, capsys):
+    # As `node add` or `addon start` project: from a changed topology, without a render.
+    write_topology(installation.config, dmz_split())
+    edge = topology.bundle_dir(installation.config, "edge")
+    capsys.readouterr()
+
+    code = _project(installation)
+
+    assert code == 3
+    assert "controller node 'internal'" in capsys.readouterr().err
+    assert not (edge / "ai" / "litellm" / ".env").exists()
+
+
+def test_a_restart_for_new_keys_reports_the_refused_projection(installation):
+    write_topology(installation.config, dmz_split())
+    found = cluster.load(installation.config, installation.repo)
+
+    [problem] = cluster._restart_for_new_keys(
+        found, ["internal", "edge"], ["papaia-work"], addons=False
+    )
+
+    assert "controller node 'internal'" in problem
+
+
+def _firewall(inst: Installation, capsys) -> list[tuple[str, str, int, str]]:
+    capsys.readouterr()
+    code = cli.main(
+        [
+            "--repo-root",
+            str(inst.repo),
+            "--config-dir",
+            str(inst.config),
+            "topology-firewall",
+            "--format=json",
+        ]
+    )
+    assert code == 0
+    return [
+        (r["from"], r["to_address"], r["port"], r["purpose"])
+        for r in json.loads(capsys.readouterr().out)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("no_proxy", "through_proxy"),
+    [("", True), (HOST, False), (HOST.partition(".")[2], False)],
+)
+def test_the_firewall_matrix_names_the_corporate_proxy_in_front_of_the_host(
+    installation, capsys, no_proxy, through_proxy
+):
+    _set_root(
+        installation.config,
+        PAPAIA_EGRESS_UPSTREAM_PROXY="http://proxy.example.lan:3128",
+        PAPAIA_EGRESS_NO_PROXY=no_proxy,
+    )
+
+    rows = _firewall(installation, capsys)
+
+    [host] = [r for r in rows if r[1] == HOST]
+    assert host[0] == ("corporate proxy" if through_proxy else "internal")
+    proxy = [(r[0], r[2]) for r in rows if r[1] == "proxy.example.lan"]
+    assert proxy == ([("internal", 3128)] if through_proxy else [])
 
 
 @pytest.mark.parametrize("fmt", ["table", "json", "csv"])

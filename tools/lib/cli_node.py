@@ -355,7 +355,12 @@ def cmd_topology_firewall(args: argparse.Namespace) -> int:
         profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
         plan = link.plan(topo, profiles, env)
         rules = link.firewall_rules(plan) + _model_host_rules(config_dir, repo_root, topo)
-    except (nodes.NodeError, link.LinkError, hosted_model.HostedModelError) as exc:
+    except (
+        nodes.NodeError,
+        link.LinkError,
+        hosted_model.HostedModelError,
+        egress.EgressError,
+    ) as exc:
         return _fail(exc, 2)
     print(link.format_rules(rules, args.format))
     return 0
@@ -364,20 +369,51 @@ def cmd_topology_firewall(args: argparse.Namespace) -> int:
 def _model_host_rules(
     config_dir: Path, repo_root: Path, topo: topology.Topology
 ) -> list[link.Rule]:
-    """Row K-20 of the communication matrix in a distributed installation: the model servers
-    outside the stack, which the controller's papaia-egress connects to."""
+    """The rows of the communication matrix for a model route outside the stack in a
+    distributed installation: the model servers (K-20), which the controller's papaia-egress
+    connects to, and the corporate proxy (K-18) where the exit reaches one through it."""
+    if topo.node_of(hosted_model.SERVICE) != topo.controller:
+        return []  # such a route is refused by the render and by the projection
     names = hosted_model.rendered_stack_names(config_dir, repo_root)
-    return [
+    found = hosted_model.routes(config_dir, names)
+    if not found:
+        return []
+    upstream = egress.upstream_proxy(common.parse_env_file(config_dir / ".env"), config_dir)
+    proxied: set[tuple[str, int]] = set()
+    if upstream is not None:
+        # As papaia-egress decides it: plain http and the hosts of PAPAIA_EGRESS_NO_PROXY
+        # (and their subdomains) are reached directly.
+        plain = {(h, p) for _, h, p in hosted_model.plain_http_routes(config_dir, names)}
+        proxied = {
+            (host, port)
+            for host, port in found
+            if (host, port) not in plain
+            and not any(host == h or host.endswith("." + h) for h in upstream["no_proxy"])
+        }
+    rules = [
         link.Rule(
-            topo.controller,
+            "corporate proxy" if (host, port) in proxied else topo.controller,
             "model server",
             host,
             port,
             "tcp",
-            "K-20: LiteLLM to a declared inference host, through papaia-egress",
+            "K-20: LiteLLM to a declared inference host, through papaia-egress"
+            + (" and the corporate proxy" if (host, port) in proxied else ""),
         )
-        for host, port in hosted_model.routes(config_dir, names)
+        for host, port in found
     ]
+    if proxied:
+        rules.append(
+            link.Rule(
+                topo.controller,
+                "corporate proxy",
+                upstream["host"],
+                upstream["port"],
+                "tcp",
+                "K-18: papaia-egress to the corporate proxy, on the way to the model server",
+            )
+        )
+    return rules
 
 
 def add_parsers(sub) -> None:

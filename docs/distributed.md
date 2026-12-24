@@ -212,8 +212,12 @@ This lists every connection between the nodes. For `dmz-split`:
 While a model route goes to a [declared inference
 host](model-gateway.md#an-inference-host-of-your-own), the list also holds one row per host and
 port, from the controller to the model server (row K-20 of the
-[communication matrix](network.md), through `papaia-egress`). Such a route needs LiteLLM on the
-controller node, so neither preset allows it.
+[communication matrix](network.md), through `papaia-egress`). Where the exit reaches such a host
+through the corporate proxy (`PAPAIA_EGRESS_UPSTREAM_PROXY`), the list holds the row from the
+controller to the proxy (K-18), and the row of the model server names the corporate proxy as its
+source. Such a route needs LiteLLM on the controller node, so neither preset allows it. A command that writes the node bundles without rendering (`node add`,
+`addon start`) stops while the rendered route is still there and the topology places LiteLLM on
+another node.
 
 With the profile `me` on as well, the internal node's link to the edge also carries
 `smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.

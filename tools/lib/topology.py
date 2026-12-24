@@ -1716,6 +1716,25 @@ def require_file_modes(config_dir: Path) -> None:
         )
 
 
+def _require_gateway_behind_exit(config_dir: Path, topo: Topology, profiles: list[str]) -> None:
+    """While LiteLLM is rendered with a route outside the stack, it stays on the controller:
+    the override that puts it behind papaia-egress goes to no other node (project_node). The
+    render refuses such a placement (lib/hosted_model.py); a projection without a render
+    (`node add`, `addon start`, a restore) must not hand the route to another node either."""
+    node = topo.node_of(hosted_model.SERVICE)
+    if (
+        node != topo.controller
+        and hosted_model.SERVICE in active_services(profiles)
+        and hosted_model.override_path(config_dir).is_file()
+    ):
+        raise TopologyError(
+            "LiteLLM is rendered with a model route outside the stack, which needs it on the"
+            f" controller node '{topo.controller}', where papaia-egress runs; this topology"
+            f" places it on node '{node}'. No node bundle was written: move LiteLLM back, or"
+            " remove the route and run 'papaia-ctl render' (docs/model-gateway.md)"
+        )
+
+
 def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundle]:
     """Write every node's bundle and remove the bundles of nodes that are gone.
 
@@ -1730,6 +1749,7 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     seed = envtree.load_seed_tree(repo_root)
     cluster = [p for p in tree.get("", {}).get("COMPOSE_PROFILES", "").split(",") if p]
+    _require_gateway_behind_exit(config_dir, topo, cluster)
     env = validation_env(config_dir, repo_root)
     link_plan = link.plan(topo, cluster, env)
     # The gateway is no service of the core project, so the mirror override leaves it
