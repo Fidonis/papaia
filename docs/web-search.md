@@ -21,7 +21,7 @@ Only `web-search` is chosen; `setup` derives the other two. An installation that
 search under the earlier name `librechat-websearch` gets `web-search` at its next `setup` or
 `upgrade`; nothing else is to be done. Switching the chat off keeps web search for the
 workplace. `start` and `stop --profiles=librechat-websearch` (the name up to 1.15) act on web
-search as a whole.
+search as a whole: `start` on the parts that are on, `stop` on every part.
 
 ## Offer it to persons in the workplace
 
@@ -53,7 +53,8 @@ server decides.
 ## How a request is tied to a person
 
 The workplace calls `https://mcp-websearch:8443/mcp` with the person's token, exchanged for
-the audience `mcp-websearch`. For every request the server checks, itself:
+the audience `mcp-websearch`. The server checks, itself, for every request (the halt: before
+every search):
 
 - signature, issuer and expiry of the token, and that its audience is exactly
   `mcp-websearch`;
