@@ -639,27 +639,47 @@ die Prüfung nennt ihn wie ein Add-on.
 
 Der Arbeitsplatz gibt für `papaia-chat` und `papaia-structured` die Klasse
 `professional_secret` als Obergrenze an, denn ein Gespräch kann beliebige Inhalte enthalten.
-Jede Anfrage nennt ihre Klasse im Kopf `x-papaia-data-class`: die höchste aus
-`WORK_INPUT_DATA_CLASS` (was Personen eingeben), `WORK_MAIL_DATA_CLASS` (neben einem
-Postfach), den Klassen der Werkzeugergebnisse und der Klasse, die das Gespräch schon hat.
-Beide Einstellungen stehen in `$PAPAIA_CONFIG_DIR/infra/work/.env` und sind ohne Wert
-`professional_secret`; auf einer Route mit der Standardklasse `internal` antwortet das
-Gateway dann mit `403` und `class_exceeded`. Der Betreiber hat zwei Wege:
+Jede Anfrage nennt ihre Klasse im Kopf `x-papaia-data-class`: die höchste aus den Klassen
+dessen, was das Gespräch enthält, den Klassen der Werkzeugergebnisse und der Klasse, die das
+Gespräch schon hat. Ab papaia-work 0.6.0 trennen die Einstellungen, was eine Person eingibt:
+
+| Inhalt des Gesprächs | Einstellung | Ohne Wert |
+|---|---|---|
+| getippte Nachrichten und Notizen | `WORK_TEXT_DATA_CLASS` | `internal` |
+| hochgeladene Dateien und Tabellen | `WORK_FILE_DATA_CLASS` | `professional_secret` |
+| Post, neben einem Postfach | `WORK_MAIL_DATA_CLASS` | `professional_secret` |
+
+Die Einstellungen stehen in `$PAPAIA_CONFIG_DIR/infra/work/.env`. `WORK_INPUT_DATA_CLASS`,
+bisher die eine Einstellung für Text und Dateien, bleibt erhalten: Ist sie gesetzt, gilt sie
+für jede der beiden, die nicht selbst gesetzt ist. Nur sie liest ein Arbeitsplatz vor 0.6.0,
+und ein neuerer nimmt sie für Gespräche ohne eigene Klasse (ohne Wert `professional_secret`).
+Ein leerer Wert gilt als nicht gesetzt.
+
+Mit diesen Standardwerten geht ein Gespräch, das nur getippten Text enthält, als `internal` an
+das Gateway: Jede Route dieser Klasse oder höher erhält ihn, auch die eines externen Anbieters.
+Bei eingeschalteter Websuche kann getippter Text außerdem in eine Suchanfrage gelangen.
+Personen dürfen dann nichts eingeben, was über `internal` liegt, oder der Betreiber setzt
+`WORK_TEXT_DATA_CLASS` höher. Nach einem Hochladen oder neben einem Postfach ist die Anfrage
+`professional_secret`, und eine Route mit der Standardklasse `internal` antwortet mit `403`
+und `class_exceeded`. Der Betreiber hat dann zwei Wege:
 
 - Er gibt beiden Routen diese Klasse: im Overlay mit `model_info.papaia_max_class:
   professional_secret` für `papaia-chat` und `papaia-structured`, oder für alle Aliasse mit
   `PAPAIA_MODEL_MAX_CLASS=professional_secret` in der Root-`.env`, danach `papaia-ctl start`.
   Das darf nur für ein Modell geschehen, das solche Daten erhalten darf, etwa ein Modell
   innerhalb der Installation.
-- Geben Personen nichts über einer niedrigeren Klasse ein, senkt er stattdessen
-  `WORK_INPUT_DATA_CLASS` und `WORK_MAIL_DATA_CLASS` auf diese Klasse, danach
-  `papaia-ctl start`. Hebt ein Werkzeugergebnis ein Gespräch über die Route, lehnt das
-  Gateway dessen Anfragen weiter mit `class_exceeded` ab.
+- Laden Personen nichts über einer niedrigeren Klasse hoch und steht in der Post nichts
+  darüber, senkt er stattdessen `WORK_FILE_DATA_CLASS` und `WORK_MAIL_DATA_CLASS` auf diese
+  Klasse, danach `papaia-ctl start`. Hebt ein Werkzeugergebnis ein Gespräch über die Route,
+  lehnt das Gateway dessen Anfragen weiter mit `class_exceeded` ab. Ebenso die eines Gesprächs
+  aus der Zeit vor papaia-work 0.6.0, solange `WORK_INPUT_DATA_CLASS` nicht gesetzt ist: Es
+  zählt als `professional_secret`.
 
 `papaia-ctl start` und `papaia-ctl doctor model_gateway_classes` beurteilen den Arbeitsplatz
-nach der höheren der beiden Einstellungen, höchstens nach seiner Obergrenze: Sie nennen eine
-Route, die ablehnt, was die Einstellungen eine Anfrage nennen lassen, und schweigen, sobald
-Einstellungen oder Routen passen. Ein Wert außerhalb der Skala lässt die Prüfung fehlschlagen.
+nach der höchsten Klasse, die sich aus den Einstellungen ergibt, höchstens nach
+seiner Obergrenze: Sie nennen eine Route, die ablehnt, was die Einstellungen eine Anfrage
+nennen lassen, und schweigen, sobald Einstellungen oder Routen passen. Ein Wert außerhalb der
+Skala lässt die Prüfung fehlschlagen.
 
 ### Ablehnung am Modell-Gateway
 

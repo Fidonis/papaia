@@ -2,6 +2,21 @@ format: papaia.change-manifest/1
 component: core
 version: 1.16.0
 entries:
+  - id: core.work-data-classes
+    kind: info
+    title: The workplace sends typed text to the model gateway as internal
+    applies_to:
+      profiles: [work]
+    explanation: >
+      From this release on, typed messages and notes of the workplace have a data class of
+      their own (WORK_TEXT_DATA_CLASS, default internal); uploaded files and tables keep
+      professional_secret (WORK_FILE_DATA_CLASS). Every model route of class internal or
+      higher, also one of an external provider, now receives typed text that the gateway
+      refused before. A route up to internal still refuses a conversation that holds a file,
+      mail or a higher tool result. Typed text can also reach a search query while web search
+      is on. Where WORK_INPUT_DATA_CLASS is set, it stays in force for text and files. To
+      keep the former behaviour, set WORK_TEXT_DATA_CLASS=professional_secret in
+      $PAPAIA_CONFIG_DIR/infra/work/.env and run `papaia-ctl start`.
   - id: core.work-document-extraction
     kind: info
     title: The workplace reads documents; the address pool needs one more block
@@ -9,8 +24,9 @@ entries:
       From this release on, the profile work brings papaia-extract and the Apache Tika server,
       also without the profile rag: an image of 2.1 GB, about 0.6 GB of memory at rest and up
       to about 2 GB while scans are read. Their internal network papaia-extract-net takes one
-      more block of the address pool. Where PAPAIA_SUBNET_POOL is set and every block is taken,
-      for example a /20 pool with rag, an add-on or an exit (SIEM, federation, external model server), enlarge the pool BEFORE the upgrade
-      (`papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`,
-      `papaia-ctl start`); otherwise start refuses after the upgrade and names the number of
-      networks needed. `papaia-ctl doctor network` warns when no block is free.
+      more block of the address pool. Where PAPAIA_SUBNET_POOL is set and every block is
+      taken, for example a /20 pool with rag, an add-on or an exit (SIEM, federation, external
+      model server), enlarge the pool BEFORE the upgrade (`papaia-ctl setup
+      --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`);
+      otherwise start refuses after the upgrade and names the number of networks needed.
+      `papaia-ctl doctor network` warns when no block is free.

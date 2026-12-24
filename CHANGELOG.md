@@ -14,15 +14,26 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
-- **Every installation gets the network and the parser for document text.** The profile `work`
-  now brings `papaia-extract` and Apache Tika, with or without `rag`: an image of 2.1 GB, about
-  0.6 GB of memory at rest and up to about 2 GB while scans are read. Their internal network
+- **The workplace sends typed text as `internal` by default.** It separates the data class of
+  typed messages and notes (`WORK_TEXT_DATA_CLASS`, default `internal`) from the one of
+  uploaded files and tables (`WORK_FILE_DATA_CLASS`, default `professional_secret`), from
+  papaia-work 0.6.0 on.
+  Every model route of class `internal` or higher, also one of an external provider, now
+  receives typed text that the gateway refused before. A route up to `internal` still refuses a
+  conversation that holds a file, mail or a higher tool result. Typed text can also reach a
+  search query while web search is on. An installation that set `WORK_INPUT_DATA_CLASS` keeps
+  that value for text and files. To keep the former behaviour, set
+  `WORK_TEXT_DATA_CLASS=professional_secret` in `$PAPAIA_CONFIG_DIR/infra/work/.env`, then run
+  `papaia-ctl start` ([#939](https://github.com/Fidonis/papaia/issues/939)).
+- **Every installation gets the network and the parser for document text.** The profile `work` now
+  brings `papaia-extract` and Apache Tika, with or without `rag`: an image of 2.1 GB, about 0.6 GB
+  of memory at rest and up to about 2 GB while scans are read. Their internal network
   `papaia-extract-net` takes one more block of the address pool. An installation that sets
   `PAPAIA_SUBNET_POOL` and has no free block, such as one with a pool of 16 blocks (/20) and
-  `rag`, an add-on or an exit (SIEM, federation, a model server outside the installation), enlarges the pool **before** the upgrade: `papaia-ctl setup
-  --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`
-  (`docs/network.md`); otherwise `start` refuses after the upgrade
-  ([#924](https://github.com/Fidonis/papaia/issues/924)).
+  `rag`, an add-on or an exit (SIEM, federation, a model server outside the installation),
+  enlarges the pool **before** the upgrade: `papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl
+  stop --clean-up --addons`, `papaia-ctl start` (`docs/network.md`); otherwise `start` refuses
+  after the upgrade ([#924](https://github.com/Fidonis/papaia/issues/924)).
 
 ### Added
 
