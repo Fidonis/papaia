@@ -56,7 +56,8 @@ What it manages:
   never includes `papaia-auditor`, `papaia-operator` or `papaia-legal-hold` (separation of
   duties);
 - the token scope of each sign-in client: its module's roles, the roles of every
-  `visible_for_roles` that exist and `papaia-confirm`. `papaia-admin` never enters it, nor
+  `visible_for_roles` of a page that exist, the roles a module's widgets name among its
+  own and `papaia-confirm`. `papaia-admin` never enters it, nor
   any role whose composite reaches beyond that set or into client roles: an admin's token
   of a module client carries that module's admin role and nothing of `realm-management`;
 - no client-level mapper on a managed client that adds an audience or a role, and no
@@ -213,6 +214,7 @@ from . import (
     config_owner,
     delegation_lifetime,
     deployment,
+    exposes,
     kit_names,
     memory_profile,
     name_layers,
@@ -1605,6 +1607,25 @@ def _declared_identity(entries: list[dict], audience: str) -> list[str]:
     return sorted(found)
 
 
+def _widget_roles(module: Module) -> set[str]:
+    """The roles named by the widgets of `module` that the catalog offers
+    (lib/catalog.py). A section the catalog refuses, or a widget it leaves out, names
+    none. Never raises: the sync does not fail over a widget."""
+    try:
+        exposes.check(module.exposes, module.name)
+    except exposes.ExposesError:
+        return set()
+    assert isinstance(module.exposes, list)  # the check says so
+    faults = exposes.widget_faults(module.exposes)
+    return {
+        role
+        for index, entry in enumerate(module.exposes)
+        for number, widget in enumerate(entry.get("widgets") or ())
+        if (index, number) not in faults
+        for role in widget["visible_for_roles"]
+    }
+
+
 def _confirmed_only(register: Register, module: Module) -> Module:
     """`module` as far as it is confirmed: its confirmed roles and audiences and, of the
     manifest, only who may use those. Nothing else the manifest declares counts."""
@@ -1614,7 +1635,7 @@ def _confirmed_only(register: Register, module: Module) -> Module:
     declared = [e for e in module.exposes if isinstance(e, dict)] if isinstance(
         module.exposes, list
     ) else []
-    visible: set[str] = set()
+    visible: set[str] = _widget_roles(module) & set(roles)
     for entry in declared:
         surfaces = entry.get("ui")
         for surface in surfaces if isinstance(surfaces, list) else []:
@@ -2287,6 +2308,8 @@ def build_plan(
     }
     # Roles an installed add-on wants in the token scope: its own only.
     installed_visible: dict[str, set[object]] = {}
+    # Roles the widgets of a module name (of every module: its own roles only).
+    widget_visible: dict[str, set[str]] = {}
 
     chain_owner = register.clients[CHAIN_HOLDER].owner
     person_audiences: set[str] = set()
@@ -2380,11 +2403,15 @@ def build_plan(
                 accounts += _parse_accounts(
                     entry["service_accounts"], module, register, entry_label, notes
                 )
+        widget_visible[module.name] = _widget_roles(module)
         if module.name in register.declarers:
             for client_id, entry in product_clients.items():
                 if entry.declared_by(module.name):
                     manage(client_id, module.name)
 
+    # A widget's roles reach the workplace like the roles of a page: in the token scope.
+    for name, wanted_roles in sorted(widget_visible.items()):
+        visible |= wanted_roles & own_roles[name]
     for name, wanted_roles in sorted(installed_visible.items()):
         visible |= wanted_roles & own_roles[name]
         for role in sorted(wanted_roles - own_roles[name]):

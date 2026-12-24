@@ -1309,6 +1309,12 @@ def evaluate_addon(
         return CompatResult(name, STATUS_ERROR, axis=REVOCATIONS_AXIS, reason=str(exc))
 
     warnings: list[str] = []
+    if manifest.get("exposes") is not None:
+        # Not an error: an installed add-on keeps running without the widget.
+        warnings += [
+            f"{fault}; the catalog leaves this widget out"
+            for fault in exposes.widget_faults(manifest["exposes"]).values()
+        ]
     # ADR 0043, 6: an entry that accepts persons is served by a server that runs the kit's check
     # chain, whose revocation step has no list without the mount `revocations:` asks for.
     persons = revocations.person_entries(manifest)

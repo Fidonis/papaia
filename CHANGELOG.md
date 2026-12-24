@@ -12,6 +12,33 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Upgrade notes
+
+- **The workplace sends typed text as `internal` by default.** It separates the data class of
+  typed messages and notes (`WORK_TEXT_DATA_CLASS`, default `internal`) from the one of
+  uploaded files and tables (`WORK_FILE_DATA_CLASS`, default `professional_secret`), from
+  papaia-work 0.6.0 on.
+  Every model route of class `internal` or higher, also one of an external provider, now
+  receives typed text that the gateway refused before. A route up to `internal` still refuses a
+  conversation that holds a file, mail or a higher tool result. Typed text can also reach a
+  search query while web search is on. An installation that set `WORK_INPUT_DATA_CLASS` keeps
+  that value for text and files. To keep the former behaviour, set
+  `WORK_TEXT_DATA_CLASS=professional_secret` in `$PAPAIA_CONFIG_DIR/infra/work/.env`, then run
+  `papaia-ctl start` ([#939](https://github.com/Fidonis/papaia/issues/939)).
+
+### Added
+
+- **Start page widgets in the platform catalog.** `platform/services.json` now carries the
+  `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
+  show them, and the roles a widget names are part of the token scope of the workplace. A widget
+  must name an operation of its own entry with effect `read`, roles the manifest declares and
+  carry an `input` that has a JSON form. Another widget is left out of the catalog with a
+  warning, so an add-on that is already installed keeps running; `addon check` names it, and
+  `addon install` of a new version and `addon upgrade` refuse it. A module that reads the
+  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
+  `knowledge-map` is on, whose server is such a module, no widget is rendered
+  ([#938](https://github.com/Fidonis/papaia/issues/938)).
+
 ## [1.15.0] - 2026-12-23
 
 Release of suite 1.15.0: the RAG system (profile `rag`) runs on internal networks of its own

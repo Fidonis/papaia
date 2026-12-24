@@ -400,12 +400,28 @@ declares; a setting off the scale is a `fail` of the doctor check.
 **The workplace.** papaia-work declares `professional_secret` for `papaia-chat` and
 `papaia-structured` (`src/infra/work/exposes.yaml`): a conversation may carry anything a
 person puts in. Since papaia-work 0.2.0 every model request names its class in
-`x-papaia-data-class`: the highest of `WORK_INPUT_DATA_CLASS` (what people put in),
-`WORK_MAIL_DATA_CLASS` (beside a mailbox), the classes of the tool results and the class the
-conversation already holds, which never drops. Both settings default to
-`professional_secret`, so on a route that takes less (the default is `internal`) the gateway
-answers `403 class_exceeded`. The workplace gets an answer only after the operator gives
-the two routes that class, in the overlay
+`x-papaia-data-class`: the highest of the classes that apply to it, the classes of the tool
+results and the class the conversation already holds, which never drops. Since papaia-work
+0.6.0 the settings separate what a person puts in:
+
+| What the conversation holds | Setting | While not set |
+|---|---|---|
+| typed messages and notes | `WORK_TEXT_DATA_CLASS` | `internal` |
+| uploaded files and tables | `WORK_FILE_DATA_CLASS` | `professional_secret` |
+| mail, beside a mailbox | `WORK_MAIL_DATA_CLASS` | `professional_secret` |
+
+`WORK_INPUT_DATA_CLASS`, the one setting for text and files of earlier releases, stays: where
+set, it applies to each of the two that is not set itself. It is also what a workplace before
+0.6.0 reads, and what a later one takes for conversations that carry no class of their own
+(`professional_secret` while not set). An empty value counts as not set.
+
+With these defaults a conversation of typed text only is sent as `internal`, so every route of
+that class or higher receives it, also one of an external provider. Typed text can also reach a
+search query while web search is on: persons must not type content above `internal`, or the
+operator raises `WORK_TEXT_DATA_CLASS`. After an upload, or beside a mailbox, the request is
+`professional_secret`, and a route that takes less (the default is `internal`) answers
+`403 class_exceeded`. Such conversations get an answer only after the operator gives the two
+routes that class, in the overlay
 `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
 
 ```yaml
@@ -423,14 +439,15 @@ model_list:
 `PAPAIA_MODEL_MAX_CLASS=professional_secret` in the root `.env`, then `papaia-ctl start`.
 Do this only for a model that may receive such data, a model that runs inside the
 installation, for example; the class of a route is the operator's decision and is not
-raised by a module. Where people put in nothing above a lower class, the operator lowers
-`WORK_INPUT_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` in `$PAPAIA_CONFIG_DIR/infra/work/.env` to
-it instead, and routes of that class serve; the key keeps the declared ceiling, so a
-conversation that a tool result raises above the route is refused with `class_exceeded`.
-`papaia-ctl doctor model_gateway_classes` and the warning of `papaia-ctl start` judge the
-workplace by the higher of the two settings (an empty value is the default), capped at the
-declared class: they name a route that refuses what the settings make a request name, and
-stay silent once the settings or the routes meet.
+raised by a module. Where people upload and mail nothing above a lower class, the operator
+lowers `WORK_FILE_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` in
+`$PAPAIA_CONFIG_DIR/infra/work/.env` to it instead, and routes of that class serve; the key
+keeps the declared ceiling, so a conversation that a tool result raises above the route is
+refused with `class_exceeded`. So is a conversation from before papaia-work 0.6.0 while
+`WORK_INPUT_DATA_CLASS` is not set, since it counts as `professional_secret`. `papaia-ctl doctor model_gateway_classes` and the warning of
+`papaia-ctl start` judge the workplace by the highest class its settings give,
+capped at the declared class: they name a route that refuses what the settings make a request
+name, and stay silent once the settings or the routes meet.
 
 ## Refusal above the route class
 

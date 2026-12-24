@@ -673,6 +673,7 @@ def test_the_record_decides_host_profile_mail_and_backup(tmp_path, target):
         reverse_proxy_provider = "internal_nginx"
         enable_local_ai = True
         enable_smtp = True
+        enable_memory = None
 
     same = cli_setup_round.setup_overrides(found.record(), Same())
     assert "app_host" not in same and same["smtp_password"] == "pw-test-1"
@@ -681,13 +682,13 @@ def test_the_record_decides_host_profile_mail_and_backup(tmp_path, target):
 @pytest.mark.parametrize(
     "switch",
     [{"app_host": "https://other.example.org"}, {"reverse_proxy_provider": "no_proxy"},
-     {"enable_local_ai": False}, {"enable_smtp": False}],
+     {"enable_local_ai": False}, {"enable_smtp": False}, {"enable_memory": False}],
 )
 def test_a_switch_that_contradicts_the_record_is_refused(switch, tmp_path, target):
     path = _mail(tmp_path, "SMTP_URL=smtps://relay@mail.example.org\nSMTP_PASSWORD=pw-test-1\n")
     found, _ = run(typical(target, mail=str(path)))
     args = {"app_host": None, "reverse_proxy_provider": None, "enable_local_ai": None,
-            "enable_smtp": None, **switch}
+            "enable_smtp": None, "enable_memory": None, **switch}
 
     with pytest.raises(AnswerError, match="question round"):
         cli_setup_round.setup_overrides(found.record(), type("Args", (), args)())
