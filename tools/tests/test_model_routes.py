@@ -864,6 +864,28 @@ def test_a_render_that_is_no_start_goes_on_and_doctor_names_the_missing_model(
     assert len(result.details["further_models"]) == 1
 
 
+def test_doctor_names_a_model_the_next_start_would_refuse(repo_root, config_dir):
+    # Taken out of the overlay since the last start: the rendered file still holds it, and
+    # `start` refuses before it renders, so the file keeps holding it.
+    _naming_workplace(repo_root, config_dir, "papaia-big")
+    hosted._overlay(config_dir, _model("checker-model"))
+
+    result = _doctor(config_dir, repo_root)
+
+    assert result.status == doctor.WARN, result.summary
+    assert "'papaia-big' is not a model of the gateway" in result.summary
+
+
+def test_doctor_judges_the_rendered_file_where_there_is_no_overlay(repo_root, config_dir):
+    # A node's bundle holds the rendered configuration, not the layers it came from.
+    _naming_workplace(repo_root, config_dir, "papaia-big")
+    shutil.rmtree(config_dir / "overlay")
+
+    result = _doctor(config_dir, repo_root)
+
+    assert result.status == doctor.PASS, result.summary
+
+
 def test_doctor_reports_a_named_model_the_workplaces_own_list_hides(repo_root, config_dir):
     _naming_workplace(repo_root, config_dir, "papaia-big", WORK_MODELS="papaia-chat")
     result = _doctor(config_dir, repo_root)
