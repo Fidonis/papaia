@@ -61,13 +61,13 @@ tools/papaia-ctl start
 - Der Pool (`PAPAIA_SUBNET_POOL` in der Wurzel-`.env`, bleibt gespeichert) ist ein privater
   IPv4-Bereich in 10.0.0.0/8, 172.16.0.0/12 oder 192.168.0.0/16 mit Präfix /8 bis /20. Er wird
   in Blöcke zu /24 geteilt (`--subnet-block=24` bis `28`; mit /28 genügt ein Pool bis /24).
-  Die Netze des Kerns belegen 15 Blöcke, die Textextraktion des Arbeitsplatzes einen
-  sechzehnten (`papaia-extract-net`) und das Profil `rag` einen weiteren
-  (`papaia-rag-extract-net`), solange es an ist: ein Pool mit 16 Blöcken reicht weder für `rag`
-  noch für ein Modul oder einen Ausgang. Für die Ausgänge und die Netze der Module
-  braucht es mindestens 32 Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu
-  klein, lehnen `setup` und `start` ab und nennen beide Einstellungen; `doctor network`
-  warnt, sobald kein Block mehr frei ist.
+  Die Netze des Kerns belegen 15 Blöcke, die Textextraktion des Arbeitsplatzes einen sechzehnten
+  (`papaia-extract-net`) und das Profil `rag`, solange es an ist, drei weitere (`papaia-rag-net`,
+  `papaia-rag-extract-net` und den Ausgang des Ingesters; einen vierten, solange der Ingester mit
+  dem Verbindungsregister verbunden ist): ein Pool mit 16 Blöcken reicht weder für `rag` noch für
+  ein Modul oder einen Ausgang. Für die Ausgänge und die Netze der Module braucht es mindestens 32
+  Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu klein, lehnen `setup` und `start`
+  ab und nennen beide Einstellungen; `doctor network` warnt, sobald kein Block mehr frei ist.
 - Die Netze des Kerns erhalten die ersten Blöcke in fester Reihenfolge, `papaia-net` den
   ersten; ihre Adressen hängen nur vom Pool ab. Alle übrigen Netze (Ausgänge von LiteLLM,
   `papaia-audit` und `papaia-lifecycle`, Netze der aktiven Module ohne eigenen Bereich)

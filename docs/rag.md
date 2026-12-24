@@ -35,7 +35,7 @@ Every network above is internal (`internal: true`): Docker gives it no route out
   files for the workplace ([extraction.md](extraction.md)): it runs for the profiles `rag` and
   `work`, once for both, lies on the workplace's internal `papaia-extract-net` and joins this
   network through the override below while `rag` runs on the host. Its OCR engine is used for
-  the workplace only; the ingester and the search server read files as without it. The two
+  the workplace only; the ingester and the search server read files as without it. The four
   parser processes are shared, so a file of the workplace can wait for an ingestion run, and
   `papaia-ctl stop --profiles=rag` stops the server until the next `papaia-ctl start`.
 - **`<project>-papaia-rag-egress`**: the ingester and papaia-egress, nothing else. The

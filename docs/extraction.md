@@ -18,9 +18,13 @@ profile `rag` adds it to `papaia-rag-extract-net`, where the ingester and the se
 reach it as before, through the generated override `docker-compose.rag-net.override.yml`.
 
 `papaia-extract-net` is internal (no route out of the host) and holds the workplace's backend,
-`papaia-extract` and Tika. No port is published, and no add-on may attach the service. It has
-no authentication of its own: the network is the guard. `papaia-ctl doctor extract` fails when
-one of the two services is missing or unhealthy or sits on a network with a route.
+`papaia-extract` and Tika. No port is published, and no add-on may attach `papaia-extract`.
+It has no authentication of its own: the network is the guard. `papaia-ctl doctor extract`
+fails when one of the two services is missing or unhealthy or sits on a network with a route.
+
+An add-on may attach the Tika server, as before. Tika then sits on that add-on's network as
+well while it reads the files of the workplace, and `doctor extract` fails when that network has
+a route out of the host.
 
 ## The address
 
@@ -84,6 +88,7 @@ out as lines of text.
 | Pixels of a picture or TIFF page | 60,000,000 | fixed | `413 image_too_large` |
 | Unpacked size of an OOXML or ODF file | 200 MiB, 10,000 members | fixed | `413 content_too_large` |
 | Text of one answer | 2,000,000 characters | fixed | `200` with `truncated: true` |
+| What the parser answers for a PDF or an office file | 32 MiB, about 30 million characters of text | fixed | `413 content_too_large` |
 | Receiving the file | 60 s | fixed | connection closed |
 | Reading the file | 180 s | fixed | `504 timeout` |
 | Files in work at once | 2 | fixed | `429 busy` |
@@ -93,6 +98,9 @@ picture inside an office file, which is read by OCR whatever its size: the time 
 memory limit of the Tika container bound it. When a picture needs more memory than that, it
 adds no text to the answer and the kernel ends the process that read it; the service goes on,
 and the next file is read as usual.
+
+A page read by OCR takes about one to three seconds, depending on the page and the processor,
+so with a raised `EXTRACT_MAX_OCR_PAGES` a long scan can end in `504 timeout`.
 
 `GET /v1/limits` returns the values in force:
 
@@ -142,11 +150,11 @@ answer, else `503`.
   memory (`/tmp` is a `tmpfs`) and deletes its working files with the parse. Neither logs file
   names or content: `papaia-extract` writes one line per file with status, type, size and
   duration (`docker logs`).
-- The two parser processes of Tika are shared with the RAG system. While an ingestion run keeps
-  both busy, a file of the workplace waits up to 60 seconds and then gets `429 busy`. Stopping
-  the profile `rag` or `work` alone (`papaia-ctl stop --profiles=rag`) also stops the Tika
-  server until the next `papaia-ctl start`; `papaia-extract` answers `503` meanwhile. Switching
-  `rag` off (`setup --no-rag`, then `start`) keeps it for the workplace.
-- Memory: Tika takes about 0.6 GB at rest and up to about 2 GB while it reads scans; its
+- Tika has four parser processes, shared with the RAG system; the workplace uses at most two of
+  them at once. While all four are busy, a file of the workplace waits up to 60 seconds and then
+  gets `429 busy`. Stopping the profile `rag` or `work` alone (`papaia-ctl stop --profiles=rag`)
+  also stops the Tika server until the next `papaia-ctl start`; `papaia-extract` answers `503`
+  meanwhile. Switching `rag` off (`setup --no-rag`, then `start`) keeps it for the workplace.
+- Memory: Tika takes about 0.9 GB at rest and up to about 2 GB while it reads scans; its
   container is capped at `QI_TIKA_MEM_LIMIT` (6 GB). `papaia-extract` takes about 50 MB, up to
-  400 MB with two files of 100 MiB, and is capped at 768 MB.
+  450 MB with two files of 100 MiB, and is capped at 768 MB.

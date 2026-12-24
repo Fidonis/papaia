@@ -420,7 +420,7 @@ services:
     restart: unless-stopped
     command: ["-c", "/opt/tika-config.json"]
     environment:
-      # Read by every JVM of the server: the server itself and its two parsers.
+      # Read by every JVM of the server: the server itself and its four parsers.
       JDK_JAVA_OPTIONS: "-Xmx${QI_TIKA_HEAP:-2g}"
     volumes:
       - type: bind

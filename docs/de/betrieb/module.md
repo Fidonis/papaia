@@ -751,7 +751,7 @@ Fehlercodes: [docs/extraction.md](../../extraction.md), Entscheidung:
   gleichzeitig. Die ersten drei stellt die Wurzel-`.env` ein (`EXTRACT_MAX_BYTES`,
   `EXTRACT_MAX_PAGES`, `EXTRACT_MAX_OCR_PAGES`). Nach der Antwort bleibt nichts gespeichert;
   Dateinamen und Inhalte werden nicht protokolliert.
-- **Speicher:** Tika braucht etwa 0,6 GB im Leerlauf und bis etwa 2 GB beim Lesen von Scans,
+- **Speicher:** Tika braucht etwa 0,9 GB im Leerlauf und bis etwa 2 GB beim Lesen von Scans,
   begrenzt auf `QI_TIKA_MEM_LIMIT` (6 GB). Das Image belegt 2,1 GB.
 - **Prüfung:** `papaia-ctl doctor extract` meldet einen Fehler, wenn einer der beiden Dienste
   fehlt, nicht gesund ist oder in einem Netz mit Weg nach außen hängt.

@@ -59,8 +59,8 @@ no OCR engine.
    of the request size for all callers, and no proxy can count pages. The gate looks at each
    file first with the preset `workplace-probe` (no OCR, no embedded files) and applies the
    limits for size, pages, pages read by OCR, pixels and the unpacked size of a zip
-   container before anything is read with OCR. It takes two files at once, the number of
-   parser processes, and answers `429` beyond.
+   container before anything is read with OCR. It takes two files at once, half of the four
+   parser processes of Tika, and answers `429` beyond.
 4. **One internal network** `papaia-extract-net` holds the workplace's backend, the gate and
    Tika. It has no route out and no published port, and no add-on may attach the gate. The
    network is the authentication, as for Tika before. With `rag` on, the generated override
@@ -74,15 +74,16 @@ no OCR engine.
 
 ## Consequences
 
-- Every installation runs Tika from 1.16.0: an image of 2.1 GB (0.6 GB download) more for one
-  that did not have `rag`, and about 0.6 GB of memory at rest, up to about 2 GB while scans are
-  read. With `rag` on the image replaces the slim one.
+- Every installation runs Tika from 1.16.0: an image of 2.1 GB (0.6 GB download) more for one that
+  did not have `rag`, and about 0.9 GB of memory at rest with its four parser processes, up to
+  about 2 GB while scans are read. With `rag` on the image replaces the slim one.
 - The extraction network takes a block of the address pool on every installation. The smallest
   pool, 16 blocks, is filled by the core networks and this one: with such a pool there is no
   block left for `rag` or for add-ons, and an installation that used its last one has to enlarge
   the pool before the upgrade ([network.md](../network.md#address-range-of-the-networks)).
-- One server parses for the RAG system and the workplace. Its two parser processes are shared:
-  an ingestion run can make the workplace wait, then answer `429`. Parser processes are reused,
+- One server parses for the RAG system and the workplace. Its four parser processes are shared, of
+  which the workplace takes at most two, so that ingestion and search keep the other half. A busy
+  ingestion run can still make the workplace wait, then answer `429`. Parser processes are reused,
   so a file that took over one could see the files parsed by it afterwards.
 - Tika, which reads foreign files, is on the same network as the workplace's backend and can
   open connections to its HTTP port, and with `rag` on, also to the ingester and the search
