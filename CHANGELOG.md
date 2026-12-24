@@ -14,6 +14,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **A new chat that searches the knowledge base no longer starts with web search.** While
+  the chat's route class is above `public`, a model spec that names the search server
+  `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper
+  from the installation defaults. A person can still switch the web search on in a chat, and
+  a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
+  ([#862](https://github.com/Fidonis/papaia/issues/862)).
 - **The workplace sends typed text as `internal` by default.** It separates the data class of
   typed messages and notes (`WORK_TEXT_DATA_CLASS`, default `internal`) from the one of
   uploaded files and tables (`WORK_FILE_DATA_CLASS`, default `professional_secret`), from
@@ -37,6 +43,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **The knowledge base in a person's information and erasure request.** With the profile
+  `rag`, `papaia-ctl person export` holds the documents of the person's own collection of the
+  search server and the grants that name the person, and `person erase` removes the
+  collection, its meta entry and those grants before it deletes the account. The erasure has
+  no journal entry yet: a restore of Qdrant from before it brings the documents back.
+  Documents of shared collections are named, not removed (`docs/person-requests.md`,
+  [#866](https://github.com/Fidonis/papaia/issues/866)).
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
   `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
   show them, and the roles a widget names are part of the token scope of the workplace. A widget
