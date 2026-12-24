@@ -45,6 +45,7 @@ MODULE_NAMES = {
     "work": "Work",
     "data": "Data",
     "connect": "Connect",
+    "extract": "Textextraktion",
     "paperless": "Paperless",
     "knowledge-map": "Wissenslandkarte",
     "memory": "Gedächtnis",
