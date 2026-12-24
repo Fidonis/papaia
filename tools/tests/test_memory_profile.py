@@ -27,6 +27,8 @@ from lib import (
     resolve,
     settings,
 )
+from tests.realm_fake import FakeRealm
+from tests.test_realm_sync import REGISTER, _run
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src" / "infra" / "memory"))
@@ -141,6 +143,33 @@ def test_me_and_the_manager_may_exchange_while_the_profile_is_on():
     assert pairs("me") == set()
 
 
+def test_the_scope_of_the_memory_keeps_its_groups_over_every_sync(tmp_path):
+    """The second sync once took away what the first had made."""
+    tree = {"": {"COMPOSE_PROFILES": "me,manager,memory"}}
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=me,memory\n", encoding="utf-8")
+    plan = realm_sync.build_plan(
+        REGISTER, realm_sync.core_profile_modules(tmp_path, REPO), [],
+        platform_pairings=[p for p in me_area.platform_pairings(tree)
+                           if (p.client, p.audience) == ("papaia-me", "papaia-memory")])
+    assert plan.exchange_scopes["aud-papaia-memory"] == "papaia-memory"
+    realm = FakeRealm()
+    _run(realm, plan)
+    scope = realm.scope_by_name("aud-papaia-memory")
+    names = {"audience", "roles", "papaia-memory-groups"}
+    assert {m["name"] for m in scope["protocolMappers"]} == names
+    assert _run(realm, plan) == []
+    # One that is missing or changed comes back; a foreign one goes.
+    groups = next(m for m in scope["protocolMappers"] if m["name"] == "papaia-memory-groups")
+    groups["config"] = {**groups["config"], "userinfo.token.claim": "true"}
+    scope["protocolMappers"].append({**groups, "id": "foreign", "name": "more"})
+    _run(realm, plan)
+    kept = realm.scope_by_name("aud-papaia-memory")["protocolMappers"]
+    assert sorted(m["name"] for m in kept) == sorted(names)
+    assert next(m for m in kept if m["name"] == "papaia-memory-groups")["config"] == \
+        memory_profile.groups_mapper(access=True)["config"]
+    assert _run(realm, plan) == []
+
+
 def test_a_new_model_key_starts_nothing_again(tmp_path, monkeypatch, capsys):
     """The service reads the key at every call; `start` once took it for an add-on."""
     monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: None)
@@ -167,7 +196,7 @@ def test_a_switch_set_by_the_operator_reaches_the_service_and_the_audit(tmp_path
     assert settings.unset(tmp_path, REPO, "memory.learning").changed and not service().learning
     rows = [json.loads(line) for line in
             realm_sync.audit_path(tmp_path).read_text().splitlines()]
-    assert [r["operation"] for r in rows] == ["memory_switch_write"] * 2
+    assert [r["operation"] for r in rows] == ["settings.memory_switch_write"] * 2
 
 
 def test_the_model_key_lies_in_a_file_and_in_no_env(tmp_path):

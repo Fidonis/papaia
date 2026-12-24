@@ -4123,12 +4123,16 @@ class _Reconciler(_Actions):
                              "exchange_right_changed")
             roles = _exchange_roles_mapper()
             has_audience = has_roles = False
+            # What the scope of this audience carries besides (_exchange_mappers).
+            missing = _exchange_mappers(audience)[2:]
             stale = []
             for mapper in scope.get("protocolMappers") or []:
                 if not has_audience and _mapper_matches(mapper, audience):
                     has_audience = True
                 elif not has_roles and _same_mapper(mapper, roles):
                     has_roles = True
+                elif any(_same_mapper(mapper, wanted) for wanted in missing):
+                    missing = [m for m in missing if not _same_mapper(mapper, m)]
                 else:
                     stale.append(mapper)
             base = f"/client-scopes/{scope['id']}/protocol-mappers/models"
@@ -4170,6 +4174,19 @@ class _Reconciler(_Actions):
                     "POST",
                     base,
                     roles,
+                )
+            for wanted in missing:
+                self.do(
+                    Change(
+                        "client-scope",
+                        name,
+                        f"mapper {wanted['name']} set",
+                        "set_mapper",
+                        "exchange_right_changed",
+                    ),
+                    "POST",
+                    base,
+                    wanted,
                 )
 
     def _holds_policy(self, policy: dict) -> bool:
