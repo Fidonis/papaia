@@ -44,6 +44,18 @@ def test_the_sealed_services_of_the_profile_leave_the_routed_core_network():
 
 def test_no_override_without_the_profile_on_this_host(tmp_path):
     assert rag_network.override(_config(tmp_path, "keycloak,litellm")) is None
+    # The workplace alone starts the extraction server without this override, so the
+    # server is not on the extraction network of the profile and Compose creates none.
+    assert rag_network.override(_config(tmp_path / "work", "keycloak,work")) is None
+    services = yaml.safe_load(FRAGMENT.read_text())["services"]
+    assert "papaia-rag-extract-net" not in services["qdrant-ingest-tika"]["networks"]
+
+
+def test_the_extraction_server_joins_the_callers_of_the_profile(tmp_path):
+    doc = rag_network.override(_config(tmp_path, "rag,work"), connect=False)
+    assert doc["services"]["qdrant-ingest-tika"] == {
+        "networks": {"papaia-rag-extract-net": {}}
+    }
 
 
 def test_peers_join_only_while_their_profile_runs_here(tmp_path):
