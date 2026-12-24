@@ -156,7 +156,11 @@ def chat_configuration(merged: Any, profiles: set[str] | frozenset[str] | list[s
     operator's overlay is covered too."""
     if PROFILE not in profiles or not isinstance(merged, Mapping):
         return merged
-    chat_key = (config_dir / CHAT_KEY).read_text(encoding="ascii")
+    try:
+        chat_key = (config_dir / CHAT_KEY).read_text(encoding="ascii")
+    except FileNotFoundError:
+        # Only a look at the configuration, before the first render with the profile.
+        chat_key = ""
     out = dict(merged)
     out["memory"] = {**(merged.get("memory") or {}), "disabled": True}
     endpoints = merged.get("endpoints")

@@ -367,6 +367,15 @@ def render(config_dir: Path, repo_root: Path) -> None:
     # release or restore point keeps them there), before any of them starts.
     for name in local_ca.secure(config_dir):
         print(f"Moved certs/{name} to {local_ca.KEYS_DIR}/{name}.", file=sys.stderr)
+    from . import realm_sync  # it imports the render path
+
+    try:
+        memory_profile.ensure_files(
+            config_dir, _active_profiles(config_dir),
+            four_eyes=not realm_sync.self_approval_allowed(config_dir),
+        )
+    except memory_profile.MemoryProfileError as exc:
+        raise RenderError(str(exc)) from exc
     active_addons = _active_layers(config_dir)
 
     for target in BASE_RENDER_TARGETS:
@@ -449,15 +458,6 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_people_key(config_dir)
     ensure_audit_report_key(config_dir)
     ensure_me_secrets(config_dir)
-    from . import realm_sync  # it imports the render path
-
-    try:
-        memory_profile.ensure_files(
-            config_dir, _active_profiles(config_dir),
-            four_eyes=not realm_sync.self_approval_allowed(config_dir),
-        )
-    except memory_profile.MemoryProfileError as exc:
-        raise RenderError(str(exc)) from exc
     ensure_me_mail(config_dir, repo_root)
 
     profiles = _active_profiles(config_dir)

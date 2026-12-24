@@ -4,6 +4,7 @@ its secrets, the switch the gateway reads, and the chat's configuration."""
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import re
 import stat
@@ -13,7 +14,16 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import audit, compat, me_area, memory_profile, model_gateway, realm_sync, resolve
+from lib import (
+    audit,
+    compat,
+    me_area,
+    memory_profile,
+    model_gateway,
+    realm_sync,
+    render_core,
+    resolve,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src" / "infra" / "memory"))
@@ -192,6 +202,14 @@ def test_without_the_profile_the_chat_is_as_shipped(tmp_path):
                                     {"endpoints": {"custom": [None, "x", {}]}}])
 def test_an_incomplete_configuration_is_no_fault(keys, config):
     memory_profile.chat_configuration(config, ON, keys)
+
+
+def test_an_installation_from_before_the_proof_gets_it_with_its_configuration(tmp_path):
+    """The render writes the secrets first: librechat.yaml holds one of them."""
+    source = inspect.getsource(render_core.render)
+    assert source.index("memory_profile.ensure_files(") < source.index("in BASE_RENDER_TARGETS")
+    # Looking at the configuration before that is no fault.
+    assert memory_profile.chat_configuration(SHIPPED, ON, tmp_path)["memory"]["disabled"] is True
 
 
 def test_the_header_is_the_one_the_gateway_reads():
