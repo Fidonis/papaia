@@ -483,3 +483,29 @@ render and has to be changed. What is set while the gateway runs and kept in Lit
 database (router settings of the admin interface or `/config/update`, of a key or team,
 models registered there) stays outside both checks, as a registered model stays outside the
 render.
+
+## Amendment 4 (2026-12-24): the speech routes of the profile voice
+
+The text above and amendments 1 to 3 stand unchanged; this amendment gives the two speech
+routes a class of their own and lets the workplace use them (Fidonis/papaia#956).
+
+**Context.** The routes `voice-stt` and `voice-tts` of the profile `voice` had the class
+every undeclared route has, and the template of the root `.env` sets
+`PAPAIA_MODEL_MAX_CLASS=internal`. The workplace dictates typed text and reads answers aloud,
+and an answer can belong to a conversation of any class. Both engines run inside the stack.
+
+**Decision.**
+
+1. A route to a shipped speech engine (`http://speaches:8000/v1`,
+   `http://chatterbox:8004/v1`) whose entry names no class takes `professional_secret`,
+   not `PAPAIA_MODEL_MAX_CLASS`. An overlay entry with a class lowers it, since a name with
+   several deployments takes the lowest; a route to any other address takes the class of its
+   entry or the default, as before.
+2. While the profile `voice` is on, the key of the workplace holds both routes, declared
+   `professional_secret`, and the audio routes of the gateway; no other module key holds
+   them. The class guard judges a transcription and a speech request like a chat request.
+
+**Consequences.** After the update, `voice-stt` and `voice-tts` change from `internal` to
+`professional_secret` on an installation that declared nothing for them (one
+`model_route.class` row each). LibreChat calls them with the master key, which the guard does
+not judge, as before.

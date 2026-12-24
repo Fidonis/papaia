@@ -116,6 +116,17 @@ CLASS_HEADER_RELEASES: dict[str, tuple[str, tuple[int, int, int]]] = {
     "papaia-rag-search": (rag_images.SEARCH_SERVICE, rag_images.SEARCH_PERSONAL),
     "papaia-rag-ingest": (rag_images.INGEST_SERVICE, rag_images.INGEST_CLASS_HEADER),
 }
+# The speech routes of the profile voice (src/ai/voice/integration/ai/litellm/config.yaml):
+# while the profile is on, the key of the workplace holds them beside its chat aliases, and
+# these variables of its .env name them. That is how the workplace knows the routes are there:
+# the gateway hides them from every model listing (papaia_hooks), and a module key reaches no
+# other listing.
+VOICE_PROFILE = "voice"
+VOICE_MODULE = "papaia-work"
+VOICE_MODELS: dict[str, str] = {
+    "WORK_VOICE_STT_MODEL": "voice-stt",
+    "WORK_VOICE_TTS_MODEL": "voice-tts",
+}
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
 # The reranking model of the search server (`papaia-rerank`); empty: no reranking.
@@ -183,6 +194,14 @@ MODULE_ROUTES = (
     "/rerank",
     "/v1/models",
     "/models",
+)
+# The speech routes of the gateway, on a module key only beside a speech model
+# (module_routes): transcription and speech, with their unversioned twins.
+AUDIO_ROUTES = (
+    "/v1/audio/transcriptions",
+    "/audio/transcriptions",
+    "/v1/audio/speech",
+    "/audio/speech",
 )
 # The gateway's own audit outbox, its counter and the quarantine of the rows papaia-audit
 # refused (papaia_hooks, docs/model-gateway.md), mounted read-write into the gateway
@@ -873,7 +892,16 @@ def _check_need_classes(need_classes: dict[str, str] | None, aliases: list[str]
     return dict(sorted(classes.items()))
 
 
-def _key_matches(row: dict, wanted: list[str], classes: dict[str, str]) -> bool:
+def module_routes(module: str, aliases: list[str]) -> tuple[str, ...]:
+    """The `allowed_routes` of the key of `module` with these models: MODULE_ROUTES, and for
+    the workplace with a speech route also AUDIO_ROUTES."""
+    if module == VOICE_MODULE and set(aliases) & set(VOICE_MODELS.values()):
+        return MODULE_ROUTES + AUDIO_ROUTES
+    return MODULE_ROUTES
+
+
+def _key_matches(row: dict, wanted: list[str], classes: dict[str, str],
+                 routes: tuple[str, ...]) -> bool:
     """A key stays while its aliases and its stored need classes are the declaration and
     it reaches the judged routes only; a key without stored classes or without the route
     list was made before the class guard and is replaced."""
@@ -882,7 +910,7 @@ def _key_matches(row: dict, wanted: list[str], classes: dict[str, str]) -> bool:
         sorted(row.get("models") or []) == wanted
         and isinstance(metadata, dict)
         and metadata.get(NEED_CLASSES_KEY) == classes
-        and row.get("allowed_routes") == list(MODULE_ROUTES)
+        and row.get("allowed_routes") == list(routes)
     )
 
 
@@ -968,6 +996,7 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
             raise ModelGatewayError(f"{alias!r} is not a model name of the gateway")
     wanted = sorted(set(aliases))
     classes = _check_need_classes(need_classes, wanted)
+    routes = module_routes(module, wanted)
     current = _current_key(config_dir, module)
     if not wanted:
         if current is None:
@@ -979,7 +1008,7 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
         rows = _listed(admin, module)
         current_id = key_id(current) if current else None
         matching = [r for r in rows if r["token"] == current_id]
-        if matching and len(rows) == 1 and _key_matches(matching[0], wanted, classes):
+        if matching and len(rows) == 1 and _key_matches(matching[0], wanted, classes, routes):
             return "unchanged"
         stale = [r["token"] for r in rows]
         _revoke_tokens(config_dir, repo_root, admin, module, stale, "key_replaced", correlation)
@@ -987,7 +1016,7 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
             "key_alias": key_alias(module),
             "models": wanted,
             "metadata": {"tags": [f"module:{module}"], NEED_CLASSES_KEY: classes},
-            "allowed_routes": list(MODULE_ROUTES),
+            "allowed_routes": list(routes),
         })
     except Unavailable:
         if stale and current is not None:
@@ -1154,9 +1183,41 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             continue
         if outcome == "unavailable":
             raise Unavailable("LiteLLM stopped answering")
-        if dropped or outcome in ("created", "replaced", "revoked"):
+        # The key and the route names change together, so the workplace never offers
+        # speech with a key that does not hold the routes.
+        renamed = (
+            module == VOICE_MODULE and profile in profiles and _name_voice_models(config_dir)
+        )
+        if dropped or renamed or outcome in ("created", "replaced", "revoked"):
             changed.append(module)
     return changed, failed
+
+
+def voice_models(config_dir: Path) -> dict[str, str]:
+    """Variable of the workplace's .env -> the speech route it names (VOICE_MODELS): the
+    route while the profile voice is on and the rendered gateway configuration lists it,
+    else empty."""
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    listed: set[str] = set()
+    path = Path(config_dir) / model_routes.LITELLM_CONFIG
+    if VOICE_PROFILE in common.cluster_profiles(root) and path.is_file():
+        try:
+            listed = set(model_routes.routes_of(model_routes.load_rendered(Path(config_dir))))
+        except model_routes.ModelRoutesError as exc:
+            raise ModelGatewayError(str(exc)) from None
+    return {var: alias if alias in listed else "" for var, alias in VOICE_MODELS.items()}
+
+
+def _name_voice_models(config_dir: Path) -> bool:
+    """Write the speech routes into the .env of the workplace; whether a value changed. Every
+    other line of the file stays as it is."""
+    path = _env_path(config_dir, VOICE_MODULE)
+    wanted = voice_models(config_dir)
+    values = common.parse_env_file(path)
+    if all(values.get(var, "") == value for var, value in wanted.items()):
+        return False
+    common.write_env_file(path, wanted)
+    return True
 
 
 def core_manifest(repo_root: Path, directory: str) -> dict:
@@ -1181,14 +1242,24 @@ def names_request_class(repo_root: Path, module: str) -> bool:
 
 def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
                       judged: bool = False) -> dict:
-    """The model needs of a core module in the form of a manifest: its exposes.yaml, or for a
-    module of ROUTE_NEEDS one need per route of the rendered gateway configuration that
-    offers the feature, with the declared class. Without a rendered configuration such a
-    module needs nothing yet. A module that names the class of each request declares the
-    top of the scale (CLASS_HEADER_RELEASES); `judged` gives the class it is judged by in
-    the warnings instead."""
+    """The model needs of a core module in the form of a manifest: its exposes.yaml, for the
+    workplace with the speech routes of the profile voice while they are there (voice_models,
+    declared as the top of the scale: dictated text and answers take the class of what they
+    are part of), or for a module of ROUTE_NEEDS one need per route of the rendered gateway
+    configuration that offers the feature, with the declared class. Without a rendered
+    configuration such a module needs nothing yet. A module that names the class of each
+    request declares the top of the scale (CLASS_HEADER_RELEASES); `judged` gives the class it
+    is judged by in the warnings instead."""
     if module not in ROUTE_NEEDS:
-        return core_manifest(Path(repo_root), CORE_MODULES[module][1])
+        manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+        if module == VOICE_MODULE:
+            speech = [
+                {"alias": alias, "max_class": model_routes.scale()[-1]}
+                for alias in voice_models(config_dir).values() if alias
+            ]
+            if speech:
+                manifest["exposes"] = [*manifest["exposes"], {"models": {"needs": speech}}]
+        return manifest
     feature, declared = ROUTE_NEEDS[module]
     path = Path(config_dir) / model_routes.LITELLM_CONFIG
     if not path.is_file():

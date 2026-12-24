@@ -62,3 +62,16 @@ entries:
       https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
       `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
       platform CA. The chat keeps the plain address.
+  - id: core.voice-routes-for-the-workplace
+    kind: info
+    title: The speech routes take every data class, and the workplace can use them
+    applies_to:
+      profiles: [voice]
+    explanation: >
+      The routes voice-stt and voice-tts now take professional_secret, not the default class
+      internal, because both engines run inside the stack; PAPAIA_MODEL_MAX_CLASS does not
+      apply to them. The key of the workplace holds them while the profile voice is on, and
+      the workplace offers dictation and reading aloud from papaia-work 0.6.0. To keep a
+      lower class, add an entry of the same name and parameters with
+      model_info.papaia_max_class to the overlay of ai/litellm/config.yaml and run
+      `papaia-ctl start`.

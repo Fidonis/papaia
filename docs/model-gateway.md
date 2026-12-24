@@ -74,11 +74,12 @@ its name, and so is the add-on's start.
 - key alias `module-<name>`, budget tag `metadata.tags: [module:<name>]`;
 - models: exactly the aliases the module declares, so it can reach no model by name and
   no alias it did not declare (`403`);
-- routes (`allowed_routes`): `/v1/chat/completions`, `/v1/embeddings`, their unversioned
-  twins and the listing `/v1/models` (`/models`), the routes the class guard judges (see
-  below); every other route of the gateway (text completion, responses, files, batches,
-  assistants, audio, images, rerank, pass-through, key and model management) answers
-  `403` to a module key before any handler runs;
+- routes (`allowed_routes`): `/v1/chat/completions`, `/v1/embeddings`, `/v1/rerank`, their
+  unversioned twins and the listing `/v1/models` (`/models`), the routes the class guard judges
+  (see below), and on the key of the workplace with a speech route also the two audio routes
+  (below); every other route of the gateway (text completion, responses, files, batches,
+  assistants, audio, images, pass-through, key and model management) answers `403` to a
+  module key before any handler runs;
 - stored in `$PAPAIA_CONFIG_DIR/addons/<name>/.env` (mode `0600`) as `PAPAIA_MODEL_KEY`,
   which the add-on's containers receive with its `.env`.
 
@@ -89,6 +90,21 @@ with the add-ons' keys and recreates `papaia-work-bff` when it changed. `work-we
 with it (`depends_on.restart` in its Compose file): nginx resolves the backend once, when it
 starts, and would answer 502 on the address of the old container. With the profile off,
 the key is revoked.
+
+**Speech.** While the profile `voice` is on, the key of the workplace also holds `voice-stt`
+and `voice-tts`, both declared `professional_secret`, and the routes
+`/v1/audio/transcriptions` and `/v1/audio/speech` (with their unversioned twins); no other
+module key gets them. The same step writes the two names into `infra/work/.env`
+(`WORK_VOICE_STT_MODEL`, `WORK_VOICE_TTS_MODEL`): the gateway hides these routes from every
+model listing, so this is how the workplace knows they are there. With the profile off, the
+next `start` replaces the key and empties both settings, and the workplace offers neither
+dictation nor reading aloud; `doctor` reports no missing route. LibreChat is not needed. The
+class guard judges both routes like a chat request, by the header `x-papaia-data-class`:
+dictated text takes the class of typed text, an answer read aloud the class of its
+conversation. The gateway stores no audio and no text (spend logs count requests per key),
+and the shipped engines log neither at their default log level. An error body an engine or a
+provider returns is written to the gateway's log, as for any model route: the shipped engines
+return none with content.
 
 The search server and the ingester of the profile `rag` (modules `papaia-rag-search` and
 `papaia-rag-ingest`) get their keys the same way, stored in `$PAPAIA_CONFIG_DIR/ai/rag/.env`
@@ -318,6 +334,15 @@ Each model name carries the highest data class its route may receive, one class 
    `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`;
 2. otherwise from `PAPAIA_MODEL_MAX_CLASS` in the root `.env`, which applies to every name;
 3. otherwise `internal`.
+
+The routes to the two speech engines of the profile `voice` (`voice-stt`, `voice-tts`) are
+the exception: the engines run inside the stack, so a route to
+`http://speaches:8000/v1` or `http://chatterbox:8004/v1` without a value of its own takes
+`professional_secret`, whatever `PAPAIA_MODEL_MAX_CLASS` says. To lower one, add an entry of
+the same name with the same `litellm_params` and the class to the overlay: the name then has
+two deployments and takes the lower class. A route you point elsewhere takes the class of its
+entry, else the default of steps 2 and 3, and a name with several deployments takes the
+lowest of them.
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
