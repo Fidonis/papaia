@@ -1,4 +1,4 @@
-"""The memory hook of the gateway (src/ai/litellm/papaia_hooks.py, docs/adr/0050): the
+"""The memory hook of the gateway (src/ai/litellm/papaia_hooks.py, docs/adr/0052): the
 person's token leaves the request, and only entries every reachable model may see come in."""
 
 from __future__ import annotations

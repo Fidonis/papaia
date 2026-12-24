@@ -1,4 +1,4 @@
-# Declaration of the core profile `memory` (docs/adr/0050) in the form the realm sync and
+# Declaration of the core profile `memory` (docs/adr/0052) in the form the realm sync and
 # the platform catalog read for add-ons. `tools/lib/realm_sync.py` (CORE_PROFILE_MODULES)
 # reads it while the profile is on; the module papaia-memory then owns its bearer client,
 # the audience `papaia-memory` and the role `memory-editor`.

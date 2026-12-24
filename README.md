@@ -645,7 +645,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--me` / `--no-me` | _(always on)_ | The `me` profile ([Mein Bereich](#mein-bereich-me), [ADR 0020](docs/adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)) is a mandatory component: every setup switches it on, also on an installation set up without it. `--me` changes nothing; `--no-me` is refused and nothing is written |
 | `--me-account-url=URL` | _(kept; empty)_ | Account page of the sign-in service that Mein Bereich links (`ME_ACCOUNT_URL`), a plain https link. Empty: `<issuer>/account`, the account console of a Keycloak realm. With an external identity provider whose issuer is no Keycloak realm, setup warns until one is set |
 | `--connect` / `--no-connect` | _(prompted, default off)_ | Toggle the `connect` profile (the connection registry, [ADR 0021](docs/adr/0021-connection-registry-as-a-core-profile.md)); its two database passwords are generated once |
-| `--memory` / `--no-memory` | _(keeps the choice, default off)_ | Toggle the `memory` profile ([docs/memory.md](docs/memory.md), [ADR 0050](docs/adr/0050-keep-the-memory-of-persons-and-the-company-in-a-core-service.md)); its database passwords and keys are generated once. LibreChat's own memory is off while the profile is on |
+| `--memory` / `--no-memory` | _(keeps the choice, default off)_ | Toggle the `memory` profile ([docs/memory.md](docs/memory.md), [ADR 0052](docs/adr/0052-keep-the-memory-of-persons-and-the-company-in-a-core-service.md)); its database passwords and keys are generated once. LibreChat's own memory is off while the profile is on |
 | `--smtp` / `--no-smtp` | _(prompted, default off)_ | Toggle the `smtp` profile (the [mail relay](#outbound-mail)). `--no-smtp` keeps the stored settings |
 | `--smtp-host=HOST` | _(prompted)_ | Mail server the relay forwards to: host name or IPv4 address, no scheme and no port |
 | `--smtp-security=MODE` | `starttls` | `starttls`, `tls` (implicit TLS) or `none` (no encryption and no login) |
@@ -2679,13 +2679,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-<<<<<<< HEAD
-set this for each of their 59 core services; with every core profile on, the core's logs therefore
-stay below 2950 MiB. Every active add-on gets the same rotation for each of its services through the
-=======
-set this for each of their 57 core services; with every core profile on, the core's logs therefore
-stay below 2850 MiB. Every active add-on gets the same rotation for each of its services through the
->>>>>>> origin/releases/1.16.0
+set this for each of their 60 core services; with every core profile on, the core's logs therefore
+stay below 3000 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.

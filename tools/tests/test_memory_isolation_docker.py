@@ -1,5 +1,5 @@
 """Nobody ever receives what is not hers: random installations against a second statement of
-the rules (docs/adr/0050).
+the rules (docs/adr/0052).
 
 Every entry holds a mark of its own. For every person, module and class of a route the block
 has to hold exactly the marks the rules below allow. The rules are written here again, in

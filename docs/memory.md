@@ -1,6 +1,6 @@
 # Memory
 
-`papaia-memory` (core profile `memory`, [ADR 0050](adr/0050-keep-the-memory-of-persons-and-the-company-in-a-core-service.md))
+`papaia-memory` (core profile `memory`, [ADR 0052](adr/0052-keep-the-memory-of-persons-and-the-company-in-a-core-service.md))
 keeps what the models of the installation should know in every conversation: rules and facts
 of the company, of teams and of each person. The model gateway adds the entries a request
 may carry; persons keep theirs in Mein Bereich, editors keep the shared ones in the Manager.

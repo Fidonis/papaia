@@ -1481,7 +1481,7 @@ def resolve_knowledge_map(tree: EnvTree, args: SetupArgs) -> EnvTree:
 
 
 def resolve_memory(tree: EnvTree, args: SetupArgs) -> EnvTree:
-    """Add or remove the `memory` Compose profile (ADR 0050) based on the operator's choice;
+    """Add or remove the `memory` Compose profile (ADR 0052) based on the operator's choice;
     sticky when `enable_memory` is None."""
     if args.enable_memory is None:
         return tree

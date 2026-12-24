@@ -1,5 +1,5 @@
 ---
-adr: 0050
+adr: 0052
 title: Keep the memory of persons and the company in a core service and add it at the gateway
 status: Proposed
 date: 2026-12-23
@@ -14,7 +14,7 @@ supersedes: null
 superseded_by: null
 ---
 
-# 0050. Keep the memory of persons and the company in a core service and add it at the gateway
+# 0052. Keep the memory of persons and the company in a core service and add it at the gateway
 
 ## Context
 

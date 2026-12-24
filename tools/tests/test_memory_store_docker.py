@@ -1,4 +1,4 @@
-"""The store of papaia-memory on a real PostgreSQL (src/infra/memory, docs/adr/0050):
+"""The store of papaia-memory on a real PostgreSQL (src/infra/memory, docs/adr/0052):
 what each service role can and cannot do, tried as the role itself.
 
 Needs Docker; skipped without it. The container has no network and no published port.

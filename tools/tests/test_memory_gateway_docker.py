@@ -1,6 +1,6 @@
 """From the chat's request to the model: the pinned LiteLLM with the shipped hooks, the real
 papaia-memory and stand-ins for two models that write down everything they receive
-(docs/adr/0050).
+(docs/adr/0052).
 
 Needs Docker; skipped without it.
 """

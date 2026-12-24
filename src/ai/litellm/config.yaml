@@ -37,7 +37,7 @@ litellm_settings:
   # papaia_class_guard refuses a module request whose data class is above the
   # class of its route, before any backend call (docs/model-gateway.md).
   # papaia_person_memory runs before both: it removes the person's token from the
-  # request and adds what papaia-memory keeps for the person (docs/adr/0050).
+  # request and adds what papaia-memory keeps for the person (docs/adr/0052).
   callbacks:
     - "prometheus"
     - "papaia_hooks.papaia_listing_filter"

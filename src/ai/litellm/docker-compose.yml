@@ -32,7 +32,7 @@ services:
       # litellm, over mutual TLS with the client certificate mounted at /run/papaia/audit
       # (docs/audit.md). Without the certificate the rows wait in the outbox.
       PAPAIA_AUDIT_URL: https://papaia-audit:8443/v1/ingest
-      # The memory of the person (docs/adr/0050), asked only while its key is there: render
+      # The memory of the person (docs/adr/0052), asked only while its key is there: render
       # writes the key into the folder mounted below with the profile `memory`.
       PAPAIA_MEMORY_URL: http://papaia-memory:8080
       # The public address of the gateway (root .env, derived by setup). LiteLLM builds the
