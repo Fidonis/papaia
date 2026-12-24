@@ -364,7 +364,7 @@ def test_only_an_outage_pauses_the_memory(live):
     live.handler.answer = (500, {})
     run(hook, request())
     live.handler.answer = (200, {"block": "B"})
-    assert "B" in run(hook, request())["messages"][0]["content"]
+    assert run(hook, request())["messages"][0]["content"] == "Be kind.\n\nB"
 
 
 # ── Learning ──────────────────────────────────────────────────────────────
