@@ -72,6 +72,13 @@ based on merged pull requests; this file mirrors the published releases.
   `mcp-qdrant-ingest` puts the bridge on papaia Flow's link network. The chat keeps the plain
   address inside the stack (`docs/rag.md`, ADR 0048,
   [#868](https://github.com/Fidonis/papaia/issues/868)).
+- **The knowledge map takes data class, read roles and last run of a RAG collection from
+  papaia-manager.** With a current `platform/rag-collections.json` the entry
+  `rag.<collection>` carries `data_class`, is visible to the roles that may read the
+  collection and names the last successful ingest run. A missing, stale or unreadable file
+  leaves the entry as before, and `doctor rag` says so. A manager release that writes the
+  file is needed; the contract is in `docs/knowledge-map.md`
+  ([#951](https://github.com/Fidonis/papaia/issues/951)).
 
 ### Changed
 

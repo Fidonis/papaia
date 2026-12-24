@@ -5039,6 +5039,27 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
                    "chat_web_tools": web}
 
 
+def _rag_map_findings(ctx: Context) -> tuple[list[str], str, dict[str, Any]]:
+    """(warnings, note, details) of `platform/rag-collections.json`, from which the
+    knowledge map takes data class, read roles and last run of each collection
+    (lib/rag_collections_file.py). Without the file the entries are as they were before it,
+    which is no fault: a manager release that does not write it leaves none."""
+    from . import rag_collections_file as managed
+
+    if "knowledge-map" not in ctx.installation_profiles:
+        return [], "", {}
+    reading = managed.read(ctx.files_dir, ctx.now)
+    details = {"rag_collections_file": {
+        "state": reading.state, "collections": len(reading.collections),
+    }}
+    without = "the knowledge map shows the collections to their administrators only"
+    if reading.state == managed.MISSING:
+        return [], f"; no {managed.REL_PATH}: {without}", details
+    if reading.problem:
+        return [f"{managed.REL_PATH} {reading.problem}: {without}"], "", details
+    return [], "", details
+
+
 def check_rag(ctx: Context) -> CheckResult:
     """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
     of the host, its servers call the gateway with keys of their own, and every collection
@@ -5062,17 +5083,20 @@ def check_rag(ctx: Context) -> CheckResult:
     for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
         warns += more_warns
         details.update(more_details)
+    map_warns, map_note, map_details = _rag_map_findings(ctx)
+    warns += map_warns
+    details.update(map_details)
     if fails:
-        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+        return CheckResult(name, FAIL, "; ".join(fails + warns) + map_note, details)
     if warns:
-        return CheckResult(name, WARN, "; ".join(warns), details)
+        return CheckResult(name, WARN, "; ".join(warns) + map_note, details)
     summary = (
         "the services of the profile and its text extractors have no route out of the "
         "host; the servers hold no master key"
     )
     if "collection_models" in details:
         summary += "; every collection embeds with an embedding route of the gateway"
-    return CheckResult(name, PASS, summary, details)
+    return CheckResult(name, PASS, summary + map_note, details)
 
 
 # The workplace's text extraction (docs/extraction.md, ADR 0050): the service it calls and

@@ -97,15 +97,20 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   becomes an entry `rag.<collection>` beside `rag.qdrant`: its access path names the
   collection (`via: rag`, `collection`), and its freshness names the jobs that refresh it and
   their schedules. The grants and the data class of a collection are kept in Qdrant, which
-  the render does not read: an entry is therefore visible to `qdrant-admin` only and
-  suggests `internal`, until the operator names its roles in `overrides.yaml` and its class
-  in `governance.yaml`. A collection removed from the catalog leaves the map on the next
+  the render does not read. It takes them from a file papaia-manager writes
+  ([The collections file](#the-collections-file)): with a current file the entry carries the
+  class as `data_class`, is visible to `qdrant-admin` and to the roles that may read the
+  collection, and its freshness names the last successful ingest run. Without one an entry
+  is visible to `qdrant-admin` only and says no class, until the operator names its roles in
+  `overrides.yaml`; a missing `data_class` means unknown, never `internal`. Either way the
+  entry only suggests `internal` as governance class; `governance.yaml` decides the
+  `handling` the map serves. A collection removed from the catalog leaves the map on the next
   render; a collection whose id would collide with another entry gets none and a render
   warning. An operator declaration in `sources.yaml` with the same id (papaia-manager saves a
   drafted entry for a collection there) is merged: its texts (system, coverage, topics, example
-  queries, not covered) win, and `access`, `required_roles` and `governance_proposal` stay
-  as the render derives them; a module or add-on declaration with the same id wins with a
-  warning.
+  queries, not covered) win, and `access`, `required_roles`, `data_class` and
+  `governance_proposal` stay as the render derives them; a module or add-on declaration with
+  the same id wins with a warning.
 - **Inventory** — every MCP server in the merged LibreChat configuration
   becomes an entry of kind `mcp`, every agent file in `LIBRECHAT_AGENTS_DIR`
   and every agent an add-on ships one of kind `agent`. Two servers or agents
@@ -161,6 +166,54 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   key-wise, scalars and lists are replaced wholesale. They cannot create
   entries; an override for an entry that no longer exists is ignored with a
   render warning.
+
+### The collections file
+
+`$PAPAIA_CONFIG_DIR/platform/rag-collections.json` is the contract between papaia-manager,
+which writes it, and the render and `doctor rag`, which read it. A manager release that
+writes it does so once an hour and after a change of a collection's grants or data class,
+and queues a new render after such a change while the knowledge map runs. Otherwise the map
+takes the file up with the next render (`setup`, `start`, `addon`), so the freshness an entry
+names is the one of that render.
+
+```json
+{
+  "format": "papaia.rag-collections/1",
+  "generated_at": "2026-12-24T10:00:00Z",
+  "collections": [
+    {
+      "collection": "contracts",
+      "data_class": "confidential",
+      "read_roles": [
+        "legal"
+      ],
+      "last_success_at": "2026-12-24T02:00:12Z"
+    },
+    {
+      "collection": "handbook",
+      "data_class": "internal",
+      "read_roles": [],
+      "last_success_at": null
+    }
+  ]
+}
+```
+
+| Field | |
+|---|---|
+| `format` | `papaia.rag-collections/1` |
+| `generated_at` | when the file was written (RFC 3339 with a time zone); older than 7 days, the file does not count |
+| `collections[].collection` | the name of the collection in Qdrant |
+| `collections[].data_class` | the class on the platform's scale, `public` to `professional_secret` |
+| `collections[].read_roles` | the realm roles with a read or write grant; the map cannot express a grant to a group or a person, so it is left out |
+| `collections[].last_success_at` | the end of the last successful ingest run of a job that fills the collection, or `null` |
+
+The manager lists the collections of the integrated Qdrant that a job of the ingest catalog
+fills; a name that a job also writes to another connection is left out, because the render
+groups the jobs by the name alone. A file the render cannot trust as a whole counts as none: another format, a class
+outside the scale, a group or a person among the roles, a collection listed twice, a time in
+the future or broken JSON. The render warns and `doctor rag` says so; a missing file is
+named by `doctor rag` without a warning.
 
 ### Entry kinds and access paths
 

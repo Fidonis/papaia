@@ -62,3 +62,14 @@ entries:
       https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
       `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
       platform CA. The chat keeps the plain address.
+  - id: core.knowledge-map-collection-roles
+    kind: info
+    title: Collection entries of the knowledge map follow the grants of the collection
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      With the profile rag and a papaia-manager that writes platform/rag-collections.json,
+      each entry rag.<collection> carries the data class of the collection and is visible to
+      the realm roles that may read it, beside qdrant-admin. Until then nothing changes, and
+      `papaia-ctl doctor rag` names the missing file. Roles set for an entry in
+      overlay/knowledge-map/overrides.yaml still replace the derived ones.

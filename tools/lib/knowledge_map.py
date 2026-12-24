@@ -38,7 +38,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-from . import catalog, common, deployment, exposes
+from . import catalog, common, deployment, exposes, rag_collections_file
 
 # Where the rendered map lands inside $PAPAIA_CONFIG_DIR.
 MAP_DIR = "knowledge-map"
@@ -92,9 +92,11 @@ MODULE_KNOWLEDGE: dict[str, str] = {"rag": "src/ai/rag"}
 # One entry `rag.<collection>` per collection of the profile rag (Fidonis/papaia#870): the
 # collections are those the ingest catalog names, which papaia-manager writes (the ingester's
 # catalog folder, its earlier place as fallback). Grants and data class of a collection live
-# in Qdrant (`_rbac_acl`, `_collection_meta`), which the render does not read; an entry is
-# therefore visible to the collection administrators only (RAG_ADMIN_ROLE, the search
-# server's RBAC_ADMIN_ROLE) until the operator names its roles in overrides.yaml.
+# in Qdrant (`_rbac_acl`, `_collection_meta`), which the render does not read. It takes them
+# from the file papaia-manager writes of them (lib/rag_collections_file.py,
+# Fidonis/papaia#951); without that file an entry is visible to the collection administrators
+# only (RAG_ADMIN_ROLE, the search server's RBAC_ADMIN_ROLE) until the operator names its
+# roles in overrides.yaml.
 RAG_PROFILE = "rag"
 RAG_CATALOGS = ("ai/rag/catalog/jobs.yaml", "ai/rag/jobs.yaml")
 RAG_ADMIN_ROLE = "qdrant-admin"
@@ -445,6 +447,7 @@ def collect_sources(
     active_addons: list[dict],
     rejected: list[dict] | None = None,
     chat_names: dict[str, str] | None = None,
+    now: datetime | None = None,
 ) -> tuple[dict[str, dict], list[str]]:
     """All declared sources by id, plus soft warnings.
 
@@ -546,7 +549,7 @@ def collect_sources(
         _add(data.get("sources") or [], "operator")
 
     if RAG_PROFILE in active_profiles:
-        collections, collection_warnings = rag_collection_sources(config_dir)
+        collections, collection_warnings = rag_collection_sources(config_dir, now)
         rejection_warnings.extend(collection_warnings)
         for generated in [c for c in collections if c["id"] in entries]:
             source_id = generated["id"]
@@ -561,6 +564,10 @@ def collect_sources(
             # ingest catalog stay current.
             merged = {k: v for k, v in entries[source_id].items() if k != "provenance"}
             merged.update({k: generated[k] for k in RAG_GENERATED_FIELDS})
+            # The class comes from the manager's file alone, and only while that counts.
+            merged.pop("data_class", None)
+            if "data_class" in generated:
+                merged["data_class"] = generated["data_class"]
             merged = rename_servers(merged, names)
             _validate_entry(merged, f"module:{RAG_PROFILE}+operator")
             merged["provenance"] = {"declared_by": f"module:{RAG_PROFILE}",
@@ -668,13 +675,25 @@ def _rag_schedule(job: dict, defaults: dict) -> str | None:
     return None
 
 
-def rag_collection_sources(config_dir: Path) -> tuple[list[dict], list[str]]:
+def rag_collection_sources(
+    config_dir: Path, now: datetime | None = None
+) -> tuple[list[dict], list[str]]:
     """One knowledge source `rag.<collection>` per collection the ingest catalog names, with
     the collection on its access path and the freshness of the jobs that fill it. A
     collection whose id would collide with another (the same slug, or the catch-all
-    `rag.qdrant`) is left out with a warning."""
+    `rag.qdrant`) is left out with a warning.
+
+    What the manager's file knows of a collection (lib/rag_collections_file.py, judged as of
+    *now*) adds its data class, the roles that may read it to the administrators' role, and
+    the last successful ingest run."""
     jobs, defaults, problem = _rag_jobs(Path(config_dir))
     warnings = [problem] if problem else []
+    managed = rag_collections_file.read(Path(config_dir), now)
+    if managed.problem:
+        warnings.append(
+            f"knowledge map: {rag_collections_file.REL_PATH} {managed.problem}; the entries "
+            f"of the collections are visible to {RAG_ADMIN_ROLE} only"
+        )
     by_collection: dict[str, list[tuple[str, str | None]]] = {}
     for job in jobs:
         target = job.get("target")
@@ -701,12 +720,31 @@ def rag_collection_sources(config_dir: Path) -> tuple[list[dict], list[str]]:
             )
             continue
         seen[source_id] = repr(name)
+        known = managed.collections.get(name)
+        if known is not None:
+            # Role names are the one free text of the file; they pass the same scan as
+            # every other text of the map.
+            try:
+                _scan_for_injection(
+                    {"id": source_id, "required_roles": list(known.read_roles)},
+                    rag_collections_file.REL_PATH,
+                )
+            except InjectionPatternError as exc:
+                warnings.append(f"knowledge map: {exc}; its values are left off the map")
+                known = None
         schedules = [f"{job} ({when})" for job, when in by_collection[name] if when]
-        freshness = "as of the last ingest run" + (
+        as_of = "as of the last ingest run"
+        if known is not None and known.last_success_at is not None:
+            as_of = (
+                "as of the last successful ingest run at "
+                f"{known.last_success_at:%Y-%m-%d %H:%M} UTC"
+            )
+        freshness = as_of + (
             f"; refreshed by {', '.join(schedules)}" if schedules
             else "; no job refreshes it on a schedule"
         )
-        sources.append({
+        readers = known.read_roles if known is not None else ()
+        source = {
             "id": source_id,
             "system": f"Document collection {name}",
             "coverage": (
@@ -722,10 +760,15 @@ def rag_collection_sources(config_dir: Path) -> tuple[list[dict], list[str]]:
                 "best_for": f"semantic search in the collection {name}",
                 "freshness": freshness,
             }],
-            # Grants are kept in Qdrant; overrides.yaml opens the entry for more roles.
-            "required_roles": [RAG_ADMIN_ROLE],
+            # Never empty: the map shows an entry without roles to everyone.
+            "required_roles": sorted({RAG_ADMIN_ROLE, *readers}),
             "governance_proposal": {"classification": "internal", "personal_data": "unknown"},
-        })
+        }
+        if known is not None:
+            # The class of the platform's scale. It is no governance label: what the
+            # operator confirms stays in governance.yaml.
+            source["data_class"] = known.data_class
+        sources.append(source)
     return sources, warnings
 
 
@@ -2030,7 +2073,7 @@ def render(
     rejected: list[dict] = []
     entries, warnings = collect_sources(
         repo_root, config_dir, active_profiles, active_addons, rejected=rejected,
-        chat_names=chat_server_names(aliases, servers),
+        chat_names=chat_server_names(aliases, servers), now=now,
     )
     warnings = catalog_warnings + alias_warnings + warnings
     governance = load_governance(config_dir)
