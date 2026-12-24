@@ -55,6 +55,7 @@ NONE = "none"
 # A tool whose service is a profile of its own; the others are part of LibreChat itself
 # (file search runs on its RAG API, which the `librechat` profile brings up).
 PROFILES = {"webSearch": "librechat-websearch"}
+WEB_SEARCH = "webSearch"
 LIBRECHAT_CONFIG = "ai/librechat/librechat.yaml"
 # A key of librechat.yaml's mcpServers, as LibreChat and the catalog name servers.
 SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}")
@@ -304,6 +305,52 @@ def _specs(merged: object) -> list[dict]:
 
 def has_specs(merged: object) -> bool:
     return bool(_specs(merged))
+
+
+@dataclass(frozen=True)
+class Own:
+    """What a model spec sets itself, before the render adds the defaults."""
+    web_search: bool  # the spec carries `webSearch` (true or false) itself
+    servers: frozenset[str]
+
+
+def own_settings(merged: object) -> list[Own]:
+    """Per model spec, in order: what it sets itself. Read before `apply`."""
+    found = []
+    for spec in _specs(merged):
+        servers = spec.get("mcpServers")
+        names = frozenset(str(n) for n in servers) if isinstance(servers, list) else frozenset()
+        found.append(Own(WEB_SEARCH in spec, names))
+    return found
+
+
+def separate_web(merged: object, own: list[Own], rag_class: str | None) -> list[str]:
+    """Keep the web tools out of a model spec that starts with the RAG search server
+    (Fidonis/papaia#862). A spec that names the search server, itself or by
+    `chat.default_mcp_servers`, gets no web search and no scraper by default while the
+    search server returns collections above `public` (`rag_class`, the route class header
+    of the chat). What the spec sets itself stays: `webSearch: true` in the spec, or the
+    scraper among its own servers, keeps the combination, and `doctor rag` reports it.
+    Returns the names of the specs it changed."""
+    if rag_class is None or model_routes.rank(rag_class) <= model_routes.rank("public"):
+        return []
+    changed = []
+    for index, spec in enumerate(_specs(merged)):
+        servers = spec.get("mcpServers")
+        names = [str(n) for n in servers] if isinstance(servers, list) else []
+        if rag_chat.SERVER not in names:
+            continue
+        mine = own[index] if index < len(own) else Own(False, frozenset())
+        kept = [n for n in names if n not in rag_chat.WEB_TOOL_SERVERS or n in mine.servers]
+        touched = kept != names
+        if touched:
+            spec["mcpServers"] = kept
+        if spec.get(WEB_SEARCH) is True and not mine.web_search:
+            spec[WEB_SEARCH] = False
+            touched = True
+        if touched:
+            changed.append(str(spec.get("name") or f"#{index}"))
+    return changed
 
 
 def apply(merged: object, tools: list[str]) -> object:

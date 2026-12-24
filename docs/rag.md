@@ -363,6 +363,14 @@ While both run and the chat's route class is above `public`, `papaia-ctl doctor 
 Keep the web search in an installation whose collections are `public`, or set the header to
 `public` while it runs.
 
+The render keeps the two apart where a new chat starts (Fidonis/papaia#862): a model spec
+that names the search server `Qdrant`, itself or through `chat.default_mcp_servers`, gets no
+web search and no scraper from the installation defaults while the header is above
+`public`. A spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them; the
+warning of `doctor rag` stays. A person can still switch the web search on in a chat:
+LibreChat offers every tool of the configuration, so the preselection is a default, not a
+barrier.
+
 ## Audit rows of the search server
 
 From qdrant-mcp-rbac 0.7.0 on the search server writes one `papaia.audit/1` row per access
