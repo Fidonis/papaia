@@ -40,6 +40,7 @@ from psycopg import sql
 
 from papaia_memory import delivery
 from papaia_memory.auth import Forbidden, KeySet, Request, Tokens, Unauthenticated
+from papaia_memory.gather import Gather
 from papaia_memory.judge import Judge, Unavailable, http_model
 from papaia_memory.service import Call, Memory, Problem, Rejected
 from papaia_memory.settings import SettingsFile
@@ -51,7 +52,7 @@ PORT = 8080
 MAX_BODY = 32768
 TIMEOUT_SECONDS = 10
 SECRETS = Path(os.environ.get("MEMORY_SECRETS_DIR", "/run/secrets"))
-ROLES = ("person", "editor", "lifecycle", "audit")
+ROLES = ("person", "editor", "gather", "lifecycle", "audit")
 AUDIT_CLIENT_DIR = Path(os.environ.get("MEMORY_AUDIT_CLIENT_DIR", "/run/papaia/audit"))
 _CORRELATION_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 _UUID = r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
@@ -142,6 +143,7 @@ class Learner:
             try:
                 counts = self._memory.learn(request, message, source, correlation, time.time(),
                                             handed_in)
+                counts.update(self._memory.gather(request, message, time.time(), handed_in))
                 log("learn " + " ".join(f"{k}={v}" for k, v in counts.items()) + f" {correlation}")
             except Unavailable as error:
                 log(f"learn no answer of the model ({error}) {correlation}")
@@ -408,7 +410,9 @@ def serve() -> None:
     Handler.tokens = Tokens(env["OIDC_ISSUER"], KeySet(lambda: _realm(keys)),
                             secret("memory_gateway_key"))
     Handler.memory = Memory(people, settings, groups,
-                            Membership(lambda token: _realm(userinfo, token)), judge)
+                            Membership(lambda token: _realm(userinfo, token)), judge,
+                            Gather(people, Pool(lambda: connect("memory_gather"), 2), settings,
+                                   judge))
     Handler.shared = Shared(people, Pool(lambda: connect("memory_editor"), 4), settings, groups,
                             judge)
     Handler.learner = Learner(Handler.memory)

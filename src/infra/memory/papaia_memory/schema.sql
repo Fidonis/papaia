@@ -1,12 +1,14 @@
 -- papaia-memory store (docs/adr/0050). The schema step runs it once, in one transaction,
 -- as the database owner, when the schema memory does not exist yet.
 --
--- Four service roles, none of which owns anything:
+-- Five service roles, none of which owns anything:
 --   memory_person     the entries and settings of ONE person per transaction. Row level
 --                     security compares every row with the setting memory.sub, which the
 --                     service sets from a verified token (SET LOCAL). Without it, no row.
 --   memory_editor     the entries of the company and of the teams the transaction names
 --                     (memory.scopes); no right on the memory of any person.
+--   memory_gather     what several persons say about the company or a team, through three
+--                     functions only; none of them tells who said it.
 --   memory_lifecycle  export and erasure of one named person, through two functions only.
 --   memory_audit      takes the audit rows to papaia-audit; they hold no text of an entry.
 -- No role reads the entries of several persons. The database owner is outside this
@@ -17,14 +19,15 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 
 CREATE ROLE memory_person LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_editor LOGIN NOINHERIT NOBYPASSRLS;
+CREATE ROLE memory_gather LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_lifecycle LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_audit LOGIN NOINHERIT NOBYPASSRLS;
 GRANT CONNECT ON DATABASE memory
-    TO memory_person, memory_editor, memory_lifecycle, memory_audit;
+    TO memory_person, memory_editor, memory_gather, memory_lifecycle, memory_audit;
 
 CREATE SCHEMA memory;
 GRANT USAGE ON SCHEMA memory
-    TO memory_person, memory_editor, memory_lifecycle, memory_audit;
+    TO memory_person, memory_editor, memory_gather, memory_lifecycle, memory_audit;
 
 -- The person of the transaction; NULL when none is set, which matches no row.
 CREATE FUNCTION memory.current_sub() RETURNS text
@@ -97,6 +100,9 @@ CREATE TABLE memory.person_setting (
                                     CHECK (learning IN ('off', 'ask', 'silent')),
     modules_off      text[]         NOT NULL DEFAULT '{}'
                                     CHECK (cardinality(modules_off) <= 64),
+    -- Whether her conversations add to the memory of the company and her teams; NULL: as
+    -- the installation has it.
+    contribute       boolean,
     changed_at       timestamptz(3) NOT NULL DEFAULT clock_timestamp()
 );
 
@@ -183,10 +189,14 @@ CREATE TABLE memory.request (
 
 -- What has run out, for every person and at any time, also when she never comes back.
 CREATE FUNCTION memory.sweep() RETURNS void
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
     DELETE FROM memory.entry WHERE valid_until < now();
     DELETE FROM memory.request WHERE created_at < now() - interval '24 hours';
     DELETE FROM memory.erasure WHERE at < now() - interval '24 hours';
+    DELETE FROM memory.observation WHERE valid_until < now();
+    DELETE FROM memory.candidate WHERE valid_until < now();
+END
 $$;
 
 -- papaia.audit/1 rows, written in the transaction of the change they describe and taken
@@ -241,7 +251,7 @@ GRANT INSERT (sub, module, kind, text, origin, source_ref, state, replaces, vali
 GRANT UPDATE (module, kind, text, state, replaces, replaced_by, confirmed, valid_until)
     ON memory.entry TO memory_person;
 GRANT SELECT, INSERT, DELETE ON memory.person_setting TO memory_person;
-GRANT UPDATE (enabled, learning, modules_off, changed_at)
+GRANT UPDATE (enabled, learning, modules_off, contribute, changed_at)
     ON memory.person_setting TO memory_person;
 GRANT SELECT, INSERT, DELETE ON memory.request TO memory_person, memory_editor;
 GRANT UPDATE (entry_id, deleted) ON memory.request TO memory_person, memory_editor;
@@ -263,28 +273,38 @@ CREATE TABLE memory.shared_version (
     data_class  text           NOT NULL DEFAULT 'internal'
                                CHECK (data_class IN ('public', 'internal', 'confidential')),
     withdrawn   boolean        NOT NULL DEFAULT false,
+    -- `gathered`: came about by itself from what several persons said. Nobody wrote or
+    -- approved it, so it is a plain fact, binds nobody and ends unless an editor saves it.
+    source      text           NOT NULL DEFAULT 'editor'
+                               CHECK (source IN ('editor', 'gathered')),
+    valid_until timestamptz(3),
     -- NULL once the person was erased; the entry stays, it says nothing about her.
     author      text           CHECK (char_length(author) BETWEEN 1 AND 255),
     approved_by text           CHECK (char_length(approved_by) BETWEEN 1 AND 255),
     created_at  timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (entry_id, version),
     CHECK (kind = 'rule' OR NOT binding),
-    CHECK (approved_by <> author)
+    CHECK (approved_by <> author),
+    CHECK ((source = 'gathered') = (valid_until IS NOT NULL)),
+    CHECK (source = 'editor' OR (author IS NULL AND approved_by IS NULL AND NOT binding
+                                 AND kind = 'fact'))
 );
 CREATE INDEX shared_version_team ON memory.shared_version (team);
 
 -- With the rights of the caller, so that the policies below count.
 CREATE VIEW memory.shared_entry WITH (security_invoker = true) AS
     SELECT DISTINCT ON (entry_id) entry_id, version, team, kind, text, binding, data_class,
-           withdrawn, created_at
+           withdrawn OR coalesce(valid_until < now(), false) AS withdrawn, created_at, source,
+           valid_until
       FROM memory.shared_version ORDER BY entry_id, version DESC;
 
--- What waits for an editor: the idea of a member, or a change that needs a second person.
+-- What waits for an editor: the idea of a member, a change that needs a second person, or
+-- what several persons said (`gathered`, without any of them).
 CREATE TABLE memory.suggestion (
     id           uuid           PRIMARY KEY DEFAULT gen_random_uuid(),
     team         text           CHECK (team ~ '^[A-Za-z0-9-]{1,64}$'),
-    source       text           NOT NULL CHECK (source IN ('member', 'change')),
-    sub          text           NOT NULL CHECK (char_length(sub) BETWEEN 1 AND 255),
+    source       text           NOT NULL CHECK (source IN ('member', 'change', 'gathered')),
+    sub          text           CHECK (char_length(sub) BETWEEN 1 AND 255),
     kind         text           NOT NULL CHECK (kind IN ('rule', 'fact')),
     text         text           NOT NULL CHECK (memory.valid_text(text)),
     binding      boolean        NOT NULL DEFAULT false,
@@ -297,6 +317,7 @@ CREATE TABLE memory.suggestion (
     created_at   timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
     CHECK ((entry_id IS NULL) = (base_version IS NULL)),
     CHECK (entry_id IS NOT NULL OR NOT withdrawn),
+    CHECK ((source = 'gathered') = (sub IS NULL)),
     CHECK (source = 'change' OR (entry_id IS NULL AND NOT binding)),
     CHECK (kind = 'rule' OR NOT binding)
 );
@@ -323,7 +344,8 @@ BEGIN
     NEW.created_at := clock_timestamp();
     SELECT * INTO v_last FROM memory.shared_version s
      WHERE s.entry_id = NEW.entry_id ORDER BY s.version DESC LIMIT 1;
-    IF NEW.version <> coalesce(v_last.version, 0) + 1 OR coalesce(v_last.withdrawn, false) THEN
+    IF NEW.version <> coalesce(v_last.version, 0) + 1 OR coalesce(v_last.withdrawn, false)
+       OR coalesce(v_last.valid_until < now(), false) THEN
         RAISE EXCEPTION 'the entry has changed' USING ERRCODE = 'PM003';
     END IF;
     IF v_last.version IS NOT NULL AND v_last.team IS DISTINCT FROM NEW.team THEN
@@ -331,7 +353,8 @@ BEGIN
     END IF;
     IF NOT NEW.withdrawn THEN
         SELECT count(*), coalesce(sum(char_length(c.text)), 0) INTO v_count, v_chars
-          FROM (SELECT DISTINCT ON (s.entry_id) s.entry_id, s.text, s.withdrawn
+          FROM (SELECT DISTINCT ON (s.entry_id) s.entry_id, s.text,
+                       s.withdrawn OR coalesce(s.valid_until < now(), false) AS withdrawn
                   FROM memory.shared_version s WHERE s.team IS NOT DISTINCT FROM NEW.team
                  ORDER BY s.entry_id, s.version DESC) c
          WHERE NOT c.withdrawn AND c.entry_id <> NEW.entry_id;
@@ -403,7 +426,8 @@ CREATE POLICY name_editors ON memory.team_editor TO memory_editor
     WITH CHECK ('*' = ANY (memory.current_list('memory.scopes')));
 
 -- Without author and second person: who wrote an entry is not for every reader.
-GRANT SELECT (entry_id, version, team, kind, text, binding, data_class, withdrawn, created_at)
+GRANT SELECT (entry_id, version, team, kind, text, binding, data_class, withdrawn, created_at,
+              source, valid_until)
     ON memory.shared_version TO memory_person;
 GRANT SELECT ON memory.shared_entry TO memory_person, memory_editor;
 GRANT SELECT, DELETE ON memory.suggestion TO memory_person, memory_editor;
@@ -418,6 +442,216 @@ GRANT INSERT (entry_id, version, team, kind, text, binding, data_class, withdraw
               approved_by) ON memory.shared_version TO memory_editor;
 GRANT INSERT (row) ON memory.audit_outbox TO memory_editor;
 
+-- ── What several persons say ───────────────────────────────────────────────
+-- A statement about the company or a team that comes up in the conversations of several
+-- persons. Until enough of them said it, it is here alone: no page and no other person sees
+-- it. Then it is handed on without them, and nothing tells who they were.
+
+CREATE TABLE memory.candidate (
+    id          uuid           PRIMARY KEY DEFAULT gen_random_uuid(),
+    level       text           NOT NULL CHECK (level IN ('company', 'team')),
+    -- Somebody said the opposite, or an entry does: an editor decides.
+    contested   boolean        NOT NULL DEFAULT false,
+    -- What was handed on; NULL while it waits for more persons. It is kept for a while, so
+    -- that a statement an editor refused does not come back at once.
+    handed_on   text           CHECK (memory.valid_text(handed_on)),
+    team        text           CHECK (team ~ '^[A-Za-z0-9-]{1,64}$'),
+    created_at  timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
+    valid_until timestamptz(3) NOT NULL DEFAULT clock_timestamp() + interval '30 days'
+);
+
+-- What one person said, in the words of the model; she sees and deletes it.
+CREATE TABLE memory.observation (
+    id          uuid           PRIMARY KEY DEFAULT gen_random_uuid(),
+    candidate   uuid           NOT NULL REFERENCES memory.candidate ON DELETE CASCADE,
+    sub         text           NOT NULL CHECK (char_length(sub) BETWEEN 1 AND 255),
+    kind        text           NOT NULL CHECK (kind IN ('rule', 'fact')),
+    text        text           NOT NULL CHECK (memory.valid_text(text)),
+    -- Her teams when she said it, the outermost first.
+    teams       text[]         NOT NULL,
+    created_at  timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
+    valid_until timestamptz(3) NOT NULL DEFAULT clock_timestamp() + interval '30 days',
+    UNIQUE (candidate, sub)
+);
+CREATE INDEX observation_sub ON memory.observation (sub);
+
+-- A candidate that waits goes with the last person who said it.
+CREATE FUNCTION memory.observation_gone() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM memory.candidate c WHERE c.id = OLD.candidate AND c.handed_on IS NULL
+       AND NOT EXISTS (SELECT 1 FROM memory.observation o WHERE o.candidate = c.id);
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER observation_gone AFTER DELETE ON memory.observation
+    FOR EACH ROW EXECUTE FUNCTION memory.observation_gone();
+
+ALTER TABLE memory.candidate ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory.candidate FORCE ROW LEVEL SECURITY;
+ALTER TABLE memory.observation ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory.observation FORCE ROW LEVEL SECURITY;
+CREATE POLICY own_observations ON memory.observation TO memory_person
+    USING (sub = memory.current_sub());
+GRANT SELECT (id, sub, kind, text, created_at, valid_until), DELETE
+    ON memory.observation TO memory_person;
+
+-- Takes up what the person of the transaction said. `p_candidate`: the one it repeats, or
+-- NULL for a new one; `p_against`: the one it contradicts. Returns the candidate, or NULL
+-- when there was nothing to take up or no room.
+CREATE FUNCTION memory.gather_note(p_candidate uuid, p_against uuid, p_level text, p_kind text,
+                                   p_text text, p_contested boolean) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_sub   text := memory.current_sub();
+    v_teams text[] := memory.current_list('memory.teams');
+    v_id    uuid := p_candidate;
+BEGIN
+    IF v_sub IS NULL OR (p_level = 'team' AND cardinality(v_teams) = 0) THEN
+        RETURN NULL;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
+    IF v_id IS NOT NULL THEN
+        PERFORM 1 FROM memory.candidate c WHERE c.id = v_id AND c.handed_on IS NULL
+           AND c.level = p_level AND (p_level = 'company' OR EXISTS (
+               SELECT 1 FROM memory.observation o WHERE o.candidate = v_id AND o.teams && v_teams));
+        IF NOT FOUND THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    IF p_against IS NOT NULL THEN
+        UPDATE memory.candidate c SET contested = true
+         WHERE c.id = p_against AND c.handed_on IS NULL;
+    END IF;
+    IF (SELECT count(*) FROM memory.observation o WHERE o.sub = v_sub) >= 50 THEN
+        RETURN NULL;
+    END IF;
+    IF v_id IS NULL THEN
+        IF (SELECT count(*) FROM memory.candidate c WHERE c.handed_on IS NULL) >= 2000 THEN
+            RETURN NULL;
+        END IF;
+        INSERT INTO memory.candidate (level, contested) VALUES (p_level, p_contested)
+            RETURNING id INTO v_id;
+    END IF;
+    -- Said again by the same person, it counts once and lasts longer.
+    INSERT INTO memory.observation (candidate, sub, kind, text, teams)
+        VALUES (v_id, v_sub, p_kind, p_text, v_teams)
+        ON CONFLICT (candidate, sub) DO UPDATE
+            SET valid_until = excluded.valid_until, teams = excluded.teams;
+    UPDATE memory.candidate c SET valid_until = clock_timestamp() + interval '30 days'
+     WHERE c.id = v_id;
+    RETURN v_id;
+END
+$$;
+
+-- What waits or was handed on, for a person of these teams, without who said it. Only the
+-- model that compares statements sees it.
+CREATE FUNCTION memory.gather_open(p_teams text[])
+RETURNS TABLE (id uuid, level text, text text, handed_on boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT c.id, c.level, coalesce(c.handed_on, first.text), c.handed_on IS NOT NULL
+      FROM memory.candidate c
+      LEFT JOIN LATERAL (SELECT o.text FROM memory.observation o
+                          WHERE o.candidate = c.id AND o.valid_until > now()
+                            AND (c.level = 'company' OR o.teams && p_teams)
+                          ORDER BY o.created_at, o.id LIMIT 1) first ON true
+     WHERE c.valid_until > now() AND coalesce(c.handed_on, first.text) IS NOT NULL
+       AND (c.level = 'company' OR c.handed_on IS NULL OR c.team = ANY (p_teams))
+     ORDER BY c.created_at DESC, c.id
+$$;
+
+-- Whether enough persons said it: the team it is for (NULL: the company), what each of
+-- them said and in what kind. `p_teams`: the teams of the person who spoke last, the
+-- outermost first; the innermost one that enough of them share takes it. Never below two.
+CREATE FUNCTION memory.gather_ready(p_candidate uuid, p_teams text[], p_company integer,
+                                    p_team integer) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_row  memory.candidate%ROWTYPE;
+    v_team text;
+    v_need integer;
+    v_said jsonb;
+    v_rule boolean;
+BEGIN
+    SELECT * INTO v_row FROM memory.candidate c WHERE c.id = p_candidate AND c.handed_on IS NULL;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    v_need := greatest(2, CASE WHEN v_row.level = 'company' THEN p_company ELSE p_team END);
+    IF v_row.level = 'team' THEN
+        SELECT t.team INTO v_team FROM unnest(p_teams) WITH ORDINALITY AS t (team, place)
+         WHERE (SELECT count(*) FROM memory.observation o WHERE o.candidate = p_candidate
+                   AND o.valid_until > now() AND t.team = ANY (o.teams)) >= v_need
+         ORDER BY t.place DESC LIMIT 1;
+        IF v_team IS NULL THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    SELECT jsonb_agg(o.text ORDER BY o.text), bool_or(o.kind = 'rule') INTO v_said, v_rule
+      FROM memory.observation o WHERE o.candidate = p_candidate AND o.valid_until > now()
+       AND (v_team IS NULL OR v_team = ANY (o.teams));
+    IF coalesce(jsonb_array_length(v_said), 0) < v_need THEN
+        RETURN NULL;
+    END IF;
+    RETURN jsonb_build_object('team', v_team, 'said', v_said, 'contested', v_row.contested,
+                              'kind', CASE WHEN v_rule THEN 'rule' ELSE 'fact' END);
+END
+$$;
+
+-- Hands it on, as an entry (`p_direct`) or to the editors, and forgets who said it. Counts
+-- again first: somebody may have taken her part back while the model was asked. An empty
+-- text drops it. Returns {"id", "direct"} or NULL.
+CREATE FUNCTION memory.gather_hand_on(p_candidate uuid, p_teams text[], p_company integer,
+                                      p_team integer, p_text text, p_direct boolean)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_ready  jsonb;
+    v_scope  text;
+    v_id     uuid;
+    v_direct boolean := p_direct;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
+    v_ready := memory.gather_ready(p_candidate, p_teams, p_company, p_team);
+    IF v_ready IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF p_text IS NULL THEN
+        DELETE FROM memory.candidate c WHERE c.id = p_candidate;
+        RETURN NULL;
+    END IF;
+    v_scope := v_ready ->> 'team';
+    -- By itself only a plain fact nobody contradicts, and never more than 30 per scope.
+    v_direct := v_direct AND v_ready ->> 'kind' = 'fact' AND NOT (v_ready ->> 'contested')::boolean
+        AND (SELECT count(*) FROM (SELECT DISTINCT ON (s.entry_id) s.source, s.withdrawn,
+                    s.valid_until FROM memory.shared_version s
+                    WHERE s.team IS NOT DISTINCT FROM v_scope
+                    ORDER BY s.entry_id, s.version DESC) e
+              WHERE e.source = 'gathered' AND NOT e.withdrawn AND e.valid_until > now()) < 30;
+    IF v_direct THEN
+        BEGIN
+            INSERT INTO memory.shared_version (version, team, kind, text, data_class, source,
+                                               valid_until)
+                VALUES (1, v_scope, 'fact', p_text, 'confidential', 'gathered',
+                        now() + interval '90 days') RETURNING entry_id INTO v_id;
+        EXCEPTION WHEN SQLSTATE 'PM001' THEN
+            v_direct := false;  -- full: an editor makes room
+        END;
+    END IF;
+    IF NOT v_direct THEN
+        INSERT INTO memory.suggestion (team, source, kind, text, data_class)
+            VALUES (v_scope, 'gathered', v_ready ->> 'kind', p_text, 'confidential')
+            RETURNING id INTO v_id;
+    END IF;
+    UPDATE memory.candidate c SET handed_on = p_text, team = v_scope,
+                                  valid_until = now() + interval '90 days'
+     WHERE c.id = p_candidate;
+    DELETE FROM memory.observation o WHERE o.candidate = p_candidate;
+    RETURN jsonb_build_object('id', v_id, 'direct', v_direct);
+END
+$$;
+GRANT INSERT (row) ON memory.audit_outbox TO memory_gather;
+
 -- ── Export and erasure of one person ───────────────────────────────────────
 
 CREATE FUNCTION memory.person_export(p_sub text) RETURNS jsonb
@@ -427,6 +661,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
                                FROM memory.entry e WHERE e.sub = p_sub), '[]'::jsonb),
         'suggestions', coalesce((SELECT jsonb_agg(to_jsonb(g) - 'sub' ORDER BY g.created_at)
                                    FROM memory.suggestion g WHERE g.sub = p_sub), '[]'::jsonb),
+        'contributions', coalesce((SELECT jsonb_agg(jsonb_build_object(
+                                       'kind', o.kind, 'text', o.text, 'teams', to_jsonb(o.teams),
+                                       'created_at', o.created_at) ORDER BY o.created_at, o.id)
+                                     FROM memory.observation o WHERE o.sub = p_sub), '[]'::jsonb),
         'editor_of', coalesce((SELECT jsonb_agg(t.team ORDER BY t.team)
                                  FROM memory.team_editor t WHERE t.sub = p_sub), '[]'::jsonb),
         'written', coalesce((SELECT jsonb_agg(jsonb_build_object(
@@ -442,7 +680,8 @@ $$;
 -- teams she edits and what she wrote for others. For the export she makes herself.
 CREATE FUNCTION memory.my_part() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT jsonb_build_object('editor_of', p -> 'editor_of', 'written', p -> 'written')
+    SELECT jsonb_build_object('editor_of', p -> 'editor_of', 'written', p -> 'written',
+                              'contributions', p -> 'contributions')
       FROM memory.person_export(memory.current_sub()) AS p
 $$;
 
@@ -457,6 +696,7 @@ BEGIN
     DELETE FROM memory.person_setting s WHERE s.sub = p_sub;
     DELETE FROM memory.request r WHERE r.sub = p_sub;
     DELETE FROM memory.suggestion g WHERE g.sub = p_sub;
+    DELETE FROM memory.observation o WHERE o.sub = p_sub;
     DELETE FROM memory.team_editor t WHERE t.sub = p_sub;
     -- What she wrote for others belongs to the company; her name goes.
     UPDATE memory.shared_version v SET author = nullif(v.author, p_sub),
@@ -468,8 +708,13 @@ $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA memory FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text), memory.entry_guard(), memory.my_part(),
-                          memory.note_erasure(), memory.erased_since(timestamptz), memory.sweep()
+                          memory.note_erasure(), memory.erased_since(timestamptz), memory.sweep(),
+                          memory.gather_note(uuid, uuid, text, text, text, boolean)
     TO memory_person;
+GRANT EXECUTE ON FUNCTION memory.gather_open(text[]),
+                          memory.gather_ready(uuid, text[], integer, integer),
+                          memory.gather_hand_on(uuid, text[], integer, integer, text, boolean)
+    TO memory_gather;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text)
     TO memory_editor;

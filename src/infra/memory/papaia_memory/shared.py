@@ -54,7 +54,10 @@ def _etag(row: dict[str, Any]) -> str:
 def _entry(row: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(row["entry_id"]), "etag": _etag(row), "version": row["version"],
             "text": row["text"], "kind": row["kind"], "binding": row["binding"],
-            "data_class": row["data_class"], "changed_at": _time(row["created_at"])}
+            "data_class": row["data_class"], "changed_at": _time(row["created_at"]),
+            # Came about by itself; ends on that day unless an editor saves it.
+            "gathered": row["source"] == "gathered",
+            "expires": row["valid_until"].strftime("%Y-%m-%d") if row["valid_until"] else None}
 
 
 def _suggestion(row: dict[str, Any], me: str) -> dict[str, Any]:
@@ -370,7 +373,7 @@ class Shared:
             if first:
                 return self._again(first)
             row = self._waiting(cur, team, suggestion)
-            if row["source"] == "member":
+            if row["source"] in ("member", "gathered"):
                 values = {**row, **changed}
                 self._consistent(values)
                 return self._write(cur, call, operation, "shared_accept", team, values, None)

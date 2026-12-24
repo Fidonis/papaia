@@ -55,6 +55,7 @@ services:
     secrets:
       - memory_person_password
       - memory_editor_password
+      - memory_gather_password
       - memory_audit_password
       - memory_gateway_key
     volumes:
@@ -105,6 +106,7 @@ services:
       - memory_owner_password
       - memory_person_password
       - memory_editor_password
+      - memory_gather_password
       - memory_lifecycle_password
       - memory_audit_password
     read_only: true
@@ -152,6 +154,8 @@ secrets:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_person_password
   memory_editor_password:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_editor_password
+  memory_gather_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_gather_password
   memory_lifecycle_password:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_lifecycle_password
   memory_audit_password:

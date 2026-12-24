@@ -38,6 +38,18 @@ OVERLAY = "overlay/platform/memory.yaml"
 # persons write in their conversations, so an operator switches it on deliberately
 # (docs/memory.md, "Before you switch learning on").
 SWITCHES = {"company": True, "teams": True, "personal": True, "learning": False}
+# Knowledge of the company and of teams that comes about from what several persons say
+# (docs/memory.md): name -> (what a new installation has, what it takes). It counts only
+# while learning is on.
+GATHER: dict[str, tuple[str | int, tuple[str, ...] | range]] = {
+    "gather_company": ("review", ("off", "review", "auto")),
+    "gather_teams": ("review", ("off", "review", "auto")),
+    "gather_min_company": (3, range(2, 101)),
+    "gather_min_team": (2, range(2, 101)),
+    "gather_consent": ("opt_out", ("opt_out", "opt_in")),
+}
+DEFAULTS: dict[str, bool | str | int] = {
+    **SWITCHES, **{name: default for name, (default, _) in GATHER.items()}}
 GROUPS_CLAIM = "memory_groups"
 SECRETS_DIR = Path(MODULE_DIR) / "secrets"
 GATEWAY_DIR = Path(MODULE_DIR) / "gateway"
@@ -54,10 +66,10 @@ INSIDE_TOOLS = {"file_search": "professional_secret"}
 # LibreChat writes its whole configuration to its log when it starts, so the file names a
 # variable and the override of the service (render_core) carries the value.
 CHAT_KEY_VAR = "PAPAIA_MEMORY_CHAT_KEY"
-# The passwords of the database owner and of the four service roles, and the gateway's key.
+# The passwords of the database owner and of the five service roles, and the gateway's key.
 FILE_SECRETS = (
     *(SECRETS_DIR / f"memory_{role}_password"
-      for role in ("owner", "person", "editor", "lifecycle", "audit")),
+      for role in ("owner", "person", "editor", "gather", "lifecycle", "audit")),
     GATEWAY_KEY,
     CHAT_KEY,
 )
@@ -96,21 +108,49 @@ def groups_mapper(*, access: bool) -> dict:
     }
 
 
-def stored_switches(config_dir: Path) -> dict[str, bool]:
+def fits(name: str, value: object) -> bool:
+    if name in SWITCHES:
+        return isinstance(value, bool)
+    if name not in GATHER or isinstance(value, bool):
+        return False
+    return value in GATHER[name][1]
+
+
+def parse(name: str, text: str) -> bool | str | int:
+    """The value an operator typed; ValueError names what the setting takes."""
+    if name in SWITCHES:
+        if text not in ("on", "off"):
+            raise ValueError("the value must be on or off")
+        return text == "on"
+    takes = GATHER[name][1]
+    value: str | int = int(text) if isinstance(takes, range) and text.isascii() \
+        and text.isdigit() else text
+    if not fits(name, value):
+        raise ValueError(f"the value must be a number from {takes[0]} to {takes[-1]}"
+                         if isinstance(takes, range) else f"the value must be {', '.join(takes)}")
+    return value
+
+
+def shown(value: object) -> str:
+    return ("on" if value else "off") if isinstance(value, bool) else str(value)
+
+
+def stored_switches(config_dir: Path) -> dict[str, bool | str | int]:
     """The switches in effect. A file that cannot be read is an error, never a default: a
     memory the operator switched off must not come back by a typo."""
     path = config_dir / OVERLAY
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return dict(SWITCHES)
+        return dict(DEFAULTS)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise MemoryProfileError(f"{OVERLAY}: cannot be read ({type(exc).__name__})") from None
-    if not isinstance(data, dict) or not set(data) <= set(SWITCHES) or not all(
-        isinstance(value, bool) for value in data.values()
+    if not isinstance(data, dict) or not set(data) <= set(DEFAULTS) or not all(
+        fits(name, value) for name, value in data.items()
     ):
-        raise MemoryProfileError(f"{OVERLAY}: takes only {', '.join(SWITCHES)}, each true or false")
-    return {**SWITCHES, **data}
+        raise MemoryProfileError(
+            f"{OVERLAY}: a key or value is not known; the keys are {', '.join(DEFAULTS)}")
+    return {**DEFAULTS, **data}
 
 
 def write_settings(config_dir: Path, *, four_eyes: bool) -> None:

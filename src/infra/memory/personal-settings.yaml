@@ -38,6 +38,10 @@ personal_settings:
             - {value: chat, title: {de: "Chat", en: "Chat"}}
             - {value: work, title: {de: "Arbeitsplatz", en: "Workplace"}}
           title: {de: "Hier nicht verwenden", en: "Do not use here"}
+        - key: contribute
+          type: boolean
+          default: true
+          title: {de: "Zum Wissen der Firma und meiner Teams beitragen", en: "Add to what the company and my teams know"}
     - id: memory
       kind: collection
       role: memory
@@ -118,3 +122,29 @@ personal_settings:
       empty_hint:
         de: "Keine offenen Vorschläge."
         en: "No open suggestions."
+    # What she said about the company or a team, while it waits for other persons to say the
+    # same. Nobody else sees it; deleting it takes it back.
+    - id: contributions
+      kind: collection
+      title: {de: "Meine Beiträge", en: "My contributions"}
+      description:
+        de: "Was Sie über die Firma oder ein Team gesagt haben. Niemand sieht es, bis mehrere Personen dasselbe sagen. Dann wird es ohne Namen weitergegeben und hier gelöscht."
+        en: "What you said about the company or a team. Nobody sees it until several people say the same. Then it is passed on without names and deleted here."
+      data_class: personal
+      item:
+        fields:
+          - key: text
+            type: multiline_text
+            max_length: 500
+            content: true
+            editable: false
+            title: {de: "Aussage", en: "Statement"}
+          - key: expires
+            type: date
+            editable: false
+            title: {de: "Wird gelöscht am", en: "Deleted on"}
+      operations: [delete]
+      delete_all: true
+      empty_hint:
+        de: "Nichts wartet."
+        en: "Nothing is waiting."

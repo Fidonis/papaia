@@ -52,7 +52,7 @@ def _mode(path: Path) -> int:
 def test_the_secrets_are_made_once_and_differ(tmp_path):
     memory_profile.ensure_files(tmp_path, ON)
     first = {rel: (tmp_path / rel).read_text() for rel in memory_profile.FILE_SECRETS}
-    assert len(set(first.values())) == len(first) == 7
+    assert len(set(first.values())) == len(first) == 8
     assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in first.values())
     assert _mode(tmp_path / memory_profile.SECRETS_DIR) == 0o700
     assert _mode(tmp_path / memory_profile.GATEWAY_DIR) == 0o700
@@ -95,12 +95,39 @@ def _settings(config: Path) -> dict:
 def test_the_switches_reach_the_service_in_the_form_it_reads(tmp_path):
     memory_profile.ensure_files(tmp_path, ON, four_eyes=False)
     service = SettingsFile(tmp_path / memory_profile.SETTINGS_FILE)
-    assert service() == Settings(True, True, True, False, False)
+    gather = {"gather_company": "review", "gather_teams": "review", "gather_consent": "opt_out"}
+    assert service() == Settings(True, True, True, False, False, **gather)
     overlay = tmp_path / memory_profile.OVERLAY
     overlay.parent.mkdir(parents=True)
-    overlay.write_text("learning: true\nteams: false\n")
+    overlay.write_text("learning: true\nteams: false\ngather_company: auto\ngather_min_team: 4\n")
     memory_profile.write_settings(tmp_path, four_eyes=True)
-    assert service() == Settings(True, False, True, True, True)
+    assert service() == Settings(True, False, True, True, True, **{
+        **gather, "gather_company": "auto", "gather_min_team": 4})
+
+
+@pytest.mark.parametrize(("name", "text", "value"), [
+    ("learning", "on", True), ("gather_teams", "auto", "auto"), ("gather_min_team", "5", 5),
+    ("gather_consent", "opt_in", "opt_in"), ("gather_teams", "off", "off"),
+    ("learning", "auto", None), ("gather_teams", "on", None), ("gather_min_team", "1", None),
+    ("gather_min_company", "101", None), ("gather_min_company", "\u00b2", None),
+])
+def test_a_setting_takes_only_its_own_values(name, text, value):
+    if value is None:
+        with pytest.raises(ValueError, match="the value must be"):
+            memory_profile.parse(name, text)
+    else:
+        assert memory_profile.parse(name, text) == value
+
+
+@pytest.mark.parametrize("line", [
+    "gather_min_team: 1", "gather_min_team: true", "gather_teams: on", "gather_teams: maybe",
+    "gather_consent: all"])
+def test_a_wrong_value_in_the_file_is_an_error_and_never_a_default(tmp_path, line):
+    path = tmp_path / memory_profile.OVERLAY
+    path.parent.mkdir(parents=True)
+    path.write_text(line + "\n")
+    with pytest.raises(memory_profile.MemoryProfileError):
+        memory_profile.stored_switches(tmp_path)
 
 
 @pytest.mark.parametrize("content", ["learning: maybe", "learn: false", "- learning", "a: [", "5"])
@@ -190,7 +217,9 @@ def test_a_switch_set_by_the_operator_reaches_the_service_and_the_audit(tmp_path
     assert (outcome.changed, outcome.at_once) == (True, True) and service().learning is True
     assert settings.set_value(tmp_path, REPO, "memory.learning", "on").changed is False
     assert settings.show(tmp_path)["memory"] == {
-        "installed": True, "company": "on", "teams": "on", "personal": "on", "learning": "on"}
+        "installed": True, "company": "on", "teams": "on", "personal": "on", "learning": "on",
+        "gather_company": "review", "gather_teams": "review", "gather_min_company": "3",
+        "gather_min_team": "2", "gather_consent": "opt_out"}
     with pytest.raises(settings.SettingsError):
         settings.set_value(tmp_path, REPO, "memory.learning", "perhaps")
     assert settings.unset(tmp_path, REPO, "memory.learning").changed and not service().learning

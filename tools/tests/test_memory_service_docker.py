@@ -75,6 +75,19 @@ class H(http.server.BaseHTTPRequestHandler):
             text = json.loads(user)["merksatz"]
             found = next((v for k, v in script["topics"].items() if k in text), "ok")
             answer = {"category": found}
+        elif name == "about_us":
+            given = user.split("NACHRICHT (JSON)\n", 1)[1]
+            message = json.loads(given.split("\n\nWrite the text")[0])
+            answer = {"items": script["about_us"].get(message, [])}
+            listed = user.split("\n\nNACHRICHT", 1)[0].splitlines()[1:]
+            known = [line.split(". ", 1)[1] for line in listed if ". " in line]
+            for item in answer["items"]:
+                like = item.pop("like", None)
+                if like in known: item["number"] = known.index(like) + 1
+                elif item["relation"] != "new": item.update(relation="new", number=None)
+        elif name == "common":
+            said = json.loads(user.split("\n", 1)[1])
+            answer = {"text": script["common"] if script["common"] is not None else said[0]}
         else: answer = {"items": script["items"]}
         self.send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
 http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
@@ -127,10 +140,12 @@ class Service:
         _docker("exec", "-i", "-u", "0", f"{PROJECT}-stub", "sh", "-c", command,
                 stdin=content or "")
 
-    def switch(self, **values: bool) -> None:
+    def switch(self, **values: Any) -> None:
         self._put("run/settings.json", {"format": "papaia.memory-settings/1", **{
             "company": True, "teams": True, "personal": True, "learning": True,
-            "four_eyes": False, **values}})
+            "four_eyes": False, "gather_company": "off", "gather_teams": "off",
+            "gather_min_company": 3, "gather_min_team": 2, "gather_consent": "opt_out",
+            **values}})
 
     def groups(self, rows: list[tuple[str, str, bool]]) -> None:
         self._put("platform/groups.json", {"format": "papaia.platform-groups/1", "groups": [
@@ -141,10 +156,14 @@ class Service:
         self._put("stub/groups_of", {k.replace("_", "-"): v for k, v in groups_of.items()})
 
     def model(self, items: list[dict[str, Any]] | None = None, down: bool = False,
-              delay: float = 0, **topics: str) -> None:
+              delay: float = 0, about_us: dict[str, list[dict[str, Any]]] | None = None,
+              common: str | None = None, **topics: str) -> None:
+        said = {m: [{"level": "company", "relation": "new", "number": None, "kind": "fact",
+                     "person": False, **i} for i in items] for m, items in (about_us or {}).items()}
         full = [{"action": "add", "replaces": None, "kind": "fact", "explicit": False, **i}
                 for i in items or []]
-        self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay})
+        self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay,
+                                  "about_us": said, "common": common})
 
     def asked(self, kind: str) -> list[str]:
         lines = _docker("logs", f"{PROJECT}-stub").splitlines()
@@ -232,7 +251,7 @@ def stack(tmp_path_factory) -> Iterator[Service]:
     realm = Realm(folder)
     secrets = folder / "secrets"
     secrets.mkdir()
-    for role in ("owner", "person", "editor", "lifecycle", "audit"):
+    for role in ("owner", "person", "editor", "gather", "lifecycle", "audit"):
         (secrets / f"memory_{role}_password").write_text(uuid.uuid4().hex)
     (secrets / "memory_gateway_key").write_text(GATEWAY)
     port = live_names.port("PAPAIA_MEMORY_SERVICE_TEST_PORT")
@@ -297,7 +316,8 @@ def stack(tmp_path_factory) -> Iterator[Service]:
 @pytest.fixture
 def service(stack) -> Service:
     stack.sql("TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
-              "memory.suggestion, memory.team_editor, memory.request, memory.erasure, "
+              "memory.suggestion, memory.team_editor, memory.candidate, memory.observation, "
+              "memory.request, memory.erasure, "
               "memory.audit_outbox")
     stack.switch()
     stack.groups(GROUPS)
