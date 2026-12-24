@@ -329,9 +329,10 @@ def test_a_prepared_text_with_a_few_words_changed_is_a_copy(world):
     again = {"text": TOLD, "relation": "same", "like": TOLD}
     says = {"Unsere vertraulichen Akten liegen immer nur in der Brandolin Cloud, nirgends sonst.":
             {"text": TOLD},
-            "Alle vertraulichen Akten liegen bei uns nur in der Brandolin Cloud und nirgends sonst.":
+            "Alle vertraulichen Akten liegen bei uns nur in der Brandolin Cloud, nirgends sonst.":
             again,
-            "Vertrauliche Akten liegen immer in der Brandolin Cloud, bei uns nirgends sonst.": again}
+            "Vertrauliche Akten liegen immer in der Brandolin Cloud, bei uns nirgends sonst.":
+            again}
     service = world(says, gather_company="auto")  # noqa: F811
     for sub, message in zip((ANNA, BEN, CARLA), says, strict=True):
         tell(service, message, sub)

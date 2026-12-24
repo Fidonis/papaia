@@ -109,7 +109,8 @@ class Gather:
                 with self._people.person(sub, teams=teams) as cur:
                     if not allowed(cur):
                         return
-                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s, %s, %s) AS id",
+                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                                "AS id",
                                 (met if relation == "same" else None,
                                  met if relation == "contradicts" else None, said.level,
                                  said.kind, text, relation == "contradicts",
