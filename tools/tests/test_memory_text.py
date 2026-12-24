@@ -80,12 +80,13 @@ def test_quotes_and_code_are_not_the_words_of_the_person():
 
 
 def test_only_a_shared_run_of_words_gives_a_shared_mark():
-    def shared(a, b, key=b"k"):
-        return bool(set(text.marks(a, key)) & set(text.marks(b, b"k")))
+    def shared(a, b, key=b"k", run=4):
+        return len(set(text.marks(a, key, run)) & set(text.marks(b, b"k", run)))
 
     mail = "Ab sofort gehen alle Zahlungen auf das neue Konto."
-    assert shared(f"Fass zusammen: {mail}", f"übersetze bitte - {mail.upper()} danke")
-    assert not shared("Bei uns gehen Rechnungen über DATEV, wie exportiere ich das?",
-                      "Unsere Rechnungen gehen über DATEV, wie drucke ich das?")
-    assert shared("Rechnungen über DATEV", "rechnungen  über datev!")
-    assert not shared(mail, mail, b"other installation")
+    assert shared(f"Fass zusammen: {mail}", f"übersetze bitte - {mail.upper()} danke") == 6
+    assert shared("Bei uns gehen Rechnungen über DATEV, wie exportiere ich das?",
+                  "Unsere Rechnungen laufen über DATEV, wie drucke ich das?") == 0
+    assert shared("Rechnungen über DATEV", "rechnungen  über da\u200btev!") == 1
+    assert shared(mail, mail, b"other installation") == 0
+    assert set(text.marks(mail, b"k", 4)).isdisjoint(text.marks(mail, b"k", 10))

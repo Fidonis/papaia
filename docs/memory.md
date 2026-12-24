@@ -53,14 +53,18 @@ learning, and no conversation is stored for it.
    sentences that name a person, every topic of the list above, and whatever loosens or
    redirects a protection (credentials, approvals, accounts for payments).
 2. A second question compares the sentence with the entries and with what already waits. It
-   waits as a candidate, with what each person said. Nobody but she sees it: no page, no
-   editor, no other person.
+   waits as a candidate, with what each person said. No page shows it to anybody but her.
 3. Once enough different persons said the same, a model writes one sentence with only what
-   all of them said. For a team it goes to the innermost group that enough of them share.
-   Who only passes on the same text as somebody else is not counted.
-4. The sentence is handed on, and what the persons said is deleted. No row and no audit entry
-   tells who they were. What was handed on, or refused, does not come back for 90 days. What
-   does not find enough persons ends after 30 days.
+   all of them said; with more than enough, one odd statement may be left out. For a team it
+   goes to the innermost group that enough of them share. Who passes on the same text as
+   somebody before her is not counted: ten words in a row, or half of a shorter message. A
+   text that somebody rewords is her own to the platform.
+4. The sentence is compared with the entries once more and handed on, and what the persons
+   said is deleted. No row and no audit entry tells who they were; the row in the audit log
+   follows within the hour, and the entry names the day alone. What was handed on, or
+   refused, does not come back for 90 days. What does not find enough persons ends after 30
+   days, and within a minute when the gathering or learning is switched off, or when the
+   installation changes to `opt_in` and the person never agreed.
 
 | Setting | Values | New installation |
 |---|---|---|
@@ -70,13 +74,18 @@ learning, and no conversation is stored for it.
 
 With `auto` a sentence reaches every conversation of the company or the team without anybody
 having read it. So only a plain fact counts at once, as `confidential` and never binding, at
-most 30 per scope, and it ends after 90 days unless an editor saves it. A rule, a sentence
+most 30 per scope and in a quarter of its room, and it ends after 90 days unless an editor saves it. A rule, a sentence
 somebody contradicted, and everything while a second person is needed (`approvals.four_eyes`)
 still go to the editors. What `auto` cannot rule out: enough persons who agree on something
 wrong, or who plant it together in words of their own.
 
-In a small team an editor may guess who said something. Raise the number there, or switch the
-teams off.
+Two things a small number tells. An editor may guess who said something in a small team. And
+a statement leaves a person's own list when it is handed on: with two persons needed, the
+second one learns that somebody else in the team said the same. Raise the number where that
+matters, or switch the teams off.
+
+`memory.gather_min_team` counts for every group, also for one that holds everybody. Mark such
+a group as technical, or two persons speak for all.
 
 Each person sees what waits from her in Mein Bereich, takes back single sentences, or steps
 out; then all of it is deleted at once. Stepping out, switching her memory or learning off and

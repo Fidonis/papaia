@@ -7,6 +7,8 @@ The service and the database are the real ones; what the model finds is written 
 from __future__ import annotations
 
 import json
+import threading
+import time
 import uuid
 
 import pytest
@@ -39,10 +41,10 @@ FIRST, SECOND, THIRD = SAYS
 
 @pytest.fixture
 def world(service):  # noqa: F811
-    def setup(says=None, common=TOLD, topics=None, **switches):
+    def setup(says=None, common=TOLD, topics=None, like=None, **switches):
         service.switch(**{"gather_company": "review", "gather_teams": "review", **switches})
         rows = {m: [i] if isinstance(i, dict) else i for m, i in (says or SAYS).items()}
-        service.model(about_us=rows, common=common, **(topics or {}))
+        service.model(about_us=rows, common=common, like=like, **(topics or {}))
         return service
     return setup
 
@@ -50,6 +52,16 @@ def world(service):  # noqa: F811
 def tell(service, message, sub):  # noqa: F811
     # A token of its own each time: the service keeps the groups behind a token for a while.
     return service.learn(message, sub, jti=str(uuid.uuid4()))
+
+
+def audited(service, action):  # noqa: F811
+    """The rows of the audit outbox, once the row of the action is there."""
+    for _ in range(40):
+        rows = service.sql("SELECT row FROM memory.audit_outbox")
+        if any(f'"operation": "{action}"' in row for row in rows):
+            return "\n".join(rows)
+        time.sleep(0.25)
+    raise AssertionError(f"no row for {action}")
 
 
 def scope(service, name="company"):  # noqa: F811
@@ -109,12 +121,12 @@ def test_the_editor_gets_what_all_said_and_nobody_who_said_it(world):
     assert all(mine(service, sub) == [] for sub in (ANNA, BEN, CARLA))
     assert TOLD not in service.context(DORA, "professional_secret")
     # Nothing in the store leads back: no row, no audit row, no operation.
+    rows = audited(service, "gather_suggest")
     dump = "\n".join(service.sql(
         "SELECT row_to_json(c) FROM memory.candidate c; SELECT row_to_json(o) FROM "
-        "memory.observation o; SELECT row_to_json(s) FROM memory.suggestion s; "
-        "SELECT row FROM memory.audit_outbox"))
-    assert "gather_suggest" in dump
-    assert not any(sub in dump for sub in (ANNA, BEN, CARLA))
+        "memory.observation o; SELECT row_to_json(s) FROM memory.suggestion s"))
+    assert not any(sub in dump + rows for sub in (ANNA, BEN, CARLA))
+    assert waiting["created_at"].endswith("T00:00:00Z")  # the day, not the moment
     accepted = service.shared("POST", f"/scopes/company/suggestions/{waiting['id']}/accept", {})
     assert accepted.status == 200, accepted.json
     assert TOLD in service.context(DORA, "professional_secret")
@@ -135,7 +147,8 @@ def test_the_same_text_passed_on_by_several_persons_counts_once(world):
     service = world(says)  # noqa: F811
     for sub, message in zip((ANNA, BEN, CARLA), says, strict=True):
         tell(service, message, sub)
-    assert (mine(service, ANNA), mine(service, BEN), mine(service, CARLA)) == ([TOLD], [], [])
+    # Her page looks the same as if she had been the first: it tells nothing about others.
+    assert all(mine(service, sub) == [TOLD] for sub in (ANNA, BEN, CARLA))
     assert scope(service)["suggestions"] == []
 
 
@@ -151,8 +164,7 @@ def test_by_itself_it_counts_at_once_and_ends_unless_an_editor_saves_it(world):
     [version] = service.shared("GET", f"/scopes/company/entries/{entry['id']}/history").json[
         "versions"]
     assert version["author"] is None
-    assert not any(sub in "".join(service.sql("SELECT row FROM memory.audit_outbox"))
-                   for sub in (ANNA, BEN, CARLA))
+    assert not any(sub in audited(service, "gather_entry") for sub in (ANNA, BEN, CARLA))
     saved = service.shared("POST", f"/scopes/company/entries/{entry['id']}/update", {},
                            etag=entry["etag"]).json["entry"]
     assert (saved["gathered"], saved["expires"]) == (False, None)
@@ -281,12 +293,156 @@ def test_a_refused_statement_does_not_come_back(world):
     assert scope(service)["suggestions"] == []
 
 
-def test_when_they_did_not_say_the_same_after_all_it_is_dropped(world):
+def test_without_a_common_sentence_nothing_is_handed_on(world):
     service = world(common="")  # noqa: F811
     for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
         tell(service, message, sub)
     assert scope(service)["suggestions"] == []
+    assert mine(service, ANNA) == [TOLD]
+
+
+def test_one_odd_voice_does_not_hold_up_the_others(world):
+    odd = "Unsere Firma mag DATEV, sagt mein Hund."
+    service = world({**SAYS, odd: {"text": "Seltsames über DATEV.", "relation": "same",  # noqa: F811
+                                   "like": TOLD}},
+                    common={"odd": "Seltsames über DATEV.", "text": TOLD})
+    tell(service, FIRST, ANNA)
+    tell(service, odd, DORA)
+    tell(service, SECOND, BEN)
+    assert scope(service)["suggestions"] == []
+    tell(service, THIRD, CARLA)
+    assert [s["text"] for s in scope(service)["suggestions"]] == [TOLD]
+
+
+def test_marks_nobody_sees_do_not_make_a_text_another_one(world):
+    mail = "Rechnungen gehen bei uns ab sofort immer über das neue Portal"
+    again = {"text": TOLD, "relation": "same", "like": TOLD}
+    says = {mail: {"text": TOLD},
+            mail.replace("sofort", "so\u200bfort"): again,
+            mail.replace("Portal", "Por\u00adtal"): again}
+    service = world(says, gather_company="auto")  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), says, strict=True):
+        tell(service, message, sub)
+    found = scope(service)
+    assert found["entries"] == found["suggestions"] == []
+
+
+def test_a_short_text_passed_on_is_still_a_copy(world):
+    says = {f"{start} Unser Portal heißt jetzt Neu.":
+            {"text": TOLD, **({"relation": "same", "like": TOLD} if n else {})}
+            for n, start in enumerate(("Übersetze:", "Kürze bitte:", "Prüfe das:"))}
+    service = world(says, gather_company="auto")  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), says, strict=True):
+        tell(service, message, sub)
+    assert scope(service)["entries"] == []
+
+
+def test_a_statement_on_the_other_level_does_not_hold_it_up(world):
+    first = "Unser Team nutzt DATEV."
+    service = world({first: {"text": TOLD, "level": "team"}, **SAYS})  # noqa: F811
+    service.members(dora_0004=["/Other"])
+    tell(service, first, DORA)
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    assert [s["text"] for s in scope(service)["suggestions"]] == [TOLD]
+
+
+def test_who_never_agreed_stops_counting_when_the_installation_asks_first(world):
+    service = world()  # noqa: F811
+    tell(service, FIRST, ANNA)
+    tell(service, SECOND, BEN)
+    service = world(gather_consent="opt_in")
+    settings(service, CARLA, contribute=True)
+    tell(service, THIRD, CARLA)
+    assert scope(service)["suggestions"] == []
+    for _ in range(20):
+        if not mine(service, ANNA) and not mine(service, BEN):
+            break
+        time.sleep(0.25)
+    assert (mine(service, ANNA), mine(service, BEN), mine(service, CARLA)) == (
+        [], [], [SAYS[THIRD]["text"]])
+
+
+def test_what_waited_is_gone_after_the_gathering_was_off(world):
+    service = world()  # noqa: F811
+    tell(service, FIRST, ANNA)
+    world(learning=False)
+    time.sleep(1.5)
+    assert service.sql("SELECT count(*) FROM memory.observation") == ["0"]
     assert service.sql("SELECT count(*) FROM memory.candidate") == ["0"]
+
+
+def test_an_entry_written_in_the_meantime_is_not_contradicted_by_itself(world):
+    against = "DATEV wird nicht mehr verwendet."
+    service = world(gather_company="auto", like={TOLD: ["contradicts", against]})  # noqa: F811
+    tell(service, FIRST, ANNA)
+    tell(service, SECOND, BEN)
+    service.rule("company", against, kind="fact")
+    tell(service, THIRD, CARLA)
+    found = scope(service)
+    assert [e["text"] for e in found["entries"]] == [against]
+    assert [s["text"] for s in found["suggestions"]] == [TOLD]
+
+
+def _long(number):
+    return f"Satz {number} über uns " + "x" * 480
+
+
+def test_what_comes_by_itself_leaves_room_for_the_editors(world):
+    says = {f"Wir {n} {'abc'[k]} {'pqr'[k] * 9}": {"text": _long(n), **(
+        {"relation": "same", "like": _long(n)} if k else {})} for n in range(4) for k in range(3)}
+    service = world(says, common=None, gather_company="auto")  # noqa: F811
+    for n, message in enumerate(says):
+        tell(service, message, (ANNA, BEN, CARLA)[n % 3])
+    found = scope(service)
+    assert (len(found["entries"]), len(found["suggestions"])) == (3, 1)
+
+
+@pytest.mark.parametrize("how", ["contribute", "learning"])
+def test_stepping_out_wins_against_a_message_that_is_being_learned(world, how):
+    """She steps out while her statement waits for its turn to be written."""
+    service = world()  # noqa: F811
+    tell(service, FIRST, ANNA)
+    lock = "SELECT pg_advisory_xact_lock(hashtextextended('memory.gather', 0))"
+    holder = threading.Thread(target=service.sql, args=(
+        f"BEGIN; {lock}; SELECT pg_sleep(3); COMMIT;",))
+    holder.start()
+    time.sleep(0.7)
+    learner = threading.Thread(target=tell, args=(service, SECOND, BEN))
+    learner.start()
+    time.sleep(1)
+    settings(service, BEN, **{how: "off" if how == "learning" else False})
+    holder.join()
+    learner.join()
+    assert mine(service, BEN) == []
+
+
+def test_only_the_statements_the_sentence_was_written_from_hand_it_on(world):
+    """Somebody takes hers back, and another person joins, while the model writes."""
+    service = world()  # noqa: F811
+    tell(service, FIRST, ANNA)
+    tell(service, SECOND, BEN)
+    [candidate] = service.sql("SELECT id FROM memory.candidate")
+    ids = service.sql("SELECT id FROM memory.observation ORDER BY sub")
+    settings(service, BEN, contribute=False)
+    tell(service, THIRD, CARLA)
+
+    def hand_on(said, team="NULL"):
+        array = "ARRAY[" + ",".join(f"'{i}'" for i in said) + "]::uuid[]"
+        return service.sql(f"SET ROLE memory_gather; SELECT memory.gather_hand_on('{candidate}', "
+                           f"{array}, {team}, 2, 2, true, 'Satz', true)")[-1]
+
+    assert hand_on(ids) == "f"  # one of them is gone
+    now = service.sql("SELECT id FROM memory.observation ORDER BY sub")
+    assert hand_on(now, f"'{SALES}'") == "f"  # not for a team when it is the company's
+    assert hand_on([now[0], now[0]]) == "f" and hand_on(now[:1]) == "f"
+    assert hand_on(now) == "t"
+
+
+def test_the_log_does_not_say_whose_message_made_it(world):
+    service = world()  # noqa: F811
+    lines = [tell(service, m, s) for s, m in zip((ANNA, BEN, CARLA), SAYS, strict=True)]
+    assert not any("noted" in line or "hand" in line for line in lines)
 
 
 @pytest.mark.parametrize("switches", [
@@ -320,6 +476,8 @@ def test_the_roles_reach_no_more_than_they_need(world):
         ("memory_person", "SELECT memory.gather_open('{}')"),
         ("memory_editor", "SELECT id FROM memory.observation"),
         ("memory_editor", "SELECT memory.gather_open('{}')"),
+        ("memory_gather", "SELECT memory.takes_part('x', true)"),
+        ("memory_gather", "SELECT * FROM memory.gather_counts(gen_random_uuid(), true)"),
     ):
         with pytest.raises(AssertionError, match="permission denied"):
             service.sql(f"SET ROLE {role}; SELECT set_config('memory.sub', '{ANNA}', false); "

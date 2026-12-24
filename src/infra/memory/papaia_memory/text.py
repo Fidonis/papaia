@@ -73,14 +73,16 @@ def own_words(message: str) -> str:
                      if x.strip() and not x.lstrip().startswith(">")).strip()
 
 
-def marks(own: str, key: bytes) -> list[int]:
-    """Numbers for every six words in a row (a shorter message: for all of it). Two messages
-    that share one were copied from the same text. They are made with a key of the
-    installation, so they say nothing about the words to whoever reads the store."""
-    words = re.findall(r"\w+", unicodedata.normalize("NFKC", own).casefold())
-    runs = {" ".join(words[i:i + 6]) for i in range(max(1, len(words) - 5))}
-    return sorted(int.from_bytes(hmac.digest(key, run.encode(), "sha256")[:8], "big", signed=True)
-                  for run in runs)[:1000]
+def marks(own: str, key: bytes, run: int) -> list[int]:
+    """Numbers for every `run` words in a row (a shorter message: for all of it), to tell
+    whether two messages were copied from the same text (schema.sql, gather_note). They are
+    made with a key of the installation, so they say nothing about the words to whoever reads
+    the store. Characters nobody sees do not make a text another one."""
+    shown = "".join(c for c in unicodedata.normalize("NFKC", own) if c.isspace() or visible(c))
+    words = re.findall(r"\w+", shown.casefold())
+    runs = {" ".join(words[i:i + run]) for i in range(max(1, len(words) - run + 1))}
+    return sorted(int.from_bytes(hmac.digest(key, f"{run}:{r}".encode(), "sha256")[:8], "big",
+                                 signed=True) for r in runs)[:1000]
 
 
 def asks_to_keep(own: str) -> bool:

@@ -326,20 +326,19 @@ class Memory:
                 counts["refused"] += 1
         return counts
 
-    def gather(self, request: Request, message: str, now: float,
-               handed_in: float) -> dict[str, int]:
-        """Takes up what the message says about the company or a team of the person."""
+    def gather(self, request: Request, message: str, handed_in: float) -> None:
+        """Takes up what the message says about the company or a team of the person. Says
+        nothing about it: a count in the log would lead from a new entry to who spoke."""
         own = own_words(message)
         if not self.may_learn(message) or not self._gather.wanted(own):
-            return {}
+            return
         sub, since = request.person.sub, datetime.fromtimestamp(handed_in, timezone.utc)
 
         def allowed(cur: Any) -> bool:
             return self._learns(cur, request.module, since) is not None \
                 and bool(self._settings(cur)["contribute"])
 
-        return self._gather.take_up(sub, [t.id for t in self.teams_of_request(request)], own,
-                                    now, allowed)
+        self._gather.take_up(sub, [t.id for t in self.teams_of_request(request)], own, allowed)
 
     def _learns(self, cur: Any, module: str, since: datetime) -> str | None:
         """How the person lets it learn now, or None. Holds back an erasure until the end of
@@ -571,6 +570,7 @@ class Memory:
         with self._pool.person(call.person.sub) as cur:
             operation, first = claim(cur, call)
             if not first and not state:
+                cur.execute("SELECT memory.hold_person()")
                 self._match(call, f'"{entry}-1"')
                 cur.execute("DELETE FROM memory.observation WHERE id = %s", (entry,))
                 if not cur.rowcount:
@@ -591,6 +591,8 @@ class Memory:
             count = first["deleted"] if first else 0
             if not first and not state:
                 self._match(call, _many(self._contributions(cur)))
+                # What still waits to be learned from an earlier message is dropped as well.
+                cur.execute("SELECT memory.note_erasure()")
                 cur.execute("DELETE FROM memory.observation")
                 count = cur.rowcount
                 self._end(cur, call, operation, "contribution_delete", "delete", None, count)
@@ -630,6 +632,7 @@ class Memory:
         with self._pool.person(call.person.sub) as cur:
             operation, first = claim(cur, call)
             if not first:
+                cur.execute("SELECT memory.hold_person()")
                 before = self._settings(cur)
                 self._match(call, _settings_etag(before))
                 # A no she saw and saved stays a no, also when the installation changes its

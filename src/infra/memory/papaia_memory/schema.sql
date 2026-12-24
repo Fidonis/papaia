@@ -7,8 +7,8 @@
 --                     service sets from a verified token (SET LOCAL). Without it, no row.
 --   memory_editor     the entries of the company and of the teams the transaction names
 --                     (memory.scopes); no right on the memory of any person.
---   memory_gather     what several persons say about the company or a team, through three
---                     functions only; none of them tells who said it.
+--   memory_gather     what several persons say about the company or a team, through a
+--                     few functions only; none of them tells who said it.
 --   memory_lifecycle  export and erasure of one named person, through two functions only.
 --   memory_audit      takes the audit rows to papaia-audit; they hold no text of an entry.
 -- No role reads the entries of several persons. The database owner is outside this
@@ -160,6 +160,12 @@ $$;
 CREATE FUNCTION memory.note_erasure() RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT memory.erasing(memory.current_sub())
+$$;
+-- Waits for what is learned from her just now, and holds back what comes next until this
+-- transaction ends: who steps out finds and takes along all of it.
+CREATE FUNCTION memory.hold_person() RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT pg_advisory_xact_lock(hashtextextended('memory.person:' || memory.current_sub(), 0))
 $$;
 -- Whether the person of the transaction erased her memory since then. An erasure waits
 -- until this transaction ends.
@@ -341,7 +347,9 @@ DECLARE
     v_chars bigint;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.shared:' || coalesce(NEW.team, '*'), 0));
-    NEW.created_at := clock_timestamp();
+    -- What came about by itself tells the day only: the time would lead to who spoke last.
+    NEW.created_at := CASE WHEN NEW.source = 'gathered'
+        THEN date_trunc('day', clock_timestamp()) ELSE clock_timestamp() END;
     SELECT * INTO v_last FROM memory.shared_version s
      WHERE s.entry_id = NEW.entry_id ORDER BY s.version DESC LIMIT 1;
     IF NEW.version <> coalesce(v_last.version, 0) + 1 OR coalesce(v_last.withdrawn, false)
@@ -373,7 +381,8 @@ CREATE FUNCTION memory.suggestion_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.suggestion', 0));
-    NEW.created_at := clock_timestamp();
+    NEW.created_at := CASE WHEN NEW.source = 'gathered'
+        THEN date_trunc('day', clock_timestamp()) ELSE clock_timestamp() END;
     -- Counted by source: ideas of many members never keep an editor from a change.
     IF (SELECT count(*) FROM memory.suggestion s
          WHERE s.sub = NEW.sub AND s.source = NEW.source) >= 20
@@ -456,6 +465,9 @@ CREATE TABLE memory.candidate (
     -- that a statement an editor refused does not come back at once.
     handed_on   text           CHECK (memory.valid_text(handed_on)),
     team        text           CHECK (team ~ '^[A-Za-z0-9-]{1,64}$'),
+    -- The entry or suggestion it became, until its audit row is written (gather_unaudited).
+    became      uuid,
+    direct      boolean,
     created_at  timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
     valid_until timestamptz(3) NOT NULL DEFAULT clock_timestamp() + interval '30 days'
 );
@@ -469,9 +481,13 @@ CREATE TABLE memory.observation (
     text        text           NOT NULL CHECK (memory.valid_text(text)),
     -- Her teams when she said it, the outermost first.
     teams       text[]         NOT NULL,
-    -- Keyed numbers of the message's runs of words (text.py): who only passes on the same
-    -- text as somebody else did not say it on her own. They go with the row.
+    -- Keyed numbers of the message's runs of four and of ten words (text.py). They go with
+    -- the row.
     marks       bigint[]       NOT NULL,
+    long_marks  bigint[]       NOT NULL,
+    -- She passed on the same text as somebody before her: kept like any other, so that her
+    -- page tells nobody what others said, but never counted.
+    copied      boolean        NOT NULL DEFAULT false,
     created_at  timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
     valid_until timestamptz(3) NOT NULL DEFAULT clock_timestamp() + interval '30 days',
     UNIQUE (candidate, sub)
@@ -499,17 +515,26 @@ CREATE POLICY own_observations ON memory.observation TO memory_person
 GRANT SELECT (id, sub, kind, text, created_at, valid_until), DELETE
     ON memory.observation TO memory_person;
 
+-- Whether a person takes part now; `p_default`: what counts for who did not choose.
+CREATE FUNCTION memory.takes_part(p_sub text, p_default boolean) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce((SELECT p.enabled AND p.learning <> 'off'
+                            AND coalesce(p.contribute, p_default)
+                       FROM memory.person_setting p WHERE p.sub = p_sub), p_default)
+$$;
+
 -- Takes up what the person of the transaction said. `p_candidate`: the one it repeats, or
 -- NULL for a new one; `p_against`: the one it contradicts. Returns the candidate, or NULL
 -- when there was nothing to take up or no room.
 CREATE FUNCTION memory.gather_note(p_candidate uuid, p_against uuid, p_level text, p_kind text,
-                                   p_text text, p_contested boolean,
-                                   p_marks bigint[]) RETURNS uuid
+                                   p_text text, p_contested boolean, p_marks bigint[],
+                                   p_long_marks bigint[]) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_sub   text := memory.current_sub();
-    v_teams text[] := memory.current_list('memory.teams');
-    v_id    uuid := p_candidate;
+    v_sub    text := memory.current_sub();
+    v_teams  text[] := memory.current_list('memory.teams');
+    v_id     uuid := p_candidate;
+    v_copied boolean := false;
 BEGIN
     IF v_sub IS NULL OR (p_level = 'team' AND cardinality(v_teams) = 0) THEN
         RETURN NULL;
@@ -519,16 +544,21 @@ BEGIN
         PERFORM 1 FROM memory.candidate c WHERE c.id = v_id AND c.handed_on IS NULL
            AND c.level = p_level AND (p_level = 'company' OR EXISTS (
                SELECT 1 FROM memory.observation o WHERE o.candidate = v_id AND o.teams && v_teams));
-        IF NOT FOUND OR EXISTS (SELECT 1 FROM memory.observation o WHERE o.candidate = v_id
-                                   AND o.sub <> v_sub AND o.marks && p_marks) THEN
+        IF NOT FOUND THEN
             RETURN NULL;
         END IF;
+        -- The same text: ten words in a row, or half of the runs of the shorter message.
+        v_copied := EXISTS (
+            SELECT 1 FROM memory.observation o WHERE o.candidate = v_id AND o.sub <> v_sub
+               AND (o.long_marks && p_long_marks
+                    OR 2 * (SELECT count(*) FROM unnest(o.marks) m WHERE m = ANY (p_marks))
+                       >= least(cardinality(o.marks), cardinality(p_marks))));
     END IF;
     IF p_against IS NOT NULL THEN
         UPDATE memory.candidate c SET contested = true
          WHERE c.id = p_against AND c.handed_on IS NULL;
     END IF;
-    IF (SELECT count(*) FROM memory.observation o WHERE o.sub = v_sub) >= 50 THEN
+    IF (SELECT count(*) FROM memory.observation o WHERE o.sub = v_sub) >= 30 THEN
         RETURN NULL;
     END IF;
     IF v_id IS NULL THEN
@@ -539,8 +569,8 @@ BEGIN
             RETURNING id INTO v_id;
     END IF;
     -- Said again by the same person, it counts once and lasts longer.
-    INSERT INTO memory.observation (candidate, sub, kind, text, teams, marks)
-        VALUES (v_id, v_sub, p_kind, p_text, v_teams, p_marks)
+    INSERT INTO memory.observation (candidate, sub, kind, text, teams, marks, long_marks, copied)
+        VALUES (v_id, v_sub, p_kind, p_text, v_teams, p_marks, p_long_marks, v_copied)
         ON CONFLICT (candidate, sub) DO UPDATE
             SET valid_until = excluded.valid_until, teams = excluded.teams;
     UPDATE memory.candidate c SET valid_until = clock_timestamp() + interval '30 days'
@@ -550,13 +580,15 @@ END
 $$;
 
 -- What waits or was handed on, for a person of these teams, without who said it. Only the
--- model that compares statements sees it.
+-- model that compares statements sees it. `speaker` numbers who said it first within this
+-- answer alone, so that one person cannot fill the list.
 CREATE FUNCTION memory.gather_open(p_teams text[])
-RETURNS TABLE (id uuid, level text, text text, handed_on boolean)
+RETURNS TABLE (id uuid, level text, text text, handed_on boolean, speaker bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT c.id, c.level, coalesce(c.handed_on, first.text), c.handed_on IS NOT NULL
+    SELECT c.id, c.level, coalesce(c.handed_on, first.text), c.handed_on IS NOT NULL,
+           CASE WHEN c.handed_on IS NULL THEN dense_rank() OVER (ORDER BY md5(first.sub)) END
       FROM memory.candidate c
-      LEFT JOIN LATERAL (SELECT o.text FROM memory.observation o
+      LEFT JOIN LATERAL (SELECT o.text, o.sub FROM memory.observation o
                           WHERE o.candidate = c.id AND o.valid_until > now()
                             AND (c.level = 'company' OR o.teams && p_teams)
                           ORDER BY o.created_at, o.id LIMIT 1) first ON true
@@ -565,18 +597,27 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
      ORDER BY c.created_at DESC, c.id
 $$;
 
--- Whether enough persons said it: the team it is for (NULL: the company), what each of
--- them said and in what kind. `p_teams`: the teams of the person who spoke last, the
--- outermost first; the innermost one that enough of them share takes it. Never below two.
+-- The statements of a candidate that count now: of persons who take part, not copied.
+CREATE FUNCTION memory.gather_counts(p_candidate uuid, p_default boolean)
+RETURNS SETOF memory.observation
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT o.* FROM memory.observation o
+     WHERE o.candidate = p_candidate AND o.valid_until > now() AND NOT o.copied
+       AND memory.takes_part(o.sub, p_default)
+$$;
+
+-- Whether enough persons said it: the team it is for (NULL: the company) and what each of
+-- them said, with the id of the statement. `p_teams`: the teams of the person who spoke
+-- last, the outermost first; the innermost one that enough of them share takes it. Never
+-- below two persons.
 CREATE FUNCTION memory.gather_ready(p_candidate uuid, p_teams text[], p_company integer,
-                                    p_team integer) RETURNS jsonb
+                                    p_team integer, p_default boolean) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_row  memory.candidate%ROWTYPE;
     v_team text;
     v_need integer;
     v_said jsonb;
-    v_rule boolean;
 BEGIN
     SELECT * INTO v_row FROM memory.candidate c WHERE c.id = p_candidate AND c.handed_on IS NULL;
     IF NOT FOUND THEN
@@ -585,74 +626,110 @@ BEGIN
     v_need := greatest(2, CASE WHEN v_row.level = 'company' THEN p_company ELSE p_team END);
     IF v_row.level = 'team' THEN
         SELECT t.team INTO v_team FROM unnest(p_teams) WITH ORDINALITY AS t (team, place)
-         WHERE (SELECT count(*) FROM memory.observation o WHERE o.candidate = p_candidate
-                   AND o.valid_until > now() AND t.team = ANY (o.teams)) >= v_need
+         WHERE (SELECT count(*) FROM memory.gather_counts(p_candidate, p_default) o
+                 WHERE t.team = ANY (o.teams)) >= v_need
          ORDER BY t.place DESC LIMIT 1;
         IF v_team IS NULL THEN
             RETURN NULL;
         END IF;
     END IF;
-    SELECT jsonb_agg(o.text ORDER BY o.text), bool_or(o.kind = 'rule') INTO v_said, v_rule
-      FROM memory.observation o WHERE o.candidate = p_candidate AND o.valid_until > now()
-       AND (v_team IS NULL OR v_team = ANY (o.teams));
+    SELECT jsonb_agg(jsonb_build_object('id', o.id, 'text', o.text) ORDER BY o.text, o.id)
+      INTO v_said FROM memory.gather_counts(p_candidate, p_default) o
+     WHERE v_team IS NULL OR v_team = ANY (o.teams);
     IF coalesce(jsonb_array_length(v_said), 0) < v_need THEN
         RETURN NULL;
     END IF;
-    RETURN jsonb_build_object('team', v_team, 'said', v_said, 'contested', v_row.contested,
-                              'kind', CASE WHEN v_rule THEN 'rule' ELSE 'fact' END);
+    RETURN jsonb_build_object('team', v_team, 'said', v_said, 'need', v_need);
 END
 $$;
 
--- Hands it on, as an entry (`p_direct`) or to the editors, and forgets who said it. Counts
--- again first: somebody may have taken her part back while the model was asked. An empty
--- text drops it. Returns {"id", "direct"} or NULL.
-CREATE FUNCTION memory.gather_hand_on(p_candidate uuid, p_teams text[], p_company integer,
-                                      p_team integer, p_text text, p_direct boolean)
-RETURNS jsonb
+-- Hands a sentence on, as an entry (`p_direct`) or to the editors, and forgets who said it.
+-- `p_said`: the statements it was written from. Every one of them still has to count, for
+-- this very team: somebody may have taken hers back while the model was asked. Returns
+-- whether it was handed on.
+CREATE FUNCTION memory.gather_hand_on(p_candidate uuid, p_said uuid[], p_team_id text,
+                                      p_company integer, p_team integer, p_default boolean,
+                                      p_text text, p_direct boolean) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_ready  jsonb;
-    v_scope  text;
+    v_row    memory.candidate%ROWTYPE;
+    v_need   integer;
+    v_count  integer;
+    v_rule   boolean;
     v_id     uuid;
     v_direct boolean := p_direct;
+    v_full   record;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
-    v_ready := memory.gather_ready(p_candidate, p_teams, p_company, p_team);
-    IF v_ready IS NULL THEN
-        RETURN NULL;
+    SELECT * INTO v_row FROM memory.candidate c WHERE c.id = p_candidate AND c.handed_on IS NULL;
+    IF NOT FOUND OR (v_row.level = 'company') <> (p_team_id IS NULL) THEN
+        RETURN false;
     END IF;
-    IF p_text IS NULL THEN
-        DELETE FROM memory.candidate c WHERE c.id = p_candidate;
-        RETURN NULL;
+    v_need := greatest(2, CASE WHEN v_row.level = 'company' THEN p_company ELSE p_team END);
+    -- Locked, so that nobody takes hers back between this count and the end.
+    PERFORM 1 FROM memory.observation o WHERE o.id = ANY (p_said) FOR UPDATE;
+    SELECT count(*), bool_or(o.kind = 'rule') INTO v_count, v_rule
+      FROM memory.gather_counts(p_candidate, p_default) o
+     WHERE o.id = ANY (p_said) AND (p_team_id IS NULL OR p_team_id = ANY (o.teams));
+    IF v_count < v_need OR v_count <> cardinality(p_said) THEN
+        RETURN false;
     END IF;
-    v_scope := v_ready ->> 'team';
-    -- By itself only a plain fact nobody contradicts, and never more than 30 per scope.
-    v_direct := v_direct AND v_ready ->> 'kind' = 'fact' AND NOT (v_ready ->> 'contested')::boolean
-        AND (SELECT count(*) FROM (SELECT DISTINCT ON (s.entry_id) s.source, s.withdrawn,
-                    s.valid_until FROM memory.shared_version s
-                    WHERE s.team IS NOT DISTINCT FROM v_scope
-                    ORDER BY s.entry_id, s.version DESC) e
-              WHERE e.source = 'gathered' AND NOT e.withdrawn AND e.valid_until > now()) < 30;
+    -- By itself only a plain fact nobody contradicts, and never more than 30 entries or a
+    -- quarter of the characters of the scope.
+    SELECT count(*) AS n, coalesce(sum(char_length(e.text)), 0) AS chars INTO v_full
+      FROM (SELECT DISTINCT ON (s.entry_id) s.source, s.withdrawn, s.valid_until, s.text
+              FROM memory.shared_version s WHERE s.team IS NOT DISTINCT FROM p_team_id
+             ORDER BY s.entry_id, s.version DESC) e
+     WHERE e.source = 'gathered' AND NOT e.withdrawn AND e.valid_until > now();
+    v_direct := v_direct AND NOT v_rule AND NOT v_row.contested AND v_full.n < 30
+        AND v_full.chars + char_length(p_text) <= CASE WHEN p_team_id IS NULL THEN 1500
+                                                       ELSE 750 END;
     IF v_direct THEN
         BEGIN
             INSERT INTO memory.shared_version (version, team, kind, text, data_class, source,
                                                valid_until)
-                VALUES (1, v_scope, 'fact', p_text, 'confidential', 'gathered',
-                        now() + interval '90 days') RETURNING entry_id INTO v_id;
+                VALUES (1, p_team_id, 'fact', p_text, 'confidential', 'gathered',
+                        date_trunc('day', now()) + interval '90 days') RETURNING entry_id INTO v_id;
         EXCEPTION WHEN SQLSTATE 'PM001' THEN
             v_direct := false;  -- full: an editor makes room
         END;
     END IF;
     IF NOT v_direct THEN
         INSERT INTO memory.suggestion (team, source, kind, text, data_class)
-            VALUES (v_scope, 'gathered', v_ready ->> 'kind', p_text, 'confidential')
-            RETURNING id INTO v_id;
+            VALUES (p_team_id, 'gathered', CASE WHEN v_rule THEN 'rule' ELSE 'fact' END, p_text,
+                    'confidential') RETURNING id INTO v_id;
     END IF;
-    UPDATE memory.candidate c SET handed_on = p_text, team = v_scope,
-                                  valid_until = now() + interval '90 days'
+    UPDATE memory.candidate c SET handed_on = p_text, team = p_team_id, became = v_id,
+                                  direct = v_direct, created_at = date_trunc('day', now()),
+                                  valid_until = date_trunc('day', now()) + interval '90 days'
      WHERE c.id = p_candidate;
     DELETE FROM memory.observation o WHERE o.candidate = p_candidate;
-    RETURN jsonb_build_object('id', v_id, 'direct', v_direct);
+    RETURN true;
+END
+$$;
+
+-- What became of statements since the last time, for the audit rows. They are written once
+-- an hour, so that their time does not lead to the message of who spoke last.
+CREATE FUNCTION memory.gather_unaudited() RETURNS TABLE (id uuid, direct boolean)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    WITH due AS (SELECT c.id, c.became, c.direct FROM memory.candidate c
+                  WHERE c.became IS NOT NULL ORDER BY c.became FOR UPDATE),
+         done AS (UPDATE memory.candidate c SET became = NULL FROM due WHERE c.id = due.id)
+    SELECT due.became, due.direct FROM due
+$$;
+
+-- Deletes what no longer may wait: of a level that is switched off, and of persons who do
+-- not take part (any more).
+CREATE FUNCTION memory.gather_forget(p_company boolean, p_teams boolean, p_default boolean)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM memory.observation o USING memory.candidate c
+     WHERE c.id = o.candidate
+       AND (NOT CASE WHEN c.level = 'company' THEN p_company ELSE p_teams END
+            OR NOT memory.takes_part(o.sub, p_default));
+    DELETE FROM memory.candidate c WHERE c.handed_on IS NULL
+       AND NOT EXISTS (SELECT 1 FROM memory.observation o WHERE o.candidate = c.id);
 END
 $$;
 GRANT INSERT (row) ON memory.audit_outbox TO memory_gather;
@@ -714,12 +791,15 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA memory FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text), memory.entry_guard(), memory.my_part(),
                           memory.note_erasure(), memory.erased_since(timestamptz), memory.sweep(),
-                          memory.gather_note(uuid, uuid, text, text, text, boolean,
+                          memory.hold_person(),
+                          memory.gather_note(uuid, uuid, text, text, text, boolean, bigint[],
                                              bigint[])
     TO memory_person;
-GRANT EXECUTE ON FUNCTION memory.gather_open(text[]),
-                          memory.gather_ready(uuid, text[], integer, integer),
-                          memory.gather_hand_on(uuid, text[], integer, integer, text, boolean)
+GRANT EXECUTE ON FUNCTION
+    memory.gather_open(text[]), memory.gather_unaudited(),
+    memory.gather_ready(uuid, text[], integer, integer, boolean),
+    memory.gather_hand_on(uuid, uuid[], text, integer, integer, boolean, text, boolean),
+    memory.gather_forget(boolean, boolean, boolean)
     TO memory_gather;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text)

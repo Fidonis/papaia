@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -29,23 +30,37 @@ _US_RE = re.compile(
     r"\b(?:wir|uns|unser\w*|firma|firmen\w*|unternehmen\w*|betrieb\w*|abteilung\w*|team\w*|"
     r"we|us|our|ours|company|department)\b", re.IGNORECASE)
 _WORD_RE = re.compile(r"\w{4,}")
-# How much the model compares a statement with: the closest by their words.
-MAX_KNOWN = 60
+# How much the model compares a statement with, of the entries and of the candidates: the
+# closest by their words.
+MAX_KNOWN = 30
+PER_SPEAKER = 5
+# With one odd statement among them there is no common sentence; up to so many statements
+# are tried again without one of them.
+MAX_TRIED = 8
 
 
 def about_us(own: str) -> bool:
     return bool(_US_RE.search(own))
 
 
-def closest(text: str, texts: list[str], limit: int = MAX_KNOWN) -> list[int]:
-    """The places of the texts that share the most beginnings of words with this one, in
-    their old order."""
+def closest(text: str, lines: list[str], speakers: list[int | None] | None = None,
+            limit: int = MAX_KNOWN) -> list[int]:
+    """The places of the lines that share the most beginnings of words with the text, in
+    their old order. No speaker has more than PER_SPEAKER of them: nobody fills the list."""
     def stems(line: str) -> set[str]:
         return {w[:6] for w in _WORD_RE.findall(line.lower())}
 
-    mine = stems(text)
-    ranked = sorted(range(len(texts)), key=lambda i: (-len(mine & stems(texts[i])), i))
-    return sorted(ranked[:limit])
+    mine, chosen, taken = stems(text), [], Counter[int]()
+    for i in sorted(range(len(lines)), key=lambda i: (-len(mine & stems(lines[i])), i)):
+        speaker = speakers[i] if speakers else None
+        if speaker is not None:
+            if taken[speaker] >= PER_SPEAKER:
+                continue
+            taken[speaker] += 1
+        chosen.append(i)
+        if len(chosen) == limit:
+            break
+    return sorted(chosen)
 
 
 def modes(now: Settings) -> dict[str, str]:
@@ -67,16 +82,15 @@ class Gather:
     def wanted(self, own: str) -> bool:
         return about_us(own) and any(m != "off" for m in modes(self._settings()).values())
 
-    def take_up(self, sub: str, teams: list[str], own: str, now: float,
-                allowed: Callable[[Any], bool]) -> dict[str, int]:
+    def take_up(self, sub: str, teams: list[str], own: str,
+                allowed: Callable[[Any], bool]) -> None:
         """`teams`: hers, the outermost first. `allowed` asks inside a transaction of the
         person whether she still lets it; her answer counts until that transaction ends."""
-        counts = {"noted": 0, "handed_on": 0}
         if not self.wanted(own):
-            return counts
+            return
         with self._people.person(sub, teams=teams) as cur:
             if not allowed(cur):
-                return counts
+                return
         # The models are asked outside of any transaction.
         for said in self._judge.about_us(own):
             mode, text = modes(self._settings())[said.level], clean(said.text)
@@ -85,77 +99,109 @@ class Gather:
                     or (said.level == "team" and not teams) \
                     or self._judge.category(text) != "ok":
                 continue
-            known = self._known(sub, teams, text)
+            known = self._known(sub, teams, text, said.level)
             relation, place = self._judge.compare(text, [line for line, _ in known])
             other = known[place][1] if place is not None else None
-            if relation == "same" and (other is None or other["handed_on"]
-                                       or other["level"] != said.level):
+            if relation == "same" and (other is None or other["handed_on"]):
                 continue  # an entry, or handed on before: nothing to take up
             met = other["id"] if other else None
             try:
                 with self._people.person(sub, teams=teams) as cur:
                     if not allowed(cur):
-                        return counts
-                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s) AS id",
+                        return
+                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s, %s) AS id",
                                 (met if relation == "same" else None,
                                  met if relation == "contradicts" else None, said.level,
                                  said.kind, text, relation == "contradicts",
-                                 marks(own, self._key)))
+                                 marks(own, self._key, 4), marks(own, self._key, 10)))
                     candidate = cur.fetchone()["id"]
             except Rejected:
                 continue
             if candidate is None:
                 continue
-            counts["noted"] += 1
-            counts["handed_on"] += self._hand_on(candidate, teams, now)
-        return counts
+            self._hand_on(candidate, sub, teams)
 
-    def _known(self, sub: str, teams: list[str],
-               text: str) -> list[tuple[str, dict[str, Any] | None]]:
-        """The entries she reads and the candidates of the company and her teams that are
-        closest to the text, each candidate with its row."""
+    def _known(self, sub: str, teams: list[str], text: str,
+               level: str) -> list[tuple[str, dict[str, Any] | None]]:
+        """The entries she reads, and the candidates of the company or her teams, each with
+        its row. One that waits on the other level is another matter: it must not hold this
+        one up."""
         with self._people.person(sub, teams=teams) as cur:
             cur.execute("SELECT text FROM memory.shared_entry WHERE NOT withdrawn "
                         "ORDER BY created_at, entry_id")
-            known: list[tuple[str, dict[str, Any] | None]] = [
-                (r["text"], None) for r in cur.fetchall()]
+            entries = [str(r["text"]) for r in cur.fetchall()]
         with self._gatherers.nobody() as cur:
             cur.execute("SELECT * FROM memory.gather_open(%s)", (teams,))
-            known += [(r["text"], r) for r in cur.fetchall()]
-        return [known[i] for i in closest(text, [line for line, _ in known])]
+            rows = [r for r in cur.fetchall() if r["handed_on"] or r["level"] == level]
+        near = closest(text, [r["text"] for r in rows], [r["speaker"] for r in rows])
+        return [*((entries[i], None) for i in closest(text, entries)),
+                *((rows[i]["text"], rows[i]) for i in near)]
 
-    def _hand_on(self, candidate: Any, teams: list[str], now: float) -> int:
+    def _common(self, said: list[dict[str, str]], need: int) -> tuple[str, list[str]]:
+        """The sentence, and the ids of the statements it was written from. One odd statement
+        does not hold up the others when enough of them are left."""
+        tries = [said]
+        if need < len(said) <= MAX_TRIED:
+            tries += [[s for s in said if s is not odd] for odd in said]
+        for some in tries:
+            text = clean(self._judge.common([s["text"] for s in some]))
+            if text and acceptable(text) and len(text) <= 500 \
+                    and self._judge.category(text) == "ok":
+                return text, [s["id"] for s in some]
+        return "", []
+
+    def _hand_on(self, candidate: Any, sub: str, teams: list[str]) -> None:
         settings = self._settings()
-        limits = (settings.gather_min_company, settings.gather_min_team)
+        rules = (settings.gather_min_company, settings.gather_min_team,
+                 settings.gather_consent == "opt_out")
         with self._gatherers.nobody() as cur:
-            cur.execute("SELECT memory.gather_ready(%s, %s, %s, %s) AS found",
-                        (candidate, teams, *limits))
+            cur.execute("SELECT memory.gather_ready(%s, %s, %s, %s, %s) AS found",
+                        (candidate, teams, *rules))
             ready = cur.fetchone()["found"]
         if ready is None:
-            return 0
-        text = clean(self._judge.common(ready["said"]))
-        if text and (not acceptable(text) or len(text) > 500
-                     or self._judge.category(text) != "ok"):
-            text = ""
+            return
+        text, used = self._common(ready["said"], ready["need"])
+        if not text:
+            return
+        # The entries may have changed while it waited, and the sentence is a new one.
+        with self._people.person(sub, teams=teams) as cur:
+            cur.execute("SELECT text FROM memory.shared_entry WHERE NOT withdrawn "
+                        "ORDER BY created_at, entry_id")
+            entries = [str(r["text"]) for r in cur.fetchall()]
+        entries = [entries[i] for i in closest(text, entries)]
+        relation, _ = self._judge.compare(text, entries)
         mode = modes(self._settings())["team" if ready["team"] else "company"]
-        if mode == "off":
-            return 0
+        if relation == "same" or mode == "off":
+            return
         try:
             with self._gatherers.nobody() as cur:
-                cur.execute("SELECT memory.gather_hand_on(%s, %s, %s, %s, %s, %s) AS done",
-                            (candidate, teams, *limits, text or None, mode == "auto"))
-                done = cur.fetchone()["done"]
-                if done is None:
-                    return 0
-                _record(cur, now, done)
+                cur.execute(
+                    "SELECT memory.gather_hand_on(%s, %s::uuid[], %s, %s, %s, %s, %s, %s)",
+                    (candidate, used, ready["team"], *rules, text,
+                     mode == "auto" and relation == "new"))
         except Rejected:
-            return 0  # the editors have enough to do; it waits until somebody says it again
-        return 1
+            return  # the editors have enough to do; it waits until somebody says it again
 
+    # ── Now and then ──────────────────────────────────────────────────────
 
-def _record(cur: Any, now: float, done: dict[str, Any]) -> None:
-    """The service did it; the row names nobody who said it. Its correlation id is one of its
-    own, because the one of the request leads to the person who spoke last."""
-    cur.execute("INSERT INTO memory.audit_outbox (row) VALUES (%s)", (json.dumps(audit_row(
-        None, str(uuid.uuid4()), now, "gather_entry" if done["direct"] else "gather_suggest",
-        "write", done["id"], catalog="memory.shared", data_class="confidential")),))
+    def forget(self) -> None:
+        """Deletes what may no longer wait, also when nobody speaks: a switch of the
+        installation or of a person counts for what was said before it as well."""
+        now = self._settings()
+        on = modes(now)
+        with self._gatherers.nobody() as cur:
+            cur.execute("SELECT memory.gather_forget(%s, %s, %s)",
+                        (on["company"] != "off", on["team"] != "off",
+                         now.gather_consent == "opt_out"))
+
+    def audit(self, now: float) -> None:
+        """One row for everything that came about since the last time. The service did it; no
+        row names a person, and its time and correlation id lead to nobody."""
+        with self._gatherers.nobody() as cur:
+            cur.execute("SELECT * FROM memory.gather_unaudited()")
+            for done in cur.fetchall():
+                cur.execute("INSERT INTO memory.audit_outbox (row) VALUES (%s)", (json.dumps(
+                    audit_row(None, str(uuid.uuid4()), now,
+                              "gather_entry" if done["direct"] else "gather_suggest", "write",
+                              str(done["id"]), catalog="memory.shared",
+                              data_class="confidential")),))

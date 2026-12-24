@@ -121,7 +121,9 @@ Constraints:
    wants that, at once. It hangs on the message handed in for learning, so no job reads stored
    conversations. A statement below the threshold is seen by nobody, and the link to the
    persons is deleted when it is handed on, not hidden. A database role of its own reaches
-   the candidates through three functions that never name a person.
+   the candidates through a few functions that never name a person. Whoever holds it reads
+   single statements without their persons and may hand one on with other words and numbers:
+   the service, not the database, writes the sentence.
 
 ## Consequences
 

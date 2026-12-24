@@ -81,13 +81,16 @@ class H(http.server.BaseHTTPRequestHandler):
             answer = {"items": script["about_us"].get(message, [])}
         elif name == "compare":
             listed, text = user.split("\n\nAUSSAGE (JSON)\n")
-            known = [line.split(". ", 1)[1] for line in listed.splitlines()[1:]]
+            known = [row["satz"] for row in json.loads(listed.split("\n", 1)[1])]
             relation, like = script["like"].get(json.loads(text), ["new", None])
             answer = {"relation": relation, "number": known.index(like) + 1} if like in known \
                 else {"relation": "new", "number": None}
         elif name == "common":
             said = json.loads(user.split("\n", 1)[1])
-            answer = {"text": script["common"] if script["common"] is not None else said[0]}
+            text = script["common"] if script["common"] is not None else said[0]
+            if isinstance(text, dict):  # no common sentence with an odd one among them
+                text = "" if text["odd"] in said else text["text"]
+            answer = {"text": text, "person": False, "risky": False}
         else: answer = {"items": script["items"]}
         self.send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
 http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
@@ -157,12 +160,14 @@ class Service:
 
     def model(self, items: list[dict[str, Any]] | None = None, down: bool = False,
               delay: float = 0, about_us: dict[str, list[dict[str, Any]]] | None = None,
-              common: str | None = None, **topics: str) -> None:
+              common: str | dict[str, str] | None = None,
+              like: dict[str, list[str]] | None = None, **topics: str) -> None:
         said = {m: [{"level": "company", "kind": "fact", "person": False, "risky": False,
                      **{k: v for k, v in i.items() if k not in ("relation", "like")}}
                     for i in items] for m, items in (about_us or {}).items()}
-        like = {i["text"]: [i["relation"], i["like"]] for items in (about_us or {}).values()
-                for i in items if "like" in i}
+        like = {**(like or {}), **{
+            i["text"]: [i["relation"], i["like"]]
+            for items in (about_us or {}).values() for i in items if "like" in i}}
         full = [{"action": "add", "replaces": None, "kind": "fact", "explicit": False, **i}
                 for i in items or []]
         self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay,
@@ -301,6 +306,7 @@ def stack(tmp_path_factory) -> Iterator[Service]:
                 "-e", "MEMORY_SETTINGS_FILE=/world/run/settings.json",
                 "-e", "MEMORY_GROUPS_FILE=/world/platform/groups.json",
                 "-e", "MEMORY_MODEL_KEY_FILE=/world/run/model-key",
+                "-e", "MEMORY_TIDY_SECONDS=0.5", "-e", "MEMORY_AUDIT_ROUNDS=1",
                 "-v", f"{world}:/world:ro", image, "serve")
         for _ in range(60):
             try:
