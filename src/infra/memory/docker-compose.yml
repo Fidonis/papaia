@@ -35,7 +35,7 @@ services:
   papaia-memory:
     logging: *papaia-logging
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml).
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:1e59daeaebbbffc11ad9cad19969c8d5f88f88afa578c5b66505184f36c81a86
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:0667ba21e82f9ee29df29ac16d78fe3a467999c95a3f4288c07dac8d90018278
     restart: unless-stopped
     command: ["serve"]
     depends_on:
@@ -92,7 +92,7 @@ services:
   # on the network of the database alone, and only as long as that command.
   papaia-memory-schema:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:1e59daeaebbbffc11ad9cad19969c8d5f88f88afa578c5b66505184f36c81a86
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:0667ba21e82f9ee29df29ac16d78fe3a467999c95a3f4288c07dac8d90018278
     restart: "no"
     command: ["schema"]
     depends_on:
