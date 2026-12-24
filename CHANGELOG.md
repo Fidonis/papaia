@@ -60,18 +60,6 @@ based on merged pull requests; this file mirrors the published releases.
   catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
   `knowledge-map` is on, whose server is such a module, no widget is rendered
   ([#938](https://github.com/Fidonis/papaia/issues/938)).
-- **Text of documents and pictures for the workplace.** `papaia-extract` takes a PDF, an office
-  file, a picture or a text file and returns its text, scans and pictures by OCR in German and
-  English, within limits for size, pages and time, without keeping anything. The workplace's
-  backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
-  (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
-- **The ingester's tool server over TLS.** With the profile `rag`, `qdrant-ingest-tls` stands
-  in front of the ingester, and the catalog entry `qdrant.ingest` names
-  `https://qdrant-ingest-tls:8443/mcp` with a certificate of the platform PKI, as
-  `qdrant-mcp-tls` does for the search server. A pairing of `flow-engine` with
-  `mcp-qdrant-ingest` puts the bridge on papaia Flow's link network. The chat keeps the plain
-  address inside the stack (`docs/rag.md`, ADR 0048,
-  [#868](https://github.com/Fidonis/papaia/issues/868)).
 - **Roles a new version of an add-on drops can be deleted.** `papaia-ctl addon upgrade` and
   `addon rollback` list a realm role the version they switch to no longer declares, with the
   users and groups that hold it, and delete it once that version runs, only after confirmation
@@ -84,6 +72,21 @@ based on merged pull requests; this file mirrors the published releases.
   configuration or of Keycloak's database reports where the realm and the records of the core
   differ: unknown names in the realm, missing ones, and objects of an uninstalled add-on whose
   name is held. It deletes nothing ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **`addon uninstall` and `addon forget` keep a role a knowledge source names.** A role that a
+  knowledge source of another add-on lists is not deleted, and a reference that cannot be read
+  keeps the role too ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Text of documents and pictures for the workplace.** `papaia-extract` takes a PDF, an office
+  file, a picture or a text file and returns its text, scans and pictures by OCR in German and
+  English, within limits for size, pages and time, without keeping anything. The workplace's
+  backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
+  (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
+- **The ingester's tool server over TLS.** With the profile `rag`, `qdrant-ingest-tls` stands
+  in front of the ingester, and the catalog entry `qdrant.ingest` names
+  `https://qdrant-ingest-tls:8443/mcp` with a certificate of the platform PKI, as
+  `qdrant-mcp-tls` does for the search server. A pairing of `flow-engine` with
+  `mcp-qdrant-ingest` puts the bridge on papaia Flow's link network. The chat keeps the plain
+  address inside the stack (`docs/rag.md`, ADR 0048,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
 
 ### Changed
 
