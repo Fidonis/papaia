@@ -786,6 +786,9 @@ papaia-ctl catalog render        # oder papaia-ctl start
   Add-on noch ein eingeschaltetes Modul anbietet, hält weder `setup` noch `start` an: Die
   Vorlage wird mit einer Warnung weggelassen. `catalog render` endet dann mit Status 3.
 - `addon install` und `addon upgrade` lehnen ein Add-on mit einer solchen Vorlage ab.
+- Der Arbeitsplatz bietet eine neue Vorlage erst an, wenn seine Verwaltung sie freischaltet.
+  Den neuen Inhalt einer freigeschalteten Vorlage, aus einer eigenen Datei wie aus einem
+  Add-on-Update, übernimmt er erst, wenn die Verwaltung die neue Version annimmt.
 - Wer eine Vorlage sieht, entscheidet die Verwaltung des Arbeitsplatzes; eine Vorlage gibt
   keine Rechte.
 

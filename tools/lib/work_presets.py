@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import stat
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -89,12 +90,28 @@ class _Invalid(Exception):
 # ─────────────────────────────────────────────────────────────────────────
 
 
+class _Loader(yaml.SafeLoader):
+    """No aliases: a few of them grow to gigabytes once the value is checked."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.events.AliasEvent):
+            raise _Invalid("YAML aliases are not allowed")
+        return super().compose_node(parent, index)
+
+
 def _read(path: Path) -> dict:
     try:
-        if path.stat().st_size > MAX_SOURCE_BYTES:
+        found = path.stat()
+        if not stat.S_ISREG(found.st_mode):  # reading a FIFO never ends
+            raise _Invalid("not a regular file")
+        if found.st_size > MAX_SOURCE_BYTES:
             raise _Invalid(f"larger than {MAX_SOURCE_BYTES} bytes")
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, yaml.YAMLError, RecursionError) as exc:
+        doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader)
+    except _Invalid:
+        raise
+    # A tagged value makes the constructors raise whatever the conversion raises
+    # (KeyError, IndexError, AttributeError), not only YAMLError.
+    except Exception as exc:
         raise _Invalid(f"cannot be read: {exc}") from None
     if not isinstance(doc, dict):
         raise _Invalid("must be a mapping")
@@ -119,7 +136,7 @@ def _preset(data: dict, allowed: frozenset[str], source: dict, extra: dict, orig
     except schema_check.SchemaError as exc:
         hint = " (put the number in quotes)" if exc.path == "/version" else ""
         raise _Invalid(f"{exc.path.lstrip('/') or 'preset'}: {exc.reason}{hint}") from None
-    # Half of a surrogate pair, or an alias that contains itself.
+    # Half of a surrogate pair, or lists nested too deeply.
     except (TypeError, ValueError, RecursionError) as exc:
         raise _Invalid(f"holds a value that has no JSON form: {exc}") from None
     return Preset({key: doc[key] for key in _ORDER if key in doc}, origin)
@@ -161,13 +178,21 @@ def from_manifest(name: str, addon_path: Path, manifest: dict) -> tuple[list[Pre
         return [], []
     if not isinstance(entries, list):
         return [], [Fault(f"{where}: work.presets: must be a list", addon=name)]
+    if len(entries) > MAX_PRESETS:  # before any file is read
+        return [], [
+            Fault(f"{where}: work.presets: more than {MAX_PRESETS} entries", addon=name)
+        ]
     presets: list[Preset] = []
     faults: list[Fault] = []
     for index, entry in enumerate(entries):
         origin = f"{where}: work.presets[{index}]"
         try:
-            if not isinstance(entry, dict) or set(entry) != _MANIFEST_ENTRY_KEYS:
-                raise _Invalid("must hold exactly id, title and file")
+            if (
+                not isinstance(entry, dict)
+                or set(entry) != _MANIFEST_ENTRY_KEYS
+                or not isinstance(entry["file"], str)
+            ):
+                raise _Invalid("must hold exactly id, title and file (a path)")
             origin = f"{where}: {entry['file']}"
             data = _read(_inside(addon_path, entry["file"]))
             preset = _preset(

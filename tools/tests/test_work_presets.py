@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -284,15 +285,64 @@ def test_a_preset_file_too_large_or_no_yaml_is_left_out(tmp_path):
     assert any("large.yaml: larger than" in m for m in messages)
 
 
-def test_an_alias_that_contains_itself_is_left_out(tmp_path):
-    config_dir = _install(tmp_path, "", [])
+def _operator_text(config_dir: Path, old: str, new: str) -> None:
+    """A preset of the operator with a line that `yaml.safe_dump` cannot produce."""
     path = _operator(config_dir, "notes.yaml")
-    text = path.read_text(encoding="utf-8").replace("tools: []", "tools: &self [*self]")
-    path.write_text(text, encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+@pytest.mark.parametrize("tagged", ["!!bool foo", "!!timestamp foo", '!!int ""'])
+def test_a_tag_the_yaml_reader_cannot_convert_never_fails_the_render(tmp_path, tagged):
+    config_dir = _install(tmp_path, "", [])
+    _operator(config_dir, "good.yaml", id="operator.good")
+    _operator_text(config_dir, "version: '1'", f"version: {tagged}")
 
     (fault,) = work_presets.render(config_dir, REPO)
 
-    assert "no JSON form" in fault.message
+    assert "notes.yaml: cannot be read" in fault.message
+    assert _ids(config_dir) == ["operator.good"]
+
+
+@pytest.mark.parametrize("tools", ["&self [*self]", "[&a [x, x], &b [*a, *a], [*b, *b]]"])
+def test_yaml_aliases_are_refused_before_they_grow(tmp_path, tools):
+    config_dir = _install(tmp_path, "", [])
+    _operator_text(config_dir, "tools: []", f"tools: {tools}")
+
+    (fault,) = work_presets.render(config_dir, REPO)
+
+    assert fault.message.endswith("YAML aliases are not allowed")
+
+
+@pytest.mark.parametrize("field", ["title", "description", "instructions", "examples"])
+@pytest.mark.parametrize("text", ["\x00", "Notes\x00"])
+def test_a_text_with_a_nul_is_left_out(tmp_path, field, text):
+    """The workplace removes NUL and then refuses the whole file over an empty text."""
+    config_dir = _install(tmp_path, "", [])
+    _operator(config_dir, "notes.yaml", **{field: {"en": [text] if field == "examples" else text}})
+
+    (fault,) = work_presets.render(config_dir, REPO)
+
+    assert f"{field}/en" in fault.message and "does not match" in fault.message
+
+
+def test_a_text_may_hold_line_breaks_and_surrounding_space(tmp_path):
+    config_dir = _install(tmp_path, "", [])
+    _operator(config_dir, "notes.yaml", instructions={"en": "\n  Read.\n\nThen answer.\n"})
+
+    assert work_presets.render(config_dir, REPO) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this system")
+def test_a_fifo_in_the_operator_folder_does_not_block_the_render(tmp_path):
+    config_dir = _install(tmp_path, "", [])
+    _operator(config_dir, "good.yaml", id="operator.good")
+    os.mkfifo(config_dir / work_presets.OPERATOR_DIR / "pipe.yaml")
+
+    (fault,) = work_presets.render(config_dir, REPO)
+
+    assert "pipe.yaml: not a regular file" in fault.message
 
 
 def test_presets_beyond_the_limits_are_left_out(tmp_path, monkeypatch):
@@ -326,6 +376,21 @@ def test_a_file_path_that_leaves_the_add_on_is_refused(tmp_path):
     assert "must be a path relative" in faults[2]
     assert "exactly id, title and file" in faults[3]
     assert "'file' cannot be followed" in faults[4] or "file not found" in faults[4]
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        ([{"id": "second.a", "title": TITLE, "file": ["x"]}], "title and file (a path)"),
+        ([{}] * (work_presets.MAX_PRESETS + 1), "more than 200 entries"),
+    ],
+)
+def test_a_manifest_declaration_is_checked_before_it_is_followed(tmp_path, entries, message):
+    manifest = {"work": {"presets": entries}}
+
+    presets, (fault,) = work_presets.from_manifest("second", tmp_path, manifest)
+
+    assert presets == [] and message in fault.message
 
 
 # ── the render never fails ────────────────────────────────────────────────

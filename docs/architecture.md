@@ -1692,6 +1692,10 @@ examples: {de: ["Prüfe die letzte Rechnung."]}   # optional
 `$PAPAIA_CONFIG_DIR/overlay/platform/presets/*.yaml`, with the same fields plus `id` and
 `title`. Then run `papaia-ctl catalog render` (or `start`).
 
+The workplace offers a new preset only once its administrator has enabled it. New content of an
+enabled preset, from an operator file or an add-on update alike, applies there once the
+administrator takes the new version; `roles` are taken at the first import only.
+
 | Field | Rule |
 |---|---|
 | `id` | `^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$`, at most 120 characters, unique in the installation. The operator's ids start with `operator.`, those of add-ons never do |
@@ -1701,7 +1705,7 @@ examples: {de: ["Prüfe die letzte Rechnung."]}   # optional
 | `model` | a model alias; whether the installation has it is not checked |
 | `roles` | at most 20 realm role names |
 | `examples` | `de`, `en`: at most 6 each, 200 characters each |
-| all | at most 200 presets and 1 MiB in `presets.json`, 256 KiB per source file; unknown fields are refused |
+| all | at most 200 presets and 1 MiB in `presets.json`, 256 KiB per source file; unknown fields, YAML aliases and NUL characters are refused |
 
 **The file** holds `{"schema_version": 1, "presets": [...]}`, sorted by `id`; each preset
 carries the fields above and `source`: `{"type": "addon", "name": "<add-on>"}` or

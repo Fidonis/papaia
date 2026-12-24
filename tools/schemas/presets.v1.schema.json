@@ -67,8 +67,8 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
-        "de": {"type": "string", "maxLength": 120, "pattern": "\\S"},
-        "en": {"type": "string", "maxLength": 120, "pattern": "\\S"}
+        "de": {"type": "string", "maxLength": 120, "pattern": "^\\s*[^\\s\\x00][^\\x00]*$(?!\\n)"},
+        "en": {"type": "string", "maxLength": 120, "pattern": "^\\s*[^\\s\\x00][^\\x00]*$(?!\\n)"}
       }
     },
     "Description": {
@@ -76,8 +76,8 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
-        "de": {"type": "string", "maxLength": 500, "pattern": "\\S"},
-        "en": {"type": "string", "maxLength": 500, "pattern": "\\S"}
+        "de": {"type": "string", "maxLength": 500, "pattern": "^\\s*[^\\s\\x00][^\\x00]*$(?!\\n)"},
+        "en": {"type": "string", "maxLength": 500, "pattern": "^\\s*[^\\s\\x00][^\\x00]*$(?!\\n)"}
       }
     },
     "Instructions": {
@@ -85,8 +85,8 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
-        "de": {"type": "string", "maxLength": 20000, "pattern": "\\S"},
-        "en": {"type": "string", "maxLength": 20000, "pattern": "\\S"}
+        "de": {"type": "string", "maxLength": 20000, "pattern": "^\\s*[^\\s\\x00][^\\x00]*$(?!\\n)"},
+        "en": {"type": "string", "maxLength": 20000, "pattern": "^\\s*[^\\s\\x00][^\\x00]*$(?!\\n)"}
       }
     },
     "Examples": {
@@ -100,7 +100,7 @@
     "ExampleList": {
       "type": "array",
       "maxItems": 6,
-      "items": {"type": "string", "maxLength": 200, "pattern": "\\S"}
+      "items": {"type": "string", "maxLength": 200, "pattern": "^\\s*[^\\s\\x00][^\\x00]*$(?!\\n)"}
     }
   }
 }
