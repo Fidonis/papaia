@@ -4785,6 +4785,16 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         f"{i['module']} declares no class for {i['alias']} (judged as the highest)"
         for i in undeclared
     ]
+    # The operator's further models of the workplace (WORK_EXTRA_MODELS): one that
+    # disappeared, and one the workplace's own list hides.
+    further = model_gateway.extra_model_problems(
+        config_dir, model_routes.load_rendered(config_dir)
+    )
+    further += filter(None, (model_gateway.hidden_extra_models(config_dir, module)
+                             for module in model_gateway.active_core_modules(config_dir)))
+    if further:
+        details["further_models"] = further
+    notes += further
     if notes:
         return CheckResult(name, WARN, "; ".join(notes), details)
     return CheckResult(

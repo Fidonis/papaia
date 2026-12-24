@@ -463,7 +463,9 @@ cmd_start() {
     py_cli materialize-core
 
     info "Rendering current configuration..."
-    py_cli render
+    # The exit is explicit: the upgrade calls `start` where errexit is off, and a refused
+    # render (an unknown model in WORK_EXTRA_MODELS) must not go on to start anything.
+    py_cli render || exit $?
 
     # With PAPAIA_SUBNET_POOL: no network of another stack in the pool and none of this
     # installation outside it, before the first container (docs/network.md).
@@ -1424,7 +1426,7 @@ _start_distributed() {
     fi
     py_cli sync-env
     info "Rendering the configuration and the node bundles..."
-    py_cli render
+    py_cli render || exit $?
     py_cli audit-prepare
     # Mein Bereich and the connection registry run on the controller only (topology.py),
     # so the folders filled here are the ones their services mount. Unlike `up` on one host,

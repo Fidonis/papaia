@@ -1057,6 +1057,9 @@ def cmd_localai_native_uninstall(args: argparse.Namespace) -> int:
 def cmd_render(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
+    # Here and not in render_core.render: `start` stops on it, an add-on removal that takes
+    # a named model with it does not.
+    render_core.check_extra_models(config_dir, repo_root)
     render_core.render(config_dir, repo_root)
     gen_override.generate_overrides(config_dir, repo_root)
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
