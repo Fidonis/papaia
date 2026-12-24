@@ -97,6 +97,8 @@ class Outcome:
     catalog_written: bool | None = None
     # The setting is not in the catalog and takes effect at the next `start`.
     at_start: bool = False
+    # The setting is not in the catalog and counts already.
+    at_once: bool = False
     # Something the operator should know about the value now stored.
     note: str | None = None
 
@@ -481,7 +483,7 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
     if key in MEMORY_KEYS:
         if value not in ("on", "off"):
             raise SettingsError(f"{key}: the value must be on or off")
-        return Outcome(_set_memory(config_dir, key, value == "on"))
+        return Outcome(_set_memory(config_dir, key, value == "on"), at_once=True)
     value = _check(key, value)
     if key == FOUR_EYES_KEY:
         if not _set_four_eyes(config_dir, value):
@@ -517,7 +519,7 @@ def _unset_locked(config_dir: Path, repo_root: Path, key: str) -> Outcome:
     if key == FOUR_EYES_KEY:
         raise SettingsError(f"{FOUR_EYES_KEY} cannot be unset; set it to on or off")
     if key in MEMORY_KEYS:
-        return Outcome(_set_memory(config_dir, key, None))
+        return Outcome(_set_memory(config_dir, key, None), at_once=True)
     if key == "contact.name":
         raise SettingsError("contact.name cannot be unset alone; unset contact instead")
     if key not in UNSET_KEYS:

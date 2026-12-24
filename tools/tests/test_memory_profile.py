@@ -3,6 +3,7 @@ its secrets, the switch the gateway reads, and the chat's configuration."""
 
 from __future__ import annotations
 
+import argparse
 import copy
 import inspect
 import json
@@ -16,6 +17,7 @@ import yaml
 
 from lib import (
     audit,
+    cli,
     compat,
     me_area,
     memory_profile,
@@ -23,6 +25,7 @@ from lib import (
     realm_sync,
     render_core,
     resolve,
+    settings,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -136,6 +139,35 @@ def test_me_and_the_manager_may_exchange_while_the_profile_is_on():
     assert pairs("me,memory") == {("papaia-me", "papaia-memory", ("x",)),
                                   ("papaia-manager", "papaia-memory", ("x",))}
     assert pairs("me") == set()
+
+
+def test_a_new_model_key_starts_nothing_again(tmp_path, monkeypatch, capsys):
+    """The service reads the key at every call; `start` once took it for an add-on."""
+    monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: None)
+    monkeypatch.setattr(model_gateway, "wait_ready", lambda *a, **k: None)
+    monkeypatch.setattr(model_gateway, "sync", lambda *a, **k: ([memory_profile.MODULE], []))
+    monkeypatch.setattr(cli.cli_addon, "report_core_route_classes", lambda *a: None)
+    args = argparse.Namespace(config_dir=str(tmp_path), repo_root=str(REPO), timeout=1)
+    assert cli.cmd_model_keys_sync(args) == 0
+    assert "MODEL_KEY_CHANGED" not in capsys.readouterr().out
+
+
+def test_a_switch_set_by_the_operator_reaches_the_service_and_the_audit(tmp_path):
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=memory\n", encoding="utf-8")
+    memory_profile.ensure_files(tmp_path, ON)
+    service = SettingsFile(tmp_path / memory_profile.SETTINGS_FILE)
+    assert service().learning is False  # nobody learns before the operator says so
+    outcome = settings.set_value(tmp_path, REPO, "memory.learning", "on")
+    assert (outcome.changed, outcome.at_once) == (True, True) and service().learning is True
+    assert settings.set_value(tmp_path, REPO, "memory.learning", "on").changed is False
+    assert settings.show(tmp_path)["memory"] == {
+        "installed": True, "company": "on", "teams": "on", "personal": "on", "learning": "on"}
+    with pytest.raises(settings.SettingsError):
+        settings.set_value(tmp_path, REPO, "memory.learning", "perhaps")
+    assert settings.unset(tmp_path, REPO, "memory.learning").changed and not service().learning
+    rows = [json.loads(line) for line in
+            realm_sync.audit_path(tmp_path).read_text().splitlines()]
+    assert [r["operation"] for r in rows] == ["memory_switch_write"] * 2
 
 
 def test_the_model_key_lies_in_a_file_and_in_no_env(tmp_path):
