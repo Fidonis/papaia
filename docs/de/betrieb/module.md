@@ -565,7 +565,7 @@ kann der Betreiber die Klasse senken, für einen ganzen Eintrag oder eine Operat
 ```sh
 papaia-ctl catalog ceiling request --entry=paperless.documents --class=confidential \
     --justification="Archiv enthält nur Rechnungen und Lieferscheine, keine Personalakten."
-# als zweites Konto des Hosts, mit sudo:
+# bestätigen; bei eingeschaltetem Vier-Augen-Prinzip als zweites Konto des Hosts:
 sudo papaia-ctl catalog ceiling approve --entry=paperless.documents
 papaia-ctl catalog render        # oder papaia-ctl start
 papaia-ctl catalog ceiling list
@@ -573,11 +573,20 @@ papaia-ctl catalog ceiling list
 
 - Eine Obergrenze senkt nur; eine höhere Klasse als erklärt gibt es nicht. Ohne bestätigte
   Obergrenze zeigt der Katalog die erklärten Klassen.
-- Ein zweites Konto des Hosts bestätigt sie, nie dasselbe, auch wenn das Vier-Augen-Prinzip
-  ausgeschaltet ist. Eine wartende Obergrenze wirkt nicht.
+- Solange das Vier-Augen-Prinzip (`approvals.four_eyes`) eingeschaltet ist, im Profil
+  `kritis` immer, bestätigt sie ein anderes Konto des Hosts als das beantragende. Ist es
+  ausgeschaltet (Standard), kann auch das beantragende Konto bestätigen; die Audit-Zeile
+  nennt das `selbstfreigabe`. Eine so bestätigte Obergrenze wirkt nur, solange das Prinzip
+  ausgeschaltet bleibt, danach wartet sie auf ein zweites Konto. Eine wartende Obergrenze
+  wirkt nicht.
 - `revoke` nimmt sie zurück; der nächste Katalogstand zeigt wieder die erklärte Klasse.
 - Der Katalog nennt jeden gesenkten Eintrag als Hinweis („Datenklasse … vom Betreiber
   gesenkt“). Wer den Katalog liest, etwa Flow und der Assistent, sieht die wirksame Klasse.
+- Neben der wirksamen Klasse nennt der Katalog die vom Modul erklärte
+  (`data_class_declared`). Das Feld entfällt, solange ein Leser mit einem papaia-kit vor
+  0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt: die Wissenslandkarte
+  (Profil `knowledge-map`), Assist, Data, Studio vor 0.3.0 und Flow vor 0.2.0. Die
+  gesenkte Klasse gilt in beiden Fällen.
 - Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
   einer Prüfsumme über Eintrag, Operation, Klasse, Begründung und beantragendes Konto. Die
   Begründung selbst steht nur in `security/class-ceilings.yaml`.
@@ -588,8 +597,8 @@ weniger schutzbedürftige Daten gedacht sind, etwa ein externes Modell. Die Begr
 deshalb prüfbar sein (welche Dokumente, welcher Bestand), und die Obergrenze ist zu
 überprüfen, sobald neue Dokumentarten ins Archiv kommen. Das Konto, dem das
 Konfigurationsverzeichnis gehört, kann die Datei wie `pairings.yaml` auch von Hand ändern;
-die zweite Freigabe ist eine organisatorische Kontrolle mit Nachweis, keine technische
-Sperre gegen dieses Konto.
+die Freigabe (bei eingeschaltetem Vier-Augen-Prinzip durch ein zweites Konto) ist eine
+organisatorische Kontrolle mit Nachweis, keine technische Sperre gegen dieses Konto.
 
 ## Datenklasse der Modell-Routen
 

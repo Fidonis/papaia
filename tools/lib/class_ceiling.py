@@ -13,7 +13,9 @@ entry or for one operation of it ("this archive holds at most `confidential`"):
   the lower of its declared class and the confirmed ceilings that name it (the entry's
   ceiling also lowers its events) and adds one platform notice per entry it lowered; the
   consumers (Flow, the assistant, the chat relay) read the effective class from the
-  catalog unchanged. Without a confirmed ceiling the catalog shows the declared classes.
+  catalog unchanged. What is lowered also carries `data_class_declared`, the class the
+  provider declared, unless a reader of an older kit is installed (lib/catalog.py).
+  Without a confirmed ceiling the catalog shows the declared classes.
 - `papaia-ctl catalog ceiling request` records a ceiling as waiting, with a justification;
   `approve` confirms it: while `approvals.four_eyes` is on (always in profile kritis)
   only another host account than the one that requested it; while it is off (the
@@ -258,13 +260,18 @@ def _row(ceiling: Ceiling) -> dict:
 
 
 def apply(
-    entries: dict[str, dict], ceilings: list[Ceiling], *, self_approval: bool = False
+    entries: dict[str, dict],
+    ceilings: list[Ceiling],
+    *,
+    self_approval: bool = False,
+    mark: bool = True,
 ) -> list[str]:
     """Lower the `data_class_max` of the catalog entries in `entries` (by id) to the
     confirmed ceilings that name them, never raise one; returns the ids of the entries it
     changed (their content hash is stale then). A self-approved ceiling counts only with
     `self_approval` (approvals.four_eyes off). A ceiling of an entry or operation the
-    catalog does not hold has no effect."""
+    catalog does not hold has no effect. With `mark`, what is lowered keeps its declared
+    class as `data_class_declared`."""
     ceilings = [c for c in ceilings if c.counts(self_approval)]
     changed: list[str] = []
     for entry_id in sorted({c.entry for c in ceilings}):
@@ -277,22 +284,25 @@ def apply(
         lowered = False
         for operation in entry.get("operations") or []:
             limits = [x for x in (whole, named.get(operation["name"])) if x is not None]
-            lowered |= _lower(operation, limits)
+            lowered |= _lower(operation, limits, mark)
         if whole is not None:
             for event in entry.get("events") or []:
-                lowered |= _lower(event, [whole])
+                lowered |= _lower(event, [whole], mark)
         if lowered:
             changed.append(entry_id)
     return changed
 
 
-def _lower(item: dict, limits: list[str]) -> bool:
+def _lower(item: dict, limits: list[str], mark: bool) -> bool:
     if not limits:
         return False
-    effective = model_routes.lowest((item["data_class_max"], *limits))
-    if effective == item["data_class_max"]:
+    declared = item["data_class_max"]
+    effective = model_routes.lowest((declared, *limits))
+    if effective == declared:
         return False
     item["data_class_max"] = effective
+    if mark:
+        item["data_class_declared"] = declared
     return True
 
 
