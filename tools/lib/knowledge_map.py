@@ -564,11 +564,11 @@ def collect_sources(
             # one under this id): its texts stay, the fields the render derives from the
             # ingest catalog stay current.
             merged = {k: v for k, v in entries[source_id].items() if k != "provenance"}
-            written_for = _rag_collections_of(merged)
+            written_for = _collections_named(merged)
             merged.update({k: generated[k] for k in RAG_GENERATED_FIELDS})
             # The class comes from the manager's file alone, and only while that counts.
             merged.pop("data_class", None)
-            if written_for - _rag_collections_of(generated):
+            if written_for - _collections_named(generated):
                 # The texts were written for another collection than the one now under this
                 # id (renamed, replaced, or a second name that gives the same id): neither
                 # its readers nor its class may open them.
@@ -673,13 +673,14 @@ def _rag_jobs(config_dir: Path) -> tuple[list[dict], dict, str | None]:
     return [], {}, None
 
 
-def _rag_collections_of(entry: dict) -> set[str]:
-    """The collections the `rag` access paths of an entry name."""
+def _collections_named(entry: dict) -> set[str]:
+    """The collections the access paths of an entry name, whatever their `via`: a path
+    written by hand may leave it out."""
     access = entry.get("access")
     return {
         str(path["collection"])
-        for path in (access if isinstance(access, list) else [])
-        if isinstance(path, dict) and path.get("via") == "rag" and path.get("collection")
+        for path in (access if isinstance(access, list) else [access])
+        if isinstance(path, dict) and path.get("collection")
     }
 
 

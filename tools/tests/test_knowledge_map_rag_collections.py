@@ -373,13 +373,14 @@ def test_the_render_records_what_it_took_from_the_file(workspace):
     assert "rag_collections" not in _lints(config)
 
 
+@pytest.mark.parametrize("via", [{"via": "rag"}, {}], ids=["via rag", "no via"])
 @pytest.mark.parametrize(
     "catalog",
     [["kb-board"], ["kb.board", "kb-board"]],
     ids=["renamed or replaced", "a second name with the same id"],
 )
 def test_texts_written_for_another_collection_stay_with_the_administrators(
-    workspace, catalog
+    workspace, catalog, via
 ):
     repo, config = workspace
     _catalog(config, [_job(f"j{i}", name) for i, name in enumerate(catalog)])
@@ -390,7 +391,7 @@ def test_texts_written_for_another_collection_stay_with_the_administrators(
     sources.parent.mkdir(parents=True, exist_ok=True)
     sources.write_text(yaml.safe_dump({"sources": [{
         "id": "rag.kb-board", "system": "kb.board", "coverage": "minutes of the board",
-        "access": [{"via": "rag", "target": "Qdrant", "collection": "kb.board"}],
+        "access": [{**via, "target": "Qdrant", "collection": "kb.board"}],
     }]}), encoding="utf-8")
     entries, warnings = _collect(workspace)
     entry = entries["rag.kb-board"]
