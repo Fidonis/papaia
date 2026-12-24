@@ -46,6 +46,9 @@ GATEWAY_KEY = GATEWAY_DIR / "gateway-key"
 # hands the token to its tool servers as well, this value to nobody else.
 CHAT_KEY = GATEWAY_DIR / "chat-key"
 CHAT_KEY_HEADER = "x-papaia-chat-key"
+# LibreChat writes its whole configuration to its log when it starts, so the file names a
+# variable and the override of the service (render_core) carries the value.
+CHAT_KEY_VAR = "PAPAIA_MEMORY_CHAT_KEY"
 # The passwords of the database owner and of the four service roles, and the gateway's key.
 FILE_SECRETS = (
     *(SECRETS_DIR / f"memory_{role}_password"
@@ -150,30 +153,31 @@ def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[st
             )
 
 
-def chat_configuration(merged: Any, profiles: set[str] | frozenset[str] | list[str],
-                       config_dir: Path) -> Any:
+def chat_configuration(merged: Any, profiles: set[str] | frozenset[str] | list[str]) -> Any:
     """librechat.yaml with the profile on: the chat sends the person's token along to the
     model gateway, and to no other address, and its own memory is off (it would hand every
     entry to every model). Applied to the finished configuration, so that an endpoint of the
     operator's overlay is covered too."""
     if PROFILE not in profiles or not isinstance(merged, Mapping):
         return merged
-    try:
-        chat_key = (config_dir / CHAT_KEY).read_text(encoding="ascii")
-    except FileNotFoundError:
-        # Only a look at the configuration, before the first render with the profile.
-        chat_key = ""
     out = dict(merged)
     out["memory"] = {**(merged.get("memory") or {}), "disabled": True}
     endpoints = merged.get("endpoints")
     custom = endpoints.get("custom") if isinstance(endpoints, Mapping) else None
     if isinstance(custom, list):
-        out["endpoints"] = {**endpoints,
-                            "custom": [_with_token(entry, chat_key) for entry in custom]}
+        out["endpoints"] = {**endpoints, "custom": [_with_token(entry) for entry in custom]}
     return out
 
 
-def _with_token(entry: Any, chat_key: str) -> Any:
+def chat_environment(config_dir: Path) -> dict[str, str]:
+    """What the container of the chat gets besides; empty while the profile is off."""
+    try:
+        return {CHAT_KEY_VAR: (config_dir / CHAT_KEY).read_text(encoding="ascii")}
+    except FileNotFoundError:
+        return {}
+
+
+def _with_token(entry: Any) -> Any:
     if not isinstance(entry, Mapping):
         return entry
     if str(entry.get("baseURL", "")).rstrip("/") not in GATEWAY_URLS:
@@ -182,4 +186,4 @@ def _with_token(entry: Any, chat_key: str) -> Any:
             if str(k).lower() not in (PERSON_TOKEN_HEADER, CONVERSATION_HEADER, CHAT_KEY_HEADER)}
     return {**entry, "headers": {**kept, PERSON_TOKEN_HEADER: PERSON_TOKEN,
                                  CONVERSATION_HEADER: CONVERSATION,
-                                 CHAT_KEY_HEADER: chat_key}}
+                                 CHAT_KEY_HEADER: f"${{{CHAT_KEY_VAR}}}"}}

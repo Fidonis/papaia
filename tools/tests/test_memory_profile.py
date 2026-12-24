@@ -227,13 +227,7 @@ def test_a_damaged_secret_stops_the_start_and_is_not_replaced(tmp_path, content)
 SHIPPED = yaml.safe_load((REPO / "src/ai/librechat/librechat.yaml").read_text(encoding="utf-8"))
 
 
-@pytest.fixture
-def keys(tmp_path):
-    memory_profile.ensure_files(tmp_path, ON)
-    return tmp_path
-
-
-def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else(keys):
+def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else():
     config = copy.deepcopy(SHIPPED)
     config["endpoints"]["custom"] += [
         {"name": "Own", "baseURL": "https://models.example.org/v1", "headers": {"x-a": "1"}},
@@ -243,11 +237,11 @@ def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else(keys):
                                  "X-Papaia-Chat-Key": "fixed"}},
     ]
     before = copy.deepcopy(config)
-    out = memory_profile.chat_configuration(config, ON, keys)
+    out = memory_profile.chat_configuration(config, ON)
     shipped, own, near, second = out["endpoints"]["custom"]
     token = {memory_profile.PERSON_TOKEN_HEADER: "{{LIBRECHAT_OPENID_ACCESS_TOKEN}}",
              memory_profile.CONVERSATION_HEADER: "{{LIBRECHAT_BODY_CONVERSATIONID}}",
-             memory_profile.CHAT_KEY_HEADER: (keys / memory_profile.CHAT_KEY).read_text()}
+             memory_profile.CHAT_KEY_HEADER: "${PAPAIA_MEMORY_CHAT_KEY}"}
     assert shipped["headers"] == token
     assert (own, near) == tuple(before["endpoints"]["custom"][1:3])
     assert second["headers"] == {"x-a": "1", **token}
@@ -255,22 +249,37 @@ def test_the_chat_sends_the_token_to_the_gateway_and_to_nobody_else(keys):
     assert config == before
 
 
-def test_without_the_profile_the_chat_is_as_shipped(tmp_path):
-    assert memory_profile.chat_configuration(SHIPPED, OFF, tmp_path) is SHIPPED
+def test_without_the_profile_the_chat_is_as_shipped():
+    assert memory_profile.chat_configuration(SHIPPED, OFF) is SHIPPED
 
 
 @pytest.mark.parametrize("config", [None, [], {}, {"endpoints": None}, {"endpoints": {}},
                                     {"endpoints": {"custom": [None, "x", {}]}}])
-def test_an_incomplete_configuration_is_no_fault(keys, config):
-    memory_profile.chat_configuration(config, ON, keys)
+def test_an_incomplete_configuration_is_no_fault(config):
+    memory_profile.chat_configuration(config, ON)
 
 
-def test_an_installation_from_before_the_proof_gets_it_with_its_configuration(tmp_path):
-    """The render writes the secrets first: librechat.yaml holds one of them."""
+def test_the_proof_of_the_chat_lies_in_no_configuration(tmp_path):
+    """LibreChat writes its whole configuration to its log; an end-to-end run found the key
+    there. The override carries it into the container and belongs to the owner alone."""
+    memory_profile.ensure_files(tmp_path, ON)
+    key = (tmp_path / memory_profile.CHAT_KEY).read_text()
+    config = tmp_path / render_core.LIBRECHAT_CONFIG
+    config.parent.mkdir(parents=True)
+    config.write_text(yaml.safe_dump(memory_profile.chat_configuration(SHIPPED, ON)))
+    render_core.render_librechat_config_label(tmp_path)
+    override = tmp_path / render_core.LIBRECHAT_CONFIG_OVERRIDE
+    assert key not in config.read_text() and _mode(override) == 0o600
+    service = yaml.safe_load(override.read_text())["services"]["librechat"]
+    assert service["environment"] == {"PAPAIA_MEMORY_CHAT_KEY": key}
+    memory_profile.ensure_files(tmp_path, OFF)
+    render_core.render_librechat_config_label(tmp_path)
+    assert key not in override.read_text()
+
+
+def test_the_secrets_exist_before_what_names_them():
     source = inspect.getsource(render_core.render)
     assert source.index("memory_profile.ensure_files(") < source.index("in BASE_RENDER_TARGETS")
-    # Looking at the configuration before that is no fault.
-    assert memory_profile.chat_configuration(SHIPPED, ON, tmp_path)["memory"]["disabled"] is True
 
 
 def test_the_header_is_the_one_the_gateway_reads():

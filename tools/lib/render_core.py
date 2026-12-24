@@ -930,14 +930,13 @@ def render_librechat_config_label(config_dir: Path) -> None:
     except FileNotFoundError:
         override_path.unlink(missing_ok=True)
         return
-    override = {
-        "services": {
-            "librechat": {
-                "labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}
-            }
-        }
-    }
-    common.atomic_write(override_path, _dump_override(override))
+    service: dict = {"labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}}
+    environment = memory_profile.chat_environment(config_dir)
+    if environment:
+        service["environment"] = environment
+    # With a secret in it the file is the owner's alone; only Compose reads it.
+    common.atomic_write(override_path, _dump_override({"services": {"librechat": service}}),
+                        mode=0o600 if environment else common.SHARED_FILE_MODE)
 
 
 def render_litellm_config_label(config_dir: Path) -> None:
@@ -1355,8 +1354,7 @@ def _effective_text(
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
             # Every layer is in: a model spec may bind only the MCP servers they define.
-            merged = memory_profile.chat_configuration(
-                merged, _active_profiles(config_dir), config_dir)
+            merged = memory_profile.chat_configuration(merged, _active_profiles(config_dir))
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))
