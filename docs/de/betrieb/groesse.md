@@ -79,8 +79,8 @@ Image und Volume einmal gezählt.
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
 | `web-search` | 6 | 6 | 2 | 0 | Websuche: SearXNG und Firecrawl |
 | `web-search-mcp` | 1 | 1 | 1 | 0 | Websuche für Personen des Arbeitsplatzes (mit `web-search` und `work`) |
-| `work` | 3 | 3 | 1 | 0 | Arbeitsplatz mit Datenbank |
-| `gesamt` | 57 | 47 | 30 | 3 | alle Kern-Profile |
+| `work` | 5 | 5 | 1 | 0 | Arbeitsplatz mit Datenbank und Textextraktion (`papaia-extract`, Apache Tika) |
+| `gesamt` | 58 | 48 | 30 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 

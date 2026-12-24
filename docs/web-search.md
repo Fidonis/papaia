@@ -2,7 +2,7 @@
 
 The core's web search is SearXNG (metasearch) and Firecrawl (page reader). The chat uses it,
 and persons of the workplace can search through a server of the core
-([ADR 0050](adr/0050-offer-web-search-to-persons-through-a-server-of-the-core.md)). It works
+([ADR 0051](adr/0051-offer-web-search-to-persons-through-a-server-of-the-core.md)). It works
 with and without the chat. The server is for the workplace alone: the chat keeps its own web
 search and does not list the server among its tools.
 

@@ -5081,6 +5081,70 @@ def check_rag(ctx: Context) -> CheckResult:
     return CheckResult(name, PASS, summary, details)
 
 
+# The workplace's text extraction (docs/extraction.md, ADR 0050): the service it calls and
+# the Tika server that parses the files.
+EXTRACT_PROFILE = "work"
+EXTRACT_SERVICES = ("papaia-extract", "qdrant-ingest-tika")
+
+
+def check_extract(ctx: Context) -> CheckResult:
+    """The text extraction of the workplace (`doctor extract`, docs/extraction.md): both
+    services run and are healthy, and neither has a route out of the host."""
+    name = "extract"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if EXTRACT_PROFILE not in ctx.installation_profiles:
+        return CheckResult(name, SKIP, "the work profile is off")
+    if ctx.not_here(EXTRACT_PROFILE):
+        return CheckResult(name, SKIP, "the work profile runs on another node")
+    report = ctx.status_report()
+    if not report.docker.reachable:
+        return CheckResult(name, SKIP, "Docker does not answer")
+    found = {
+        container.service: container
+        for module in report.modules
+        if module.kind == "core"
+        for container in module.containers
+        if container.service in EXTRACT_SERVICES
+    }
+    fails: list[str] = []
+    warns: list[str] = []
+    seen: dict[str, str] = {}
+    routed: dict[str, list[str]] = {}
+    for service in EXTRACT_SERVICES:
+        container = found.get(service)
+        health = container.health if container else status.Health.MISSING
+        seen[service] = health.value
+        if health == status.Health.MISSING:
+            fails.append(f"{service} has no container (run 'papaia-ctl start')")
+            continue
+        if health in (status.Health.STOPPED, status.Health.UNHEALTHY):
+            fails.append(f"{service} is {health.value} (docker logs {container.name})")
+            continue
+        if health == status.Health.STARTING:
+            warns.append(f"{service} is still starting")
+        networks, reason = _container_networks(ctx, container.name)
+        if networks is None:
+            warns.append(f"the networks of {service} could not be read: {reason}")
+            continue
+        out = [n for n, internal in sorted(networks.items()) if not internal]
+        if out:
+            routed[service] = out
+            fails.append(
+                f"{service} is on {', '.join(out)}, which is not internal: it can open "
+                "connections out of the host (run 'papaia-ctl start' to recreate it)"
+            )
+    details = {"services": seen, "routed_networks": routed}
+    if fails:
+        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+    if warns:
+        return CheckResult(name, WARN, "; ".join(warns), details)
+    return CheckResult(
+        name, PASS, "the text extraction of the workplace runs, without a route out of the host",
+        details,
+    )
+
+
 def _data_root_encryption(ctx: Context) -> tuple[bool | None, str, dict[str, Any]]:
     """(encrypted, how, details) of the file system under Docker's data root, where the
     named volumes of the profile rag lie: True on dm-crypt/LUKS or an encrypted ZFS dataset,
@@ -5637,6 +5701,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("env_files", check_env_files),
     ("rag", check_rag),
     ("rag_encryption", check_rag_encryption),
+    ("extract", check_extract),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)

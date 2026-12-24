@@ -1,5 +1,5 @@
 # Catalog declaration of the core profile `web-search-mcp` (contract generation 7, schema
-# exposes.v1; docs/web-search.md, ADR 0050). The profile is on while the operator switched web
+# exposes.v1; docs/web-search.md, ADR 0051). The profile is on while the operator switched web
 # search on and the workplace runs.
 #
 # The profile has no add-on manifest, so its surface is declared here under the same key as

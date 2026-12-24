@@ -352,6 +352,9 @@ NEVER_ATTACHABLE = frozenset(
         # The layout extractor of the RAG system reads foreign documents on an internal
         # network with the ingester as its one peer (docs/rag.md).
         "qdrant-ingest-docling",
+        # The workplace's text extraction has no authentication of its own: the backend of
+        # the workplace is its one caller (docs/extraction.md, ADR 0050).
+        "papaia-extract",
         # The web search server of the workplace: the workplace alone calls it.
         "mcp-websearch",
     }

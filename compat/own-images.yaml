@@ -92,6 +92,15 @@ images:
     services: [papaia-chat-relay]
     license: MIT
     license_class: P
+  - name: ghcr.io/fidonis/papaia-extract
+    dockerfile: src/infra/extract/Dockerfile
+    inputs:
+      - src/infra/extract/Dockerfile
+      - src/infra/extract/extract.py
+      - src/infra/extract/THIRD_PARTY_LICENSES.md
+    services: [papaia-extract]
+    license: MIT
+    license_class: P
   - name: ghcr.io/fidonis/papaia-docker-gate
     dockerfile: src/infra/docker-gate/Dockerfile
     inputs:

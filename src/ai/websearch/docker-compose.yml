@@ -3,7 +3,7 @@
 # by Fidonis GmbH · https://fidonis.de
 # ═══════════════════════════════════════════════════════════════════════════
 # Profile web-search-mcp, on while the operator switched web search on and the workplace
-# runs (docs/web-search.md, ADR 0050). It checks the person's token itself, reads web
+# runs (docs/web-search.md, ADR 0051). It checks the person's token itself, reads web
 # search through SearXNG of the profile web-search and records every search in the audit,
 # without the search text. No published port.
 #
@@ -18,7 +18,7 @@ x-papaia-logging: &papaia-logging
 services:
   mcp-websearch:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-websearch:1.15.0@sha256:a2940176d5cf49061cfc25cf8d2e59ceeb0a6759ee51941644f031eadad9b8ce
+    image: ghcr.io/fidonis/papaia-websearch:1.15.0@sha256:c768b981a1ddd48138c644c511f2eca8c54e319496ab3a8576dabc64f8a7e862
     restart: unless-stopped
     environment:
       # The token check: issuer exact, signing keys at the identity provider's internal

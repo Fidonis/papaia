@@ -736,14 +736,40 @@ ersetzt deshalb jeden Modulschlüssel einmal.
 Eine geänderte Klasse (oder Konfiguration) gilt am laufenden Gateway erst nach dessen
 Neustart, zum Beispiel mit `docker compose restart litellm` im Projekt der Installation.
 
+## Textextraktion für den Arbeitsplatz
+
+Der Arbeitsplatz nimmt Dokumente und Bilder an. Sein Backend liest keine fremde Datei selbst,
+sondern gibt sie an `papaia-extract` und bekommt den Text zurück (Vertrag, Grenzen und
+Fehlercodes: [docs/extraction.md](../../extraction.md), Entscheidung:
+[ADR 0050](../../adr/0050-extract-document-text-for-the-workplace-with-tika-behind-a-gate.md)).
+
+- **Mit jedem Arbeitsplatz, auch ohne `rag`.** `papaia-extract` und der Apache-Tika-Server
+  (Image `-full` mit Tesseract, Deutsch und Englisch) gehören zum Profil `work`. Sind `work`
+  und `rag` an, läuft Tika einmal für beide.
+- **Eigenes internes Netz** `papaia-extract-net` mit dem Backend des Arbeitsplatzes,
+  `papaia-extract` und Tika: kein Weg nach außen, kein veröffentlichter Port, kein Modul darf
+  den Dienst anbinden.
+- **Grenzen je Datei:** 20 MiB, 500 Seiten, davon 50 per OCR (Scans), zwei Dateien
+  gleichzeitig. Die ersten drei stellt die Wurzel-`.env` ein (`EXTRACT_MAX_BYTES`,
+  `EXTRACT_MAX_PAGES`, `EXTRACT_MAX_OCR_PAGES`). Nach der Antwort bleibt nichts gespeichert;
+  Dateinamen und Inhalte werden nicht protokolliert.
+- **Speicher:** Tika braucht etwa 0,9 GB im Leerlauf und bis etwa 2 GB beim Lesen von Scans,
+  begrenzt auf `QI_TIKA_MEM_LIMIT` (6 GB). Das Image belegt 2,1 GB.
+- **Prüfung:** `papaia-ctl doctor extract` meldet einen Fehler, wenn einer der beiden Dienste
+  fehlt, nicht gesund ist oder in einem Netz mit Weg nach außen hängt.
+- **`papaia-ctl stop --profiles=rag`** stoppt auch den gemeinsamen Tika-Server bis zum
+  nächsten `papaia-ctl start`; der Arbeitsplatz nimmt so lange nur Textdateien an.
+
 ## RAG-System: Netze, Schlüssel und Datenklassen
 
 Das Profil `rag` trennt seine Dienste so (Einzelheiten in [docs/rag.md](../../rag.md),
 Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key-and-route-class.md)):
 
 - **Textextraktion ohne Weg nach außen.** Tika und, mit `setup --rag-docling`, docling-serve
-  liegen allein mit Ingester und Suchserver im internen Netz `papaia-rag-extract-net`. Sie
-  erreichen keinen anderen Dienst und nichts außerhalb des Hosts. `papaia-ctl doctor rag`
+  liegen mit Ingester und Suchserver im internen Netz `papaia-rag-extract-net`. Sie erreichen
+  nichts außerhalb des Hosts; Tika liest zusätzlich Dateien für den Arbeitsplatz und liegt
+  dafür auch in dessen internem Netz (siehe
+  [Textextraktion für den Arbeitsplatz](#textextraktion-für-den-arbeitsplatz)). `papaia-ctl doctor rag`
   meldet einen Fehler, wenn ein Extraktor in einem Netz mit Weg nach außen hängt.
 - **Kein Weg nach außen für Qdrant, Suchserver und Brücke.** Qdrant, `qdrant-mcp`,
   `qdrant-mcp-tls` und der Ingester liegen im internen Netz `papaia-rag-net`. Nur die Dienste,

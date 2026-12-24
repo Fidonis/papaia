@@ -1,6 +1,6 @@
 """The web search server of the platform: web search for a person.
 
-Profile `web-search-mcp` (ADR 0050, docs/web-search.md). An MCP server, JSON-RPC over
+Profile `web-search-mcp` (ADR 0051, docs/web-search.md). An MCP server, JSON-RPC over
 `POST /mcp`, with the reading tool `web_search` (SearXNG) and the standard operations
 `describe_access` and `check_access`. It opens no address a caller names: a page address chosen
 by a model can carry data out of the installation. A search carries the safe search value of

@@ -1,5 +1,5 @@
 ---
-adr: 0050
+adr: 0051
 title: Offer web search to persons through a server of the core
 status: Proposed
 date: 2026-12-23
@@ -13,7 +13,7 @@ supersedes: null
 superseded_by: null
 ---
 
-# 0050. Offer web search to persons through a server of the core
+# 0051. Offer web search to persons through a server of the core
 
 ## Context
 
