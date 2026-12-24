@@ -411,6 +411,40 @@ def test_a_refusal_of_keycloak_without_an_audit_row_is_no_deletion(
     assert "realm role acme-crm-admin was not deleted: the audit" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("command", ["upgrade", "uninstall"])
+def test_the_missing_row_of_the_only_deletion_is_reported(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, command: str
+) -> None:
+    """Nothing is left to delete, so only the status says that a row is missing."""
+    write = realm_sync.AuditLog.write
+
+    def full(log: object, change: realm_sync.Change, *args: object, **kwargs: object) -> None:
+        # Only the row of the deletion: the records written afterwards have their own.
+        if change.effect == "delete":
+            raise OSError(28, "No space left on device")
+        write(log, change, *args, **kwargs)
+
+    if command == "upgrade":
+        _acme(world)
+        new = _new(world, _exposes("acme-crm-user", "acme-crm-admin"))
+        _review(world, new, delete=True)
+        _switch(world, new, "acme-crm-user", "acme-crm-admin")
+        monkeypatch.setattr(realm_sync.AuditLog, "write", full)
+        status = _settle(world, delete=True)
+    else:
+        world.install("solo", _exposes("solo-user"))
+        world.realm.add("solo-user", "solo")
+        world.review("solo")
+        world.uninstall("solo")
+        world.synced("solo")
+        monkeypatch.setattr(realm_sync.AuditLog, "write", full)
+        status = world.settle("solo", delete=True)
+
+    assert status == 1
+    assert len(world.realm.deleted) == 1
+    assert "cannot be written" in capsys.readouterr().out
+
+
 def _knowledge(checkout: Path, *sources: dict) -> None:
     path = checkout / "papaia-app.yaml"
     manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -423,6 +457,8 @@ def _knowledge(checkout: Path, *sources: dict) -> None:
     [
         {"id": "s", "required_roles": ["acme-crm-legacy"]},
         {"id": "s", "access": [{"via": "mcp", "required_roles": ["acme-crm-legacy"]}]},
+        {"id": "s", "required_roles": "acme-crm-legacy"},
+        {"id": "s", "access": {"mcp_server": "x", "required_roles": ["acme-crm-legacy"]}},
     ],
 )
 def test_a_role_a_knowledge_source_names_stays(world: World, source: dict) -> None:
@@ -469,7 +505,7 @@ def test_a_reference_of_another_addon_that_cannot_be_read_keeps_every_role(
 @pytest.mark.parametrize(
     "source",
     [
-        {"id": "s", "required_roles": "acme-crm-legacy"},
+        {"id": "s", "required_roles": "acme-crm-legacy, acme-crm-user"},
         {"id": "s", "required_roles": [{"name": "acme-crm-legacy"}]},
         {"id": "s", "access": {"required_roles": ["acme-crm-legacy"]}},
         {"id": "s", "access": ["acme-crm-legacy"]},
@@ -491,6 +527,17 @@ def test_a_knowledge_source_that_cannot_be_read_keeps_every_role(
     assert _upgrade(world, new, delete=True) == 1
 
     assert world.realm.deleted == []
+
+
+def test_a_single_path_without_roles_holds_nothing(world: World) -> None:
+    """The knowledge map takes `access: {mcp_server: ...}`: it keeps no role from going."""
+    _acme(world)
+    world.install("portal", {"id": "p"})
+    _knowledge(world.tmp / "addons" / "portal", {"id": "s", "access": {"mcp_server": "x"}})
+
+    assert _upgrade(world, _new(world), delete=True) == af.DONE
+
+    assert "acme-crm-legacy" in world.realm.deleted
 
 
 def test_a_pairing_whose_roles_cannot_be_read_keeps_every_role(world: World) -> None:

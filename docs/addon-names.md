@@ -120,7 +120,8 @@ has still runs. A distributed installation keeps them and refuses `--delete-role
 add-on stages of `papaia-ctl upgrade` keep the roles. Where an external identity provider
 is configured, the command names them and deletes nothing.
 
-A deletion ends when its audit row cannot be written; the roles not yet deleted stay. A run
+A deletion ends when its audit row cannot be written; the roles not yet deleted stay, and the
+command warns, also where the missing row is that of the last role deleted. A run
 that is cut off after the new version took over, and before the deletion, does not offer
 the roles again: delete them in the Keycloak admin console, or with the add-on
 (`addon uninstall --delete-roles`).

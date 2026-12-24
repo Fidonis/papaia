@@ -1387,7 +1387,7 @@ cmd_addon_upgrade() {
     fi
     delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
-        || warn "Not every realm role $addon_name dropped is deleted; see above."
+        || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     if [ -n "$ADDON_RESTORE_POINT" ]; then
         info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
     fi
@@ -1720,7 +1720,7 @@ cmd_addon_rollback() {
         delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
     fi
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
-        || warn "Not every realm role $addon_name dropped is deleted; see above."
+        || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     _me_web_reload_module_ca
     success "addon rollback complete: $addon_name"
 }

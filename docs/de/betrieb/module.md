@@ -412,7 +412,8 @@ Modulschritte von `papaia-ctl upgrade` behalten die Rollen. Bei einem externen I
 Provider nennt der Befehl die Rollen und löscht nichts.
 
 Lässt sich die Audit-Zeile nicht schreiben, endet das Löschen; die noch nicht gelöschten
-Rollen bleiben. Bricht ein Lauf ab, nachdem die neue Version übernommen hat und bevor
+Rollen bleiben, und der Befehl warnt, auch wenn die fehlende Zeile die der zuletzt
+gelöschten Rolle ist. Bricht ein Lauf ab, nachdem die neue Version übernommen hat und bevor
 gelöscht wurde, bietet ein neuer Lauf die Rollen nicht noch einmal an: in der
 Keycloak-Administration löschen oder zusammen mit dem Modul
 (`addon uninstall --delete-roles`).

@@ -265,7 +265,7 @@ def settle(
     people: bool,
 ) -> int:
     """After the switch: delete the confirmed roles, or say that they stay. Returns 1 when a
-    requested deletion is not complete."""
+    requested deletion is not complete or the audit row of one could not be written."""
     candidates, shown = _read_plan(plan_file)
     if not candidates:
         return af.DONE
@@ -308,7 +308,7 @@ def settle(
         af._warn(f"realm role {name} was not deleted: {why}")
     if left := sorted(set(result["failed"]) | set(result["remaining"])):
         _stay(module, left)
-    return 1 if result["failed"] else af.DONE
+    return 1 if result["failed"] or result.get("unaudited") else af.DONE
 
 
 def plan_roles(config_dir: Path, repo_root: Path, module: str, manifest: dict) -> list[str]:

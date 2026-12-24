@@ -174,7 +174,9 @@ def referred(exposes: object) -> frozenset[str]:
 
 def knowledge_roles(manifest: dict) -> frozenset[str]:
     """The roles the knowledge sources of a manifest name in `required_roles`, of a source
-    or of one of its access paths. ValueError when that cannot be read."""
+    or of one of its access paths, in the forms the knowledge map takes (lib/knowledge_map.py):
+    a list of names or one name, a list of paths or the single path with `mcp_server`.
+    ValueError when that cannot be read."""
     section = manifest.get("knowledge") or {}
     sources = (section.get("sources") or []) if isinstance(section, dict) else None
     if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
@@ -182,10 +184,16 @@ def knowledge_roles(manifest: dict) -> frozenset[str]:
     found: set[str] = set()
     for source in sources:
         access = source.get("access") or []
+        if isinstance(access, dict) and access.get("mcp_server"):
+            access = [access]
         if not isinstance(access, list) or not all(isinstance(a, dict) for a in access):
-            raise ValueError("`access` of a knowledge source is not a list of mappings")
+            raise ValueError("`access` of a knowledge source is not a list of paths")
         for item in [source, *access]:
             named = item.get("required_roles")
+            # One name written as text. Any other text stays unreadable: split or filtered,
+            # it would leave the roles it means unnamed.
+            if isinstance(named, str) and _recordable([named]):
+                named = [named]
             if named is not None and not (
                 isinstance(named, list) and all(isinstance(n, str) for n in named)
             ):
@@ -790,7 +798,8 @@ def _delete(
     call, config_dir: Path, listing: dict, shown: set[str], note: str | None = None
 ) -> dict:
     """Delete the imported clients and the listed roles that were shown; a role that became
-    deletable since stays."""
+    deletable since stays. `unaudited`: an audit row could not be written, also where the
+    object it belongs to is deleted already."""
     targets = [u["name"] for u in listing["delete"] if u["name"] in shown]
     result = {
         "deleted": [],
@@ -801,6 +810,7 @@ def _delete(
         "exports_kept": listing["exports_kept"],
         "keep": listing["keep"],
         "left": listing["left"],
+        "unaudited": False,
     }
     if not targets and not listing["exports"]:
         return result
@@ -831,7 +841,7 @@ def _delete(
             try:
                 why = _deletion(actions, change, path)
             except _Unaudited as exc:
-                unaudited = True
+                unaudited = result["unaudited"] = True
                 why = None if exc.applied else "the audit journal cannot be written"
                 # On standard output: the one-shot container relays nothing else.
                 print(
@@ -1097,7 +1107,8 @@ def settle(
 ) -> int:
     """After the realm sync of an uninstall: remove the imported clients, delete the confirmed
     roles, record what still waits and drop the confirmation of the add-on.
-    1 when a client stays that should be gone, or a requested deletion is not complete."""
+    1 when a client stays that should be gone, a requested deletion is not complete, or the
+    audit row of a deletion could not be written."""
     try:
         held = tombstones(config_dir).get(module)
         if held is None or held.lifted:
@@ -1111,7 +1122,7 @@ def settle(
         _warn(f"addon '{module}': {exc}")
         return 1
     shown = _read_plan(plan_file)
-    waiting, complete = set(held.roles), True
+    waiting, complete, unaudited = set(held.roles), True, False
     stays: set[str] = set()  # roles of the module that are not to be deleted now
     left = set(gone)  # imported clients that still have to leave the realm
     external = _external(config_dir)
@@ -1145,6 +1156,7 @@ def settle(
                         exports=[] if blocked else gone,
                     ),
                 )
+                unaudited = bool(result.get("unaudited"))
                 if shown is None:
                     # Nobody saw them before the uninstall.
                     _show(module, {"delete": [], "keep": result["keep"]}, people)
@@ -1216,7 +1228,7 @@ def settle(
         )
     # At an external identity provider the core has nothing to delete.
     failed = left or (delete and (waiting or not complete))
-    return 1 if failed and not external else DONE
+    return 1 if unaudited or (failed and not external) else DONE
 
 
 # ─── forget ──────────────────────────────────────────────────────────────
