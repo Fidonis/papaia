@@ -60,9 +60,10 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy. A mandatory component, always on — see [Mein Bereich](#mein-bereich-me). |
 | Workplace | `work` | — | The workplace papaia-work: conversations with the model, analyses, mail and the tools of the installed modules in one place (`work-web`, `papaia-work-bff`, `work-db`). Two pinned images, no host port; browsers reach it as `work.<domain>` through the proxy. A mandatory component, always on — see [Workplace](#workplace-work). |
 | Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
+| Memory | `memory` | — | What the models know in every conversation: rules and facts of the company, of teams (groups of the identity provider) and of each person (`papaia-memory`, `papaia-memory-db`). The model gateway adds the entries a route may carry by its data class; persons see, change and delete theirs in Mein Bereich, editors keep the shared ones in the manager. No published port — see [docs/memory.md](docs/memory.md). |
 
-`librechat`, `localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map` and `connect` are toggled by `papaia-ctl setup`
-(`--librechat`, `--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`). When LocalAI is enabled, setup also asks
+`librechat`, `localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect` and `memory` are toggled by `papaia-ctl setup`
+(`--librechat`, `--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`, `--memory`). When LocalAI is enabled, setup also asks
 which accelerator image to install — see [GPU acceleration](#gpu-acceleration-for-localai).
 The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`me`) and the
 workplace (`work`) are mandatory components that every `setup` switches on; the connection
@@ -635,6 +636,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--me` / `--no-me` | _(always on)_ | The `me` profile ([Mein Bereich](#mein-bereich-me), [ADR 0020](docs/adr/0020-mein-bereich-and-the-preference-store-as-core-profile.md)) is a mandatory component: every setup switches it on, also on an installation set up without it. `--me` changes nothing; `--no-me` is refused and nothing is written |
 | `--me-account-url=URL` | _(kept; empty)_ | Account page of the sign-in service that Mein Bereich links (`ME_ACCOUNT_URL`), a plain https link. Empty: `<issuer>/account`, the account console of a Keycloak realm. With an external identity provider whose issuer is no Keycloak realm, setup warns until one is set |
 | `--connect` / `--no-connect` | _(prompted, default off)_ | Toggle the `connect` profile (the connection registry, [ADR 0021](docs/adr/0021-connection-registry-as-a-core-profile.md)); its two database passwords are generated once |
+| `--memory` / `--no-memory` | _(keeps the choice, default off)_ | Toggle the `memory` profile ([docs/memory.md](docs/memory.md), [ADR 0050](docs/adr/0050-keep-the-memory-of-persons-and-the-company-in-a-core-service.md)); its database passwords and keys are generated once. LibreChat's own memory is off while the profile is on |
 | `--smtp` / `--no-smtp` | _(prompted, default off)_ | Toggle the `smtp` profile (the [mail relay](#outbound-mail)). `--no-smtp` keeps the stored settings |
 | `--smtp-host=HOST` | _(prompted)_ | Mail server the relay forwards to: host name or IPv4 address, no scheme and no port |
 | `--smtp-security=MODE` | `starttls` | `starttls`, `tls` (implicit TLS) or `none` (no encryption and no login) |
@@ -1856,6 +1858,7 @@ catalog"), which modules read within 60 s:
 | `contact.mail`, `contact.phone` | Mail address or phone number of the contact point (needs `contact.name`) | none |
 | `approvals.four_eyes` | `on`: an approval in Studio, Data, Flow or the core needs a second person (role "Bestätigung" is enough), and the submitter cannot approve. `off`: the submitter may approve; the module marks the audit row `selbstfreigabe`. | `off`; always `on` in security profile `kritis` |
 | `chat.default_tools` | The tools every new chat in LibreChat starts with: a comma-separated list of `webSearch`, `fileSearch`, `executeCode`, `memory` and `artifacts`, or `none` (see [render](#configuration--render-lifecycle)) | `webSearch,fileSearch`; web search only while its profile is on, and not in security profile `kritis` |
+| `memory.company`, `memory.teams`, `memory.personal`, `memory.learning` | `on` or `off`: the levels of the [memory](docs/memory.md) and whether it learns from conversations; counts at the next request | `on`, learning `off` |
 | `chat.default_mcp_servers` | The MCP servers every new chat starts with: a comma-separated list of servers the rendered `librechat.yaml` defines (`settings show --json` lists them with their data class), or `none`; each only for the models whose route may receive what the server returns | none |
 
 `chat.default_tools` and `chat.default_mcp_servers` are kept in `overlay/platform/chat.yaml` and
