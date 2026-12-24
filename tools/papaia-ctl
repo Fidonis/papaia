@@ -287,6 +287,8 @@
 #   papaia-ctl paperless-gate revoke --account=svc-<module>-<purpose> [--config-dir=PATH]
 #   papaia-ctl librechat clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
 #                              [--config-dir=PATH]
+#   papaia-ctl work clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
+#                              [--config-dir=PATH]
 #   papaia-ctl audit cert    <source> [--config-dir=PATH]
 #   papaia-ctl audit verify  [--source=NAME] [--against=FILE] [--json] [--config-dir=PATH]
 #   papaia-ctl audit heads   [--config-dir=PATH]
@@ -329,7 +331,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,322p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,324p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -366,6 +368,8 @@ source "$SH_LIB/topology.sh"
 source "$SH_LIB/node.sh"
 # shellcheck source=lib/sh/librechat.sh
 source "$SH_LIB/librechat.sh"
+# shellcheck source=lib/sh/work.sh
+source "$SH_LIB/work.sh"
 # shellcheck source=lib/sh/secrets.sh
 source "$SH_LIB/secrets.sh"
 # shellcheck source=lib/sh/halt.sh
@@ -466,6 +470,7 @@ case "$cmd" in
     node)          cmd_node "$@" ;;
     node-shell)    cmd_node_shell "$@" ;;
     librechat)     cmd_librechat "$@" ;;
+    work)          cmd_work "$@" ;;
     audit)         cmd_audit "$@" ;;
     pairing)       cmd_pairing "$@" ;;
     paperless-gate) cmd_paperless_gate "$@" ;;

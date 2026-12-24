@@ -227,6 +227,21 @@ its memories. It needs the
 running stack and cannot be undone except by restoring a backup, which brings back the data of
 every user. See the [README](../README.md#librechat-clear-history) for the details.
 
+### Clearing a person's history in the workplace
+
+```bash
+tools/papaia-ctl work clear-history trainee@example.org --dry-run      # counts only
+tools/papaia-ctl work clear-history trainee@example.org                # asks, then deletes
+tools/papaia-ctl work clear-history trainee@example.org --before=2026-06-01 -y
+```
+
+The same for the workplace (profile `work`): conversations with their messages, files and tool
+results go; the account, its settings, connections, mail accounts and analyses stay. It needs
+the running workplace, papaia-work 0.6.0 or later and the bundled Keycloak. See the
+[README](../README.md#work-clear-history) for the details. A retention period for all accounts is
+`WORK_RETENTION_DAYS` in `$PAPAIA_CONFIG_DIR/infra/work/.env`
+([configuration](configuration.md)).
+
 ## Server deployment
 
 <!-- TODO: host hardening, systemd unit, log rotation -->
