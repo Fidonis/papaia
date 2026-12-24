@@ -1223,6 +1223,8 @@ cmd_addon_upgrade() {
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    local roles_here=0
+    _addon_roles_deletable_here "$delete_roles" && roles_here=1
     # One correlation id for the checks, the switch and its outcome in the audit journal.
     _addon_correlation_id
     if [ -n "$catalog" ]; then
@@ -1328,7 +1330,7 @@ cmd_addon_upgrade() {
     roles_plan="$(mktemp)"
     _ADDON_TMPFILES+=("$roles_plan")
     if _addon_review_dropped_roles "$addon_name" "$new_path" "$roles_plan" "$delete_roles" \
-            "$(( assume_yes || no_restart ))"; then
+            "$(( assume_yes || no_restart || ! roles_here ))"; then
         delete_roles=1
     fi
 
@@ -1383,6 +1385,7 @@ cmd_addon_upgrade() {
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
+    delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
         || warn "Not every realm role $addon_name dropped is deleted; see above."
     if [ -n "$ADDON_RESTORE_POINT" ]; then
@@ -1400,6 +1403,38 @@ _addon_refuse_delete_without_restart() {
         error "version, which uses the roles to be deleted. Nothing was changed."
         exit 2
     fi
+}
+
+# Whether dropped roles can be deleted on this installation ($1 = 1 with --delete-roles,
+# which is refused where they cannot): in a distributed installation the containers of an
+# add-on run on its node and are not recreated here, so they may still use the roles.
+_addon_roles_deletable_here() {
+    local mode
+    mode="$(_topology_mode 2>/dev/null)" || mode=unknown
+    [ "$mode" != single ] || return 0
+    if [ "$1" -eq 1 ]; then
+        error "--delete-roles needs a single-host installation: elsewhere the add-on's containers"
+        error "run on a node and may still use the roles. Nothing was changed."
+        exit 2
+    fi
+    return 1
+}
+
+# Print 1 where the roles of add-on $1 confirmed for deletion ($2 = 1) are unused: its
+# containers were recreated from the new version ($3 = 1), or docker says that none of its
+# project runs. Any doubt prints 0, so the roles stay.
+_addon_roles_unused() {
+    local project ids
+    if [ "$2" -ne 1 ]; then echo 0; return 0; fi
+    if [ "$3" -eq 1 ]; then echo 1; return 0; fi
+    if project="$(_addon_project "$1")" &&
+        ids="$(docker ps -q --filter "label=com.docker.compose.project=$project")" &&
+        [ -z "${ids//[$'\r\n']/}" ]; then
+        echo 1
+        return 0
+    fi
+    warn "Containers of $1 may still run the version before; its dropped realm roles stay."
+    echo 0
 }
 
 # List the realm roles the version at $2 of add-on $1 no longer declares, with their
@@ -1420,7 +1455,10 @@ _addon_review_dropped_roles() {
                 delete=1
             fi
             ;;
-        *) exit "$rc" ;;
+        *)
+            [ "$delete" -eq 0 ] || exit "$rc"
+            warn "The realm roles $addon_name drops could not be listed; none is deleted."
+            ;;
     esac
     [ "$delete" -eq 1 ]
 }
@@ -1546,6 +1584,8 @@ cmd_addon_rollback() {
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    local roles_here=0
+    _addon_roles_deletable_here "$delete_roles" && roles_here=1
 
     local -a target=(--name="$addon_name")
     [ "$force" -eq 1 ] && target+=(--force)
@@ -1608,7 +1648,7 @@ cmd_addon_rollback() {
     _ADDON_TMPFILES+=("$roles_plan")
     trap _addon_cleanup EXIT
     if _addon_review_dropped_roles "$addon_name" "$to_path" "$roles_plan" "$delete_roles" \
-            "$(( assume_yes || no_restart ))"; then
+            "$(( assume_yes || no_restart || ! roles_here ))"; then
         delete_roles=1
     fi
 
@@ -1641,6 +1681,7 @@ cmd_addon_rollback() {
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
+    delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
         || warn "Not every realm role $addon_name dropped is deleted; see above."
     _me_web_reload_module_ca

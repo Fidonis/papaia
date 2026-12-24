@@ -208,7 +208,9 @@ installation register; the mark in the realm or a manifest alone is not enough),
 created it for the module and no installed module, core profile or pairing needs it. The
 pairings of the module itself count, because the module stays. The deletion reads the
 registered version again, so a version that never took the place deletes nothing, and a
-failed recreate deletes nothing either.
+failed recreate deletes nothing either. Roles go only after the containers were recreated or
+where the add-on is known to be stopped; a distributed installation keeps them, because the
+add-on's containers run on a node.
 
 The same strong identity may install the module again. Another identity, or a weak one (a
 directory), needs `papaia-ctl addon forget <module>`. It first checks that the realm holds

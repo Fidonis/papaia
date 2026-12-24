@@ -502,6 +502,7 @@ def _run(
     running: str = "1",
     recreate: str = "0",
     errexit: bool = True,
+    before: str = "",
 ):
     stubs = (
         _STUBS.replace("@LOG@", (tmp_path / "calls.log").as_posix())
@@ -513,7 +514,7 @@ def _run(
     )
     # `papaia-ctl upgrade` calls the add-on stages where `set -e` does not apply.
     call = command if errexit else f"rc=0; ( {command} ) || rc=$?; exit $rc"
-    return _shell(tmp_path, f"{stubs}\n{call}", TTY=tty)
+    return _shell(tmp_path, f"{stubs}\n{before}\n{call}", TTY=tty)
 
 
 def _deletes(calls: list[str]) -> bool:
@@ -606,6 +607,68 @@ def test_without_a_restart_no_role_is_deleted(tmp_path: Path, command: str) -> N
 
     assert done.returncode == 0, done.stderr
     assert not _deletes(calls) and not _asked(calls)
+
+
+# The add-on is reported as not running; what `docker ps` says about its project decides.
+_DOCKER_PS = {
+    "no container": "return 0",
+    "a container": "echo abc123",
+    "no answer": "return 1",
+}
+
+
+@needs_bash
+@pytest.mark.parametrize("command", [_UPGRADE, _ROLLBACK])
+@pytest.mark.parametrize(
+    ("ps", "deletes"), [("no container", True), ("a container", False), ("no answer", False)]
+)
+def test_roles_go_only_where_no_old_container_can_be_left(
+    tmp_path: Path, command: str, ps: str, deletes: bool
+) -> None:
+    docker = (
+        'docker() { echo "docker $*" >> "@LOG@"; '
+        f'case "$*" in "ps -q --filter label="*) {_DOCKER_PS[ps]} ;; esac; }}'
+    ).replace("@LOG@", (tmp_path / "calls.log").as_posix())
+
+    done, calls = _run(tmp_path, f"{command} -y --delete-roles", running="0", before=docker)
+
+    assert done.returncode == 0, done.stderr
+    assert "recreate" not in calls
+    assert _deletes(calls) is deletes
+    assert ("may still run" in done.stderr) is not deletes
+
+
+@needs_bash
+@pytest.mark.parametrize("command", [_UPGRADE, _ROLLBACK])
+def test_a_distributed_installation_keeps_the_roles(tmp_path: Path, command: str) -> None:
+    distributed = "_topology_mode() { echo distributed; }"
+
+    done, calls = _run(tmp_path, f"{command} -y --delete-roles", before=distributed)
+
+    assert done.returncode == 2, done.stderr
+    assert "Nothing was changed" in done.stderr
+    assert not any("-apply" in c or "addon-dropped-roles" in c for c in calls)
+
+    done, calls = _run(tmp_path, command, tty="1", answer="y", before=distributed)
+
+    assert done.returncode == 0, done.stderr
+    assert not _deletes(calls) and not _asked(calls)
+
+
+@needs_bash
+@pytest.mark.parametrize("command", [f"{_UPGRADE} -y", f"{_ROLLBACK} -y"])
+def test_a_review_that_crashes_stops_only_a_requested_deletion(
+    tmp_path: Path, command: str
+) -> None:
+    done, calls = _run(tmp_path, command, review="1", errexit=False)
+
+    assert done.returncode == 0, done.stderr
+    assert any("-apply" in c for c in calls) and not _deletes(calls)
+
+    done, calls = _run(tmp_path, f"{command} --delete-roles", review="1", errexit=False)
+
+    assert done.returncode == 1, done.stderr
+    assert not any("-apply" in c for c in calls)
 
 
 @needs_bash
