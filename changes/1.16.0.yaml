@@ -67,12 +67,12 @@ entries:
     title: A distributed installation gets the networks of the RAG system
     applies_to:
       profiles: [rag]
+      topology: [distributed]
     explanation: >
       The override with the networks of the profile rag was written but not part of the node
       bundles of a distributed installation. It is now, so the next `papaia-ctl start`
       recreates the containers it names with their networks. The services of the profile still
-      reach peers on the controller only (docs/distributed.md, Limits). Nothing to do on a
-      single host.
+      reach peers on the controller only (docs/distributed.md, Limits).
   - id: core.rag-workplace-network
     kind: info
     title: The workplace reaches the RAG tool servers; the address pool needs one more block

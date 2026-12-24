@@ -434,9 +434,9 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
   the gateway has one address there. Validation refuses such a placement.
 - Rolling upgrades are not supported. All nodes move together, and the installation is down for
   the duration.
-- The services of the profile `rag` reach peers on the controller only: the link gateway is not
-  on their network. With LiteLLM or Keycloak on another node, as in the presets, the search
-  server and the ingester cannot reach it.
+- The services of the profile `rag` reach peers on the controller only. With LiteLLM or
+  Keycloak on another node, as in the presets, the search server and the ingester cannot reach
+  it.
 
 ## Names
 
