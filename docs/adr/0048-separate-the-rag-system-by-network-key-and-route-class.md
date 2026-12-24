@@ -292,3 +292,17 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
   trusts both the platform CA (registry) and the identity provider (token endpoint). Until
   then a job that names `${connect:...}` fails to load. Moving the account to
   `private_key_jwt` needs the ingester to sign a client assertion.
+
+## Amendment 1 (2026-12-23): the Tika server also reads files for the workplace
+
+The text above stands unchanged; this amendment changes who else reaches the text extractor.
+
+**Context.** The workplace needs text extraction without the profile `rag`
+([ADR 0050](0050-extract-document-text-for-the-workplace-with-tika-behind-a-gate.md)).
+
+**Decision.** `qdrant-ingest-tika` runs for the profiles `rag` and `work`, as the `-full` image
+with OCR off unless a request asks for it. It sits on `papaia-extract-net`, an internal network
+with `papaia-extract` and the workplace's backend; the generated override
+`docker-compose.rag-net.override.yml` joins it to `papaia-rag-extract-net` while `rag` runs on
+the host. Of decision 1, the network stays internal and keeps the ingester and the search
+server as callers; the extractor is no longer on that network alone.

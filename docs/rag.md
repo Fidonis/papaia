@@ -16,7 +16,7 @@ that reads it.
 | `qdrant-mcp` | `papaia-rag-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | no |
 | `qdrant-mcp-tls` | `papaia-rag-net` | no |
 | `qdrant-ingest` | `papaia-rag-net`, `papaia-rag-extract-net`, `<project>-papaia-rag-egress` | only through papaia-egress, to the hosts of its catalog |
-| `qdrant-ingest-tika` | `papaia-rag-extract-net` | no |
+| `qdrant-ingest-tika` (also profile `work`) | `papaia-extract-net`, `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
 Every network above is internal (`internal: true`): Docker gives it no route out of the host
@@ -31,7 +31,13 @@ Every network above is internal (`internal: true`): Docker gives it no route out
   else reaches the profile.
 - **`papaia-rag-extract-net`**: the text extractors read foreign documents, so they share it
   only with their two callers, the ingester and the search server. `papaia-ctl doctor rag`
-  fails when an extractor runs on a network that is not internal.
+  fails when an extractor runs on a network that is not internal. The Tika server also reads
+  files for the workplace ([extraction.md](extraction.md)): it runs for the profiles `rag` and
+  `work`, once for both, lies on the workplace's internal `papaia-extract-net` and joins this
+  network through the override below while `rag` runs on the host. Its OCR engine is used for
+  the workplace only; the ingester and the search server read files as without it. The four
+  parser processes are shared, so a file of the workplace can wait for an ingestion run, and
+  `papaia-ctl stop --profiles=rag` stops the server until the next `papaia-ctl start`.
 - **`<project>-papaia-rag-egress`**: the ingester and papaia-egress, nothing else. The
   ingester's `HTTPS_PROXY` points to the proxy (`egress-papaia-rag:3128`); names inside the
   stack are in `NO_PROXY`. See [the ingester's way out](#the-ingesters-way-out).
@@ -531,6 +537,9 @@ A job of the ingester may name a credential of the connection registry
 asks the registry with the service account `svc-rag-ingest` for the accounts that account owns,
 never for a person's account (ADR 0048 decision 17, Fidonis/papaia#879):
 
+In 1.15.0 the management panel cannot add such accounts yet: the pairing `papaia-manager` ->
+`papaia-connect` comes with a later release. Keep the source credentials in `secrets.yaml`.
+
 - **Account.** While `rag` and `connect` are on and the core's naming register lists
   `svc-rag-ingest` for `papaia-rag`, the realm sync keeps the client: client credentials only,
   audience `papaia-connect` and nothing else, no role, no group. It authenticates with
@@ -560,7 +569,7 @@ declares `file`, which `src/ai/rag/exposes.yaml` does.
 
 | Setting of `qdrant-mcp` | Value | Meaning |
 |---|---|---|
-| `RBAC_EXTRACT_URL` | `http://qdrant-ingest-tika:9998` | Tika on `papaia-rag-extract-net`, the same extractor as the ingester's |
+| `RBAC_EXTRACT_URL` | `http://qdrant-ingest-tika:9998` | Tika on `papaia-rag-extract-net`, the same server as the ingester's and the workplace's |
 | `RBAC_EXTRACT_MAX_BYTES` | `20971520` (20 MiB) | a larger file is refused before Tika sees it |
 
 The search server joins `papaia-rag-extract-net` for it. The network stays internal: no route

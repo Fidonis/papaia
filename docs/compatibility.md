@@ -529,7 +529,7 @@ compatibility matrix judge it as `1.10.0`.
 ## Own images of the core
 
 A core service that runs code of this repository runs it from an image built
-here: `papaia-egress`, `papaia-lifecycle`, `papaia-audit`, `papaia-people` and `papaia-docker-gate` today. A stock image with the code
+here: `papaia-egress`, `papaia-lifecycle`, `papaia-audit`, `papaia-people`, `papaia-docker-gate` and `papaia-extract` today. A stock image with the code
 mounted in, or an image built by Compose (`build:`), is not used: the start
 check would have nothing to compare it with. The images are listed in
 [`compat/own-images.yaml`](../compat/own-images.yaml) (schema
@@ -554,7 +554,8 @@ stage copies the result. Both variants are thus built without emulation.
 
 The same rule carries a Debian security fix the pinned base digest does not
 hold yet. The Debian-based images (`papaia-egress`, `papaia-lifecycle`,
-`papaia-replay`, `papaia-people`, `papaia-chat-relay`, `papaia-docker-gate`)
+`papaia-replay`, `papaia-people`, `papaia-chat-relay`, `papaia-docker-gate`,
+`papaia-extract`)
 have a `debian-fixes` stage on the build platform: it downloads the fixed
 packages of the target platform in exact versions from the Debian sources of
 the base (apt checks the archive signature and each package's hash), installs

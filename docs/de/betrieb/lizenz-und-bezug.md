@@ -51,6 +51,7 @@ Eigene Images des Kerns (MIT, Hinweisdateien im Image unter `/usr/share/licenses
 | `ghcr.io/fidonis/papaia-people` | MIT | Personensuche für die Assistenz |
 | `ghcr.io/fidonis/papaia-chat-relay` | MIT | Chat-Relais zu Werkzeug-Servern außerhalb der Suite; Basis `python` (PSF-2.0) |
 | `ghcr.io/fidonis/papaia-docker-gate` | MIT | Vermittler zum Docker-Socket für den Manager |
+| `ghcr.io/fidonis/papaia-extract` | MIT | Textextraktion für den Arbeitsplatz; Basis `python` (PSF-2.0) |
 | `ghcr.io/fidonis/jina-reranker-api` | Apache-2.0 | Umsortierung der Suchtreffer; Modell nach Abschnitt 1.3 |
 | `ghcr.io/fidonis/qdrant-ingest` | MIT | geplante Übernahme von Dokumenten in Qdrant |
 
@@ -79,7 +80,7 @@ Abschnitt 8.
 | LocalAI (`localai/localai`) | MIT | ja | nein | Modelle nach Abschnitt 1.3 |
 | curl (`curlimages/curl`) | curl (MIT-artig) | ja | nein | keine |
 | Qdrant (`qdrant/qdrant`) | Apache-2.0 | ja | nein | keine |
-| Apache Tika (`docker.io/apache/tika`) | Apache-2.0 | ja | nein | keine |
+| Apache Tika (`docker.io/apache/tika`) | Apache-2.0 | ja | nein | Variante `-full` mit Tesseract (Apache-2.0); enthält Ubuntu-Pakete unter GPL und LGPL und eine Java-Laufzeit (GPL-2.0 mit Classpath-Ausnahme), als Netzdienst genutzt |
 | docling-serve (`quay.io/docling-project/docling-serve-cpu`) | MIT; enthält HAProxy (GPL-2.0, Paket `ray-haproxy`) und LGPL-Bibliotheken | ja | nein | unverändert betreiben; nur mit dem Profil `rag-docling` |
 | speaches (`ghcr.io/speaches-ai/speaches`) | MIT; enthält espeak-ng (GPL-3.0) und ffmpeg (GPL) | ja | nein | unverändert betreiben; nur mit dem Profil `voice` |
 | Chatterbox TTS Server (`ghcr.io/devnen/chatterbox-tts-server`) | MIT | ja | nein | nur mit dem Profil `voice` |

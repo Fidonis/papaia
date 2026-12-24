@@ -25,6 +25,15 @@ based on merged pull requests; this file mirrors the published releases.
   that value for text and files. To keep the former behaviour, set
   `WORK_TEXT_DATA_CLASS=professional_secret` in `$PAPAIA_CONFIG_DIR/infra/work/.env`, then run
   `papaia-ctl start` ([#939](https://github.com/Fidonis/papaia/issues/939)).
+- **Every installation gets the network and the parser for document text.** The profile `work` now
+  brings `papaia-extract` and Apache Tika, with or without `rag`: an image of 2.1 GB, about 0.9 GB
+  of memory at rest and up to about 2 GB while scans are read. Their internal network
+  `papaia-extract-net` takes one more block of the address pool. An installation that sets
+  `PAPAIA_SUBNET_POOL` and has no free block, such as one with a pool of 16 blocks (/20) and
+  an add-on or an exit (SIEM, federation, a model server outside the installation),
+  enlarges the pool **before** the upgrade: `papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl
+  stop --clean-up --addons`, `papaia-ctl start` (`docs/network.md`); otherwise `start` refuses
+  after the upgrade ([#924](https://github.com/Fidonis/papaia/issues/924)).
 
 ### Added
 
@@ -38,8 +47,22 @@ based on merged pull requests; this file mirrors the published releases.
   catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
   `knowledge-map` is on, whose server is such a module, no widget is rendered
   ([#938](https://github.com/Fidonis/papaia/issues/938)).
+- **Text of documents and pictures for the workplace.** `papaia-extract` takes a PDF, an office
+  file, a picture or a text file and returns its text, scans and pictures by OCR in German and
+  English, within limits for size, pages and time, without keeping anything. The workplace's
+  backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
+  (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
 
-## [1.15.0] - 2026-12-23
+### Changed
+
+- The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
+  their files as before. It now runs read-only with a memory limit (`QI_TIKA_MEM_LIMIT`, default
+  6 GB), and `QI_TIKA_HEAP` (default 2 GB for each of its JVMs) takes effect again, which it had not
+  with Tika 4. Until now a parser took up to 18 % of the host's memory instead; a RAG catalog with
+  very large files may need a higher value, with `QI_TIKA_MEM_LIMIT` raised along with it, as the
+  heaps of the five JVMs together can exceed the container limit.
+
+## [1.15.0] - 2026-12-24
 
 Release of suite 1.15.0: the RAG system (profile `rag`) runs on internal networks of its own
 with keys of its own and comes with new releases of its modules, an add-on can bring roles,
@@ -144,18 +167,25 @@ papaia-flow, papaia-assist) are still no part of the suite.
   `access` and `doc_policy`; 0.5.3 ignored such fields. A skipped entry grants nothing: check
   entries written by other tools before the upgrade.
 - **`papaia-ctl upgrade` does not confirm pairings.** The bill of materials of 1.15.0 adds
-  `papaia-manager -> papaia-connect` (r, w, d; the accounts a service owns),
   `papaia-me -> mcp-qdrant` (r, w, d; documents of a person's own), `flow-engine -> mcp-qdrant`
   (r) and `flow-engine -> papaia-manager-api` (w). After the upgrade,
   `papaia-ctl pairing list` shows them and
-  `papaia-ctl pairing confirm --approve-pairings=<sha256>` records them; a pairing that writes
-  then waits for `papaia-ctl pairing approve`, by a second host account while
-  `approvals.four_eyes` is on.
+  `papaia-ctl pairing confirm --approve-pairings=<sha256>` records them. While
+  `approvals.four_eyes` is on, a pairing that writes then waits for `papaia-ctl pairing approve`
+  by a second host account.
+- **The model gateway refuses requests and settings that choose their own route.** Check your own
+  clients and model settings before the upgrade; the note `core.gateway-routing-fields` of
+  `changes/1.15.0.yaml` names the fields.
 - `upgrade` shows the notes of `changes/1.15.0.yaml` and asks you to
   acknowledge them.
 
 ### Security
 
+- The model gateway refuses requests and settings that choose their own route: a request of any
+  key but the master key whose body names a routing field is refused (400
+  `routing_field_refused`), and the render refuses model parameters that name another model,
+  `auto_router/` models and `router_settings.default_litellm_params`
+  ([#937](https://github.com/Fidonis/papaia/pull/937)).
 - The services of the profile `rag` no longer reach the internet directly: Qdrant, the search
   server, its bridge and the ingester are on an internal network, the ingester goes through
   `papaia-egress` with an allow list rendered from its job catalog, and the text extractors
@@ -197,10 +227,11 @@ papaia-flow, papaia-assist) are still no part of the suite.
 ### Added
 
 - **RAG system** (profile `rag`): search results reranked through the model gateway; optional
-  layout extraction with docling (`papaia-ctl setup --rag-docling`); the ingester in the
-  connection registry (profile `connect`) and as the MCP server `mcp-qdrant-ingest` in the
-  chat; documents of a person's own with qdrant-mcp-rbac 0.7.0 and papaia-me 0.4.0; the checks
-  `doctor rag` and `doctor rag_encryption`.
+  layout extraction with docling (`papaia-ctl setup --rag-docling`); the wiring of the ingester
+  to the connection registry (profile `connect`, see the known issue on the accounts of
+  services) and the ingester as the MCP server `mcp-qdrant-ingest` in the chat; documents of a
+  person's own with qdrant-mcp-rbac 0.7.0 and papaia-me 0.4.0; the checks `doctor rag` and
+  `doctor rag_encryption`.
 - **Names of add-ons** (ADR 0049): confirmation of the roles, service accounts and audiences an
   add-on brings (`--accept-names`), attached catalogs kept as state of the installation, and
   `papaia-ctl addon forget` ([#901](https://github.com/Fidonis/papaia/issues/901),
@@ -292,6 +323,12 @@ papaia-manager 1.13.0 contains docker-compose 5.8.1 with seven HIGH findings
 (CVE-2026-78661 and CVE-2026-97044 in `golang.org/x/net`; CVE-2026-97044, -97048, -97049,
 -97050 and -97053 in the Go standard library). No Compose release fixes them yet; they are
 accepted until 2027-01-06 (`security/exceptions.yaml`).
+
+### Known issue: the manager cannot manage the accounts of services
+
+The manager cannot yet manage the accounts that services own in the connection registry
+(papaia-connect): the pairing `papaia-manager` -> `papaia-connect` comes with a later release.
+The source credentials of the ingester stay in its `secrets.yaml`.
 
 ### Known issues of 1.14.0 that stay
 
