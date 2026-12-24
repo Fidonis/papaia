@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from papaia_memory.auth import MANAGER_CLIENT, Person
+from papaia_memory.gather import modes
 from papaia_memory.judge import WAITING_SECONDS, Judge, Unavailable
 from papaia_memory.service import (
     MAX_TEXT,
@@ -157,7 +158,8 @@ class Shared:
 
         return {
             # So that the page can say what the installation has switched off.
-            "installation": {"personal": now.personal, "learning": now.learning},
+            "installation": {"personal": now.personal, "learning": now.learning,
+                             "gather": modes(now)},
             "company": {"on": now.company, "entries": entries(None) if now.company else []},
             "teams": [{"id": t.id, "name": t.name, "path": t.path, "depth": t.depth,
                        "can_edit": t.id in editable, "entries": entries(t.id)} for t in teams],

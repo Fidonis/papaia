@@ -158,7 +158,7 @@ class Service:
     def model(self, items: list[dict[str, Any]] | None = None, down: bool = False,
               delay: float = 0, about_us: dict[str, list[dict[str, Any]]] | None = None,
               common: str | None = None, **topics: str) -> None:
-        said = {m: [{"level": "company", "kind": "fact", "person": False,
+        said = {m: [{"level": "company", "kind": "fact", "person": False, "risky": False,
                      **{k: v for k, v in i.items() if k not in ("relation", "like")}}
                     for i in items] for m, items in (about_us or {}).items()}
         like = {i["text"]: [i["relation"], i["like"]] for items in (about_us or {}).values()

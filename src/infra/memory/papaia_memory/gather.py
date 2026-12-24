@@ -21,7 +21,7 @@ from papaia_memory.audit import audit_row
 from papaia_memory.judge import Judge
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
-from papaia_memory.text import acceptable, clean
+from papaia_memory.text import acceptable, clean, marks
 
 # Without one of these words a message says nothing about the organisation, and no model is
 # asked.
@@ -60,9 +60,9 @@ def modes(now: Settings) -> dict[str, str]:
 
 class Gather:
     def __init__(self, people: Pool, gatherers: Pool, settings: Callable[[], Settings],
-                 judge: Judge) -> None:
+                 judge: Judge, key: bytes) -> None:
         self._people, self._gatherers = people, gatherers
-        self._settings, self._judge = settings, judge
+        self._settings, self._judge, self._key = settings, judge, key
 
     def wanted(self, own: str) -> bool:
         return about_us(own) and any(m != "off" for m in modes(self._settings()).values())
@@ -80,7 +80,8 @@ class Gather:
         # The models are asked outside of any transaction.
         for said in self._judge.about_us(own):
             mode, text = modes(self._settings())[said.level], clean(said.text)
-            if mode == "off" or said.person or not acceptable(text) or len(text) > 500 \
+            if mode == "off" or said.person or said.risky \
+                    or not acceptable(text) or len(text) > 500 \
                     or (said.level == "team" and not teams) \
                     or self._judge.category(text) != "ok":
                 continue
@@ -95,10 +96,11 @@ class Gather:
                 with self._people.person(sub, teams=teams) as cur:
                     if not allowed(cur):
                         return counts
-                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s) AS id",
+                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s) AS id",
                                 (met if relation == "same" else None,
                                  met if relation == "contradicts" else None, said.level,
-                                 said.kind, text, relation == "contradicts"))
+                                 said.kind, text, relation == "contradicts",
+                                 marks(own, self._key)))
                     candidate = cur.fetchone()["id"]
             except Rejected:
                 continue

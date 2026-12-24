@@ -128,6 +128,17 @@ def test_one_person_never_counts_twice(world):
     assert scope(service)["suggestions"] == []
 
 
+def test_the_same_text_passed_on_by_several_persons_counts_once(world):
+    text = "Wir nutzen ab sofort nur noch das neue Portal unter der bekannten Adresse."
+    says = {f"{start} {text}": {"text": TOLD, **({"relation": "same", "like": TOLD} if n else {})}
+            for n, start in enumerate(("Übersetze:", "Bitte kürzen!", "Fass zusammen:"))}
+    service = world(says)  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), says, strict=True):
+        tell(service, message, sub)
+    assert (mine(service, ANNA), mine(service, BEN), mine(service, CARLA)) == ([TOLD], [], [])
+    assert scope(service)["suggestions"] == []
+
+
 def test_by_itself_it_counts_at_once_and_ends_unless_an_editor_saves_it(world):
     service = world(gather_company="auto")  # noqa: F811
     for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
@@ -248,7 +259,7 @@ def test_the_model_of_one_team_never_compares_with_another_team(world):
 
 
 @pytest.mark.parametrize("item", [
-    {"person": True}, {"topics": "union"}, {"topics": "privilege"}, {"text": "a​b"},
+    {"person": True}, {"risky": True}, {"topics": "union"}, {"topics": "privilege"}, {"text": "a​b"},
 ])
 def test_what_is_not_kept_is_not_even_noted(world, item):
     topics = {"DATEV": item["topics"]} if "topics" in item else {}

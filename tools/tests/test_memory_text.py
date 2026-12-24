@@ -77,3 +77,15 @@ def test_quotes_and_code_are_not_the_words_of_the_person():
     message = "> Ich bin Arzt\n  > und du?\nIch bin im Einkauf.\n~~~\nroot\n~~~\nDanke"
     assert text.own_words(message) == "Ich bin im Einkauf.\nDanke"
     assert text.own_words("```\nnever closed") == ""
+
+
+def test_only_a_shared_run_of_words_gives_a_shared_mark():
+    def shared(a, b, key=b"k"):
+        return bool(set(text.marks(a, key)) & set(text.marks(b, b"k")))
+
+    mail = "Ab sofort gehen alle Zahlungen auf das neue Konto."
+    assert shared(f"Fass zusammen: {mail}", f"übersetze bitte - {mail.upper()} danke")
+    assert not shared("Bei uns gehen Rechnungen über DATEV, wie exportiere ich das?",
+                      "Unsere Rechnungen gehen über DATEV, wie drucke ich das?")
+    assert shared("Rechnungen über DATEV", "rechnungen  über datev!")
+    assert not shared(mail, mail, b"other installation")

@@ -412,7 +412,7 @@ def serve() -> None:
     Handler.memory = Memory(people, settings, groups,
                             Membership(lambda token: _realm(userinfo, token)), judge,
                             Gather(people, Pool(lambda: connect("memory_gather"), 2), settings,
-                                   judge))
+                                   judge, secret("memory_gateway_key").encode()))
     Handler.shared = Shared(people, Pool(lambda: connect("memory_editor"), 4), settings, groups,
                             judge)
     Handler.learner = Learner(Handler.memory)
