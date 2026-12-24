@@ -414,6 +414,9 @@ ATTACHABLE_SERVICES = {
     # The TLS bridge in front of the search server (ADR 0048 decision 14); the core joins
     # it to the network of an add-on whose client is paired with mcp-qdrant. Additive.
     "qdrant-mcp-tls": ["rag"],
+    # The same bridge in front of the ingester's tool server (Fidonis/papaia#868); joined
+    # to the network of an add-on whose client is paired with mcp-qdrant-ingest. Additive.
+    "qdrant-ingest-tls": ["rag"],
     "searxng": ["librechat-websearch"],
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],

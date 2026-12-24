@@ -723,8 +723,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   liegen allein mit Ingester und Suchserver im internen Netz `papaia-rag-extract-net`. Sie
   erreichen keinen anderen Dienst und nichts außerhalb des Hosts. `papaia-ctl doctor rag`
   meldet einen Fehler, wenn ein Extraktor in einem Netz mit Weg nach außen hängt.
-- **Kein Weg nach außen für Qdrant, Suchserver und Brücke.** Qdrant, `qdrant-mcp`,
-  `qdrant-mcp-tls` und der Ingester liegen im internen Netz `papaia-rag-net`. Nur die Dienste,
+- **Kein Weg nach außen für Qdrant, Suchserver, Ingester und Brücken.** Qdrant, `qdrant-mcp`,
+  `qdrant-mcp-tls`, der Ingester und `qdrant-ingest-tls` liegen im internen Netz `papaia-rag-net`. Nur die Dienste,
   die das Profil aufrufen oder die es aufruft (Keycloak, LiteLLM, LibreChat, Manager,
   Mein Bereich, Rand-Proxy, Link-Gateway), treten diesem Netz über den erzeugten Override
   `docker-compose.rag-net.override.yml` bei. `doctor rag` meldet einen Fehler, wenn einer der
@@ -880,8 +880,9 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
   `ai/rag/.env` bereit; sein Katalogeintrag `qdrant.ingest` steht in
-  `src/ai/rag/exposes.yaml` (Fidonis/papaia#868). Der Chat erreicht den Ingester über den
-  Server, den der Kern aus diesem Eintrag erzeugt (`mcp-qdrant-ingest`); das Chat-Fragment
+  `src/ai/rag/exposes.yaml` (Fidonis/papaia#868) und nennt die TLS-Brücke
+  `https://qdrant-ingest-tls:8443/mcp` (siehe unten). Der Chat erreicht den Ingester weiter
+  direkt über den Server, den der Kern aus diesem Eintrag erzeugt (`mcp-qdrant-ingest`); das Chat-Fragment
   des Profils nennt nur noch den Suchserver. Die Quelle ist
   `urn:papaia:addon:qdrant-ingest`, wie Flow sie aus dem Eintrag ableitet; eine andere
   Quelle lehnt Flow ab (Fidonis/papaia#882). Sobald der Versand gilt, tritt der Ingester
@@ -899,6 +900,13 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   sendet, nicht dem App-Netz von Flow, solange die Kopplung `flow-engine` -> `mcp-qdrant`
   gilt (Fidonis/papaia-flow#69). Nach `papaia-ctl pki renew`
   die Brücke neu starten, sie liest ihr Zertifikat nur beim Start (Fidonis/papaia#882).
+- **TLS-Brücke vor dem Ingester.** Dieselbe Brücke gibt es für den Werkzeugserver des
+  Ingesters: `qdrant-ingest-tls` reicht `https://qdrant-ingest-tls:8443/mcp` an
+  `qdrant-ingest:8300` weiter, mit eigenem Zertifikat der Plattform-PKI. Der Katalogeintrag
+  `qdrant.ingest` nennt diese Adresse, der Chat ruft den Ingester weiter direkt auf. Die
+  Brücke tritt Flows Netz `papaia-flow-p-link` bei, solange die Kopplung `flow-engine` ->
+  `mcp-qdrant-ingest` gilt (Fidonis/papaia#868). Erneuerung und Platzierung wie bei
+  `qdrant-mcp-tls`.
 - **Dokumente von anderen Modulen.** Mit dem Profil `manager` nennt der Katalog den Eintrag
   `rag.uploads` des Managers (Zielgruppe `papaia-manager-api`): ein anderes Modul, etwa ein
   Ablauf in Flow, legt ein Dokument in den Ordner eines Einlesejobs und stößt ihn an

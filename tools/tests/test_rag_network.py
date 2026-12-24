@@ -32,9 +32,9 @@ def _catalog(config_dir: Path, doc: dict) -> None:
     path.write_text(yaml.safe_dump(doc))
 
 
-def test_the_four_services_of_the_profile_leave_the_routed_core_network():
+def test_the_sealed_services_of_the_profile_leave_the_routed_core_network():
     services = yaml.safe_load(FRAGMENT.read_text())["services"]
-    for name in ("qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest"):
+    for name in ("qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest", "qdrant-ingest-tls"):
         networks = services[name]["networks"]
         assert "papaia-net" not in networks, name
         assert rag_network.NETWORK in networks, name
