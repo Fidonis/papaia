@@ -18,6 +18,7 @@ text, no path a caller made up.
 from __future__ import annotations
 
 import http.server
+import io
 import json
 import os
 import queue
@@ -153,6 +154,23 @@ class Learner:
                         del self._waiting[request.person.sub]
 
 
+class _Timed(io.RawIOBase):
+    """Reads a connection until a point in time, however slowly the bytes come."""
+
+    def __init__(self, connection: Any) -> None:
+        self._connection, self.until = connection, 0.0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        left = self.until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        self._connection.settimeout(left)
+        return int(self._connection.recv_into(buffer))
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version, sys_version = "papaia-memory", ""
@@ -163,10 +181,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
     learner: Learner
     unread = False
 
+    def setup(self) -> None:
+        super().setup()
+        self._timed = _Timed(self.connection)
+        self.rfile = io.BufferedReader(self._timed)
+
+    def handle_one_request(self) -> None:
+        # One time for the request line, the headers and the body together: a byte now and
+        # then does not hold a connection open.
+        self._timed.until = time.monotonic() + TIMEOUT_SECONDS
+        super().handle_one_request()
+
     def log_message(self, *args: Any) -> None:
         """The request line may hold anything; `_handle` writes the log."""
 
     def _send(self, status: int, document: Any, etag: str | None = None) -> None:
+        self.connection.settimeout(TIMEOUT_SECONDS)
         body = json.dumps(document, ensure_ascii=False).encode()
         kind = "application/problem+json" if status >= 400 else "application/json"
         self.send_response(status)
@@ -182,21 +212,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _body(self) -> bytes:
-        length = self.headers.get("Content-Length", "0")
+        length = self._single("Content-Length") or "0"
         if self.headers.get("Transfer-Encoding") or not re.fullmatch(r"[0-9]{1,6}", length) \
                 or int(length) > MAX_BODY:
             self.close_connection = True
             raise Problem(400, "malformed_request")
         self.unread = False
-        left, parts, until = int(length), [], time.monotonic() + TIMEOUT_SECONDS
-        while left:
-            part = self.rfile.read1(left)
-            if not part or time.monotonic() > until:
-                self.close_connection = True
-                raise Problem(400, "malformed_request")
-            parts.append(part)
-            left -= len(part)
-        return b"".join(parts)
+        try:
+            body = self.rfile.read(int(length))
+        except TimeoutError:
+            body = b""
+        if len(body) != int(length):
+            self.close_connection = True
+            raise Problem(400, "malformed_request")
+        return body
 
     def _single(self, name: str) -> str | None:
         """A header sent twice is a fault of the caller, not a choice for us."""
@@ -254,14 +283,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Problem(400, "malformed_request") from None
 
     def _handle(self) -> None:
-        if self.command == "GET" and self.path == "/healthz":
-            self._send(200, {"status": "ok"})
-            return
         given = self.headers.get("X-Papaia-Correlation-Id", "")
         correlation = given if _CORRELATION_RE.fullmatch(given) else str(uuid.uuid4())
         name, more = "-", {}
         self.unread = self.headers.get("Content-Length", "0") != "0" \
+            or len(self.headers.get_all("Content-Length") or []) > 1 \
             or "Transfer-Encoding" in self.headers
+        if self.command == "GET" and self.path == "/healthz":
+            self.close_connection = self.close_connection or self.unread
+            self._send(200, {"status": "ok"})
+            return
         try:
             status, document, name = self._answer(correlation)
         except Unauthenticated:
@@ -299,26 +330,43 @@ class Server(http.server.ThreadingHTTPServer):
     # refuses connections as soon as a few arrive together.
     request_queue_size = 256
     MAX_CONNECTIONS = 512
+    # One address never takes the room of all others; the gateway keeps at most 100 open.
+    PER_ADDRESS = 200
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
-        self._room = threading.BoundedSemaphore(self.MAX_CONNECTIONS)
+        self._open: Counter[str] = Counter()
+        self._count = threading.Lock()
+
+    def _enter(self, address: str) -> bool:
+        with self._count:
+            if self._open.total() >= self.MAX_CONNECTIONS \
+                    or self._open[address] >= self.PER_ADDRESS:
+                return False
+            self._open[address] += 1
+            return True
+
+    def _leave(self, address: str) -> None:
+        with self._count:
+            self._open[address] -= 1
+            if self._open[address] <= 0:
+                del self._open[address]
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        if not self._room.acquire(blocking=False):
+        if not self._enter(client_address[0]):
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._room.release()
+            self._leave(client_address[0])
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._room.release()
+            self._leave(client_address[0])
 
 
 def _realm(url: str, token: str | None = None) -> Any:

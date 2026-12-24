@@ -312,6 +312,11 @@ def test_nothing_is_published_and_the_database_is_reached_by_its_service_alone()
     assert {"papaia-memory-db", "papaia-memory-schema"} <= compat.NEVER_ATTACHABLE
 
 
+def test_the_service_has_room_for_its_connections_and_not_more():
+    service = COMPOSE["services"]["papaia-memory"]
+    assert service["pids_limit"] == 600 and service["mem_limit"] == "512m"
+
+
 def test_the_running_service_never_holds_the_password_of_the_owner():
     services = COMPOSE["services"]
     assert "memory_owner_password" not in services["papaia-memory"]["secrets"]

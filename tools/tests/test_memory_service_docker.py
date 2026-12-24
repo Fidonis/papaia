@@ -6,6 +6,7 @@ Needs Docker; skipped without it. The service listens on one loopback port of th
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -689,6 +690,48 @@ def test_an_unread_body_is_never_the_next_request(service):
             while part := raw.recv(65536):
                 answer += part
         assert answer.startswith(b"HTTP/1.1 401") and answer.count(b"HTTP/1.1 ") == 1
+
+
+def test_a_doubled_length_and_a_health_check_hide_no_second_request(service):
+    hidden = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n"
+    size = f"Content-Length: {len(hidden)}\r\n".encode()
+    for head in (b"POST /api/me HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n" + size,
+                 b"GET /healthz HTTP/1.1\r\nHost: x\r\n" + size):
+        with socket.create_connection(("127.0.0.1", service.port), timeout=5) as raw:
+            raw.sendall(head + b"\r\n" + hidden)
+            answer = b""
+            while part := raw.recv(65536):
+                answer += part
+        assert answer.count(b"HTTP/1.1 ") == 1
+
+
+def test_slow_connections_end_and_leave_room_for_others(service):
+    """Each sends a header byte now and then; from one address, as every caller here."""
+    slow = []
+    try:
+        for _ in range(190):
+            raw = socket.create_connection(("127.0.0.1", service.port), timeout=5)
+            raw.sendall(b"GET /healthz HTTP/1.1\r\nX-A: ")
+            slow.append(raw)
+        until = time.monotonic() + 13
+        while time.monotonic() < until:
+            for raw in slow:
+                with contextlib.suppress(OSError):
+                    raw.sendall(b"a")
+            assert service.send("GET", "/healthz", None).status == 200
+            time.sleep(1)
+        ended = 0
+        for raw in slow:
+            raw.settimeout(0.2)
+            with contextlib.suppress(TimeoutError):
+                try:
+                    ended += raw.recv(1) == b""
+                except ConnectionError:
+                    ended += 1
+        assert ended == len(slow)
+    finally:
+        for raw in slow:
+            raw.close()
 
 
 def test_an_unknown_way_to_learn_is_refused(service):

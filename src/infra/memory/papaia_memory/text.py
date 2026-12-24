@@ -14,15 +14,19 @@ _REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
 _BLANK = re.compile(
     "[͏ᅟᅠ឴឵᠋-᠏⁥⠀ㅤ︀-️ﾠ"
     "￰-￸\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
-# A line that names its own source reads like one of ours.
-_SOURCE = re.compile(r"\s*[(\[{]\s*(organi[sz]ation|person|team|company|unternehmen|firma)\b",
-                     re.IGNORECASE)
-
-# The person asks for it herself: a request at the start of a sentence of a short message.
-# Anything else is at most a proposal, so that no pasted text writes or deletes by itself.
+# Brackets that name a source the way our own lines do: "(organisation, binding)". A line may
+# not hold one anywhere, nor start with the name of a team in brackets.
+_SOURCE = re.compile(
+    r"\(\s*(?:organi[sz]ation|person|company|unternehmen|firma)\s*[,)]|"
+    r"\(\s*team\b[^)]*,\s*(?:binding|verbindlich)|^\W*\(\s*team\b", re.IGNORECASE)
+# Opening marks by their category, but quotation marks.
+_QUOTES = "\u201a\u201e"
+# The person asks for it herself: her short message starts with the request. Anything else is
+# at most a proposal, so that no pasted text writes or deletes by itself.
 MAX_ASKED = 300
 _ASKED_RE = re.compile(
-    r"(?:^|[.!?:;,\n])\s*(?:(?:und|and|also|ok|okay|bitte|please|bitte auch)[ ,]+)*"
+    r"\s*(?:(?:hallo|hi|hey|moin|guten (?:morgen|tag|abend)|ach|übrigens|und|and|also|ok|okay|"
+    r"bitte|please|hello)\b[ ,.!]*){0,4}"
     r"(?:(?:kannst|könntest|können|könnten) (?:du|sie) (?:dir|sich) (?:\w+ ){0,2}"
     r"(?:merken|notieren)|(?:(?:could|can) you (?:please )?)?"
     r"(?:merke? (?:dir|es dir)|merken sie sich|notiere? dir|notieren sie sich|"
@@ -42,29 +46,32 @@ def visible(text: str) -> bool:
 
 
 def acceptable(text: str) -> bool:
-    return visible(text) and not _SOURCE.match(unicodedata.normalize("NFKC", text))
+    return visible(text) and not _SOURCE.search(_round(unicodedata.normalize("NFKC", text)))
+
+
+def _round(text: str) -> str:
+    """Every bracket of any form as a round one."""
+    kinds = {"Ps": "(", "Pe": ")"}
+    return "".join(c if c in _QUOTES else kinds.get(unicodedata.category(c), c) for c in text)
 
 
 def plain(text: str) -> str:
     """One line for the block. Brackets of any width become round ones, so that no line
     closes the block or looks like its marks."""
     shown = "".join(c for c in text if c.isspace() or visible(c))
-    out = " ".join(shown.split())
-    for char in "[［【〔⟦":
-        out = out.replace(char, "(")
-    for char in "]］】〕⟧":
-        out = out.replace(char, ")")
-    return out
+    return _round(" ".join(shown.split()))
 
 
 def own_words(message: str) -> str:
     """The message without what the person only shows: quoted lines (the chat puts excerpts
     of a conversation in front like that) and blocks of code."""
     text = _FENCE_RE.sub("", message)
-    return "\n".join(x for x in text.splitlines()
+    # Only at line feeds, as the chat puts its marks: another separator inside a quoted line
+    # must not free the rest of it.
+    return "\n".join(x for x in text.split("\n")
                      if x.strip() and not x.lstrip().startswith(">")).strip()
 
 
 def asks_to_keep(own: str) -> bool:
     """Whether the person asks in her own words to keep or to forget something."""
-    return len(own) <= MAX_ASKED and bool(_ASKED_RE.search(own))
+    return len(own) <= MAX_ASKED and bool(_ASKED_RE.match(own))

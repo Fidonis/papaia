@@ -83,6 +83,9 @@ services:
       - papaia-memory-db-net
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    # At most 512 connections, one thread each (papaia_memory/__main__.py).
+    pids_limit: 600
+    mem_limit: 512m
     labels:
       de.fidonis.module: papaia-memory
       de.fidonis.role:   service
