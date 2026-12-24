@@ -46,6 +46,11 @@ GATEWAY_KEY = GATEWAY_DIR / "gateway-key"
 # hands the token to its tool servers as well, this value to nobody else.
 CHAT_KEY = GATEWAY_DIR / "chat-key"
 CHAT_KEY_HEADER = "x-papaia-chat-key"
+TOOLS_FILE = GATEWAY_DIR / "tools.json"
+TOOLS_FORMAT = "papaia.memory-tools/1"
+# Tools of the chat itself that run inside the installation: the search in attached files
+# asks librechat-ragapi, which embeds on the gateway.
+INSIDE_TOOLS = {"file_search": "professional_secret"}
 # LibreChat writes its whole configuration to its log when it starts, so the file names a
 # variable and the override of the service (render_core) carries the value.
 CHAT_KEY_VAR = "PAPAIA_MEMORY_CHAT_KEY"
@@ -131,6 +136,7 @@ def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[st
     if PROFILE not in profiles:
         (config_dir / GATEWAY_KEY).unlink(missing_ok=True)
         (config_dir / CHAT_KEY).unlink(missing_ok=True)
+        (config_dir / TOOLS_FILE).unlink(missing_ok=True)
         return
     common.ensure_dir(config_dir / SECRETS_DIR)
     os.chmod(config_dir / SECRETS_DIR, 0o700)
@@ -167,6 +173,18 @@ def chat_configuration(merged: Any, profiles: set[str] | frozenset[str] | list[s
     if isinstance(custom, list):
         out["endpoints"] = {**endpoints, "custom": [_with_token(entry) for entry in custom]}
     return out
+
+
+def write_tools(config_dir: Path, servers: Mapping[str, str]) -> None:
+    """gateway/tools.json: the class of what each tool of the chat may be told. The gateway
+    makes a call of any other tool again without the entries above `public`, so a server the
+    catalog does not describe, the web search and the code interpreter are left out here."""
+    if not (config_dir / GATEWAY_KEY).is_file():
+        (config_dir / TOOLS_FILE).unlink(missing_ok=True)
+        return
+    text = json.dumps({"format": TOOLS_FORMAT, "tools": INSIDE_TOOLS,
+                       "servers": dict(sorted(servers.items()))}, indent=1) + "\n"
+    common.write_if_changed(config_dir / TOOLS_FILE, text, mode=0o644)
 
 
 def chat_environment(config_dir: Path) -> dict[str, str]:

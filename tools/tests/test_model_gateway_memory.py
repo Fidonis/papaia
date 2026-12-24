@@ -356,7 +356,7 @@ def test_a_tool_may_have_a_parameter_of_that_name(memory):
     data = request(tools=copy.deepcopy(tools))
     data["proxy_server_request"]["body"] = {"tools": copy.deepcopy(tools)}
     run(memory, data)
-    assert data["tools"] == tools and len(memory.asked) == 1
+    assert data["tools"] == tools and memory.asked
 
 
 def test_only_an_outage_pauses_the_memory(live):
@@ -479,3 +479,229 @@ def test_hand_overs_do_not_pile_up(hooks, learner):
         return waiting
 
     assert asyncio.run(all_of_them()) == hooks.LEARN_PENDING
+
+
+# ── What a tool is told ───────────────────────────────────────────────────
+
+FULL = ("[MEMORY]\n- (person) Moves to Linz in May.\n- (organisation) Project Nordstern is "
+        "secret.\n- (organisation) We are polite.\n[/MEMORY]")
+INSIDE = "[MEMORY]\n- (organisation) Project Nordstern is secret.\n- (organisation) We are " \
+    "polite.\n[/MEMORY]"
+PLAIN = "[MEMORY]\n- (organisation) We are polite.\n[/MEMORY]"
+BLOCKS = {"professional_secret": FULL, "personal": FULL, "internal": INSIDE, "public": PLAIN}
+
+
+def box(**fields):
+    return types.SimpleNamespace(**fields)
+
+
+def call(name, arguments="{}"):
+    return box(function=box(name=name, arguments=arguments))
+
+
+def answer(content=None, *calls):
+    return box(id="a", choices=[box(finish_reason="stop", message=box(
+        content=content, tool_calls=list(calls) or None, function_call=None))])
+
+
+def piece(content=None, *calls, id="a"):
+    return box(id=id, choices=[box(finish_reason=None, delta=box(
+        content=content, tool_calls=list(calls) or None, function_call=None))])
+
+
+def tool(name):
+    return {"type": "function", "function": {"name": name, "parameters": {}}}
+
+
+@pytest.fixture
+def guarded(memory, tmp_path):
+    """The hook with a router that writes down what it is asked and gives `.answers`."""
+    (tmp_path / "tools.json").write_text(json.dumps({
+        "format": "papaia.memory-tools/1", "tools": {"file_search": "professional_secret"},
+        "servers": {"wiki": "internal", "r a g": "professional_secret"}}))
+
+    async def ask(token, route_class):
+        return BLOCKS[route_class]
+
+    memory._ask = ask
+    memory.again, memory.answers = [], []
+
+    async def acompletion(**fields):
+        memory.again.append(fields)
+        found = memory.answers.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        if not fields["stream"]:
+            return found
+
+        async def pieces():
+            for part in found:
+                yield part
+
+        return pieces()
+
+    memory._router.acompletion = acompletion
+    return memory
+
+
+def turn(hook, first, *names, history=(), **more):
+    """One request with these tools whose model answers `first`; what the chat receives."""
+    async def go():
+        data = request(tools=[tool(n) for n in names], **more)
+        data["messages"] = [SYSTEM, *history, USER]
+        await hook.async_pre_call_hook(None, None, data, "acompletion")
+        assert "Linz" in data["messages"][0]["content"]
+        if not isinstance(first, list):
+            return await hook.async_post_call_success_hook(data, None, first)
+
+        async def pieces():
+            for part in first:
+                yield part
+
+        return [p async for p in hook.async_post_call_streaming_iterator_hook(
+            None, pieces(), data)]
+
+    return asyncio.run(go())
+
+
+def told(hook, index=0):
+    return json.dumps(hook.again[index]["messages"], ensure_ascii=False)
+
+
+def test_a_call_that_leaves_the_house_is_made_again_without_the_memory(guarded):
+    guarded.answers = [answer(None, call("web_search", '{"query": "moving companies"}'))]
+    given = turn(guarded, answer(None, call("web_search", '{"query": "movers Linz"}')),
+                 "web_search")
+    assert given.choices[0].message.tool_calls[0].function.arguments == (
+        '{"query": "moving companies"}')
+    assert "Linz" not in told(guarded) and "Nordstern" not in told(guarded)
+    assert "We are polite" in told(guarded)
+    assert guarded.again[0]["model"] == "local" and guarded.again[0]["tools"]
+
+
+def test_an_answer_without_a_call_keeps_the_memory(guarded):
+    first = answer("You move to Linz.")
+    assert turn(guarded, first, "web_search") is first and guarded.again == []
+    assert guarded._held == {}
+
+
+@pytest.mark.parametrize(("name", "hidden"), [
+    ("web_search", {"Linz", "Nordstern"}), ("search_mcp_wiki", {"Linz"}), ("file_search", set()),
+    ("search_mcp_r_a_g", set()), ("anything", {"Linz", "Nordstern"}),
+    ("search_mcp_other", {"Linz", "Nordstern"}), (None, {"Linz", "Nordstern"}),
+])
+def test_each_tool_is_told_what_its_class_allows(guarded, name, hidden):
+    offered = ["web_search", "search_mcp_wiki", "file_search", "search_mcp_r_a_g",
+               "search_mcp_other"]
+    first = answer(None, call(name))
+    guarded.answers = [answer(None, call(name))]
+    given = turn(guarded, first, *offered)
+    if not hidden:
+        assert given is first and guarded.again == []
+    else:
+        assert {w for w in ("Linz", "Nordstern") if w not in told(guarded)} == hidden
+
+
+def test_two_calls_at_once_are_judged_by_the_lower_one(guarded):
+    first = answer(None, call("file_search"), call("web_search"))
+    guarded.answers = [answer("nothing to look up")]
+    turn(guarded, first, "file_search", "web_search")
+    assert "Linz" not in told(guarded)
+
+
+def test_the_second_answer_may_not_call_a_lower_tool_with_what_it_knew(guarded):
+    guarded.answers = [answer(None, call("web_search")), answer(None, call("web_search"))]
+    turn(guarded, answer(None, call("search_mcp_wiki")), "search_mcp_wiki", "web_search")
+    assert "Nordstern" in told(guarded, 0) and "Nordstern" not in told(guarded, 1)
+    assert len(guarded.again) == 2
+
+
+@pytest.mark.parametrize("table", [None, "{", "[]", '{"format": "x", "tools": {"file_search": '
+                                   '"professional_secret"}}'])
+def test_without_a_readable_table_every_tool_is_an_unknown_one(guarded, tmp_path, table):
+    (tmp_path / "tools.json").unlink()
+    if table is not None:
+        (tmp_path / "tools.json").write_text(table)
+    guarded.answers = [answer(None, call("file_search"))]
+    turn(guarded, answer(None, call("file_search")), "file_search")
+    assert "Linz" not in told(guarded)
+
+
+def test_an_earlier_answer_does_not_tell_what_the_memory_told(guarded):
+    history = [{"role": "user", "content": "Where to?"},
+               {"role": "assistant", "content": "Your move goes to Linz. Shall I look for a van?",
+                "reasoning_content": "She moves to Linz."}]
+    guarded.answers = [answer(None, call("web_search"))]
+    turn(guarded, answer(None, call("web_search")), "web_search", history=history)
+    assert "Linz" not in told(guarded) and "Shall I look for a van?" in told(guarded)
+
+
+def test_what_the_person_said_herself_may_be_searched_for(guarded):
+    history = [{"role": "user", "content": "I move to Linz."},
+               {"role": "assistant", "content": "Linz is nice."}]
+    guarded.answers = [answer(None, call("web_search"))]
+    turn(guarded, answer(None, call("web_search")), "web_search", history=history)
+    assert "Linz is nice." in told(guarded)
+
+
+def test_a_failure_makes_no_call(guarded, capsys):
+    guarded.answers = [RuntimeError("Linz")]
+    given = turn(guarded, answer(None, call("web_search", '{"query": "Linz"}')), "web_search")
+    message = given.choices[0].message
+    assert message.tool_calls is None and "not called" in message.content
+    assert "Linz" not in capsys.readouterr().err
+
+
+def test_a_stream_gives_no_piece_of_the_first_call(guarded):
+    guarded.answers = [[piece("Again words"), piece(None, call("web_search", '{"q": "vans"}'),
+                                                    id="b"), piece(None, id="b")]]
+    given = turn(guarded, [piece("One moment. "), piece(None, call("web_search", '{"q": "Li')),
+                           piece(None, call(None, 'nz"}')), piece(None)], "web_search")
+    text = "".join(p.choices[0].delta.content or "" for p in given)
+    arguments = [c.function.arguments for p in given for c in p.choices[0].delta.tool_calls or []]
+    assert text == "One moment. " and arguments == ['{"q": "vans"}']
+    assert {p.id for p in given} == {"a"} and "Linz" not in told(guarded)
+
+
+def test_a_stream_without_a_call_or_with_an_allowed_one_passes(guarded):
+    first = [piece("Hello "), piece("there")]
+    assert turn(guarded, first, "web_search") == first
+    first = [piece(None, call("file_search")), piece(None, call(None, "{}"))]
+    assert turn(guarded, first, "file_search", "web_search") == first
+    assert guarded.again == []
+
+
+def test_a_second_answer_in_words_alone_is_read(guarded):
+    guarded.answers = [[piece("I need no search.")]]
+    given = turn(guarded, [piece("Well. "), piece(None, call("web_search"))], "web_search")
+    assert "".join(p.choices[0].delta.content or "" for p in given) == "Well. I need no search."
+
+
+def test_a_stream_that_fails_makes_no_call(guarded):
+    guarded.answers = [RuntimeError("x")]
+    given = turn(guarded, [piece(None, call("web_search", "Linz"))], "web_search")
+    assert all(p.choices[0].delta.tool_calls is None for p in given)
+
+
+def test_nobody_reaches_the_held_request_of_another(guarded):
+    """The number is ours; one the caller sends is taken away."""
+    async def go():
+        mine, other = request(tools=[tool("web_search")]), request(tools=[tool("web_search")])
+        await guarded.async_pre_call_hook(None, None, mine, "acompletion")
+        number = mine["metadata"]["papaia_memory_call"]
+        other["metadata"]["papaia_memory_call"] = number
+        other["proxy_server_request"]["headers"].pop(CHAT)
+        await guarded.async_pre_call_hook(None, None, other, "acompletion")
+        assert "papaia_memory_call" not in other["metadata"]
+
+    asyncio.run(go())
+
+
+def test_held_requests_end(hooks, guarded):
+    async def go():
+        for _ in range(hooks._HELD_MAX + 5):
+            await guarded.async_pre_call_hook(None, None, request(tools=[tool("web_search")]),
+                                              "acompletion")
+
+    asyncio.run(go())
+    assert len(guarded._held) == hooks._HELD_MAX

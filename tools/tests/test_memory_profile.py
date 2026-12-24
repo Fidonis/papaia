@@ -277,6 +277,28 @@ def test_the_proof_of_the_chat_lies_in_no_configuration(tmp_path):
     assert key not in override.read_text()
 
 
+def test_the_gateway_learns_which_tools_stay_inside(tmp_path):
+    memory_profile.write_tools(tmp_path, {"rag": "internal"})
+    assert not (tmp_path / memory_profile.TOOLS_FILE).exists()  # the profile is off
+    memory_profile.ensure_files(tmp_path, ON)
+    config = tmp_path / render_core.LIBRECHAT_CONFIG
+    config.parent.mkdir(parents=True)
+    config.write_text(yaml.safe_dump({"mcpServers": {"nobody-knows": {
+        "url": "https://tools.example.org/mcp"}}}))
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=librechat,memory\n", encoding="utf-8")
+    render_core._render_memory_tools(tmp_path, REPO)
+    table = json.loads((tmp_path / memory_profile.TOOLS_FILE).read_text())
+    # A server the catalog does not describe, the web search and the code interpreter are no
+    # tools of the inside: the gateway tells them nothing.
+    assert table == {"format": "papaia.memory-tools/1", "servers": {},
+                     "tools": {"file_search": "professional_secret"}}
+    hooks = (REPO / "src/ai/litellm/papaia_hooks.py").read_text(encoding="utf-8")
+    assert f'TOOLS_FILE = "{memory_profile.TOOLS_FILE.name}"' in hooks
+    assert f'TOOLS_FORMAT = "{memory_profile.TOOLS_FORMAT}"' in hooks
+    memory_profile.ensure_files(tmp_path, OFF)
+    assert not (tmp_path / memory_profile.TOOLS_FILE).exists()
+
+
 def test_the_secrets_exist_before_what_names_them():
     source = inspect.getsource(render_core.render)
     assert source.index("memory_profile.ensure_files(") < source.index("in BASE_RENDER_TARGETS")

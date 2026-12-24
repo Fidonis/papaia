@@ -406,6 +406,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
         raise RenderError(f"model gateway: {exc}") from exc
 
     render_litellm_config_label(config_dir)
+    _render_memory_tools(config_dir, repo_root)
     render_librechat_config_label(config_dir)
     render_librechat_addon_content(config_dir, repo_root)
     for warning in render_docker_gate_projects(config_dir, repo_root):
@@ -937,6 +938,20 @@ def render_librechat_config_label(config_dir: Path) -> None:
     # With a secret in it the file is the owner's alone; only Compose reads it.
     common.atomic_write(override_path, _dump_override({"services": {"librechat": service}}),
                         mode=0o600 if environment else common.SHARED_FILE_MODE)
+
+
+def _render_memory_tools(config_dir: Path, repo_root: Path) -> None:
+    """The classes of the chat's tool servers for the memory hook of the gateway. Whatever
+    keeps them from being read leaves the servers out: their calls then carry no memory."""
+    from . import chat_tools  # it imports the catalog, which imports the render path
+
+    try:
+        servers = chat_tools.available_servers(config_dir, repo_root) or []
+    except chat_tools.ChatToolsError as exc:
+        logger.warning("memory: no classes of the chat's tool servers (%s)", exc)
+        servers = []
+    memory_profile.write_tools(config_dir,
+                               {s.name: s.data_class for s in servers if s.described})
 
 
 def render_litellm_config_label(config_dir: Path) -> None:

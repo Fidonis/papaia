@@ -76,6 +76,7 @@
 import asyncio
 import bisect
 import calendar
+import copy
 import fcntl
 import hashlib
 import hmac
@@ -84,6 +85,7 @@ import json
 import os
 import random
 import re
+import secrets
 import ssl
 import stat
 import sys
@@ -678,6 +680,146 @@ def reachable_models(alias, router):
     return models
 
 
+# ── tools ──
+# A model that knows something writes it into the calls of its tools: "moving companies"
+# became "moving companies Linz" in a web search, because the memory knew of the move. So a
+# call that would tell a tool more than its class allows is thrown away and made again by a
+# request that never held those entries. The answers keep the memory, the calls do not.
+TOOLS_FILE = "tools.json"
+TOOLS_FORMAT = "papaia.memory-tools/1"
+# What nobody described may leave the house.
+OUTSIDE = "public"
+_NOT_CALLED = "(Tool nicht aufgerufen / tool not called)"
+_MCP = "_mcp_"
+_HELD_KEY = "papaia_memory_call"
+_HELD_MAX = 2000
+_HELD_SECONDS = 1800.0
+_AGAIN_FIELDS = (
+    "model", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p", "top_k",
+    "max_tokens", "max_completion_tokens", "stop", "seed", "frequency_penalty",
+    "presence_penalty", "reasoning_effort", "chat_template_kwargs", "extra_body",
+    "stream_options", "user", "timeout",
+)
+_WORD_RE = re.compile(r"[^\W_]{4,}|\d{2,}")
+_SENTENCE_RE = re.compile(r"[^.!?\n]*(?:[.!?]+(?=\s|$)|\n|$)")
+
+
+def _flat(name):
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))
+
+
+def tool_class(name, table):
+    """The class of what a tool may be told. Unknown tools may be told public things only."""
+    if not isinstance(name, str) or not isinstance(table, dict):
+        return OUTSIDE
+    tools, servers = table.get("tools"), table.get("servers")
+    if _MCP in name:
+        server = _flat(name.rsplit(_MCP, 1)[1])
+        found = {_flat(k): v for k, v in servers.items()}.get(server) \
+            if isinstance(servers, dict) else None
+    else:
+        found = tools.get(name) if isinstance(tools, dict) else None
+    return found if isinstance(found, str) and found in _RANK else OUTSIDE
+
+
+def offered_tools(data):
+    """The names of the functions the request offers; an unreadable one is None."""
+    names = []
+    for tool in data.get("tools") or []:
+        body = tool.get("function") if isinstance(tool, dict) else None
+        names.append(body.get("name") if isinstance(body, dict) else None)
+    for tool in data.get("functions") or []:
+        names.append(tool.get("name") if isinstance(tool, dict) else None)
+    return names
+
+
+def _words(text):
+    return {w.casefold() for w in _WORD_RE.findall(text)}
+
+
+def _texts(message):
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p["text"] for p in content
+                         if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return ""
+
+
+def without_memory(messages, block, low):
+    """The conversation as a request may see it that must not learn what `block` holds beyond
+    `low`. An earlier answer may repeat the memory: its sentences with a word only the memory
+    could have brought are left out."""
+    known = " ".join(_texts(m) for m in messages
+                     if isinstance(m, dict) and m.get("role") != "assistant") + " " + low
+    secret = "\n".join(line for line in block.splitlines() if line not in low.splitlines())
+    stems = {w[:7] for w in _words(secret) - _words(known)}
+
+    def clean(text):
+        return "".join(s for s in _SENTENCE_RE.findall(text)
+                       if not any(w[:7] in stems for w in _words(s)))
+
+    out = []
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            message = {k: v for k, v in message.items()
+                       if k not in ("reasoning_content", "reasoning", "thinking_blocks")}
+            text = _texts(message)
+            if text:
+                message["content"] = clean(text)
+        out.append(message)
+    return add_block(out, low) if low else out
+
+
+def _calls(choice, part):
+    """The names of the tools called in one message or one piece of a stream; None for a call
+    or the rest of one that gives no name."""
+    body = getattr(choice, part, None)
+    calls = list(getattr(body, "tool_calls", None) or [])
+    names = [getattr(getattr(c, "function", None), "name", None) for c in calls]
+    old = getattr(body, "function_call", None)
+    return [*names, *([getattr(old, "name", None)] if old else [])]
+
+
+def _refuse(choice, body):
+    body.tool_calls = None
+    body.function_call = None
+    body.content = getattr(body, "content", None) or _NOT_CALLED
+    choice.finish_reason = "stop"
+
+
+async def _silent(chunks):
+    """A second answer after words the person has read already: when it calls a tool, its own
+    words are left out."""
+    held = [chunk async for chunk in chunks]
+    choices = [c for chunk in held for c in getattr(chunk, "choices", None) or []]
+    if any(_calls(c, "delta") for c in choices):
+        for choice in choices:
+            choice.delta.content = None
+    for chunk in held:
+        yield chunk
+
+
+class _Held:
+    """A request as each of its tools may see it."""
+
+    def __init__(self, since, fields, versions, classes):
+        self.since, self.fields = since, fields
+        self._versions, self._classes = versions, classes
+        self._made = len(_RANK)  # the class the entries of the current answer came from
+
+    def version(self, names):
+        """The messages to ask again with, None when these tools may know what the answer
+        came from. A name nobody offered counts as an unknown tool."""
+        called = {n for n in names if n}
+        lowest = min(_RANK[self._classes.get(n, OUTSIDE)] for n in called or {None})
+        if self._made <= lowest:
+            return None
+        self._made = lowest
+        return self._versions.get(DATA_CLASSES[lowest])
+
+
 def said_now(messages):
     """What the person just wrote: the text of the last message when it is hers, else None.
     In the rounds of a tool call the last message is the result of the tool."""
@@ -729,6 +871,7 @@ class _PersonMemory(CustomLogger):
         self._router, self._clock = router, clock
         self._client, self._quiet_until = None, float("-inf")
         self._learning, self._handed_on = set(), {}
+        self._held = {}
 
     def _live_router(self):
         if self._router is not None:
@@ -817,6 +960,8 @@ class _PersonMemory(CustomLogger):
             for name in (PERSON_TOKEN_HEADER, CHAT_KEY_HEADER, CONVERSATION_HEADER))
         for name in (PERSON_TOKEN_HEADER, CHAT_KEY_HEADER, CONVERSATION_HEADER):
             take_header(data, name)
+        if isinstance(data.get("metadata"), dict):
+            data["metadata"].pop(_HELD_KEY, None)  # only a number of ours counts
         messages = data.get("messages")
         if not self._url or not token or not isinstance(messages, list) \
                 or call_type not in MEMORY_CALLS:
@@ -830,6 +975,7 @@ class _PersonMemory(CustomLogger):
             own_way = any(data.get(name) for name in ROUTING_FIELDS)
             route_class = None if own_way else self.lowest_class(data.get("model"))
             block = await self._ask(token, route_class) if route_class else ""
+            told, classes = await self._told(token, data, route_class) if block else ({}, {})
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
             if _away(error):  # a fault of this one request pauses nobody else
                 self._quiet_until = self._clock() + MEMORY_PAUSE
@@ -837,8 +983,125 @@ class _PersonMemory(CustomLogger):
             return data
         self._hand_on(token, messages, conversation)
         if block:
+            self._hold(data, messages, block, told, classes)
             data["messages"] = add_block(messages, block)
         return data
+
+    # ── the calls of tools ──
+
+    def _table(self):
+        """The classes of the tools; without a readable file every tool is an unknown one."""
+        try:
+            with open(os.path.join(os.path.dirname(self._key_file), TOOLS_FILE),
+                      encoding="utf-8") as fh:
+                table = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        return table if isinstance(table, dict) and table.get("format") == TOOLS_FORMAT else {}
+
+    async def _told(self, token, data, route_class):
+        """What the tools of the request may be told: class -> block, and the class of each
+        tool. Empty without tools."""
+        names = offered_tools(data)
+        table = self._table() if names else {}
+        classes = {n: min(route_class, tool_class(n, table), key=_RANK.__getitem__)
+                   for n in names}
+        if not classes:
+            return {}, {}
+        # Always the one for a tool nobody described: a model may call what was not offered.
+        return {c: await self._ask(token, c) for c in {OUTSIDE, *classes.values()}}, classes
+
+    def _hold(self, data, messages, block, told, classes):
+        """Keeps the request as each tool may see it until the answer is there, under a number
+        nobody else knows: the id of a call may come from the caller."""
+        versions = {c: without_memory(messages, block, low)
+                    for c, low in told.items() if low != block}
+        if not versions:
+            return
+        now = self._clock()
+        if len(self._held) >= _HELD_MAX:
+            self._held = {k: v for k, v in self._held.items() if now - v.since < _HELD_SECONDS}
+        while len(self._held) >= _HELD_MAX:
+            self._held.pop(next(iter(self._held)))
+        metadata = data.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = data["metadata"] = {}
+        number = metadata[_HELD_KEY] = secrets.token_hex(16)
+        fields = {k: copy.deepcopy(data[k]) for k in _AGAIN_FIELDS if data.get(k) is not None}
+        self._held[number] = _Held(now, fields, versions, classes)
+
+    def _release(self, data):
+        metadata = data.get("metadata") if isinstance(data, dict) else None
+        number = metadata.pop(_HELD_KEY, None) if isinstance(metadata, dict) else None
+        return self._held.pop(number, None) if isinstance(number, str) else None
+
+    async def _again(self, held, messages, data, stream):
+        """The same request without the entries: only its answer may call the tools."""
+        fields = dict(held.fields)
+        if not stream:
+            fields.pop("stream_options", None)
+        metadata = {k: v for k, v in (data.get("metadata") or {}).items() if k != _HELD_KEY}
+        return await self._live_router().acompletion(
+            **fields, messages=messages, stream=stream, metadata=metadata)
+
+    async def async_post_call_success_hook(self, data, user_api_key_dict, response):
+        held = self._release(data)
+        choices = getattr(response, "choices", None) or []
+        names = [n for c in choices for n in _calls(c, "message")]
+        try:
+            # The answer without the entries may choose another tool; each turn asks for the
+            # class of what is called now and only ever goes down.
+            while held is not None and names:
+                messages = held.version(names)
+                if messages is None:
+                    return response
+                response = await self._again(held, messages, data, False)
+                names = [n for c in response.choices for n in _calls(c, "message")]
+        except Exception as error:  # noqa: BLE001 - no call is better than one that tells
+            _memory_log(f"a tool call was not made ({type(error).__name__})")
+            for choice in choices:
+                _refuse(choice, choice.message)
+        return response
+
+    async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response,
+                                                      request_data):
+        held = self._release(request_data)
+        if held is None:
+            async for chunk in response:
+                yield chunk
+            return
+        spoken, first, last = False, None, None
+        while True:
+            kept, names = [], []
+            try:
+                async for chunk in response:
+                    last = chunk
+                    first = first or getattr(chunk, "id", None)
+                    if first:
+                        chunk.id = first
+                    choices = getattr(chunk, "choices", None) or []
+                    names += [n for c in choices for n in _calls(c, "delta")]
+                    if names or kept:
+                        kept.append(chunk)  # nothing of a call leaves before all are known
+                        continue
+                    said = any(getattr(c.delta, "content", None) for c in choices)
+                    spoken = spoken or said
+                    yield chunk
+                messages = held.version(names) if names else None
+                if messages is None:
+                    for chunk in kept:
+                        yield chunk
+                    return
+                again = await self._again(held, messages, request_data, True)
+                response = _silent(again) if spoken else again
+            except Exception as error:  # noqa: BLE001 - no call is better than one that tells
+                if last is None or not names:
+                    raise
+                _memory_log(f"a tool call was not made ({type(error).__name__})")
+                for choice in getattr(last, "choices", None) or []:
+                    _refuse(choice, choice.delta)
+                yield last
+                return
 
 
 papaia_person_memory = _PersonMemory()
