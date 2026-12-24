@@ -246,28 +246,25 @@ def test_a_no_stays_a_no_when_the_installation_changes_its_default(world):
     assert mine(service, ANNA) == []
 
 
-def test_a_team_gets_what_its_members_said_in_the_innermost_group_they_share(world):
+def test_each_team_gets_what_its_own_members_said_in_the_innermost_group_they_share(world):
+    fourth = "Im Lager buchen wir in DATEV, wie lege ich eine Kostenstelle an?"
     says = {m: {**i, "level": "team"} for m, i in SAYS.items()}
+    says[fourth] = {"text": "Das Lager bucht in DATEV.", "level": "team", "relation": "same",
+                    "like": TOLD}
     service = world(says)  # noqa: F811
     service.members(anna_0001=["/Sales/Office"], ben_0002=["/Sales/Office"],
-                    carla_0003=["/Other"], dora_0004=["/Sales"])
+                    carla_0003=["/Other"], dora_0004=["/Other"])
     tell(service, FIRST, ANNA)
-    tell(service, SECOND, CARLA)  # another team: not the same matter
+    tell(service, SECOND, CARLA)  # another team
     assert all(scope(service, s)["suggestions"] == [] for s in (SALES, OFFICE, OTHER))
-    tell(service, SECOND, BEN)
+    tell(service, THIRD, BEN)
     assert [s["text"] for s in scope(service, OFFICE)["suggestions"]] == [TOLD]
     assert all(scope(service, s)["suggestions"] == [] for s in ("company", SALES, OTHER))
-
-
-def test_the_model_of_one_team_never_compares_with_another_team(world):
-    service = world({FIRST: {**SAYS[FIRST], "level": "team"},  # noqa: F811
-                     SECOND: {"text": "Etwas anderes", "level": "team"}})
-    service.members(anna_0001=["/Sales"], ben_0002=["/Other"])
-    tell(service, FIRST, ANNA)
-    tell(service, SECOND, BEN)
+    # The sentence was written from what this team said alone, and Carla's still waits.
     asked = [json.loads(a) for a in service.asked("MODEL")]
-    since = max(i for i, a in enumerate(asked) if a["name"] == "about_us")
-    assert not any(TOLD in a["user"] for a in asked[since:])
+    [last] = [a for a in asked if a["name"] == "common"][-1:]
+    assert "Freigabe" not in last["user"]
+    assert mine(service, CARLA) == [SAYS[SECOND]["text"]] and mine(service, ANNA) == []
 
 
 @pytest.mark.parametrize("item", [
@@ -456,11 +453,26 @@ def test_switched_off_no_model_is_asked(world, switches):
     assert len([a for a in service.asked("MODEL") if '"about_us"' in a]) == before
 
 
-def test_a_message_that_is_not_about_the_organisation_asks_no_model(world):
+def test_a_word_or_two_ask_no_model(world):
     service = world()  # noqa: F811
     before = len([a for a in service.asked("MODEL") if '"about_us"' in a])
-    tell(service, "Erkläre mir bitte den Unterschied zwischen Brutto und Netto.", ANNA)
+    tell(service, "Danke, sehr hilfreich!", ANNA)
     assert len([a for a in service.asked("MODEL") if '"about_us"' in a]) == before
+
+
+@pytest.mark.parametrize(("levels", "where"), [
+    (("company", "team", "company"), "company"), (("team", "company", "company"), "company"),
+    (("team", "team", "company"), None)])
+def test_who_says_it_of_her_team_is_one_voice_among_the_others(world, levels, where):
+    """Three persons of three teams."""
+    says = {m: {**i, "level": level}
+            for (m, i), level in zip(SAYS.items(), levels, strict=True)}
+    service = world(says)  # noqa: F811
+    service.members(anna_0001=["/Sales"], ben_0002=["/Other"], carla_0003=["/Tech/Below"])
+    for sub, message in zip((ANNA, BEN, CARLA), says, strict=True):
+        tell(service, message, sub)
+    assert [s["text"] for s in scope(service)["suggestions"]] == ([TOLD] if where else [])
+    assert all(scope(service, s)["suggestions"] == [] for s in (SALES, OTHER))
 
 
 def test_the_roles_reach_no_more_than_they_need(world):

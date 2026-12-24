@@ -458,7 +458,6 @@ GRANT INSERT (row) ON memory.audit_outbox TO memory_editor;
 
 CREATE TABLE memory.candidate (
     id          uuid           PRIMARY KEY DEFAULT gen_random_uuid(),
-    level       text           NOT NULL CHECK (level IN ('company', 'team')),
     -- Somebody said the opposite, or an entry does: an editor decides.
     contested   boolean        NOT NULL DEFAULT false,
     -- What was handed on; NULL while it waits for more persons. It is kept for a while, so
@@ -477,6 +476,9 @@ CREATE TABLE memory.observation (
     id          uuid           PRIMARY KEY DEFAULT gen_random_uuid(),
     candidate   uuid           NOT NULL REFERENCES memory.candidate ON DELETE CASCADE,
     sub         text           NOT NULL CHECK (char_length(sub) BETWEEN 1 AND 255),
+    -- Whether she said it of the company or of her team. Persons differ in that for the same
+    -- matter, so it is a voice and not a border between candidates.
+    level       text           NOT NULL CHECK (level IN ('company', 'team')),
     kind        text           NOT NULL CHECK (kind IN ('rule', 'fact')),
     text        text           NOT NULL CHECK (memory.valid_text(text)),
     -- Her teams when she said it, the outermost first.
@@ -541,9 +543,7 @@ BEGIN
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
     IF v_id IS NOT NULL THEN
-        PERFORM 1 FROM memory.candidate c WHERE c.id = v_id AND c.handed_on IS NULL
-           AND c.level = p_level AND (p_level = 'company' OR EXISTS (
-               SELECT 1 FROM memory.observation o WHERE o.candidate = v_id AND o.teams && v_teams));
+        PERFORM 1 FROM memory.candidate c WHERE c.id = v_id AND c.handed_on IS NULL;
         IF NOT FOUND THEN
             RETURN NULL;
         END IF;
@@ -565,12 +565,13 @@ BEGIN
         IF (SELECT count(*) FROM memory.candidate c WHERE c.handed_on IS NULL) >= 2000 THEN
             RETURN NULL;
         END IF;
-        INSERT INTO memory.candidate (level, contested) VALUES (p_level, p_contested)
+        INSERT INTO memory.candidate (contested) VALUES (p_contested)
             RETURNING id INTO v_id;
     END IF;
     -- Said again by the same person, it counts once and lasts longer.
-    INSERT INTO memory.observation (candidate, sub, kind, text, teams, marks, long_marks, copied)
-        VALUES (v_id, v_sub, p_kind, p_text, v_teams, p_marks, p_long_marks, v_copied)
+    INSERT INTO memory.observation (candidate, sub, level, kind, text, teams, marks, long_marks,
+                                    copied)
+        VALUES (v_id, v_sub, p_level, p_kind, p_text, v_teams, p_marks, p_long_marks, v_copied)
         ON CONFLICT (candidate, sub) DO UPDATE
             SET valid_until = excluded.valid_until, teams = excluded.teams;
     UPDATE memory.candidate c SET valid_until = clock_timestamp() + interval '30 days'
@@ -579,21 +580,21 @@ BEGIN
 END
 $$;
 
--- What waits or was handed on, for a person of these teams, without who said it. Only the
--- model that compares statements sees it. `speaker` numbers who said it first within this
+-- What waits, and what was handed on to the company or to these teams, without who said it.
+-- Only the model that compares statements sees it; whom a sentence is for is counted later,
+-- team by team. `speaker` numbers who said it first within this
 -- answer alone, so that one person cannot fill the list.
 CREATE FUNCTION memory.gather_open(p_teams text[])
-RETURNS TABLE (id uuid, level text, text text, handed_on boolean, speaker bigint)
+RETURNS TABLE (id uuid, text text, handed_on boolean, speaker bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT c.id, c.level, coalesce(c.handed_on, first.text), c.handed_on IS NOT NULL,
+    SELECT c.id, coalesce(c.handed_on, first.text), c.handed_on IS NOT NULL,
            CASE WHEN c.handed_on IS NULL THEN dense_rank() OVER (ORDER BY md5(first.sub)) END
       FROM memory.candidate c
       LEFT JOIN LATERAL (SELECT o.text, o.sub FROM memory.observation o
                           WHERE o.candidate = c.id AND o.valid_until > now()
-                            AND (c.level = 'company' OR o.teams && p_teams)
                           ORDER BY o.created_at, o.id LIMIT 1) first ON true
      WHERE c.valid_until > now() AND coalesce(c.handed_on, first.text) IS NOT NULL
-       AND (c.level = 'company' OR c.handed_on IS NULL OR c.team = ANY (p_teams))
+       AND (c.handed_on IS NULL OR c.team IS NULL OR c.team = ANY (p_teams))
      ORDER BY c.created_at DESC, c.id
 $$;
 
@@ -606,28 +607,37 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
        AND memory.takes_part(o.sub, p_default)
 $$;
 
--- Whether enough persons said it: the team it is for (NULL: the company) and what each of
+-- Whether these statements are enough for a team, or for the company (`p_team_id` NULL): so
+-- many persons, and at least half of them said it of just that. Never below two persons.
+CREATE FUNCTION memory.gather_enough(p_candidate uuid, p_said uuid[], p_team_id text,
+                                     p_need integer, p_default boolean) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT count(*) >= greatest(2, p_need)
+       AND 2 * count(*) FILTER (WHERE (o.level = 'team') = (p_team_id IS NOT NULL)) >= count(*)
+      FROM memory.gather_counts(p_candidate, p_default) o
+     WHERE (p_said IS NULL OR o.id = ANY (p_said))
+       AND (p_team_id IS NULL OR p_team_id = ANY (o.teams))
+$$;
+
+-- Whether enough persons said it: whom it is for (`team` NULL: the company) and what each of
 -- them said, with the id of the statement. `p_teams`: the teams of the person who spoke
--- last, the outermost first; the innermost one that enough of them share takes it. Never
--- below two persons.
+-- last, the outermost first; the innermost one that enough of them share takes it.
 CREATE FUNCTION memory.gather_ready(p_candidate uuid, p_teams text[], p_company integer,
                                     p_team integer, p_default boolean) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_row  memory.candidate%ROWTYPE;
     v_team text;
-    v_need integer;
+    v_need integer := greatest(2, p_company);
     v_said jsonb;
 BEGIN
-    SELECT * INTO v_row FROM memory.candidate c WHERE c.id = p_candidate AND c.handed_on IS NULL;
+    PERFORM 1 FROM memory.candidate c WHERE c.id = p_candidate AND c.handed_on IS NULL;
     IF NOT FOUND THEN
         RETURN NULL;
     END IF;
-    v_need := greatest(2, CASE WHEN v_row.level = 'company' THEN p_company ELSE p_team END);
-    IF v_row.level = 'team' THEN
+    IF NOT memory.gather_enough(p_candidate, NULL, NULL, p_company, p_default) THEN
+        v_need := greatest(2, p_team);
         SELECT t.team INTO v_team FROM unnest(p_teams) WITH ORDINALITY AS t (team, place)
-         WHERE (SELECT count(*) FROM memory.gather_counts(p_candidate, p_default) o
-                 WHERE t.team = ANY (o.teams)) >= v_need
+         WHERE memory.gather_enough(p_candidate, NULL, t.team, p_team, p_default)
          ORDER BY t.place DESC LIMIT 1;
         IF v_team IS NULL THEN
             RETURN NULL;
@@ -636,9 +646,6 @@ BEGIN
     SELECT jsonb_agg(jsonb_build_object('id', o.id, 'text', o.text) ORDER BY o.text, o.id)
       INTO v_said FROM memory.gather_counts(p_candidate, p_default) o
      WHERE v_team IS NULL OR v_team = ANY (o.teams);
-    IF coalesce(jsonb_array_length(v_said), 0) < v_need THEN
-        RETURN NULL;
-    END IF;
     RETURN jsonb_build_object('team', v_team, 'said', v_said, 'need', v_need);
 END
 $$;
@@ -653,7 +660,6 @@ CREATE FUNCTION memory.gather_hand_on(p_candidate uuid, p_said uuid[], p_team_id
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_row    memory.candidate%ROWTYPE;
-    v_need   integer;
     v_count  integer;
     v_rule   boolean;
     v_id     uuid;
@@ -662,16 +668,18 @@ DECLARE
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
     SELECT * INTO v_row FROM memory.candidate c WHERE c.id = p_candidate AND c.handed_on IS NULL;
-    IF NOT FOUND OR (v_row.level = 'company') <> (p_team_id IS NULL) THEN
+    IF NOT FOUND THEN
         RETURN false;
     END IF;
-    v_need := greatest(2, CASE WHEN v_row.level = 'company' THEN p_company ELSE p_team END);
     -- Locked, so that nobody takes hers back between this count and the end.
     PERFORM 1 FROM memory.observation o WHERE o.id = ANY (p_said) FOR UPDATE;
     SELECT count(*), bool_or(o.kind = 'rule') INTO v_count, v_rule
       FROM memory.gather_counts(p_candidate, p_default) o
      WHERE o.id = ANY (p_said) AND (p_team_id IS NULL OR p_team_id = ANY (o.teams));
-    IF v_count < v_need OR v_count <> cardinality(p_said) THEN
+    IF v_count <> cardinality(p_said)
+       OR NOT memory.gather_enough(p_candidate, p_said, p_team_id,
+                                   CASE WHEN p_team_id IS NULL THEN p_company ELSE p_team END,
+                                   p_default) THEN
         RETURN false;
     END IF;
     -- By itself only a plain fact nobody contradicts, and never more than 30 entries or a
@@ -703,6 +711,13 @@ BEGIN
                                   direct = v_direct, created_at = date_trunc('day', now()),
                                   valid_until = date_trunc('day', now()) + interval '90 days'
      WHERE c.id = p_candidate;
+    -- What persons outside this team said of theirs goes on waiting.
+    IF p_team_id IS NOT NULL AND EXISTS (SELECT 1 FROM memory.observation o
+            WHERE o.candidate = p_candidate AND NOT p_team_id = ANY (o.teams)) THEN
+        INSERT INTO memory.candidate (contested) VALUES (v_row.contested) RETURNING id INTO v_id;
+        UPDATE memory.observation o SET candidate = v_id
+         WHERE o.candidate = p_candidate AND NOT p_team_id = ANY (o.teams);
+    END IF;
     DELETE FROM memory.observation o WHERE o.candidate = p_candidate;
     RETURN true;
 END
@@ -724,10 +739,9 @@ CREATE FUNCTION memory.gather_forget(p_company boolean, p_teams boolean, p_defau
 RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    DELETE FROM memory.observation o USING memory.candidate c
-     WHERE c.id = o.candidate
-       AND (NOT CASE WHEN c.level = 'company' THEN p_company ELSE p_teams END
-            OR NOT memory.takes_part(o.sub, p_default));
+    DELETE FROM memory.observation o
+     WHERE NOT CASE WHEN o.level = 'company' THEN p_company ELSE p_teams END
+        OR NOT memory.takes_part(o.sub, p_default);
     DELETE FROM memory.candidate c WHERE c.handed_on IS NULL
        AND NOT EXISTS (SELECT 1 FROM memory.observation o WHERE o.candidate = c.id);
 END

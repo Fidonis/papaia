@@ -24,11 +24,8 @@ from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
 from papaia_memory.text import acceptable, clean, marks
 
-# Without one of these words a message says nothing about the organisation, and no model is
-# asked.
-_US_RE = re.compile(
-    r"\b(?:wir|uns|unser\w*|firma|firmen\w*|unternehmen\w*|betrieb\w*|abteilung\w*|team\w*|"
-    r"we|us|our|ours|company|department)\b", re.IGNORECASE)
+# So many words a statement about the organisation takes at least.
+MIN_WORDS = 4
 _WORD_RE = re.compile(r"\w{4,}")
 # How much the model compares a statement with, of the entries and of the candidates: the
 # closest by their words.
@@ -39,8 +36,10 @@ PER_SPEAKER = 5
 MAX_TRIED = 8
 
 
-def about_us(own: str) -> bool:
-    return bool(_US_RE.search(own))
+def says_something(own: str) -> bool:
+    """Nothing but the length tells without a model: "gate 3 only, please" says as much about
+    the organisation as "we use gate 3"."""
+    return len(own.split()) >= MIN_WORDS
 
 
 def closest(text: str, lines: list[str], speakers: list[int | None] | None = None,
@@ -80,7 +79,7 @@ class Gather:
         self._settings, self._judge, self._key = settings, judge, key
 
     def wanted(self, own: str) -> bool:
-        return about_us(own) and any(m != "off" for m in modes(self._settings()).values())
+        return says_something(own) and any(m != "off" for m in modes(self._settings()).values())
 
     def take_up(self, sub: str, teams: list[str], own: str,
                 allowed: Callable[[Any], bool]) -> None:
@@ -99,7 +98,7 @@ class Gather:
                     or (said.level == "team" and not teams) \
                     or self._judge.category(text) != "ok":
                 continue
-            known = self._known(sub, teams, text, said.level)
+            known = self._known(sub, teams, text)
             relation, place = self._judge.compare(text, [line for line, _ in known])
             other = known[place][1] if place is not None else None
             if relation == "same" and (other is None or other["handed_on"]):
@@ -121,18 +120,16 @@ class Gather:
                 continue
             self._hand_on(candidate, sub, teams)
 
-    def _known(self, sub: str, teams: list[str], text: str,
-               level: str) -> list[tuple[str, dict[str, Any] | None]]:
-        """The entries she reads, and the candidates of the company or her teams, each with
-        its row. One that waits on the other level is another matter: it must not hold this
-        one up."""
+    def _known(self, sub: str, teams: list[str],
+               text: str) -> list[tuple[str, dict[str, Any] | None]]:
+        """The entries she reads, and the candidates, each with its row."""
         with self._people.person(sub, teams=teams) as cur:
             cur.execute("SELECT text FROM memory.shared_entry WHERE NOT withdrawn "
                         "ORDER BY created_at, entry_id")
             entries = [str(r["text"]) for r in cur.fetchall()]
         with self._gatherers.nobody() as cur:
             cur.execute("SELECT * FROM memory.gather_open(%s)", (teams,))
-            rows = [r for r in cur.fetchall() if r["handed_on"] or r["level"] == level]
+            rows = cur.fetchall()
         near = closest(text, [r["text"] for r in rows], [r["speaker"] for r in rows])
         return [*((entries[i], None) for i in closest(text, entries)),
                 *((rows[i]["text"], rows[i]) for i in near)]
