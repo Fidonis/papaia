@@ -144,6 +144,13 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
     the audience, as the TLS bridge does for `mcp-qdrant`. No read-only mount of its own:
     the manager runs `papaia-ctl` itself and writes the configuration directory, so a
     read-only folder would stop its own realm sync, and it gains no right it does not have.
+    *Amended (Fidonis/papaia#952):* the catalog names the manager over TLS,
+    `https://manager-tls:8443`, a bridge like the one of decision 14 in front of
+    `papaia-manager:8000`. The bridge, not the manager, joins the network of a paired
+    add-on. Unlike the bridges of the RAG system it sits on the core network, where the
+    manager is: the manager is not part of that system (decision 19 does not cover it),
+    what reaches the manager there gains nothing by the bridge, and a network of its own
+    would take a block of the address pool from every installation with a manager.
 17. **The ingester's account at the connection registry authenticates with a client
     secret.** While `rag` and `connect` are on and the naming register lists
     `svc-rag-ingest` (owner `papaia-rag`), the realm sync keeps it as a core account
@@ -283,10 +290,10 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
   the manager refuses every token. Pairings with `papaia-manager-api` work once the core
   vendors the kit release that registers the audience (Fidonis/papaia-kit#120's release);
   until then the realm sync refuses a pairing with it as unregistered. The address is
-  `http`: a caller that sends tokens only over TLS (Flow's link bridge for run tokens) needs
-  a TLS address like decision 14's, which is not built yet.
+  `https` since Fidonis/papaia#952 (amendment to decision 16); Flow's link bridge must
+  trust the platform CA for the name `manager-tls` and reach it from its network.
 - Decision 16 lets the manager's whole port 8000 be reached from the network of a paired
-  add-on. The manager holds the Docker socket; its routes check a session or, for the service
+  add-on, through the bridge since its amendment. The manager holds the Docker socket; its routes check a session or, for the service
   routes, a token of the check chain, and the per-job approval in the manager stays the
   second lock.
 - Decision 17 waits for three releases: the kit release with the register entry (the core

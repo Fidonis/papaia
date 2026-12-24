@@ -517,8 +517,18 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 `manager` is on (ADR 0048 decision 16, Fidonis/papaia#881):
 
 - **Catalog.** `src/manager/exposes.yaml`, a copy of the manager's `catalog/exposes.yaml`,
-  declares the entry `rag.uploads` (kind `rest`, `http://papaia-manager:8000`, audience
+  declares the entry `rag.uploads` (kind `rest`, `https://manager-tls:8443`, audience
   `papaia-manager-api`, persons and services, effect `write`, `data_class_max: confidential`).
+- **TLS bridge.** The manager has no TLS listener and a caller sends a person's token only
+  over TLS, so the profile `manager` runs `manager-tls`, built like the bridge of the
+  search server (HAProxy in TCP mode, `src/manager/manager-tls/haproxy.cfg`), with a
+  server certificate of the platform PKI for that name (`src/manager/pki.yaml`, Fidonis/papaia#952).
+  It sits on the core network, where the manager is, and passes the whole port through: the
+  manager's pages (behind their own sign-in) and `/health` answer on it as well. The manager's
+  own pages stay behind the edge proxy at `MANAGER_PUBLIC_URL`. After `papaia-ctl pki renew`
+  restart it (`docker restart <project>-manager-tls-1`) within the 30 days before the old
+  certificate ends. With `PAPAIA_PKI_MODE=external` supply the certificate below
+  `pki/external/core/manager-tls/` ([pki.md](pki.md)).
 - **Allow list.** The manager checks every token with the kit's check chain against
   `security/manager-api/azp-allowlist.json`, which it reads through its mount of the
   configuration directory. `start` writes it empty before the first realm sync, so the manager
@@ -528,14 +538,14 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 - **Realm.** The naming register of the vendored kit 0.5.0 lists `papaia-manager-api`, so the
   realm sync keeps its bearer-only client and gives paired clients the exchange scope
   `aud-papaia-manager-api`.
-- **Network.** While a pairing of an add-on's client with the audience counts, `papaia-manager`
-  joins that add-on's network, so `papaia-manager:8000` resolves there (for Flow:
-  `flow-engine -> papaia-manager-api` with `w`, proposed for the next bill of materials).
+- **Network.** While a pairing of an add-on's client with the audience counts,
+  `manager-tls` joins that add-on's network, so the catalog address resolves there; the
+  manager itself joins no add-on network. For Flow it is the network `papaia-flow-p-link` of its
+  link bridge (`flow-engine -> papaia-manager-api` with `w`, proposed for the next bill of
+  materials). Flow's link bridge must trust the platform CA for the name `manager-tls`
+  and reach the address from its own network; that is Flow's side.
 - **Approval per job.** The manager admits a client for a job only after an administrator
   approves it on the job's Overview tab; the pairing alone puts no document anywhere.
-
-Open: the address is `http`. A caller that sends a person's token only over TLS (Flow's link
-bridge for run tokens) needs a TLS address, as the search server got with `qdrant-mcp-tls`.
 
 ## The ingester's tool server
 

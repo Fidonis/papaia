@@ -578,18 +578,16 @@ def _paired_client_services(config_dir: Path) -> dict[str, str]:
 
 # The audiences of core profiles whose server an add-on reaches through a core service on
 # the add-on's network, once a pairing of one of the add-on's clients with the audience
-# counts: audience -> (profile, service). The search server and the ingester of `rag` have
-# no TLS listener, and a module sends a person's token only over TLS: their TLS bridges
-# join the network of the add-on whose client (papaia Flow's `flow-engine`) is paired with
-# `mcp-qdrant` or `mcp-qdrant-ingest` (docs/rag.md, ADR 0048 decision 14). The plain
-# servers never do. The manager's
-# service routes (`rag.uploads`, audience papaia-manager-api) are reached on
-# `papaia-manager:8000` itself: it joins the network of an add-on whose client is paired
-# with that audience (Fidonis/papaia#881, ADR 0048 decision 16).
+# counts: audience -> (profile, service). The search server and the ingester of `rag` and
+# the manager have no TLS listener, and a module sends a person's token only over TLS:
+# their TLS bridges join the network of the add-on whose client (papaia Flow's
+# `flow-engine`) is paired with `mcp-qdrant`, `mcp-qdrant-ingest` (docs/rag.md, ADR 0048
+# decision 14) or `papaia-manager-api` (the manager's service routes, `rag.uploads`;
+# Fidonis/papaia#881 and #952, ADR 0048 decision 16). The plain servers never do.
 PAIRED_CORE_SERVERS: dict[str, tuple[str, str]] = {
     "mcp-qdrant": ("rag", "qdrant-mcp-tls"),
     "mcp-qdrant-ingest": ("rag", "qdrant-ingest-tls"),
-    "papaia-manager-api": ("manager", "papaia-manager"),
+    "papaia-manager-api": ("manager", "manager-tls"),
 }
 # A paired core server that joins another network of the add-on than its app network:
 # (add-on, core service) -> network. papaia Flow sends a person's token only from its
@@ -599,6 +597,7 @@ PAIRED_CORE_SERVERS: dict[str, tuple[str, str]] = {
 PAIRED_SERVER_NETWORKS: dict[tuple[str, str], str] = {
     ("papaia-flow", "qdrant-mcp-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
     ("papaia-flow", "qdrant-ingest-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
+    ("papaia-flow", "manager-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
 }
 
 
@@ -688,7 +687,8 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     revoked. The other way round, the server of a core profile in PAIRED_CORE_SERVERS
     joins the network of the add-on whose client is paired with its audience (papaia
     Flow's `flow-engine -> mcp-qdrant`: the TLS bridge `qdrant-mcp-tls`; `flow-engine ->
-    mcp-qdrant-ingest`: `qdrant-ingest-tls`).
+    mcp-qdrant-ingest`: `qdrant-ingest-tls`; `flow-engine -> papaia-manager-api`:
+    `manager-tls`).
 
     A pairings file the realm sync would refuse joins nothing; the warning names it and
     the realm sync itself fails on it."""

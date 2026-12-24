@@ -345,8 +345,8 @@ in that node's bundle, and `start --addons`, `addon start` and `addon stop` run 
 
 A pairing can bring a core server onto an add-on's network as well: the TLS bridges
 `qdrant-mcp-tls` and `qdrant-ingest-tls` of the profile `rag` for `flow-engine -> mcp-qdrant`
-and `flow-engine -> mcp-qdrant-ingest`, papaia-manager for a pairing with
-`papaia-manager-api`. All run on the controller (their profiles are
+and `flow-engine -> mcp-qdrant-ingest`, the manager's TLS bridge `manager-tls` for a
+pairing with `papaia-manager-api`. All run on the controller (their profiles are
 controller-only), so the add-on that uses them belongs on the controller, which is where it goes
 without `--node`. On another node the render leaves the server off the add-on's network and
 warns with the pairing; the link gateway carries no route for an add-on. Mein Bereich (`me`)

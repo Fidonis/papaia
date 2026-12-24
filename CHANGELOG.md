@@ -14,6 +14,14 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The manager's API is addressed over TLS.** The platform catalog names the upload operation
+  `rag.uploads` as `https://manager-tls:8443`, a TLS bridge that runs with the profile
+  `manager` (certificate of the platform PKI, issued by `papaia-ctl start`). A counted pairing
+  with `papaia-manager-api` puts the bridge on the calling add-on's network instead of
+  `papaia-manager`: an add-on that has `http://papaia-manager:8000` written down takes the
+  address from the catalog and trusts the platform CA. With `PAPAIA_PKI_MODE=external` supply
+  the certificate below `pki/external/core/manager-tls/` before the upgrade
+  ([#952](https://github.com/Fidonis/papaia/issues/952)).
 - **A new chat that searches the knowledge base no longer starts with web search.** While
   the chat's route class is above `public`, a model spec that names the search server
   `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper
