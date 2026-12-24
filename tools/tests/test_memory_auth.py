@@ -7,6 +7,9 @@ import hashlib
 import hmac
 import json
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -219,3 +222,36 @@ def test_weak_and_foreign_keys_are_left_out(realm, tmp_path):
 def test_a_short_gateway_key_stops_the_service(realm):
     with pytest.raises(ValueError):
         Tokens(ISSUER, KeySet(lambda: realm.jwks), "short")
+
+
+def test_the_first_requests_after_a_start_wait_for_the_same_keys(realm):
+    """Two at once: the second once got 401 while the first still fetched."""
+    asked, go = [], threading.Event()
+
+    def fetch():
+        asked.append(1)
+        go.wait(5)
+        return realm.jwks
+
+    keys = KeySet(fetch)
+    with ThreadPoolExecutor(4) as pool:
+        found = [pool.submit(keys.get, realm.kid) for _ in range(4)]
+        time.sleep(0.2)
+        go.set()
+        assert all(f.result(timeout=5) for f in found)
+    assert len(asked) == 1
+
+
+def test_a_known_key_never_waits_for_the_realm(realm):
+    clock, slow = [0.0], threading.Event()
+    answers = iter([lambda: realm.jwks, lambda: slow.wait(3) and realm.jwks or realm.jwks])
+    keys = KeySet(lambda: next(answers)(), clock=lambda: clock[0])
+    assert keys.get(realm.kid)
+    clock[0] = 100.0
+    with ThreadPoolExecutor(1) as pool:
+        forged = pool.submit(keys.get, "forged")
+        time.sleep(0.1)
+        started = time.monotonic()
+        assert keys.get(realm.kid) and time.monotonic() - started < 0.5
+        slow.set()
+        assert forged.result(timeout=5) is None

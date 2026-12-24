@@ -124,6 +124,7 @@ class KeySet:
         self._keys: dict[str, tuple[int, int]] = {}
         self._loaded = self._tried = float("-inf")
         self._lock = threading.Lock()
+        self._running: threading.Event | None = None
 
     def get(self, kid: str) -> tuple[int, int] | None:
         with self._lock:
@@ -131,20 +132,30 @@ class KeySet:
             stale = now - self._loaded > self._age
             if (stale or kid not in self._keys) and now - self._tried >= self._pause:
                 self._tried = now
-                fetch = True
+                mine = self._running = threading.Event()
             else:
-                fetch = False
-            known = self._keys.get(kid)
-        if not fetch:
+                mine = None
+            known, running = self._keys.get(kid), self._running
+        if mine is None:
+            # A known key never waits for the realm; an unknown one waits for the fetch that
+            # is under way, such as that of the first request after a start.
+            if known is None and running is not None:
+                running.wait(5)
+                with self._lock:
+                    return self._keys.get(kid)
             return known
-        # Without the lock: whoever holds a known key does not wait for the realm.
+        keys: dict[str, tuple[int, int]] = {}
         try:
             keys = parse_jwks(self._fetch())
         except (OSError, ValueError):
-            keys = {}
+            pass
+        finally:
+            with self._lock:
+                if keys:
+                    self._keys, self._loaded = keys, now
+                self._running = None
+            mine.set()
         with self._lock:
-            if keys:
-                self._keys, self._loaded = keys, now
             return self._keys.get(kid)
 
 
