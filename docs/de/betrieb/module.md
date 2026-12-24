@@ -782,7 +782,7 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   `qdrant-ingest-tls`: Der Arbeitsplatz ruft die Adressen aus dem Katalog
   (`https://qdrant-mcp-tls:8443/mcp`, `https://qdrant-ingest-tls:8443/mcp`) mit dem Token der
   Person und prüft das Zertifikat gegen die Plattform-CA. Er tritt `papaia-rag-net` nicht bei;
-  über das neue Netz sind weder Qdrant noch die unverschlüsselten Server offen. Über die Brücke
+  über das neue Netz sind weder Qdrant noch der unverschlüsselte Port des Ingesters offen. Über die Brücke
   des Ingesters antworten auch dessen REST-API (`/v1`, mit eigenem festen Token, das der
   Arbeitsplatz nicht hat) und `/health`. `papaia-ctl doctor rag` nennt den Weg und warnt,
   solange ein Teil nicht in dem Netz hängt. Mit Adresspool belegt das Netz einen Block

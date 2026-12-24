@@ -35,7 +35,7 @@ Every network above is internal (`internal: true`): Docker gives it no route out
   run on the host. The workplace calls the addresses the catalog names
   (`https://qdrant-mcp-tls:8443/mcp`, `https://qdrant-ingest-tls:8443/mcp`) with the person's
   token and checks the certificate against the platform CA; the servers check the token. It
-  does not join `papaia-rag-net`, so this network opens neither Qdrant nor the plain servers.
+  does not join `papaia-rag-net`, so this network opens neither Qdrant nor the ingester's plain port.
   The ingester's bridge passes the whole port, so its REST API (`/v1`, with a static token of
   its own that the workplace does not hold) and `/health` answer on it too. `papaia-ctl doctor
   rag` names the opening and warns while the workplace or a bridge is not on the network. An
