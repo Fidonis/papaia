@@ -4761,8 +4761,8 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         except model_gateway.ModelGatewayError as exc:
             invalid.append(f"{module}: {exc}")
     # The core modules of a profile that is on (the workplace) call the gateway with a key
-    # of their own, judged like the key of an add-on; the workplace by the class its
-    # settings make each request name (WORK_INPUT_DATA_CLASS, WORK_MAIL_DATA_CLASS).
+    # of their own, judged like the key of an add-on; the workplace by the highest class its
+    # settings make a request name (model_gateway.CORE_REQUEST_CLASSES).
     for module in model_gateway.active_core_modules(config_dir):
         try:
             aliases, classes, _settings = model_gateway.core_module_judged(
