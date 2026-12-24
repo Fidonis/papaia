@@ -9,6 +9,8 @@
 --                     (memory.scopes); no right on the memory of any person.
 --   memory_lifecycle  export and erasure of one named person, through two functions only.
 --   memory_audit      takes the audit rows to papaia-audit; they hold no text of an entry.
+-- memory_module cannot sign in: memory_person takes it for a transaction without a person,
+-- which then sees the entries of the company and no other row.
 -- No role reads the entries of several persons. The database owner is outside this
 -- protection: whoever administers the host can read the volume.
 
@@ -19,12 +21,14 @@ CREATE ROLE memory_person LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_editor LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_lifecycle LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_audit LOGIN NOINHERIT NOBYPASSRLS;
+CREATE ROLE memory_module NOLOGIN NOINHERIT NOBYPASSRLS;
+GRANT memory_module TO memory_person WITH INHERIT FALSE, SET TRUE;
 GRANT CONNECT ON DATABASE memory
     TO memory_person, memory_editor, memory_lifecycle, memory_audit;
 
 CREATE SCHEMA memory;
 GRANT USAGE ON SCHEMA memory
-    TO memory_person, memory_editor, memory_lifecycle, memory_audit;
+    TO memory_module, memory_person, memory_editor, memory_lifecycle, memory_audit;
 
 -- The person of the transaction; NULL when none is set, which matches no row.
 CREATE FUNCTION memory.current_sub() RETURNS text
@@ -375,6 +379,8 @@ ALTER TABLE memory.team_editor FORCE ROW LEVEL SECURITY;
 CREATE POLICY my_teams ON memory.shared_version FOR SELECT TO memory_person
     USING (memory.current_sub() IS NOT NULL
            AND (team IS NULL OR team = ANY (memory.current_list('memory.teams'))));
+CREATE POLICY company_only ON memory.shared_version FOR SELECT TO memory_module
+    USING (team IS NULL);
 CREATE POLICY my_suggestions ON memory.suggestion TO memory_person
     USING (sub = memory.current_sub())
     WITH CHECK (sub = memory.current_sub() AND source = 'member'
@@ -404,8 +410,8 @@ CREATE POLICY name_editors ON memory.team_editor TO memory_editor
 
 -- Without author and second person: who wrote an entry is not for every reader.
 GRANT SELECT (entry_id, version, team, kind, text, binding, data_class, withdrawn, created_at)
-    ON memory.shared_version TO memory_person;
-GRANT SELECT ON memory.shared_entry TO memory_person, memory_editor;
+    ON memory.shared_version TO memory_person, memory_module;
+GRANT SELECT ON memory.shared_entry TO memory_person, memory_module, memory_editor;
 GRANT SELECT, DELETE ON memory.suggestion TO memory_person, memory_editor;
 GRANT INSERT (team, source, sub, kind, text) ON memory.suggestion TO memory_person;
 GRANT INSERT (team, source, sub, kind, text, binding, data_class, entry_id, base_version,

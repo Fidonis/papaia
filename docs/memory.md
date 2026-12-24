@@ -48,9 +48,9 @@ the person wrote or confirmed. A message with an attached file teaches nothing.
 A model then reads what persons write in the chat to find what is worth keeping. Settle
 first, for your organisation: the legal basis and the information of the persons (Art. 6, 13
 GDPR, for employees § 26 BDSG), the co-determination of a works council (§ 87(1) no. 6
-BetrVG) and the entry in the record of processing. The four switches (`memory.company`,
-`memory.teams`, `memory.personal`, `memory.learning`) count at the next request, without a
-restart.
+BetrVG) and the entry in the record of processing. The switches (`memory.company`,
+`memory.teams`, `memory.personal`, `memory.learning`, `memory.modules`, `memory.modules_off`)
+count at the next request, without a restart.
 
 ## Who may ask
 
@@ -64,6 +64,51 @@ replace one, delete `infra/memory/gateway/chat-key` or `work-key` and run `papai
 The gateway takes token and proof out of the request before a model, a log or another service
 sees it. A run that outlives its token still reads for an hour, team entries for ten minutes;
 it never writes.
+
+## Requests without a person
+
+An automation or an app asks a model too, and often no person is behind the request.
+Such a module gets what the company keeps, and only when it asks for it:
+
+| The request has | |
+|---|---|
+| the key papaia-ctl made for the module | the key an add-on gets with its model needs (docs/model-gateway.md). A key somebody made in LiteLLM is none, whatever its name and marks, and neither is the master key |
+| `x-papaia-memory: company` | the one value there is; any other counts as none |
+| `x-papaia-data-class: <class>` | the class of the run. Without it nothing is added |
+| no `x-papaia-person-token` | a request that names a person is hers or nobody's |
+
+The gateway adds the entries whose class is at most the lower of the two: the class the
+request names, and the lowest class of the routes it may take. `papaia-memory` itself hands out
+company entries only on this way: the transaction runs in a database role that sees no team, no
+person, no suggestion and nothing that waits. The block is put where the chat gets it, at the
+end of the first system message. The gateway takes the header out of every request.
+
+There is no error for the memory: when one of the conditions is not met, the memory is off or
+does not answer, the request goes on as it is. Nothing is learned from such a request, because
+it works on mails, documents and web pages of others.
+
+The rules for tools below count here as well. The platform does not know the tools a module
+brings, so each of them is told `public` entries only: a call made with more is made again
+without them. When the model then calls no tool, the module gets that second answer; nobody is
+there to be asked. Pictures in an answer become links, as in the chat.
+
+A module should ask for the memory where the answer stays in the house or a person looks at it,
+and let its users decide per step. A step that writes to people outside can put into its text
+whatever the model was told, and a mail it works on can ask for exactly that. The class is the
+guard: `x-papaia-data-class: public` adds public entries only.
+
+`memory.modules` (default `on`) switches this off for all modules, `memory.modules_off` (names
+separated by commas, or `none`) for single ones: `papaia-ctl settings set memory.modules_off
+papaia-flow`. The default is `on` because nothing is added until a module asks for a
+request, with a class; every employee can read these entries already.
+
+**With a person signed in** a module joins in the way of the chat and the workplace: it sends
+her access token in `x-papaia-person-token` and a proof of its own in `x-papaia-module-key`. In
+the core that takes a client of the module whose tokens carry the audience `papaia-memory`, a
+key file of its own (`MODULES` in `papaia_hooks.py`, `memory_profile.py`), its client in
+`CONTEXT_CLIENTS` of `papaia_memory/auth.py`, and the classes of its tools in `tools.json`. No
+module besides the two has this yet; a run of an automation in the name of its owner would
+come in here.
 
 ## What a tool is told
 

@@ -96,15 +96,16 @@ def _settings(config: Path) -> dict:
 def test_the_switches_reach_the_service_in_the_form_it_reads(tmp_path):
     memory_profile.ensure_files(tmp_path, ON, four_eyes=False)
     service = SettingsFile(tmp_path / memory_profile.SETTINGS_FILE)
-    assert service() == Settings(True, True, True, False, False)
+    assert service() == Settings(True, True, True, False, False, True)
     overlay = tmp_path / memory_profile.OVERLAY
     overlay.parent.mkdir(parents=True)
     overlay.write_text("learning: true\nteams: false\n")
     memory_profile.write_settings(tmp_path, four_eyes=True)
-    assert service() == Settings(True, False, True, True, True)
+    assert service() == Settings(True, False, True, True, True, True)
 
 
-@pytest.mark.parametrize("content", ["learning: maybe", "learn: false", "- learning", "a: [", "5"])
+@pytest.mark.parametrize("content", ["learning: maybe", "modules_off: flow", "modules_off: [true]",
+                                     "learn: false", "- learning", "a: [", "5"])
 def test_a_broken_overlay_stops_and_does_not_switch_the_memory_back_on(tmp_path, content):
     memory_profile.ensure_files(tmp_path, ON)
     overlay = tmp_path / memory_profile.OVERLAY
@@ -191,13 +192,69 @@ def test_a_switch_set_by_the_operator_reaches_the_service_and_the_audit(tmp_path
     assert (outcome.changed, outcome.at_once) == (True, True) and service().learning is True
     assert settings.set_value(tmp_path, REPO, "memory.learning", "on").changed is False
     assert settings.show(tmp_path)["memory"] == {
-        "installed": True, "company": "on", "teams": "on", "personal": "on", "learning": "on"}
+        "installed": True, "company": "on", "teams": "on", "personal": "on", "learning": "on",
+        "modules": "on", "modules_off": "none"}
     with pytest.raises(settings.SettingsError):
         settings.set_value(tmp_path, REPO, "memory.learning", "perhaps")
     assert settings.unset(tmp_path, REPO, "memory.learning").changed and not service().learning
     rows = [json.loads(line) for line in
             realm_sync.audit_path(tmp_path).read_text().splitlines()]
     assert [r["operation"] for r in rows] == ["settings.memory_switch_write"] * 2
+
+
+def test_the_operator_takes_the_memory_from_single_modules(tmp_path):
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=memory\n", encoding="utf-8")
+    memory_profile.ensure_files(tmp_path, ON)
+    service = SettingsFile(tmp_path / memory_profile.SETTINGS_FILE)
+    key = "memory.modules_off"
+    assert settings.set_value(tmp_path, REPO, key, "papaia-flow,assist").at_once
+    assert service().modules_off == ("assist", "papaia-flow") and service().modules
+    settings.set_value(tmp_path, REPO, "memory.modules", "off")
+    assert service().modules_off == ("assist", "papaia-flow") and not service().modules
+    assert settings.show(tmp_path)["memory"]["modules_off"] == "assist,papaia-flow"
+    for wrong in ("", "A", "a,", "a b", "on," + "x" * 65):
+        with pytest.raises(settings.SettingsError):
+            settings.set_value(tmp_path, REPO, key, wrong)
+    assert settings.set_value(tmp_path, REPO, key, "none").changed
+    assert service().modules_off == ()
+
+
+def test_the_gateway_learns_the_keys_of_modules_and_no_key_itself(tmp_path):
+    listed = tmp_path / memory_profile.MODULE_KEYS_FILE
+    model_gateway._write_key(tmp_path, "papaia-flow", "sk-flow")
+    assert not listed.exists()  # the profile is off
+    memory_profile.ensure_files(tmp_path, ON)
+    model_gateway._write_key(tmp_path, "papaia-flow", "sk-flow")
+    model_gateway._write_key(tmp_path, "assist", "sk-assist")
+    first = json.loads(listed.read_text())["modules"]
+    assert sorted(first.values()) == ["assist", "papaia-flow"]
+    for key in ("sk-flow", "sk-assist"):
+        assert key not in listed.read_text()
+        assert model_gateway.key_id(key) not in listed.read_text()  # it may open LiteLLM
+    model_gateway._write_key(tmp_path, "papaia-flow", "sk-new")
+    model_gateway._write_key(tmp_path, "assist", None)
+    now = json.loads(listed.read_text())["modules"]
+    assert list(now.values()) == ["papaia-flow"] and not set(now) & set(first)
+    memory_profile.ensure_files(tmp_path, OFF)
+    assert not listed.exists()
+
+
+def test_a_key_that_stays_is_listed_at_the_next_start(tmp_path):
+    """The profile may be switched on long after the keys were made."""
+    model_gateway._write_key(tmp_path, "papaia-flow", "sk-flow")
+    memory_profile.ensure_files(tmp_path, ON)
+    row = {"token": model_gateway.key_id("sk-flow"), "key_alias": "module-papaia-flow",
+           "models": ["papaia-chat"], "metadata": {model_gateway.NEED_CLASSES_KEY: {}},
+           "allowed_routes": list(model_gateway.MODULE_ROUTES)}
+
+    class Admin:
+        def call(self, method, path, body=None):
+            return 200, {"keys": [row]}
+
+    assert model_gateway.ensure_module_key(
+        tmp_path, REPO, "papaia-flow", ["papaia-chat"], Admin()) == "unchanged"
+    listed = json.loads((tmp_path / memory_profile.MODULE_KEYS_FILE).read_text())
+    assert list(listed["modules"].values()) == ["papaia-flow"]
 
 
 def test_the_model_key_lies_in_a_file_and_in_no_env(tmp_path):

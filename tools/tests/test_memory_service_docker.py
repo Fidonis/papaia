@@ -127,10 +127,10 @@ class Service:
         _docker("exec", "-i", "-u", "0", f"{PROJECT}-stub", "sh", "-c", command,
                 stdin=content or "")
 
-    def switch(self, **values: bool) -> None:
+    def switch(self, **values: Any) -> None:
         self._put("run/settings.json", {"format": "papaia.memory-settings/1", **{
             "company": True, "teams": True, "personal": True, "learning": True,
-            "four_eyes": False, **values}})
+            "four_eyes": False, "modules": True, "modules_off": [], **values}})
 
     def groups(self, rows: list[tuple[str, str, bool]]) -> None:
         self._put("platform/groups.json", {"format": "papaia.platform-groups/1", "groups": [
@@ -208,6 +208,14 @@ class Service:
     def context(self, sub: str = ANNA, route_class: Any = "personal", **claims: Any) -> str:
         answer = self.send("POST", "/v1/context", self.realm.chat(sub, **claims),
                            {"route_class": route_class}, {"X-Papaia-Gateway-Key": GATEWAY})
+        assert answer.status == 200, answer.json
+        return answer.json["block"]
+
+    def company(self, route_class: Any = "internal", module: Any = "papaia-flow") -> str:
+        """The block for a request of a module without a person."""
+        answer = self.send("POST", "/v1/company", None,
+                           {"module": module, "route_class": route_class},
+                           {"X-Papaia-Gateway-Key": GATEWAY})
         assert answer.status == 200, answer.json
         return answer.json["block"]
 
@@ -374,6 +382,58 @@ def test_what_the_page_shows_is_what_the_model_gets(service):
     lines = [line for line in service.context().splitlines() if line.startswith("- ")]
     assert [line.split(") ", 1)[1] for line in lines] == [entry["text"] for entry in shown]
     assert [entry["level"] for entry in shown] == ["person", "person", "company"]
+
+
+# ── A module without a person ─────────────────────────────────────────────
+
+
+def test_a_module_gets_what_the_company_keeps_and_nothing_else(service):
+    service.add("Arbeitet im Einkauf")
+    service.rule(SALES, "Vertrieb duzt")
+    _company(service, "Angebote immer netto")
+    gone = service.rule("company", "Alte Regel")
+    withdrawn = service.shared("POST", f"/scopes/company/entries/{gone['id']}/withdraw",
+                               etag=gone["entry"]["etag"])
+    assert withdrawn.status == 200
+    assert service.shared("POST", "/scopes/company/suggest", {"text": "Nur eine Idee"},
+                          sub=ANNA, me=["/Sales"]).status == 201
+    service.switch(four_eyes=True)
+    assert service.rule("company", "Wartet noch")["pending"]
+    block = service.company("professional_secret")
+    assert _facts(block) == ["Angebote immer netto"] and "person" not in block
+    assert "Netto" not in _logs()
+
+
+@pytest.mark.parametrize("route_class", ["public", "internal", "confidential", None, "x", 9, ""])
+def test_a_module_gets_only_what_its_class_allows(service, route_class):
+    for data_class in ("public", "internal", "confidential"):
+        _company(service, f"Satz {data_class}", data_class)
+    ladder = ["public", "internal", "confidential"]
+    reach = ladder[:ladder.index(route_class) + 1] if route_class in ladder else []
+    assert _facts(service.company(route_class)) == [f"Satz {name}" for name in reach]
+    assert reach or service.company(route_class) == ""
+
+
+def test_the_operator_switches_modules_off_at_once(service):
+    _company(service, "Angebote immer netto")
+    for values in ({"modules": False}, {"company": False}, {"modules_off": ["papaia-flow"]}):
+        service.switch(**values)
+        assert service.company() == ""
+    assert "netto" in service.company(module="assist") and "netto" in service.context()
+
+
+def test_only_the_gateway_asks_for_the_company_and_never_with_a_person(service):
+    body, key = {"module": "papaia-flow", "route_class": "internal"}, {
+        "X-Papaia-Gateway-Key": GATEWAY}
+    token = service.realm.chat()
+    assert service.send("POST", "/v1/company", None, body).status == 401
+    assert service.send("POST", "/v1/company", token, body).status == 401
+    assert service.send("POST", "/v1/company", None, body,
+                        {"X-Papaia-Gateway-Key": "x" * 43}).status == 401
+    for given, wrong in ((token, body), (None, {**body, "sub": ANNA}),
+                         (None, {**body, "team": SALES}), (None, {**body, "module": ""}),
+                         (None, {**body, "module": 5}), (None, [])):
+        assert service.send("POST", "/v1/company", given, wrong, key).status == 400
 
 
 # ── Nobody reaches the memory of another ──────────────────────────────────

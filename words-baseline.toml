@@ -2910,8 +2910,14 @@ reason = "LibreChat product vocabulary (a feature name of the chat UI) and the p
 
 [[entry]]
 path = "src/infra/memory/papaia_memory/store.py"
+term = "Cursor"
+fingerprint = "972317f73cba4b57e6875f34caa3874a945ad895ea97ef8227738f163b14563e"
+reason = "the handle of a database query, as the driver psycopg names it"
+
+[[entry]]
+path = "src/infra/memory/papaia_memory/store.py"
 term = "cursor"
-fingerprint = "855f60bb4a86753435a7b10b978ea1d23ad2a4c49463e3b3392352bc206a930b"
+fingerprint = "4c3849dd8d2113cba624f72d8d1bcde21ec02f2cae8868573696b0cf7304fb4e"
 reason = "the handle of a database query, as the driver psycopg names it"
 
 [[entry]]
@@ -2923,19 +2929,7 @@ reason = "the handle of a database query, as the driver psycopg names it"
 [[entry]]
 path = "src/infra/memory/papaia_memory/store.py"
 term = "cursor"
-fingerprint = "8d017f2b4e22a6393ab6c475c0b00d624d9f011f9ce304d0b2d4f4e0668bf205"
-reason = "the handle of a database query, as the driver psycopg names it"
-
-[[entry]]
-path = "src/infra/memory/papaia_memory/store.py"
-term = "cursor"
 fingerprint = "e5de4c0d1bbbc3d1029deb8b87dec794646c24c8fab225df5f4e797ead28f107"
-reason = "the handle of a database query, as the driver psycopg names it"
-
-[[entry]]
-path = "src/infra/memory/papaia_memory/store.py"
-term = "Cursor"
-fingerprint = "c4bdf1da4bf282b55783546594bdc0c3f01eb1d9adf09dec8d41bc899740ab96"
 reason = "the handle of a database query, as the driver psycopg names it"
 
 [[entry]]

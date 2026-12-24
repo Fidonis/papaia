@@ -1,5 +1,6 @@
-"""The database of papaia-memory: one transaction per request, bound to one person. There is
-no way to a cursor without naming the person first, and for an editor the scopes."""
+"""The database of papaia-memory: one transaction per request, bound to one person, and for an
+editor to the scopes. The one way without a person (`company`) runs as a role that sees the
+entries of the company and nothing else."""
 
 from __future__ import annotations
 
@@ -36,21 +37,28 @@ class Pool:
         for _ in range(size):
             self._free.put(None)
 
-    @contextmanager
     def person(self, sub: str, *, teams: Iterable[str] = (),
-               scopes: Iterable[str] = ()) -> Iterator[psycopg.Cursor[dict[str, Any]]]:
+               scopes: Iterable[str] = ()) -> Any:
         if not sub:
             raise ValueError("a transaction needs a person")
         lists = [",".join(values) for values in (teams, scopes)]
+        # Local to this transaction: the next one starts without a person.
+        return self._transaction("SELECT set_config('memory.sub', %s, true), "
+                                 "set_config('memory.teams', %s, true), "
+                                 "set_config('memory.scopes', %s, true)", (sub, *lists))
+
+    def company(self) -> Any:
+        return self._transaction("SET LOCAL ROLE memory_module", ())
+
+    @contextmanager
+    def _transaction(self, first: str, values: tuple[str, ...]
+                     ) -> Iterator[psycopg.Cursor[dict[str, Any]]]:
         connection = self._free.get(timeout=5)
         try:
             if connection is None or connection.closed:
                 connection = self._connect()
             with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
-                # Local to this transaction: the next one starts without a person.
-                cursor.execute("SELECT set_config('memory.sub', %s, true), "
-                               "set_config('memory.teams', %s, true), "
-                               "set_config('memory.scopes', %s, true)", (sub, *lists))
+                cursor.execute(first, values)
                 yield cursor
         except psycopg.Error as error:
             if connection is not None and connection.broken:

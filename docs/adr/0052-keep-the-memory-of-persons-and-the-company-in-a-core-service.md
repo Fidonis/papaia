@@ -44,7 +44,7 @@ Constraints:
    Binding rules come first, from the outside in; after them the special before the general.
 
 2. **One person per transaction.** The service signs in to the database with one of four
-   roles that own nothing. `memory_person` sees the rows of the person the transaction
+   roles that own nothing (point 14 adds one that cannot sign in). `memory_person` sees the rows of the person the transaction
    names, by row level security; without a name it sees none. `memory_editor` reaches
    the shared entries of the scopes the transaction names and no person. `memory_lifecycle`
    exports and erases one named person through two functions; only a one-shot container has
@@ -117,6 +117,16 @@ Constraints:
    is offered would be simpler, but the search is offered in most conversations, so there
    would be no memory.
 
+14. **A module without a person gets the company alone.** Automations and apps ask models
+   too. The gateway adds company entries to their requests when the request asks for them with a
+   header, names its data class, and comes with a key papaia-ctl made for a module. LiteLLM has
+   checked that key; papaia-ctl lists a digest of its id for the gateway, because a person can
+   give a key of her own any name and any marks. The lower of the named class and the class of the
+   routes decides. `papaia-memory` reads these entries in a database role that sees no team, no
+   person and nothing that waits. Nothing is learned from such a request, and every tool of a
+   module counts as an outside one. Adding the entries to every module request without being asked
+   would reach more, but a step that answers mails of strangers would then carry them unnoticed.
+
 ## Consequences
 
 - **Positive**: one place per person for all modules, covered by export and erasure; the
@@ -126,6 +136,8 @@ Constraints:
   and fails when it shows up anywhere behind the hook.
 - **Negative**: erasures are not in an erasure journal yet. A restore point from before one
   brings the data back, and `papaia-ctl` says so, as for the workplace.
+- **Negative**: an automation that asks for the memory and writes to people outside can put an
+  entry into its text. Only the class it names and its author hold that back.
 - **Negative**: a call of an outside tool costs a second request to the model.
 - **Neutral**: the add-on for assistants keeps its own memory for now and is a second source
   in the personal area.

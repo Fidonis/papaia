@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from papaia_memory.auth import MODULES, Person, Request
-from papaia_memory.context import Entry, choose, render
+from papaia_memory.context import Entry, choose, render, render_company
 from papaia_memory.judge import WAITING_SECONDS, Item, Judge, Unavailable
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
@@ -254,6 +254,18 @@ class Memory:
         with self._pool.person(request.person.sub, teams=[t.id for t in teams]) as cur:
             entries, own, learns = self._entries(cur, request.module, teams)
         return render(entries, route_class, remember=own, learns=learns)
+
+    def company(self, module: str, route_class: Any) -> str:
+        """The entries of the company for a request of a module without a person."""
+        now = self._settings_now()
+        if not (now.company and now.modules) or module in now.modules_off:
+            return ""
+        with self._pool.company() as cur:
+            cur.execute("SELECT text, kind, binding, data_class FROM memory.shared_entry "
+                        "WHERE team IS NULL AND NOT withdrawn ORDER BY created_at, entry_id")
+            entries = [Entry(r["text"], r["kind"], "company", r["data_class"], r["binding"])
+                       for r in cur.fetchall()]
+        return render_company(entries, route_class)
 
     def preview(self, call: Call) -> dict[str, Any]:
         """What the model knows: the same selection the gateway receives."""

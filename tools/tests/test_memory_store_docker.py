@@ -347,6 +347,26 @@ def test_a_person_reads_the_company_and_her_teams_and_no_other(db):
         assert db.sql("memory_person", read, ANNA, teams=teams) == ["Of None"]
 
 
+def test_a_module_sees_the_company_and_no_other_row(db):
+    db.sql("memory_editor", _shared(1, "Of the company"), CARLA, scopes="*")
+    db.sql("memory_editor", _shared(1, "Of t1", team="t1", entry=ENTRY.replace("1", "2")), CARLA,
+           scopes="t1")
+    module = "SET LOCAL ROLE memory_module; "
+    # Also in a transaction that still names a person and her teams.
+    for more in ((), (ANNA,)):
+        assert db.sql("memory_person", module + "SELECT text FROM memory.shared_entry",
+                      *more) == ["Of the company"]
+        for table in ("entry", "person_setting", "suggestion", "team_editor", "request",
+                      "erasure", "audit_outbox"):
+            db.refused("memory_person", f"{module}SELECT count(*) FROM memory.{table}", "42501",
+                       *more)
+        db.refused("memory_person", module + "SELECT author FROM memory.shared_version", "42501",
+                   *more)
+        db.refused("memory_person", module + "DELETE FROM memory.shared_version", "42501", *more)
+    for role in ("memory_editor", "memory_audit", "memory_lifecycle"):
+        db.refused(role, module + "SELECT 1", "42501")
+
+
 def test_a_person_neither_writes_shared_entries_nor_sees_who_wrote_them(db):
     db.sql("memory_editor", _shared(1, "Rule"), CARLA, scopes="*")
     db.refused("memory_person", _shared(2, "Other", ANNA), "42501", ANNA, "t1", "*")

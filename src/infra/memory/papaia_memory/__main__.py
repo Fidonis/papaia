@@ -7,6 +7,7 @@
                                         person named by PAPAIA_PERSON_SUB
 
     POST /v1/context                 the gateway: the block for one model request
+    POST /v1/company                 the gateway: the same for a module without a person
     POST /v1/learn                   the gateway: a message of the person to learn from
     /api/me/...                      Mein Bereich: the personal-area contract, version 2
     /api/shared/...                  Mein Bereich and the Manager: company and teams
@@ -251,6 +252,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not isinstance(body, dict) or set(body) != {"route_class"}:
                 raise Problem(400, "malformed_request")
             return 200, {"block": self.memory.context(request, body["route_class"])}, "context"
+        if self.command == "POST" and target.path == "/v1/company":
+            self.tokens.gateway(self._single("X-Papaia-Gateway-Key"))
+            body = self._json(self._body())
+            # A request with a token is one of a person and has the way above.
+            if authorization is not None or not isinstance(body, dict) \
+                    or set(body) != {"module", "route_class"} \
+                    or not isinstance(body["module"], str) or not body["module"]:
+                raise Problem(400, "malformed_request")
+            return 200, {"block": self.memory.company(body["module"], body["route_class"])}, \
+                "company"
         shared = target.path.startswith(SHARED + "/")
         manager = False
         try:
