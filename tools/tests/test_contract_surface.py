@@ -406,7 +406,12 @@ ATTACHABLE_SERVICES = {
     "qdrant": ["rag"],
     "qdrant-ingest": ["rag"],
     "qdrant-ingest-init": ["rag"],
-    "qdrant-ingest-tika": ["rag"],
+    # Also the extraction service of the workplace from 1.16.0 on (ADR 0050). Additive: the
+    # service keeps its name and its profile `rag`.
+    "qdrant-ingest-tika": ["rag", "work"],
+    # The text extraction of the workplace: its backend alone calls it; no add-on may
+    # attach it (compat.NEVER_ATTACHABLE). Additive.
+    "papaia-extract": ["work"],
     # The optional layout extractor (profile rag-docling); no add-on may attach it
     # (compat.NEVER_ATTACHABLE). Additive.
     "qdrant-ingest-docling": ["rag-docling"],

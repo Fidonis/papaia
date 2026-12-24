@@ -57,6 +57,8 @@ SOURCE = "papaia-rag"
 INGESTER = "qdrant-ingest"
 SEARCH = "qdrant-mcp"
 QDRANT = "qdrant"
+TIKA = "qdrant-ingest-tika"
+EXTRACT_NETWORK = "papaia-rag-extract-net"
 OVERRIDE = "docker-compose.rag-net.override.yml"
 CATALOG_JOBS = Path("ai") / "rag" / "catalog" / "jobs.yaml"
 RAG_ENV = Path("ai") / "rag" / ".env"
@@ -352,7 +354,7 @@ def override(config_dir: Path, *, connect: bool | None = None) -> dict | None:
     egress_net = egress_network(env)
     proxy = f"http://{egress.alias(SOURCE)}:{egress.PORT}"
     ingester: dict = {
-        "networks": {NETWORK: {}, "papaia-rag-extract-net": {}, egress_net: {}},
+        "networks": {NETWORK: {}, EXTRACT_NETWORK: {}, egress_net: {}},
         "environment": {
             "HTTPS_PROXY": proxy,
             "https_proxy": proxy,
@@ -394,6 +396,9 @@ def override(config_dir: Path, *, connect: bool | None = None) -> dict | None:
         })
         services[me_connect.REGISTRY_SERVICE] = {"networks": {net: {}}}
     services[INGESTER] = ingester
+    # The platform's extraction server also runs for the workplace, on papaia-extract-net;
+    # the ingester and the search server reach it on their extraction network.
+    services[TIKA] = {"networks": {EXTRACT_NETWORK: {}}}
     services[egress.SERVICE] = {
         "networks": {
             egress.EGRESS_NETWORK: {},

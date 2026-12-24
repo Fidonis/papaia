@@ -81,14 +81,18 @@ CORE_NETWORKS = (
 # Networks of a core fragment that exist only while their profile is on: Compose creates
 # them only for a service it starts, so they take a block of the pool, the next free one
 # after the core networks, only then and give it back when the profile goes. An upgrade
-# that adds one never makes a pool too small for an installation without that profile.
-PROFILE_NETWORKS: dict[str, str] = {
+# that adds one never makes a pool too small for an installation without those profiles
+# (`work` is mandatory, so the network of the text extraction takes a block everywhere).
+PROFILE_NETWORKS: dict[str, tuple[str, ...]] = {
+    # The network of the workplace's backend, papaia-extract and Tika (docs/extraction.md);
+    # Tika joins it in both profiles.
+    "papaia-extract-net": ("work", "rag"),
     # The extraction network of the RAG system (docs/rag.md).
-    "papaia-rag-extract-net": "rag",
+    "papaia-rag-extract-net": ("rag",),
     # The internal network of Qdrant, the search server and the ingester (docs/rag.md).
-    "papaia-rag-net": "rag",
+    "papaia-rag-net": ("rag",),
     # papaia-memory and its database (ADR 0050).
-    "papaia-memory-db-net": "memory",
+    "papaia-memory-db-net": ("memory",),
 }
 # Where the docs explain the pool and how to enlarge it.
 POOL_DOCS = "docs/network.md#address-range-of-the-networks"
@@ -392,7 +396,7 @@ def plan(
     for key in core_keys(config_dir, repo_root):
         if key in CORE_NETWORKS:
             continue
-        if key in PROFILE_NETWORKS and PROFILE_NETWORKS[key] not in profiles:
+        if key in PROFILE_NETWORKS and not set(PROFILE_NETWORKS[key]) & set(profiles):
             continue  # its profile is off: Compose does not create it
         wanted.append((f"core:{key}", "core", key))
     installed = set()
