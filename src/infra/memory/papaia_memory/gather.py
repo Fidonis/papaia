@@ -37,13 +37,13 @@ def about_us(own: str) -> bool:
     return bool(_US_RE.search(own))
 
 
-def closest(message: str, texts: list[str], limit: int = MAX_KNOWN) -> list[int]:
-    """The places of the texts that share the most beginnings of words with the message, in
+def closest(text: str, texts: list[str], limit: int = MAX_KNOWN) -> list[int]:
+    """The places of the texts that share the most beginnings of words with this one, in
     their old order."""
-    def stems(text: str) -> set[str]:
-        return {w[:6] for w in _WORD_RE.findall(text.lower())}
+    def stems(line: str) -> set[str]:
+        return {w[:6] for w in _WORD_RE.findall(line.lower())}
 
-    mine = stems(message)
+    mine = stems(text)
     ranked = sorted(range(len(texts)), key=lambda i: (-len(mine & stems(texts[i])), i))
     return sorted(ranked[:limit])
 
@@ -77,37 +77,28 @@ class Gather:
         with self._people.person(sub, teams=teams) as cur:
             if not allowed(cur):
                 return counts
-            cur.execute("SELECT team, text FROM memory.shared_entry WHERE NOT withdrawn "
-                        "ORDER BY created_at, entry_id")
-            known: list[tuple[str, str | None]] = [(r["text"], None) for r in cur.fetchall()]
-        with self._gatherers.nobody() as cur:
-            cur.execute("SELECT * FROM memory.gather_open(%s)", (teams,))
-            waiting = {str(r["id"]): r for r in cur.fetchall()}
-        known += [(r["text"], key) for key, r in waiting.items()]
-        known = [known[i] for i in closest(own, [text for text, _ in known])]
         # The models are asked outside of any transaction.
-        for said in self._judge.about_us(own, [text for text, _ in known]):
-            mode = modes(self._settings())[said.level]
-            text = clean(said.text)
+        for said in self._judge.about_us(own):
+            mode, text = modes(self._settings())[said.level], clean(said.text)
             if mode == "off" or said.person or not acceptable(text) or len(text) > 500 \
-                    or (said.level == "team" and not teams):
+                    or (said.level == "team" and not teams) \
+                    or self._judge.category(text) != "ok":
                 continue
-            # An entry, or what was handed on before, is not taken up again.
-            other = known[said.number - 1][1] if said.number else None
-            met = waiting.get(other or "")
-            if said.relation == "same" and (met is None or met["handed_on"]
-                                            or met["level"] != said.level):
-                continue
-            if self._judge.category(text) != "ok":
-                continue
-            against = other if said.relation == "contradicts" else None
+            known = self._known(sub, teams, text)
+            relation, place = self._judge.compare(text, [line for line, _ in known])
+            other = known[place][1] if place is not None else None
+            if relation == "same" and (other is None or other["handed_on"]
+                                       or other["level"] != said.level):
+                continue  # an entry, or handed on before: nothing to take up
+            met = other["id"] if other else None
             try:
                 with self._people.person(sub, teams=teams) as cur:
                     if not allowed(cur):
                         return counts
                     cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s) AS id",
-                                (other if said.relation == "same" else None, against, said.level,
-                                 said.kind, text, said.relation == "contradicts"))
+                                (met if relation == "same" else None,
+                                 met if relation == "contradicts" else None, said.level,
+                                 said.kind, text, relation == "contradicts"))
                     candidate = cur.fetchone()["id"]
             except Rejected:
                 continue
@@ -116,6 +107,20 @@ class Gather:
             counts["noted"] += 1
             counts["handed_on"] += self._hand_on(candidate, teams, now)
         return counts
+
+    def _known(self, sub: str, teams: list[str],
+               text: str) -> list[tuple[str, dict[str, Any] | None]]:
+        """The entries she reads and the candidates of the company and her teams that are
+        closest to the text, each candidate with its row."""
+        with self._people.person(sub, teams=teams) as cur:
+            cur.execute("SELECT text FROM memory.shared_entry WHERE NOT withdrawn "
+                        "ORDER BY created_at, entry_id")
+            known: list[tuple[str, dict[str, Any] | None]] = [
+                (r["text"], None) for r in cur.fetchall()]
+        with self._gatherers.nobody() as cur:
+            cur.execute("SELECT * FROM memory.gather_open(%s)", (teams,))
+            known += [(r["text"], r) for r in cur.fetchall()]
+        return [known[i] for i in closest(text, [line for line, _ in known])]
 
     def _hand_on(self, candidate: Any, teams: list[str], now: float) -> int:
         settings = self._settings()

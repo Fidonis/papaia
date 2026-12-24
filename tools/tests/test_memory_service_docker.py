@@ -79,12 +79,12 @@ class H(http.server.BaseHTTPRequestHandler):
             given = user.split("NACHRICHT (JSON)\n", 1)[1]
             message = json.loads(given.split("\n\nWrite the text")[0])
             answer = {"items": script["about_us"].get(message, [])}
-            listed = user.split("\n\nNACHRICHT", 1)[0].splitlines()[1:]
-            known = [line.split(". ", 1)[1] for line in listed if ". " in line]
-            for item in answer["items"]:
-                like = item.pop("like", None)
-                if like in known: item["number"] = known.index(like) + 1
-                elif item["relation"] != "new": item.update(relation="new", number=None)
+        elif name == "compare":
+            listed, text = user.split("\n\nAUSSAGE (JSON)\n")
+            known = [line.split(". ", 1)[1] for line in listed.splitlines()[1:]]
+            relation, like = script["like"].get(json.loads(text), ["new", None])
+            answer = {"relation": relation, "number": known.index(like) + 1} if like in known \
+                else {"relation": "new", "number": None}
         elif name == "common":
             said = json.loads(user.split("\n", 1)[1])
             answer = {"text": script["common"] if script["common"] is not None else said[0]}
@@ -158,12 +158,15 @@ class Service:
     def model(self, items: list[dict[str, Any]] | None = None, down: bool = False,
               delay: float = 0, about_us: dict[str, list[dict[str, Any]]] | None = None,
               common: str | None = None, **topics: str) -> None:
-        said = {m: [{"level": "company", "relation": "new", "number": None, "kind": "fact",
-                     "person": False, **i} for i in items] for m, items in (about_us or {}).items()}
+        said = {m: [{"level": "company", "kind": "fact", "person": False,
+                     **{k: v for k, v in i.items() if k not in ("relation", "like")}}
+                    for i in items] for m, items in (about_us or {}).items()}
+        like = {i["text"]: [i["relation"], i["like"]] for items in (about_us or {}).values()
+                for i in items if "like" in i}
         full = [{"action": "add", "replaces": None, "kind": "fact", "explicit": False, **i}
                 for i in items or []]
         self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay,
-                                  "about_us": said, "common": common})
+                                  "about_us": said, "common": common, "like": like})
 
     def asked(self, kind: str) -> list[str]:
         lines = _docker("logs", f"{PROJECT}-stub").splitlines()

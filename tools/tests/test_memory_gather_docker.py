@@ -237,12 +237,14 @@ def test_a_team_gets_what_its_members_said_in_the_innermost_group_they_share(wor
 
 
 def test_the_model_of_one_team_never_compares_with_another_team(world):
-    service = world({FIRST: {**SAYS[FIRST], "level": "team"}})  # noqa: F811
+    service = world({FIRST: {**SAYS[FIRST], "level": "team"},  # noqa: F811
+                     SECOND: {"text": "Etwas anderes", "level": "team"}})
     service.members(anna_0001=["/Sales"], ben_0002=["/Other"])
     tell(service, FIRST, ANNA)
     tell(service, SECOND, BEN)
-    last = [json.loads(a) for a in service.asked("MODEL") if '"about_us"' in a][-1]
-    assert TOLD not in last["user"]
+    asked = [json.loads(a) for a in service.asked("MODEL")]
+    since = max(i for i, a in enumerate(asked) if a["name"] == "about_us")
+    assert not any(TOLD in a["user"] for a in asked[since:])
 
 
 @pytest.mark.parametrize("item", [
