@@ -284,6 +284,11 @@ database `work-pgdata` and the stored mail and tool credentials readable. The co
 reads every key through `${VAR}` interpolation (path 1). The browser address is
 `WORK_PUBLIC_URL` in the root `.env` (above).
 
+The presets the workplace offers are not set here: add-ons declare them, and the operator
+places one file per preset in `$PAPAIA_CONFIG_DIR/overlay/platform/presets/`. The compose
+file points the workplace at the rendered `platform/presets.json` (`WORK_PRESETS_FILE`), see
+[architecture, "Workplace presets"](./architecture.md#workplace-presets-platformpresetsjson).
+
 | Variable | Purpose |
 |---|---|
 | `WORK_SECRET_KEY` | Generated. Signing key of the session cookie |
