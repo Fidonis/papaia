@@ -1,7 +1,7 @@
 {
   "text-recognizers": [{ "tesseract-ocr-parser": { "skipOcr": true } }],
   "parse-context": { "text-recognizers": { "enabled": false } },
-  "pipes": { "numClients": 2 },
+  "pipes": { "numClients": 4 },
   "presets": {
     "workplace-probe": {
       "pdf-parser": { "maxPages": 1000 },

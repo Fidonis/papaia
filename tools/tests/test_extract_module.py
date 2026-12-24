@@ -115,7 +115,9 @@ def test_ocr_runs_only_for_the_workplace():
 
 def test_the_configuration_fits_the_limits_of_the_service():
     config = _config()
-    assert config["pipes"]["numClients"] == ex.WORKERS
+    # Four parser processes, the server's own default, which the RAG system had before the
+    # service arrived: it takes at most half of them, so the other half stays for the RAG system.
+    assert config["pipes"]["numClients"] == 4 == 2 * ex.WORKERS
     for preset in (ex.PROBE, ex.EXTRACT):
         settings = config["presets"][preset]
         # The service takes at most 1000 pages (Limits.from_env).
