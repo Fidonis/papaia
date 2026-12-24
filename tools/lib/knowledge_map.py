@@ -448,6 +448,7 @@ def collect_sources(
     rejected: list[dict] | None = None,
     chat_names: dict[str, str] | None = None,
     now: datetime | None = None,
+    managed: rag_collections_file.Reading | None = None,
 ) -> tuple[dict[str, dict], list[str]]:
     """All declared sources by id, plus soft warnings.
 
@@ -549,7 +550,7 @@ def collect_sources(
         _add(data.get("sources") or [], "operator")
 
     if RAG_PROFILE in active_profiles:
-        collections, collection_warnings = rag_collection_sources(config_dir, now)
+        collections, collection_warnings = rag_collection_sources(config_dir, now, managed)
         rejection_warnings.extend(collection_warnings)
         for generated in [c for c in collections if c["id"] in entries]:
             source_id = generated["id"]
@@ -563,10 +564,21 @@ def collect_sources(
             # one under this id): its texts stay, the fields the render derives from the
             # ingest catalog stay current.
             merged = {k: v for k, v in entries[source_id].items() if k != "provenance"}
+            written_for = _rag_collections_of(merged)
             merged.update({k: generated[k] for k in RAG_GENERATED_FIELDS})
             # The class comes from the manager's file alone, and only while that counts.
             merged.pop("data_class", None)
-            if "data_class" in generated:
+            if written_for - _rag_collections_of(generated):
+                # The texts were written for another collection than the one now under this
+                # id (renamed, replaced, or a second name that gives the same id): neither
+                # its readers nor its class may open them.
+                merged["required_roles"] = [RAG_ADMIN_ROLE]
+                rejection_warnings.append(
+                    f"knowledge map: the operator's entry {source_id} names another "
+                    f"collection than the one now under this id; it is visible to "
+                    f"{RAG_ADMIN_ROLE} only"
+                )
+            elif "data_class" in generated:
                 merged["data_class"] = generated["data_class"]
             merged = rename_servers(merged, names)
             _validate_entry(merged, f"module:{RAG_PROFILE}+operator")
@@ -661,6 +673,16 @@ def _rag_jobs(config_dir: Path) -> tuple[list[dict], dict, str | None]:
     return [], {}, None
 
 
+def _rag_collections_of(entry: dict) -> set[str]:
+    """The collections the `rag` access paths of an entry name."""
+    access = entry.get("access")
+    return {
+        str(path["collection"])
+        for path in (access if isinstance(access, list) else [])
+        if isinstance(path, dict) and path.get("via") == "rag" and path.get("collection")
+    }
+
+
 def _rag_schedule(job: dict, defaults: dict) -> str | None:
     """`cron <expr>` or `every <interval>` of an enabled job, None for a manual one."""
     if job.get("enabled", True) is False:
@@ -676,7 +698,9 @@ def _rag_schedule(job: dict, defaults: dict) -> str | None:
 
 
 def rag_collection_sources(
-    config_dir: Path, now: datetime | None = None
+    config_dir: Path,
+    now: datetime | None = None,
+    managed: rag_collections_file.Reading | None = None,
 ) -> tuple[list[dict], list[str]]:
     """One knowledge source `rag.<collection>` per collection the ingest catalog names, with
     the collection on its access path and the freshness of the jobs that fill it. A
@@ -685,10 +709,11 @@ def rag_collection_sources(
 
     What the manager's file knows of a collection (lib/rag_collections_file.py, judged as of
     *now*) adds its data class, the roles that may read it to the administrators' role, and
-    the last successful ingest run."""
+    the last successful ingest run. *managed* is that file where the caller has read it."""
     jobs, defaults, problem = _rag_jobs(Path(config_dir))
     warnings = [problem] if problem else []
-    managed = rag_collections_file.read(Path(config_dir), now)
+    if managed is None:
+        managed = rag_collections_file.read(Path(config_dir), now)
     if managed.problem:
         warnings.append(
             f"knowledge map: {rag_collections_file.REL_PATH} {managed.problem}; the entries "
@@ -2071,9 +2096,13 @@ def render(
     catalog_doc, catalog_warnings = load_catalog(config_dir, repo_root)
     aliases, alias_warnings = catalog_aliases(catalog_doc, servers, repo_root, active_addons)
     rejected: list[dict] = []
+    # Read once: what lints.yaml records below is what the entries were made of.
+    managed = (
+        rag_collections_file.read(config_dir, now) if RAG_PROFILE in active_profiles else None
+    )
     entries, warnings = collect_sources(
         repo_root, config_dir, active_profiles, active_addons, rejected=rejected,
-        chat_names=chat_server_names(aliases, servers), now=now,
+        chat_names=chat_server_names(aliases, servers), now=now, managed=managed,
     )
     warnings = catalog_warnings + alias_warnings + warnings
     governance = load_governance(config_dir)
@@ -2170,6 +2199,12 @@ def render(
                 "policy": governance["policy"],
                 "exceptable": list(_EXCEPTABLE_FINDINGS),
                 "agents": _GovernanceView(entries, governance).agents(),
+                # What this render took from the manager's collections file: the manager
+                # compares it with the file to tell whether the map is due for a render.
+                **(
+                    {"rag_collections": rag_collections_file.record(managed)}
+                    if managed else {}
+                ),
             },
             sort_keys=False,
             allow_unicode=True,

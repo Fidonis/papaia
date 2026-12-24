@@ -345,3 +345,56 @@ def test_the_manifest_of_a_collection_carries_its_class(workspace):
     assert manifest["data_class"] == "confidential"
     assert manifest["required_roles"] == ["legal", "qdrant-admin"]
     assert "governance_proposal" not in manifest
+
+
+def _lints(config: Path) -> dict:
+    path = config / knowledge_map.MAP_DIR / knowledge_map.LINTS_FILE
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def test_the_render_records_what_it_took_from_the_file(workspace):
+    # papaia-manager compares this with its file to tell whether the map is due.
+    repo, config = workspace
+    _two_collections(config)
+    knowledge_map.render(config, repo, {"rag"}, [], now=NOW)
+    assert _lints(config)["rag_collections"] == {"state": "missing", "collections": {}}
+    _managed(config)
+    knowledge_map.render(config, repo, {"rag"}, [], now=NOW)
+    example = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    assert _lints(config)["rag_collections"] == {
+        "state": "ok",
+        "collections": {
+            row.pop("collection"): row for row in example["collections"]
+        },
+    }
+    knowledge_map.render(config, repo, {"rag"}, [], now=NOW + rag_collections_file.MAX_AGE)
+    assert _lints(config)["rag_collections"] == {"state": "stale", "collections": {}}
+    knowledge_map.render(config, repo, set(), [], now=NOW)
+    assert "rag_collections" not in _lints(config)
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [["kb-board"], ["kb.board", "kb-board"]],
+    ids=["renamed or replaced", "a second name with the same id"],
+)
+def test_texts_written_for_another_collection_stay_with_the_administrators(
+    workspace, catalog
+):
+    repo, config = workspace
+    _catalog(config, [_job(f"j{i}", name) for i, name in enumerate(catalog)])
+    document = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    document["collections"][0]["collection"] = "kb-board"
+    _managed(config, json.dumps(document))
+    sources = config / knowledge_map.SOURCES_REL_PATH
+    sources.parent.mkdir(parents=True, exist_ok=True)
+    sources.write_text(yaml.safe_dump({"sources": [{
+        "id": "rag.kb-board", "system": "kb.board", "coverage": "minutes of the board",
+        "access": [{"via": "rag", "target": "Qdrant", "collection": "kb.board"}],
+    }]}), encoding="utf-8")
+    entries, warnings = _collect(workspace)
+    entry = entries["rag.kb-board"]
+    assert entry["coverage"] == "minutes of the board"
+    assert entry["required_roles"] == ["qdrant-admin"]
+    assert "data_class" not in entry
+    assert any("names another collection" in warning for warning in warnings)

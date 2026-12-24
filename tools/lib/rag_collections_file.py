@@ -6,6 +6,9 @@ takes the data class, the read roles and the last successful ingest run of a col
 it, so the render needs no running search server and no api-key (Fidonis/papaia#951).
 `doctor` reads it through the same function.
 
+The render records what it took from the file in the map's lints.yaml (`record`): the
+manager compares that with its file and asks for a render only where they differ.
+
 A file the reader cannot trust as a whole counts as none: nothing of it reaches the map,
 whose collection entries then stay visible to the administrators only. So neither a stale
 nor a malformed file can lower a data class or open an entry to a role. No problem of the
@@ -126,6 +129,24 @@ def _collections(document: dict, now: datetime) -> dict[str, Collection]:
             ),
         )
     return found
+
+
+def record(reading: Reading) -> dict:
+    """What a render took from the file, as lints.yaml carries it (`rag_collections`)."""
+    return {
+        "state": reading.state,
+        "collections": {
+            name: {
+                "data_class": entry.data_class,
+                "read_roles": list(entry.read_roles),
+                "last_success_at": (
+                    None if entry.last_success_at is None
+                    else f"{entry.last_success_at:%Y-%m-%dT%H:%M:%SZ}"
+                ),
+            }
+            for name, entry in sorted(reading.collections.items())
+        },
+    }
 
 
 def read(config_dir: Path, now: datetime | None = None) -> Reading:

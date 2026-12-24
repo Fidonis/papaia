@@ -110,7 +110,11 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   drafted entry for a collection there) is merged: its texts (system, coverage, topics, example
   queries, not covered) win, and `access`, `required_roles`, `data_class` and
   `governance_proposal` stay as the render derives them; a module or add-on declaration with
-  the same id wins with a warning.
+  the same id wins with a warning. Where the access path of that operator entry names another
+  collection than the one now under the id (renamed, replaced, or a second name that gives
+  the same id, such as `kb.sales` beside `kb-sales`), the entry stays visible to
+  `qdrant-admin` only and says no class. An override of `overrides.yaml` is tied to the id
+  alone: remove it when the collection under the id is replaced.
 - **Inventory** — every MCP server in the merged LibreChat configuration
   becomes an entry of kind `mcp`, every agent file in `LIBRECHAT_AGENTS_DIR`
   and every agent an add-on ships one of kind `agent`. Two servers or agents
@@ -172,11 +176,14 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
 `$PAPAIA_CONFIG_DIR/platform/rag-collections.json` is the contract between papaia-manager,
 which writes it, and the render and `doctor rag`, which read it. A manager release that
 writes it does so shortly after its start, then once an hour, and after a change of a
-collection's grants or data class on its Collections page. While the knowledge map is
-switched on it queues a render when the classes, the roles or the day of a last run differ
-from the file before. When it cannot write the file after such a change, or the render it
-queued fails, it deletes the file, so that the map drops the roles taken from it. A later run
-of the same day reaches the map with its next render (`setup`, `start`, `addon`), so an entry
+collection's grants or data class on its Collections page. The render records what it took
+from the file in `knowledge-map/lints.yaml` (`rag_collections`: the state of the file and,
+per collection, class, roles and last run). While the map server runs, the manager queues a
+render when classes, roles or the day of a last run differ from that record; a stopped map
+is not started, and a render that did not bring the record up to date is tried again after a
+day at the earliest. Without the record it queues none. When it cannot write the file after
+a change, it deletes the file, so that the map drops the roles taken from it. A later run of
+the same day reaches the map with its next render (`setup`, `start`, `addon`), so an entry
 may name an earlier run of that day. While the ingester cannot be asked, the manager keeps
 the run times it knows.
 
