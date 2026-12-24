@@ -171,7 +171,7 @@ jobs:
             haproxy: false
             gitleaks: false
           - shard: live-network
-            timeout: 14
+            timeout: 20
             subnets: 10.248.0.0/16
             compose: true
             haproxy: false

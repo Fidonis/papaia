@@ -74,12 +74,12 @@ Image und Volume einmal gezählt.
 | `nginx` | 2 | 2 | 0 | 3 | Rand (443, 80; Verwaltungs-API nur auf 127.0.0.1) |
 | `oauth2-proxy` | 1 | 1 | 0 | 0 | Anmeldung vor Diensten ohne eigene Anmeldung |
 | `people` | 1 | 1 | 0 | 0 | Personensuche für Module |
-| `rag` | 6 | 5 | 4 | 0 | Wissenssuche mit Qdrant |
+| `rag` | 7 | 5 | 4 | 0 | Wissenssuche mit Qdrant |
 | `rag-docling` | 1 | 1 | 0 | 0 | Layout-Erkennung mit docling-serve neben Tika (nur mit `rag`) |
 | `smtp` | 1 | 1 | 1 | 0 | Mail-Relais |
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
 | `work` | 5 | 5 | 1 | 0 | Arbeitsplatz mit Datenbank und Textextraktion (`papaia-extract`, Apache Tika) |
-| `gesamt` | 60 | 48 | 30 | 3 | alle Kern-Profile |
+| `gesamt` | 61 | 48 | 30 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 

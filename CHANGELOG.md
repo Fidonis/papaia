@@ -14,6 +14,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **A new chat that searches the knowledge base no longer starts with web search.** While
+  the chat's route class is above `public`, a model spec that names the search server
+  `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper
+  from the installation defaults. A person can still switch the web search on in a chat, and
+  a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
+  ([#862](https://github.com/Fidonis/papaia/issues/862)).
 - **The workplace sends typed text as `internal` by default.** It separates the data class of
   typed messages and notes (`WORK_TEXT_DATA_CLASS`, default `internal`) from the one of
   uploaded files and tables (`WORK_FILE_DATA_CLASS`, default `professional_secret`), from
@@ -37,6 +43,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **The knowledge base in a person's information and erasure request.** With the profile
+  `rag`, `papaia-ctl person export` holds the documents of the person's own collection of the
+  search server and the grants that name the person, and `person erase` removes the
+  collection, its meta entry and those grants before it deletes the account. The erasure has
+  no journal entry yet: a restore of Qdrant from before it brings the documents back.
+  Documents of shared collections are named, not removed (`docs/person-requests.md`,
+  [#866](https://github.com/Fidonis/papaia/issues/866)).
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
   `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
   show them, and the roles a widget names are part of the token scope of the workplace. A widget
@@ -52,6 +65,13 @@ based on merged pull requests; this file mirrors the published releases.
   English, within limits for size, pages and time, without keeping anything. The workplace's
   backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
   (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
+- **The ingester's tool server over TLS.** With the profile `rag`, `qdrant-ingest-tls` stands
+  in front of the ingester, and the catalog entry `qdrant.ingest` names
+  `https://qdrant-ingest-tls:8443/mcp` with a certificate of the platform PKI, as
+  `qdrant-mcp-tls` does for the search server. A pairing of `flow-engine` with
+  `mcp-qdrant-ingest` puts the bridge on papaia Flow's link network. The chat keeps the plain
+  address inside the stack (`docs/rag.md`, ADR 0048,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
 
 ### Changed
 
@@ -62,7 +82,7 @@ based on merged pull requests; this file mirrors the published releases.
   very large files may need a higher value, with `QI_TIKA_MEM_LIMIT` raised along with it, as the
   heaps of the five JVMs together can exceed the container limit.
 
-## [1.15.0] - 2026-12-23
+## [1.15.0] - 2026-12-24
 
 Release of suite 1.15.0: the RAG system (profile `rag`) runs on internal networks of its own
 with keys of its own and comes with new releases of its modules, an add-on can bring roles,
@@ -167,18 +187,25 @@ papaia-flow, papaia-assist) are still no part of the suite.
   `access` and `doc_policy`; 0.5.3 ignored such fields. A skipped entry grants nothing: check
   entries written by other tools before the upgrade.
 - **`papaia-ctl upgrade` does not confirm pairings.** The bill of materials of 1.15.0 adds
-  `papaia-manager -> papaia-connect` (r, w, d; the accounts a service owns),
   `papaia-me -> mcp-qdrant` (r, w, d; documents of a person's own), `flow-engine -> mcp-qdrant`
   (r) and `flow-engine -> papaia-manager-api` (w). After the upgrade,
   `papaia-ctl pairing list` shows them and
-  `papaia-ctl pairing confirm --approve-pairings=<sha256>` records them; a pairing that writes
-  then waits for `papaia-ctl pairing approve`, by a second host account while
-  `approvals.four_eyes` is on.
+  `papaia-ctl pairing confirm --approve-pairings=<sha256>` records them. While
+  `approvals.four_eyes` is on, a pairing that writes then waits for `papaia-ctl pairing approve`
+  by a second host account.
+- **The model gateway refuses requests and settings that choose their own route.** Check your own
+  clients and model settings before the upgrade; the note `core.gateway-routing-fields` of
+  `changes/1.15.0.yaml` names the fields.
 - `upgrade` shows the notes of `changes/1.15.0.yaml` and asks you to
   acknowledge them.
 
 ### Security
 
+- The model gateway refuses requests and settings that choose their own route: a request of any
+  key but the master key whose body names a routing field is refused (400
+  `routing_field_refused`), and the render refuses model parameters that name another model,
+  `auto_router/` models and `router_settings.default_litellm_params`
+  ([#937](https://github.com/Fidonis/papaia/pull/937)).
 - The services of the profile `rag` no longer reach the internet directly: Qdrant, the search
   server, its bridge and the ingester are on an internal network, the ingester goes through
   `papaia-egress` with an allow list rendered from its job catalog, and the text extractors
@@ -220,10 +247,11 @@ papaia-flow, papaia-assist) are still no part of the suite.
 ### Added
 
 - **RAG system** (profile `rag`): search results reranked through the model gateway; optional
-  layout extraction with docling (`papaia-ctl setup --rag-docling`); the ingester in the
-  connection registry (profile `connect`) and as the MCP server `mcp-qdrant-ingest` in the
-  chat; documents of a person's own with qdrant-mcp-rbac 0.7.0 and papaia-me 0.4.0; the checks
-  `doctor rag` and `doctor rag_encryption`.
+  layout extraction with docling (`papaia-ctl setup --rag-docling`); the wiring of the ingester
+  to the connection registry (profile `connect`, see the known issue on the accounts of
+  services) and the ingester as the MCP server `mcp-qdrant-ingest` in the chat; documents of a
+  person's own with qdrant-mcp-rbac 0.7.0 and papaia-me 0.4.0; the checks `doctor rag` and
+  `doctor rag_encryption`.
 - **Names of add-ons** (ADR 0049): confirmation of the roles, service accounts and audiences an
   add-on brings (`--accept-names`), attached catalogs kept as state of the installation, and
   `papaia-ctl addon forget` ([#901](https://github.com/Fidonis/papaia/issues/901),
@@ -315,6 +343,12 @@ papaia-manager 1.13.0 contains docker-compose 5.8.1 with seven HIGH findings
 (CVE-2026-78661 and CVE-2026-97044 in `golang.org/x/net`; CVE-2026-97044, -97048, -97049,
 -97050 and -97053 in the Go standard library). No Compose release fixes them yet; they are
 accepted until 2027-01-06 (`security/exceptions.yaml`).
+
+### Known issue: the manager cannot manage the accounts of services
+
+The manager cannot yet manage the accounts that services own in the connection registry
+(papaia-connect): the pairing `papaia-manager` -> `papaia-connect` comes with a later release.
+The source credentials of the ingester stay in its `secrets.yaml`.
 
 ### Known issues of 1.14.0 that stay
 

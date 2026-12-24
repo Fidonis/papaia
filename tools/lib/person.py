@@ -41,12 +41,13 @@ the chat by `sub`, the model gateway's usage by `sub`, chat account or mail, the
 provider's account and sessions through papaia-lifecycle (`svc-papaia-lifecycle`). An
 erasure runs in a fixed order (security 1.14 no. 2): the account is disabled and its
 sessions and consents end first, then transfers, modules, chat and gateway erase, the
-journal entries `core-chat` and `model-gateway` are written, and the account is deleted
+journal entries `core-chat` and `model-gateway` are written, the person's own collection
+of the search server is dropped (without a journal entry), and the account is deleted
 last, only when every step before succeeded; otherwise it stays disabled and the request
 is `partial`, so the `sub` stays assigned. Last, the reconciliation (governance GV-30 for
-the core services) asks chat, gateway and identity provider again for anything that
-still names the person by `sub`, chat account or mail; every find makes the run
-`partial`, and every core row without a path is named as not checked. A failed
+the core services) asks chat, gateway, search server and identity provider again for
+anything that still names the person by `sub`, chat account or mail; every find makes the
+run `partial`, and every core row without a path is named as not checked. A failed
 deactivation erases nothing. The gateway's usage rows under the chat account id are not
 reached (MN-17: the gateway's erase removes only the end-user record) and are named, with
 their retention, as not included and in the proof as `not_erased`.
@@ -142,7 +143,7 @@ CORE_SERVICES = (
     ("keycloak", "core:identity", "keycloak", pc.IDENTITY),
     ("lifecycle", "core:lifecycle", "papaia-lifecycle", None),
     ("audit", "core:audit", "papaia-audit", None),
-    ("rag", "core:rag", "qdrant-personal", None),
+    ("rag", "core:rag", "qdrant-personal", pc.KNOWLEDGE),
     ("rag", "core:rag", "qdrant-shared", None),
 )
 # (reason for export, reason for erase) of the rows without a core path.
@@ -181,21 +182,6 @@ _CORE_REASONS = {
         "kept: the tombstone stays as long as the erasure journal (security 1.14 no. 2b)",
     ),
     "papaia-audit": (_NO_PATH, "kept: the audit trail is evidence and is not erased"),
-    # Fidonis/papaia#866. The search server (qdrant-mcp-rbac 0.7.0 on) exports and erases
-    # the personal collection of one person (export_personal_data, erase_personal_data) for
-    # a token with global manage; the core holds no identity with that right for the search
-    # server's audience.
-    "qdrant-personal": (
-        "the person's own documents in the search server (collection personal-<SHA-256 of "
-        "sub>) are not part of this version: export_personal_data of qdrant-mcp-rbac 0.7.0 "
-        "needs a token with the search server's global manage right, which the core does not "
-        "hold yet (Fidonis/papaia#864, #866); the person reads them herself with "
-        "export_personal_documents",
-        "not erased by the core: the person's documents stay in her collection of the search "
-        "server until she deletes them (delete_personal_document) or an administrator of the "
-        "search server erases them by sub with erase_personal_data (qdrant-mcp-rbac 0.7.0); "
-        "the core holds no token with that right yet (Fidonis/papaia#864, #866)",
-    ),
     # Shared collections belong to their source: the ingester writes them again from it.
     "qdrant-shared": (
         "documents in shared collections that name the person in acl_users or acl_groups "
@@ -206,6 +192,13 @@ _CORE_REASONS = {
         "named, not deleted, and the grant ends with the account",
     ),
 }
+# The erasure journal has no source for the search server yet (papaia-lifecycle knows
+# identity, core-chat and model-gateway): a restore of Qdrant brings the collection back.
+_KNOWLEDGE_NOT_JOURNALED = (
+    "the person's own documents in the search server are erased without an entry in the "
+    "erasure journal: a restore of a backup of Qdrant from before this erasure brings them "
+    "back, and the erasure must then be run again (Fidonis/papaia#866)"
+)
 _NO_LIFECYCLE = (
     "needs the lifecycle profile: the identity provider is reached as svc-papaia-lifecycle"
 )
@@ -1015,7 +1008,8 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         queue += [[m.name, TRANSFER] for m in modules
                   if transfer_to is not None and TRANSFER in m.actions]
         queue += [[m.name, ERASE] for m in modules if ERASE in m.actions]
-        queue += [[p, CORE_STEP + "erase"] for p in (pc.CHAT, pc.GATEWAY) if p in paths]
+        queue += [[p, CORE_STEP + "erase"] for p in (pc.CHAT, pc.GATEWAY, pc.KNOWLEDGE)
+                  if p in paths]
         unjournaled = [m.core for m in modules if ERASE in m.actions and not m.journaled]
         if pc.IDENTITY in paths:
             queue.append([pc.IDENTITY, CORE_STEP + "delete"])
@@ -1024,6 +1018,8 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
     notes = []
     if operation == "erase":
         notes += [_not_journaled(profile) for profile in unjournaled]
+    if operation == "erase" and pc.KNOWLEDGE in paths:
+        notes.append(_KNOWLEDGE_NOT_JOURNALED)
     if operation == "erase" and any(row[1] == "keycloak" and row[4] is None for row in core):
         notes.append(_NOT_DISABLED)
     _gate_call(pr.start, gate, request)
@@ -1205,7 +1201,9 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
                 })
             return
         journal = seq = None
-        if error is None:
+        if error is None and service == pc.KNOWLEDGE:
+            journal = "off"
+        elif error is None:
             try:
                 journal, seq = _core_journal(config_dir, repo_root, service, sub,
                                              state["request"])
@@ -1220,10 +1218,11 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
             return
         # One row per collection or kind, with its count (security 1.14 no. 2a).
         for name, count in sorted(counts.items()):
+            # `kind` and `seq` name a journal entry: a step without one carries neither.
             _record(log, catalog_id=catalog_id, operation="person.erase", effect="delete",
                     sub=sub, error=None,
-                    detail={"objects": [name], "count": count, "kind": "erase_subject",
-                            "seq": seq})
+                    detail={"objects": [name], "count": count}
+                    | ({"kind": "erase_subject", "seq": seq} if seq is not None else {}))
             state["proof"].append({"module": service, "category": name, "state": "done",
                                    "deleted": count, "journal": journal})
         if service == pc.GATEWAY:

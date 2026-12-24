@@ -574,7 +574,9 @@ exposes:
     description:
       de: "Aufnahmeaufträge und ihre Läufe einsehen, eine Neuindizierung starten und über neue, geänderte und entfernte Dokumente benachrichtigen."
       en: "Inspect ingestion jobs and their runs, start a re-index and announce new, changed and removed documents."
-    address: {service: qdrant-ingest, port: 8300, scheme: http, path: /mcp}
+    # The TLS bridge in front of the ingester's MCP endpoint (docs/rag.md); the chat keeps
+    # http://qdrant-ingest:8300/mcp (lib/chat_servers.py).
+    address: {service: qdrant-ingest-tls, port: 8443, scheme: https, path: /mcp}
     audience: mcp-qdrant-ingest
     identity: [person]
     standard_operations: [describe_access, check_access]
