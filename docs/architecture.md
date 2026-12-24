@@ -1694,7 +1694,9 @@ examples: {de: ["Prüfe die letzte Rechnung."]}   # optional
 
 The workplace offers a new preset only once its administrator has enabled it. New content of an
 enabled preset, from an operator file or an add-on update alike, applies there once the
-administrator takes the new version; `roles` are taken at the first import only.
+administrator takes the new version; `roles` are taken at the first import only. Another module
+links a preset as `work:preset:<key>`, the id with `-` for each `.`, because a link key takes
+no dot (`work:preset:paperless-invoice-check`).
 
 | Field | Rule |
 |---|---|

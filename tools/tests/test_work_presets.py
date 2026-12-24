@@ -393,6 +393,14 @@ def test_a_manifest_declaration_is_checked_before_it_is_followed(tmp_path, entri
     assert presets == [] and message in fault.message
 
 
+def test_the_catalog_names_the_link_target_of_a_preset():
+    """Links of other modules (`work:preset:<key>`) go to this page of papaia-work."""
+    declared = yaml.safe_load((REPO / "src" / "infra" / "work" / "exposes.yaml").read_text("utf-8"))
+    (item,) = declared["exposes"][0]["ui"]
+
+    assert item["targets"]["preset"] == {"pattern": "/presets/{id}"}
+
+
 # ── the render never fails ────────────────────────────────────────────────
 
 
