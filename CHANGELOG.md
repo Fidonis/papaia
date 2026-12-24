@@ -177,10 +177,11 @@ papaia-flow, papaia-assist) are still no part of the suite.
 ### Added
 
 - **RAG system** (profile `rag`): search results reranked through the model gateway; optional
-  layout extraction with docling (`papaia-ctl setup --rag-docling`); the wiring of the
-  ingester to the connection registry (profile `connect`, see the known issue on the accounts
-  of services) and the ingester as the MCP server `mcp-qdrant-ingest` in the chat; documents of a person's own with qdrant-mcp-rbac 0.7.0 and papaia-me 0.4.0; the checks
-  `doctor rag` and `doctor rag_encryption`.
+  layout extraction with docling (`papaia-ctl setup --rag-docling`); the wiring of the ingester
+  to the connection registry (profile `connect`, see the known issue on the accounts of
+  services) and the ingester as the MCP server `mcp-qdrant-ingest` in the chat; documents of a
+  person's own with qdrant-mcp-rbac 0.7.0 and papaia-me 0.4.0; the checks `doctor rag` and
+  `doctor rag_encryption`.
 - **Names of add-ons** (ADR 0049): confirmation of the roles, service accounts and audiences an
   add-on brings (`--accept-names`), attached catalogs kept as state of the installation, and
   `papaia-ctl addon forget` ([#901](https://github.com/Fidonis/papaia/issues/901),
