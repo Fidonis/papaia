@@ -541,8 +541,8 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 - **Network.** While a pairing of an add-on's client with the audience counts,
   `manager-tls` joins that add-on's network, so the catalog address resolves there; the
   manager itself joins no add-on network. For Flow it is the network `papaia-flow-p-link` of its
-  link bridge (`flow-engine -> papaia-manager-api` with `w`, proposed for the next bill of
-  materials). Flow's link bridge must trust the platform CA for the name `manager-tls`
+  link bridge (`flow-engine -> papaia-manager-api` with `w`, in the bill of materials since
+  1.15.0). Flow's link bridge must trust the platform CA for the name `manager-tls`
   and reach the address from its own network; that is Flow's side.
 - **Approval per job.** The manager admits a client for a job only after an administrator
   approves it on the job's Overview tab; the pairing alone puts no document anywhere.
