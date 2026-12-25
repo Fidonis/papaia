@@ -578,6 +578,8 @@ papaia-ctl addon     rollback <name> [--restore-data] [--no-restart] [--force]
 papaia-ctl addon     list [--json] [--config-dir=PATH]
 papaia-ctl librechat clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
                      [--config-dir=PATH]
+papaia-ctl work      clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
+                     [--config-dir=PATH]
 papaia-ctl topology  <show [--json]|validate|firewall [--format=table|json|csv]>
                      [--config-dir=PATH]
 papaia-ctl node      <add|list|check|remove|join-bundle|renew-link|sync> [OPTIONS]
@@ -2030,6 +2032,44 @@ leave a message behind. In a distributed installation, run it on the node that r
 LibreChat. Exit status 0 on success, 1 when the user is unknown, LibreChat is not running,
 or a file could not be removed from storage (its record is kept and named), 2 for wrong
 arguments (also an address or a date that is not one), 3 when the confirmation is declined.
+
+### `work clear-history`
+
+```bash
+tools/papaia-ctl work clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y] \
+                                    [--config-dir=PATH]
+```
+
+Removes one person's conversations in the workplace (profile `work`) before an account is used
+again, the counterpart of [`librechat clear-history`](#librechat-clear-history). It removes the
+conversations, also those beside a mailbox, with their messages, files, tool calls and results.
+The account, its sign-in, settings and notes, connections, mail accounts and **analyses** stay:
+on a shared or training account, delete the analyses in the workplace ("Meine Daten") before the
+account is handed on.
+
+The command asks the bundled Keycloak for the account of the address and hands its id to the
+workplace, which deletes through its own command in the running `papaia-work-bff` container. It
+needs papaia-work 0.6.0 or later and a running workplace. It does not work with an external
+identity provider, nor in a distributed installation whose Keycloak runs on another node than
+the controller. A conversation whose answer is being written is kept and counted; run the
+command again for it. The deletion goes in small steps, so the workplace stays usable; if it
+is interrupted, run it again. It leaves audit rows of the workplace and one of `papaia-ctl`
+with the counts, without the address or content.
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `<email>` | _(required)_ | E-mail address of the account. An unknown address is an error |
+| `--before=YYYY-MM-DD` | _(everything)_ | Only conversations without activity since that day (00:00 UTC). An empty value is an error |
+| `--dry-run` | off | Print what would be removed, per kind, and change nothing |
+| `-y` / `--yes` | _(prompt)_ | Skip the confirmation. Without a terminal, `-y` is required |
+| `--config-dir=PATH` | `../papaia-config` | Config directory location |
+
+Without `-y` the counts are shown first and the deletion waits for a `y`. **The deletion cannot
+be undone** except by restoring a backup, which brings back the data of every account. The core
+does not set up the workplace's erasure journal, so such a restore also brings back what was
+cleared. Exit status 0 on success, 1 when the address is unknown, the workplace is not running
+or a step failed, 2 for wrong arguments (also an address or a date that is not one), 3 when
+the confirmation is declined.
 
 ### `secrets rotate`
 

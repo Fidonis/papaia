@@ -120,6 +120,7 @@ from . import (
     topology,
     upgrade,
     upgrade_stages,
+    work_history,
     work_presets,
 )
 
@@ -4296,6 +4297,37 @@ def cmd_librechat_clear_history(args: argparse.Namespace) -> int:
     return 1 if result.get("files_failed") else 0
 
 
+def cmd_work_clear_history(args: argparse.Namespace) -> int:
+    """Count (`--dry-run`) or remove one person's conversations in the workplace. Exit 2 for
+    an address or date that is not one, 1 on every other failure."""
+    try:
+        librechat_history.validate_email(args.email)
+        if args.before is not None:
+            librechat_history.validate_before(args.before)
+    except librechat_history.ClearHistoryError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = work_history.clear_history(
+            Path(args.repo_root),
+            Path(args.config_dir),
+            args.email,
+            before=args.before,
+            dry_run=args.dry_run,
+        )
+    except librechat_history.ClearHistoryError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(work_history.format_result(result, before=args.before))
+    return 0
+
+
+def cmd_work_account_step(args: argparse.Namespace) -> int:
+    """`work-account-step`: the request on standard input, the answer as the last line."""
+    print(work_history.cmd_step(Path(args.repo_root), Path(args.config_dir), sys.stdin.read()))
+    return 0
+
+
 def cmd_audit_prepare(args: argparse.Namespace) -> int:
     """Create the missing keys, certificates and passwords of papaia-audit."""
     try:
@@ -5982,6 +6014,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_clear.add_argument("--before", default=None)
     p_clear.add_argument("--dry-run", action="store_true")
     p_clear.set_defaults(func=cmd_librechat_clear_history)
+
+    p_work_clear = sub.add_parser("work-clear-history")
+    p_work_clear.add_argument("--email", required=True)
+    p_work_clear.add_argument("--before", default=None)
+    p_work_clear.add_argument("--dry-run", action="store_true")
+    p_work_clear.set_defaults(func=cmd_work_clear_history)
+
+    p_work_account = sub.add_parser("work-account-step")
+    p_work_account.set_defaults(func=cmd_work_account_step)
 
     p_audit_prepare = sub.add_parser("audit-prepare")
     p_audit_prepare.set_defaults(func=cmd_audit_prepare)
