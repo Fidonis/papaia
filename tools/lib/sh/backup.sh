@@ -1300,7 +1300,7 @@ _memory_stop_for_journal() {
     [ -f "$CONFIG_DIR/overrides/docker-compose.memory-erasure-journal.override.yml" ] || return 0
     _core_compose_args 0
     info "Stopping papaia-memory until its erasure journal is applied again..."
-    docker compose "${CORE_COMPOSE_ARGS[@]}" stop papaia-memory
+    docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} stop papaia-memory
 }
 
 # After the union under a memory that runs on, as with a restore that leaves it out: it
@@ -1308,10 +1308,10 @@ _memory_stop_for_journal() {
 _memory_restart_for_journal() {
     [ -f "$CONFIG_DIR/overrides/docker-compose.memory-erasure-journal.override.yml" ] || return 0
     _core_compose_args 0
-    [ -n "$(docker compose "${CORE_COMPOSE_ARGS[@]}" ps -q --status running papaia-memory)" ] \
+    [ -n "$(docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} ps -q --status running papaia-memory)" ] \
         || return 0
     info "Restarting papaia-memory: its erasure journal was merged with the mirror."
-    docker compose "${CORE_COMPOSE_ARGS[@]}" restart papaia-memory \
+    docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} restart papaia-memory \
         || warn "papaia-memory was not restarted; restart it, or new erasures may wait."
 }
 
