@@ -595,7 +595,10 @@ _core_journal_stop_due() {
 _core_journal_leave_blocked() {
     local blocked="" service
     local -a left=()
-    blocked="$(py_cli core-journal-blocked-services 2>/dev/null | tr -d '\r')" || blocked=""
+    if ! blocked="$(py_cli core-journal-blocked-services 2>/dev/null | tr -d '\r')"; then
+        # Not knowing, the workplace is left to `start`.
+        blocked="papaia-work-bff work-web"
+    fi
     [ -n "$blocked" ] || return 0
     for service in ${services[@]+"${services[@]}"}; do
         case " $blocked " in

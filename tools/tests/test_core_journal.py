@@ -841,6 +841,21 @@ def test_the_add_on_commands_leave_a_blocked_workplace_as_it_is(tmp_path, blocke
 
 
 @needs_bash
+def test_the_add_on_commands_leave_the_workplace_when_nothing_can_be_told(tmp_path):
+    script = "\n".join((
+        "set -euo pipefail", 'info() { :; }',
+        f'source "{LIFECYCLE_SH.as_posix()}"',
+        "py_cli() { return 3; }",
+        "services=(keycloak papaia-work-bff work-web)",
+        "_core_journal_leave_blocked",
+        'echo "${services[*]}"',
+    ))  # fmt: skip
+    done = subprocess.run([BASH, "-c", script], capture_output=True, text=True, check=False)
+
+    assert done.stdout.strip() == "keycloak", done.stderr
+
+
+@needs_bash
 def test_start_leaves_a_held_workplace_out_of_every_up_and_fails(tmp_path):
     from tests.test_start_addon_failures import _HARNESS as START
 
