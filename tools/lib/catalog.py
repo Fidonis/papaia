@@ -18,7 +18,10 @@ and rules come from papaia-kit, whose schemas are vendored under tools/schemas/k
   `delegations`, the delegation lifetime in effect (delegation_lifetime; holders compute
   expiry dates from it). An operation carries the lower of its declared `data_class_max`
   and the operator's confirmed ceilings for it (lib/class_ceiling.py); each entry lowered
-  that way has a platform notice `class-ceiling.<id>`.
+  that way has a platform notice `class-ceiling.<id>`, and each lowered operation and event
+  names the declared class as `data_class_declared`. That field and the `widgets` of the
+  entries are left out while a reader of an older kit is installed (NO_WIDGETS_PROFILES,
+  OLD_READER_ADDONS).
 - `azp` of an entry with an `audience`: the approved callers, the clients of the pairings
   with that audience that the realm sync counts (`realm_sync.counted_pairings`: confirmed,
   a self-approved write pairing only while approvals.four_eyes is off) and assigns (the
@@ -87,16 +90,27 @@ MAX_BYTES = 1024 * 1024
 CORE_PROFILES: dict[str, str] = {
     "rag": "src/ai/rag",
     "librechat-websearch": "src/ai/mcp-firecrawl",
+    "web-search-mcp": "src/ai/websearch",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
     # papaia-manager's service routes for other modules (`rag.uploads`, audience
     # papaia-manager-api; Fidonis/papaia#881).
     "manager": "src/manager",
 }
-# Core profiles whose pinned reader of the catalog refuses the whole file when one entry
-# carries `widgets` (vendored kit before 0.4.0): profile -> the image. While one of them
-# is on, no widget is rendered. An entry goes with the image pin that reads them.
+# Core profiles whose pinned reader of the catalog is a vendored kit before 0.4.0, which
+# refuses the whole file when it meets a field of that release (`widgets` of an entry,
+# `data_class_declared` of an operation or event): profile -> the image. While one of them
+# is on, neither is written. An entry goes with the image pin that reads them.
 NO_WIDGETS_PROFILES: dict[str, str] = {"knowledge-map": "papaia-knowledge-map 0.3.1"}
+# Add-ons with such a reader: name -> the first version of the add-on that reads the fields
+# of kit 0.4.0, None while no version does. An active add-on below it holds both fields
+# back as well.
+OLD_READER_ADDONS: dict[str, str | None] = {
+    "papaia-assist": None,
+    "papaia-data": None,
+    "papaia-flow": "0.2.0",
+    "papaia-studio": "0.3.0",
+}
 # Pages of the core for every signed-in person, listed by the core itself while their
 # profile is on: profile -> file holding the `ui` entry in the catalog's own form
 # (`papaia.platform-services/1`, without the fields the core sets). No module declares
@@ -660,23 +674,54 @@ def _offered(
     return {**rest, "widgets": kept} if kept else rest
 
 
-def _without_widgets(entries: dict[str, dict], env: dict[str, str]) -> None:
-    """Leave every widget out while a reader of NO_WIDGETS_PROFILES is on: it would
+def _without_widgets(entries: dict[str, dict], readers: list[str]) -> None:
+    """Leave every widget out while one of `readers` (_old_readers) is installed: it would
     refuse the whole catalog, not the widget."""
-    held = sorted(NO_WIDGETS_PROFILES.keys() & common.cluster_profiles(env))
     carrying = sorted(entry_id for entry_id, entry in entries.items() if "widgets" in entry)
-    if not held or not carrying:
+    if not readers or not carrying:
         return
     for entry_id in carrying:
         del entries[entry_id]["widgets"]
         entries[entry_id]["content_hash"] = content_hash(entries[entry_id])
     logger.warning(
-        "widgets left out of the catalog (%s): %s of the profile %s refuses a catalog "
-        "that carries them",
+        "widgets left out of the catalog (%s): %s refuses a catalog that carries them",
         ", ".join(carrying),
-        ", ".join(NO_WIDGETS_PROFILES[profile] for profile in held),
-        ", ".join(held),
+        ", ".join(readers),
     )
+
+
+def _old_readers(
+    config_dir: Path, repo_root: Path, env: dict[str, str], deployed: dict | None
+) -> list[str]:
+    """The readers installed here that would refuse the whole catalog for a field of kit
+    0.4.0 (`widgets`, `data_class_declared`), as the warnings name them: the server of a
+    core profile that is on, and an active add-on."""
+    held = [
+        f"{NO_WIDGETS_PROFILES[profile]} (profile {profile})"
+        for profile in sorted(NO_WIDGETS_PROFILES.keys() & common.cluster_profiles(env))
+    ]
+    if deployed is None:
+        deployed = deployment.load(config_dir)
+    for addon in deployment.active_addons(deployed):
+        name = str(addon.get("name") or "")
+        if name not in OLD_READER_ADDONS:
+            continue
+        path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(path)
+        version = str((manifest or {}).get("version") or addon.get("version") or "")
+        first = OLD_READER_ADDONS[name]
+        if first is None or not _at_least(version, first):
+            held.append(f"add-on {name} {version}".rstrip())
+    return held
+
+
+def _at_least(version: str, first: str) -> bool:
+    """False for a version that cannot be compared and for a pre-release: the fields
+    stay out when in doubt."""
+    try:
+        return semver.satisfies(version, f">={first}")
+    except ValueError:
+        return False
 
 
 def _entry(
@@ -949,13 +994,14 @@ def build(
                 f"and {page['provider']}"
             )
         entries[page["id"]] = page
-    _without_widgets(entries, env)
+    old_readers = _old_readers(config_dir, repo_root, env, deployed)
+    _without_widgets(entries, old_readers)
     if deployed is None:
         # Only for the installation as saved: an add-on verb's check builds a registration
         # that is not saved yet, and the pairings follow the saved one.
         _apply_azp(config_dir, repo_root, entries)
     notices = [TEST_MODE_NOTICE] if hosted_model.enabled(env) else []
-    notices += _apply_ceilings(config_dir, entries)
+    notices += _apply_ceilings(config_dir, entries, old_readers)
 
     assert core.addon_api is not None  # skip_reason
     branding, _ = _branding(config_dir)
@@ -1059,9 +1105,12 @@ def _apply_azp(config_dir: Path, repo_root: Path, entries: dict[str, dict]) -> N
         entry["content_hash"] = content_hash(entry)
 
 
-def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
+def _apply_ceilings(
+    config_dir: Path, entries: dict[str, dict], old_readers: list[str]
+) -> list[dict]:
     """Lower the classes of `entries` to the operator's confirmed ceilings (never raise
-    one) and return the notices of the entries lowered."""
+    one) and return the notices of the entries lowered. What is lowered also names the
+    declared class, unless one of `old_readers` would refuse the catalog for it."""
     from . import class_ceiling
 
     try:
@@ -1074,9 +1123,19 @@ def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
     except (CatalogError, OSError):
         self_approval = False  # an unreadable setting keeps the second person
     notices = []
-    for entry_id in class_ceiling.apply(entries, ceilings, self_approval=self_approval):
+    lowered = class_ceiling.apply(
+        entries, ceilings, self_approval=self_approval, mark=not old_readers
+    )
+    for entry_id in lowered:
         entries[entry_id]["content_hash"] = content_hash(entries[entry_id])
         notices.append(class_ceiling.notice(entry_id))
+    if lowered and old_readers:
+        logger.warning(
+            "data_class_declared left out of the catalog (%s): %s refuses a catalog "
+            "that carries it; the lowered class applies",
+            ", ".join(lowered),
+            ", ".join(old_readers),
+        )
     return notices
 
 
@@ -1175,6 +1234,22 @@ def _audit_log(config_dir: Path):
         return rs.AuditLog(rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER)
     except (rs.RealmSyncError, OSError) as exc:
         raise CatalogError(f"the audit outbox cannot be written: {exc}") from None
+
+
+def write_platform_file(
+    config_dir: Path, name: str, data: bytes, action: str, operation: str
+) -> None:
+    """Write another file of `platform/` the way the catalog writes its own: atomically,
+    readable for the modules, with one audit row."""
+    path = platform_dir(config_dir) / name
+    with _audit_log(config_dir) as audit:
+        change = _change(name, action, operation)
+        try:
+            _write(path, data)
+        except OSError:
+            audit.write(change, "error", "io", host=True)
+            raise
+        audit.write(change, "allowed", host=True)
 
 
 def check(config_dir: Path, repo_root: Path, deployed: dict) -> None:

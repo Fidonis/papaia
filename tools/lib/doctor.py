@@ -2527,6 +2527,14 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     if LIFECYCLE_PROFILE not in ctx.active_profiles:
+        if ctx.elsewhere(LIFECYCLE_PROFILE) and "web-search-mcp" in ctx.active_profiles:
+            return CheckResult(
+                name,
+                WARN,
+                "papaia-lifecycle runs on another node: the web search server of the workplace "
+                "does not read its revocation list, so a deactivated person keeps web search "
+                "until their token expires (docs/web-search.md)",
+            )
         return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
     found = _lifecycle_container(ctx)
     if found is None:
@@ -3181,8 +3189,12 @@ def check_startgate(ctx: Context) -> CheckResult:
     name = "startgate"
     if not ctx.configured:
         return _not_set_up(name)
-    if LIFECYCLE_PROFILE not in ctx.active_profiles:
-        return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    # In a distributed installation the service may run on another node; a restore that has
+    # not set it back shows on the controller all the same.
+    here = LIFECYCLE_PROFILE in ctx.active_profiles
+    off = CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    if not here and LIFECYCLE_PROFILE not in ctx.installation_profiles:
+        return off
     if (ctx.config_dir / startgate.REWIND_PLAN_FILE).exists():
         return CheckResult(
             name, FAIL,
@@ -3190,6 +3202,8 @@ def check_startgate(ctx: Context) -> CheckResult:
             "point is not applied again. Run 'papaia-ctl stop', then 'papaia-ctl start'",
             {"status": "rewind_pending"},
         )  # fmt: skip
+    if not here:
+        return off
     found = _lifecycle_container(ctx)
     if found is None:
         return CheckResult(name, SKIP, "papaia-lifecycle does not run on this host")
@@ -3593,6 +3607,11 @@ def _off_the_probe_network(
     return verdict, f"{origin} not probed: {why}; {state}", why
 
 
+# A core entry behind a TLS bridge names the bridge, which answers only while it runs: the
+# health that counts is the one of the server behind it.
+BRIDGED_SERVERS = {"manager-tls": "papaia-manager"}
+
+
 def _without_kit_endpoints(
     ctx: Context, provider: str, probe: module_health.Probe
 ) -> tuple[str, str] | None:
@@ -3610,6 +3629,9 @@ def _without_kit_endpoints(
     container = _core_service_container(ctx, probe.origin)
     if container is None:
         return None
+    behind = BRIDGED_SERVERS.get(container.service)
+    if behind is not None:
+        container = _core_service_container(ctx, f"http://{behind}") or container
     verdict, state = _container_verdict(container)
     return verdict, f"{probe.origin} serves no kit health endpoint; {state}"
 
@@ -4713,7 +4735,8 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     if not model_routes.gateway_on(config_dir):
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     try:
-        routes = model_routes.routes_of(model_routes.load_rendered(config_dir))
+        rendered = model_routes.load_rendered(config_dir)
+        routes = model_routes.routes_of(rendered)
     except model_routes.ModelRoutesError as exc:
         return CheckResult(name, FAIL, f"{exc}; run 'papaia-ctl start' to render it")
     details: dict[str, Any] = {"routes": routes}
@@ -4785,6 +4808,28 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         f"{i['module']} declares no class for {i['alias']} (judged as the highest)"
         for i in undeclared
     ]
+    # The operator's further models of the workplace (WORK_EXTRA_MODELS): one that
+    # disappeared, and one the workplace's own list hides.
+    core = model_gateway.active_core_modules(config_dir)
+    planned = None
+    # What the next `start` judges is the configuration it would write: the rendered file
+    # still holds a model taken out of the overlay since. A node's bundle has no overlay
+    # and is judged by the rendered file.
+    if (config_dir / "overlay").is_dir() and any(
+        model_gateway.extra_models(config_dir, module) for module in core
+    ):
+        planned = render_core.planned_gateway_config(config_dir, repo_root)
+    try:
+        further = model_gateway.extra_model_problems(
+            config_dir, rendered if planned is None else planned
+        )
+    except model_routes.ModelRoutesError as exc:
+        further = [str(exc)]
+    further += filter(None, (model_gateway.hidden_extra_models(config_dir, module)
+                             for module in core))
+    if further:
+        details["further_models"] = further
+    notes += further
     if notes:
         return CheckResult(name, WARN, "; ".join(notes), details)
     return CheckResult(
@@ -4925,6 +4970,38 @@ def _rag_route_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, A
     return fails, warns, {"rag_networks": seen, "rag_blocked_sources": blocked}
 
 
+def _rag_workplace_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
+    """(warnings, details): what is open from the workplace into the profile while the profile
+    `work` runs here: the two TLS bridges, over a network of their own (lib/rag_network.py)."""
+    from . import rag_network
+
+    if rag_network.WORKPLACE_PROFILE not in ctx.installation_profiles:
+        return [], {}
+    network = rag_network.workplace_network(common.parse_env_file(ctx.files_dir / ".env"))
+    missing: list[str] = []
+    warns: list[str] = []
+    for service in (rag_network.WORKPLACE, *rag_network.BRIDGES):
+        found = _core_container(ctx, service)
+        if found is None or found[0] is None or found[1] != "running":
+            continue
+        networks, reason = _container_networks(ctx, found[0])
+        if networks is None:
+            # The bridges are reported by the route check; the workplace is not one of its
+            # services.
+            if service == rag_network.WORKPLACE:
+                warns.append(f"the networks of {service} could not be read: {reason}")
+        elif network not in networks:
+            missing.append(service)
+    if missing:
+        warns.append(
+            f"not on {network}: {', '.join(missing)}; the workplace cannot call the catalog "
+            "addresses of the profile (run 'papaia-ctl start')"
+        )
+    return warns, {"rag_workplace_network": {
+        "network": network, "from": rag_network.WORKPLACE, "to": list(rag_network.BRIDGES),
+    }}
+
+
 def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
     """(warnings, details): the search server and the ingester call the gateway with module
     keys of their own (ADR 0031 amendment 2), never with its master key. Without an
@@ -5039,6 +5116,27 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
                    "chat_web_tools": web}
 
 
+def _rag_map_findings(ctx: Context) -> tuple[list[str], str, dict[str, Any]]:
+    """(warnings, note, details) of `platform/rag-collections.json`, from which the
+    knowledge map takes data class, read roles and last run of each collection
+    (lib/rag_collections_file.py). Without the file the entries are as they were before it,
+    which is no fault: a manager release that does not write it leaves none."""
+    from . import rag_collections_file as managed
+
+    if "knowledge-map" not in ctx.installation_profiles:
+        return [], "", {}
+    reading = managed.read(ctx.files_dir, ctx.now)
+    details = {"rag_collections_file": {
+        "state": reading.state, "collections": len(reading.collections),
+    }}
+    without = "the knowledge map shows the collections to their administrators only"
+    if reading.state == managed.MISSING:
+        return [], f"; no {managed.REL_PATH}: {without}", details
+    if reading.problem:
+        return [f"{managed.REL_PATH} {reading.problem}: {without}"], "", details
+    return [], "", details
+
+
 def check_rag(ctx: Context) -> CheckResult:
     """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
     of the host, its servers call the gateway with keys of their own, and every collection
@@ -5059,20 +5157,29 @@ def check_rag(ctx: Context) -> CheckResult:
     fails += collection_fails
     warns += collection_warns
     details.update(collection_details)
-    for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
+    for more_warns, more_details in (
+        _rag_workplace_findings(ctx), _rag_key_findings(ctx), _rag_chat_findings(ctx),
+    ):
         warns += more_warns
         details.update(more_details)
+    map_warns, map_note, map_details = _rag_map_findings(ctx)
+    warns += map_warns
+    details.update(map_details)
     if fails:
-        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+        return CheckResult(name, FAIL, "; ".join(fails + warns) + map_note, details)
     if warns:
-        return CheckResult(name, WARN, "; ".join(warns), details)
+        return CheckResult(name, WARN, "; ".join(warns) + map_note, details)
     summary = (
         "the services of the profile and its text extractors have no route out of the "
         "host; the servers hold no master key"
     )
     if "collection_models" in details:
         summary += "; every collection embeds with an embedding route of the gateway"
-    return CheckResult(name, PASS, summary, details)
+    if "rag_workplace_network" in details:
+        opening = details["rag_workplace_network"]
+        summary += (f"; open to the workplace over {opening['network']}: "
+                    f"{' and '.join(opening['to'])}")
+    return CheckResult(name, PASS, summary + map_note, details)
 
 
 # The workplace's text extraction (docs/extraction.md, ADR 0050): the service it calls and

@@ -164,12 +164,7 @@ def compute_defaults(config_dir: Path, repo_root: Path) -> dict[str, str]:
             ("true" if resolve.CHAT_PROFILE in profiles else "false") if config_seeded else ""
         ),
         "WEB_SEARCH_STICKY": (
-            (
-                "true"
-                if "librechat-websearch" in profiles
-                or any(p in resolve._WEB_SEARCH_LEGACY_PROFILES for p in profiles)
-                else "false"
-            )
+            ("true" if resolve.WEB_SEARCH_NAMES.intersection(profiles) else "false")
             if config_seeded
             else ""
         ),

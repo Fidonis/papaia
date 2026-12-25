@@ -177,7 +177,11 @@ _SURFACE_CHANGED = (
 # (GENERATION_FEATURES).
 # Gen 30 names no manifest key: an add-on with names of its own declares it, and the core
 # refuses one that does not (lib/addon_names.py).
-ADDON_API_WINDOW = (1, 30)
+# Gen 31 (additive): `work.presets` -- presets for the workplace in `platform/presets.json`
+# (lib/work_presets.py). Unlike the keys of generation 7 on it is not in GENERATION_FEATURES,
+# like `knowledge` (6): an add-on runs the same without presets, so a core below 31 ignores
+# the block and the add-on stays installable there.
+ADDON_API_WINDOW = (1, 31)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -301,6 +305,12 @@ ADDON_API_GENERATIONS = {
         " source and names and register them only once the operator confirmed them"
         " (`--accept-names`), and it starts only unchanged (docs/addon-names.md)"
     ),
+    31: (
+        "`work.presets`: presets for the workplace, one file each, which the core checks at"
+        " `addon install` and `addon upgrade` and renders into `platform/presets.json`; a"
+        " core below 31 ignores the block, so an add-on does not require 31 for it"
+        " (docs/architecture.md)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -343,11 +353,11 @@ ATTACHABLE_SERVICES = {
     "connect": ["connect"],
     "connect-db": ["connect"],
     "connect-migrate": ["connect"],
-    "firecrawl": ["librechat-websearch"],
-    "firecrawl-nuq-postgres": ["librechat-websearch"],
-    "firecrawl-playwright-service": ["librechat-websearch"],
-    "firecrawl-rabbitmq": ["librechat-websearch"],
-    "firecrawl-redis": ["librechat-websearch"],
+    "firecrawl": ["web-search"],
+    "firecrawl-nuq-postgres": ["web-search"],
+    "firecrawl-playwright-service": ["web-search"],
+    "firecrawl-rabbitmq": ["web-search"],
+    "firecrawl-redis": ["web-search"],
     "jina-reranker-api": ["librechat-websearch"],
     "keycloak": ["keycloak"],
     "knowledge-map-mcp": ["knowledge-map"],
@@ -363,6 +373,10 @@ ATTACHABLE_SERVICES = {
     "localai": ["localai"],
     "localai-model-init": ["localai"],
     "mcp-firecrawl": ["librechat-websearch"],
+    # The web search server of the workplace; no add-on may attach it
+    # (compat.NEVER_ATTACHABLE). SearXNG and Firecrawl moved to the profile `web-search`,
+    # which is on wherever `librechat-websearch` is. Additive: no ADDON_API bump.
+    "mcp-websearch": ["web-search-mcp"],
     # Mein Bereich and the preference store (addon_api 8, ADR 0020). Add-ons attach
     # `prefs` or `me-web`; the database is on papaia-prefs-db-net with prefs alone
     # (compat.NEVER_ATTACHABLE).
@@ -380,6 +394,9 @@ ATTACHABLE_SERVICES = {
     # (compat.NEVER_ATTACHABLE): its network holds the manager and the gate only.
     "papaia-docker-gate": ["manager"],
     "papaia-manager": ["manager"],
+    # The TLS bridge in front of the manager's API (Fidonis/papaia#952); the core joins it
+    # to the network of an add-on whose client is paired with papaia-manager-api. Additive.
+    "manager-tls": ["manager"],
     # The single exit (always on). An add-on reaches it through `networks.egress`,
     # which joins it to the add-on's egress network; see lib/egress.py.
     "papaia-egress": ["egress"],
@@ -422,7 +439,7 @@ ATTACHABLE_SERVICES = {
     # The same bridge in front of the ingester's tool server (Fidonis/papaia#868); joined
     # to the network of an add-on whose client is paired with mcp-qdrant-ingest. Additive.
     "qdrant-ingest-tls": ["rag"],
-    "searxng": ["librechat-websearch"],
+    "searxng": ["web-search"],
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],
     "speaches-model-init": ["voice"],

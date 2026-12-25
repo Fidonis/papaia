@@ -76,6 +76,8 @@ MAX_CONTEXT = 16_777_216
 # `models.needs[].alias`). No `*`: a wildcard route would reach any model of a provider.
 # src/ai/litellm/papaia_hooks.py carries the same pattern.
 ALIAS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+# Names LiteLLM reserves (its `SpecialModelNames`): they are not model names.
+RESERVED_ALIASES = frozenset({"all-proxy-models", "all-team-models", "no-default-models"})
 # The model names the catalog lists. A reader of kit 0.4.0 or older refuses the whole
 # catalog when it meets a model name without the prefix, so the core lists only the
 # prefixed names until every module of a suite reads the catalog with a kit that takes any
@@ -89,6 +91,9 @@ PURPOSE_FEATURES: dict[str, tuple[str, ...]] = {
 }
 # LiteLLM's `model_info.mode` of a reranking deployment (the `/rerank` route).
 RERANK_MODE = "rerank"
+# The values of `model_info.mode` that can hold a conversation; a deployment without one is
+# a chat model.
+CHAT_MODES = frozenset({"chat", "completion", "responses"})
 # Where LiteLLM's configuration sends a request of one model to another.
 _FALLBACK_SECTIONS = ("router_settings", "litellm_settings")
 _FALLBACK_KEYS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
@@ -139,6 +144,16 @@ def shown(value: object) -> str:
     """A value for a message: its repr, cut short."""
     text = repr(value)
     return text if len(text) <= 48 else text[:45] + "..."
+
+
+def is_model_name(value: object) -> bool:
+    """Whether `value` can stand on a module key as a model: it has the form of ALIAS_RE
+    and is none of RESERVED_ALIASES."""
+    return (
+        isinstance(value, str)
+        and ALIAS_RE.fullmatch(value) is not None
+        and value not in RESERVED_ALIASES
+    )
 
 
 def check_class(value: object, where: str) -> str:
@@ -551,7 +566,7 @@ def rerank_aliases(config: object) -> list[str]:
     found: set[str] = set()
     for entry in _entries(config):
         name = entry["model_name"]
-        if ALIAS_RE.fullmatch(name) and _info(entry).get("mode") == RERANK_MODE:
+        if is_model_name(name) and _info(entry).get("mode") == RERANK_MODE:
             found.add(name)
     return sorted(found)
 
@@ -564,9 +579,27 @@ def embedding_aliases(config: object) -> list[str]:
     found: set[str] = set()
     for entry in _entries(config):
         name = entry["model_name"]
-        if ALIAS_RE.fullmatch(name) and "embeddings" in _entry_features(name, _info(entry)):
+        if is_model_name(name) and "embeddings" in _entry_features(name, _info(entry)):
             found.add(name)
     return sorted(found)
+
+
+def chat_aliases(config: object) -> list[str]:
+    """The model names of a rendered configuration a module can offer for conversations,
+    sorted: names the catalog lists (CATALOG_ALIAS_RE, so their class is known in advance)
+    of which every deployment serves `chat`, in a mode of CHAT_MODES, and is listed
+    (`discoverable` not false)."""
+    found: dict[str, bool] = {}
+    for entry in _entries(config):
+        name = entry["model_name"]
+        info = _info(entry)
+        chats = (
+            str(info.get("mode") or "chat") in CHAT_MODES
+            and info.get("discoverable") is not False
+            and "chat" in _entry_features(name, info)
+        )
+        found[name] = found.get(name, True) and chats
+    return sorted(n for n, ok in found.items() if ok and CATALOG_ALIAS_RE.fullmatch(n))
 
 
 def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:

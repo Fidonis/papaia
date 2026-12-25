@@ -1,0 +1,12 @@
+# The certificate the web search server requests from the platform PKI (docs/pki.md,
+# contract papaia.platform-pki/1): a server certificate for https://mcp-websearch:8443, the
+# address of the catalog entry websearch.web (docs/web-search.md). Issued while the profile
+# `web-search-mcp` is on, into $PAPAIA_CONFIG_DIR/pki/core/mcp-websearch/, readable by the
+# image's user 65532.
+profile: web-search-mcp
+pki:
+  services:
+    - name: mcp-websearch
+      uid: 65532
+      server:
+        dns: [mcp-websearch]

@@ -429,12 +429,14 @@ _restore_distributed() {
     plan="$(py_cli cluster-restore --plan ${extra[@]+"${extra[@]}"})" || rc=$?
     [ "$rc" -ne 0 ] && exit "$rc"
     local key value restore_id=""
+    local -a notes=()
     warn "This restore will overwrite:"
     while IFS=$'\t' read -r key value; do
         value="${value%$'\r'}"
         case "$key" in
             ID) restore_id="$value" ;;
             WILL) warn "  $value" ;;
+            NOTE) notes+=("$value") ;;
         esac
     done <<< "$plan"
     if [ "$no_restart" -eq 1 ]; then
@@ -447,6 +449,10 @@ _restore_distributed() {
     fi
     warn "  Nodes are restored one after another; their data comes from points a few"
     warn "  minutes apart, as it was archived."
+    # Said before the confirmation, and with -y as well.
+    for value in ${notes[@]+"${notes[@]}"}; do
+        warn "$value"
+    done
     if [ "$assume_yes" -eq 0 ]; then
         if ! is_tty; then
             error "Refusing to restore without confirmation. Re-run with -y in non-interactive contexts."
@@ -470,8 +476,8 @@ _restore_distributed() {
         partial) warn "restore completed with errors: $restore_id" ;;
         *)       error "restore failed: $restore_id"; exit 3 ;;
     esac
-    warn "The start gate of papaia-lifecycle is not set back either: repeat every erasure that"
-    warn "came after the restore point ('papaia-ctl person verify-erasures' lists what is back)."
+    warn "Once the platform is up, 'papaia-ctl person verify-erasures' lists erased accounts"
+    warn "that are back; this restore does not run it."
     warn "post-restore does not run in a distributed installation yet: sessions and"
     warn "delegations from the restore point stay usable until the realm's 'not before' is"
     warn "set and the consents of flow-engine and assist-gate are removed in Keycloak."
@@ -968,9 +974,33 @@ cmd_restore() {
             || warn "Names held by uninstalled add-ons may not survive this restore."
     fi
 
-    local i failed=0 keycloak_restored=0
+    # Chat and model gateway data go back only together with Keycloak's database when both
+    # are selected: the start gate applies their journals to the accounts of that database.
+    # They are written last, and not at all if the database was not written.
+    local -a order=() last=()
+    local i identity_selected=0 identity_written=0
     for i in "${!kinds[@]}"; do
+        case "${kinds[$i]}:${targets[$i]}" in
+            volume:*_librechat-mongodb|volume:*_litellm-postgresql) last+=("$i") ;;
+            volume:*_keycloak-postgresql) identity_selected=1; order+=("$i") ;;
+            *) order+=("$i") ;;
+        esac
+    done
+    order+=(${last[@]+"${last[@]}"})
+
+    local failed=0 keycloak_restored=0
+    for i in ${order[@]+"${order[@]}"}; do
         _restore_step artifact "${targets[$i]}" begin
+        if [ "$identity_selected" -eq 1 ] && [ "$identity_written" -eq 0 ]; then
+            case "${kinds[$i]}:${targets[$i]}" in
+                volume:*_librechat-mongodb|volume:*_litellm-postgresql)
+                    warn "  skipped ${targets[$i]}: Keycloak's database was not restored, and they go back together"
+                    _restore_step artifact "${targets[$i]}" failed
+                    failed=$((failed + 1))
+                    continue
+                    ;;
+            esac
+        fi
         # A scoped teardown leaves most of the stack up, so a volume can still
         # have a user here -- an override outside the selected profiles, or a
         # container the teardown could not reach. After a whole teardown a user is a
@@ -1002,6 +1032,10 @@ cmd_restore() {
                         continue
                     fi
                     keycloak_restored=1
+                    # Noted before the first byte: a run cut off from here on is compared
+                    # by the next realm sync too.
+                    py_cli restore-compare-mark \
+                        || warn "The next realm sync will not compare the add-on names; see above."
                 fi
                 ;;
         esac
@@ -1012,6 +1046,9 @@ cmd_restore() {
             _restore_step artifact "${targets[$i]}" failed
         else
             _restore_step artifact "${targets[$i]}" ok
+            case "${kinds[$i]}:${targets[$i]}" in
+                volume:*_keycloak-postgresql) identity_written=1 ;;
+            esac
         fi
     done
 
@@ -1022,10 +1059,18 @@ cmd_restore() {
         py_cli names-restore-merge \
             || warn "Names held by uninstalled add-ons are merged at the next start."
     fi
+    # The register is back at the restore point: the next realm sync compares the add-on
+    # names (lib/restore_compare.py).
+    if [ "$has_configdir" -eq 1 ]; then
+        py_cli restore-compare-mark \
+            || warn "The next realm sync will not compare the add-on names; see above."
+    fi
 
     local result="ok"
     [ "$failed" -gt 0 ] && result="partial"
     [ "$failed" -eq "${#kinds[@]}" ] && result="failed"
+    # shellcheck disable=SC2034  # read by `addon rollback --restore-data` (addon.sh)
+    RESTORE_RESULT="$result"
 
     local op="restore"
     [ -n "$only" ] && op="restore-scoped"
@@ -1862,12 +1907,20 @@ _startgate_rewind_marker() {
 _STARTGATE_REWIND_WRITE='rm -f /volume/startgate-seed && tar xf - -C /volume &&
 mv -f /volume/startgate-state.json.rewind /volume/startgate-state.json'
 
+# The start gate replays the erasure journal once after this restore and raises its
+# generation by one: record that raise as the restore's own, so that `doctor state_epoch`
+# warns about a later one only. $1 = the generation of the state it starts from, 0 for none.
+_startgate_expect_replay() {
+    py_cli state-epoch-confirm --by=restore --replay-of="$1" > /dev/null \
+        || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
+}
+
 # Write a pending plan into the volume; a service that runs on it is stopped for that moment
 # and started again. $1 = 1 to leave a running service alone (--no-restart): the next `start`
 # then does it. Non-zero when the state could not be written; the service stays stopped, so
 # the edge stays closed.
 _startgate_rewind_pending() {
-    local keep_running="${1:-0}" marker volume volumes holders state archive out="" rc=0
+    local keep_running="${1:-0}" marker volume volumes holders state archive out="" rc=0 from
     marker="$(_startgate_rewind_marker)"
     [ -f "$marker" ] || return 0
     volume="$(py_cli startgate-rewind | tr -d '\r' | cut -f2)" || return 1
@@ -1875,6 +1928,7 @@ _startgate_rewind_pending() {
     volumes="$(docker volume ls -q --filter "name=$volume")" || return 1
     if ! grep -qx "$volume" <<< "$volumes"; then
         # Nothing of the service is left: it starts from nothing and replays the whole journal.
+        _startgate_expect_replay 0
         rm -f "$marker"
         return 0
     fi
@@ -1913,6 +1967,9 @@ _startgate_rewind_pending() {
     else
         rm -f "$marker"
         [ -z "$out" ] || info "Start gate: set back to the restore point; the erasure journal is applied again before the platform opens."
+        # An empty state file has no `DONE` line: the service starts from nothing.
+        from="$(awk -F'\t' '$1 == "DONE" { print $4 }' <<< "$out")"
+        _startgate_expect_replay "${from:-0}"
     fi
     if [ -n "$holders" ]; then
         # shellcheck disable=SC2086  # one argument per container id
@@ -1962,6 +2019,8 @@ _restore_seed_startgate() {
         fi
     fi
     _STARTGATE_STATE_KEPT=0
+    # An empty volume: the gate replays, with a prepared state or without one.
+    _startgate_expect_replay 0
     [ "$write" -eq 1 ] || return 0
     archive="$(mktemp)"
     _BACKUP_TMPFILES+=("$archive")
@@ -1976,6 +2035,8 @@ _restore_seed_startgate() {
             && _docker_run -i -v "$volume:/volume" "$BACKUP_IMAGE" \
                 sh -c 'tar xf - -C /volume' < "$archive"; then
         info "$(awk -F'\t' '$1 == "SEED" { printf "Start gate: %s entries of the erasure journal are replayed, %s are older than the point.", $2, $3 }' <<< "$out")"
+        # The point can be from a copy of the target that is ahead of the installation's.
+        _startgate_expect_replay "$(awk -F'\t' '$1 == "SEED" { print $4 }' <<< "$out")"
         return 0
     fi
     docker volume rm "$volume" >/dev/null 2>&1 || true

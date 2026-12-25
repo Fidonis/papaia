@@ -29,6 +29,7 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 | 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
 | 1.14.0 | released | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 | 1.15.0 | released | `>=1.15.0,<1.16.0` | 1..30 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
+| 1.16.0 | candidate | `>=1.16.0,<1.17.0` | 1..31 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
 `papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -199,10 +200,15 @@ a module declares: each names a reading operation of its own entry and roles the
 declares (another widget is left out with a warning, and refused with a new version of its
 add-on), with `input` and `refresh` filled with their defaults. A module that still reads the
 catalog with an older kit refuses a catalog that carries a widget and keeps the last one it
-read; after a restart it has none. This concerns the knowledge map of the core
-(`papaia-knowledge-map` 0.3.1, kit 0.1.0), so no widget is rendered while its profile
-`knowledge-map` is on, and Studio, Data, Flow and the assistant in releases on kit 0.1.0.
-`data_class_declared` is not written.
+read; after a restart it has none. So no widget is rendered while such a reader is installed,
+and the render warns with its name: the profile `knowledge-map` of the core
+(`papaia-knowledge-map` 0.3.1, kit 0.1.0) that is on, or one of the active add-ons
+`papaia-assist` and `papaia-data`, `papaia-studio` before 0.3.0 and `papaia-flow` before
+0.2.0. An installation without such a reader keeps its widgets.
+
+`data_class_declared` is written for what an operator's data class ceiling lowered. It is
+left out, and the lowered class applies as before, while such a reader is installed: the
+same profile and add-ons.
 
 Kit 0.5.0 registers the service account of the RAG ingester (`svc-rag-ingest`) and the
 audience of the manager's API (`papaia-manager-api`). It changes nothing kit UI renders,

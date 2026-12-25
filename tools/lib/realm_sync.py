@@ -34,10 +34,12 @@ What it manages:
   `papaia-admin`, nor a role whose composite reaches beyond that set or into client
   roles); every such scope (sign-in and service-account scopes included) also carries the
   `roles` mapper of `papaia-person`, which shows only the realm roles of the token scope
-  (the ones `realm_access` names) as the flat claim `roles`; a managed client's optional
-  scopes are exactly its confirmed pairings (at most 12), never a default scope; an
-  `aud-*` scope is removed from the realm's default scopes and from every unmanaged
-  client that can obtain a token;
+  (the ones `realm_access` names) as the flat claim `roles`, and the scopes of
+  `papaia-studio` and `papaia-studio-builder-mcp` a `groups` mapper (full paths, access
+  token and introspection only), no other one; a managed client's optional scopes are
+  exactly its confirmed pairings (at most 12), never a default scope; an `aud-*` scope is
+  removed from the realm's default scopes and from every unmanaged client that can obtain
+  a token;
 - `offline_access` only at `flow-engine` and `assist-gate`, and only when Flow or the
   assistant declare `delegation` with purposes of their own; it is removed from every other
   client and from the realm's default scopes;
@@ -87,7 +89,8 @@ What it manages:
   `papaia-person` and Keycloak's `roles` scope (Flow reads module roles from
   `realm_access`) as its default scopes, `aud-flow` as an optional sign-in scope while
   Flow serves `flow`, and pairings only for the task sources `papaia-data` and
-  `papaia-studio`; no client with token exchange keeps an `aud-*` default scope;
+  `papaia-studio` and for `papaia-prefs` (the language and appearance its frame reads and
+  writes); no client with token exchange keeps an `aud-*` default scope;
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
   so the token of its own sign-in names it; never a default scope;
@@ -331,8 +334,8 @@ _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,254}$")
 # assertion (private_key_jwt, RFC 7523; the key pair is Flow's, Keycloak holds the public
 # key Flow registers), its default scopes are the shared person scope and Keycloak's
 # `roles`, `aud-flow` is an optional scope it asks for at sign-in, and it exchanges its own
-# tokens only for the task sources Data and Studio. It is never an audience (an exchange
-# client).
+# tokens only for the task sources Data and Studio and for `prefs`, where its frame keeps
+# the person's language and appearance. It is never an audience (an exchange client).
 # Clients that authenticate with a signed JWT (RFC 7523, `private_key_jwt`): Data's own
 # interface and Flow's console.
 PRIVATE_KEY_JWT = frozenset({DATA_UI, "flow-console"})
@@ -382,7 +385,16 @@ SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
 # carries the `roles` mapper of the shared person claims (`_exchange_mappers`). It shows only
 # the realm roles of the token scope, the ones `realm_access` already names, and the scope
 # still maps no role but its pairing roles: no token gets a role it would not have had.
-EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio")}
+EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-prefs")}
+# Studio decides by the person's groups which apps a person may see and, where the level of
+# qualification is a group `papaia-studio-q<level>`, which reviews a person may do. Mein
+# Bereich and the workplace read its task and app lists, and the workplace calls its builder
+# server, with tokens they exchange, and neither client maps groups (Fidonis/papaia#965). So
+# the scopes of these two audiences also carry a `groups` mapper (`_exchange_groups_mapper`:
+# full paths, as Flow's console names them). A token for any other audience gets no group
+# from its scope. The level of qualification arrives as a group; the attribute `ty_qual` is
+# not mapped.
+GROUP_AUDIENCES = frozenset({"papaia-studio", "papaia-studio-builder-mcp"})
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
 # of a share notice, by Studio's gateway, effect x; the service binds each to its route.
@@ -662,7 +674,10 @@ class Register:
 
     def exchange_scope(self, audience: str) -> str:
         """The client scope of `audience`: from the kit's snapshot for a registered one,
-        built by the vendored kit for the audience of an installed add-on."""
+        built by the vendored kit for the audience of an installed add-on, written out for
+        one of a core profile (PROFILE_EXCHANGE_SCOPES)."""
+        if audience in PROFILE_EXCHANGE_SCOPES:
+            return PROFILE_EXCHANGE_SCOPES[audience]
         if not self.is_installed(audience, "audience"):
             return exchange_scope(audience)
         try:
@@ -703,10 +718,17 @@ class Register:
 
 # Names a core profile declares that the kit's register does not list yet. The kit's
 # naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
-# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py
-# checks that). None at present: the register lists the role `connect-admin` of the
-# profile `connect` itself.
-PROFILE_ENTRIES: tuple[dict, ...] = ()
+# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py and
+# tests/test_websearch_profiles.py check that). The web search server of the workplace: its
+# audience and the bearer-only client of the same name.
+PROFILE_ENTRIES: tuple[dict, ...] = (
+    {"name": "mcp-websearch", "kind": "audience", "owner": "papaia-websearch"},
+    {"name": "mcp-websearch", "kind": "client", "owner": "papaia-websearch"},
+)
+# The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
+# (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
+# installation runs on Keycloak's node, which has no kit to build it with.
+PROFILE_EXCHANGE_SCOPES: dict[str, str] = {"mcp-websearch": "aud-mcp-websearch"}
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
@@ -715,6 +737,8 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     "connect": ("papaia-connect", "src/infra/connect"),
     # Mein Bereich: the sign-in client papaia-me, the audience papaia-prefs, prefs-read.
     "me": ("papaia-me", "src/infra/me"),
+    # Web search for persons of the workplace: the audience mcp-websearch and its client.
+    "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
     # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),
@@ -3528,6 +3552,8 @@ _SCOPE_ATTRIBUTES = {
     "display.on.consent.screen": "false",
 }
 _AUDIENCE_MAPPERS = frozenset({"oidc-audience-mapper", "oidc-audience-resolve-mapper"})
+# What a claim mapper of an exchange scope writes, for the change the sync reports.
+_CLAIM_TEXTS = {"roles": "the realm roles of the token scope", "groups": "the person's groups"}
 
 _IN_TOKENS = {
     "access.token.claim": "true",
@@ -3654,18 +3680,40 @@ def _mapper_matches(mapper: dict, audience: str) -> bool:
     )
 
 
+def _shared_person_mapper(name: str) -> dict:
+    """The mapper `name` of the shared person claims, as an exchange scope carries it."""
+    mapper = _named(_person_mappers(), name)
+    assert mapper is not None
+    return mapper
+
+
 def _exchange_roles_mapper() -> dict:
-    """The `roles` mapper of the shared person claims, as every exchange scope carries it:
-    the realm roles of the token scope as the flat claim `roles`."""
-    roles = _named(_person_mappers(), "roles")
-    assert roles is not None
-    return roles
+    """The `roles` mapper every exchange scope carries: the realm roles of the token scope
+    as the flat claim `roles`."""
+    return _shared_person_mapper("roles")
+
+
+def _exchange_groups_mapper() -> dict:
+    """The `groups` mapper of Studio's exchange scopes: that of the shared person claims
+    (full paths), in access token and introspection only. The ID token and userinfo are
+    the asking client's own: it gets no group there from a scope it asks for."""
+    mapper = _shared_person_mapper("groups")
+    mapper["config"].update({"id.token.claim": "false", "userinfo.token.claim": "false"})
+    return mapper
+
+
+def _exchange_claim_mappers(audience: str) -> list[dict]:
+    """The claims of the person the scope `aud-<audience>` adds: the flat `roles` of the
+    token scope and, for Studio's audiences (GROUP_AUDIENCES), the groups."""
+    claims = [_exchange_roles_mapper()]
+    if audience in GROUP_AUDIENCES:
+        claims.append(_exchange_groups_mapper())
+    return claims
 
 
 def _exchange_mappers(audience: str) -> list[dict]:
-    """The mappers of the scope `aud-<audience>`: its audience mapper and the flat `roles`
-    of the token scope."""
-    return [_audience_mapper(audience), _exchange_roles_mapper()]
+    """The mappers of the scope `aud-<audience>`: its audience mapper and its claims."""
+    return [_audience_mapper(audience), *_exchange_claim_mappers(audience)]
 
 
 def _adds_audience(mapper: dict) -> bool:
@@ -4124,20 +4172,23 @@ class _Reconciler(_Actions):
                 continue
             self.scope_settings(name, scope)
             # An exchange scope carries an audience and no role but its pairing roles
-            # (also when adopted; `exchange_scope_roles` maps those), and shows the token
-            # scope's realm roles as the flat claim `roles`. A scope of an earlier core
-            # without that mapper gets it here; any other mapper, a changed `roles` mapper
-            # included, is removed.
+            # (also when adopted; `exchange_scope_roles` maps those), and the claims of
+            # `_exchange_claim_mappers`: the token scope's realm roles as the flat claim
+            # `roles`, for Studio the person's groups. A scope of an earlier core without
+            # one of them gets it here; any other mapper, a changed one of these included,
+            # is removed.
             self.scope_roles(name, scope["id"], self._scope_mapping(name),
                              "exchange_right_changed")
-            roles = _exchange_roles_mapper()
-            has_audience = has_roles = False
+            claims = {m["name"]: m for m in _exchange_claim_mappers(audience)}
+            has_audience = False
+            kept: set[str] = set()
             stale = []
             for mapper in scope.get("protocolMappers") or []:
+                wanted = claims.get(mapper.get("name"))
                 if not has_audience and _mapper_matches(mapper, audience):
                     has_audience = True
-                elif not has_roles and _same_mapper(mapper, roles):
-                    has_roles = True
+                elif wanted and wanted["name"] not in kept and _same_mapper(mapper, wanted):
+                    kept.add(wanted["name"])
                 else:
                     stale.append(mapper)
             base = f"/client-scopes/{scope['id']}/protocol-mappers/models"
@@ -4167,18 +4218,20 @@ class _Reconciler(_Actions):
                     base,
                     _audience_mapper(audience),
                 )
-            if not has_roles:
+            for claim, mapper in claims.items():
+                if claim in kept:
+                    continue
                 self.do(
                     Change(
                         "client-scope",
                         name,
-                        "mapper roles set (the realm roles of the token scope)",
+                        f"mapper {claim} set ({_CLAIM_TEXTS[claim]})",
                         "set_mapper",
                         "exchange_right_changed",
                     ),
                     "POST",
                     base,
-                    roles,
+                    mapper,
                 )
 
     def _holds_policy(self, policy: dict) -> bool:
@@ -5558,6 +5611,9 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         print("Realm sync skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
+        from . import restore_compare  # it imports this module
+
+        restore_compare.external_provider(config_dir, clear=not check)
         return sync_external_allowlist(tree, config_dir, repo_root, check=check)
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
@@ -5684,6 +5740,13 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             changes += sync_platform_groups(
                 master.call, config_dir, apply=not check, audit=audit
             )
+            from . import restore_compare  # it imports this module
+
+            # Before the first change to roles and clients, which would hide differences.
+            restore_compare.after_restore(
+                MasterAdmin(base_url, ctx, admin_password).call, plan, config_dir,
+                clear=not check,
+            )  # fmt: skip
             api = AdminApi(base_url, ctx, token)
             reconciler = _Reconciler(
                 api.call,
