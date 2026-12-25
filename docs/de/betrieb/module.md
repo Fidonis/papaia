@@ -300,16 +300,15 @@ auch den Baukasten-Server auf. Deshalb nennen diese Tokens die Gruppen der Perso
   `groups` mit **vollem Pfad** (`/einkauf`, `/verkauf/innendienst`), so wie jedes Token von
   `flow-console`. Kein anderer Scope `aud-<audience>` schreibt Gruppen. Eine Person ohne Gruppe
   bekommt keinen Claim `groups`.
+- Die beiden Scopes schreiben den Claim nur in das Access-Token und in die Introspection.
+  ID-Token und Userinfo gehören dem anfragenden Client und bekommen daraus keine Gruppen.
 - Die **Qualifikationsstufe** (0 bis 4) kommt als Gruppe `papaia-studio-q<Stufe>` an, etwa
   `papaia-studio-q3`. Es muss eine Gruppe der obersten Ebene sein; bei mehreren zählt die
   höchste. Ausgewertet wird die Gruppe ab papaia Studio 0.3.
-- Das Benutzerattribut `ty_qual` nehmen diese Scopes nicht auf. Der Kern legt das Benutzerprofil
-  des Realms weder an noch prüft er es und kann deshalb nicht feststellen, ob eine Person das
-  Attribut am eigenen Konto selbst setzen darf; steht `unmanagedAttributePolicy` auf `ENABLED`,
-  darf sie es. Steht die Stufe nur im Attribut, nennt das getauschte Token keine, und Studio 0.3
-  wendet die Stufe der letzten Anmeldung der Person in Studio an.
-- Hat eine Person Attribut und Gruppe mit verschiedenen Stufen, gilt im getauschten Token die
-  Gruppe. Eine der beiden Angaben verwenden oder beide gleich halten.
+- Das Benutzerattribut `ty_qual` nehmen diese Scopes nicht auf. Steht die Stufe nur im Attribut,
+  nennt das getauschte Token keine. Hat eine Person Attribut und Gruppe mit verschiedenen Stufen,
+  gilt im getauschten Token die Gruppe. Die Stufe deshalb als Gruppe vergeben oder beide Angaben
+  gleich halten.
 
 Eine bestehende Installation bekommt die Zuordnung beim nächsten `papaia-ctl realm sync` (der
 auch bei jedem `papaia-ctl start` läuft); je Scope steht `mapper groups set` im Abgleich und im
@@ -319,8 +318,7 @@ unverändert.
 Wer als Behelf selbst eine Gruppen-Zuordnung (`groups`) an den Client `papaia-me` oder
 `papaia-work` gesetzt hat, **entfernt sie danach**. Der Abgleich lässt sie stehen; sie nennt die
 Gruppen dann in Tokens dieses Clients für jede Zielgruppe, und Keycloak führt beide Zuordnungen
-in einem Claim zusammen. Ohne vollen Pfad stehen deshalb die kurzen Namen neben den Pfaden, und
-eine Untergruppe zählt dann nach ihrem kurzen Namen.
+in einem Claim zusammen. Ohne vollen Pfad stehen deshalb die kurzen Namen neben den Pfaden.
 
 ## Der Chat
 

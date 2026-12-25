@@ -35,11 +35,11 @@ What it manages:
   roles); every such scope (sign-in and service-account scopes included) also carries the
   `roles` mapper of `papaia-person`, which shows only the realm roles of the token scope
   (the ones `realm_access` names) as the flat claim `roles`, and the scopes of
-  `papaia-studio` and `papaia-studio-builder-mcp` its `groups` mapper (full paths), no other
-  one; a managed client's optional
-  scopes are exactly its confirmed pairings (at most 12), never a default scope; an
-  `aud-*` scope is removed from the realm's default scopes and from every unmanaged
-  client that can obtain a token;
+  `papaia-studio` and `papaia-studio-builder-mcp` a `groups` mapper (full paths, access
+  token and introspection only), no other one; a managed client's optional scopes are
+  exactly its confirmed pairings (at most 12), never a default scope; an `aud-*` scope is
+  removed from the realm's default scopes and from every unmanaged client that can obtain
+  a token;
 - `offline_access` only at `flow-engine` and `assist-gate`, and only when Flow or the
   assistant declare `delegation` with purposes of their own; it is removed from every other
   client and from the realm's default scopes;
@@ -390,10 +390,10 @@ EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-pref
 # qualification is a group `papaia-studio-q<level>`, which reviews a person may do. Mein
 # Bereich and the workplace read its task and app lists, and the workplace calls its builder
 # server, with tokens they exchange, and neither client maps groups (Fidonis/papaia#965). So
-# the scopes of these two audiences also carry the `groups` mapper of the shared person
-# claims (full paths, as Flow's console names them). A token for any other audience gets no
-# group from its scope. The attribute `ty_qual` is not mapped: the core does not manage the
-# realm's user profile, so it cannot tell whether a person may write that attribute.
+# the scopes of these two audiences also carry a `groups` mapper (`_exchange_groups_mapper`:
+# full paths, as Flow's console names them). A token for any other audience gets no group
+# from its scope. The level of qualification arrives as a group; the attribute `ty_qual` is
+# not mapped.
 GROUP_AUDIENCES = frozenset({"papaia-studio", "papaia-studio-builder-mcp"})
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
@@ -3693,12 +3693,21 @@ def _exchange_roles_mapper() -> dict:
     return _shared_person_mapper("roles")
 
 
+def _exchange_groups_mapper() -> dict:
+    """The `groups` mapper of Studio's exchange scopes: that of the shared person claims
+    (full paths), in access token and introspection only. The ID token and userinfo are
+    the asking client's own: it gets no group there from a scope it asks for."""
+    mapper = _shared_person_mapper("groups")
+    mapper["config"].update({"id.token.claim": "false", "userinfo.token.claim": "false"})
+    return mapper
+
+
 def _exchange_claim_mappers(audience: str) -> list[dict]:
     """The claims of the person the scope `aud-<audience>` adds: the flat `roles` of the
     token scope and, for Studio's audiences (GROUP_AUDIENCES), the groups."""
     claims = [_exchange_roles_mapper()]
     if audience in GROUP_AUDIENCES:
-        claims.append(_shared_person_mapper("groups"))
+        claims.append(_exchange_groups_mapper())
     return claims
 
 

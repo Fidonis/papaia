@@ -95,12 +95,21 @@ def test_studios_exchange_scopes_name_the_groups_as_flows_console_does():
         mappers = _mappers(realm, name)
         assert set(mappers) == {"audience", "roles", "groups"}
         assert mappers["audience"]["config"]["included.client.audience"] == audience
-        assert rs._same_mapper(mappers["groups"], _person_groups(realm))
         groups = mappers["groups"]
+        console = _person_groups(realm)
+        assert groups["protocolMapper"] == console["protocolMapper"]
         assert groups["protocolMapper"] == "oidc-group-membership-mapper"
+        # the mapper of flow-console in all but two switches: the ID token and userinfo are
+        # the asking client's own and get no group from an exchange scope
+        assert groups["config"] == dict(
+            console["config"],
+            **{"id.token.claim": "false", "userinfo.token.claim": "false"},
+        )
+        assert console["config"]["id.token.claim"] == "true"
         assert groups["config"]["claim.name"] == "groups"
         assert groups["config"]["full.path"] == "true"
         assert groups["config"]["access.token.claim"] == "true"
+        assert groups["config"]["introspection.token.claim"] == "true"
         # a claim about the person, neither a role nor an audience
         assert not rs._adds_role(groups) and not rs._adds_audience(groups)
     assert f"aud-{STUDIO}" in realm.scope_names(ME, "optional")

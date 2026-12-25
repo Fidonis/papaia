@@ -3,7 +3,8 @@ exchanges against a throwaway Keycloak of the pinned version (Fidonis/papaia#965
 
 A token `papaia-me` or `papaia-work` exchanges for `papaia-studio` (the workplace also for
 `papaia-studio-builder-mcp`) names the person's groups as full paths, as a token of
-`flow-console` does; a token for any other audience names none. The attribute `ty_qual` is
+`flow-console` does; a token for any other audience names none, and neither does the ID
+token or userinfo the asking client reads about its own sign-in. The attribute `ty_qual` is
 not mapped, also where a person has it.
 
 Start one with tests/fixtures/keycloak/docker-compose.yml and point the tests at it, as
@@ -21,11 +22,13 @@ from __future__ import annotations
 
 import json
 import secrets
+import urllib.request
 
 import pytest
 
 from lib import realm_sync as rs
 from tests.test_realm_sync_live import (  # noqa: F401
+    URL,
     _admin,
     _client,
     _password_grant,
@@ -33,6 +36,8 @@ from tests.test_realm_sync_live import (  # noqa: F401
     pytestmark,
     realm,
 )
+from tests.test_realm_sync_policies_live import ACCESS_TOKEN, TE
+from tests.test_realm_sync_role_claim_live import CALLBACK, _code_flow
 from tests.test_realm_sync_studio_groups import (
     BUILDER,
     ME,
@@ -47,6 +52,7 @@ from tests.test_realm_sync_task_sources_live import REDIRECT, ConsoleKey, _excha
 
 USER = "berta-groups-live"
 LONER = "carl-groups-live"
+ID_TOKEN = "urn:ietf:params:oauth:token-type:id_token"
 # A top level group that carries a level, and a group further down the tree.
 GROUPS = ["/papaia-studio-q3", "/sales/buyers"]
 
@@ -163,6 +169,55 @@ def test_the_clients_own_token_names_no_groups(synced, client_id):
     from tests.test_realm_sync_policies_live import _claims
 
     assert "groups" not in _claims(_own_token(key, client_id, USER, password))
+
+
+def _userinfo(token: str) -> dict:
+    req = urllib.request.Request(
+        f"{URL}/realms/papaia/protocol/openid-connect/userinfo",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read())
+
+
+@pytest.mark.parametrize(
+    ("client_id", "audience"), [(ME, STUDIO), (WORK, STUDIO), (WORK, BUILDER)]
+)
+def test_the_scope_puts_no_groups_into_what_the_client_reads_about_itself(
+    synced, client_id, audience
+):
+    _, _, key, password = synced
+    from tests.test_realm_sync_policies_live import _claims
+
+    # the client's own sign-in, asking for the scope
+    client = _client(client_id)
+    _put_client(client, redirectUris=[CALLBACK])
+    try:
+        status, signed_in = _code_flow(
+            client_id, password, f"openid aud-{audience}", username=USER
+        )
+    finally:
+        _put_client(client)
+    assert status == 200, signed_in.get("error")
+    assert "groups" not in _claims(signed_in["id_token"])
+    assert "groups" not in _userinfo(signed_in["access_token"])
+
+    # an exchange that asks for an ID token beside the access token, or for one alone
+    own = _own_token(key, client_id, USER, password)
+    form = {"grant_type": TE, "subject_token": own, "subject_token_type": ACCESS_TOKEN}
+    status, both = _request(key, client_id, dict(form, scope=f"openid aud-{audience}"))
+    assert status == 200, both.get("error")
+    assert sorted(_claims(both["access_token"])["groups"]) == GROUPS
+    assert "groups" not in _claims(both["id_token"])
+    assert "groups" not in _userinfo(both["access_token"])
+    status, alone = _request(
+        key,
+        client_id,
+        dict(form, scope=f"aud-{audience}", requested_token_type=ID_TOKEN),
+    )
+    assert status == 200, alone.get("error")
+    claims = _claims(alone["access_token"])
+    assert claims["aud"] == client_id and "groups" not in claims
 
 
 def test_a_person_without_groups_gets_none(synced):
