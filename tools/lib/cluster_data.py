@@ -50,6 +50,7 @@ from . import (
     halt,
     migrations,
     nodes,
+    restore_compare,
     topology,
 )
 from .cluster import Cluster, ClusterError, _say
@@ -553,6 +554,22 @@ def _put(cluster: Cluster, snapshot: Path, artifact: backup.Artifact) -> bool:
     return result.ok
 
 
+def _mark_for_compare(
+    config_dir: Path, artifacts: list[backup.Artifact], *, replaced: bool = False
+) -> None:
+    """Note for the next realm sync that it compares the add-on names (lib/restore_compare.py):
+    the realm comes back from `artifacts`, or the configuration directory was `replaced`."""
+    realm = any(
+        a.kind == "volume" and a.source.endswith("_keycloak-postgresql") for a in artifacts
+    )
+    if not (realm or replaced):
+        return
+    try:
+        restore_compare.mark(config_dir)
+    except OSError as exc:
+        _say(f"WARNING: the next realm sync will not compare the add-on names: {exc}")
+
+
 def run_restore(
     cluster: Cluster,
     backup_dir: Path,
@@ -580,6 +597,7 @@ def run_restore(
                     _say(f"node {node}: removing {', '.join(services)}")
                     if cluster.executor(node).run(["compose-down", *services]).returncode != 0:
                         raise ClusterError(f"node '{node}': could not stop {', '.join(services)}")
+        _mark_for_compare(cluster.config_dir, node_artifacts)
         for artifact in node_artifacts:
             if not _put(cluster, snapshot, artifact):
                 failed += 1
@@ -619,6 +637,7 @@ def run_restore(
         if cli._project_bundles(restored.config_dir, restored.repo_root) != 0:
             raise ClusterError("the restored configuration does not render")
         cluster_module.push(restored, list(restored.topology.nodes))
+        _mark_for_compare(restored.config_dir, node_artifacts, replaced=configdir is not None)
         for artifact in node_artifacts:
             if not _put(restored, snapshot, artifact):
                 failed += 1

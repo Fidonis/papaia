@@ -2527,6 +2527,14 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     if LIFECYCLE_PROFILE not in ctx.active_profiles:
+        if ctx.elsewhere(LIFECYCLE_PROFILE) and "web-search-mcp" in ctx.active_profiles:
+            return CheckResult(
+                name,
+                WARN,
+                "papaia-lifecycle runs on another node: the web search server of the workplace "
+                "does not read its revocation list, so a deactivated person keeps web search "
+                "until their token expires (docs/web-search.md)",
+            )
         return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
     found = _lifecycle_container(ctx)
     if found is None:
@@ -4713,7 +4721,8 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     if not model_routes.gateway_on(config_dir):
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     try:
-        routes = model_routes.routes_of(model_routes.load_rendered(config_dir))
+        rendered = model_routes.load_rendered(config_dir)
+        routes = model_routes.routes_of(rendered)
     except model_routes.ModelRoutesError as exc:
         return CheckResult(name, FAIL, f"{exc}; run 'papaia-ctl start' to render it")
     details: dict[str, Any] = {"routes": routes}
@@ -4785,6 +4794,28 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         f"{i['module']} declares no class for {i['alias']} (judged as the highest)"
         for i in undeclared
     ]
+    # The operator's further models of the workplace (WORK_EXTRA_MODELS): one that
+    # disappeared, and one the workplace's own list hides.
+    core = model_gateway.active_core_modules(config_dir)
+    planned = None
+    # What the next `start` judges is the configuration it would write: the rendered file
+    # still holds a model taken out of the overlay since. A node's bundle has no overlay
+    # and is judged by the rendered file.
+    if (config_dir / "overlay").is_dir() and any(
+        model_gateway.extra_models(config_dir, module) for module in core
+    ):
+        planned = render_core.planned_gateway_config(config_dir, repo_root)
+    try:
+        further = model_gateway.extra_model_problems(
+            config_dir, rendered if planned is None else planned
+        )
+    except model_routes.ModelRoutesError as exc:
+        further = [str(exc)]
+    further += filter(None, (model_gateway.hidden_extra_models(config_dir, module)
+                             for module in core))
+    if further:
+        details["further_models"] = further
+    notes += further
     if notes:
         return CheckResult(name, WARN, "; ".join(notes), details)
     return CheckResult(
@@ -4869,11 +4900,13 @@ def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[st
 
 
 # Services of the profile rag that need no route out of the host (docs/rag.md "Networks").
-RAG_SEALED = ("qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest")
+RAG_SEALED = (
+    "qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest", "qdrant-ingest-tls",
+)
 
 
 def _rag_route_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
-    """(failures, warnings, details): Qdrant, the search server, its bridge and the ingester
+    """(failures, warnings, details): Qdrant, the search server, the ingester and their bridges
     are on internal networks only, apart from what the operator chose (a direct route for
     the ingester, direct port access), and the catalog names no source the ingester cannot
     reach (lib/rag_network.py)."""
@@ -5027,7 +5060,7 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
             "the lowest route class of the chat's models: collections up to "
             f"{rendered} reach every model the chat offers"
         )
-    shown = rendered or computed
+    shown = rendered or rag_chat.SERVER_DEFAULT_CLASS
     if web and model_routes.rank(shown) > model_routes.rank("public"):
         warns.append(
             f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "
@@ -5035,6 +5068,27 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
         )
     return warns, {"chat_route_class": rendered, "chat_lowest_route_class": computed,
                    "chat_web_tools": web}
+
+
+def _rag_map_findings(ctx: Context) -> tuple[list[str], str, dict[str, Any]]:
+    """(warnings, note, details) of `platform/rag-collections.json`, from which the
+    knowledge map takes data class, read roles and last run of each collection
+    (lib/rag_collections_file.py). Without the file the entries are as they were before it,
+    which is no fault: a manager release that does not write it leaves none."""
+    from . import rag_collections_file as managed
+
+    if "knowledge-map" not in ctx.installation_profiles:
+        return [], "", {}
+    reading = managed.read(ctx.files_dir, ctx.now)
+    details = {"rag_collections_file": {
+        "state": reading.state, "collections": len(reading.collections),
+    }}
+    without = "the knowledge map shows the collections to their administrators only"
+    if reading.state == managed.MISSING:
+        return [], f"; no {managed.REL_PATH}: {without}", details
+    if reading.problem:
+        return [f"{managed.REL_PATH} {reading.problem}: {without}"], "", details
+    return [], "", details
 
 
 def check_rag(ctx: Context) -> CheckResult:
@@ -5060,17 +5114,20 @@ def check_rag(ctx: Context) -> CheckResult:
     for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
         warns += more_warns
         details.update(more_details)
+    map_warns, map_note, map_details = _rag_map_findings(ctx)
+    warns += map_warns
+    details.update(map_details)
     if fails:
-        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+        return CheckResult(name, FAIL, "; ".join(fails + warns) + map_note, details)
     if warns:
-        return CheckResult(name, WARN, "; ".join(warns), details)
+        return CheckResult(name, WARN, "; ".join(warns) + map_note, details)
     summary = (
         "the services of the profile and its text extractors have no route out of the "
         "host; the servers hold no master key"
     )
     if "collection_models" in details:
         summary += "; every collection embeds with an embedding route of the gateway"
-    return CheckResult(name, PASS, summary, details)
+    return CheckResult(name, PASS, summary + map_note, details)
 
 
 # The workplace's text extraction (docs/extraction.md, ADR 0050): the service it calls and

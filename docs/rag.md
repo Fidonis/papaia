@@ -16,13 +16,14 @@ that reads it.
 | `qdrant-mcp` | `papaia-rag-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | no |
 | `qdrant-mcp-tls` | `papaia-rag-net` | no |
 | `qdrant-ingest` | `papaia-rag-net`, `papaia-rag-extract-net`, `<project>-papaia-rag-egress` | only through papaia-egress, to the hosts of its catalog |
+| `qdrant-ingest-tls` | `papaia-rag-net` | no |
 | `qdrant-ingest-tika` (also profile `work`) | `papaia-extract-net`, `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
 Every network above is internal (`internal: true`): Docker gives it no route out of the host
 (ADR 0048 decisions 19 and 20).
 
-- **`papaia-rag-net`** holds Qdrant, the search server, its TLS bridge and the ingester. The
+- **`papaia-rag-net`** holds Qdrant, the search server, the ingester and their TLS bridges. The
   services that call into the profile, or that it calls, join it through the generated
   override `overrides/docker-compose.rag-net.override.yml` (lib/rag_network.py), each only
   while its profile runs on the host: Keycloak (the signing keys at `OIDC_JWKS_URL`; `iss` is
@@ -363,11 +364,20 @@ those pages report that the manager could not sign in at the search server.
 
 ## Web search beside the RAG system
 
-The profile `librechat-websearch` gives the chat a web search and a scraper (`FirecrawlMCP`),
+Web search gives the chat a search and a scraper (`FirecrawlMCP`, profile `librechat-websearch`),
 which fetch pages from outside. A conversation can use them and the search server together.
 While both run and the chat's route class is above `public`, `papaia-ctl doctor rag` warns.
 Keep the web search in an installation whose collections are `public`, or set the header to
 `public` while it runs.
+
+The render keeps the two apart where a new chat starts (Fidonis/papaia#862): a model spec
+that names the search server `Qdrant`, itself or through `chat.default_mcp_servers`, gets no
+web search and no scraper from the installation defaults while the header is above
+`public`; without a header the search server's default class `internal` applies, so they
+are left out too. A spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps
+them; the warning of `doctor rag` stays. A person can still switch the web search on in a chat:
+LibreChat offers every tool of the configuration, so the preselection is a default, not a
+barrier.
 
 ## Audit rows of the search server
 
@@ -473,6 +483,14 @@ checks every token itself. The search server is unchanged.
   it (`docker restart <project>-qdrant-mcp-tls-1`) within the 30 days before the old
   certificate ends, as for the other services that do not watch `generation`
   ([pki.md](pki.md)).
+- **The ingester's tool server** gets the same bridge, `qdrant-ingest-tls` (Fidonis/papaia#868):
+  `https://qdrant-ingest-tls:8443/mcp` in front of `qdrant-ingest:8300`, with a server
+  certificate for that name (`src/ai/rag/pki.yaml`). The catalog entry `qdrant.ingest` names
+  it; the chat keeps `http://qdrant-ingest:8300/mcp` (`chat_servers._CHAT_ADDRESSES`). It passes
+  the whole port through, not only `/mcp`: the ingester's REST API (`/v1`, its own static token)
+  and `/health` answer on the bridge too, on every network it joins. It joins
+  Flow's `papaia-flow-p-link` while the pairing `flow-engine` -> `mcp-qdrant-ingest` counts.
+  Renewal and placement as for `qdrant-mcp-tls`; Mein Bereich does not call the ingester.
 - **Distributed installations:** the bridge runs on the controller, like every service of the
   profile `rag`, and so do Mein Bereich and, without `--node`, papaia Flow: both reach it
   there without a route of the link gateway. Flow installed on another node cannot reach it;
@@ -522,7 +540,8 @@ bridge for run tokens) needs a TLS address, as the search server got with `qdran
 ## The ingester's tool server
 
 The catalog lists the ingester as `qdrant.ingest` (`src/ai/rag/exposes.yaml`, the entry of the
-ingester's `docs/catalog.md`, Fidonis/papaia#868): its jobs and runs, `trigger_reindex`, the
+ingester's `docs/catalog.md`, Fidonis/papaia#868) at `https://qdrant-ingest-tls:8443/mcp`, the
+TLS bridge above: its jobs and runs, `trigger_reindex`, the
 standard operations `describe_access` and `check_access`, and the events `document.added`,
 `document.updated` and `document.removed`. The chat reaches it through the server the core
 generates from that entry (`mcp-qdrant-ingest`); the profile's chat fragment names only the

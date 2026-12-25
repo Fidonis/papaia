@@ -101,7 +101,10 @@ services:
       WORK_LITELLM_URL: http://litellm:4000
       WORK_LITELLM_API_KEY: ${WORK_LITELLM_API_KEY:-}
       WORK_MODELS: ${WORK_MODELS:-}
-      WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-}
+      # Without a default the workplace starts a conversation on the first model its key
+      # lists. With further models of the operator (WORK_EXTRA_MODELS, added to the key by
+      # `start`) that could be one of them, so it stays papaia-chat.
+      WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-${WORK_EXTRA_MODELS:+papaia-chat}}
       # The data classes a model request names in x-papaia-data-class: the highest of those
       # that apply to it, of the tool results and of the conversation (docs/model-gateway.md).
       # Text and files fall back to WORK_INPUT_DATA_CLASS, the one setting of earlier
@@ -112,6 +115,12 @@ services:
       WORK_FILE_DATA_CLASS: ${WORK_FILE_DATA_CLASS:-${WORK_INPUT_DATA_CLASS:-professional_secret}}
       WORK_INPUT_DATA_CLASS: ${WORK_INPUT_DATA_CLASS:-professional_secret}
       WORK_MAIL_DATA_CLASS: ${WORK_MAIL_DATA_CLASS:-professional_secret}
+      # Web search (profile web-search, Fidonis/papaia#925): the catalog entry through
+      # which persons search. The catalog holds it only while web search is on. Whether it
+      # is on in a new conversation is `work.web_search_default`, which `start` sets with a
+      # generated override; without one, it is off.
+      WORK_WEB_SEARCH_SERVER: websearch.web
+      WORK_WEB_SEARCH_DEFAULT: "off"
       WORK_PARTNER_NAME: ${WORK_PARTNER_NAME:-papaia}
       # The image refuses an empty name; empty here means the name it ships.
       WORK_INSTALLATION_NAME: ${WORK_INSTALLATION_NAME:-papaia}
@@ -148,6 +157,9 @@ services:
       WORK_MAIL_MICROSOFT_TENANT: ${WORK_MAIL_MICROSOFT_TENANT:-consumers}
       # The installation's MCP servers: the platform catalogue the core renders.
       WORK_MCP_DIRECTORY_FILE: /etc/papaia-work/platform/services.json
+      # The presets of add-ons and the operator, rendered next to the catalogue
+      # (docs/architecture.md, "Workplace presets"); no file: no presets.
+      WORK_PRESETS_FILE: /etc/papaia-work/platform/presets.json
       WORK_MCP_INTERNAL_HOSTS: ${WORK_MCP_INTERNAL_HOSTS:-}
       WORK_MCP_ALLOW_EXTERNAL: ${WORK_MCP_ALLOW_EXTERNAL:-false}
       WORK_MCP_CREDENTIALS_KEY: ${WORK_MCP_CREDENTIALS_KEY}

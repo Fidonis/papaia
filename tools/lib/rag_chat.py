@@ -29,6 +29,10 @@ HEADER = "X-Papaia-Route-Class"
 # The MCP entry of the search server in the fragment of the profile rag.
 SERVER = "Qdrant"
 PROFILE = "rag"
+# The class the search server applies to a request without the header
+# (RBAC_DEFAULT_ROUTE_CLASS of qdrant-mcp in src/ai/rag/docker-compose.yml): a missing
+# header does not mean `public`.
+SERVER_DEFAULT_CLASS = "internal"
 # The address of the gateway as the chat's custom endpoint names it.
 GATEWAY_BASE = "http://litellm:4000"
 # A section of `endpoints` other than `custom` is a model provider of its own when it names

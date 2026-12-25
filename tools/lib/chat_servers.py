@@ -41,15 +41,21 @@ import yaml
 from . import catalog, common, deployment
 
 LIBRECHAT_CLIENT = "librechat"
-# Catalog addresses the chat reaches under another one: the catalog names the TLS bridge in
-# front of qdrant-mcp for other modules (ADR 0048 decision 14), the chat and the fragment of
-# the profile rag call the server itself.
-_CHAT_ADDRESSES = {"https://qdrant-mcp-tls:8443/mcp": "http://qdrant-mcp:8000/mcp"}
+# Catalog addresses the chat reaches under another one: the catalog names the TLS bridges in
+# front of qdrant-mcp and of the ingester's tool server for other modules (ADR 0048
+# decision 14), the chat and the fragment of the profile rag call the servers themselves.
+_CHAT_ADDRESSES = {
+    "https://qdrant-mcp-tls:8443/mcp": "http://qdrant-mcp:8000/mcp",
+    "https://qdrant-ingest-tls:8443/mcp": "http://qdrant-ingest:8300/mcp",
+}
 LIBRECHAT_PROFILE = "librechat"
 LIBRECHAT_FRAGMENT = "ai/librechat/librechat.yaml"
 # LibreChat replaces the placeholder with the signed-in person's access token.
 _BEARER = "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
 _AUDIENCE_MAPPER = "oidc-audience-mapper"
+# Servers of the core for the workplace alone. The chat has its own web search, and its
+# token is not one the caller list of `mcp-websearch` names (docs/web-search.md).
+_WORKPLACE_ONLY = frozenset({"mcp-websearch"})
 # Beyond letters (L), digits (N) and, after the first character, combining marks (M).
 _TITLE_EXTRA = frozenset("'’ -")
 
@@ -98,13 +104,14 @@ def servers(config_dir: Path, repo_root: Path) -> list[ChatServer]:
             or "person" not in (entry.get("identity") or ())
             or not entry.get("audience")
             or not entry.get("address")
+            or entry["audience"] in _WORKPLACE_ONLY
         ):
             continue
         server = ChatServer(
             provider=entry["provider"],
             catalog_id=entry["id"],
             audience=entry["audience"],
-            url=entry["address"],
+            url=_CHAT_ADDRESSES.get(entry["address"], entry["address"]),
             title=entry["title"]["en"],
             description=(entry.get("description") or entry["title"])["en"],
         )

@@ -122,6 +122,9 @@ SOURCES = (
     # The model gateway: the refusals of its class guard (ADR 0031).
     "litellm",
     *AUDIENCE_SOURCES,
+    # The web search server of the workplace. Not in AUDIENCE_SOURCES: the naming register
+    # does not list the audience yet (realm_sync.PROFILE_ENTRIES), and no add-on may serve it.
+    "mcp-websearch",
     "papaia-ctl",
 )
 
@@ -667,6 +670,7 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     # (src/ai/rag/exposes.yaml). While the profile is on no add-on owns that audience
     # (lib/cli_addon.py, addon_source_owners), so the core issues its certificate.
     "rag": ("mcp-qdrant",),
+    "web-search-mcp": ("mcp-websearch",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
@@ -683,6 +687,8 @@ SOURCE_READERS: dict[str, int] = {
     "litellm": 0,
     # qdrant-mcp (the image's USER 999:999).
     "mcp-qdrant": 999,
+    # mcp-websearch (its image's USER 65532:65532).
+    "mcp-websearch": 65532,
 }
 # Sources whose services run as the host account `setup` stamps into the root .env
 # (compose `user: "${UID:-1000}:${GID:-1000}"`, papaia-manager): the key of the root .env

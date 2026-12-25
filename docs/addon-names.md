@@ -98,6 +98,45 @@ or `resource_access`.
   audiences `mcp-<namespace>[-<surface>]`. Outside a catalog with a name register the
   namespace is the module name.
 
+## Roles a new version drops
+
+An `addon upgrade` or `addon rollback` to a version that no longer declares or names a realm
+role lists the role with the users and groups that hold it, before anything changes; without
+a terminal the list gives their numbers only. With `--delete-roles`, a command that cannot
+list the roles stops before it changes anything. The role is
+deleted, with all its assignments, once the new version runs, and only after confirmation:
+an answer to the question on a terminal, or `--delete-roles`. `-y` does not confirm it.
+Without confirmation the role and its assignments stay and the command says so. A deletion
+cannot be undone; neither the restore point of an upgrade nor `addon rollback` brings the
+assignments back. `addon upgrade --dry-run` names the roles.
+
+A role is deleted only when the platform register or the installation register gives it to
+the add-on, the core created it for the add-on, and no installed module, core profile or
+pairing declares or names it, the add-on's own pairings and the `required_roles` of
+knowledge sources included. A role that an uninstalled add-on holds stays as well.
+`--delete-roles` does not go with `--no-restart`. Roles go only once no container of the
+version before can be left: after the containers were recreated, or where the add-on is
+known to be stopped; otherwise they stay. `rollback --restore-data` keeps them as well when
+not everything was restored, or when a container of a service that only the newer version
+has still runs. A distributed installation keeps them and refuses `--delete-roles`. The
+add-on stages of `papaia-ctl upgrade` keep the roles. Where an external identity provider
+is configured, the command names them and deletes nothing.
+
+A deletion ends when its audit row cannot be written; the roles not yet deleted stay, and the
+command warns, also where the missing row is that of the last role deleted. A run
+that is cut off after the new version took over, and before the deletion, does not offer
+the roles again: delete them in the Keycloak admin console, or with the add-on
+(`addon uninstall --delete-roles`).
+
+## After a restore
+
+The first realm sync after a restore of the configuration or of Keycloak's database reports
+where the add-on names differ, before it changes roles or clients: add-on names in the realm that no
+record of the core knows, recorded or declared names the realm lacks, and objects of an
+uninstalled add-on whose name is held. It only reports; nothing is deleted because of it.
+A role the sync creates again has no assignments. After `papaia-ctl realm sync --check` the
+report comes again with the next sync.
+
 ## State
 
 | Path under `$PAPAIA_CONFIG_DIR` | Content |

@@ -389,6 +389,25 @@ def test_a_new_write_pairing_waits_for_a_second_person(tmp_path):
     assert _assigned(config)["papaia-studio-gateway"] == {"aud-mcp-paperless"}
 
 
+def test_the_flow_console_is_approved_for_prefs_by_two_persons_and_for_no_other_audience(
+    tmp_path,
+):
+    config = _config(tmp_path)
+    pair = (config, REGISTER, "flow-console", "papaia-prefs")
+
+    first = pa.approve(*pair, ["r", "w"], person="host:anna")
+    second = pa.approve(*pair, None, person="host:bert")
+
+    assert (first, second) == ("waiting", "confirmed")
+    (pairing,) = rs.load_pairings(rs.pairings_path(config), REGISTER)
+    assert (pairing.effects, pairing.confirmed) == (("r", "w"), True)
+    before = rs.pairings_path(config).read_bytes()
+    with pytest.raises(pa.PairingError, match="flow-console exchanges only for"):
+        pa.approve(config, REGISTER, "flow-console", "mcp-paperless", ["r", "w"],
+                   person="host:anna")
+    assert rs.pairings_path(config).read_bytes() == before
+
+
 def test_a_read_pairing_outside_the_bill_of_materials_is_assigned_to_its_client_only(
     tmp_path,
 ):

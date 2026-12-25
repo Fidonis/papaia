@@ -65,6 +65,9 @@ class FakeCore:
         # End users of the gateway with their spend: the sub, the chat account, the mail.
         self.usage = {ANNA: 0.25, CHAT_ID: 1.5, MAIL: 0.125, "someone-else": 9.0}
         self.accounts = {ANNA: {"email": MAIL, "enabled": True}} if account else {}
+        # The person's own collection in the search server and her grants (profile rag).
+        self.documents = [{"document_id": "d1", "title": "Notiz", "text": CONTENT}]
+        self.grants = [{"collection": "projekte", "access": "read"}]
         self.fail: set[tuple[str, str]] = set()
         self.calls: list[tuple[str, str, dict]] = []
 
@@ -108,6 +111,17 @@ class FakeCore:
                 for i in found:
                     del self.usage[i]
             return {"counts": {"gateway_end_users": len(found)}}
+        if service == person_core.KNOWLEDGE:
+            if operation == "export":
+                return {"data": {"collection": "personal-x", "exists": bool(self.documents),
+                                 "documents": list(self.documents),
+                                 "grants": list(self.grants)}}
+            counts = {"personal_points": len(self.documents),
+                      "personal_grants": len(self.grants)}
+            if operation == "erase":
+                counts["personal_collection"] = int(bool(self.documents))
+                self.documents, self.grants = [], []
+            return {"counts": counts}
         account = self.accounts.get(request["sub"])
         if operation == "export":
             return {"found": account is not None,
@@ -822,25 +836,115 @@ def test_a_chat_answer_that_is_not_one_clear_line_is_refused(install, output):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# the RAG system (Fidonis/papaia#866): the personal collection and the shared collections
-# are named, not reached, while no administrator path for one person exists
+# the RAG system (Fidonis/papaia#866): the person's own collection and her grants are
+# exported and erased; documents of shared collections are named, not reached
 # ─────────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("operation", ["export", "erase"])
-def test_the_collections_of_the_rag_system_are_named_not_included(install, desk, operation):
+def _with_rag(install) -> None:
     env = install["config"] / ".env"
     env.write_text(env.read_text(encoding="utf-8").replace(
         f"COMPOSE_PROFILES={PROFILES}", f"COMPOSE_PROFILES={PROFILES},rag"), encoding="utf-8")
     assert ",rag" in env.read_text(encoding="utf-8")
-    report, _ = _run(install, desk, operation, FakeCore())
+
+
+def test_the_export_holds_the_persons_own_documents_and_names_the_shared_ones(install, desk):
+    _with_rag(install)
+    report, request = _run(install, desk, "export", FakeCore())
+
+    assert report.state == "done", person.render(report)
     rows = {(r.module, r.entry): r for r in report.rows}
-    personal, shared = rows[("core:rag", "qdrant-personal")], rows[("core:rag", "qdrant-shared")]
-    assert not personal.included and not shared.included
-    assert "#866" in personal.reason and "0.7.0" in personal.reason
-    assert "acl_users" in shared.reason
-    if operation == "erase":
-        assert shared.reason.startswith("not erased")
+    assert rows[("core:rag", "qdrant-personal")].included
+    shared = rows[("core:rag", "qdrant-shared")]
+    assert not shared.included and "acl_users" in shared.reason
+    archive = _open_archive(report.archive, desk.passphrases[request])
+    part = json.loads(archive.read("knowledge-base.json"))
+    assert part["data"]["documents"][0]["text"] == CONTENT
+    assert part["data"]["grants"] == [{"collection": "projekte", "access": "read"}]
+
+
+def test_the_erasure_drops_the_own_collection_before_the_account_and_says_it_is_unjournaled(
+    install, desk
+):
+    _with_rag(install)
+    core = FakeCore(account=True)
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "done", person.render(report)
+    assert core.documents == [] and core.grants == []
+    steps = [(s, o) for s, o, _ in core.calls if o != "check"]
+    assert steps.index(("knowledge-base", "erase")) < steps.index(("identity", "delete"))
+    assert steps.index(("identity", "revoke")) < steps.index(("knowledge-base", "erase"))
+    proof = {(p["module"], p["category"]): p for p in report.proof}
+    assert proof[("knowledge-base", "personal_points")]["deleted"] == 1
+    assert proof[("knowledge-base", "personal_grants")]["journal"] == "off"
+    assert "#866" in person.render(report)
+    shared = {(r.module, r.entry): r for r in report.rows}[("core:rag", "qdrant-shared")]
+    assert shared.reason.startswith("not erased")
+    # Without a journal entry the audit rows name neither a kind nor a seq of one.
+    rows = tp._rows(install["config"])
+    for row in rows:
+        assert list(SUBMISSION.iter_errors(row)) == [], row
+    erased = [r["detail"] for r in rows
+              if r["catalog_id"] == "core.rag" and r["operation"] == "person.erase"]
+    assert erased and not any({"kind", "seq"} & set(d) for d in erased)
+
+
+def test_the_reconciliation_asks_the_search_server_again(install, desk):
+    _with_rag(install)
+    core = FakeCore(account=True)
+    report, _ = _run(install, desk, "erase", core)
+    assert ("knowledge-base", "check") in [(s, o) for s, o, _ in core.calls]
+    assert report.findings == []
+
+
+def test_a_failing_search_server_leaves_the_account_disabled(install, desk):
+    _with_rag(install)
+    core = FakeCore(account=True)
+    core.fail.add(("knowledge-base", "erase"))
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial"
+    assert ANNA in core.accounts and core.accounts[ANNA]["enabled"] is False
+
+
+def test_documents_left_in_the_search_server_make_the_erasure_partial(install, desk):
+    class Keeps(FakeCore):
+        def call(self, service, operation, request):
+            answer = super().call(service, operation, request)
+            if (service, operation) == ("knowledge-base", "erase"):
+                self.documents = [{"document_id": "d2", "title": "neu", "text": CONTENT}]
+            return answer
+
+    _with_rag(install)
+    core = Keeps(account=True)
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial"
+    assert {"place": "knowledge-base/personal_points", "count": 1} in report.findings
+    assert " knowledge-base/personal_points: 1" in person.render(report)
+
+
+def test_the_knowledge_base_path_runs_the_script_in_the_search_server(install):
+    docker = Docker({"python": '{"counts": {"personal_points": 2, "personal_grants": 1}}\n'})
+    core = person_core.DockerCore(install["config"], REPO, runner=docker)
+
+    answer = core.call(person_core.KNOWLEDGE, "check", {"sub": ANNA})
+
+    assert answer["counts"] == {"personal_points": 2, "personal_grants": 1}
+    argv, stdin = docker.calls[-1]
+    assert argv[:3] == ["docker", "exec", "-i"] and argv[3].endswith("qdrant-mcp-1")
+    assert argv[4:7] == ["python", "-I", "-c"]
+    # The person is named on stdin only, never on the command line.
+    assert not any(ANNA in a for a in argv)
+    assert json.loads(stdin) == {"operation": "check", "sub": ANNA}
+
+
+@pytest.mark.parametrize("output", ["", "nothing\n", '{"error": "http", "code": 500}\n', "[]\n"])
+def test_a_knowledge_base_answer_outside_its_shape_is_refused(install, output):
+    core = person_core.DockerCore(install["config"], REPO, runner=Docker({"python": output}))
+    with pytest.raises(person_core.CoreError):
+        core.call(person_core.KNOWLEDGE, "erase", {"sub": ANNA})
 
 
 def test_without_the_profile_rag_no_row_of_it(install, desk):
