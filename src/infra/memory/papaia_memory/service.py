@@ -315,6 +315,10 @@ class Memory:
         hers, plainly = without_others(message), said_plainly(message)
         ends = [end for end in (self._judge.ended(hers, texts) if hers else [])
                 if end.entry not in changed]
+        # Asked on its own: next to the entries a model takes a colleague for the person.
+        hold = {words: asked or self._judge.about_her(hers, words)
+                for words in {end.words for end in ends}}
+        ends = [end for end in ends if hold[end.words]]
         if len(ends) > MAX_ENDS:
             ends = []  # "forget everything" is done in Mein Bereich
         gone = {end.entry for end in ends} if asked else set()
