@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import http.server
+import json
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -10,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "infra" / "memory"))
 
 from papaia_memory import text  # noqa: E402
+from papaia_memory.judge import Unavailable, http_model  # noqa: E402
 
 # One of each kind that a page does not show: marks of direction, fillers, variation
 # selectors beyond the two of emoji, tags, private use, separators.
@@ -133,3 +138,50 @@ def test_only_a_shared_run_of_words_gives_a_shared_mark():
     ("Wir speichern Verträge in d.velop, wie suche ich dort?", False)])
 def test_a_message_that_tells_the_platform_what_to_know(message, tells):
     assert text.tells_to_know(message) is tells
+
+
+@pytest.fixture
+def gateway() -> Iterator[tuple[str, list[str], list[str]]]:
+    """A gateway that gives the answers of a list, one after the other, and notes each call."""
+    answers: list[str] = []
+    calls: list[str] = []
+
+    class Gateway(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            calls.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            content = answers.pop(0)
+            self.send_response(503 if content == "down" else 200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Gateway)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", answers, calls
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(("given", "within", "asked", "read"), [
+    (['{"a": 1}'], None, 1, True),
+    (['{"a": ', '{"a": 1}'], None, 2, True),    # cut off: asked once more
+    (["", '{"a": 1}'], None, 2, True),
+    (['{"a": ', ""], None, 2, False),           # and not a third time
+    (['{"a": '], 5, 1, False),                  # somebody waits for the answer
+    (["down"], None, 1, False),                 # a gateway that refuses is left alone
+])
+def test_an_unreadable_answer_is_asked_for_once_more(
+        gateway: tuple[str, list[str], list[str]], given: list[str], within: float | None,
+        asked: int, read: bool) -> None:
+    url, answers, calls = gateway
+    answers += given
+    ask = http_model(url, lambda: "key", "model")
+    if read:
+        assert ask("system", "user", {}, within) == {"a": 1}
+    else:
+        with pytest.raises(Unavailable):
+            ask("system", "user", {}, within)
+    assert len(calls) == asked

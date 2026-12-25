@@ -32,6 +32,10 @@ class Unavailable(Exception):
     """No model, or no answer that can be used."""
 
 
+class Unreadable(Unavailable):
+    """The model answered, but not in the form that was asked for."""
+
+
 @dataclass(frozen=True)
 class Item:
     action: str  # "add" | "replace"
@@ -294,8 +298,8 @@ def http_model(url: str, key: Callable[[], str], alias: str,
     judges it like every module call, with the class `personal`."""
     parts = urlsplit(url)
 
-    def ask(system: str, user: str, answer_format: dict[str, Any],
-            within: float | None = None) -> Any:
+    def once(system: str, user: str, answer_format: dict[str, Any],
+             within: float | None = None) -> Any:
         body = json.dumps({
             "model": alias, "temperature": 0, "max_tokens": 4000,
             "response_format": answer_format,
@@ -316,9 +320,19 @@ def http_model(url: str, key: Callable[[], str], alias: str,
             if answer.status != 200 or len(raw) > MAX_ANSWER_BYTES:
                 raise Unavailable(f"status {answer.status}")
             return json.loads(json.loads(raw)["choices"][0]["message"]["content"])
-        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError,
-                TypeError) as error:
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise Unreadable(type(error).__name__) from None
+        except (OSError, http.client.HTTPException) as error:
             raise Unavailable(type(error).__name__) from None
+
+    def ask(system: str, user: str, answer_format: dict[str, Any],
+            within: float | None = None) -> Any:
+        try:
+            return once(system, user, answer_format, within)
+        except Unreadable:  # cut off or empty; the same question mostly gets an answer
+            if within is not None:
+                raise
+            return once(system, user, answer_format)
 
     return ask
 
