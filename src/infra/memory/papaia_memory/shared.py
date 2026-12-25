@@ -131,9 +131,12 @@ class Shared:
     def _work(self, person: Person, team: str | None) -> Any:
         return self._editors.person(person.sub, scopes=[team or "*"])
 
-    def _judged(self, text: str) -> None:
+    def _judged(self, text: str, data_class: str) -> None:
         try:
-            found = self._judge.category(text, WAITING_SECONDS)
+            # Sent as `personal` at least: the check looks for statements about persons. A
+            # confidential entry goes as such, so the gateway refuses a route below it.
+            found = self._judge.category(text, WAITING_SECONDS, *(
+                (data_class,) if data_class == "confidential" else ()))
         except Unavailable:
             # Many read it and nobody checked it: then it waits.
             raise Problem(503, "maintenance", module_code="memory.check_unavailable") from None
@@ -177,7 +180,7 @@ class Shared:
         if (team is None and not now.company) or (team is not None and team not in teams):
             raise Problem(404, "unknown_group")
         values = {"kind": "rule", **fields(call.body, partial=False, member=True)}
-        self._judged(values["text"])
+        self._judged(values["text"], "internal")  # the class of every suggestion of a member
         with self._people.person(call.person.sub, teams=teams) as cur:
             operation, first = claim(cur, call)
             entry = str(first["entry_id"]) if first else None
@@ -267,6 +270,14 @@ class Shared:
         return {"versions": [{**_entry(r), "withdrawn": r["withdrawn"], "author": r["author"],
                               "approved_by": r["approved_by"]} for r in rows]}
 
+    def _stored_class(self, person: Person, team: str | None, query: str, ident: str) -> str:
+        """The class of what a change replaces, read before its new text goes to a model. A
+        change of the class in between makes a new version, which If-Match then refuses."""
+        with self._work(person, team) as cur:
+            cur.execute(query, (ident, team))
+            row = cur.fetchone()
+        return row["data_class"] if row else "internal"
+
     def _current(self, cur: Any, call: Call, team: str | None, entry: str) -> dict[str, Any]:
         cur.execute("SELECT * FROM memory.shared_entry WHERE entry_id = %s AND NOT withdrawn "
                     "AND team IS NOT DISTINCT FROM %s", (entry, team))
@@ -323,7 +334,7 @@ class Shared:
         values = {"kind": "rule", "binding": False, "data_class": "internal",
                   **fields(call.body, partial=False)}
         self._consistent(values)
-        self._judged(values["text"])
+        self._judged(values["text"], values["data_class"])
         with self._work(call.person, team) as cur:
             operation, first = claim(cur, call)
             return self._again(first) if first else self._write(
@@ -338,7 +349,9 @@ class Shared:
         team = self._scope(call.person, scope)
         changed = fields(call.body, partial=True)
         if "text" in changed:
-            self._judged(changed["text"])
+            self._judged(changed["text"], changed.get("data_class") or self._stored_class(
+                call.person, team, "SELECT data_class FROM memory.shared_entry "
+                "WHERE entry_id = %s AND team IS NOT DISTINCT FROM %s", entry))
         with self._work(call.person, team) as cur:
             operation, first = claim(cur, call)
             if first:
@@ -371,7 +384,9 @@ class Shared:
         team = self._scope(call.person, scope)
         changed = fields(call.body or {}, partial=True)
         if "text" in changed:
-            self._judged(changed["text"])
+            self._judged(changed["text"], changed.get("data_class") or self._stored_class(
+                call.person, team, "SELECT data_class FROM memory.suggestion "
+                "WHERE id = %s AND team IS NOT DISTINCT FROM %s", suggestion))
         with self._work(call.person, team) as cur:
             operation, first = claim(cur, call)
             if first:

@@ -143,6 +143,20 @@ def test_the_editor_gets_what_all_said_and_nobody_who_said_it(world):
     assert TOLD in service.context(DORA, "professional_secret")
 
 
+def test_what_stands_next_to_confidential_entries_is_asked_as_confidential(world):
+    """The comparison holds the entries of the company, whatever their class."""
+    service = world()  # noqa: F811
+    service.rule("company", "Das Ziel für Stahl liegt bei 912 Euro", data_class="confidential")
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    calls = [json.loads(line) for line in service.asked("MODEL")]
+    with_entry = [c for c in calls if "912 Euro" in c["user"]]
+    assert {c["name"] for c in with_entry} == {"category", "compare"}
+    assert {c["class"] for c in with_entry} == {"confidential"}
+    assert {c["class"] for c in calls if c["name"] == "common"} == {"confidential"}
+    assert {c["class"] for c in calls if c["name"] == "about_us"} == {"personal"}
+
+
 def test_one_person_never_counts_twice(world):
     service = world()  # noqa: F811
     for message in (*SAYS, *SAYS):

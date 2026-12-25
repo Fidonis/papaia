@@ -228,6 +228,11 @@ _SECRET_RE = re.compile(
     r"\s*\S", re.IGNORECASE)
 
 
+# What waits for the company or a team may stand next to confidential entries and becomes one
+# itself; a route rated below that refuses the question, and the sentence waits.
+SHARED_CLASS = "confidential"
+
+
 def looks_secret(text: str) -> bool:
     return bool(_SECRET_RE.search(text))
 
@@ -235,11 +240,12 @@ def looks_secret(text: str) -> bool:
 def http_model(url: str, key: Callable[[], str], alias: str,
                timeout: float = 60) -> Callable[..., Any]:
     """A call of the model gateway with the module's own key; the class guard of the gateway
-    judges it like every module call, with the class `personal`."""
+    judges it like every module call, with the class `personal` unless the text has a higher
+    one."""
     parts = urlsplit(url)
 
     def ask(system: str, user: str, answer_format: dict[str, Any],
-            within: float | None = None) -> Any:
+            within: float | None = None, data_class: str = "personal") -> Any:
         body = json.dumps({
             "model": alias, "temperature": 0, "max_tokens": 4000,
             "response_format": answer_format,
@@ -252,7 +258,7 @@ def http_model(url: str, key: Callable[[], str], alias: str,
             try:
                 connection.request("POST", "/v1/chat/completions", body, {
                     "Authorization": f"Bearer {key()}", "Content-Type": "application/json",
-                    "x-papaia-data-class": "personal"})
+                    "x-papaia-data-class": data_class})
                 answer = connection.getresponse()
                 raw = answer.read(MAX_ANSWER_BYTES + 1)
             finally:
@@ -271,14 +277,17 @@ class Judge:
     def __init__(self, ask: Callable[[str, str, dict[str, Any]], Any] | None) -> None:
         self._ask = ask
 
-    def category(self, text: str, within: float | None = None) -> str:
-        """The forbidden topic of the sentence, or `ok`."""
+    def category(self, text: str, within: float | None = None,
+                 data_class: str | None = None) -> str:
+        """The forbidden topic of the sentence, or `ok`. `data_class` names a text above
+        `personal`."""
         if looks_secret(text):
             return "secret"
         if self._ask is None:
             raise Unavailable("no model")
         answer = self._ask(_CATEGORY, json.dumps({"merksatz": text}, ensure_ascii=False),
-                           _CATEGORY_FORMAT, *(() if within is None else (within,)))
+                           _CATEGORY_FORMAT, *(() if within is None else (within,)),
+                           **({} if data_class is None else {"data_class": data_class}))
         found = answer.get("category") if isinstance(answer, dict) else None
         if found not in CATEGORIES:
             raise Unavailable("no category")
@@ -342,7 +351,8 @@ class Judge:
         listed = json.dumps([{"number": i, "satz": line} for i, line in enumerate(known, 1)],
                             ensure_ascii=False)
         answer = self._ask(_COMPARE, f"BEKANNT (JSON)\n{listed}\n\nAUSSAGE (JSON)\n"
-                           + json.dumps(text, ensure_ascii=False), _COMPARE_FORMAT)
+                           + json.dumps(text, ensure_ascii=False), _COMPARE_FORMAT,
+                           data_class=SHARED_CLASS)
         relation, number = (answer.get("relation"), answer.get("number")) \
             if isinstance(answer, dict) else (None, None)
         if relation not in ("same", "contradicts", "new"):
@@ -357,7 +367,7 @@ class Judge:
         if self._ask is None:
             raise Unavailable("no model")
         answer = self._ask(_COMMON, "AUSSAGEN (JSON)\n" + json.dumps(said, ensure_ascii=False),
-                           _COMMON_FORMAT)
+                           _COMMON_FORMAT, data_class=SHARED_CLASS)
         text = answer.get("text") if isinstance(answer, dict) else None
         if not isinstance(text, str):
             raise Unavailable("no text")

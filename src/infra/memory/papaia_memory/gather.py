@@ -21,7 +21,7 @@ from datetime import date
 from typing import Any
 
 from papaia_memory.audit import audit_row
-from papaia_memory.judge import Judge
+from papaia_memory.judge import SHARED_CLASS, Judge
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
 from papaia_memory.text import acceptable, clean, marks, tells_to_know
@@ -148,7 +148,7 @@ class Gather:
             found, careful = self._judge.common([s["text"] for s in some])
             text = clean(found)
             if text and acceptable(text) and len(text) <= 500 \
-                    and self._judge.category(text) == "ok":
+                    and self._judge.category(text, data_class=SHARED_CLASS) == "ok":
                 return text, [s["id"] for s in some], careful
         return "", [], True
 
