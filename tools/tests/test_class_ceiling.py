@@ -167,6 +167,20 @@ def test_a_ceiling_above_the_declaration_or_unconfirmed_or_elsewhere_changes_not
     assert entries == before
 
 
+def test_only_what_is_lowered_names_the_declared_class_and_only_when_asked():
+    entries = {"paperless.documents": _entry()}
+    cc.apply(entries, [_ceiling("confidential")])
+
+    entry = entries["paperless.documents"]
+    items = [*entry["operations"], *entry["events"]]
+    assert [item.get("data_class_declared") for item in items] == [
+        "professional_secret", None, "professional_secret"]
+
+    unmarked = {"paperless.documents": _entry()}
+    assert cc.apply(unmarked, [_ceiling("confidential")], mark=False) == ["paperless.documents"]
+    assert "data_class_declared" not in json.dumps(unmarked)
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # the catalog render
 # ─────────────────────────────────────────────────────────────────────────

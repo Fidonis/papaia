@@ -364,7 +364,7 @@ those pages report that the manager could not sign in at the search server.
 
 ## Web search beside the RAG system
 
-The profile `librechat-websearch` gives the chat a web search and a scraper (`FirecrawlMCP`),
+Web search gives the chat a search and a scraper (`FirecrawlMCP`, profile `librechat-websearch`),
 which fetch pages from outside. A conversation can use them and the search server together.
 While both run and the chat's route class is above `public`, `papaia-ctl doctor rag` warns.
 Keep the web search in an installation whose collections are `public`, or set the header to

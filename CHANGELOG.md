@@ -20,6 +20,12 @@ based on merged pull requests; this file mirrors the published releases.
   from the installation defaults. A person can still switch the web search on in a chat, and
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
+- **Entries below a data class ceiling get a new content hash.** With the field
+  `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
+  changes, at this upgrade and again when a reader that holds the field back is installed or
+  removed. A module that bound an approval to the hash of such an entry asks for it again.
+  Installations without a ceiling are not affected
+  ([#623](https://github.com/Fidonis/papaia/issues/623)).
 - **The workplace sends typed text as `internal` by default.** It separates the data class of
   typed messages and notes (`WORK_TEXT_DATA_CLASS`, default `internal`) from the one of
   uploaded files and tables (`WORK_FILE_DATA_CLASS`, default `professional_secret`), from
@@ -40,9 +46,23 @@ based on merged pull requests; this file mirrors the published releases.
   enlarges the pool **before** the upgrade: `papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl
   stop --clean-up --addons`, `papaia-ctl start` (`docs/network.md`); otherwise `start` refuses
   after the upgrade ([#924](https://github.com/Fidonis/papaia/issues/924)).
+- **Web search is the profile `web-search` and runs without the chat.** An installation with
+  web search gets the profile at the upgrade. `librechat-websearch` now holds only the chat's
+  Firecrawl tool server and the reranker; a Compose override or script of your own that
+  addresses SearXNG or Firecrawl by the old profile names `web-search`. Switching the chat
+  off leaves web search on while the workplace runs; `--no-web-search` switches it off.
+- **An installation with web search also starts `mcp-websearch`** for persons of the
+  workplace. Nobody reaches it before the pairing `papaia-work -> mcp-websearch` is confirmed
+  (`papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx`)
+  and a workplace administrator approves the server.
 
 ### Added
 
+- **Web search for persons of the workplace**, with and without LibreChat: a server of the
+  core with its own audience that offers `web_search`, checks the person's token and writes
+  one audit row per search without the search text. New setting `work.web_search_default`
+  (off under `kritis` while unset). See `docs/web-search.md` and ADR 0051
+  ([#925](https://github.com/Fidonis/papaia/issues/925)).
 - **The knowledge base in a person's information and erasure request.** With the profile
   `rag`, `papaia-ctl person export` holds the documents of the person's own collection of the
   search server and the grants that name the person, and `person erase` removes the
@@ -50,6 +70,13 @@ based on merged pull requests; this file mirrors the published releases.
   no journal entry yet: a restore of Qdrant from before it brings the documents back.
   Documents of shared collections are named, not removed (`docs/person-requests.md`,
   [#866](https://github.com/Fidonis/papaia/issues/866)).
+- **The platform catalog says when the operator lowered a data class.** An operation or event
+  below a confirmed ceiling now names the class its module declared (`data_class_declared`)
+  beside the effective `data_class_max`. The field is left out, and the lowered class applies
+  as before, while a reader with a papaia-kit before 0.4.0 is installed: the profile
+  `knowledge-map`, the add-ons Assist and Data, Studio before 0.3.0 and Flow before 0.2.0.
+  The documentation now says that a ceiling needs a second host account only while
+  `approvals.four_eyes` is on ([#623](https://github.com/Fidonis/papaia/issues/623)).
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
   `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
   show them, and the roles a widget names are part of the token scope of the workplace. A widget
@@ -65,6 +92,14 @@ based on merged pull requests; this file mirrors the published releases.
   English, within limits for size, pages and time, without keeping anything. The workplace's
   backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
   (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
+- **Further models for the workplace.** `WORK_EXTRA_MODELS` in
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` names chat models of the gateway, each starting with
+  `papaia-`, that the workplace may use besides `papaia-chat` and `papaia-structured`. `start`
+  adds them to the key of the workplace and refuses a name that is no chat model of the gateway
+  before it starts anything; `papaia-ctl doctor model_gateway_classes` reports a named model that
+  has disappeared. The class of the route applies as for every model, and a new conversation
+  still starts on `papaia-chat`. Without the setting nothing changes
+  (`docs/model-gateway.md`, [#926](https://github.com/Fidonis/papaia/issues/926)).
 - **The ingester's tool server over TLS.** With the profile `rag`, `qdrant-ingest-tls` stands
   in front of the ingester, and the catalog entry `qdrant.ingest` names
   `https://qdrant-ingest-tls:8443/mcp` with a certificate of the platform PKI, as
@@ -72,6 +107,13 @@ based on merged pull requests; this file mirrors the published releases.
   `mcp-qdrant-ingest` puts the bridge on papaia Flow's link network. The chat keeps the plain
   address inside the stack (`docs/rag.md`, ADR 0048,
   [#868](https://github.com/Fidonis/papaia/issues/868)).
+- **The knowledge map takes data class, read roles and last run of a RAG collection from
+  papaia-manager.** With a current `platform/rag-collections.json` the entry
+  `rag.<collection>` carries `data_class`, is visible to the roles that may read the
+  collection and names the last successful ingest run. A missing, stale or unreadable file
+  leaves the entry as before, and `doctor rag` says so. A manager release that writes the
+  file is needed; the contract is in `docs/knowledge-map.md`
+  ([#951](https://github.com/Fidonis/papaia/issues/951)).
 
 ### Changed
 

@@ -142,8 +142,10 @@ def _install_localai(repo_root: Path) -> None:
     shutil.copy(REPO / "src/ai/litellm/config.yaml", repo_root / "src/ai/litellm/config.yaml")
 
 
-def _set_up_with_local_ai(repo_root: Path, config_dir: Path, backup: Path) -> None:
-    """`papaia-ctl setup --local-ai` as far as the gateway is concerned, then the render."""
+def _set_up_with_local_ai(repo_root: Path, config_dir: Path, backup: Path,
+                          further: tuple[dict, ...] = ()) -> None:
+    """`papaia-ctl setup --local-ai` as far as the gateway is concerned, then the render;
+    `further` are models of the operator's overlay."""
     envtree.init(config_dir, repo_root, env_name="papaia")
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     tree = core_secrets.generate_missing_secrets(tree, envtree.load_seed_tree(repo_root))
@@ -166,6 +168,10 @@ def _set_up_with_local_ai(repo_root: Path, config_dir: Path, backup: Path) -> No
     root["COMPOSE_PROFILES"] = root["COMPOSE_PROFILES"] + ",lifecycle"
     root["PAPAIA_BACKUP_DIR"] = str(backup)
     envtree.persist_tree(tree, config_dir, repo_root)
+    if further:
+        overlay = config_dir / "overlay" / "ai" / "litellm" / "config.yaml"
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        overlay.write_text(yaml.safe_dump({"model_list": list(further)}), encoding="utf-8")
     render_core.render(config_dir, repo_root)
 
 
@@ -256,11 +262,11 @@ def _compose_file(tmp_path: Path, config_dir: Path, master_key: str, local_key: 
 
 
 @pytest.fixture
-def gateway(tmp_path, repo_root, config_dir):
+def gateway(request, tmp_path, repo_root, config_dir):
     backup = tmp_path / "backup"
     backup.mkdir()
     _install_localai(repo_root)
-    _set_up_with_local_ai(repo_root, config_dir, backup)
+    _set_up_with_local_ai(repo_root, config_dir, backup, getattr(request, "param", ()))
     (config_dir / "addons" / MODULE).mkdir(parents=True)
     (config_dir / "addons" / MODULE / ".env").write_text("PROBE=1\n", encoding="utf-8")
     master = "sk-" + secrets.token_hex(16)
@@ -562,6 +568,60 @@ def test_the_workplace_is_refused_on_a_route_below_its_class_and_served_on_one_t
     assert answered["status"] == 200, answered
     assert chat("papaia-structured")["status"] == 200
     assert len(_recording()) == len(before) + 3
+
+
+def _further(name: str, **info) -> dict:
+    """A model of the operator that the stand-in serves."""
+    return {
+        "model_name": name,
+        "litellm_params": {"model": f"hosted_vllm/{name}", "api_base": "http://localai:8080/v1",
+                           "api_key": "os.environ/LOCALAI_API_KEY"},
+        "model_info": info,
+    }
+
+
+@pytest.mark.parametrize("gateway", [(
+    _further("papaia-big", papaia_max_class="confidential"), _further("papaia-other"),
+)], indirect=True)
+def test_the_workplace_reaches_the_models_the_operator_names_and_no_other(gateway):
+    """Fidonis/papaia#926 with the pinned image: the sync of `papaia-ctl start` puts the
+    model named in WORK_EXTRA_MODELS on the key of the workplace. The workplace lists it
+    and a conversation runs on it, up to the class of its route; a model that is not named
+    is not listed and the gateway refuses it."""
+    config_dir = gateway["config_dir"]
+    root = common.parse_env_file(config_dir / ".env")
+    common.write_env_file(
+        config_dir / ".env", {**root, "COMPOSE_PROFILES": root["COMPOSE_PROFILES"] + ",work"}
+    )
+    env = config_dir / "infra" / "work" / ".env"
+    env.parent.mkdir(parents=True, exist_ok=True)
+    env.write_text("WORK_LITELLM_API_KEY=\nWORK_EXTRA_MODELS=papaia-big\n", encoding="utf-8")
+    admin = model_gateway.connect(config_dir)
+    model_gateway.wait_ready(admin, timeout=240)
+    changed, failed = model_gateway.sync(config_dir, REPO, admin)
+    assert "papaia-work" in changed and not failed, (changed, failed)
+    key = common.parse_env_file(env)["WORK_LITELLM_API_KEY"]
+
+    status, body = _as_module(key, "GET", "/v1/models")
+    assert status == 200, body
+    assert sorted(m["id"] for m in json.loads(body)["data"]) == [
+        "papaia-big", "papaia-chat", "papaia-structured"
+    ]
+
+    def chat(model: str, data_class: str | None = None) -> dict:
+        return _call(key, "POST", "/v1/chat/completions",
+                     {"model": model, "messages": [{"role": "user", "content": "hello"}]},
+                     {"x-papaia-data-class": data_class} if data_class else None)
+
+    assert chat("papaia-big", "confidential")["status"] == 200
+    before = _recording()
+    # Above the class of the route, and without a class (judged as the highest one).
+    for data_class in ("special", None):
+        refused = chat("papaia-big", data_class)
+        assert refused["status"] == 403, refused
+        assert refused["headers"]["x-papaia-error-code"] == "class_exceeded"
+    assert chat("papaia-other", "public")["status"] == 403
+    assert _recording() == before, "a refused request reached the model"
 
 
 def test_the_class_guard_refuses_a_request_that_names_its_own_routing(gateway):

@@ -59,7 +59,7 @@ same contract a customer would use for their own; there is no privileged path.
                    │                                                                            │
   Tier 1: CORE     │  Identity (Keycloak + oauth2-proxy)  Ingress (Nginx Proxy Manager)       │
   (always,         │  AI-Runtime (LibreChat + LiteLLM [+ LocalAI])  Management (papaia-manager) │
-  self-sufficient) │  Web search (SearXNG + Firecrawl + MCP bridge + reranker, opt-in)          │
+  self-sufficient) │  Web search (SearXNG + Firecrawl + servers for chat and workplace, opt-in) │
                    │  Integration Registry = EMPTY, app-agnostic intake points:                │
                    │    mcpServers slot · Realm (base clients) · NPM host                       │
                    │                           ▲     ▲     ▲                                    │
@@ -98,7 +98,7 @@ Only what every instance needs as a generic platform stays in the Core:
 | Ingress | Nginx Proxy Manager (NPM) |
 | AI-Runtime | LibreChat (chat UI), LiteLLM (LLM gateway), LocalAI (opt-in local inference) |
 | Management | papaia-manager (opt-in; dashboard, add-on lifecycle, host health and backup scheduling UI) |
-| Web search | SearXNG, Firecrawl, the Firecrawl MCP bridge and a reranker (opt-in, internal-only) — a generic capability of the chat layer, not an application |
+| Web search | SearXNG and Firecrawl; for the chat the Firecrawl MCP bridge and a reranker, for persons of the workplace `mcp-websearch` (opt-in, internal-only) — a generic capability of the chat layer and the workplace, not an application; see [web-search.md](web-search.md) |
 | Mail | `smtp-relay`, a Postfix relay (opt-in, profile `smtp`) that holds the mail server's credentials once; Keycloak and the add-ons that attach it send through it without any — see [ADR 0007](adr/0007-outbound-mail-through-an-internal-relay.md) |
 | RAG | Qdrant, `qdrant-mcp-rbac` and `qdrant-ingest` (opt-in, profile `rag`) — retrieval is a capability of the chat layer that an installation either wants or does not; see [ADR 0004](adr/0004-rag-system-as-optional-core-profile.md) |
 | Knowledge map | `knowledge-map-mcp` (opt-in, profile `knowledge-map`) — a role-trimmed MCP directory of the installation's knowledge sources, rendered from the `knowledge:` declarations of active add-ons and core modules; see [ADR 0013](adr/0013-knowledge-map-as-optional-core-profile.md) / [ADR 0014](adr/0014-knowledge-manifest-key-and-map-format.md) / [ADR 0016](adr/0016-knowledge-map-governance-metadata.md) (governance metadata) and [docs/knowledge-map.md](knowledge-map.md) |
@@ -1543,6 +1543,7 @@ read-only; the core is their only writer.
   `papaia-app.yaml` (contract generation 7). A core profile declares them in
   `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
   `src/ai/mcp-firecrawl/exposes.yaml` while the profile `librechat-websearch` is active,
+  `src/ai/websearch/exposes.yaml` while `web-search-mcp` is,
   `src/infra/connect/exposes.yaml`, `src/infra/work/exposes.yaml`). A core profile with
   settings or data of a person in Mein Bereich ships its `personal_settings:` section as
   `personal-settings.yaml` beside it (`src/infra/work/`), which names its entry of kind
@@ -1616,14 +1617,22 @@ read-only; the core is their only writer.
   operations in `security/class-ceilings.yaml` (`papaia.class-ceilings/1`,
   lib/class_ceiling.py): `papaia-ctl catalog ceiling request --entry=ID
   [--operation=NAME] --class=CLASS --justification=TEXT` records it as waiting, `approve`
-  by another host account than the one that requested it confirms it (whatever
-  `approvals.four_eyes` says), `revoke` removes it, `list [--json]` shows them. The
-  render gives each operation the lower of its declared `data_class_max` and the
-  confirmed ceilings naming it (an entry's ceiling also lowers its events), never a
-  higher one, and adds one notice `class-ceiling.<id>` (level `info`) per entry it
-  lowered; consumers read the effective class unchanged. A waiting ceiling, one for an
-  entry or operation the catalog does not hold and one not below the declaration have
-  no effect; a malformed file stops the render. At most 16 entries carry a ceiling.
+  confirms it, `revoke` removes it, `list [--json]` shows them. While
+  `approvals.four_eyes` is on (always in profile `kritis`) only another host account than
+  the one that requested it can approve; while it is off (the default) the requester can
+  too, audited as `selbstfreigabe`, and such a ceiling counts only while the setting
+  stays off (ADR 0047). The render gives each operation the lower of its declared
+  `data_class_max` and the confirmed ceilings naming it (an entry's ceiling also lowers
+  its events), never a higher one, and adds one notice `class-ceiling.<id>` (level
+  `info`) per entry it lowered; consumers read the effective class unchanged. What is
+  lowered also carries `data_class_declared`, the class the provider declared. A reader
+  with a papaia-kit before 0.4.0 refuses the whole catalog for that field, so the render
+  leaves it out, with a warning, while such a reader is installed: the profile
+  `knowledge-map`, the add-ons `papaia-assist` and `papaia-data`, `papaia-studio` before
+  0.3.0 and `papaia-flow` before 0.2.0 (`NO_WIDGETS_PROFILES` and `OLD_READER_ADDONS` in
+  `tools/lib/catalog.py`). The lowered class applies either way. A waiting ceiling, one
+  for an entry or operation the catalog does not hold and one not below the declaration
+  have no effect; a malformed file stops the render. At most 16 entries carry a ceiling.
   Every decision and every refused attempt is one audit row (writer
   `papaia-ctl/class-ceiling`, `class_ceiling.request|approve|revoke`, event
   `config_changed`, object `class_ceiling` `<entry>`, `data_class` the ceiling,
@@ -1633,8 +1642,9 @@ read-only; the core is their only writer.
   0034). Responsibility: lowering a class is the operator's statement about the content
   of the installation; a ceiling that is too low lets operations reach model routes and
   consumers meant for less sensitive data. The account that owns the configuration
-  directory can edit the file by hand, as it can `pairings.yaml`; the second person is
-  an organizational control with evidence, not a technical barrier against that account.
+  directory can edit the file by hand, as it can `pairings.yaml`; the approval (by a
+  second person while four eyes is on) is an organizational control with evidence, not a
+  technical barrier against that account.
 - **`groups.json`** (`papaia.platform-groups/1`). `realm sync` reads the groups of
   the realm through the master administrator and writes `id`, `path`, `display_name`
   (group attributes `papaia.display_name.de` and `.en`, else the name) and `technical`
