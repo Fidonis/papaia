@@ -76,12 +76,14 @@ def test_the_deletable_profiles_are_the_profiles_of_the_optional_modules() -> No
         if ln.startswith("_VOLUME_DELETE_PROFILES=")
     )
     shell = set(line.split("=", 1)[1].strip('"').split())
-    assert shell == {m.profile for m in modules.MODULES.values() if not m.mandatory}
+    # Web search brings two profiles of its own with it (docs/web-search.md).
+    derived = {"web-search-mcp", "librechat-websearch"}
+    assert shell == derived | {m.profile for m in modules.MODULES.values() if not m.mandatory}
 
 
 @pytest.mark.parametrize(
     "profile",
-    ["localai", "librechat-websearch", "rag", "smtp", "voice", "knowledge-map", "connect"],
+    ["localai", "rag", "smtp", "voice", "knowledge-map", "connect"],
 )
 def test_volumes_are_deleted_with_the_containers_of_exactly_the_named_profile(
     tmp_path: Path, profile: str
@@ -91,6 +93,16 @@ def test_volumes_are_deleted_with_the_containers_of_exactly_the_named_profile(
     assert done.returncode == 0, done.stderr
     assert len(calls) == 1
     assert calls[0].startswith(f"docker COMPOSE_PROFILES={profile} compose -f ")
+    assert calls[0].endswith(" down --volumes")
+
+
+@pytest.mark.parametrize("profile", ["web-search", "librechat-websearch"])
+def test_deleting_web_search_takes_every_profile_of_it(tmp_path: Path, profile: str) -> None:
+    done, calls = _stop(tmp_path, "--clean-up", "--volumes", f"--profiles={profile}")
+
+    assert done.returncode == 0, done.stderr
+    named = calls[0].split()[1].removeprefix("COMPOSE_PROFILES=").split(",")
+    assert sorted(named) == ["librechat-websearch", "web-search", "web-search-mcp"]
     assert calls[0].endswith(" down --volumes")
 
 

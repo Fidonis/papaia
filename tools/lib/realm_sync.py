@@ -87,7 +87,8 @@ What it manages:
   `papaia-person` and Keycloak's `roles` scope (Flow reads module roles from
   `realm_access`) as its default scopes, `aud-flow` as an optional sign-in scope while
   Flow serves `flow`, and pairings only for the task sources `papaia-data` and
-  `papaia-studio`; no client with token exchange keeps an `aud-*` default scope;
+  `papaia-studio` and for `papaia-prefs` (the language and appearance its frame reads and
+  writes); no client with token exchange keeps an `aud-*` default scope;
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
   so the token of its own sign-in names it; never a default scope;
@@ -332,8 +333,8 @@ _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,254}$")
 # assertion (private_key_jwt, RFC 7523; the key pair is Flow's, Keycloak holds the public
 # key Flow registers), its default scopes are the shared person scope and Keycloak's
 # `roles`, `aud-flow` is an optional scope it asks for at sign-in, and it exchanges its own
-# tokens only for the task sources Data and Studio. It is never an audience (an exchange
-# client).
+# tokens only for the task sources Data and Studio and for `prefs`, where its frame keeps
+# the person's language and appearance. It is never an audience (an exchange client).
 # Clients that authenticate with a signed JWT (RFC 7523, `private_key_jwt`): Data's own
 # interface and Flow's console.
 PRIVATE_KEY_JWT = frozenset({DATA_UI, "flow-console"})
@@ -383,7 +384,7 @@ SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
 # carries the `roles` mapper of the shared person claims (`_exchange_mappers`). It shows only
 # the realm roles of the token scope, the ones `realm_access` already names, and the scope
 # still maps no role but its pairing roles: no token gets a role it would not have had.
-EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio")}
+EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-prefs")}
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
 # of a share notice, by Studio's gateway, effect x; the service binds each to its route.
@@ -668,9 +669,11 @@ class Register:
 
     def exchange_scope(self, audience: str) -> str:
         """The client scope of `audience`: from the kit's snapshot for a registered one,
-        built by the vendored kit for the audience of an installed add-on."""
-        pending = {e["name"] for e in PROFILE_ENTRIES if e["kind"] == "audience"}
-        if not self.is_installed(audience, "audience") and audience not in pending:
+        built by the vendored kit for the audience of an installed add-on, written out for
+        one of a core profile (PROFILE_EXCHANGE_SCOPES)."""
+        if audience in PROFILE_EXCHANGE_SCOPES:
+            return PROFILE_EXCHANGE_SCOPES[audience]
+        if not self.is_installed(audience, "audience"):
             return exchange_scope(audience)
         try:
             return kit_names.installed_exchange_scope(audience)
@@ -710,14 +713,23 @@ class Register:
 
 # Names a core profile declares that the kit's register does not list yet. The kit's
 # naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
-# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py
-# checks that). At present the names of the profile `memory`; the vendored kit builds the
-# exchange scope of its audience by the naming rule (Register.exchange_scope).
+# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py and
+# tests/test_websearch_profiles.py check that). The web search server of the workplace: its
+# audience and the bearer-only client of the same name. The names of the profile `memory`.
 PROFILE_ENTRIES: tuple[dict, ...] = (
+    {"name": "mcp-websearch", "kind": "audience", "owner": "papaia-websearch"},
+    {"name": "mcp-websearch", "kind": "client", "owner": "papaia-websearch"},
     {"name": "papaia-memory", "kind": "audience", "owner": "papaia-memory"},
     {"name": "papaia-memory", "kind": "client", "owner": "papaia-memory"},
     {"name": "memory-editor", "kind": "role", "owner": "papaia-memory"},
 )
+# The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
+# (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
+# installation runs on Keycloak's node, which has no kit to build it with.
+PROFILE_EXCHANGE_SCOPES: dict[str, str] = {
+    "mcp-websearch": "aud-mcp-websearch",
+    "papaia-memory": "aud-papaia-memory",
+}
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
@@ -726,6 +738,8 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     "connect": ("papaia-connect", "src/infra/connect"),
     # Mein Bereich: the sign-in client papaia-me, the audience papaia-prefs, prefs-read.
     "me": ("papaia-me", "src/infra/me"),
+    # Web search for persons of the workplace: the audience mcp-websearch and its client.
+    "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
     # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),
@@ -5593,6 +5607,9 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         print("Realm sync skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
+        from . import restore_compare  # it imports this module
+
+        restore_compare.external_provider(config_dir, clear=not check)
         return sync_external_allowlist(tree, config_dir, repo_root, check=check)
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
@@ -5719,6 +5736,13 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             changes += sync_platform_groups(
                 master.call, config_dir, apply=not check, audit=audit
             )
+            from . import restore_compare  # it imports this module
+
+            # Before the first change to roles and clients, which would hide differences.
+            restore_compare.after_restore(
+                MasterAdmin(base_url, ctx, admin_password).call, plan, config_dir,
+                clear=not check,
+            )  # fmt: skip
             api = AdminApi(base_url, ctx, token)
             reconciler = _Reconciler(
                 api.call,

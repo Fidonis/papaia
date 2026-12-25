@@ -628,6 +628,11 @@ def format_plan(plan: dict) -> str:
             "client under client_secrets (applying the upgrade creates it, or the next "
             "'start' or 'addon start' when Keycloak is not reachable)."
         )
+    if plan.get("roles_dropped"):
+        lines.append(
+            "Realm roles this version no longer declares (they stay unless you confirm their "
+            "deletion or pass --delete-roles): " + ", ".join(plan["roles_dropped"])
+        )
     notes = man.get("install_notes_added") or []
     if notes:
         lines.append(f"New install notes of this version ({len(notes)}):")

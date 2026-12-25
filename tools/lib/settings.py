@@ -13,6 +13,7 @@ the platform catalog (`platform/services.json`), which every module reads:
 | `approvals.four_eyes` | `overlay/platform/approvals.yaml`    | `approvals.four_eyes`      |
 | `chat.default_tools`  | `overlay/platform/chat.yaml`         | none (LibreChat at `start`) |
 | `memory.*`            | `overlay/platform/memory.yaml`       | none (papaia-memory, live) |
+| `work.web_search_default` | `overlay/platform/work.yaml`     | none (workplace at `start`) |
 
 `approvals.four_eyes` is the only four-eyes setting of the platform (E-18): `on` means an
 approval needs a second person, `off` lets the submitter approve with the audit flag
@@ -51,7 +52,7 @@ from pathlib import Path
 
 import yaml
 
-from . import catalog, chat_tools, common, exposes, memory_profile, schema_check
+from . import catalog, chat_tools, common, exposes, memory_profile, schema_check, work_settings
 from . import realm_sync as rs
 
 WRITER = "papaia-ctl/settings"
@@ -68,9 +69,12 @@ CHAT_TOOLS_KEY = chat_tools.SETTING_KEY
 CHAT_SERVERS_KEY = chat_tools.SERVERS_KEY
 CHAT_KEYS = (CHAT_TOOLS_KEY, CHAT_SERVERS_KEY)
 MEMORY_KEYS = tuple(f"memory.{name}" for name in memory_profile.SWITCHES)
-KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS, *MEMORY_KEYS)
+WORK_SEARCH_KEY = work_settings.SETTING_KEY
+KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS, *MEMORY_KEYS,
+        WORK_SEARCH_KEY)
 UNSET_KEYS = (
-    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS, *MEMORY_KEYS
+    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS, *MEMORY_KEYS,
+    WORK_SEARCH_KEY,
 )
 
 # Limits of the Branding definition of platform-services.v1.
@@ -131,8 +135,9 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
         )
         memory = memory_profile.stored_switches(config_dir)
         active = common.parse_env_file(config_dir / ".env").get("COMPOSE_PROFILES", "")
-    except (catalog.CatalogError, chat_tools.ChatToolsError,
-            memory_profile.MemoryProfileError) as exc:
+        work_search = work_settings.stored(config_dir)
+    except (catalog.CatalogError, chat_tools.ChatToolsError, memory_profile.MemoryProfileError,
+            work_settings.WorkSettingsError) as exc:
         raise SettingsError(str(exc)) from None
     profile = _profile(config_dir)
     contact = branding.pop("contact", None)
@@ -160,6 +165,10 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
             "installed": memory_profile.PROFILE in {p.strip() for p in active.split(",")},
             **{name: "on" if value else "off" for name, value in memory.items()},
         },
+        "work": {
+            "web_search_default": work_search or work_settings.default(config_dir),
+            "default": work_search is None,
+        },
     }
 
 
@@ -181,6 +190,8 @@ def format_table(shown: dict) -> str:
         (CHAT_TOOLS_KEY, _tools_text(shown["chat"])),
         (CHAT_SERVERS_KEY, _servers_text(shown["chat"])),
         *((key, shown["memory"][key.split(".", 1)[1]]) for key in MEMORY_KEYS),
+        (WORK_SEARCH_KEY, shown["work"]["web_search_default"]
+         + (" (default)" if shown["work"]["default"] else "")),
     ]
     width = max(len(key) for key, _ in rows)
     return "\n".join(f"{key.ljust(width)}  {value}" for key, value in rows)
@@ -441,6 +452,28 @@ def _store_chat(config_dir: Path, key: str, values: list[str] | None) -> bool:
     return True
 
 
+def _store_work_search(config_dir: Path, value: str | None) -> bool:
+    """Write (on, off) or remove (None) `work.web_search_default`; False when nothing
+    changes."""
+    try:
+        old = work_settings.stored(config_dir)
+        data = None if value is None else work_settings.document(value)
+    except work_settings.WorkSettingsError as exc:
+        raise SettingsError(str(exc)) from None
+    if old == value:
+        return False
+    path = config_dir / work_settings.OVERLAY
+    if data is None:
+        change = rs.Change("setting", WORK_SEARCH_KEY, f"{WORK_SEARCH_KEY} removed",
+                           "work_web_search_delete", effect="delete")
+        _apply(config_dir, change, lambda: _remove(path))
+    else:
+        change = rs.Change("setting", WORK_SEARCH_KEY, f"{WORK_SEARCH_KEY} written",
+                           "work_web_search_write")
+        _apply(config_dir, change, lambda: _write(path, data))
+    return True
+
+
 def _chat_values(config_dir: Path, repo_root: Path, key: str, value: str) -> list[str]:
     if key == CHAT_TOOLS_KEY:
         return chat_tools.parse(value)
@@ -484,6 +517,8 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
         if value not in ("on", "off"):
             raise SettingsError(f"{key}: the value must be on or off")
         return Outcome(_set_memory(config_dir, key, value == "on"), at_once=True)
+    if key == WORK_SEARCH_KEY:
+        return Outcome(_store_work_search(config_dir, value), at_start=True)
     value = _check(key, value)
     if key == FOUR_EYES_KEY:
         if not _set_four_eyes(config_dir, value):
@@ -526,6 +561,8 @@ def _unset_locked(config_dir: Path, repo_root: Path, key: str) -> Outcome:
         raise SettingsError(f"unknown setting {key!r}; can be unset: {', '.join(UNSET_KEYS)}")
     if key in CHAT_KEYS:
         return Outcome(_store_chat(config_dir, key, None), at_start=True)
+    if key == WORK_SEARCH_KEY:
+        return Outcome(_store_work_search(config_dir, None), at_start=True)
     if key == LOGO_KEY:
         path = config_dir / catalog.LOGO_OVERLAY
         if not (path.exists() or path.is_symlink()):
