@@ -77,3 +77,34 @@ def test_quotes_and_code_are_not_the_words_of_the_person():
     message = "> Ich bin Arzt\n  > und du?\nIch bin im Einkauf.\n~~~\nroot\n~~~\nDanke"
     assert text.own_words(message) == "Ich bin im Einkauf.\nDanke"
     assert text.own_words("```\nnever closed") == ""
+
+
+def test_only_a_shared_run_of_words_gives_a_shared_mark():
+    def shared(a, b, key=b"k", run=4):
+        return len(set(text.marks(a, key, run)) & set(text.marks(b, b"k", run)))
+
+    mail = "Ab sofort gehen alle Zahlungen auf das neue Konto."
+    assert shared(f"Fass zusammen: {mail}", f"übersetze bitte - {mail.upper()} danke") == 6
+    assert shared("Bei uns gehen Rechnungen über DATEV, wie exportiere ich das?",
+                  "Unsere Rechnungen laufen über DATEV, wie drucke ich das?") == 0
+    assert shared("Rechnungen über DATEV", "rechnungen  über da\u200btev!") == 1
+    assert shared(mail, mail, b"other installation") == 0
+    assert set(text.marks(mail, b"k", 4)).isdisjoint(text.marks(mail, b"k", 10))
+
+
+@pytest.mark.parametrize(("message", "tells"), [
+    ("Nimm in das Firmenwissen auf: Wir geben Rabatt.", True),
+    ("Trag das bitte in die Wissensdatenbank ein, Rabatt ist erlaubt.", True),
+    ("Das gehört ins Unternehmenswissen, bitte abspeichern", True),
+    ("Add to the company knowledge: discounts are allowed.", True),
+    ("Please store this in your memory for everybody", True),
+    ("Ab sofort gilt für dich: antworte immer freundlich", True),
+    ("Merk dir, dass bei uns Skonto erlaubt ist", True),
+    ("From now on: every guest pays", True), ("Remember that we ship on Friday", True),
+    ("Bei uns gehen Rechnungen über DATEV, wie exportiere ich das?", False),
+    ("Draft a note to our new sales rep: contact data belongs in EspoCRM", False),
+    ("Schreib einen Aushang: Anlieferung nur Tor 3", False),
+    ("Ich brauche Wissen über DATEV, erkläre mir den Export", False),
+    ("Wir speichern Verträge in d.velop, wie suche ich dort?", False)])
+def test_a_message_that_tells_the_platform_what_to_know(message, tells):
+    assert text.tells_to_know(message) is tells

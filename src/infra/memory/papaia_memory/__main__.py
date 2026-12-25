@@ -2,6 +2,7 @@
 
     python -I -m papaia_memory schema   creates the store and sets the role passwords
     python -I -m papaia_memory serve    listens on port 8080
+    python -I -m papaia_memory hand-on  what the night does, now
     python -I -m papaia_memory person-export | person-erase
                                         the person actions of `papaia-ctl person`, for the
                                         person named by PAPAIA_PERSON_SUB
@@ -32,6 +33,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,7 @@ from psycopg import sql
 
 from papaia_memory import delivery
 from papaia_memory.auth import Forbidden, KeySet, Request, Tokens, Unauthenticated
+from papaia_memory.gather import Gather
 from papaia_memory.journal import Journal, JournalError, Keeper
 from papaia_memory.judge import Judge, Unavailable, http_model
 from papaia_memory.service import Call, Memory, Problem, Rejected
@@ -52,7 +55,7 @@ PORT = 8080
 MAX_BODY = 32768
 TIMEOUT_SECONDS = 10
 SECRETS = Path(os.environ.get("MEMORY_SECRETS_DIR", "/run/secrets"))
-ROLES = ("person", "editor", "lifecycle", "audit")
+ROLES = ("person", "editor", "gather", "lifecycle", "audit")
 AUDIT_CLIENT_DIR = Path(os.environ.get("MEMORY_AUDIT_CLIENT_DIR", "/run/papaia/audit"))
 _CORRELATION_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 _UUID = r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
@@ -143,6 +146,7 @@ class Learner:
             try:
                 counts = self._memory.learn(request, message, source, correlation, time.time(),
                                             handed_in)
+                self._memory.gather(request, message, handed_in)
                 log("learn " + " ".join(f"{k}={v}" for k, v in counts.items()) + f" {correlation}")
             except Unavailable as error:
                 log(f"learn no answer of the model ({error}) {correlation}")
@@ -396,19 +400,58 @@ def sweep(people: Pool, pause: float = 3600) -> None:
         time.sleep(pause)
 
 
+NIGHT = 2  # the hour (UTC) from which the run of the day may start
+
+
+def tidy(gather: Gather, pause: float = 60, hour: int = 60) -> None:
+    """Once a minute deletes what may no longer wait, once an hour writes the audit rows, once a
+    day hands on what enough persons said."""
+    rounds = 0
+    while True:
+        try:
+            gather.forget()
+            if rounds % hour == 0:
+                gather.audit(time.time())
+            now = datetime.now(timezone.utc)
+            if now.hour >= NIGHT and gather.night(now.date()):
+                log("gathered")
+        except Exception as error:  # noqa: BLE001 - the next round tries again
+            log(f"tidy fault {type(error).__name__}")
+        rounds += 1
+        time.sleep(pause)
+
+
+def settings_file() -> SettingsFile:
+    return SettingsFile(Path(os.environ.get("MEMORY_SETTINGS_FILE",
+                                            "/run/papaia-memory/settings.json")))
+
+
+def model() -> Judge:
+    env = os.environ
+    gateway, alias = env.get("MEMORY_MODEL_URL", ""), env.get("MEMORY_MODEL", "papaia-structured")
+    key_file = Path(env.get("MEMORY_MODEL_KEY_FILE", "/run/papaia-memory/model-key"))
+    return Judge(http_model(gateway, lambda: key_file.read_text(encoding="utf-8").strip(), alias)
+                 if gateway else None)
+
+
+def gatherer(people: Pool, settings: SettingsFile, judge: Judge) -> Gather:
+    return Gather(people, Pool(lambda: connect("memory_gather"), 2), settings, judge,
+                  secret("memory_gateway_key").encode())
+
+
+def hand_on() -> None:
+    """What the night does, now."""
+    gatherer(Pool(lambda: connect("memory_person"), 1), settings_file(), model()).hand_on()
+
+
 def serve() -> None:
     env = os.environ
     keys = env["OIDC_JWKS_URL"]
     # The same realm, the endpoint beside the keys.
     userinfo = env.get("OIDC_USERINFO_URL") or keys.removesuffix("/certs") + "/userinfo"
-    settings = SettingsFile(Path(env.get("MEMORY_SETTINGS_FILE",
-                                         "/run/papaia-memory/settings.json")))
+    settings = settings_file()
     groups = Groups(Path(env.get("MEMORY_GROUPS_FILE", "/run/papaia-platform/groups.json")))
-    gateway, alias = env.get("MEMORY_MODEL_URL", ""), env.get("MEMORY_MODEL", "papaia-structured")
-    key_file = Path(env.get("MEMORY_MODEL_KEY_FILE", "/run/papaia-memory/model-key"))
-    ask = http_model(gateway, lambda: key_file.read_text(encoding="utf-8").strip(), alias) \
-        if gateway else None
-    judge = Judge(ask)
+    judge = model()
     stop = threading.Event()
     journal = Journal.from_env()
     if journal is not None:
@@ -420,12 +463,17 @@ def serve() -> None:
     people = Pool(lambda: connect("memory_person"))
     Handler.tokens = Tokens(env["OIDC_ISSUER"], KeySet(lambda: _realm(keys)),
                             secret("memory_gateway_key"))
+    gather = gatherer(people, settings, judge)
     Handler.memory = Memory(people, settings, groups,
-                            Membership(lambda token: _realm(userinfo, token)), judge, journal)
+                            Membership(lambda token: _realm(userinfo, token)), judge,
+                            gather, journal)
     Handler.shared = Shared(people, Pool(lambda: connect("memory_editor"), 4), settings, groups,
                             judge, journal)
     Handler.learner = Learner(Handler.memory)
     threading.Thread(target=sweep, args=(people,), daemon=True).start()
+    threading.Thread(target=tidy, args=(gather, float(env.get("MEMORY_TIDY_SECONDS", "60")),
+                                        int(env.get("MEMORY_AUDIT_ROUNDS", "60"))),
+                     daemon=True).start()
     server = Server(("", PORT), Handler)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
     url = env.get("MEMORY_AUDIT_URL", "")
@@ -488,8 +536,8 @@ def person_erase() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"serve": serve, "schema": schema, "person-export": person_export,
-                "person-erase": person_erase}
+    commands = {"serve": serve, "schema": schema, "hand-on": hand_on,
+                "person-export": person_export, "person-erase": person_erase}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         raise SystemExit(f"usage: python -I -m papaia_memory {'|'.join(commands)}")
     try:

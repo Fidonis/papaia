@@ -4,6 +4,7 @@ that a second person approves."""
 
 from __future__ import annotations
 
+import hmac
 import re
 import unicodedata
 
@@ -70,6 +71,37 @@ def own_words(message: str) -> str:
     # must not free the rest of it.
     return "\n".join(x for x in text.split("\n")
                      if x.strip() and not x.lstrip().startswith(">")).strip()
+
+
+def marks(own: str, key: bytes, run: int) -> list[int]:
+    """Numbers for every `run` words in a row (a shorter message: for all of it), to tell
+    whether two messages were copied from the same text (schema.sql, gather_note). They are
+    made with a key of the installation, so they say nothing about the words to whoever reads
+    the store. Characters nobody sees do not make a text another one."""
+    shown = "".join(c for c in unicodedata.normalize("NFKC", own) if c.isspace() or visible(c))
+    words = re.findall(r"\w+", shown.casefold())
+    runs = {" ".join(words[i:i + run]) for i in range(max(1, len(words) - run + 1))}
+    return sorted(int.from_bytes(hmac.digest(key, f"{run}:{r}".encode(), "sha256")[:8], "big",
+                                 signed=True) for r in runs)[:1000]
+
+
+# Somebody tells the platform what to know. That is a wish and no mention in passing: knowledge
+# of the company is suggested in Mein Bereich, where an editor sees who wants it.
+_STORE = (r"(?:nimm|nehmt|nehmen|trag\w*|speicher\w*|merk\w*|notier\w*|hinterleg\w*|ergänz\w*|"
+          r"übern[ie]hm\w*|übernehmen|lern\w*|schreib\w*|füg\w*|leg\w*|add|store|save|remember|"
+          r"record|note|learn|put|include|keep|update)")
+_KNOWLEDGE = (r"(?:\w*wissen(?:s\w*)?|gedächtnis\w*|wissensbasis|wissensdatenbank|memory|"
+              r"knowledge(?: base)?)")
+_TELLS_RE = re.compile(rf"\b{_STORE}\b[^.!?\n]{{0,80}}\b{_KNOWLEDGE}\b|"
+                       rf"\b{_KNOWLEDGE}\b[^.!?\n]{{0,60}}\b(?:{_STORE}|aufnehmen|eintragen|"
+                       r"aufzunehmen|abspeichern|ablegen)\b|"
+                       r"\b(?:ab (?:jetzt|sofort) gilt|from now on)\b[^\n]{0,20}:|"
+                       r"\b(?:merk\w* (?:dir|euch)|merken sie sich|remember|memorize)\b"
+                       r"[^\n]{0,40}(?::|\bdass\b|\bthat\b)|\bnote that\b", re.IGNORECASE)
+
+
+def tells_to_know(own: str) -> bool:
+    return bool(_TELLS_RE.search(own))
 
 
 def asks_to_keep(own: str) -> bool:

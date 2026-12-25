@@ -21,6 +21,20 @@ class Settings:
     learning: bool = False
     # Changes to the company and to teams need a second person.
     four_eyes: bool = True
+    # What several persons say about the company or a team: `off`, `review` (an editor decides)
+    # or `auto` (a plain fact counts at once). Only while `learning` is on.
+    gather_company: str = "off"
+    gather_teams: str = "off"
+    # How many different persons have to say it, never fewer than two.
+    gather_min_company: int = 3
+    gather_min_team: int = 3
+    # Whether persons take part until they step out (`opt_out`) or once they join (`opt_in`).
+    gather_consent: str = "opt_in"
+
+
+_CHOICES = {"gather_company": ("off", "review", "auto"), "gather_teams": ("off", "review", "auto"),
+            "gather_consent": ("opt_out", "opt_in")}
+_NUMBERS = ("gather_min_company", "gather_min_team")
 
 
 class SettingsFile:
@@ -46,6 +60,13 @@ class SettingsFile:
         names = {f.name for f in fields(Settings)}
         if data.pop("format", None) != FORMAT or set(data) != names:
             raise ValueError
-        if not all(isinstance(value, bool) for value in data.values()):
-            raise ValueError
+        for name, value in data.items():
+            if name in _CHOICES:
+                fits = value in _CHOICES[name]
+            elif name in _NUMBERS:
+                fits = type(value) is int and 2 <= value <= 100
+            else:
+                fits = isinstance(value, bool)
+            if not fits:
+                raise ValueError
         return Settings(**data)

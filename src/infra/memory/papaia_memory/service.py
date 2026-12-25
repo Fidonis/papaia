@@ -12,8 +12,10 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from papaia_memory.audit import audit_row
 from papaia_memory.auth import MODULES, Person, Request
 from papaia_memory.context import Entry, choose, render
+from papaia_memory.gather import Gather
 from papaia_memory.journal import Journal, note
 from papaia_memory.judge import WAITING_SECONDS, Item, Judge, Unavailable
 from papaia_memory.settings import Settings
@@ -24,7 +26,9 @@ from papaia_memory.text import acceptable, asks_to_keep, clean, own_words
 EVERYWHERE = "all"
 MAX_TEXT = 500
 LEARNING = ("off", "ask", "silent")
-SETTINGS = {"enabled": True, "learning": "ask", "modules_off": []}
+SETTINGS = {"enabled": True, "learning": "ask", "modules_off": [], "contribute": True}
+# What she said about the company and her teams, while it waits for other persons.
+CONTRIBUTIONS = "contributions"
 GROUPS = {"memory": "active", "proposals": "proposed"}
 _KEY_RE = re.compile(r'"?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"?')
 SILENT_DAYS = 30
@@ -89,30 +93,10 @@ def claim(cur: Any, call: Call) -> tuple[str, dict[str, Any] | None]:
 def record(cur: Any, person: Person, correlation_id: str, now: float, action: str, effect: str,
            entry: str | None = None, *, catalog: str = "memory.me", data_class: str = "personal",
            detail: dict[str, Any] | None = None) -> None:
-    """One audit row in the transaction of the change: who did what to which entry, never
-    its text."""
-    row = {
-        "format": "papaia.audit/1",
-        "time": datetime.fromtimestamp(now, timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
-        "correlation_id": correlation_id,
-        "writer": "papaia-memory/service",
-        "role": "server",
-        "sub": person.sub,
-        "identity_kind": "person",
-        "service_account": None,
-        "azp": person.azp,
-        "catalog_id": catalog,
-        "operation": action,
-        "effect": effect,
-        "object_ref": {"type": "memory_entry", "id": entry} if entry else None,
-        "data_class": data_class,
-        "result": "allowed",
-        "error_code": None,
-        "detail": detail,
-        "event": "operation",
-    }
-    cur.execute("INSERT INTO memory.audit_outbox (row) VALUES (%s)", (json.dumps(row),))
+    """One audit row in the transaction of the change."""
+    cur.execute("INSERT INTO memory.audit_outbox (row) VALUES (%s)", (json.dumps(audit_row(
+        person, correlation_id, now, action, effect, entry, catalog=catalog,
+        data_class=data_class, detail=detail)),))
 
 
 def finish(cur: Any, operation: str, entry: str | None = None, deleted: int | None = None) -> None:
@@ -165,6 +149,19 @@ def _item(row: dict[str, Any], replaced: dict[Any, str] | None = None) -> dict[s
     }
 
 
+def _many(rows: list[dict[str, Any]]) -> str:
+    text = ",".join(sorted(str(r["id"]) for r in rows))
+    return f'"n-{hashlib.sha256(text.encode()).hexdigest()[:32]}"'
+
+
+def _contribution(row: dict[str, Any]) -> dict[str, Any]:
+    return {"id": str(row["id"]), "etag": f'"{row["id"]}-1"', "state": "active",
+            "fields": {"text": row["text"],
+                       "expires": row["valid_until"].astimezone(timezone.utc)
+                       .strftime("%Y-%m-%d")},
+            "operations": ["delete"]}
+
+
 def _storable(text: str) -> bool:
     """No NUL and no lone surrogate: neither is text, and the database takes neither."""
     try:
@@ -211,16 +208,19 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
 
 class Memory:
     def __init__(self, pool: Pool, settings: Callable[[], Settings], groups: Groups,
-                 membership: Membership, judge: Judge,
+                 membership: Membership, judge: Judge, gather: Gather,
                  journal: Journal | None = None) -> None:
         self._pool, self._settings_now, self._groups = pool, settings, groups
+        self._gather = gather
         self._membership, self._judge, self._journal = membership, judge, journal
 
     # ── The context of one model request ──────────────────────────────────
 
     def teams_of_request(self, request: Request) -> list[Team]:
-        if not self._settings_now().teams:
-            return []
+        return self._belongs(request) if self._settings_now().teams else []
+
+    def _belongs(self, request: Request) -> list[Team]:
+        """Her teams, also where teams have no memory."""
         if request.module == "work":  # its token is made for this service and names the groups
             return [] if request.expired else self._groups.of(request.person.groups)
         return self._groups.of(self._membership.paths(
@@ -333,6 +333,20 @@ class Memory:
                 counts["refused"] += 1
         return counts
 
+    def gather(self, request: Request, message: str, handed_in: float) -> None:
+        """Takes up what the message says about the company or a team of the person. Says
+        nothing about it: a count in the log would lead from a new entry to who spoke."""
+        own = own_words(message)
+        if not self.may_learn(message) or not self._gather.wanted(own):
+            return
+        sub, since = request.person.sub, datetime.fromtimestamp(handed_in, timezone.utc)
+
+        def allowed(cur: Any) -> bool:
+            return self._learns(cur, request.module, since) is not None \
+                and bool(self._settings(cur)["contribute"])
+
+        self._gather.take_up(sub, [t.id for t in self._belongs(request)], own, allowed)
+
     def _learns(self, cur: Any, module: str, since: datetime) -> str | None:
         """How the person lets it learn now, or None. Holds back an erasure until the end of
         the transaction, and sees one that ended before."""
@@ -387,10 +401,19 @@ class Memory:
 
     # ── Reading ───────────────────────────────────────────────────────────
 
+    def _settings(self, cur: Any) -> dict[str, Any]:
+        cur.execute("SELECT enabled, learning, modules_off, contribute "
+                    "FROM memory.person_setting")
+        found = dict(cur.fetchone() or {**SETTINGS, "contribute": None})
+        if found["contribute"] is None:  # she did not choose
+            found["contribute"] = self._settings_now().gather_consent == "opt_out"
+        return found
+
     @staticmethod
-    def _settings(cur: Any) -> dict[str, Any]:
-        cur.execute("SELECT enabled, learning, modules_off FROM memory.person_setting")
-        return dict(cur.fetchone() or SETTINGS)
+    def _contributions(cur: Any) -> list[dict[str, Any]]:
+        cur.execute("SELECT id, kind, text, created_at, valid_until FROM memory.observation "
+                    "WHERE valid_until > now() ORDER BY created_at DESC, id")
+        return cur.fetchall()
 
     @staticmethod
     def _collection(cur: Any, state: str) -> tuple[str, int]:
@@ -409,10 +432,12 @@ class Memory:
             for group, state in GROUPS.items():
                 etag, count = self._collection(cur, state)
                 groups[group] = {"etag": etag, "count": count}
+            mine = self._contributions(cur)
+            groups[CONTRIBUTIONS] = {"etag": _many(mine), "count": len(mine)}
         return {"contract": 2, "module": "papaia-memory", "groups": groups}
 
     def items(self, call: Call, group: str) -> dict[str, Any]:
-        state = self._state(group)
+        state = "" if group == CONTRIBUTIONS else self._state(group)
         try:
             limit = int(call.query.get("limit", "20"))
             offset = int(call.query.get("page_token", "0"))
@@ -422,6 +447,13 @@ class Memory:
         if not 1 <= limit <= 100 or not 0 <= offset <= 1000 or len(text) > 64 \
                 or not _storable(text):
             raise Problem(400, "malformed_request")
+        if not state:
+            with self._pool.person(call.person.sub) as cur:
+                mine = self._contributions(cur)
+            found = [_contribution(r) for r in mine if text.lower() in r["text"].lower()]
+            return {"etag": _many(mine), "items": found[offset:offset + limit],
+                    "next_page_token": str(offset + limit) if len(found) > offset + limit
+                    else None}
         with self._pool.person(call.person.sub) as cur:
             etag, _ = self._collection(cur, state)
             cur.execute(f"SELECT * FROM memory.entry WHERE state = %s AND {_LIVE} "
@@ -541,10 +573,19 @@ class Memory:
             return {"operation_id": operation, "item": _item(row)}
 
     def delete(self, call: Call, group: str, entry: str) -> dict[str, Any]:
-        state = self._state(group)
+        state = "" if group == CONTRIBUTIONS else self._state(group)
         with self._pool.person(call.person.sub) as cur:
             operation, first = claim(cur, call)
-            if not first:
+            if not first and not state:
+                cur.execute("SELECT memory.hold_person()")
+                self._match(call, f'"{entry}-1"')
+                cur.execute("DELETE FROM memory.observation WHERE id = %s", (entry,))
+                if not cur.rowcount:
+                    raise Problem(404, "unknown_item")
+                note(cur, self._journal, call.person.sub, [f"contribution:{entry}"],
+                     "person_deleted")
+                self._end(cur, call, operation, "contribution_delete", "delete", None, 1)
+            elif not first:
                 self._match(call, _etag(self._one(cur, entry, state)))
                 # With its history: what the person deletes leaves no older version behind.
                 cur.execute(_WITH_HISTORY, (entry,))
@@ -558,12 +599,20 @@ class Memory:
              "person_deleted")
 
     def delete_all(self, call: Call, group: str) -> dict[str, Any]:
-        state = self._state(group)
+        state = "" if group == CONTRIBUTIONS else self._state(group)
         self._fresh(call)
         with self._pool.person(call.person.sub) as cur:
             operation, first = claim(cur, call)
             count = first["deleted"] if first else 0
-            if not first:
+            if not first and not state:
+                self._match(call, _many(self._contributions(cur)))
+                # What still waits to be learned from an earlier message is dropped as well.
+                cur.execute("SELECT memory.note_erasure()")
+                cur.execute("DELETE FROM memory.observation")
+                count = cur.rowcount
+                note(cur, self._journal, call.person.sub, [CONTRIBUTIONS], "person_deleted")
+                self._end(cur, call, operation, "contribution_delete", "delete", None, count)
+            elif not first:
                 self._match(call, self._collection(cur, state)[0])
                 cur.execute("SELECT memory.note_erasure()")
                 states = ["active", "replaced"] if state == "active" else [state]
@@ -575,7 +624,7 @@ class Memory:
             return {"operation_id": operation, "receipt_id": operation, "deleted": count}
 
     def replace_settings(self, call: Call, group: str) -> dict[str, Any]:
-        if group in GROUPS:
+        if group in GROUPS or group == CONTRIBUTIONS:
             raise Problem(405, "not_allowed_now")
         if group != "learning":
             raise Problem(404, "unknown_group")
@@ -586,6 +635,8 @@ class Memory:
         errors += [(unknown(k), "unknown_key") for k in values if k not in SETTINGS]
         if "enabled" in values and not isinstance(values["enabled"], bool):
             errors.append(("/enabled", "wrong_type"))
+        if "contribute" in values and not isinstance(values["contribute"], bool):
+            errors.append(("/contribute", "wrong_type"))
         if "learning" in values and values["learning"] not in LEARNING:
             errors.append(("/learning", "not_an_option"))
         off = values.get("modules_off", [])
@@ -599,14 +650,29 @@ class Memory:
         with self._pool.person(call.person.sub) as cur:
             operation, first = claim(cur, call)
             if not first:
-                self._match(call, _settings_etag(self._settings(cur)))
+                cur.execute("SELECT memory.hold_person()")
+                before = self._settings(cur)
+                self._match(call, _settings_etag(before))
+                # A no she saw and saved stays a no, also when the installation changes its
+                # default; a yes is hers only when she set it herself.
+                chosen = True if values["contribute"] and not before["contribute"] else (
+                    None if values["contribute"] else False)
                 cur.execute(
-                    "INSERT INTO memory.person_setting (sub, enabled, learning, modules_off) "
-                    "VALUES (%s, %s, %s, %s) ON CONFLICT (sub) DO UPDATE "
+                    "INSERT INTO memory.person_setting (sub, enabled, learning, modules_off, "
+                    "contribute) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (sub) DO UPDATE "
                     "SET enabled = excluded.enabled, learning = excluded.learning, "
-                    "modules_off = excluded.modules_off, changed_at = clock_timestamp()",
+                    "modules_off = excluded.modules_off, contribute = "
+                    "coalesce(excluded.contribute, person_setting.contribute), "
+                    "changed_at = clock_timestamp()",
                     (call.person.sub, values["enabled"], values["learning"],
-                     values["modules_off"]))
+                     values["modules_off"], chosen))
+                if not (values["contribute"] and values["enabled"]
+                        and values["learning"] != "off"):
+                    # What she said so far goes with it, before anybody saw it.
+                    cur.execute("DELETE FROM memory.observation")
+                    if cur.rowcount:
+                        note(cur, self._journal, call.person.sub, [CONTRIBUTIONS],
+                             "person_stepped_out")
                 self._end(cur, call, operation, "settings", "write")
             now = self._settings(cur)
             return {"etag": _settings_etag(now), "values": now, "operation_id": operation}
@@ -615,7 +681,8 @@ class Memory:
 
     def summary(self, call: Call) -> dict[str, Any]:
         with self._pool.person(call.person.sub) as cur:
-            cur.execute("SELECT count(*) AS n FROM memory.entry")
+            cur.execute("SELECT (SELECT count(*) FROM memory.entry) + "
+                        "(SELECT count(*) FROM memory.observation) AS n")
             count = cur.fetchone()["n"]
         return {"contract": 2, "categories": [{
             "id": "memory", "title": {"de": "Gedächtnis", "en": "Memory"}, "count": count,
@@ -651,6 +718,7 @@ class Memory:
                 cur.execute("DELETE FROM memory.entry")
                 count = cur.rowcount
                 cur.execute("DELETE FROM memory.suggestion")
+                cur.execute("DELETE FROM memory.observation")
                 cur.execute("DELETE FROM memory.request WHERE operation_id <> %s", (operation,))
                 note(cur, self._journal, call.person.sub, ["memory"], "person_erased",
                      "erase_subject")
