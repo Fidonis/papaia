@@ -293,14 +293,16 @@ Der Chat ist ein Profil des Kerns (`librechat`): LibreChat mit seinen Speichern 
 Chat-Relais. Er ist bei einer neuen Installation und nach einem Upgrade an. Ein- und
 ausschalten: `papaia-ctl setup --librechat` / `--no-librechat`.
 
-- Mit dem Chat geht die Websuche aus, denn sie dient nur ihm; `--web-search` bei
-  ausgeschaltetem Chat lehnt `setup` ab.
+- Die Websuche bleibt ohne den Chat für den Arbeitsplatz an; nur ihr Werkzeugserver für
+  den Chat und der Reranker (Profil `librechat-websearch`) gehen mit ihm aus
+  (`docs/web-search.md`).
 - Seine Daten und Einstellungen bleiben liegen, bis `papaia-ctl stop --clean-up
   --profiles=librechat --volumes` die Daten löscht.
 - Solange er aus ist, meldet sein Client niemanden an, und freigegebene Werkzeug-Server
   außerhalb der Suite warten, bis er wieder an ist.
 - Das Ausschalten wirkt mit dem nächsten `papaia-ctl start`: es entfernt die Container des
-  Profils (LibreChat, seine Speicher, das Chat-Relais, ebenso die Websuche) und nennt sie;
+  Profils (LibreChat, seine Speicher, das Chat-Relais, ebenso den Werkzeugserver der
+  Websuche für den Chat und den Reranker) und nennt sie;
   die Daten bleiben. Derselbe Lauf nimmt den Proxy-Host des Chats samt Zertifikat aus dem
   Nginx Proxy Manager und deaktiviert den Client des Chats im Realm, sodass früher
   begonnene Sitzungen enden. Ein Host, den ein Betreiber auf ein anderes Ziel gelegt hat,

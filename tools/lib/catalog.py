@@ -87,6 +87,7 @@ MAX_BYTES = 1024 * 1024
 CORE_PROFILES: dict[str, str] = {
     "rag": "src/ai/rag",
     "librechat-websearch": "src/ai/mcp-firecrawl",
+    "web-search-mcp": "src/ai/websearch",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
     # papaia-manager's service routes for other modules (`rag.uploads`, audience

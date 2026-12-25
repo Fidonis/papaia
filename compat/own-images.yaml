@@ -63,6 +63,17 @@ images:
     services: [papaia-audit, papaia-audit-schema]
     license: MIT
     license_class: P
+  - name: ghcr.io/fidonis/papaia-websearch
+    dockerfile: src/ai/websearch/Dockerfile
+    inputs:
+      - src/ai/websearch/Dockerfile
+      - src/ai/websearch/requirements.txt
+      - src/ai/websearch/websearch.py
+      - src/ai/websearch/THIRD_PARTY_LICENSES.md
+      - tools/vendor/papaia-kit/0.5.0/papaia_kit-0.5.0-py3-none-any.whl
+    services: [mcp-websearch]
+    license: MIT
+    license_class: P
   - name: ghcr.io/fidonis/papaia-people
     dockerfile: src/infra/people/Dockerfile
     inputs:

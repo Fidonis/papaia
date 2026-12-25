@@ -51,6 +51,32 @@ entries:
       --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`);
       otherwise start refuses after the upgrade and names the number of networks needed.
       `papaia-ctl doctor network` warns when no block is free.
+  - id: core.web-search-profile
+    kind: info
+    title: Web search is the profile web-search and runs without the chat
+    applies_to:
+      profiles: [librechat-websearch, web-search]
+    explanation: >
+      SearXNG and Firecrawl belong to the profile web-search from this release on; an
+      installation that has web search gets it at the upgrade and keeps web search, with and
+      without the chat. librechat-websearch stays for the chat's tool server and the reranker.
+      Switching the chat off no longer switches web search off while the workplace runs;
+      papaia-ctl setup --no-web-search does. A script or Compose override of your own that
+      names librechat-websearch for SearXNG or Firecrawl names web-search now.
+  - id: core.websearch-workplace
+    kind: info
+    title: Web search for the workplace starts with the upgrade and waits for two approvals
+    applies_to:
+      profiles: [librechat-websearch, web-search]
+    explanation: >
+      An installation with web search also starts mcp-websearch, the web search server for
+      persons of the workplace. Nobody reaches it until an operator confirms the pairing with
+      "papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch
+      --effects=rx" and runs "papaia-ctl start", and a workplace administrator approves the
+      server websearch.web. The search text then leaves the installation to the external
+      search engines. "papaia-ctl settings set work.web_search_default off" keeps web search
+      off in new conversations; under security profile kritis it is off unless set. See
+      docs/web-search.md.
   - id: core.rag-ingest-tls
     kind: info
     title: The ingester's tool server is addressed over TLS

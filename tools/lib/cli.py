@@ -546,6 +546,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         # After the profiles, the relay and the addresses.
         tree = resolve.resolve_me(tree, setup_args)
         tree = resolve.resolve_work(tree)
+        # Needs the workplace and the chat decided.
+        tree = resolve.derive_web_search_profiles(tree)
         me_warnings = resolve.resolve_me_account(tree, setup_args)
         # Last: it follows the profiles, the relay and the address resolved above.
         tree = resolve.resolve_me_mail(tree, setup_args)
