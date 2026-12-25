@@ -37,6 +37,13 @@ exposes:
           features: [chat, json_schema]
           min_context: 16384
           max_class: professional_secret
+        # The search by meaning in attached files. The workplace searches them by words
+        # where there is no embedding model, so this need counts only where the gateway
+        # configuration has the route (tools/lib/model_gateway.py).
+        - alias: papaia-embed
+          features: [embeddings]
+          min_context: 2048
+          max_class: professional_secret
     roles:
       - name: work-user
         title: {de: "Arbeitsplatz nutzen", en: "Use the workplace"}
@@ -65,6 +72,7 @@ exposes:
         targets:
           conversation: {pattern: "/c/{id}"}
           analysis: {pattern: "/analyses/{id}"}
+          preset: {pattern: "/presets/{id}"}
           mail: {pattern: /mail}
           admin: {pattern: /admin/integrations}
         admin_url: /admin/integrations

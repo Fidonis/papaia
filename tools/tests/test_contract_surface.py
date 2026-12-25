@@ -177,7 +177,11 @@ _SURFACE_CHANGED = (
 # (GENERATION_FEATURES).
 # Gen 30 names no manifest key: an add-on with names of its own declares it, and the core
 # refuses one that does not (lib/addon_names.py).
-ADDON_API_WINDOW = (1, 30)
+# Gen 31 (additive): `work.presets` -- presets for the workplace in `platform/presets.json`
+# (lib/work_presets.py). Unlike the keys of generation 7 on it is not in GENERATION_FEATURES,
+# like `knowledge` (6): an add-on runs the same without presets, so a core below 31 ignores
+# the block and the add-on stays installable there.
+ADDON_API_WINDOW = (1, 31)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -300,6 +304,12 @@ ADDON_API_GENERATIONS = {
         " declaring one declares this generation; `addon install` and `addon upgrade` show its"
         " source and names and register them only once the operator confirmed them"
         " (`--accept-names`), and it starts only unchanged (docs/addon-names.md)"
+    ),
+    31: (
+        "`work.presets`: presets for the workplace, one file each, which the core checks at"
+        " `addon install` and `addon upgrade` and renders into `platform/presets.json`; a"
+        " core below 31 ignores the block, so an add-on does not require 31 for it"
+        " (docs/architecture.md)"
     ),
 }
 

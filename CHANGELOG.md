@@ -22,6 +22,17 @@ based on merged pull requests; this file mirrors the published releases.
   takes one more block of the address pool: an installation that sets `PAPAIA_SUBNET_POOL` and
   has no free block enlarges the pool **before** the upgrade, as described below
   ([#868](https://github.com/Fidonis/papaia/issues/868)).
+- **The speech routes take every data class, and the workplace can use them.** With the
+  profile `voice`, `voice-stt` and `voice-tts` change from the default class (`internal`) to
+  `professional_secret`, since both engines run inside the stack, unless the overlay names a
+  class for them; `PAPAIA_MODEL_MAX_CLASS` does not apply to them. The workplace's model key
+  now holds both routes while the profile is on, and it offers dictation and reading aloud
+  from papaia-work 0.6.0. Virtual keys that name no data class can use the two routes now.
+  Where every other route is declared above the default, the class the chat names to the
+  search server of `rag` rises with them, so the chat searches collections up to it; where
+  that class was `public`, the model specs that name the server lose web search. LibreChat is
+  not needed for the profile
+  ([#956](https://github.com/Fidonis/papaia/issues/956)).
 - **A new chat that searches the knowledge base no longer starts with web search.** While
   the chat's route class is above `public`, a model spec that names the search server
   `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper
@@ -78,6 +89,22 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
+  removes the conversations of an account with their messages, files and tool results, with
+  `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
+  connections, mail accounts and analyses stay. It needs papaia-work 0.6.0 or later and the
+  bundled Keycloak, and leaves an audit row with the counts
+  ([#957](https://github.com/Fidonis/papaia/issues/957)).
+- **A retention period for the workplace.** `WORK_RETENTION_DAYS` in
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` (default `0`: none) deletes conversations and analyses
+  without activity for longer, from papaia-work 0.6.0 on
+  ([#957](https://github.com/Fidonis/papaia/issues/957)).
+- **Page numbers for documents and an embedding model for the workplace.** `papaia-extract`
+  answers `page_offsets` for a PDF, where its pages lie in the text, and the key of the
+  workplace holds `papaia-embed` where the gateway has that route. papaia-work 0.6.0 uses both
+  to search long attached files and to name file and page; `WORK_FILE_SEARCH=off` switches the
+  search off. Where the route takes the class of files, the workplace sends the stored files to
+  it after the start ([papaia-work#74](https://github.com/Fidonis/papaia-work/issues/74)).
 - **Web search for persons of the workplace**, with and without LibreChat: a server of the
   core with its own audience that offers `web_search`, checks the person's token and writes
   one audit row per search without the search text. New setting `work.web_search_default`
@@ -97,6 +124,14 @@ based on merged pull requests; this file mirrors the published releases.
   `knowledge-map`, the add-ons Assist and Data, Studio before 0.3.0 and Flow before 0.2.0.
   The documentation now says that a ceiling needs a second host account only while
   `approvals.four_eyes` is on ([#623](https://github.com/Fidonis/papaia/issues/623)).
+- **Presets for the workplace.** An add-on declares presets (instructions, tools, model) in its
+  manifest under `work.presets` (contract generation 31), and the operator places own ones in
+  `$PAPAIA_CONFIG_DIR/overlay/platform/presets/`. The core renders them into
+  `platform/presets.json` for the workplace (`WORK_PRESETS_FILE`, read by papaia-work 0.6.0 and
+  later). `addon install` and `addon upgrade` refuse presets of a wrong form or size, with an id
+  that is taken or a tool nothing declares. An older core ignores the block, so the add-on
+  stays installable there; the files for LibreChat are unchanged
+  ([#955](https://github.com/Fidonis/papaia/issues/955)).
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
   `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
   show them, and the roles a widget names are part of the token scope of the workplace. A widget
