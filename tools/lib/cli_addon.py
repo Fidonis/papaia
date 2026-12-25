@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -62,6 +63,7 @@ from . import (
     suite,
     topology,
     uninstall_journal,
+    work_presets,
 )
 
 
@@ -492,6 +494,25 @@ def _widgets_refuse(name: str, addon_path: Path) -> bool:
     faults = exposes.widget_faults(section)
     for fault in faults.values():
         print(f"ERROR: addon '{name}': {fault}", file=sys.stderr)
+    return bool(faults)
+
+
+def _presets_refuse(
+    config_dir: Path, repo_root: Path, deployed: dict, name: str, addon_path: Path,
+    manifest: dict,
+) -> bool:
+    """Refuse a version whose workplace presets do not pass (lib/work_presets.py): their
+    form, size, an id another preset has, a tool nothing declares. For `addon install`
+    and `addon upgrade` alone, never `addon start` or `addon rollback`: a preset must not
+    keep an installed add-on down. Not forcible."""
+    faults, notes = work_presets.install_faults(
+        config_dir, repo_root, name, addon_path, manifest, deployed
+    )
+    for fault in faults:
+        print(f"ERROR: {fault}", file=sys.stderr)
+    if not faults:
+        for note in notes:
+            print(f"NOTE: {note}", file=sys.stderr)
     return bool(faults)
 
 
@@ -968,6 +989,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         name, addon_path
     ):
         return 2
+    # Every install, also of a registered directory: another add-on may have taken an id
+    # or gone since.
+    if _presets_refuse(config_dir, repo_root, deployed, name, addon_path, manifest):
+        return 2
 
     node = getattr(args, "node", None)
     topo = topology.load(deployed)
@@ -1336,7 +1361,8 @@ def report_route_classes(config_dir: Path, name: str, manifest: dict, *,
 def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
     """The same warning for the core modules of a profile that is on (the workplace). A
     module that names a class per request is judged by the class its settings make a
-    request name (model_gateway.core_module_judged), and the warning names the settings."""
+    request name (model_gateway.core_module_judged), and the warning names the settings.
+    A route below an optional need is no fault of the installation: it gets a note."""
     if not model_routes.gateway_on(config_dir):
         return
     for module in model_gateway.active_core_modules(config_dir):
@@ -1363,6 +1389,17 @@ def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
         named = ", ".join(f"{var}={value}" for var, value in sorted(settings.items()))
         env_file = Path(model_gateway.CORE_MODULES[module][2]) / ".env"
         for item in above:
+            if item["alias"] == model_gateway.optional_alias(module):
+                print(
+                    f"NOTE: core module '{module}': files are searched by words only: the "
+                    f"route of {item['alias']} ({item['route_class']}) is below the class their "
+                    f"text would be sent with ({item['need_class']}, the higher of the classes "
+                    "of files and of typed text), so no file is sent to it. Nothing has to be "
+                    "done; give the route that class only for a model that may receive such "
+                    "data (docs/model-gateway.md)",
+                    file=sys.stderr,
+                )
+                continue
             print(
                 f"WARNING: core module '{module}': its requests of {item['alias']} name up "
                 f"to {item['need_class']} ({named} in {env_file}), above the class of the "
@@ -1464,6 +1501,24 @@ def evaluate_active_addons(
     return results
 
 
+def _with_left_out_presets(
+    results: list[compat.CompatResult], config_dir: Path, repo_root: Path
+) -> list[compat.CompatResult]:
+    """Name, per add-on, the workplace presets the render leaves out. A warning: the
+    add-on runs without them."""
+    _, faults = work_presets.collect(config_dir, repo_root)
+    return [
+        replace(
+            result,
+            warnings=(
+                *result.warnings,
+                *(f"preset left out: {f.message}" for f in faults if f.addon == result.name),
+            ),
+        )
+        for result in results
+    ]
+
+
 def cmd_addon_check(args: argparse.Namespace) -> int:
     """Evaluate every active addon against a core and report the verdict
     before anything changes.
@@ -1521,6 +1576,8 @@ def cmd_addon_check(args: argparse.Namespace) -> int:
         return 2
 
     results = evaluate_active_addons(deployed, repo_root, core)
+    if core_label == "CORE":
+        results = _with_left_out_presets(results, config_dir, repo_root)
 
     # The suite matrix of the core being judged: a candidate brings its own.
     try:
@@ -1612,6 +1669,11 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args)):
         return None
     if _widgets_refuse(args.name, candidate.new_path):
+        return None
+    if _presets_refuse(
+        Path(args.config_dir), Path(args.repo_root), deployed, args.name, candidate.new_path,
+        candidate.new_manifest,
+    ):
         return None
     return deployed, candidate
 
