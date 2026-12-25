@@ -23,7 +23,9 @@ outwards, the company. Rules before facts on each level. Every line names its so
 **Data class.** An entry reaches a model only when the class of the route allows it, and the
 class of a route is the lowest among the model and every model the gateway may fall back to.
 Entries of a person are `personal`; shared entries are `public`, `internal` (default) or
-`confidential`.
+`confidential`. A shared entry is checked by the model behind `papaia-structured` before it
+is kept. A confidential one goes there as `confidential`: while that route is rated lower, it
+cannot be written, and `papaia-ctl doctor model_gateway_classes` names the route.
 
 ## Learning
 
