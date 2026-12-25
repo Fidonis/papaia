@@ -612,6 +612,40 @@ def test_the_list_shows_every_pairing_of_the_signed_bill_with_its_digest(
     assert listing["pending_decision"] is True
 
 
+# The pairings papaia Studio 0.3 needs (Fidonis/papaia#966): the bill of materials of the
+# suite that takes Studio back lists them once it is signed. The two with Flow (flow-console
+# and the audience flow) belong there only with a suite that names papaia-flow too.
+STUDIO_PAIRINGS = [
+    {"client": "papaia-me", "audience": "papaia-studio", "effects": ["r"]},
+    {"client": "flow-console", "audience": "papaia-studio", "effects": ["r"]},
+    {"client": "papaia-me", "audience": "papaia-studio-me", "effects": ["r", "w", "d"]},
+    {"client": "papaia-work", "audience": "papaia-studio-builder-mcp", "effects": ["r"]},
+    {"client": "papaia-studio-gateway", "audience": "flow", "effects": ["r", "w"]},
+]
+
+
+def test_the_pairings_of_studio_are_offered_and_the_digest_confirms_the_read_ones(
+    tmp_path, keypair, capsys, monkeypatch  # noqa: F811
+):
+    root = _checkout(tmp_path, keypair, STUDIO_PAIRINGS)
+    config = _config(tmp_path)
+    listing = _listing(root, config, capsys)
+    monkeypatch.setattr(pa, "acting_person", lambda: "host:anna")
+
+    offered = {(p["client"], p["audience"]): p for p in listing["pairings"]}
+    assert {pair: p["effects"] for pair, p in offered.items()} == {
+        (p["client"], p["audience"]): "".join(p["effects"]) for p in STUDIO_PAIRINGS
+    }
+    writes = {("papaia-me", "papaia-studio-me"), ("papaia-studio-gateway", "flow")}
+    assert {pair for pair, p in offered.items() if p["kind"] == "write"} == writes
+
+    assert _cli(root, config, "pairing-confirm", f"--approve-pairings={listing['digest']}") == 0
+
+    stored = rs.load_pairings(rs.pairings_path(config), REGISTER)
+    assert {(p.client, p.audience) for p in stored if p.confirmed} == set(offered) - writes
+    assert {(p.client, p.audience) for p in stored if not p.confirmed} == writes
+
+
 def test_install_with_the_approval_answer_then_approval_by_the_same_person_is_refused(
     tmp_path, keypair, capsys, monkeypatch  # noqa: F811
 ):

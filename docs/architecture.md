@@ -997,9 +997,12 @@ operator who runs both adds it with `papaia-ctl pairing approve --client=flow-co
 module API for Me as well holds that API's effects too, because a client and audience
 pair is listed once (as `papaia-me` -> `papaia-data` below). The module serving the
 audience limits a task-source pairing to these two routes (any other route is answered
-with 403). `flow-console` may be paired with these two audiences and with
-`papaia-prefs` (below) only; a pairing on any other audience (a connection `mcp-*`
-included) refuses the file.
+with 403). There is one exception: Studio from 0.3.0 on answers `flow-console` one more
+read, the list of the apps the person may open (`GET /api/v1/apps/catalog?limit=200`: id,
+name and description of each), for the choice of the Studio app of an approval step in
+Flow; the pairing `flow-console` -> `papaia-studio` opens that read as well.
+`flow-console` may be paired with these two audiences and with `papaia-prefs` (below)
+only; a pairing on any other audience (a connection `mcp-*` included) refuses the file.
 
 Data serves its module API for Me under its own audience `papaia-data` as well, and a
 client and audience pair is listed once. The pairing `papaia-me` -> `papaia-data`
@@ -1575,10 +1578,14 @@ read-only; the core is their only writer.
   since releases that did not render widgets accepted it; `addon check` names it, and
   `addon install` of a new version and `addon upgrade` refuse it. The catalog carries each
   widget with `input` and `refresh` filled with their defaults and both languages of the
-  title; it is part of the entry's `content_hash`. No widget is rendered while a profile is on
-  whose pinned server reads the catalog with a kit before 0.4.0, which refuses the whole file
-  (`knowledge-map`; `NO_WIDGETS_PROFILES` in `tools/lib/catalog.py`). The roles the widgets
-  name are in the token scope of the sign-in clients ([Realm sync](#realm-sync-of-declared-clients)).
+  title; it is part of the entry's `content_hash`. A reader with a papaia-kit before 0.4.0
+  refuses the whole catalog for a widget, so no widget is rendered while such a reader is
+  installed: a profile that is on with such a pinned server (`knowledge-map`), or an active
+  add-on known to vendor such a kit (`papaia-assist`, `papaia-data`, `papaia-studio` before
+  0.3.0, `papaia-flow` before 0.2.0; `NO_WIDGETS_PROFILES` and `OLD_READER_ADDONS` in
+  `tools/lib/catalog.py`). The render warns and names the profile or the add-on; an
+  installation without such a reader keeps its widgets. The roles the widgets name are in
+  the token scope of the sign-in clients ([Realm sync](#realm-sync-of-declared-clients)).
 - **`services.json`** (`papaia.platform-services/1`). `papaia-ctl catalog render`
   writes it, and so does every render (`setup`, `start`, every `addon` command) and
   `addon stop` and `stop --addons`. It holds one entry per declared id, sorted by id,

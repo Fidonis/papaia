@@ -28,6 +28,17 @@ entries:
       catalog for a field it does not know. The effective class is the same either way.
       The content hash of an entry below a ceiling changes with the field: a module that
       bound an approval to that hash asks for it again.
+  - id: core.catalog-widgets-older-readers
+    kind: info
+    title: No start page widgets while a reader of an older kit is installed
+    explanation: >
+      The platform catalog carries the widgets add-ons and core profiles declare. A module
+      with a papaia-kit before 0.4.0 refuses the whole catalog for a widget, so no widget is
+      written while the profile knowledge-map is on or one of these add-ons is active:
+      Assist, Data, Studio before 0.3.0, Flow before 0.2.0. The render warns and names it;
+      an installation without one keeps its widgets. The content hash of an entry with
+      widgets changes when such a module is installed or removed: a module that bound an
+      approval to that hash asks for it again.
   - id: core.chat-web-rag-separation
     kind: info
     title: A new chat with the knowledge base starts without web search

@@ -84,9 +84,13 @@ based on merged pull requests; this file mirrors the published releases.
   carry an `input` that has a JSON form. Another widget is left out of the catalog with a
   warning, so an add-on that is already installed keeps running; `addon check` names it, and
   `addon install` of a new version and `addon upgrade` refuse it. A module that reads the
-  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
-  `knowledge-map` is on, whose server is such a module, no widget is rendered
-  ([#938](https://github.com/Fidonis/papaia/issues/938)).
+  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while such a
+  module is installed, no widget is rendered and the render warns with its name. That is the
+  profile `knowledge-map`, or an active add-on out of Assist, Data, Studio before 0.3.0 and
+  Flow before 0.2.0. An entry with widgets gets a new content hash when such a module is
+  installed or removed, and a module that bound an approval to that hash asks for it again
+  ([#938](https://github.com/Fidonis/papaia/issues/938),
+  [#966](https://github.com/Fidonis/papaia/issues/966)).
 - **Roles a new version of an add-on drops can be deleted.** `papaia-ctl addon upgrade` and
   `addon rollback` list a realm role the version they switch to no longer declares, with the
   users and groups that hold it, and delete it once that version runs, only after confirmation
