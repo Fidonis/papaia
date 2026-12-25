@@ -330,23 +330,46 @@ def test_review_names_the_composite_roles_that_include_a_role(
     world.realm.roles["default-roles-papaia"]["composite"] = True
     world.realm.composites["default-roles-papaia"] = ["acme-crm-user"]
 
-    assert world.review("acme-crm") == af.CONFIRM
+    assert world.review("acme-crm", people=True) == af.CONFIRM
 
     lines = capsys.readouterr().out.splitlines()
     (user,) = [line for line in lines if line.startswith("  acme-crm-user:")]
     assert "included in default-roles-papaia" in user
 
 
-def test_review_without_a_terminal_names_no_users(
+def test_review_without_a_terminal_prints_counts_only(
     world: World, capsys: pytest.CaptureFixture
 ) -> None:
     _acme(world)
+    world.realm.add("default-roles-papaia", None, managed=False)
+    world.realm.roles["default-roles-papaia"]["composite"] = True
+    world.realm.composites["default-roles-papaia"] = ["acme-crm-user"]
 
     world.review("acme-crm")
 
     out = capsys.readouterr().out
-    assert "2 user(s), 1 group(s)" in out
-    assert "alice" not in out
+    assert "2 user(s), 1 group(s), included in 1 role(s)" in out
+    assert "alice" not in out and "/sales" not in out and "default-roles-papaia" not in out
+
+
+def test_uninstall_deletes_only_what_the_review_listed(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    """Without a list the roles stay recorded; a later run lists and deletes them."""
+    _acme(world)
+    world.realm.down = True
+    assert world.review("acme-crm") == af.UNLISTED
+    world.uninstall("acme-crm")
+    world.synced("acme-crm")
+    world.realm.down = False
+
+    assert world.settle("acme-crm", delete=True) == 1
+    assert world.realm.deleted == []
+    assert world.tombstone("acme-crm").roles == ("acme-crm-admin", "acme-crm-user")
+
+    assert world.review("acme-crm") == af.CONFIRM
+    assert world.settle("acme-crm", delete=True) == 0
+    assert world.realm.roles == {}
 
 
 def test_uninstall_holds_the_name(world: World) -> None:
@@ -1491,6 +1514,23 @@ def test_uninstall_asks_before_it_removes_and_deletes_after_the_sync(
     if asked:
         assert _at(calls, "confirm ") < _at(calls, " down")
     assert _at(calls, "py_cli keycloak-role-sync") < _at(calls, "addon-roles-settle")
+
+
+@needs_bash
+@pytest.mark.parametrize("leftover", ["0", "10"])
+def test_a_requested_deletion_stops_where_the_roles_cannot_be_listed(
+    tmp_path: Path, leftover: str
+) -> None:
+    done, calls = _shell(
+        tmp_path, "cmd_addon_uninstall importer --delete-roles", REVIEW="11", LEFTOVER=leftover,
+        TTY="1", ANSWER="y",
+    )  # fmt: skip
+
+    assert done.returncode == 2, done.stderr
+    assert "Nothing was changed" in done.stderr
+    assert not any(c.startswith(("docker", "confirm ")) for c in calls)
+    assert not any("addon-roles-settle" in c or "keycloak-role-sync" in c for c in calls)
+    assert not any(c.startswith("py_cli addon-uninstall ") or " down" in c for c in calls)
 
 
 @needs_bash
