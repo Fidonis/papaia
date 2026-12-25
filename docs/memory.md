@@ -185,8 +185,10 @@ A model that knows something writes it into the calls of its tools: a web search
 companies" became one for "moving companies Linz", because the memory knew of the move. So
 the gateway holds back every call until the answer is complete and looks at the tools called.
 Each has a class: the one the platform catalog gives its server, `professional_secret` for
-the search in attached files, and `public` for everything else, such as the web search, the
-code interpreter and a server the catalog does not describe. The class never comes from the
+the search in attached files, and `public` for everything else, such as the web search, the web
+crawler, the code interpreter and a server the catalog does not describe. The crawler and the
+search server of the core count as `public` whatever the catalog says, because an address or a
+search text leaves the installation. An add-on whose tools do the same has to declare `public`. The class never comes from the
 request, and a server is known by the name the calling module gives its tools. When the entries in the request
 were above that class, the call is thrown away and made again by a request that never held
 them; sentences of earlier answers with a word only the memory could have brought are left out

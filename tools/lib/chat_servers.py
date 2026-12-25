@@ -53,6 +53,9 @@ LIBRECHAT_FRAGMENT = "ai/librechat/librechat.yaml"
 # LibreChat replaces the placeholder with the signed-in person's access token.
 _BEARER = "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
 _AUDIENCE_MAPPER = "oidc-audience-mapper"
+# Servers of the core for the workplace alone. The chat has its own web search, and its
+# token is not one the caller list of `mcp-websearch` names (docs/web-search.md).
+_WORKPLACE_ONLY = frozenset({"mcp-websearch"})
 # Beyond letters (L), digits (N) and, after the first character, combining marks (M).
 _TITLE_EXTRA = frozenset("'’ -")
 
@@ -101,6 +104,7 @@ def servers(config_dir: Path, repo_root: Path) -> list[ChatServer]:
             or "person" not in (entry.get("identity") or ())
             or not entry.get("audience")
             or not entry.get("address")
+            or entry["audience"] in _WORKPLACE_ONLY
         ):
             continue
         server = ChatServer(

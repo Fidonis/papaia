@@ -79,6 +79,13 @@ CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
 }
 # Core modules whose key is no line of a `.env`: module -> the file that holds it alone.
 KEY_FILES: dict[str, Path] = {memory_profile.MODULE: memory_profile.MODEL_KEY_FILE}
+# Core modules whose key the operator can give further chat models of the gateway, beyond the
+# needs of their declaration (Fidonis/papaia#926): module -> (variable of its .env with those
+# names, comma-separated; variable of its own list of offered models, which hides what it
+# does not name).
+EXTRA_MODEL_VARS: dict[str, tuple[str, str]] = {
+    "papaia-work": ("WORK_EXTRA_MODELS", "WORK_MODELS"),
+}
 # Core modules whose model needs follow the rendered gateway configuration: module ->
 # (the feature of the routes it needs, the class it declares for each). The RAG servers
 # embed with the model each collection names, which can be any embedding route of the
@@ -853,6 +860,90 @@ def _write_key(config_dir: Path, module: str, key: str | None) -> None:
     common.write_env_text(path, text)
 
 
+def _names_setting(config_dir: Path, module: str, var: str) -> list[str]:
+    """The model names of a comma-separated setting of a core module's .env, each once, in
+    the order written."""
+    value = common.parse_env_file(_env_path(config_dir, module)).get(var, "")
+    return list(dict.fromkeys(n for n in (part.strip() for part in value.split(",")) if n))
+
+
+def extra_models(config_dir: Path, module: str) -> list[str]:
+    """The further models the operator gives a core module (EXTRA_MODEL_VARS); empty without
+    the setting and for every other module."""
+    if module not in EXTRA_MODEL_VARS:
+        return []
+    return _names_setting(config_dir, module, EXTRA_MODEL_VARS[module][0])
+
+
+def key_extra_models(config_dir: Path, module: str) -> list[str]:
+    """The named further models of a core module that go on its key: those the rendered
+    gateway configuration offers (model_routes.chat_aliases). `start` refuses every other
+    name before it renders (extra_model_problems); this judges what the key is made from, so
+    that a value changed since then never reaches it, where `all-proxy-models` would open
+    every model of the gateway."""
+    named = extra_models(config_dir, module)
+    if not named:
+        return []
+    try:
+        offered = set(model_routes.chat_aliases(model_routes.load_rendered(config_dir)))
+    except model_routes.ModelRoutesError as exc:
+        logger.warning("%s: no further model goes on its key: %s", module, exc)
+        return []
+    left_out = [name for name in named if name not in offered]
+    if left_out:
+        logger.warning(
+            "%s: not on its key, no chat model of the rendered gateway configuration: %s",
+            module, ", ".join(model_routes.shown(name) for name in left_out),
+        )
+    return [name for name in named if name in offered]
+
+
+def extra_model_problems(config_dir: Path, config: object) -> list[str]:
+    """One message for each further model of an active core module that is no chat model of
+    the rendered configuration `config` the module could offer."""
+    named = [(module, name) for module in active_core_modules(config_dir)
+             for name in extra_models(config_dir, module)]
+    if not named:
+        return []
+    usable = set(model_routes.chat_aliases(config))
+    models = config.get("model_list") if isinstance(config, dict) else None
+    known = {e.get("model_name") for e in models or [] if isinstance(e, dict)}
+    problems: list[str] = []
+    for module, name in named:
+        if name in usable:
+            continue
+        if not model_routes.CATALOG_ALIAS_RE.fullmatch(name):
+            why = ("is not a name the workplace can offer: it starts with 'papaia-', "
+                   "followed by 1 to 40 lowercase letters, digits or hyphens")
+        elif name not in known:
+            why = ("is not a model of the gateway: define it in "
+                   f"$PAPAIA_CONFIG_DIR/overlay/{model_routes.LITELLM_CONFIG} (a model "
+                   "added in LiteLLM's Admin UI does not count)")
+        else:
+            why = "is not a chat model the gateway lists"
+        problems.append(
+            f"{EXTRA_MODEL_VARS[module][0]} in $PAPAIA_CONFIG_DIR/{CORE_MODULES[module][2]}"
+            f"/.env: {model_routes.shown(name)} {why} (docs/model-gateway.md)"
+        )
+    return problems
+
+
+def hidden_extra_models(config_dir: Path, module: str) -> str | None:
+    """A warning when the module's own list of offered models leaves out a further model,
+    which persons then cannot choose; None otherwise."""
+    extra = extra_models(config_dir, module)
+    if not extra:
+        return None
+    var, offered_var = EXTRA_MODEL_VARS[module]
+    offered = _names_setting(config_dir, module, offered_var)
+    hidden = [name for name in extra if name not in offered]
+    if not offered or not hidden:
+        return None
+    return (f"{offered_var} in $PAPAIA_CONFIG_DIR/{CORE_MODULES[module][2]}/.env does not name "
+            f"{', '.join(hidden)} of {var}, so it is not offered; add it there or leave "
+            f"{offered_var} empty")
+
+
 def _listed(admin, module: str) -> list[dict]:
     path = f"/key/list?key_alias={quote(key_alias(module))}&return_full_object=true"
     status, body = admin.call("GET", path)
@@ -1154,6 +1245,12 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             if profile in profiles:
                 manifest = core_manifest_for(config_dir, Path(repo_root), module)
                 aliases, classes = module_aliases(manifest), module_need_classes(manifest)
+                # The operator's further models carry no declared class: a request that
+                # names none is judged as the highest one, and the route decides.
+                aliases = sorted({*aliases, *key_extra_models(config_dir, module)})
+                hidden = hidden_extra_models(config_dir, module)
+                if hidden:
+                    logger.warning("%s", hidden)
             else:
                 aliases, classes = [], {}
             if profile in profiles and module in ROUTE_NEEDS and not aliases:

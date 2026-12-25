@@ -38,6 +38,7 @@ import yaml
 from . import (
     access_report,
     addon_data,
+    addon_dropped_roles,
     addon_forget,
     addon_names,
     audit,
@@ -105,6 +106,7 @@ from . import (
     render_core,
     reporting,
     resolve,
+    restore_compare,
     rollback_key,
     secrets,
     service_accounts,
@@ -548,6 +550,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         # After the profiles, the relay and the addresses.
         tree = resolve.resolve_me(tree, setup_args)
         tree = resolve.resolve_work(tree)
+        # Needs the workplace and the chat decided.
+        tree = resolve.derive_web_search_profiles(tree)
         me_warnings = resolve.resolve_me_account(tree, setup_args)
         # Last: it follows the profiles, the relay and the address resolved above.
         tree = resolve.resolve_me_mail(tree, setup_args)
@@ -1059,6 +1063,9 @@ def cmd_localai_native_uninstall(args: argparse.Namespace) -> int:
 def cmd_render(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     repo_root = Path(args.repo_root)
+    # Here and not in render_core.render: `start` stops on it, an add-on removal that takes
+    # a named model with it does not.
+    render_core.check_extra_models(config_dir, repo_root)
     render_core.render(config_dir, repo_root)
     gen_override.generate_overrides(config_dir, repo_root)
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
@@ -3895,6 +3902,21 @@ def _due_module_step_warnings(config_dir: Path) -> list[str]:
     ]
 
 
+def _extra_model_findings(config_dir: Path, litellm_text: str | None) -> list[str]:
+    """One finding for each further model of a core module that the target release's gateway
+    configuration, `litellm_text` (None when its render was refused, a finding of its own),
+    does not offer."""
+    from . import model_gateway
+
+    if litellm_text is None or not model_routes.gateway_on(config_dir):
+        return []
+    try:
+        problems = model_gateway.extra_model_problems(config_dir, yaml.safe_load(litellm_text))
+    except (yaml.YAMLError, model_routes.ModelRoutesError):
+        return []
+    return [f"the target release would not start: {problem}" for problem in problems]
+
+
 def upgrade_preflight_findings(
     config_dir: Path,
     repo_root: Path,
@@ -3912,7 +3934,8 @@ def upgrade_preflight_findings(
     An `external_proxy` installation that crosses the 1.10 removal of the core ports stops
     here unless the operator acknowledged it (lib/external_proxy.py). A RAG collection
     whose embedding model the upgrade would leave without an embedding route of the gateway
-    stops it too; one that had none before is a warning (lib/rag_models.py)."""
+    stops it too; one that had none before is a warning (lib/rag_models.py). So does a
+    further model of a core module that the target's gateway configuration does not offer."""
     findings: list[str] = []
     warnings: list[str] = []
     try:
@@ -3957,6 +3980,11 @@ def upgrade_preflight_findings(
     rag_findings, rag_warnings = rag_models.upgrade_findings(config_dir, litellm_text)
     (warnings if migrations_due else findings).extend(rag_findings)
     warnings.extend(rag_warnings)
+    # The further models the operator names for a core module (Fidonis/papaia#926): the
+    # `start` of stage 2 refuses one the gateway configuration lacks, with the stack stopped.
+    (warnings if migrations_due else findings).extend(
+        _extra_model_findings(config_dir, litellm_text)
+    )
     if not kept_restore_point:
         try:
             backup_crypt.require_recipients(config_dir)
@@ -5416,6 +5444,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_forget.add_argument("--name", required=True)
     p_addon_forget.add_argument("--apply", action="store_true")
     p_addon_forget.set_defaults(func=addon_forget.cmd_forget)
+
+    # The realm roles an upgrade or rollback drops (lib/addon_dropped_roles.py).
+    p_dropped_review = sub.add_parser("addon-dropped-roles-review")
+    p_dropped_review.add_argument("--name", required=True)
+    p_dropped_review.add_argument("--path", required=True)
+    p_dropped_review.add_argument("--plan-file", required=True)
+    p_dropped_review.add_argument("--delete-roles", action="store_true")
+    p_dropped_review.set_defaults(func=addon_dropped_roles.cmd_review)
+
+    p_dropped_settle = sub.add_parser("addon-dropped-roles-settle")
+    p_dropped_settle.add_argument("--name", required=True)
+    p_dropped_settle.add_argument("--plan-file", required=True)
+    p_dropped_settle.add_argument("--delete-roles", action="store_true")
+    p_dropped_settle.set_defaults(func=addon_dropped_roles.cmd_settle)
+
+    # The first realm sync after a restore compares the names (lib/restore_compare.py).
+    p_restore_mark = sub.add_parser("restore-compare-mark")
+    p_restore_mark.set_defaults(func=restore_compare.cmd_mark)
 
     # A restore keeps the held names across the replacement of the configuration directory.
     p_names_stash = sub.add_parser("names-restore-stash")

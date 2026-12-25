@@ -141,6 +141,15 @@ variable reference is in [`docs/configuration.md`](../../docs/configuration.md).
 - The model is chosen at setup time (`--reranker-model=NAME`) and reaches the
   container as `RERANKER_MODEL`.
 
+### mcp-websearch — web search for the workplace
+
+- Profile: `web-search-mcp`, on while web search and the workplace are on
+- Image: `ghcr.io/fidonis/papaia-websearch`, built from [`websearch/`](websearch/)
+- No published port: the workplace calls `https://mcp-websearch:8443/mcp` over `papaia-net`
+  with the person's token.
+- Searches through SearXNG and fetches no page. Who may search and what is recorded:
+  [`../../docs/web-search.md`](../../docs/web-search.md).
+
 ### RAG system — Qdrant, MCP server and ingester (optional)
 
 - Profile: `rag`, one module (`de.fidonis.module: papaia-rag`) of four services:

@@ -48,10 +48,10 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 
 | Module | Profile | Port | Purpose |
 |---|---|---|---|
-| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE, with its internal stores (`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector), `librechat-ragapi`) and the [chat relay](docs/chat-relay.md). On by default, for a fresh install and after an upgrade. `--no-librechat` switches it off together with the web search, which serves only the chat; the next `start` removes its containers and its proxy host, its data and settings stay, its client is disabled and signs nobody in, and allowed tool servers outside the suite wait until it is on again. Add-ons that dock onto the chat stay compatible (add-on contract generation 21). |
+| LibreChat | `librechat` | 8000 | Multi-provider chat UI, native OIDC with PKCE, with its internal stores (`librechat-mongodb`, `librechat-meilisearch`, `librechat-vectordb` (pgvector), `librechat-ragapi`) and the [chat relay](docs/chat-relay.md). On by default, for a fresh install and after an upgrade. `--no-librechat` switches it off (web search stays for the workplace); the next `start` removes its containers and its proxy host, its data and settings stay, its client is disabled and signs nobody in, and allowed tool servers outside the suite wait until it is on again. Add-ons that dock onto the chat stay compatible (add-on contract generation 21). |
 | LocalAI | `localai` | 8080 | Local model inference, chat-completions API. Native OIDC, gated by the `localai-access` realm role. |
 | papaia-manager | `manager` | 8120 | Browser control plane for the add-on lifecycle, the service overview, host health, model usage, backup/restore with scheduled backups, the nodes of a distributed installation, with the `rag` profile the RAG system's connections, collections and ingest jobs, and with the `knowledge-map` profile the AI map. Native OIDC. Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager). |
-| Web search | `librechat-websearch` | — | SearXNG (metasearch), Firecrawl (crawler), the Firecrawl MCP bridge, and the Jina reranker. All internal-only; consumed by LibreChat. |
+| Web search | `web-search` | — | SearXNG (metasearch) and Firecrawl (crawler), for the chat (with the Firecrawl MCP bridge and the Jina reranker, profile `librechat-websearch`) and for persons of the workplace (`mcp-websearch`, profile `web-search-mcp`). All internal-only. See [docs/web-search.md](docs/web-search.md). |
 | RAG system | `rag` | 6333 / 8300 | Qdrant vector database, an OIDC + RBAC MCP server for LibreChat, and a scheduled document ingester, managed in papaia-manager. Not LibreChat's built-in file search — see [RAG system](#rag-system). |
 | Mail relay | `smtp` | — | One internal SMTP relay that forwards to your mail server, so Keycloak can send password-reset mails and add-ons can attach it. No published port — see [Outbound mail](#outbound-mail). |
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, wired into LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
@@ -62,7 +62,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
 | Memory | `memory` | — | What the models know in every conversation: rules and facts of the company, of teams (groups of the identity provider) and of each person (`papaia-memory`, `papaia-memory-db`). The model gateway adds the entries a route may carry by its data class; persons see, change and delete theirs in Mein Bereich, editors keep the shared ones in the manager. No published port — see [docs/memory.md](docs/memory.md). |
 
-`librechat`, `localai`, `manager`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect` and `memory` are toggled by `papaia-ctl setup`
+`librechat`, `localai`, `manager`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect` and `memory` are toggled by `papaia-ctl setup`
 (`--librechat`, `--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`, `--memory`). When LocalAI is enabled, setup also asks
 which accelerator image to install — see [GPU acceleration](#gpu-acceleration-for-localai).
 The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`me`) and the
@@ -627,8 +627,8 @@ tools/papaia-ctl setup [OPTIONS]
 | `--external-reverse-proxy` | _(auto from URL scheme)_ | Legacy alias for `--reverse-proxy-provider=external_proxy` |
 | `--no-external-reverse-proxy` | — | Legacy alias for `--reverse-proxy-provider=internal_nginx` |
 | `--allow-direct-port-access` | — | Skip the reverse proxy entirely; the core services publish ports directly through a generated override (expert, development only) |
-| `--librechat` / `--no-librechat` | _(prompted, default on)_ | Toggle the `librechat` profile: the chat, its stores and the [chat relay](docs/chat-relay.md). `--no-librechat` also switches the web search off. Its data and settings are kept; `stop --clean-up --volumes --profiles=librechat` deletes the data |
-| `--web-search` / `--no-web-search` | _(prompted while the chat is on, default on)_ | Toggle the `librechat-websearch` profile. `--web-search` is refused while the chat is off |
+| `--librechat` / `--no-librechat` | _(prompted, default on)_ | Toggle the `librechat` profile: the chat, its stores and the [chat relay](docs/chat-relay.md). Web search stays for the workplace. The chat's data and settings are kept; `stop --clean-up --volumes --profiles=librechat` deletes the data |
+| `--web-search` / `--no-web-search` | _(prompted, default on)_ | Toggle the `web-search` profile: web search for the chat and for persons of the workplace ([docs/web-search.md](docs/web-search.md)) |
 | `--reranker-model=NAME` | _(prompted, optional)_ | LiteLLM model name used for reranking |
 | `--backup-dir=PATH` | `$PAPAIA_WORKSPACE_DIR/backup` | Default target of `papaia-ctl backup`; stored as `PAPAIA_BACKUP_DIR`. A later `setup` without the flag keeps the stored value, whatever path it names |
 | `--subnet-pool=CIDR` | _(Docker's default pools)_ | Private IPv4 range every network of the installation takes its range from, stored as `PAPAIA_SUBNET_POOL` ([Address range of the networks](docs/network.md#address-range-of-the-networks)). Refused when it overlaps a Docker network of another stack |
@@ -751,7 +751,7 @@ the question round or installed since). `--no-addons` starts the core only; with
 
 A start without `--profiles` runs exactly the profiles that are on: before `up`, it removes
 the containers of a core service whose profiles are all off (after `setup --no-librechat`,
-the chat, its stores and the relay, and the web search) and names them. Their volumes stay,
+the chat, its stores and the relay, and the chat's part of the web search) and names them. Their volumes stay,
 so the data is there when the profile is switched on again. `npm-provision` removes the
 proxy host of such an interface, and the realm sync disables the chat's client while the
 chat is off, which ends its open sessions. `status` and `doctor` name a container that runs
@@ -833,7 +833,7 @@ link gateways last). `--node=NAME` stops one node; `--volumes` is not available 
 `--volumes` (only together with `--clean-up` and `--profiles`) also deletes the data of those
 profiles: `docker compose down --volumes` removes the named volumes of their services and the
 anonymous volumes of their containers (a Redis or Postgres image declares one). It is limited to
-the optional modules (`librechat`, `localai`, `librechat-websearch`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`); the always-on services, the
+the optional modules (`librechat`, `localai`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`, and the profiles that follow from web search, `web-search-mcp` and `librechat-websearch`); the always-on services, the
 mandatory component Mein Bereich (`me`) and the manager keep their data, and any other profile is refused before anything runs. A volume that
 a service of another profile still mounts is left in place by Compose.
 
@@ -1870,6 +1870,7 @@ catalog"), which modules read within 60 s:
 | `memory.company`, `memory.teams`, `memory.personal`, `memory.learning` | `on` or `off`: the levels of the [memory](docs/memory.md) and whether it learns from conversations; counts at the next request | `on`, learning `off` |
 | `memory.modules`, `memory.modules_off` | whether modules may ask for the entries of the company for [requests without a person](docs/memory.md#requests-without-a-person) (`on` or `off`), and the modules that may not (names separated by commas, or `none`); counts at the next request | `on`, `none` |
 | `chat.default_mcp_servers` | The MCP servers every new chat starts with: a comma-separated list of servers the rendered `librechat.yaml` defines (`settings show --json` lists them with their data class), or `none`; each only for the models whose route may receive what the server returns | none |
+| `work.web_search_default` | `on` or `off`: whether web search is on in a new conversation of the workplace; `off` keeps it off, with `on` the workplace administrator's choice for the server decides ([docs/web-search.md](docs/web-search.md)) | follows the security profile: `standard` on, `kritis` off |
 
 `chat.default_tools` and `chat.default_mcp_servers` are kept in `overlay/platform/chat.yaml` and
 are not part of the catalog: the next `start` renders them into `ai/librechat/librechat.yaml` and recreates LibreChat, and new chats
@@ -2435,7 +2436,7 @@ tools/papaia-ctl status [--json] [--profiles=LIST] [--addons] [--config-dir=PATH
 Read-only. Reports the declared state next to the live state, per module: the services the
 Compose files declare for the active profiles, matched against the containers Docker reports.
 A *module* is a `de.fidonis.module` label, not a Compose profile. One profile can bring up
-several modules (`librechat-websearch`), and the `oauth2-proxy` profile is the module `auth`.
+several modules (`web-search`), and the `oauth2-proxy` profile is the module `auth`.
 
 It costs one `docker ps -a`, plus one `docker inspect` for exited containers only, and starts,
 stops and writes nothing, so it is cheap enough to run on a short interval.
@@ -2680,8 +2681,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 61 core services; with every core profile on, the core's logs therefore
-stay below 3050 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 62 core services; with every core profile on, the core's logs therefore
+stay below 3100 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.
