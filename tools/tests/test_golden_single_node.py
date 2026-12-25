@@ -244,7 +244,8 @@ def _doctor_json(inst: Installation) -> str:
 
 def _backup_manifest(inst: Installation) -> str:
     """The manifest `backup` writes when every archive succeeds. `created_at` is the
-    wall clock of the run and is blanked."""
+    wall clock of the run and `started_at` depends on the time zone of the host: both are
+    blanked, so the snapshot still pins that they are written."""
     project = status.compose_project(inst.config)
     existing = [(project, f"{project}_{key}") for key in backup.resolve_core_volumes(inst.repo)]
     plan = backup.build_plan(
@@ -258,6 +259,8 @@ def _backup_manifest(inst: Installation) -> str:
     results = {artifact.archive: "ok" for artifact in plan.artifacts}
     manifest = backup.write_manifest(plan.snapshot, plan, results, papaia_version="1.0.0")
     manifest["created_at"] = "<TIME>"
+    if "started_at" in manifest:
+        manifest["started_at"] = "<TIME>"
     return inst.normalise(yaml.safe_dump(manifest, sort_keys=False, default_flow_style=False))
 
 

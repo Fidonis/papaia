@@ -120,6 +120,8 @@ from . import (
     topology,
     upgrade,
     upgrade_stages,
+    work_history,
+    work_presets,
 )
 
 
@@ -1092,12 +1094,23 @@ def cmd_render(args: argparse.Namespace) -> int:
 def cmd_catalog_render(args: argparse.Namespace) -> int:
     """`papaia-ctl catalog render`: write platform/services.json from the declarations
     of the installed add-ons and the active core profiles (groups.json is written by
-    `realm sync`, which reads the groups from the identity provider)."""
+    `realm sync`, which reads the groups from the identity provider) and
+    platform/presets.json from the workplace presets (lib/work_presets.py)."""
     config_dir = Path(args.config_dir)
     try:
         written = catalog.render(config_dir, Path(args.repo_root))
+        left_out = work_presets.render(config_dir, Path(args.repo_root))
     except catalog.CatalogError as exc:
         print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
+        return 3
+    # `papaia-ctl catalog render` is how the operator applies a preset of their own, so
+    # one that was left out fails that command; a render on behalf of another command
+    # (`delegations lifetime`) only warns.
+    if args.require_presets and any(fault.operator for fault in left_out):
+        print(
+            f"ERROR: a preset of {work_presets.OPERATOR_DIR} was left out (see above).",
+            file=sys.stderr,
+        )
         return 3
     path = config_dir / catalog.CATALOG_DIR / catalog.SERVICES_FILE
     reason = catalog.skip_reason(config_dir, Path(args.repo_root))
@@ -3315,6 +3328,13 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         if args.check_release or args.host_loss:
             warnings.extend(_check_release(entry, release, args))
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
+        # Before the confirmation and before anything is touched.
+        warnings.extend(host_restore.check_erased_stay_erased(
+            config_dir, backup_dir, manifest,
+            selection.artifacts if selection is not None
+            else backup.manifest_artifacts(manifest),
+            whole=not args.only,
+        ))
         if selection is not None and args.check_release:
             warnings.extend(backup.moved_dir_notes(
                 selection.artifacts, config_dir, Path(args.repo_root)))
@@ -3329,7 +3349,7 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
                 snapshot, manifest, [a.archive for a in chosen], identities or []
             )
     except (backup.ScopedRestorePointError, backup.EncryptedRestorePointError,
-            host_restore.CheckoutMismatchError) as exc:
+            host_restore.CheckoutMismatchError, host_restore.ErasedDataError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except backup.BackupError as exc:
@@ -3664,7 +3684,8 @@ def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     try:
         generation = erasure_mirror.confirm_generation(
-            config_dir, _journal_target(config_dir, args.backup_dir), by=args.by
+            config_dir, _journal_target(config_dir, args.backup_dir), by=args.by,
+            replay_of=args.replay_of,
         )
     except (erasure_mirror.MirrorError, backup.BackupError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -3677,8 +3698,8 @@ def cmd_state_epoch_confirm(args: argparse.Namespace) -> int:
 def cmd_startgate_seed(args: argparse.Namespace) -> int:
     """The start gate's state for a restore into an empty volume (lib/startgate_seed.py):
     `VOLUME` with the name, nothing without the lifecycle profile. With --output also
-    `SEED`, the entries still due and those the point holds; exit 4 with the reason when
-    the state cannot be prepared."""
+    `SEED`, the entries still due, those the point holds and the state's generation; exit 4
+    with the reason when the state cannot be prepared."""
     from . import startgate_seed  # it imports papaia_kit, which a node does not have
 
     config_dir = Path(args.config_dir)
@@ -3701,7 +3722,7 @@ def cmd_startgate_seed(args: argparse.Namespace) -> int:
         return 4
     except (backup.BackupError, images.ImageError, OSError) as exc:
         return _fail(exc)
-    print(f"SEED\t{seed.due}\t{seed.contained}")
+    print(f"SEED\t{seed.due}\t{seed.contained}\t{seed.generation}")
     return 0
 
 
@@ -3710,9 +3731,9 @@ def cmd_startgate_rewind(args: argparse.Namespace) -> int:
     (lib/startgate_seed.py): `--mark` records that the whole journal is due, `--plan` narrows
     that to what the restore point does not hold, neither prints anything else than `VOLUME`
     with the name of the service's volume. Without either, `VOLUME` while a plan is pending.
-    With --state and --output the archive for the volume and `DONE`, the entries due and the
-    last one that stays applied; exit 4 with the reason when the state cannot be read, 3 when
-    the plan could not be applied to a state that reads."""
+    With --state and --output the archive for the volume and `DONE`, the entries due, the
+    last one that stays applied and the state's generation; exit 4 with the reason when the
+    state cannot be read, 3 when the plan could not be applied to a state that reads."""
     from . import startgate_seed  # it imports papaia_kit, which a node does not have
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
@@ -3754,7 +3775,7 @@ def cmd_startgate_rewind(args: argparse.Namespace) -> int:
         return 3
     except (backup.BackupError, images.ImageError, OSError) as exc:
         return _fail(exc)
-    print(f"DONE\t{rewind.due}\t{rewind.seq}")
+    print(f"DONE\t{rewind.due}\t{rewind.seq}\t{rewind.generation}")
     return 0
 
 
@@ -4274,6 +4295,37 @@ def cmd_librechat_clear_history(args: argparse.Namespace) -> int:
         return 1
     print(librechat_history.format_result(result, before=args.before))
     return 1 if result.get("files_failed") else 0
+
+
+def cmd_work_clear_history(args: argparse.Namespace) -> int:
+    """Count (`--dry-run`) or remove one person's conversations in the workplace. Exit 2 for
+    an address or date that is not one, 1 on every other failure."""
+    try:
+        librechat_history.validate_email(args.email)
+        if args.before is not None:
+            librechat_history.validate_before(args.before)
+    except librechat_history.ClearHistoryError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = work_history.clear_history(
+            Path(args.repo_root),
+            Path(args.config_dir),
+            args.email,
+            before=args.before,
+            dry_run=args.dry_run,
+        )
+    except librechat_history.ClearHistoryError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(work_history.format_result(result, before=args.before))
+    return 0
+
+
+def cmd_work_account_step(args: argparse.Namespace) -> int:
+    """`work-account-step`: the request on standard input, the answer as the last line."""
+    print(work_history.cmd_step(Path(args.repo_root), Path(args.config_dir), sys.stdin.read()))
+    return 0
 
 
 def cmd_audit_prepare(args: argparse.Namespace) -> int:
@@ -4865,7 +4917,8 @@ def cmd_cluster_backup(args: argparse.Namespace) -> int:
 
 def cmd_cluster_restore(args: argparse.Namespace) -> int:
     """Restore a point of a distributed installation. With --plan: print what it would
-    overwrite (ID and WILL lines) and change nothing."""
+    overwrite (ID and WILL lines) and what follows from it (NOTE lines) and change
+    nothing."""
     found = _cluster(args)
     if found is None:
         return 2
@@ -4878,6 +4931,8 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
             print(f"ID\t{entry.get('id')}")
             for line in cluster_data.describe(artifacts, scoped=bool(args.only)):
                 print(f"WILL\t{line}")
+            for note in cluster_data.startgate_notes(found, artifacts):
+                print(f"NOTE\t{note}")
             return 0
         restore_id, outcome = cluster_data.run_restore(
             found,
@@ -4887,7 +4942,8 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
             no_restart=args.no_restart,
         )
     except (
-        backup.ScopedRestorePointError, backup.EncryptedRestorePointError, backup.SelectionError
+        backup.ScopedRestorePointError, backup.EncryptedRestorePointError, backup.SelectionError,
+        host_restore.ErasedDataError,
     ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -5343,6 +5399,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_state.set_defaults(func=cli_addon.cmd_addon_state)
 
     p_catalog_render = sub.add_parser("catalog-render")
+    p_catalog_render.add_argument("--require-presets", action="store_true")
     p_catalog_render.set_defaults(func=cmd_catalog_render)
 
     p_rag_egress = sub.add_parser("rag-egress")
@@ -5891,6 +5948,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_epoch_confirm = sub.add_parser("state-epoch-confirm")
     p_epoch_confirm.add_argument("--backup-dir", default=None)
     p_epoch_confirm.add_argument("--by", choices=["recover-snapshot", "restore"], required=True)
+    p_epoch_confirm.add_argument("--replay-of", type=int, default=None)
     p_epoch_confirm.set_defaults(func=cmd_state_epoch_confirm)
 
     p_seed = sub.add_parser("startgate-seed")
@@ -5956,6 +6014,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_clear.add_argument("--before", default=None)
     p_clear.add_argument("--dry-run", action="store_true")
     p_clear.set_defaults(func=cmd_librechat_clear_history)
+
+    p_work_clear = sub.add_parser("work-clear-history")
+    p_work_clear.add_argument("--email", required=True)
+    p_work_clear.add_argument("--before", default=None)
+    p_work_clear.add_argument("--dry-run", action="store_true")
+    p_work_clear.set_defaults(func=cmd_work_clear_history)
+
+    p_work_account = sub.add_parser("work-account-step")
+    p_work_account.set_defaults(func=cmd_work_account_step)
 
     p_audit_prepare = sub.add_parser("audit-prepare")
     p_audit_prepare.set_defaults(func=cmd_audit_prepare)
