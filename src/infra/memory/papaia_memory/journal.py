@@ -228,6 +228,9 @@ class Keeper:
                     self._log(f"ERASURE JOURNAL: {fault}; {self.waiting} erasures wait. Until "
                               "they are written, a restore can bring the data back")
                 self.fault = fault
-                # A database that is back serves at once, so it is replayed without delay.
-                pause = IDLE_SECONDS if isinstance(error, psycopg.OperationalError) \
-                    else min(pause * 2, LONGEST_PAUSE)
+                # A database that went away serves at once when it is back, so it is tried
+                # again without delay; a statement that failed or timed out is not.
+                state = getattr(error, "sqlstate", None)
+                lost = isinstance(error, psycopg.OperationalError) and (
+                    state is None or state.startswith(("08", "57P")))
+                pause = IDLE_SECONDS if lost else min(pause * 2, LONGEST_PAUSE)

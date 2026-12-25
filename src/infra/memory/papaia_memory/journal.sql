@@ -60,9 +60,14 @@ BEGIN
         ELSE
             RAISE EXCEPTION 'unknown object of the erasure journal' USING ERRCODE = '22023';
         END IF;
+        -- The records of her earlier requests, which an erasure removes. That of her own
+        -- erasure stays: without it, a repeated request would erase again.
+        IF v.object_ref IN ('person', 'memory') THEN
+            DELETE FROM memory.request r
+             WHERE r.sub = v.sub AND r.created_at <= v.at
+               AND (v.object_ref = 'person' OR r.route <> 'POST /api/me/data/memory/erase');
+        END IF;
         IF v.object_ref = 'person' THEN
-            -- Not after her own erasure: without its row, a repeated request would erase again.
-            DELETE FROM memory.request r WHERE r.sub = v.sub AND r.created_at <= v.at;
             DELETE FROM memory.person_setting s WHERE s.sub = v.sub AND s.changed_at <= v.at;
             GET DIAGNOSTICS v_rows = ROW_COUNT;
             v_count := v_count + v_rows;
