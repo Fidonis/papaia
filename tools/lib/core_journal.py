@@ -48,6 +48,7 @@ class CoreModule:
     frontend: str  # the service that needs the backend
     database: str
     data_volume: str  # the volume of the database, as the compose file names it
+    env_prefix: str  # of the service's settings: `<prefix>_ERASURE_KEY_FILE` and so on
     since: tuple[int, int, int]  # first image version whose commands fit this core
 
     @property
@@ -72,6 +73,7 @@ WORKPLACE = CoreModule(
     frontend="work-web",
     database="work-db",
     data_volume="work-pgdata",
+    env_prefix="WORK",
     since=(0, 6, 0),
 )
 MODULES: tuple[CoreModule, ...] = (WORKPLACE,)
@@ -299,9 +301,9 @@ def _services(config_dir: Path, folder: Path, core: CoreModule, user: str, init_
         core.backend: {
             "user": user,
             "environment": {
-                "WORK_ERASURE_KEY_FILE": KEY_TARGET,
-                "WORK_ERASURE_TARGET_DIR": erasure_journal.CONTAINER_DIR,
-                "WORK_ERASURE_LOCAL_DIR": core.local_dir,
+                f"{core.env_prefix}_ERASURE_KEY_FILE": KEY_TARGET,
+                f"{core.env_prefix}_ERASURE_TARGET_DIR": erasure_journal.CONTAINER_DIR,
+                f"{core.env_prefix}_ERASURE_LOCAL_DIR": core.local_dir,
             },
             "tmpfs": [erasure_journal.TMPFS],
             "volumes": volumes,
