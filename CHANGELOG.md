@@ -139,6 +139,11 @@ based on merged pull requests; this file mirrors the published releases.
   leaves the entry as before, and `doctor rag` says so. A manager release that writes the
   file is needed; the contract is in `docs/knowledge-map.md`
   ([#951](https://github.com/Fidonis/papaia/issues/951)).
+- **An inference host of your own in a distributed installation.** A host declared in
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
+  node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
+  lists the connection to the model server. With LiteLLM on another node, as in both presets, the
+  route stays refused ([#829](https://github.com/Fidonis/papaia/issues/829)).
 
 ### Changed
 

@@ -16,7 +16,7 @@
     ],
     "status_json": "62e97c732779bc93605b0647e0dc27ee3cb63e13d1203656bef4c1217bffa214",
     "tree": {
-      ".env": "7ccb4bce3fd94cf0f310b74c1453c6f9b3b5e342b1512c0f2e36241d99c24dc6",
+      ".env": "f5f3dd442d2f3284f4b41417ce5301ae3b1ed3885399841a04bf044d3a2b0f22",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
       "ai/knowledge-map/.env": "7d11b6ba465700cdc3104c1e16032d657418381580138c01e92f909c0f20fb08",
       "ai/librechat/.env": "02b9d8fb85052869ca22ae6ebb1116fe9f2213ad53159df4070e9a9d9f2a5ed1",
@@ -111,7 +111,7 @@
     ],
     "status_json": "3338a2bc6f38c714c25058332d510ebe5e316d7a04a414e5fa13fecc3556d0de",
     "tree": {
-      ".env": "b9711427535c58d30f21178ee3039f984b8b54b186028cd478c5cab827cb7454",
+      ".env": "e536361df004951f7c9344d646b6b993802e99c677594280c115157373ad001e",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
       "ai/knowledge-map/.env": "7d11b6ba465700cdc3104c1e16032d657418381580138c01e92f909c0f20fb08",
       "ai/librechat/.env": "02b9d8fb85052869ca22ae6ebb1116fe9f2213ad53159df4070e9a9d9f2a5ed1",
@@ -205,7 +205,7 @@
     ],
     "status_json": "91bf971154ea1d69c30f95dec0a9669ee03bf2b62a759377da63dcb46bb7c03d",
     "tree": {
-      ".env": "025cd0a2f9c2cdedc7fa8cb5fddbd608fc292568e587e301eea8fcf13d1dafb2",
+      ".env": "3cc623081585988a151f0d3bd488c2ce8507ad44dc0669cd507bab7a7f6eacdc",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
       "ai/knowledge-map/.env": "7d11b6ba465700cdc3104c1e16032d657418381580138c01e92f909c0f20fb08",
       "ai/librechat/.env": "a6705474a1bf248ac89a443a1f423b2ea651427d5b97c68c3890ced7fcaed985",
@@ -301,7 +301,7 @@
     ],
     "status_json": "d59447cf4af8429e3cbf725aacd5ba5ee45c3a535a4f67b9147e2a4f0537d353",
     "tree": {
-      ".env": "e8fcf092ec1ff8cc41aea4bde672a0d2c7e556886b8af581181965f34e3afe65",
+      ".env": "07504f15688f08008ddfde516646a3c6d8858deb3995f5b3483dbb80d9487206",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
       "ai/knowledge-map/.env": "7d11b6ba465700cdc3104c1e16032d657418381580138c01e92f909c0f20fb08",
       "ai/librechat/.env": "968f52db559dddec40212edf8eafe1c681fd5c1da62797d0a2d5091b052f7231",

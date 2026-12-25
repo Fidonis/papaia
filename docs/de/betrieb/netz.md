@@ -172,8 +172,12 @@ Overlay `overlay/ai/litellm/config.yaml` ihn anspricht:
 PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
 ```
 
-Grundsätzlich `https`; der Weg führt über `papaia-egress` (K-20), nur auf Installationen mit
-einem Host. Ein Server im LAN ohne TLS lässt sich mit `http://` erklären, aber nur mit einer
+Grundsätzlich `https`; der Weg führt über `papaia-egress` (K-20). In einer verteilten
+Installation geht das nur, solange LiteLLM auf dem Controller-Node läuft, auf dem auch
+`papaia-egress` läuft; `papaia-ctl topology firewall` nennt die Verbindung dann vom Controller
+zum Modellserver. Läuft LiteLLM auf einem anderen Node (so in den Vorlagen `dmz-split` und
+`dmz-edge`), lehnt das Rendern die Route ab.
+Ein Server im LAN ohne TLS lässt sich mit `http://` erklären, aber nur mit einer
 privaten IP-Adresse (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), nicht mit
 einem Namen, etwa `PAPAIA_MODEL_TRUSTED_ENDPOINTS=http://10.20.0.15:8080`. Eine solche Route
 erhält höchstens die Klasse `internal` (das Rendern senkt eine höhere Klasse und meldet es),
