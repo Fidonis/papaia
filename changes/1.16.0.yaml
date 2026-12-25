@@ -83,6 +83,19 @@ entries:
       search server and `person erase` removes them, with the grants that name the person.
       The erasure has no journal entry yet: after a restore of Qdrant from before an erasure,
       run the erasure again.
+  - id: core.restore-keeps-erasures
+    kind: info
+    title: A restore of chat or gateway data alone is refused after an erasure
+    explanation: >
+      From this release on, `papaia-ctl restore --only=...` does not replace the chat's
+      database (librechat-mongodb) or the model gateway's (litellm-postgresql) without
+      Keycloak's database while the erasure journal of that store records an erasure after the
+      restore point, or cannot be read: the erasure would not be applied again. Add
+      volume:<project>_keycloak-postgresql to the selection, or restore the whole point. A
+      distributed restore that replaces Keycloak's database now sets the core start gate back:
+      deleted accounts, removed groups and every change since the day before the restore point
+      are applied again. Accounts whose password or directly assigned role changed in that time
+      are deactivated, administrators included; restore says so before the confirmation.
   - id: core.work-document-extraction
     kind: info
     title: The workplace reads documents; the address pool needs one more block

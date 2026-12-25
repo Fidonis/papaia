@@ -181,6 +181,35 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **`restore` does not replace chat or model gateway data over a later erasure.** The core start
+  gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
+  database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is
+  now refused, before anything is touched, while the store's journal records an erasure after
+  the restore point, or cannot be read; add Keycloak's database to `--only`, or restore the
+  whole point. Chat and gateway data that go back together with Keycloak's database are not
+  written when that database is not. Without the profile `lifecycle` nothing applies these
+  erasures again: such a selection is refused with the database as well, and a restore of a
+  whole point warns ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **A distributed restore sets the core start gate back.** When it replaces Keycloak's
+  database, the state of `papaia-lifecycle` is set back before the platform opens, and a
+  `start` makes up what a cut off restore left. Distributed restore points do not record what
+  the erasure journal held, so the time decides: of the journal on Keycloak's node, every
+  deleted account and removed group and every change since the day before the point was taken
+  is applied again, and everyone is signed out. Accounts whose password or directly assigned
+  role changed in that time are deactivated; `restore` says so before the confirmation.
+  Nothing of chat or model gateway is replayed there; a restore of the gateway data without
+  Keycloak's database now deletes the revoked model keys again. The node's checkout has to be
+  of this release. A distributed restore still opens unencrypted restore points only, while a
+  distributed `backup` encrypts what it writes: this takes effect for points without
+  encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **A Keycloak node other than the controller gets what `papaia-lifecycle` mounts.** Its
+  erasure journal folder is created on that node, and the certificates of `papaia-lifecycle` and
+  `papaia-replay` travel with the node's bundle. Known limit: the files belong to the account
+  of the node, while the services run as `UID`/`GID` of the installation. Where the two differ,
+  the services cannot read the private ones.
+- **`doctor state_epoch` no longer warns about the replay a restore causes.** It asked for
+  `recover-snapshot` after every restore that made the start gate replay
+  ([#641](https://github.com/Fidonis/papaia/issues/641)).
 - **A distributed installation gets the networks of the profile `rag`.** The override that
   holds them was written but not part of the node bundles, so no node applied it. The
   services of the profile still reach peers on the controller only (`docs/distributed.md`,
