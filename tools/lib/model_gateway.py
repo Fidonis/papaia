@@ -220,7 +220,6 @@ _NEED_FIELDS = frozenset({"alias", "features", "min_context", "max_class"})
 _FEATURES = frozenset({"chat", "tools", "json_schema", "json_object", "stream", "embeddings"})
 _MIN_CONTEXT = 1024
 
-_ALIAS_RE = model_routes.ALIAS_RE
 _MODULE_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 _TOKEN_RE = re.compile(r"[0-9a-f]{64}")
 _PENDING_FIELDS = frozenset({"key_id", "module"})
@@ -466,7 +465,7 @@ def _check_need(need: object) -> str:
         raise ModelGatewayError(f"models.needs: {need!r} is not a mapping")
     _unknown(need, _NEED_FIELDS, "models.needs")
     alias = need.get("alias")
-    if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
+    if not model_routes.is_model_name(alias):
         raise ModelGatewayError(f"models.needs: {alias!r} is not a model name of the gateway")
     if "features" in need:
         features = need["features"]
@@ -1055,7 +1054,7 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     module = _check_module(module)
     correlation = new_correlation(correlation)
     for alias in aliases:
-        if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
+        if not model_routes.is_model_name(alias):
             raise ModelGatewayError(f"{alias!r} is not a model name of the gateway")
     wanted = sorted(set(aliases))
     classes = _check_need_classes(need_classes, wanted)

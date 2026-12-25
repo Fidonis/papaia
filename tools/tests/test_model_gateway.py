@@ -611,6 +611,29 @@ def test_a_module_key_for_a_name_that_is_no_model_name_is_refused(config_dir, tm
         model_gateway.ensure_module_key(config_dir, REAL_REPO, "flow", [name], FakeLiteLLM())
 
 
+# The names LiteLLM reserves (its SpecialModelNames).
+RESERVED_NAMES = ["all-proxy-models", "all-team-models", "no-default-models"]
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_a_need_of_a_reserved_name_is_refused(name):
+    manifest = _manifest(_need("papaia-chat"), _need(name))
+    for read in (model_gateway.module_aliases, model_gateway.module_need_classes):
+        with pytest.raises(model_gateway.ModelGatewayError, match="model name"):
+            read(manifest)
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_no_module_key_is_made_with_a_reserved_name(config_dir, tmp_path, name):
+    _key_config(config_dir, tmp_path)
+    gateway = FakeLiteLLM()
+    with pytest.raises(model_gateway.ModelGatewayError, match="model name"):
+        model_gateway.ensure_module_key(
+            config_dir, REAL_REPO, "flow", ["papaia-chat", name], gateway
+        )
+    assert gateway.calls == []
+
+
 def test_a_valid_key_is_kept(config_dir, tmp_path):
     _key_config(config_dir, tmp_path)
     gateway = FakeLiteLLM()

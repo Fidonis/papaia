@@ -112,6 +112,13 @@ RAG_GENERATED_FIELDS = ("access", "required_roles", "governance_proposal")
 
 _VALID_ON_DENIED = ("hidden", "acknowledge")
 
+# One role name written as text where `required_roles` takes a list. Spaces and commas are
+# what a list written as text holds.
+_ROLE_TEXT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# The only role of a `required_roles` that names none, so that the list is not empty: an
+# empty list means no restriction.
+NO_ROLE = "nobody (required_roles is not a list of role names)"
+
 # ---- governance vocabulary (ADR 0016) ----
 # Ordered from least to most restrictive; the order is the comparison.
 CLASSIFICATIONS = ("public", "internal", "confidential", "strictly_confidential")
@@ -241,6 +248,58 @@ def _scan_for_injection(entry: dict, origin: str) -> None:
                     f"{entry.get('id', '?')!r} matches an instruction-injection "
                     f"pattern"
                 )
+
+
+def _read_roles(value: object) -> tuple[list[str], str | None]:
+    """The role names a `required_roles` value stands for, and what is wrong with it (None
+    for a list of names and for one name written as text). Only an empty list gives an
+    empty list."""
+    if value is None:
+        return [NO_ROLE], "has no value; nobody gets access by it"
+    if isinstance(value, str) and value.strip():
+        if _ROLE_TEXT_RE.fullmatch(value):
+            return [value], None
+        return [value], (
+            "is text that does not look like one role name; it is read as one role "
+            "(write a list for several)"
+        )
+    items = value if isinstance(value, list) else []
+    names = [item for item in items if isinstance(item, str) and item.strip()]
+    if isinstance(value, list) and len(names) == len(value):
+        return names, None
+    if names:
+        return names, "holds entries that are no role names; only the names in it count"
+    return [NO_ROLE], (
+        f"is not a list of role names ({type(value).__name__}); nobody gets access by it"
+    )
+
+
+def _normalise_roles(entry: dict, where: str) -> tuple[dict, list[str]]:
+    """`entry` (a declared source or an operator override) with every `required_roles`, its
+    own and those of its access paths, as a list of role names, and one warning for each
+    value that was none. A `required_roles` that is left out stays left out."""
+    warnings: list[str] = []
+
+    def _listed(item: dict, field: str) -> dict:
+        if "required_roles" not in item:
+            return item
+        roles, problem = _read_roles(item["required_roles"])
+        if problem:
+            warnings.append(f"knowledge map: {where}: {field} {problem}")
+        return {**item, "required_roles": roles}
+
+    entry = _listed(entry, "required_roles")
+    access = entry.get("access")
+    if isinstance(access, list):
+        entry = {
+            **entry,
+            "access": [
+                _listed(path, "required_roles of an access path")
+                if isinstance(path, dict) else path
+                for path in access
+            ],
+        }
+    return entry, warnings
 
 
 def _validate_entry(entry: dict, origin: str) -> None:
@@ -460,6 +519,9 @@ def collect_sources(
     out with a warning, and appended to `rejected` (id, origin, message) for
     the lints, instead of stopping the render.
 
+    Every `required_roles` of the result is a list of role names; a value that was
+    written as something else is read as `_read_roles` says, with a warning.
+
     `chat_names` (catalog id -> chat server, chat_server_names): a path that
     names a server by its catalog id is read as naming that chat server, so the
     inventory, the role inheritance and the checks see one name per server;
@@ -468,6 +530,7 @@ def collect_sources(
     entries: dict[str, dict] = {}
     origins: dict[str, str] = {}
     rejection_warnings: list[str] = []
+    role_warnings: list[str] = []
 
     def _reject(source_id: str, origin: str, message: str) -> None:
         rejection_warnings.append(f"knowledge map: {message}")
@@ -478,13 +541,14 @@ def collect_sources(
         for raw in sources or []:
             if not isinstance(raw, dict):
                 raise KnowledgeMapError(f"{origin}: knowledge source must be a mapping")
-            entry = dict(raw)
+            entry, found = _normalise_roles(dict(raw), f"{origin}: source {raw.get('id', '?')!r}")
             try:
                 _validate_entry(entry, origin)
             except InjectionPatternError as exc:
                 _reject(str(entry.get("id", "?")), origin,
                         f"{exc}; the entry is left off the map")
                 continue
+            role_warnings.extend(found)
             source_id = str(entry["id"])
             if source_id in entries:
                 raise KnowledgeMapError(
@@ -638,20 +702,31 @@ def collect_sources(
                     f"{OVERRIDES_REL_PATH}: override for {source_id!r} must "
                     f"not change the id (found {override['id']!r})"
                 )
-            merged = rename_servers(_merge_override(entries[source_id], override), names)
             where = f"{OVERRIDES_REL_PATH}:{source_id}"
+            found = []
+            if "required_roles" in override and override["required_roles"] is None:
+                override = {k: v for k, v in override.items() if k != "required_roles"}
+                found.append(
+                    f"knowledge map: {where}: required_roles has no value; the override "
+                    "does not change the roles"
+                )
+            override, read = _normalise_roles(override, where)
+            merged = rename_servers(_merge_override(entries[source_id], override), names)
             try:
                 _validate_entry(merged, where)
             except InjectionPatternError as exc:
                 # The declared entry stays as it was; only the override goes.
                 _reject(source_id, where, f"{exc}; the override is ignored")
                 continue
+            override_warnings.extend(found + read)
             merged.setdefault("provenance", {})["overridden"] = True
             entries[source_id] = merged
             overridden_fields[source_id] = set(override)
 
     _inherit_inventory_roles(entries, overridden_fields)
-    return entries, rejection_warnings + override_warnings + _collision_warnings(entries)
+    return entries, (
+        rejection_warnings + role_warnings + override_warnings + _collision_warnings(entries)
+    )
 
 
 def _rag_jobs(config_dir: Path) -> tuple[list[dict], dict, str | None]:

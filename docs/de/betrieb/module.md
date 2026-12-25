@@ -681,7 +681,10 @@ einem Add-on wird nicht übernommen und gemeldet.
 Ein Modellname beginnt mit einem Buchstaben oder einer Ziffer und enthält danach nur
 Buchstaben, Ziffern, `.`, `_`, `:`, `/` und `-`, höchstens 128 Zeichen. Ein anderer Name,
 etwa eine Platzhalter-Route mit `*`, bekommt keine Route; das Gateway lehnt jede
-Modulanfrage an ihn mit `route_class_unknown` ab.
+Modulanfrage an ihn mit `route_class_unknown` ab. `all-proxy-models`, `all-team-models` und
+`no-default-models` hat LiteLLM reserviert; sie sind keine Modellnamen: ein Modellbedarf mit
+einem davon wird abgewiesen, und ein Modell der Liste unter einem solchen Namen kommt auf
+keinen Modulschlüssel.
 
 Nach `papaia-ctl start` steht die Klasse in der Routendatei
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` und für die Namen mit Präfix `papaia-` im
@@ -1033,6 +1036,12 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   ein zweiter Name mit derselben Kennung), bleibt er nur für `qdrant-admin` sichtbar. Ein
   Eintrag in `overrides.yaml` hängt allein an der Kennung; er ist zu entfernen, wenn die
   Sammlung darunter ersetzt wird.
+- **Rollen eines Eintrags.** `required_roles` ist eine Liste von Rollennamen, am Eintrag und
+  am Zugriffsweg. Ein einzelner Rollenname als Text gilt als diese eine Rolle. Jeden anderen
+  Wert meldet der Render, am Terminal und unter `warnings` in `knowledge-map/lints.yaml`,
+  und der Eintrag oder Zugriffsweg bleibt beschränkt (`docs/knowledge-map.md`). Das gilt auch
+  für ein `required_roles:` ohne Wert; nur an einem Eintrag in `overrides.yaml` ändert es die
+  Rollen nicht.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
