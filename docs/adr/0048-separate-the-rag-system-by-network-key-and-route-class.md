@@ -179,6 +179,14 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
     host: Keycloak, LiteLLM, LibreChat, papaia-manager, me-web, the edge proxy and the link
     gateway. `doctor rag` fails when one of the four services sits on a network with a
     route, apart from what the operator chose (decision 20, direct port access).
+    *Amended (Fidonis/papaia#868):* the workplace calls the catalog addresses of the
+    profile, which are the two TLS bridges of decision 14, and had no network with them
+    once the bridges left `papaia-net`. It does not become a peer on `papaia-rag-net`,
+    which would open Qdrant and the plain ingester to it as well. While `rag` and `work` run
+    on the host, the override puts `papaia-work-bff`, `qdrant-mcp-tls` and
+    `qdrant-ingest-tls` on an internal network of their own, `<project>-papaia-rag-work`.
+    Its members are exactly these three; both profiles are controller-only, so the network
+    never has to cross a node.
 20. **The ingester reaches its sources through papaia-egress, and only those.** It gets an
     internal network of its own with the proxy (alias `egress-papaia-rag`) and
     `HTTPS_PROXY`; its allow list is rendered from the hosts the job catalog names, plus
