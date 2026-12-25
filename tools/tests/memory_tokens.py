@@ -45,5 +45,8 @@ class Realm:
         return f"{text}.{b64(self.sign(text.encode()))}"
 
     def chat(self, sub: str = "anna-0001", **claims: Any) -> str:
-        return self.token(**{"sub": sub, "azp": "librechat",
-                             "aud": ["mcp-qdrant", "papaia-memory", "account"], **claims})
+        """What stands behind a model request: the sign-in token of the chat, or the token the
+        workplace exchanged for papaia-memory alone."""
+        aud = "papaia-memory" if claims.get("azp") == "papaia-work" else [
+            "mcp-qdrant", "papaia-memory", "account"]
+        return self.token(**{"sub": sub, "azp": "librechat", "aud": aud, **claims})
