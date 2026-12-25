@@ -28,6 +28,10 @@ based on merged pull requests; this file mirrors the published releases.
   from the installation defaults. A person can still switch the web search on in a chat, and
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
+- **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
+  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
+  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
+  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
 - **Entries below a data class ceiling get a new content hash.** With the field
   `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
   changes, at this upgrade and again when a reader that holds the field back is installed or
@@ -109,6 +113,15 @@ based on merged pull requests; this file mirrors the published releases.
   configuration or of Keycloak's database reports where the realm and the records of the core
   differ: unknown names in the realm, missing ones, and objects of an uninstalled add-on whose
   name is held. It deletes nothing ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Tokens exchanged for papaia Studio name the person's groups.** A token that Mein Bereich or
+  the workplace exchanges for `papaia-studio` or `papaia-studio-builder-mcp` carries the claim
+  `groups` with full paths, as a token of the Flow console does, so their lists show what is
+  shared with the person's teams also before a first sign-in to Studio. Tokens for other
+  audiences get no groups from their scope. The level of qualification reaches these tokens as
+  the group `papaia-studio-q<level>` (read by papaia Studio 0.3); the user attribute `ty_qual` is
+  not mapped. The next `papaia-ctl realm sync` adds the mapper to the two scopes and removes
+  nothing an operator set on a client, group or account (`docs/architecture.md`,
+  [#965](https://github.com/Fidonis/papaia/issues/965)).
 - **`addon uninstall` and `addon forget` keep a role a knowledge source names.** A role that a
   knowledge source of another add-on lists is not deleted, and a reference that cannot be read
   keeps the role too ([#903](https://github.com/Fidonis/papaia/issues/903)).
