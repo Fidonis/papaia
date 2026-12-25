@@ -89,6 +89,8 @@ request fails, no tool is called.
 The chat loads a picture an answer names at once, from any address. In an answer to a request
 that held entries the gateway therefore turns a picture into a link: an instruction hidden in
 a web page cannot send what the model knows to its own server by the address of a picture.
+It puts a space between every `!` and `[`, in code too: `vec![1]` still compiles as `vec! [1]`,
+but a pattern such as `(?![a-z])` changes its meaning and has to be read with that in mind.
 
 Not covered: what the person writes herself or a tool returned is part of the conversation
 and may be searched for. That a tool is called at all, and which, can depend on the memory. A
