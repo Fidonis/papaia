@@ -424,7 +424,10 @@ def test_setup_switches_the_profile_and_keeps_the_choice(choice, before, after):
 def test_the_workplace_gets_its_own_key_and_nothing_else(tmp_path):
     memory_profile.ensure_files(tmp_path, ON)
     folder = tmp_path / memory_profile.WORK_DIR
-    assert [p.name for p in folder.iterdir()] == ["key"] and _mode(folder) == 0o700
+    assert [p.name for p in folder.iterdir()] == ["key"]
+    # Another user than the owner opens the key by name; the folder above keeps the host out.
+    assert _mode(folder) == 0o711 and _mode(folder / "key") == 0o644
+    assert _mode(tmp_path / memory_profile.MODULE_DIR) == 0o700
     key = (folder / "key").read_text()
     assert key == (tmp_path / memory_profile.WORK_KEY).read_text()
     assert key != (tmp_path / memory_profile.CHAT_KEY).read_text()
