@@ -76,6 +76,7 @@ from . import (
     common,
     compat,
     envtree,
+    hosted_model,
     keycloak_role_sync,
     paperless_gate,
     render_core,
@@ -186,9 +187,16 @@ CATALOGUE: dict[str, ServiceSpec] = {
         ),
         ServiceSpec(
             "websearch",
-            "LibreChat web search",
-            ("librechat-websearch",),
+            "Web search (SearXNG, Firecrawl)",
+            ("web-search", "librechat-websearch"),
             ("services/searxng", "services/firecrawl", "ai/jinaai"),
+            start_group=2,
+        ),
+        ServiceSpec(
+            "web-search-mcp",
+            "Web search for persons (mcp-websearch)",
+            ("web-search-mcp",),
+            (),
             start_group=2,
         ),
         ServiceSpec(
@@ -298,10 +306,12 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # lists rendered there and joins the egress networks of the add-ons, which run there too,
 # papaia-audit mounts its certificates and secrets from it, me-web reads the rendered
 # registry and catalog from it, the connection registry mounts its certificates and
-# the rendered catalog from it and shares its network with me-web, and papaia-work-bff
-# mounts the catalog, the halt folder, its audit certificate and its azp list from it.
+# the rendered catalog from it and shares its network with me-web, papaia-work-bff
+# mounts the catalog, the halt folder, its audit certificate and its azp list from it, and
+# mcp-websearch the last three.
 CONTROLLER_ONLY = (
-    "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect"
+    "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect",
+    "web-search-mcp",
 )
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
@@ -309,7 +319,8 @@ PROXY_PROFILE = "nginx"
 # The catalogue service of the proxy: the one service that may run on several nodes.
 PROXY_SERVICE = "nginx"
 
-# Placed together: web search is a LibreChat feature and talks to nothing else;
+# Placed together while both run: web search talks to nothing but the chat then (without
+# the chat it is placed freely, and the workplace's server reaches it over the link);
 # papaia-lifecycle reaches Keycloak only over an internal network of that node, and
 # papaia-people reads the directory over the stack network of that node.
 COLOCATED = (("websearch", "librechat"), ("lifecycle", "keycloak"), ("people", "keycloak"))
@@ -325,6 +336,9 @@ CORE_OVERRIDES = (
     "docker-compose.image-mirror.override.yml",
     "docker-compose.litellm-config.override.yml",
     "docker-compose.librechat-config.override.yml",
+    "docker-compose.web-search.override.yml",
+    # The networks of the profile rag (lib/rag_network.py).
+    "docker-compose.rag-net.override.yml",
 )
 
 # Root keys that point at the controller's own directories. On another node they are
@@ -1610,6 +1624,13 @@ def project_node(
         source = config_dir / "overrides" / name
         if source.is_file():
             _copy_path(source, staging / "overrides" / name)
+    # LiteLLM behind papaia-egress while a declared inference host is a route
+    # (lib/hosted_model.py). The override changes both services, so it goes only to the
+    # controller, and only while LiteLLM runs there.
+    if controller and hosted_model.SERVICE in services:
+        source = hosted_model.override_path(config_dir)
+        if source.is_file():
+            _copy_path(source, staging / "overrides" / source.name)
     if "librechat" in services:
         _ship_addon_chat_content(config_dir, staging, node_config_dir(topo, node, config_dir))
 
@@ -1708,6 +1729,25 @@ def require_file_modes(config_dir: Path) -> None:
         )
 
 
+def _require_gateway_behind_exit(config_dir: Path, topo: Topology, profiles: list[str]) -> None:
+    """While LiteLLM is rendered with a route outside the stack, it stays on the controller:
+    the override that puts it behind papaia-egress goes to no other node (project_node). The
+    render refuses such a placement (lib/hosted_model.py); a projection without a render
+    (`node add`, `addon start`, a restore) must not hand the route to another node either."""
+    node = topo.node_of(hosted_model.SERVICE)
+    if (
+        node != topo.controller
+        and hosted_model.SERVICE in active_services(profiles)
+        and hosted_model.override_path(config_dir).is_file()
+    ):
+        raise TopologyError(
+            "LiteLLM is rendered with a model route outside the stack, which needs it on the"
+            f" controller node '{topo.controller}', where papaia-egress runs; this topology"
+            f" places it on node '{node}'. No node bundle was written: move LiteLLM back, or"
+            " remove the route and run 'papaia-ctl render' (docs/model-gateway.md)"
+        )
+
+
 def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundle]:
     """Write every node's bundle and remove the bundles of nodes that are gone.
 
@@ -1722,6 +1762,7 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     seed = envtree.load_seed_tree(repo_root)
     cluster = [p for p in tree.get("", {}).get("COMPOSE_PROFILES", "").split(",") if p]
+    _require_gateway_behind_exit(config_dir, topo, cluster)
     env = validation_env(config_dir, repo_root)
     link_plan = link.plan(topo, cluster, env)
     # The gateway is no service of the core project, so the mirror override leaves it

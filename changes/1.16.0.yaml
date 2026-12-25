@@ -17,6 +17,28 @@ entries:
       is on. Where WORK_INPUT_DATA_CLASS is set, it stays in force for text and files. To
       keep the former behaviour, set WORK_TEXT_DATA_CLASS=professional_secret in
       $PAPAIA_CONFIG_DIR/infra/work/.env and run `papaia-ctl start`.
+  - id: core.catalog-declared-class
+    kind: info
+    title: The platform catalog names the declared class below a data class ceiling
+    explanation: >
+      Operations and events below a confirmed data class ceiling now carry
+      data_class_declared in platform/services.json. It is left out while the profile
+      knowledge-map or an add-on with a papaia-kit before 0.4.0 is installed (Assist, Data,
+      Studio before 0.3.0, Flow before 0.2.0), because such a reader refuses the whole
+      catalog for a field it does not know. The effective class is the same either way.
+      The content hash of an entry below a ceiling changes with the field: a module that
+      bound an approval to that hash asks for it again.
+  - id: core.knowledge-map-role-lists
+    kind: info
+    title: required_roles of a knowledge map entry is a list of role names
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      One role name written as text counts as that one role. The render reports every other
+      value, on the terminal and in knowledge-map/lints.yaml, and keeps the entry or the
+      access path restricted, also where the field is left without a value on a
+      declaration. After the upgrade, correct the values it names in the
+      declaration or in overlay/knowledge-map/overrides.yaml.
   - id: core.chat-web-rag-separation
     kind: info
     title: A new chat with the knowledge base starts without web search
@@ -28,6 +50,18 @@ entries:
       no web search and no scraper from the installation defaults. A person can still switch
       the web search on in a chat. A spec that sets `webSearch: true` or names FirecrawlMCP
       keeps them, and `papaia-ctl doctor rag` reports the combination.
+  - id: core.addon-dropped-roles
+    kind: info
+    title: An add-on upgrade can delete the roles it drops; a restore is followed by a name check
+    explanation: >
+      From this release on, `papaia-ctl addon upgrade` and `addon rollback` list the realm
+      roles the new version no longer declares, with their assignments, and delete them only
+      after confirmation on a terminal or with --delete-roles (-y does not confirm it).
+      Otherwise they stay, as before. Without a terminal these lists, and the one of
+      `addon uninstall`, give numbers of users, groups and containing roles only, and
+      --delete-roles stops before anything changes where the roles cannot be listed.
+      The first realm sync after a restore reports where the
+      add-on names in the realm and in the records of the core differ, and deletes nothing.
   - id: core.person-knowledge-base
     kind: info
     title: Information and erasure requests cover the person's own documents
@@ -51,6 +85,32 @@ entries:
       --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`);
       otherwise start refuses after the upgrade and names the number of networks needed.
       `papaia-ctl doctor network` warns when no block is free.
+  - id: core.web-search-profile
+    kind: info
+    title: Web search is the profile web-search and runs without the chat
+    applies_to:
+      profiles: [librechat-websearch, web-search]
+    explanation: >
+      SearXNG and Firecrawl belong to the profile web-search from this release on; an
+      installation that has web search gets it at the upgrade and keeps web search, with and
+      without the chat. librechat-websearch stays for the chat's tool server and the reranker.
+      Switching the chat off no longer switches web search off while the workplace runs;
+      papaia-ctl setup --no-web-search does. A script or Compose override of your own that
+      names librechat-websearch for SearXNG or Firecrawl names web-search now.
+  - id: core.websearch-workplace
+    kind: info
+    title: Web search for the workplace starts with the upgrade and waits for two approvals
+    applies_to:
+      profiles: [librechat-websearch, web-search]
+    explanation: >
+      An installation with web search also starts mcp-websearch, the web search server for
+      persons of the workplace. Nobody reaches it until an operator confirms the pairing with
+      "papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch
+      --effects=rx" and runs "papaia-ctl start", and a workplace administrator approves the
+      server websearch.web. The search text then leaves the installation to the external
+      search engines. "papaia-ctl settings set work.web_search_default off" keeps web search
+      off in new conversations; under security profile kritis it is off unless set. See
+      docs/web-search.md.
   - id: core.rag-ingest-tls
     kind: info
     title: The ingester's tool server is addressed over TLS
@@ -62,3 +122,39 @@ entries:
       https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
       `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
       platform CA. The chat keeps the plain address.
+  - id: core.rag-networks-distributed
+    kind: info
+    title: A distributed installation gets the networks of the RAG system
+    applies_to:
+      profiles: [rag]
+      topology: [distributed]
+    explanation: >
+      The override with the networks of the profile rag was written but not part of the node
+      bundles of a distributed installation. It is now, so the next `papaia-ctl start`
+      recreates the containers it names with their networks. The services of the profile still
+      reach peers on the controller only (docs/distributed.md, Limits).
+  - id: core.rag-workplace-network
+    kind: info
+    title: The workplace reaches the RAG tool servers; the address pool needs one more block
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      While the profiles rag and work run, the workplace's backend and the two TLS bridges of
+      the RAG system (qdrant-mcp-tls, qdrant-ingest-tls) share a new internal network,
+      <project>-papaia-rag-work, so the workplace can call the addresses the platform catalog
+      names. It opens nothing else of the profile. The network takes one more block of the
+      address pool: where PAPAIA_SUBNET_POOL is set and every block is taken, enlarge the pool
+      BEFORE the upgrade (`papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl stop --clean-up
+      --addons`, `papaia-ctl start`); otherwise start refuses after the upgrade and names the
+      number of networks needed.
+  - id: core.knowledge-map-collection-roles
+    kind: info
+    title: Collection entries of the knowledge map follow the grants of the collection
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      With the profile rag and a papaia-manager that writes platform/rag-collections.json,
+      each entry rag.<collection> carries the data class of the collection and is visible to
+      the realm roles that may read it, beside qdrant-admin. Until then nothing changes, and
+      `papaia-ctl doctor rag` names the missing file. Roles set for an entry in
+      overlay/knowledge-map/overrides.yaml still replace the derived ones.

@@ -132,29 +132,30 @@ jobs:
         # HAProxy; test_link.py took about 150 s in CI), live-images 313 s, live-gateway
         # 263 s, live-network 212 s, unit 269 s. The unit shard grew since: 957 s of tests in
         # CI run 49911171609, which the old limit of 16 minutes cut off, hence 25; 1485 s in
-        # CI run 50552278569, which passed and was cut off at 25 minutes, hence the cap of 30. The nodes
-        # shard took 826 s of tests in CI run 51657443326, which passed and was cut off at 14.
+        # CI run 50552278569, which passed and was cut off at 25 minutes, hence the cap of 30.
+        # Limits of cluster, nodes, chat-modules and lifecycle raised in December 2026: nodes took
+        # 833 s of tests in CI run 51753120557 and was cut off at 14 minutes.
         include:
           - shard: cluster
-            timeout: 16
+            timeout: 25
             subnets: 10.241.0.0/16
             compose: true
             haproxy: false
             gitleaks: false
           - shard: nodes
-            timeout: 20
+            timeout: 25
             subnets: 10.242.0.0/16
             compose: true
             haproxy: false
             gitleaks: false
           - shard: chat-modules
-            timeout: 16
+            timeout: 22
             subnets: 10.243.0.0/16
             compose: true
             haproxy: false
             gitleaks: false
           - shard: lifecycle
-            timeout: 14
+            timeout: 20
             subnets: 10.244.0.0/16
             compose: true
             haproxy: false
@@ -186,6 +187,14 @@ jobs:
           - shard: unit
             timeout: 30
             subnets: 10.249.0.0/16
+            compose: true
+            haproxy: false
+            gitleaks: false
+          # Split off unit, which was cut off at 30 minutes in CI run 51744943827; about
+          # 610 s of tests.
+          - shard: distributed
+            timeout: 22
+            subnets: 10.250.0.0/16
             compose: true
             haproxy: false
             gitleaks: false

@@ -766,6 +766,133 @@ def test_doctor_leaves_the_workplace_out_while_its_profile_is_off(repo_root, con
     assert result.status == doctor.PASS, result.summary
 
 
+# ── further models of the workplace (Fidonis/papaia#926) ───────────────────
+
+# What a gateway can hold besides the two aliases of the workplace.
+FURTHER = (
+    _model("papaia-big", papaia_max_class="professional_secret"),
+    _model("papaia-vectors", mode="embedding"),
+    _model("papaia-ranker", mode="rerank"),
+    _model("papaia-speech", mode="audio_transcription"),
+    _model("papaia-unlisted", discoverable=False),
+)
+
+
+def _naming_workplace(repo_root: Path, config_dir: Path, named: str, **work: str) -> None:
+    """A rendered gateway with the models FURTHER, the workplace on and `named` in its
+    WORK_EXTRA_MODELS."""
+    _install(repo_root, config_dir, _model("checker-model"), *FURTHER,
+             PAPAIA_DEFAULT_MODEL="checker-model",
+             PAPAIA_MODEL_MAX_CLASS="professional_secret")
+    declaration = repo_root / "src" / "infra" / "work" / "exposes.yaml"
+    declaration.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(REAL_REPO / "src" / "infra" / "work" / "exposes.yaml", declaration)
+    hosted._set_root(config_dir, COMPOSE_PROFILES="litellm,work")
+    render_core.render(config_dir, repo_root)
+    env = config_dir / "infra" / "work" / ".env"
+    env.parent.mkdir(parents=True, exist_ok=True)
+    values = {"WORK_EXTRA_MODELS": named, **work}
+    env.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+
+
+def _render_command(config_dir: Path, repo_root: Path) -> int:
+    return cli.main(["--repo-root", str(repo_root), "--config-dir", str(config_dir), "render"])
+
+
+def _written(config_dir: Path) -> tuple[bytes, bytes]:
+    return ((config_dir / render_core.LITELLM_CONFIG).read_bytes(),
+            (config_dir / model_routes.ROUTES_FILE).read_bytes())
+
+
+def test_a_named_chat_model_of_the_gateway_passes(repo_root, config_dir):
+    _naming_workplace(repo_root, config_dir, "papaia-big")
+    render_core.check_extra_models(config_dir, repo_root)
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.PASS, result.summary
+    assert "further_models" not in result.details
+
+
+@pytest.mark.parametrize(
+    ("name", "why"),
+    [
+        ("papaia-gone", "is not a model of the gateway"),
+        ("checker-model", "is not a name the workplace can offer"),
+        ("papaia-Big", "is not a name the workplace can offer"),
+        ("papaia-vectors", "is not a chat model"),
+        ("papaia-ranker", "is not a chat model"),
+        ("papaia-speech", "is not a chat model"),
+        ("papaia-unlisted", "is not a chat model"),
+    ],
+)
+def test_a_name_that_is_no_chat_model_stops_the_render_before_anything_is_written(
+    repo_root, config_dir, capsys, name, why
+):
+    _naming_workplace(repo_root, config_dir, f"papaia-big,{name}")
+    # A change the render would write, had it got that far.
+    hosted._set_root(config_dir, PAPAIA_MODEL_MAX_CLASS="special")
+    before = _written(config_dir)
+    capsys.readouterr()
+
+    assert _render_command(config_dir, repo_root) == 3
+
+    err = capsys.readouterr().err
+    assert "WORK_EXTRA_MODELS" in err and name in err and why in err
+    assert "papaia-big" not in err
+    assert _written(config_dir) == before
+
+
+@pytest.mark.parametrize("profiles", ["litellm", "work"])
+def test_without_the_workplace_or_the_gateway_the_names_are_not_judged(
+    repo_root, config_dir, profiles
+):
+    _naming_workplace(repo_root, config_dir, "papaia-gone")
+    hosted._set_root(config_dir, COMPOSE_PROFILES=profiles)
+    render_core.check_extra_models(config_dir, repo_root)
+
+
+def test_a_render_that_is_no_start_goes_on_and_doctor_names_the_missing_model(
+    repo_root, config_dir
+):
+    # As after the removal of an add-on that brought the model: its removal renders.
+    _naming_workplace(repo_root, config_dir, "papaia-gone")
+    render_core.render(config_dir, repo_root)
+
+    result = _doctor(config_dir, repo_root)
+
+    assert result.status == doctor.WARN
+    assert "'papaia-gone' is not a model of the gateway" in result.summary
+    assert len(result.details["further_models"]) == 1
+
+
+def test_doctor_names_a_model_the_next_start_would_refuse(repo_root, config_dir):
+    # Taken out of the overlay since the last start: the rendered file still holds it, and
+    # `start` refuses before it renders, so the file keeps holding it.
+    _naming_workplace(repo_root, config_dir, "papaia-big")
+    hosted._overlay(config_dir, _model("checker-model"))
+
+    result = _doctor(config_dir, repo_root)
+
+    assert result.status == doctor.WARN, result.summary
+    assert "'papaia-big' is not a model of the gateway" in result.summary
+
+
+def test_doctor_judges_the_rendered_file_where_there_is_no_overlay(repo_root, config_dir):
+    # A node's bundle holds the rendered configuration, not the layers it came from.
+    _naming_workplace(repo_root, config_dir, "papaia-big")
+    shutil.rmtree(config_dir / "overlay")
+
+    result = _doctor(config_dir, repo_root)
+
+    assert result.status == doctor.PASS, result.summary
+
+
+def test_doctor_reports_a_named_model_the_workplaces_own_list_hides(repo_root, config_dir):
+    _naming_workplace(repo_root, config_dir, "papaia-big", WORK_MODELS="papaia-chat")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.WARN
+    assert "WORK_MODELS" in result.summary and "does not name papaia-big" in result.summary
+
+
 def test_the_start_check_warns_about_the_workplace_above_its_routes(
     repo_root, config_dir, monkeypatch, capsys
 ):

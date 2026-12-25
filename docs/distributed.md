@@ -25,7 +25,8 @@ system. Every other node is reached over SSH and holds only what its own service
 | `keycloak` | Keycloak and its database | anywhere |
 | `litellm` | LiteLLM, its database, Prometheus | anywhere |
 | `librechat` | LibreChat, MongoDB, Meilisearch, the vector database, the RAG API | anywhere |
-| `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` |
+| `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` while the chat is on, otherwise anywhere |
+| `web-search-mcp` | `mcp-websearch`, the [web search](web-search.md) server of the workplace | on the controller |
 | `localai` | LocalAI and its model download | on a node with the GPU its image needs |
 | `voice` | the speech engines (STT, TTS, model init) | anywhere; a GPU TTS image on a node with that GPU |
 | `rag` | Qdrant, its MCP server, the ingester, Tika | on the controller |
@@ -36,6 +37,10 @@ Two presets cover the common split into an edge node and an internal node:
 
 - `dmz-split` — Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM at the edge.
 - `dmz-edge` — Nginx Proxy Manager and LiteLLM at the edge; Keycloak stays internal.
+
+**The networks of `rag`.** The override with the networks of the profile
+([rag.md](rag.md#networks)) is part of every node's bundle. It connects the services that
+run on the same node, among them the workplace and the TLS bridges on the controller.
 
 **Public URLs.** The bundled proxy serves every public URL by host name from its node, so each
 URL is a host name without a port (`https://chat.example.org`, `https://auth.example.org`).
@@ -208,6 +213,16 @@ This lists every connection between the nodes. For `dmz-split`:
 | internal | edge | 22/tcp | control channel (SSH, forced command) |
 | internal | edge | 7443/tcp | link: keycloak, litellm, the public auth host |
 | edge | internal | 7443/tcp | link: librechat, and whatever is published (localai, papaia-manager, qdrant) |
+
+While a model route goes to a [declared inference
+host](model-gateway.md#an-inference-host-of-your-own), the list also holds one row per host and
+port, from the controller to the model server (row K-20 of the
+[communication matrix](network.md), through `papaia-egress`). Where the exit reaches such a host
+through the corporate proxy (`PAPAIA_EGRESS_UPSTREAM_PROXY`), the list holds the row from the
+controller to the proxy (K-18), and the row of the model server names the corporate proxy as its
+source. Such a route needs LiteLLM on the controller node, so neither preset allows it. A command that writes the node bundles without rendering (`node add`,
+`addon start`) stops while the rendered route is still there and the topology places LiteLLM on
+another node.
 
 With the profile `me` on as well, the internal node's link to the edge also carries
 `smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.
@@ -428,8 +443,14 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
   installation and a restore.
 - Two services on other nodes that use the same port cannot both be reached from one node, since
   the gateway has one address there. Validation refuses such a placement.
+- The services of the profile `rag` reach peers on the controller only. With LiteLLM or
+  Keycloak on another node, as in the presets, the search server and the ingester cannot reach
+  it.
 - Rolling upgrades are not supported. All nodes move together, and the installation is down for
   the duration.
+- A model server outside the stack is a route only through a [declared inference
+  host](model-gateway.md#an-inference-host-of-your-own) and only while LiteLLM runs on the
+  controller node; the hosted test model is not available.
 
 ## Names
 

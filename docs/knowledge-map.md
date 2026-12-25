@@ -97,15 +97,24 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   becomes an entry `rag.<collection>` beside `rag.qdrant`: its access path names the
   collection (`via: rag`, `collection`), and its freshness names the jobs that refresh it and
   their schedules. The grants and the data class of a collection are kept in Qdrant, which
-  the render does not read: an entry is therefore visible to `qdrant-admin` only and
-  suggests `internal`, until the operator names its roles in `overrides.yaml` and its class
-  in `governance.yaml`. A collection removed from the catalog leaves the map on the next
+  the render does not read. It takes them from a file papaia-manager writes
+  ([The collections file](#the-collections-file)): with a current file the entry carries the
+  class as `data_class`, is visible to `qdrant-admin` and to the roles that may read the
+  collection, and its freshness names the last successful ingest run. Without one an entry
+  is visible to `qdrant-admin` only and says no class, until the operator names its roles in
+  `overrides.yaml`; a missing `data_class` means unknown, never `internal`. Either way the
+  entry only suggests `internal` as governance class; `governance.yaml` decides the
+  `handling` the map serves. A collection removed from the catalog leaves the map on the next
   render; a collection whose id would collide with another entry gets none and a render
   warning. An operator declaration in `sources.yaml` with the same id (papaia-manager saves a
   drafted entry for a collection there) is merged: its texts (system, coverage, topics, example
-  queries, not covered) win, and `access`, `required_roles` and `governance_proposal` stay
-  as the render derives them; a module or add-on declaration with the same id wins with a
-  warning.
+  queries, not covered) win, and `access`, `required_roles`, `data_class` and
+  `governance_proposal` stay as the render derives them; a module or add-on declaration with
+  the same id wins with a warning. Where the access path of that operator entry names another
+  collection than the one now under the id (renamed, replaced, or a second name that gives
+  the same id, such as `kb.sales` beside `kb-sales`), the entry stays visible to
+  `qdrant-admin` only and says no class. An override of `overrides.yaml` is tied to the id
+  alone: remove it when the collection under the id is replaced.
 - **Inventory** — every MCP server in the merged LibreChat configuration
   becomes an entry of kind `mcp`, every agent file in `LIBRECHAT_AGENTS_DIR`
   and every agent an add-on ships one of kind `agent`. Two servers or agents
@@ -161,6 +170,61 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   key-wise, scalars and lists are replaced wholesale. They cannot create
   entries; an override for an entry that no longer exists is ignored with a
   render warning.
+
+### The collections file
+
+`$PAPAIA_CONFIG_DIR/platform/rag-collections.json` is the contract between papaia-manager,
+which writes it, and the render and `doctor rag`, which read it. A manager release that
+writes it does so shortly after its start, then once an hour, and after a change of a
+collection's grants or data class on its Collections page. The render records what it took
+from the file in `knowledge-map/lints.yaml` (`rag_collections`: the state of the file and,
+per collection, class, roles and last run). While the map server runs, the manager queues a
+render when classes, roles or the day of a last run differ from that record; a stopped map
+is not started, and a render that did not bring the record up to date is tried again after a
+day at the earliest. Without the record it queues none. When it cannot write the file after
+a change, it deletes the file, so that the map drops the roles taken from it. A later run of
+the same day reaches the map with its next render (`setup`, `start`, `addon`), so an entry
+may name an earlier run of that day. While the ingester cannot be asked, the manager keeps
+the run times it knows.
+
+```json
+{
+  "format": "papaia.rag-collections/1",
+  "generated_at": "2026-12-24T10:00:00Z",
+  "collections": [
+    {
+      "collection": "contracts",
+      "data_class": "confidential",
+      "read_roles": [
+        "legal"
+      ],
+      "last_success_at": "2026-12-24T02:00:12Z"
+    },
+    {
+      "collection": "handbook",
+      "data_class": "internal",
+      "read_roles": [],
+      "last_success_at": null
+    }
+  ]
+}
+```
+
+| Field | |
+|---|---|
+| `format` | `papaia.rag-collections/1` |
+| `generated_at` | when the file was written (RFC 3339 with a time zone); older than 7 days, the file does not count |
+| `collections[].collection` | the name of the collection in Qdrant |
+| `collections[].data_class` | the class on the platform's scale, `public` to `professional_secret` |
+| `collections[].read_roles` | the realm roles with a read or write grant; the map cannot express a grant to a group or a person, so it is left out |
+| `collections[].last_success_at` | the end of the last successful ingest run of a job that fills the collection, or `null` |
+
+The manager lists the collections of the integrated Qdrant that a job of the ingest catalog
+fills; a name that a job also writes to another connection is left out, because the render
+groups the jobs by the name alone. A file the render cannot trust as a whole counts as none: another format, a class
+outside the scale, a group or a person among the roles, a collection listed twice, a time in
+the future or broken JSON. The render warns and `doctor rag` says so; a missing file is
+named by `doctor rag` without a warning.
 
 ### Entry kinds and access paths
 
@@ -244,6 +308,14 @@ entry does not exist in any response, because the existence of a source can
 itself be sensitive. Sources whose existence is common knowledge can declare
 `on_denied: acknowledge` to surface as an explicit "exists, requires role X"
 stub instead of a confusing miss.
+
+`required_roles` is a list of role names, on an entry and on an access path, in a
+declaration and in `overrides.yaml`. One role name written as text counts as that one role.
+The render reports every other value, on the terminal and under `warnings` in `lints.yaml`,
+and the entry or path stays restricted: a list keeps the role names it holds, any other
+text is read as one role, and a value without a role name gives nobody access; a
+`required_roles:` left without a value is such a value. The one exception: left without a
+value on an entry of `overrides.yaml`, it changes no roles.
 
 Inventoried entries inherit visibility from what they reach, so a hidden
 source cannot leak through them: a server entry that is an access path of

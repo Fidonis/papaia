@@ -611,6 +611,62 @@ def test_a_module_key_for_a_name_that_is_no_model_name_is_refused(config_dir, tm
         model_gateway.ensure_module_key(config_dir, REAL_REPO, "flow", [name], FakeLiteLLM())
 
 
+# The names LiteLLM reserves (its SpecialModelNames).
+RESERVED_NAMES = ["all-proxy-models", "all-team-models", "no-default-models"]
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_a_need_of_a_reserved_name_is_refused(name):
+    manifest = _manifest(_need("papaia-chat"), _need(name))
+    for read in (model_gateway.module_aliases, model_gateway.module_need_classes):
+        with pytest.raises(model_gateway.ModelGatewayError, match="model name"):
+            read(manifest)
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_no_module_key_is_made_with_a_reserved_name(config_dir, tmp_path, name):
+    _key_config(config_dir, tmp_path)
+    gateway = FakeLiteLLM()
+    with pytest.raises(model_gateway.ModelGatewayError, match="model name"):
+        model_gateway.ensure_module_key(
+            config_dir, REAL_REPO, "flow", ["papaia-chat", name], gateway
+        )
+    assert gateway.calls == []
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_sync_leaves_a_module_with_a_reserved_name_without_a_key(
+    repo_root, config_dir, tmp_path, monkeypatch, name
+):
+    _setup(repo_root, config_dir)
+    _set_root(config_dir, COMPOSE_PROFILES="litellm")
+    module = _write_module(tmp_path, [_need("papaia-chat")])
+    deployed = deployment.load(config_dir)
+    deployed["addons"] = [{"name": "flow", "path": str(module), "active": True}]
+    deployment.save(config_dir, deployed)
+    env = config_dir / "addons" / "flow" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("X=1\n", encoding="utf-8")
+    gateway = FakeLiteLLM()
+    model_gateway.sync(config_dir, repo_root, gateway)
+    assert model_gateway.KEY_VAR in common.parse_env_file(env)
+    manifest = yaml.safe_load((module / "papaia-app.yaml").read_text(encoding="utf-8"))
+    manifest["exposes"][0]["models"]["needs"].append(_need(name))
+    (module / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: gateway)
+    monkeypatch.setattr(model_gateway, "wait_ready", lambda *a, **k: None)
+    args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(repo_root), timeout=1)
+    from lib import cli
+
+    # Exit 0 and no restart line: `start` has nothing left to check for this add-on.
+    assert model_gateway.sync(config_dir, repo_root, gateway) == ([], [])
+    assert cli.cmd_model_keys_sync(args) == 0
+    assert gateway.keys == {}
+    assert model_gateway.KEY_VAR not in common.parse_env_file(env)
+    (revoked,) = [r for r in _audit(config_dir) if r["event"] == "model_key_revoked"]
+    assert revoked["detail"]["reason"] == "model_need_refused"
+
+
 def test_a_valid_key_is_kept(config_dir, tmp_path):
     _key_config(config_dir, tmp_path)
     gateway = FakeLiteLLM()
