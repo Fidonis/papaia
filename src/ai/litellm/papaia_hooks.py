@@ -831,56 +831,22 @@ async def _pieces(held):
 # The chat loads a picture an answer names at once, from any address: an instruction hidden in
 # a page can have what the model knows written into that address. In an answer that knew the
 # memory a picture becomes a link, which loads nothing until somebody follows it.
-_PICTURE_MAX = 400
 
 
 class _Pictures:
-    """Takes a text in pieces and gives it back with a space inside every "![...](" and
-    "![...][". What the brackets of a program hold (vec![1, 2]) is left as it is."""
+    """Takes a text in pieces and gives it back with a space inside every "![". None is left:
+    the short form "![name]" is a picture too, once "[name]: address" stands anywhere in the
+    same text, which may be later than what has been sent already. Source code stays valid
+    (vec![1] becomes vec! [1])."""
 
     def __init__(self):
         self._rest = ""
 
     def feed(self, text, end=False):
-        text, out = self._rest + text, []
-        self._rest = ""
-        while text:
-            at = text.find("!")
-            if at < 0:
-                out.append(text)
-                break
-            out.append(text[:at])
-            text = text[at:]
-            if len(text) == 1 and not end:
-                self._rest = text
-                break
-            if text[1:2] != "[":
-                out.append("!")
-                text = text[1:]
-                continue
-            known = self._picture(text, end)
-            if known is None:
-                self._rest = text
-                break
-            out.append("! [" if known else "![")
-            text = text[2:]
-        return "".join(out)
-
-    @staticmethod
-    def _picture(text, end):
-        """Whether `text` starts a picture; None while that cannot be told yet."""
-        depth, at = 0, 1
-        while at < min(len(text), _PICTURE_MAX):
-            if text[at] == "\\":
-                at += 1
-            elif text[at] == "[":
-                depth += 1
-            elif text[at] == "]":
-                depth -= 1
-                if depth == 0:
-                    return text[at + 1] in "([" if at + 1 < len(text) else (False if end else None)
-            at += 1
-        return True if len(text) >= _PICTURE_MAX else (False if end else None)
+        text, self._rest = self._rest + text, ""
+        if text.endswith("!") and not end:
+            text, self._rest = text[:-1], "!"
+        return text.replace("![", "! [")
 
 
 def _no_pictures(message):

@@ -753,8 +753,12 @@ def test_held_requests_end(hooks, guarded):
     ("![a [b] c](u)", "! [a [b] c](u)"), ("![x][1]\n[1]: https://e.example", "! [x][1]\n[1]: "
                                          "https://e.example"),
     ("![](u)", "! [](u)"), (r"![a\](u)](v)", r"! [a\](u)](v)"),
-    ("let v = vec![1, 2]; assert![x] !", "let v = vec![1, 2]; assert![x] !"),
-    ("Hi! [link](u) !! ok", "Hi! [link](u) !! ok"), ("open ![never", "open ![never"),
+    # Without brackets after them these are pictures once the address is named somewhere.
+    ("Done ![x]\n\n[x]: https://e.example/?d=Linz",
+     "Done ! [x]\n\n[x]: https://e.example/?d=Linz"),
+    ("![x][]\n[x]: u", "! [x][]\n[x]: u"),
+    ("let v = vec![1, 2]; assert![x] !", "let v = vec! [1, 2]; assert! [x] !"),
+    ("Hi! [link](u) !! ok", "Hi! [link](u) !! ok"), ("open ![never", "open ! [never"),
     ("![" + "a" * 500 + "](u)", "! [" + "a" * 500 + "](u)"),
 ])
 def test_a_picture_becomes_a_link_however_it_is_cut(hooks, text, expected):
