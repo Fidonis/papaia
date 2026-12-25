@@ -309,6 +309,14 @@ itself be sensitive. Sources whose existence is common knowledge can declare
 `on_denied: acknowledge` to surface as an explicit "exists, requires role X"
 stub instead of a confusing miss.
 
+`required_roles` is a list of role names, on an entry and on an access path, in a
+declaration and in `overrides.yaml`. One role name written as text counts as that one role.
+The render reports every other value, on the terminal and under `warnings` in `lints.yaml`,
+and the entry or path stays restricted: a list keeps the role names it holds, any other
+text is read as one role, and a value without a role name gives nobody access; a
+`required_roles:` left without a value is such a value. The one exception: left without a
+value on an entry of `overrides.yaml`, it changes no roles.
+
 Inventoried entries inherit visibility from what they reach, so a hidden
 source cannot leak through them: a server entry that is an access path of
 declared sources gets the union of the roles that may use those paths — a

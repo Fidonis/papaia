@@ -28,6 +28,10 @@ based on merged pull requests; this file mirrors the published releases.
   from the installation defaults. A person can still switch the web search on in a chat, and
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
+- **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
+  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
+  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
+  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
 - **Entries below a data class ceiling get a new content hash.** With the field
   `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
   changes, at this upgrade and again when a reader that holds the field back is installed or
@@ -63,6 +67,14 @@ based on merged pull requests; this file mirrors the published releases.
   workplace. Nobody reaches it before the pairing `papaia-work -> mcp-websearch` is confirmed
   (`papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx`)
   and a workplace administrator approves the server.
+- **The manager's API is addressed over TLS.** The platform catalog names the upload operation
+  `rag.uploads` as `https://manager-tls:8443`, a TLS bridge that runs with the profile
+  `manager` (certificate of the platform PKI, issued by `papaia-ctl start`). A counted pairing
+  with `papaia-manager-api` puts the bridge on the calling add-on's network instead of
+  `papaia-manager`: an add-on that has `http://papaia-manager:8000` written down takes the
+  address from the catalog and trusts the platform CA. With `PAPAIA_PKI_MODE=external` supply
+  the certificate below `pki/external/core/manager-tls/` before the upgrade
+  ([#952](https://github.com/Fidonis/papaia/issues/952)).
 
 ### Added
 
@@ -100,9 +112,13 @@ based on merged pull requests; this file mirrors the published releases.
   carry an `input` that has a JSON form. Another widget is left out of the catalog with a
   warning, so an add-on that is already installed keeps running; `addon check` names it, and
   `addon install` of a new version and `addon upgrade` refuse it. A module that reads the
-  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
-  `knowledge-map` is on, whose server is such a module, no widget is rendered
-  ([#938](https://github.com/Fidonis/papaia/issues/938)).
+  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while such a
+  module is installed, no widget is rendered and the render warns with its name. That is the
+  profile `knowledge-map`, or an active add-on out of Assist, Data, Studio before 0.3.0 and
+  Flow before 0.2.0. An entry with widgets gets a new content hash when such a module is
+  installed or removed, and a module that bound an approval to that hash asks for it again
+  ([#938](https://github.com/Fidonis/papaia/issues/938),
+  [#966](https://github.com/Fidonis/papaia/issues/966)).
 - **Roles a new version of an add-on drops can be deleted.** `papaia-ctl addon upgrade` and
   `addon rollback` list a realm role the version they switch to no longer declares, with the
   users and groups that hold it, and delete it once that version runs, only after confirmation
@@ -117,6 +133,15 @@ based on merged pull requests; this file mirrors the published releases.
   configuration or of Keycloak's database reports where the realm and the records of the core
   differ: unknown names in the realm, missing ones, and objects of an uninstalled add-on whose
   name is held. It deletes nothing ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Tokens exchanged for papaia Studio name the person's groups.** A token that Mein Bereich or
+  the workplace exchanges for `papaia-studio` or `papaia-studio-builder-mcp` carries the claim
+  `groups` with full paths, as a token of the Flow console does, so their lists show what is
+  shared with the person's teams also before a first sign-in to Studio. Tokens for other
+  audiences get no groups from their scope. The level of qualification reaches these tokens as
+  the group `papaia-studio-q<level>` (read by papaia Studio 0.3); the user attribute `ty_qual` is
+  not mapped. The next `papaia-ctl realm sync` adds the mapper to the two scopes and removes
+  nothing an operator set on a client, group or account (`docs/architecture.md`,
+  [#965](https://github.com/Fidonis/papaia/issues/965)).
 - **`addon uninstall` and `addon forget` keep a role a knowledge source names.** A role that a
   knowledge source of another add-on lists is not deleted, and a reference that cannot be read
   keeps the role too ([#903](https://github.com/Fidonis/papaia/issues/903)).
@@ -173,6 +198,11 @@ based on merged pull requests; this file mirrors the published releases.
   appearance a person chose in the frame of the console were never stored. It is a write pairing
   and is approved like any other; the bill of materials of a suite does not list it yet
   ([#933](https://github.com/Fidonis/papaia/issues/933)).
+- **Input checks for role lists and model names.** `required_roles` of a knowledge map entry is
+  a list of role names: one name written as text counts as that role, and the render reports
+  every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
+  cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
+  reserves; an add-on with such a need does not start and holds no module key.
 
 ## [1.15.0] - 2026-12-24
 
