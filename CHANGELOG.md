@@ -148,6 +148,12 @@ based on merged pull requests; this file mirrors the published releases.
   appearance a person chose in the frame of the console were never stored. It is a write pairing
   and is approved like any other; the bill of materials of a suite does not list it yet
   ([#933](https://github.com/Fidonis/papaia/issues/933)).
+- **New personal collections record the model that made their vectors.** They recorded the alias
+  `papaia-embed`; after a change of `PAPAIA_DEFAULT_EMBED_MODEL` to a model with the same vector
+  size, vectors of two models would have ended up in one collection unnoticed. The search server
+  now gets the name of the model behind the alias. Collections that record `papaia-embed` keep
+  it, and so does an installation that raised only the route of `papaia-embed` to `personal`
+  ([#984](https://github.com/Fidonis/papaia/issues/984)).
 
 ## [1.15.0] - 2026-12-24
 

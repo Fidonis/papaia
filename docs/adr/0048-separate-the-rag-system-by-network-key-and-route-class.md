@@ -60,7 +60,11 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
    its module key declares for that alias follows the pinned release: `internal` while the
    pinned release sends no class header, at least `personal` from 0.7.0 on, so that `start`
    names a route below `personal`. The core never raises the class of the route itself; the
-   operator decides whether the model may receive personal data (ADR 0031).
+   operator decides whether the model may receive personal data (ADR 0031). From 1.16.0 on the
+   core names the model behind the alias instead, where one embedding route has the same
+   deployments and takes the class of the alias up to `personal`: a collection records the name
+   it was embedded with, and behind an alias another model of the same vector size would go
+   unnoticed (Fidonis/papaia#984). Collections that record the alias keep it.
 9. **Internal signing keys.** Both servers get the internal address of the identity
    provider's signing keys (`OIDC_JWKS_URL` of the root `.env`), cleared for an external
    provider. The issuer is still checked against the public URL.
