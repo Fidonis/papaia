@@ -384,6 +384,9 @@ ATTACHABLE_SERVICES = {
     # (compat.NEVER_ATTACHABLE): its network holds the manager and the gate only.
     "papaia-docker-gate": ["manager"],
     "papaia-manager": ["manager"],
+    # The TLS bridge in front of the manager's API (Fidonis/papaia#952); the core joins it
+    # to the network of an add-on whose client is paired with papaia-manager-api. Additive.
+    "manager-tls": ["manager"],
     # The single exit (always on). An add-on reaches it through `networks.egress`,
     # which joins it to the add-on's egress network; see lib/egress.py.
     "papaia-egress": ["egress"],

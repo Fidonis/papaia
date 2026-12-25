@@ -124,6 +124,31 @@ entries:
       https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
       `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
       platform CA. The chat keeps the plain address.
+  - id: core.rag-networks-distributed
+    kind: info
+    title: A distributed installation gets the networks of the RAG system
+    applies_to:
+      profiles: [rag]
+      topology: [distributed]
+    explanation: >
+      The override with the networks of the profile rag was written but not part of the node
+      bundles of a distributed installation. It is now, so the next `papaia-ctl start`
+      recreates the containers it names with their networks. The services of the profile still
+      reach peers on the controller only (docs/distributed.md, Limits).
+  - id: core.rag-workplace-network
+    kind: info
+    title: The workplace reaches the RAG tool servers; the address pool needs one more block
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      While the profiles rag and work run, the workplace's backend and the two TLS bridges of
+      the RAG system (qdrant-mcp-tls, qdrant-ingest-tls) share a new internal network,
+      <project>-papaia-rag-work, so the workplace can call the addresses the platform catalog
+      names. It opens nothing else of the profile. The network takes one more block of the
+      address pool: where PAPAIA_SUBNET_POOL is set and every block is taken, enlarge the pool
+      BEFORE the upgrade (`papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl stop --clean-up
+      --addons`, `papaia-ctl start`); otherwise start refuses after the upgrade and names the
+      number of networks needed.
   - id: core.knowledge-map-collection-roles
     kind: info
     title: Collection entries of the knowledge map follow the grants of the collection
@@ -135,3 +160,17 @@ entries:
       the realm roles that may read it, beside qdrant-admin. Until then nothing changes, and
       `papaia-ctl doctor rag` names the missing file. Roles set for an entry in
       overlay/knowledge-map/overrides.yaml still replace the derived ones.
+  - id: core.manager-api-tls
+    kind: info
+    title: The manager's API is addressed over TLS
+    applies_to:
+      profiles: [manager]
+    explanation: >
+      With the profile manager one more container runs, manager-tls, a TLS bridge in
+      front of the manager. The platform catalog names the upload operation rag.uploads as
+      https://manager-tls:8443 (certificate of the platform PKI, issued by
+      `papaia-ctl start`). A counted pairing with papaia-manager-api puts the bridge on the
+      calling add-on's network instead of the manager: an add-on that has
+      http://papaia-manager:8000 written down takes the address from the catalog and trusts
+      the platform CA. With PAPAIA_PKI_MODE=external, put the certificate below
+      pki/external/core/manager-tls/ before the upgrade.

@@ -10,7 +10,11 @@ this host:
   `papaia-rag-net` while their own profile runs on this host: the identity provider (the
   signing keys, the ingester's token for the registry), the model gateway (embeddings,
   reranking), the chat, papaia-manager, Mein Bereich, the edge (Qdrant's dashboard) and the
-  link gateway of a distributed installation. Nothing else reaches the profile.
+  link gateway of a distributed installation. No other service joins that network.
+- **The workplace.** It calls the catalog addresses of the profile, which are the two TLS
+  bridges, and nothing else of it. While `rag` and `work` run on this host, `papaia-work-bff`,
+  `qdrant-mcp-tls` and `qdrant-ingest-tls` share an internal network of their own,
+  `<project>-papaia-rag-work`; the workplace does not join `papaia-rag-net`.
 - **The ingester's way out.** The ingester alone reads remote sources. It gets an internal
   network of its own, `<project>-papaia-rag-egress`, shared with papaia-egress only (alias
   `egress-papaia-rag`), and `HTTPS_PROXY` pointing there. The proxy lets it reach the hosts
@@ -59,6 +63,10 @@ SEARCH = "qdrant-mcp"
 QDRANT = "qdrant"
 TIKA = "qdrant-ingest-tika"
 EXTRACT_NETWORK = "papaia-rag-extract-net"
+# The workplace and what it may dial of the profile: the addresses the catalog names.
+WORKPLACE = "papaia-work-bff"
+WORKPLACE_PROFILE = "work"
+BRIDGES = ("qdrant-mcp-tls", "qdrant-ingest-tls")
 OVERRIDE = "docker-compose.rag-net.override.yml"
 CATALOG_JOBS = Path("ai") / "rag" / "catalog" / "jobs.yaml"
 RAG_ENV = Path("ai") / "rag" / ".env"
@@ -118,6 +126,10 @@ def egress_network(env: dict[str, str]) -> str:
 
 def connect_network(env: dict[str, str]) -> str:
     return f"{project(env)}-{SOURCE}-connect"
+
+
+def workplace_network(env: dict[str, str]) -> str:
+    return f"{project(env)}-{SOURCE}-work"
 
 
 def _host_profiles(env: dict[str, str]) -> set[str]:
@@ -379,6 +391,12 @@ def override(config_dir: Path, *, connect: bool | None = None) -> dict | None:
         # The search server reranks only through a route its module key holds (ADR 0048
         # decision 21); the render of the gateway has written the routes before this.
         services.setdefault(SEARCH, {})["environment"] = {"RERANK_MODEL": reranker}
+    if WORKPLACE_PROFILE in host:
+        work_net = workplace_network(env)
+        networks[work_net] = {"name": work_net, "internal": True}
+        services[WORKPLACE] = {"networks": {work_net: {}}}
+        for bridge in BRIDGES:
+            services[bridge] = {"networks": {NETWORK: {}, work_net: {}}}
     if connect if connect is not None else _connect_wired(env):
         net = connect_network(env)
         networks[net] = {"name": net, "internal": True}

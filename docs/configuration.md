@@ -427,7 +427,7 @@ Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
 
 | Variable | Purpose |
 |---|---|
-| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. Single-host installations only |
+| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. In a distributed installation only while LiteLLM runs on the controller node |
 
 ## Hosted test model variable
 

@@ -324,7 +324,10 @@ def _restart_for_new_keys(
             restart[node].append(target)
     if not restart:
         return problems
-    topology.project(cluster.config_dir, cluster.repo_root, cluster.topology)
+    try:
+        topology.project(cluster.config_dir, cluster.repo_root, cluster.topology)
+    except topology.TopologyError as exc:
+        return [*problems, f"the node bundles were not written again: {exc}"]
     push(cluster, list(restart))
     for node, targets in restart.items():
         core = [t for t in targets if not t.startswith("addon:")]

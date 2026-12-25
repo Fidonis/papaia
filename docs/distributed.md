@@ -38,6 +38,10 @@ Two presets cover the common split into an edge node and an internal node:
 - `dmz-split` — Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM at the edge.
 - `dmz-edge` — Nginx Proxy Manager and LiteLLM at the edge; Keycloak stays internal.
 
+**The networks of `rag`.** The override with the networks of the profile
+([rag.md](rag.md#networks)) is part of every node's bundle. It connects the services that
+run on the same node, among them the workplace and the TLS bridges on the controller.
+
 **Public URLs.** The bundled proxy serves every public URL by host name from its node, so each
 URL is a host name without a port (`https://chat.example.org`, `https://auth.example.org`).
 With [several proxies](#several-proxies), each URL is served by exactly one of them.
@@ -210,6 +214,16 @@ This lists every connection between the nodes. For `dmz-split`:
 | internal | edge | 7443/tcp | link: keycloak, litellm, the public auth host |
 | edge | internal | 7443/tcp | link: librechat, and whatever is published (localai, papaia-manager, qdrant) |
 
+While a model route goes to a [declared inference
+host](model-gateway.md#an-inference-host-of-your-own), the list also holds one row per host and
+port, from the controller to the model server (row K-20 of the
+[communication matrix](network.md), through `papaia-egress`). Where the exit reaches such a host
+through the corporate proxy (`PAPAIA_EGRESS_UPSTREAM_PROXY`), the list holds the row from the
+controller to the proxy (K-18), and the row of the model server names the corporate proxy as its
+source. Such a route needs LiteLLM on the controller node, so neither preset allows it. A command that writes the node bundles without rendering (`node add`,
+`addon start`) stops while the rendered route is still there and the topology places LiteLLM on
+another node.
+
 With the profile `me` on as well, the internal node's link to the edge also carries
 `smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.
 
@@ -362,8 +376,8 @@ in that node's bundle, and `start --addons`, `addon start` and `addon stop` run 
 
 A pairing can bring a core server onto an add-on's network as well: the TLS bridges
 `qdrant-mcp-tls` and `qdrant-ingest-tls` of the profile `rag` for `flow-engine -> mcp-qdrant`
-and `flow-engine -> mcp-qdrant-ingest`, papaia-manager for a pairing with
-`papaia-manager-api`. All run on the controller (their profiles are
+and `flow-engine -> mcp-qdrant-ingest`, the manager's TLS bridge `manager-tls` for a
+pairing with `papaia-manager-api`. All run on the controller (their profiles are
 controller-only), so the add-on that uses them belongs on the controller, which is where it goes
 without `--node`. On another node the render leaves the server off the add-on's network and
 warns with the pairing; the link gateway carries no route for an add-on. Mein Bereich (`me`)
@@ -445,8 +459,14 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
   installation and a restore.
 - Two services on other nodes that use the same port cannot both be reached from one node, since
   the gateway has one address there. Validation refuses such a placement.
+- The services of the profile `rag` reach peers on the controller only. With LiteLLM or
+  Keycloak on another node, as in the presets, the search server and the ingester cannot reach
+  it.
 - Rolling upgrades are not supported. All nodes move together, and the installation is down for
   the duration.
+- A model server outside the stack is a route only through a [declared inference
+  host](model-gateway.md#an-inference-host-of-your-own) and only while LiteLLM runs on the
+  controller node; the hosted test model is not available.
 
 ## Names
 

@@ -888,6 +888,16 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   vier Dienste in einem Netz mit Weg nach außen hängt. Ausnahmen, mit Warnung: direkter
   Portzugriff (`no_proxy`) für Qdrant und Ingester, ein externer Anmeldedienst für Suchserver
   und Ingester.
+- **Weg vom Arbeitsplatz.** Sind `rag` und `work` an, legt der Override das interne Netz
+  `<project>-papaia-rag-work` an. Darin liegen nur `papaia-work-bff`, `qdrant-mcp-tls` und
+  `qdrant-ingest-tls`: Der Arbeitsplatz ruft die Adressen aus dem Katalog
+  (`https://qdrant-mcp-tls:8443/mcp`, `https://qdrant-ingest-tls:8443/mcp`) mit dem Token der
+  Person und prüft das Zertifikat gegen die Plattform-CA. Er tritt `papaia-rag-net` nicht bei;
+  über das neue Netz sind weder Qdrant noch der unverschlüsselte Port des Ingesters offen. Über die Brücke
+  des Ingesters antworten auch dessen REST-API (`/v1`, mit eigenem festen Token, das der
+  Arbeitsplatz nicht hat) und `/health`. `papaia-ctl doctor rag` nennt den Weg und warnt,
+  solange ein Teil nicht in dem Netz hängt. Mit Adresspool belegt das Netz einen Block
+  zusätzlich ([Netze](netz.md)).
 - **Quellen des Ingesters nur über papaia-egress.** Der Ingester erreicht seine Quellen allein
   über den Ausgang `papaia-egress` (Quelle `papaia-rag`). Erlaubt sind die Hosts, die der
   Einlese-Katalog nennt (bei SFTP, SMB, FTP und IMAP Host und Port der Quelle: 22, 445, 21,
@@ -1091,10 +1101,18 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Realm-Abgleich leer, danach mit den bestätigten Kopplungen (`flow-engine` mit `w` ergibt
   `write`). Kopplungen mit der Zielgruppe wirken erst mit dem Kit-Release, das sie im
   Namensregister führt (Fidonis/papaia-kit#120); bis dahin lehnt der Realm-Abgleich sie ab.
-  Gilt eine Kopplung, tritt `papaia-manager` dem Netz des Add-ons bei. Zusätzlich gibt eine
-  Verwalterin den Client je Job im Manager frei. Die Adresse ist `http`; wer Token nur über
-  TLS sendet, braucht dafür noch eine TLS-Adresse. Startet ein Befehl im Manager den
-  Realm-Abgleich, tritt der Manager dem Netz erst beim nächsten `papaia-ctl start` bei.
+  Der Katalog nennt `https://manager-tls:8443`: Der Manager hat keinen TLS-Port,
+  darum läuft mit dem Profil `manager` die TLS-Brücke `manager-tls` davor (HAProxy,
+  Zertifikat der Plattform-PKI, Fidonis/papaia#952). Sie liegt wie der Manager im Kernnetz
+  und reicht den ganzen Port durch; die Seiten des Managers verlangen dort dieselbe
+  Anmeldung wie sonst. Gilt eine Kopplung, tritt die Brücke dem Netz des Add-ons bei (bei
+  Flow `papaia-flow-p-link`), der Manager selbst nicht mehr. Ein Add-on, das bisher
+  `http://papaia-manager:8000` fest eingetragen hat, nimmt die Adresse aus dem Katalog.
+  Zusätzlich gibt eine Verwalterin den Client je Job im Manager frei. Nach
+  `papaia-ctl pki renew` die Brücke neu starten, sie liest ihr Zertifikat nur beim Start;
+  mit `PAPAIA_PKI_MODE=external` liegt das Zertifikat unter
+  `pki/external/core/manager-tls/`. Startet ein Befehl im Manager den
+  Realm-Abgleich, tritt die Brücke dem Netz erst beim nächsten `papaia-ctl start` bei.
 - **Kein Startseiten-Widget.** Ein Widget mit den Sammlungen der Person (Fidonis/papaia#869)
   ist noch nicht deklariert: Der Katalog des Kerns übernimmt Widgets, der Arbeitsplatz zeigt
   sie aber noch nicht an (Fidonis/papaia-work#34), und keine Operation der Suche listet die
