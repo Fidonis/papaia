@@ -40,6 +40,7 @@ from psycopg import sql
 
 from papaia_memory import delivery
 from papaia_memory.auth import Forbidden, KeySet, Request, Tokens, Unauthenticated
+from papaia_memory.journal import Journal, JournalError, Keeper
 from papaia_memory.judge import Judge, Unavailable, http_model
 from papaia_memory.service import Call, Memory, Problem, Rejected
 from papaia_memory.settings import SettingsFile
@@ -179,6 +180,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     memory: Memory
     shared: Shared
     learner: Learner
+    keeper: Keeper | None = None
     unread = False
 
     def setup(self) -> None:
@@ -291,7 +293,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             or "Transfer-Encoding" in self.headers
         if self.command == "GET" and self.path == "/healthz":
             self.close_connection = self.close_connection or self.unread
-            self._send(200, {"status": "ok"})
+            # Erasures that wait for the backup target are named here, and in the log.
+            journal = {"journal": self.keeper.fault or "ok", "journal_pending":
+                       self.keeper.waiting} if self.keeper else {}
+            self._send(200, {"status": "ok", **journal})
             return
         try:
             status, document, name = self._answer(correlation)
@@ -404,18 +409,25 @@ def serve() -> None:
     ask = http_model(gateway, lambda: key_file.read_text(encoding="utf-8").strip(), alias) \
         if gateway else None
     judge = Judge(ask)
+    stop = threading.Event()
+    journal = Journal.from_env()
+    if journal is not None:
+        # Before the first request: a restored store holds what was erased since.
+        keeper = Handler.keeper = Keeper(journal, lambda: connect("memory_audit"), log)
+        with connect("memory_audit") as connection:
+            keeper.step(connection)
+        threading.Thread(target=keeper.run, args=(stop,), daemon=True).start()
     people = Pool(lambda: connect("memory_person"))
     Handler.tokens = Tokens(env["OIDC_ISSUER"], KeySet(lambda: _realm(keys)),
                             secret("memory_gateway_key"))
     Handler.memory = Memory(people, settings, groups,
-                            Membership(lambda token: _realm(userinfo, token)), judge)
+                            Membership(lambda token: _realm(userinfo, token)), judge, journal)
     Handler.shared = Shared(people, Pool(lambda: connect("memory_editor"), 4), settings, groups,
-                            judge)
+                            judge, journal)
     Handler.learner = Learner(Handler.memory)
     threading.Thread(target=sweep, args=(people,), daemon=True).start()
     server = Server(("", PORT), Handler)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
-    stop = threading.Event()
     url = env.get("MEMORY_AUDIT_URL", "")
     if url:
         threading.Thread(target=delivery.run, daemon=True, args=(
@@ -433,12 +445,21 @@ def schema() -> None:
             text = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
             connection.execute(text.encode())
             log("store created")
+        connection.execute(Path(__file__).with_name("journal.sql").read_bytes())
         for role in ROLES:
             connection.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(
                 sql.Identifier(f"memory_{role}"), sql.Literal(secret(f"memory_{role}_password"))))
+    # Every start comes through here, also the first one after a restore: what was erased
+    # since the restore point goes before the service starts.
+    journal = Journal.from_env()
+    if journal is not None:
+        with connect("memory_lifecycle") as connection:
+            count = journal.replay(connection)
+        if count:
+            log(f"erased again what a restore brought back: {count}")
 
 
-def person(function: str) -> Any:
+def person(function: str, journal: Journal | None = None) -> tuple[Any, list[dict[str, Any]]]:
     """Runs one of the two functions of the role memory_lifecycle. The answer is the only
     line on standard output; `papaia-ctl person` checks and audits it."""
     sub = os.environ.get("PAPAIA_PERSON_SUB", "")
@@ -447,17 +468,23 @@ def person(function: str) -> Any:
     with connect("memory_lifecycle") as connection, connection.transaction():
         row = connection.execute(
             sql.SQL("SELECT memory.{}(%s)").format(sql.Identifier(function)), (sub,)).fetchone()
-        return row[0]
+        # In the same transaction: without the entry at the backup target nothing is erased.
+        entries = [] if journal is None else journal.append([{
+            "id": str(uuid.uuid4()), "ref": journal.ref(sub), "kind": "erase_subject",
+            "object_ref": "person", "reason": "person_erase",
+            "at": connection.execute("SELECT clock_timestamp()::timestamptz(3)").fetchone()[0]}])
+        return row[0], entries
 
 
 def person_export() -> None:
-    print(json.dumps({"format": "papaia.memory-export/1", **person("person_export")},
+    print(json.dumps({"format": "papaia.memory-export/1", **person("person_export")[0]},
                      ensure_ascii=False))
 
 
 def person_erase() -> None:
-    print(json.dumps({"categories": [{"id": "memory", "state": "done",
-                                      "deleted": person("person_erase")}], "journal": []}))
+    deleted, entries = person("person_erase", Journal.from_env())
+    print(json.dumps({"categories": [{"id": "memory", "state": "done", "deleted": deleted}],
+                      "journal": entries}))
 
 
 if __name__ == "__main__":
@@ -465,4 +492,8 @@ if __name__ == "__main__":
                 "person-erase": person_erase}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         raise SystemExit(f"usage: python -I -m papaia_memory {'|'.join(commands)}")
-    commands[sys.argv[1]]()
+    try:
+        commands[sys.argv[1]]()
+    except JournalError as error:
+        raise SystemExit(f"papaia-memory: erasure journal: {error}. Nothing was erased or "
+                         "started") from None
