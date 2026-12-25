@@ -1336,7 +1336,8 @@ def report_route_classes(config_dir: Path, name: str, manifest: dict, *,
 def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
     """The same warning for the core modules of a profile that is on (the workplace). A
     module that names a class per request is judged by the class its settings make a
-    request name (model_gateway.core_module_judged), and the warning names the settings."""
+    request name (model_gateway.core_module_judged), and the warning names the settings.
+    A route below an optional need is no fault of the installation: it gets a note."""
     if not model_routes.gateway_on(config_dir):
         return
     for module in model_gateway.active_core_modules(config_dir):
@@ -1363,6 +1364,17 @@ def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
         named = ", ".join(f"{var}={value}" for var, value in sorted(settings.items()))
         env_file = Path(model_gateway.CORE_MODULES[module][2]) / ".env"
         for item in above:
+            if item["alias"] == model_gateway.optional_alias(module):
+                print(
+                    f"NOTE: core module '{module}': files are searched by words only: the "
+                    f"route of {item['alias']} ({item['route_class']}) is below the class their "
+                    f"text would be sent with ({item['need_class']}, the higher of the classes "
+                    "of files and of typed text), so no file is sent to it. Nothing has to be "
+                    "done; give the route that class only for a model that may receive such "
+                    "data (docs/model-gateway.md)",
+                    file=sys.stderr,
+                )
+                continue
             print(
                 f"WARNING: core module '{module}': its requests of {item['alias']} name up "
                 f"to {item['need_class']} ({named} in {env_file}), above the class of the "

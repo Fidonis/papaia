@@ -30,8 +30,10 @@ from lib import (
     backup_crypt,
     catalog,
     cli,
+    cli_addon,
     common,
     compat,
+    doctor,
     gen_override,
     ingress,
     me_area,
@@ -265,6 +267,79 @@ def test_the_workplace_needs_the_embedding_model_only_where_it_has_a_route(
     aliases, judged, _ = model_gateway.core_module_judged(config_dir, REAL_REPO, "papaia-work")
     assert sorted(aliases) == expected
     assert set(judged.values()) == {"professional_secret"}
+
+
+def _with_routes(tmp_path: Path, embed: str, settings: str = "") -> Path:
+    """A stack with the workplace whose chat routes take everything and whose embedding route
+    takes `embed`; `settings` are further lines of the workplace's .env."""
+    config_dir = _key_config(tmp_path, "litellm,work")
+    with (config_dir / "infra" / "work" / ".env").open("a", encoding="utf-8") as env:
+        env.write(settings)
+    rendered = config_dir / model_routes.LITELLM_CONFIG
+    rendered.parent.mkdir(parents=True, exist_ok=True)
+    classes = {"papaia-chat": "professional_secret",
+               "papaia-structured": "professional_secret", "papaia-embed": embed}
+    models = [{"model_name": name, "litellm_params": {"model": "hosted_vllm/x"},
+               "model_info": {"papaia_max_class": value}} for name, value in classes.items()]
+    rendered.write_text(yaml.safe_dump({"model_list": models}), encoding="utf-8")
+    model_routes.render(config_dir)
+    return config_dir
+
+
+def test_an_embedding_route_below_the_files_is_named_without_a_warning(tmp_path, capsys):
+    config_dir = _with_routes(tmp_path, "internal")
+
+    cli_addon.report_core_route_classes(config_dir, REAL_REPO)
+    out = capsys.readouterr()
+
+    # Nothing is wrong and nothing has to be done: no file goes there.
+    assert out.out == "" and "WARNING" not in out.err
+    assert "NOTE" in out.err and "papaia-embed" in out.err and "words" in out.err
+    assert "lowered" not in out.err
+
+    result = doctor.check_model_gateway_classes_file(config_dir, REAL_REPO)
+    assert result.status == doctor.PASS, result.summary
+    assert "papaia-embed" in result.summary
+    (item,) = result.details["optional_below_route"]
+    assert (item["alias"], item["route_class"]) == ("papaia-embed", "internal")
+
+
+def test_the_embedding_route_is_judged_by_the_class_of_files(tmp_path, capsys):
+    # Mail keeps its higher class; it never goes to the embedding model as a file does.
+    config_dir = _with_routes(tmp_path, "internal", "WORK_FILE_DATA_CLASS=internal\n")
+
+    cli_addon.report_core_route_classes(config_dir, REAL_REPO)
+    out = capsys.readouterr()
+
+    assert "papaia-embed" not in out.out + out.err
+    result = doctor.check_model_gateway_classes_file(config_dir, REAL_REPO)
+    assert result.status == doctor.PASS and "papaia-embed" not in result.summary
+
+
+def test_a_class_of_typed_text_above_that_of_files_counts_for_the_embedding_route(
+    tmp_path, capsys
+):
+    # The workplace sends a file with at least the class of typed text.
+    config_dir = _with_routes(
+        tmp_path, "internal",
+        "WORK_FILE_DATA_CLASS=internal\nWORK_TEXT_DATA_CLASS=personal\n")
+
+    cli_addon.report_core_route_classes(config_dir, REAL_REPO)
+
+    notes = [line for line in capsys.readouterr().err.splitlines() if "papaia-embed" in line]
+    assert len(notes) == 1 and notes[0].startswith("NOTE") and "personal" in notes[0]
+
+
+def test_with_the_file_search_off_no_embedding_model_is_asked_for(tmp_path, capsys):
+    config_dir = _with_routes(tmp_path, "internal", "WORK_FILE_SEARCH=off\n")
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+    cli_addon.report_core_route_classes(config_dir, REAL_REPO)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat", "papaia-structured"]
+    assert "papaia-embed" not in "".join(capsys.readouterr())
 
 
 def test_the_key_goes_with_the_profile(tmp_path):

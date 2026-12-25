@@ -84,10 +84,14 @@ entries:
       in existing conversations too; WORK_FILE_SEARCH=off in $PAPAIA_CONFIG_DIR/infra/work/.env
       switches that off. The search goes by words, and by meaning where the gateway has the
       route papaia-embed (profile rag) and that route takes the class of files
-      (WORK_FILE_DATA_CLASS, default professional_secret). A route of papaia-embed below it
-      gets no request, and `papaia-ctl start` and `doctor model_gateway_classes` now name it,
-      also where papaia-chat and papaia-structured already have that class: give the route
-      the class in the overlay of the gateway, only for a model that may receive such data.
+      (WORK_FILE_DATA_CLASS, default professional_secret; that of typed text where higher). Where
+      it does, the workplace sends
+      the text of the stored files to that route after the start, also text that no model has
+      seen so far (beyond the old limit, of files uploaded and not sent, of conversations
+      nobody opens again); raising the class of the route later does the same. A route below
+      that class gets nothing and needs no action; `papaia-ctl start` and `doctor
+      model_gateway_classes` name it. Give a route that class only for a model that may
+      receive such data.
   - id: core.web-search-profile
     kind: info
     title: Web search is the profile web-search and runs without the chat

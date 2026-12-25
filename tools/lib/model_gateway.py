@@ -137,12 +137,14 @@ ALIASES: dict[str, str] = {
 }
 EMBED_ALIAS = "papaia-embed"
 RERANK_ALIAS = "papaia-rerank"
-# A need of a core module's exposes.yaml that it runs without: module -> alias. It counts
-# only while the rendered gateway configuration has an embedding route of that name. The
-# workplace searches attached files by words where there is none (Fidonis/papaia-work#74),
-# and a need without a route would make `start` and `doctor` report it on every
-# installation without an embedding model.
-OPTIONAL_EMBEDDING_NEEDS: dict[str, str] = {"papaia-work": EMBED_ALIAS}
+# A need of a core module's exposes.yaml that it runs without: module -> (alias, the setting
+# of its .env that switches the use off). It counts only while the setting is not `off` and
+# the rendered gateway configuration has an embedding route of that name. The workplace
+# searches attached files by words where it may not embed them (Fidonis/papaia-work#74), so a
+# route below the class of files is named, not warned about.
+OPTIONAL_EMBEDDING_NEEDS: dict[str, tuple[str, str]] = {
+    "papaia-work": (EMBED_ALIAS, "WORK_FILE_SEARCH"),
+}
 
 # The shipped default models (E-32) and where LocalAI downloads them. Each has a model
 # description in src/ai/localai/models/ whose `parameters.model` is the file name.
@@ -1277,11 +1279,16 @@ def core_manifest(repo_root: Path, directory: str) -> dict:
 
 def _without_unrouted(config_dir: Path | None, module: str, manifest: dict) -> dict:
     """`manifest` without the module's optional need (OPTIONAL_EMBEDDING_NEEDS) where no
-    configuration is given or the rendered one has no embedding route of that name."""
-    optional = OPTIONAL_EMBEDDING_NEEDS.get(module)
-    if optional is None:
+    configuration is given, the module's setting is `off` or the rendered configuration has
+    no embedding route of that name."""
+    if module not in OPTIONAL_EMBEDDING_NEEDS:
         return manifest
-    if config_dir is not None and (Path(config_dir) / model_routes.LITELLM_CONFIG).is_file():
+    optional, switch = OPTIONAL_EMBEDDING_NEEDS[module]
+    if (
+        config_dir is not None
+        and common.parse_env_file(_env_path(Path(config_dir), module)).get(switch) != "off"
+        and (Path(config_dir) / model_routes.LITELLM_CONFIG).is_file()
+    ):
         try:
             config = model_routes.load_rendered(Path(config_dir))
             if optional in model_routes.embedding_aliases(config):
@@ -1475,7 +1482,22 @@ def core_module_judged(config_dir: Path, repo_root: Path, module: str
         return aliases, declared, settings
     named = model_routes.highest(settings.values())
     judged = {alias: model_routes.lowest((cls, named)) for alias, cls in declared.items()}
+    optional = OPTIONAL_EMBEDDING_NEEDS.get(module)
+    if optional and optional[0] in judged:
+        # It gets the content of files, sent with the class of files or with that of typed
+        # text where that is higher, and never anything of a mailbox.
+        sent = model_routes.highest(
+            settings.get(var) or settings["WORK_INPUT_DATA_CLASS"]
+            for var in ("WORK_TEXT_DATA_CLASS", "WORK_FILE_DATA_CLASS")
+        )
+        judged[optional[0]] = model_routes.lowest((declared[optional[0]], sent))
     return aliases, judged, settings
+
+
+def optional_alias(module: str) -> str | None:
+    """The alias of the module's optional need (OPTIONAL_EMBEDDING_NEEDS), if it has one."""
+    optional = OPTIONAL_EMBEDDING_NEEDS.get(module)
+    return optional[0] if optional else None
 
 
 def core_services(module: str) -> tuple[str, ...]:

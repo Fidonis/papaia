@@ -62,7 +62,8 @@ based on merged pull requests; this file mirrors the published releases.
   answers `page_offsets` for a PDF, where its pages lie in the text, and the key of the
   workplace holds `papaia-embed` where the gateway has that route. papaia-work 0.6.0 uses both
   to search long attached files and to name file and page; `WORK_FILE_SEARCH=off` switches the
-  search off ([papaia-work#74](https://github.com/Fidonis/papaia-work/issues/74)).
+  search off. Where the route takes the class of files, the workplace sends the stored files to
+  it after the start ([papaia-work#74](https://github.com/Fidonis/papaia-work/issues/74)).
 - **Web search for persons of the workplace**, with and without LibreChat: a server of the
   core with its own audience that offers `web_search`, checks the person's token and writes
   one audit row per search without the search text. New setting `work.web_search_default`
