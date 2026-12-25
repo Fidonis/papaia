@@ -313,3 +313,17 @@ rows:
     purpose: parsing and OCR of that file by the platform's Apache Tika server
     when: always (profile work)
     required: true
+
+  - id: K-24
+    direction: internal
+    from: papaia-work-bff
+    from_network: papaia-rag-work
+    to: qdrant-mcp-tls, qdrant-ingest-tls
+    ports: [8443]
+    protocol: tcp
+    purpose: >-
+      the tool servers of the RAG system, called with the person's token over TLS at the
+      addresses the platform catalog names (docs/rag.md); the network holds the workplace's
+      backend and the two TLS bridges alone and has no route out
+    when: profiles rag and work
+    required: true
