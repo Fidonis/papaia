@@ -647,7 +647,8 @@ papaia-ctl catalog ceiling list
   (`data_class_declared`). Das Feld entfällt, solange ein Leser mit einem papaia-kit vor
   0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt: die Wissenslandkarte
   (Profil `knowledge-map`), Assist, Data, Studio vor 0.3.0 und Flow vor 0.2.0. Die
-  gesenkte Klasse gilt in beiden Fällen.
+  gesenkte Klasse gilt in beiden Fällen. Solange ein solcher Leser installiert ist, stehen
+  auch die Widgets der Module (Startseite) nicht im Katalog; das Rendern warnt und nennt ihn.
 - Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
   einer Prüfsumme über Eintrag, Operation, Klasse, Begründung und beantragendes Konto. Die
   Begründung selbst steht nur in `security/class-ceilings.yaml`.

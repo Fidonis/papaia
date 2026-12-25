@@ -612,9 +612,10 @@ def test_the_list_shows_every_pairing_of_the_signed_bill_with_its_digest(
     assert listing["pending_decision"] is True
 
 
-# The pairings papaia Studio 0.3 needs (Fidonis/papaia#966): the bill of materials of the
-# suite that takes Studio back lists them once it is signed. The two with Flow (flow-console
-# and the audience flow) belong there only with a suite that names papaia-flow too.
+# Pairings of the kind papaia Studio 0.3 needs (Fidonis/papaia#966), in a bill of materials
+# signed with the test key: what `pairing list` offers and what its digest confirms. This
+# settles nothing about a shipped bill of materials. The two with Flow (client flow-console
+# and audience flow) belong only with a suite that names papaia-flow too.
 STUDIO_PAIRINGS = [
     {"client": "papaia-me", "audience": "papaia-studio", "effects": ["r"]},
     {"client": "flow-console", "audience": "papaia-studio", "effects": ["r"]},

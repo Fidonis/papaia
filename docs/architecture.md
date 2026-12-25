@@ -1584,8 +1584,11 @@ read-only; the core is their only writer.
   add-on known to vendor such a kit (`papaia-assist`, `papaia-data`, `papaia-studio` before
   0.3.0, `papaia-flow` before 0.2.0; `NO_WIDGETS_PROFILES` and `OLD_READER_ADDONS` in
   `tools/lib/catalog.py`). The render warns and names the profile or the add-on; an
-  installation without such a reader keeps its widgets. The roles the widgets name are in
-  the token scope of the sign-in clients ([Realm sync](#realm-sync-of-declared-clients)).
+  installation without such a reader keeps its widgets. The rule goes by the registration,
+  not by the running containers: after `addon remove` without a stop, or after `addon
+  upgrade --no-restart`, an old reader that still runs refuses the catalog until it is
+  stopped or recreated. The roles the widgets name are in the token scope of the sign-in
+  clients ([Realm sync](#realm-sync-of-declared-clients)).
 - **`services.json`** (`papaia.platform-services/1`). `papaia-ctl catalog render`
   writes it, and so does every render (`setup`, `start`, every `addon` command) and
   `addon stop` and `stop --addons`. It holds one entry per declared id, sorted by id,
