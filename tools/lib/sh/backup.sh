@@ -992,7 +992,7 @@ cmd_restore() {
     order+=(${last[@]+"${last[@]}"})
 
     local failed=0 keycloak_restored=0
-    for i in "${order[@]}"; do
+    for i in ${order[@]+"${order[@]}"}; do
         _restore_step artifact "${targets[$i]}" begin
         if [ "$identity_selected" -eq 1 ] && [ "$identity_written" -eq 0 ]; then
             case "${kinds[$i]}:${targets[$i]}" in
