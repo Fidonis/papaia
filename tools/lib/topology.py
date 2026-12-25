@@ -187,9 +187,16 @@ CATALOGUE: dict[str, ServiceSpec] = {
         ),
         ServiceSpec(
             "websearch",
-            "LibreChat web search",
-            ("librechat-websearch",),
+            "Web search (SearXNG, Firecrawl)",
+            ("web-search", "librechat-websearch"),
             ("services/searxng", "services/firecrawl", "ai/jinaai"),
+            start_group=2,
+        ),
+        ServiceSpec(
+            "web-search-mcp",
+            "Web search for persons (mcp-websearch)",
+            ("web-search-mcp",),
+            (),
             start_group=2,
         ),
         ServiceSpec(
@@ -307,11 +314,12 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # papaia-audit mounts its certificates and secrets from it, me-web reads the rendered
 # registry and catalog from it, the connection registry mounts its certificates and
 # the rendered catalog from it and shares its network with me-web, papaia-memory mounts its
-# secrets and shares its key with the gateway through it, and papaia-work-bff
-# mounts the catalog, the halt folder, its audit certificate and its azp list from it.
+# secrets and shares its key with the gateway through it, papaia-work-bff
+# mounts the catalog, the halt folder, its audit certificate and its azp list from it, and
+# mcp-websearch the last three.
 CONTROLLER_ONLY = (
     "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect",
-    "memory",
+    "web-search-mcp", "memory",
 )
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
@@ -319,7 +327,8 @@ PROXY_PROFILE = "nginx"
 # The catalogue service of the proxy: the one service that may run on several nodes.
 PROXY_SERVICE = "nginx"
 
-# Placed together: web search is a LibreChat feature and talks to nothing else;
+# Placed together while both run: web search talks to nothing but the chat then (without
+# the chat it is placed freely, and the workplace's server reaches it over the link);
 # papaia-lifecycle reaches Keycloak only over an internal network of that node, and
 # papaia-people reads the directory over the stack network of that node.
 COLOCATED = (("websearch", "librechat"), ("lifecycle", "keycloak"), ("people", "keycloak"))
@@ -335,6 +344,7 @@ CORE_OVERRIDES = (
     "docker-compose.image-mirror.override.yml",
     "docker-compose.litellm-config.override.yml",
     "docker-compose.librechat-config.override.yml",
+    "docker-compose.web-search.override.yml",
 )
 
 # Root keys that point at the controller's own directories. On another node they are

@@ -33,6 +33,10 @@ Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
 - qdrant.collections (core:rag)
 - qdrant.ingest (core:rag)
 
+Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
+
+- websearch.web (core:web-search-mcp)
+
 ### Arbeitsplatz (work, core:work)
 
 Aufbewahrung insgesamt: bis die Person die Daten löscht (Gespräche, Analysen, Postfächer, Anmeldungen und Einstellungen bis die Person sie löscht; Sitzungen höchstens 12 Stunden. Ein Löschjournal und eine Löschung einer Person mit allen Daten fehlen in Version 0.1.0.)
