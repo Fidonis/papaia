@@ -991,7 +991,8 @@ def _render_memory_tools(config_dir: Path, repo_root: Path) -> None:
         logger.warning("memory: no classes of the chat's tool servers (%s)", exc)
         servers = []
     memory_profile.write_tools(config_dir,
-                               {s.name: s.data_class for s in servers if s.described})
+                               {s.name: s.data_class for s in servers
+                                if s.described and not s.outside})
 
 
 def render_litellm_config_label(config_dir: Path) -> None:

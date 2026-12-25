@@ -17,6 +17,7 @@ import yaml
 
 from lib import (
     audit,
+    chat_tools,
     cli,
     compat,
     erasure_journal,
@@ -29,6 +30,7 @@ from lib import (
     settings,
 )
 from tests.realm_fake import FakeRealm
+from tests.test_catalog import _install as install_with_catalog
 from tests.test_realm_sync import REGISTER, _run
 
 REPO = Path(__file__).resolve().parents[2]
@@ -276,6 +278,31 @@ def test_the_proof_of_the_chat_lies_in_no_configuration(tmp_path):
     memory_profile.ensure_files(tmp_path, OFF)
     render_core.render_librechat_config_label(tmp_path)
     assert key not in override.read_text()
+
+
+def test_the_web_crawler_of_the_chat_is_told_public_things_only(tmp_path):
+    """The catalog calls it `internal`, and it fetches whatever address a model names."""
+    config_dir = install_with_catalog(tmp_path, "librechat,librechat-websearch,memory", [])
+    memory_profile.ensure_files(config_dir, ON)
+    config = config_dir / render_core.LIBRECHAT_CONFIG
+    config.parent.mkdir(parents=True, exist_ok=True)
+    url = "http://mcp-firecrawl:3000/mcp"
+    config.write_text(yaml.safe_dump({"mcpServers": {
+        "FirecrawlMCP": {"url": url}, "renamed-by-the-operator": {"url": url + "/"}}}))
+    found = chat_tools.available_servers(config_dir, REPO)
+    assert [(s.data_class, s.described, s.outside) for s in found] == [
+        ("internal", True, True)] * 2
+    render_core._render_memory_tools(config_dir, REPO)
+    assert json.loads((config_dir / memory_profile.TOOLS_FILE).read_text())["servers"] == {}
+
+
+def test_every_tool_server_of_the_core_is_said_to_stay_inside_or_not():
+    """A new one has to be sorted here: does what it is told leave the installation?"""
+    inside = {"mcp-qdrant", "mcp-qdrant-ingest", "mcp-knowledge-map"}
+    declared = {entry["audience"] for path in (REPO / "src").rglob("exposes.yaml")
+                for entry in yaml.safe_load(path.read_text(encoding="utf-8"))["exposes"]
+                if entry.get("kind") == "mcp"}
+    assert declared - inside == memory_profile.OUTSIDE_AUDIENCES
 
 
 def test_the_gateway_learns_which_tools_stay_inside(tmp_path):
