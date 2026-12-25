@@ -87,7 +87,8 @@ its name, and so is the add-on's start.
   which the add-on's containers receive with its `.env`.
 
 The workplace (core profile `work`, module `papaia-work`) gets its key the same way, from the
-needs in `src/infra/work/exposes.yaml`: alias `module-papaia-work`, stored in
+needs in `src/infra/work/exposes.yaml` (`papaia-embed` only where the gateway has that
+embedding route): alias `module-papaia-work`, stored in
 `$PAPAIA_CONFIG_DIR/infra/work/.env` as `WORK_LITELLM_API_KEY`. `start` makes or checks it
 with the add-ons' keys and recreates `papaia-work-bff` when it changed. `work-web` is restarted
 with it (`depends_on.restart` in its Compose file): nginx resolves the backend once, when it
@@ -499,7 +500,13 @@ declares; a setting off the scale is a `fail` of the doctor check.
 
 **The workplace.** papaia-work declares `professional_secret` for `papaia-chat` and
 `papaia-structured` (`src/infra/work/exposes.yaml`): a conversation may carry anything a
-person puts in. Since papaia-work 0.2.0 every model request names its class in
+person puts in. It declares the same for `papaia-embed`, with which it searches attached files
+by meaning; this need counts only while `WORK_FILE_SEARCH` is not `off` and the gateway has
+an embedding route of that name, as with the profile `rag`, since the workplace searches by
+words without it. This route is judged by the higher of the classes of files and of typed
+text, which is the least a file is sent with, and a route below it gets no file: `start` and `doctor model_gateway_classes` name it and do not warn. Raise its class
+only for a model that may receive such data; the stored files are then sent to it. Since
+papaia-work 0.2.0 every model request names its class in
 `x-papaia-data-class`: the highest of the classes that apply to it, the classes of the tool
 results and the class the conversation already holds, which never drops. Since papaia-work
 0.6.0 the settings separate what a person puts in:

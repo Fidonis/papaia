@@ -4731,7 +4731,9 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     are the active add-ons and the core modules of a profile that is on (the workplace,
     judged by the class its settings make a request name, a setting off the scale is a
     `fail`); `warn` for a module need above the class of its route, an alias a module needs
-    without a route and a need without a declared class (module, alias, both classes)."""
+    without a route and a need without a declared class (module, alias, both classes). A
+    route below a module's optional need (model_gateway.OPTIONAL_EMBEDDING_NEEDS) is named
+    without a warning."""
     from . import model_routes
 
     name = "model_gateway_classes"
@@ -4790,14 +4792,21 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
             invalid.append(f"{module}: {exc}")
             continue
         needs.append((module, aliases, classes))
+    idle: list[dict[str, str]] = []
     for module, aliases, classes in needs:
         found_above, found_missing, found_undeclared = model_routes.above_route(
             classes, aliases, routes
         )
+        # A route below an optional need is named and is no fault: the module does without it.
+        optional = model_gateway.optional_alias(module)
+        idle += [{"module": module, **i} for i in found_above if i["alias"] == optional]
+        found_above = [i for i in found_above if i["alias"] != optional]
         above += [{"module": module, **item} for item in found_above]
         missing += [{"module": module, "alias": alias} for alias in found_missing]
         undeclared += [{"module": module, "alias": alias} for alias in found_undeclared]
     details.update(above_route=above, without_route=missing, undeclared=undeclared)
+    if idle:
+        details["optional_below_route"] = idle
     if invalid:
         details["invalid"] = invalid
         return CheckResult(name, FAIL, "; ".join(invalid), details)
@@ -4835,10 +4844,13 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     notes += further
     if notes:
         return CheckResult(name, WARN, "; ".join(notes), details)
-    return CheckResult(
-        name, PASS,
-        f"{len(routes)} model route(s) with a data class; the route file matches", details,
-    )
+    summary = f"{len(routes)} model route(s) with a data class; the route file matches"
+    for i in idle:
+        summary += (
+            f"; {i['module']} sends nothing to {i['alias']}, whose route takes "
+            f"{i['route_class']}, and searches files by words"
+        )
+    return CheckResult(name, PASS, summary, details)
 
 
 def check_model_gateway_classes(ctx: Context) -> CheckResult:
