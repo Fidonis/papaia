@@ -81,6 +81,8 @@ Vergleiche jede Aussage mit dem BESTAND:
 - sonst: action "add", replaces = null
 Eine Aussage je Eintrag, kurz, in der dritten Person ohne Namen und ohne Zeitangaben, die \
 nur heute stimmen ("seit dieser Woche", "neuerdings"). \
+Hängt ein Wunsch an etwas anderem, steht das im selben Satz ("Möchte wegen des Kurses \
+kurze Merksätze", "Will Listen im Format von Programm X"), damit er mit ihm enden kann. \
 kind: "rule" für Wünsche an Antworten, "fact" für Tatsachen. explicit: true nur, wenn die \
 Person in eigenen Worten ausdrücklich darum bittet, genau das zu merken.
 Im Zweifel nichts."""
@@ -102,6 +104,8 @@ jemand "ich" sagt
 - was die Nachricht nicht berührt oder was nur wahrscheinlich vorbei ist
 - Einträge, von denen nur ein Teil endet oder für die sie einen neuen Wert nennt
 - "vergiss es" und Ähnliches zur laufenden Aufgabe
+whose: "hers", wenn das Beendete die Person selbst betrifft, "others", wenn es um jemand \
+anderen geht ("Meine Kollegin gibt die Kasse ab"), auch wenn der Eintrag dieselbe Aufgabe nennt.
 words: die Worte der NACHRICHT, die das belegen, Zeichen für Zeichen kopiert.
 text: ein kurzer Satz in der dritten Person ohne Namen, dass es nicht mehr gilt.
 Im Zweifel nichts."""
@@ -226,8 +230,10 @@ _EXTRACT_FORMAT = _schema("memory", {
         }}}})
 _ENDED_FORMAT = _schema("ended", {
     "ended": {"type": "array", "maxItems": MAX_ITEMS, "items": {
-        "type": "object", "additionalProperties": False, "required": ["entry", "words", "text"],
-        "properties": {"entry": {"type": "integer"}, "words": {"type": "string"},
+        "type": "object", "additionalProperties": False,
+        "required": ["whose", "entry", "words", "text"],
+        "properties": {"whose": {"enum": ["hers", "others"]},
+                       "entry": {"type": "integer"}, "words": {"type": "string"},
                        "text": {"type": "string"}}}}})
 _ABOUT_US_FORMAT = _schema("about_us", {
     "items": {"type": "array", "maxItems": MAX_ITEMS, "items": {
@@ -332,7 +338,7 @@ class Judge:
         found: dict[int, End] = {}
         for row in rows[:MAX_ITEMS]:
             number = row.get("entry") if isinstance(row, dict) else None
-            if type(number) is int and 1 <= number <= len(kept):
+            if type(number) is int and 1 <= number <= len(kept) and row.get("whose") == "hers":
                 words, said = (" ".join(str(t).casefold().split())
                                for t in (row.get("words", ""), message))
                 if len(words) >= 4 and words in said:  # else the model made it up
