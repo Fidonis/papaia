@@ -445,6 +445,7 @@ def schema() -> None:
             text = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
             connection.execute(text.encode())
             log("store created")
+        connection.execute(Path(__file__).with_name("journal.sql").read_bytes())
         for role in ROLES:
             connection.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(
                 sql.Identifier(f"memory_{role}"), sql.Literal(secret(f"memory_{role}_password"))))

@@ -1500,3 +1500,78 @@ def test_a_changed_journal_counts_without_a_new_start(journal):
             break
         time.sleep(0.1)
     assert _texts(service) == []
+
+
+def test_a_repeated_erasure_keeps_what_was_written_in_between(journal):
+    """The replay after the entry is written leaves the erasure's own request."""
+    service, key = journal, str(uuid.uuid4())
+    service.add("Alt")
+    service.sql(f"INSERT INTO memory.person_setting (sub) VALUES ('{ANNA}')")
+    first = service.me("POST", "/data/memory/erase", key=key).json
+    _journal(service, 1)
+    time.sleep(3)  # one round of the keeper: it sees its own entry and applies it
+    service.add("Neu")
+    again = service.me("POST", "/data/memory/erase", key=key).json
+    assert again["operation_id"] == first["operation_id"]
+    assert _texts(service) == ["Neu"]
+
+
+def test_an_older_state_under_a_running_service_is_applied_again(journal):
+    """A snapshot with the memory of the machine: the database comes back older and the
+    process goes on with what it knew."""
+    service = journal
+    gone = service.add("Von Anna")
+    point = _backup()
+    service.me("POST", f"/memory/items/{gone['id']}/delete", etag=gone["etag"])
+    _journal(service, 1)
+    time.sleep(3)
+    _docker("pause", f"{PROJECT}-service")
+    try:
+        _docker("exec", f"{PROJECT}-db", "pg_restore", "-U", "memory_owner", "-d", "memory",
+                "--clean", "--if-exists", "--exit-on-error", point)
+        assert _texts(service) == ["Von Anna"]
+        _docker("restart", f"{PROJECT}-db")
+    finally:
+        _docker("unpause", f"{PROJECT}-service")
+    for _ in range(150):
+        with contextlib.suppress(AssertionError):  # the database is still starting
+            if not _texts(service):
+                break
+        time.sleep(0.1)
+    assert _texts(service) == []
+
+
+def test_a_journal_replaced_under_the_service_is_named_and_loses_nothing(journal):
+    service, path = journal, journal.target / "papaia-memory.jsonl"
+    item = service.add("Von Anna")
+    new = path.with_suffix(".new")
+    new.touch(mode=0o600)
+    os.replace(new, path)
+    try:
+        service.me("POST", f"/memory/items/{item['id']}/delete", etag=item["etag"])
+        for _ in range(100):
+            health = service.send("GET", "/healthz", None).json
+            if health.get("journal_pending"):
+                break
+            time.sleep(0.1)
+        assert health["journal_pending"] == 1 and "replaced or removed" in health["journal"]
+        assert path.read_bytes() == b""
+    finally:
+        _docker("stop", f"{PROJECT}-service")
+        _start(service)
+    assert [e.object_ref for e in _journal(service, 1)] == [f"entry:{item['id']}"]
+
+
+def test_a_store_made_before_the_journal_gets_it_at_the_next_start(journal):
+    service = journal
+    _docker("stop", f"{PROJECT}-service")
+    service.sql("DROP TABLE memory.journal_outbox; "
+                "DROP FUNCTION memory.replay(jsonb, bytea, bytea)")
+    done = service.once("schema", "")
+    _start(service)
+    assert done.returncode == 0, done.stderr
+    item = service.add("Von Anna")
+    service.me("POST", f"/memory/items/{item['id']}/delete", etag=item["etag"])
+    assert [e.object_ref for e in _journal(service, 1)] == [f"entry:{item['id']}"]
+    assert service.sql("SELECT has_function_privilege('memory_person', "
+                       "'memory.replay(jsonb, bytea, bytea)', 'execute')") == ["f"]

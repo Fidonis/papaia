@@ -411,8 +411,9 @@ After a restored snapshot, papaia-replay deletes there again ([replay.md](replay
 
 `papaia-memory` writes and applies its own journal, `papaia-memory.jsonl`, like a module, and
 mounts that file alone (`overrides/docker-compose.memory-erasure-journal.override.yml`). It
-applies it at every start before it serves, and whenever the file changed, so the start gate
-counts its entries in `epoch` and never waits for them ([memory.md](memory.md#after-a-restore)).
+applies it at every start before it serves, whenever the file changed and after its database
+was away, so the start gate counts its entries in `epoch` and never waits for them
+([memory.md](memory.md#after-a-restore)).
 When its journal is gone although `epoch` counts entries, `render` stops with
 `journal_missing`: restore the file, or accept the loss as above (`--module=papaia-memory`,
 with `papaia-ctl stop --profiles=lifecycle,memory` first).

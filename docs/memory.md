@@ -127,14 +127,23 @@ memory therefore keeps an erasure journal of its own at the backup target
 a person by `papaia-ctl`, her own in Mein Bereich, each entry or idea she deletes there, and
 each entry she asks the assistant to forget. An entry names an object by its id and the person
 as an HMAC, no text. Every start applies the journal before papaia-memory serves, and the
-running service applies it whenever the file changed. Only what is older than the erasure
-goes; what the person wrote afterwards stays.
+running service applies it whenever the file changed or its database was away. Only what is
+older than the erasure goes; what the person wrote afterwards stays. After only the database
+was brought back older, the running service answers with that state until it has applied the
+journal, a matter of seconds.
 
 When the backup target cannot be written, a person can still erase: her entry waits in the
 database and `/healthz` (`journal`, `journal_pending`) and the log (`ERASURE JOURNAL: ...`)
 say so. Until it is delivered, a restore can bring the data back, and an erasure that still
 waits is lost with a restore of the database. `papaia-ctl person erase` stops in that case and
 erases nothing of the memory. A journal that is damaged keeps papaia-memory from starting.
+
+Copy a journal back only while papaia-memory is stopped: the running service keeps the file
+it started with. It names a file that was replaced under it in `/healthz` and the log, and
+keeps the erasures until it is restarted; a file that was only renamed aside it cannot tell.
+A journal that was emptied or cut short is not noticed. The persons in it are named under
+`security/erasure-hmac`, which the backup of the configuration holds: with another key no
+entry matches.
 
 Without the profile `lifecycle` there is no journal: `restore` says so, and what was erased
 since the restore point has to be erased again. Not in the journal: a text the person changed

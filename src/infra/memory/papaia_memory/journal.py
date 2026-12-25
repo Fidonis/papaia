@@ -45,6 +45,10 @@ class JournalError(Exception):
     """The journal cannot be read or written. The message names no person."""
 
 
+# The mount holds the file it was given at the start: one put in its place is never seen.
+_REPLACED = "was replaced or removed: restart papaia-memory"
+
+
 def _line(raw: bytes) -> dict[str, Any]:
     line = json.loads(raw)
     if len(raw) > MAX_LINE or not isinstance(line, dict) \
@@ -85,6 +89,8 @@ class Journal:
             raise JournalError(f"cannot be opened ({type(error).__name__})") from None
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            if not os.fstat(fd).st_nlink:
+                raise JournalError(_REPLACED)
             with os.fdopen(os.dup(fd), "rb") as file:
                 file.seek(0)
                 data = file.read()
@@ -129,6 +135,8 @@ class Journal:
             found = os.stat(self._path)
         except OSError as error:
             raise JournalError(f"cannot be opened ({type(error).__name__})") from None
+        if not found.st_nlink:
+            raise JournalError(_REPLACED)
         return found.st_ino, found.st_size, found.st_mtime_ns
 
     def replay(self, connection: psycopg.Connection[Any]) -> int:
@@ -175,8 +183,8 @@ def note(cur: Any, journal: Journal | None, sub: str, objects: Iterable[str], re
 
 
 class Keeper:
-    """Takes noted erasures to the target, and erases again when the file changed: after a
-    machine came back from a snapshot this process may never have been started anew."""
+    """Takes noted erasures to the target, and erases again when the file changed or the
+    database was away: an older state can come back without this process starting anew."""
 
     def __init__(self, journal: Journal, connect: Callable[[], psycopg.Connection[Any]],
                  log: Callable[[str], None]) -> None:
@@ -206,6 +214,8 @@ class Keeper:
         while not stop.wait(pause):
             try:
                 with self._connect() as connection:
+                    # A new connection may reach a database that came back older.
+                    self._seen = ()
                     while not stop.is_set():
                         self.step(connection)
                         if self.fault:
@@ -217,4 +227,7 @@ class Keeper:
                 if fault != self.fault:
                     self._log(f"ERASURE JOURNAL: {fault}; {self.waiting} erasures wait. Until "
                               "they are written, a restore can bring the data back")
-                self.fault, pause = fault, min(pause * 2, LONGEST_PAUSE)
+                self.fault = fault
+                # A database that is back serves at once, so it is replayed without delay.
+                pause = IDLE_SECONDS if isinstance(error, psycopg.OperationalError) \
+                    else min(pause * 2, LONGEST_PAUSE)
