@@ -905,6 +905,40 @@ Fehlercodes: [docs/extraction.md](../../extraction.md), Entscheidung:
 - **`papaia-ctl stop --profiles=rag`** stoppt auch den gemeinsamen Tika-Server bis zum
   nächsten `papaia-ctl start`; der Arbeitsplatz nimmt so lange nur Textdateien an.
 
+## Vorlagen für den Arbeitsplatz
+
+Eine Vorlage ist ein vorbereiteter Assistent: Anweisungen, eine Auswahl von Werkzeugen und ein
+Modell. Add-ons bringen Vorlagen mit; eigene legt der Betreiber ab, eine Datei je Vorlage unter
+`$PAPAIA_CONFIG_DIR/overlay/platform/presets/`:
+
+```yaml
+# overlay/platform/presets/protokoll.yaml
+id: operator.protokoll            # eigene Vorlagen beginnen mit "operator."
+version: "1"                      # jede Änderung gilt als neue Version
+title: {de: "Protokoll"}
+description: {de: "Fasst Notizen als Protokoll zusammen."}
+instructions:
+  de: |
+    Fasse die Notizen als Protokoll mit Beschlüssen und Aufgaben zusammen.
+tools: []                         # ids von Katalogeinträgen der Art mcp
+```
+
+```sh
+papaia-ctl catalog render        # oder papaia-ctl start
+```
+
+- Die vollständigen Felder und Grenzen stehen in
+  [architecture.md](../../architecture.md#workplace-presets-platformpresetsjson).
+- Eine fehlerhafte Vorlage, eine doppelte id oder ein Werkzeug, das weder ein installiertes
+  Add-on noch ein eingeschaltetes Modul anbietet, hält weder `setup` noch `start` an: Die
+  Vorlage wird mit einer Warnung weggelassen. `catalog render` endet dann mit Status 3.
+- `addon install` und `addon upgrade` lehnen ein Add-on mit einer solchen Vorlage ab.
+- Der Arbeitsplatz bietet eine neue Vorlage erst an, wenn seine Verwaltung sie freischaltet.
+  Den neuen Inhalt einer freigeschalteten Vorlage, aus einer eigenen Datei wie aus einem
+  Add-on-Update, übernimmt er erst, wenn die Verwaltung die neue Version annimmt.
+- Wer eine Vorlage sieht, entscheidet die Verwaltung des Arbeitsplatzes; eine Vorlage gibt
+  keine Rechte.
+
 ## RAG-System: Netze, Schlüssel und Datenklassen
 
 Das Profil `rag` trennt seine Dienste so (Einzelheiten in [docs/rag.md](../../rag.md),

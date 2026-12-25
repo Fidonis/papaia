@@ -67,6 +67,7 @@ from . import (
     service_account_keys,
     smtp,
     sql_uplink,
+    work_presets,
 )
 
 logger = logging.getLogger(__name__)
@@ -487,6 +488,12 @@ def render(config_dir: Path, repo_root: Path) -> None:
         catalog.render(config_dir, repo_root)
     except catalog.CatalogError as exc:
         raise RenderError(f"platform catalog: {exc}") from exc
+    # The workplace presets next to it. A preset that does not pass is left out with a
+    # warning and never stops a render.
+    try:
+        work_presets.render(config_dir, repo_root)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"workplace presets: {exc}") from exc
     # Mein Bereich (profile `me`): its module list and the module CAs, and the folder of
     # the azp allow-list of prefs, before `up` mounts them (Compose must not create them).
     from . import me_area  # it imports realm_sync, which imports the render path

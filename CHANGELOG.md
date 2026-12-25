@@ -97,6 +97,14 @@ based on merged pull requests; this file mirrors the published releases.
   `knowledge-map`, the add-ons Assist and Data, Studio before 0.3.0 and Flow before 0.2.0.
   The documentation now says that a ceiling needs a second host account only while
   `approvals.four_eyes` is on ([#623](https://github.com/Fidonis/papaia/issues/623)).
+- **Presets for the workplace.** An add-on declares presets (instructions, tools, model) in its
+  manifest under `work.presets` (contract generation 31), and the operator places own ones in
+  `$PAPAIA_CONFIG_DIR/overlay/platform/presets/`. The core renders them into
+  `platform/presets.json` for the workplace (`WORK_PRESETS_FILE`, read by papaia-work 0.6.0 and
+  later). `addon install` and `addon upgrade` refuse presets of a wrong form or size, with an id
+  that is taken or a tool nothing declares. An older core ignores the block, so the add-on
+  stays installable there; the files for LibreChat are unchanged
+  ([#955](https://github.com/Fidonis/papaia/issues/955)).
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
   `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
   show them, and the roles a widget names are part of the token scope of the workplace. A widget

@@ -154,6 +154,9 @@ services:
       WORK_MAIL_MICROSOFT_TENANT: ${WORK_MAIL_MICROSOFT_TENANT:-consumers}
       # The installation's MCP servers: the platform catalogue the core renders.
       WORK_MCP_DIRECTORY_FILE: /etc/papaia-work/platform/services.json
+      # The presets of add-ons and the operator, rendered next to the catalogue
+      # (docs/architecture.md, "Workplace presets"); no file: no presets.
+      WORK_PRESETS_FILE: /etc/papaia-work/platform/presets.json
       WORK_MCP_INTERNAL_HOSTS: ${WORK_MCP_INTERNAL_HOSTS:-}
       WORK_MCP_ALLOW_EXTERNAL: ${WORK_MCP_ALLOW_EXTERNAL:-false}
       WORK_MCP_CREDENTIALS_KEY: ${WORK_MCP_CREDENTIALS_KEY}

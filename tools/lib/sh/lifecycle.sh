@@ -1049,8 +1049,9 @@ cmd_realm_keys() {
 }
 
 # papaia-ctl catalog render: platform/services.json from the exposes declarations of the
-# installed add-ons and the active core profiles. setup, start and every addon command
-# render it as well; this renders it alone, without touching anything else.
+# installed add-ons and the active core profiles, and platform/presets.json from the
+# workplace presets. setup, start and every addon command render them as well; this renders
+# them alone, without touching anything else.
 cmd_catalog_render() {
     local config_dir="$DEFAULT_CONFIG_DIR"
     while [ $# -gt 0 ]; do
@@ -1063,7 +1064,7 @@ cmd_catalog_render() {
     done
     CONFIG_DIR="$config_dir"
     _require_setup_done
-    py_cli catalog-render
+    py_cli catalog-render --require-presets
 }
 
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
