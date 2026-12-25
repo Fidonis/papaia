@@ -530,7 +530,7 @@ def collect_sources(
     entries: dict[str, dict] = {}
     origins: dict[str, str] = {}
     rejection_warnings: list[str] = []
-    role_warnings: list[str] = []
+    role_warnings: dict[str, list[str]] = {}  # source id -> what its declaration got wrong
 
     def _reject(source_id: str, origin: str, message: str) -> None:
         rejection_warnings.append(f"knowledge map: {message}")
@@ -548,13 +548,13 @@ def collect_sources(
                 _reject(str(entry.get("id", "?")), origin,
                         f"{exc}; the entry is left off the map")
                 continue
-            role_warnings.extend(found)
             source_id = str(entry["id"])
             if source_id in entries:
                 raise KnowledgeMapError(
                     f"duplicate knowledge source id {source_id!r} "
                     f"({origins[source_id]} vs {origin})"
                 )
+            role_warnings[source_id] = found
             entry = rename_servers(entry, names)
             entry["provenance"] = {"declared_by": origin}
             entries[source_id] = entry
@@ -630,6 +630,8 @@ def collect_sources(
             merged = {k: v for k, v in entries[source_id].items() if k != "provenance"}
             written_for = _collections_named(merged)
             merged.update({k: generated[k] for k in RAG_GENERATED_FIELDS})
+            # The roles the entry wrote are replaced, so what was wrong with them is not said.
+            role_warnings.pop(source_id, None)
             # The class comes from the manager's file alone, and only while that counts.
             merged.pop("data_class", None)
             if written_for - _collections_named(generated):
@@ -724,8 +726,9 @@ def collect_sources(
             overridden_fields[source_id] = set(override)
 
     _inherit_inventory_roles(entries, overridden_fields)
+    declared_warnings = [warning for found in role_warnings.values() for warning in found]
     return entries, (
-        rejection_warnings + role_warnings + override_warnings + _collision_warnings(entries)
+        rejection_warnings + declared_warnings + override_warnings + _collision_warnings(entries)
     )
 
 
