@@ -82,6 +82,7 @@ class H(http.server.BaseHTTPRequestHandler):
             said = json.JSONDecoder().raw_decode(user.split("NACHRICHT (JSON)\n")[1])[0]
             answer = {"ended": [{"whose": "hers", "words": said, **e}
                                 for e in script["ended"]]}
+        elif name == "about_her": answer = {"ends_for": script.get("ends_for", "writer")}
         elif name == "about_us":
             given = user.split("NACHRICHT (JSON)\n", 1)[1]
             message = json.loads(given.split("\n\nWrite the text")[0])
@@ -172,7 +173,8 @@ class Service:
               delay: float = 0, about_us: dict[str, list[dict[str, Any]]] | None = None,
               common: str | dict[str, str] | None = None, careful: bool = False,
               like: dict[str, list[str]] | None = None,
-              ended: dict[int, Any] | None = None, **topics: str) -> None:
+              ended: dict[int, Any] | None = None,
+              ends_for: str = "writer", **topics: str) -> None:
         said = {m: [{"level": "company", "kind": "fact", "person": False, "risky": False,
                       "heard": False,
                      **{k: v for k, v in i.items() if k not in ("relation", "like")}}
@@ -184,7 +186,7 @@ class Service:
                 for i in items or []]
         self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay,
                                   "about_us": said, "common": common, "like": like,
-                                  "careful": careful, "ended": [
+                                  "careful": careful, "ends_for": ends_for, "ended": [
                                       {"entry": n, **(e if isinstance(e, dict) else {"text": e})}
                                       for n, e in (ended or {}).items()]})
 
@@ -1352,6 +1354,11 @@ def test_what_ends_for_somebody_else_ends_nothing_of_hers(service):
     service.add("Macht die Schichtplanung")
     service.model(ended={1: {"text": "Macht die Schichtplanung nicht mehr", "whose": "others"}})
     assert "proposed=0 removed=0" in service.learn("Mein Kollege gibt die Schichtplanung ab.")
+    # Also where the model that sees the entries takes the colleague for her.
+    service.model(ended={1: "Macht die Schichtplanung nicht mehr"}, ends_for="other")
+    assert "proposed=0 removed=0" in service.learn("Mein Kollege gibt die Planung heute ab.")
+    # A request of her own to forget needs no such question.
+    assert "removed=1" in service.learn("Vergiss die Schichtplanung.")
 
 
 def test_an_open_proposal_that_ended_is_gone_and_a_new_value_is_no_end(service):
