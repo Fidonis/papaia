@@ -141,7 +141,8 @@ erases nothing of the memory. A journal that is damaged keeps papaia-memory from
 Copy a journal back only while papaia-memory is stopped: the running service keeps the file
 it started with. It names a file that was replaced under it in `/healthz` and the log, and
 keeps the erasures until it is restarted; a file that was only renamed aside it cannot tell.
-`recover-snapshot` stops papaia-memory and starts it on the journal of then.
+`recover-snapshot` stops papaia-memory, and a restore that leaves it running restarts it when
+the mirror brought entries, so that it works on the journal of then.
 A journal that was emptied or cut short is not noticed. The persons in it are named under
 `security/erasure-hmac`, which the backup of the configuration holds: with another key no
 entry matches.

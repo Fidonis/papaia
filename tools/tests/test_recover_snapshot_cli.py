@@ -263,6 +263,34 @@ def test_a_restore_takes_the_union_of_target_and_mirror(tmp_path):
     assert "mirror: 1 entr(ies) the backup target lacked" in done.stdout
 
 
+def test_a_restore_restarts_a_running_memory_when_the_mirror_brought_entries(tmp_path):
+    """A restore that leaves the memory out keeps it running on the file it mounted."""
+    stack = _stack_with_stub(tmp_path)
+    _backup(tmp_path, stack)
+    mirror = tmp_path / "offsite" / "erasure-journal"
+    _journal(mirror, [_entry(1, "doc-7")])
+    _journal(stack["target"] / "erasure-journal", [])
+    with open(stack["config"] / ".env", "a", encoding="utf-8") as env:
+        env.write(f"PAPAIA_ERASURE_MIRROR_DIR={mirror}\n")
+    _backup(tmp_path, stack)
+    override = stack["config"] / "overrides" / "docker-compose.memory-erasure-journal.override.yml"
+    override.parent.mkdir(parents=True, exist_ok=True)
+    override.write_text("services: {}\n")
+    stub = ('_core_compose_args() { CORE_COMPOSE_ARGS=(-f core.yml); }\n'
+            'docker() { case "$*" in *"ps -q --status running papaia-memory") echo abc ;; '
+            '*"restart papaia-memory") echo "restart memory" >> "'
+            + (tmp_path / "calls.log").as_posix() + '" ;; *) command docker "$@" ;; esac; }\n')
+
+    done, calls = _run(
+        tmp_path, stack,
+        stub + f'cmd_restore -y --only=addon:flow --identity="{stack["key"]}"'
+        f' --backup-dir="{stack["target"]}"',
+    )
+
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert "restart memory" in calls
+
+
 def test_a_restore_without_mirror_prints_the_handbook_sentence(tmp_path):
     stack = _stack_with_stub(tmp_path)
     _backup(tmp_path, stack)

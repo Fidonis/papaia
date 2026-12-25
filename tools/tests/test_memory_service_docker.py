@@ -1556,7 +1556,7 @@ def test_a_journal_replaced_under_the_service_is_named_and_loses_nothing(journal
         service.me("POST", f"/memory/items/{item['id']}/delete", etag=item["etag"])
         for _ in range(100):
             health = service.send("GET", "/healthz", None).json
-            if health.get("journal_pending"):
+            if health.get("journal_pending") and health["journal"] != "ok":
                 break
             time.sleep(0.1)
         assert health["journal_pending"] == 1 and "replaced or removed" in health["journal"]

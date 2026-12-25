@@ -1068,6 +1068,9 @@ cmd_restore() {
             error "stack was not started again. Mount the mirror, then run the restore again."
             exit 3
         fi
+        if [ "$MIRROR_ADDED" -gt 0 ]; then
+            _memory_restart_for_journal
+        fi
         # The erasure journal of every add-on of this restore, and the holders' own step,
         # before that add-on starts (lib/module_actions.py); _addon_compose_up runs them.
         local -a mark_flags=(--trigger="$RESTORE_TRIGGER" --restore-point="$restore_id")
@@ -1298,6 +1301,18 @@ _memory_stop_for_journal() {
     _core_compose_args 0
     info "Stopping papaia-memory until its erasure journal is applied again..."
     docker compose "${CORE_COMPOSE_ARGS[@]}" stop papaia-memory
+}
+
+# After the union under a memory that runs on, as with a restore that leaves it out: it
+# keeps the file it mounted, so it is restarted to mount the one that is there now.
+_memory_restart_for_journal() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.memory-erasure-journal.override.yml" ] || return 0
+    _core_compose_args 0
+    [ -n "$(docker compose "${CORE_COMPOSE_ARGS[@]}" ps -q --status running papaia-memory)" ] \
+        || return 0
+    info "Restarting papaia-memory: its erasure journal was merged with the mirror."
+    docker compose "${CORE_COMPOSE_ARGS[@]}" restart papaia-memory \
+        || warn "papaia-memory was not restarted; restart it, or new erasures may wait."
 }
 
 # After a backup: what the target holds goes to the mirror, then the mirror's retention run.
