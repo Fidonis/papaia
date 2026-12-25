@@ -1142,10 +1142,18 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Realm-Abgleich leer, danach mit den bestätigten Kopplungen (`flow-engine` mit `w` ergibt
   `write`). Kopplungen mit der Zielgruppe wirken erst mit dem Kit-Release, das sie im
   Namensregister führt (Fidonis/papaia-kit#120); bis dahin lehnt der Realm-Abgleich sie ab.
-  Gilt eine Kopplung, tritt `papaia-manager` dem Netz des Add-ons bei. Zusätzlich gibt eine
-  Verwalterin den Client je Job im Manager frei. Die Adresse ist `http`; wer Token nur über
-  TLS sendet, braucht dafür noch eine TLS-Adresse. Startet ein Befehl im Manager den
-  Realm-Abgleich, tritt der Manager dem Netz erst beim nächsten `papaia-ctl start` bei.
+  Der Katalog nennt `https://manager-tls:8443`: Der Manager hat keinen TLS-Port,
+  darum läuft mit dem Profil `manager` die TLS-Brücke `manager-tls` davor (HAProxy,
+  Zertifikat der Plattform-PKI, Fidonis/papaia#952). Sie liegt wie der Manager im Kernnetz
+  und reicht den ganzen Port durch; die Seiten des Managers verlangen dort dieselbe
+  Anmeldung wie sonst. Gilt eine Kopplung, tritt die Brücke dem Netz des Add-ons bei (bei
+  Flow `papaia-flow-p-link`), der Manager selbst nicht mehr. Ein Add-on, das bisher
+  `http://papaia-manager:8000` fest eingetragen hat, nimmt die Adresse aus dem Katalog.
+  Zusätzlich gibt eine Verwalterin den Client je Job im Manager frei. Nach
+  `papaia-ctl pki renew` die Brücke neu starten, sie liest ihr Zertifikat nur beim Start;
+  mit `PAPAIA_PKI_MODE=external` liegt das Zertifikat unter
+  `pki/external/core/manager-tls/`. Startet ein Befehl im Manager den
+  Realm-Abgleich, tritt die Brücke dem Netz erst beim nächsten `papaia-ctl start` bei.
 - **Kein Startseiten-Widget.** Ein Widget mit den Sammlungen der Person (Fidonis/papaia#869)
   ist noch nicht deklariert: Der Katalog des Kerns übernimmt Widgets, der Arbeitsplatz zeigt
   sie aber noch nicht an (Fidonis/papaia-work#34), und keine Operation der Suche listet die

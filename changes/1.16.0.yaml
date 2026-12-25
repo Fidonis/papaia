@@ -172,3 +172,17 @@ entries:
       the realm roles that may read it, beside qdrant-admin. Until then nothing changes, and
       `papaia-ctl doctor rag` names the missing file. Roles set for an entry in
       overlay/knowledge-map/overrides.yaml still replace the derived ones.
+  - id: core.manager-api-tls
+    kind: info
+    title: The manager's API is addressed over TLS
+    applies_to:
+      profiles: [manager]
+    explanation: >
+      With the profile manager one more container runs, manager-tls, a TLS bridge in
+      front of the manager. The platform catalog names the upload operation rag.uploads as
+      https://manager-tls:8443 (certificate of the platform PKI, issued by
+      `papaia-ctl start`). A counted pairing with papaia-manager-api puts the bridge on the
+      calling add-on's network instead of the manager: an add-on that has
+      http://papaia-manager:8000 written down takes the address from the catalog and trusts
+      the platform CA. With PAPAIA_PKI_MODE=external, put the certificate below
+      pki/external/core/manager-tls/ before the upgrade.

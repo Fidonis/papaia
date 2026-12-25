@@ -67,6 +67,14 @@ based on merged pull requests; this file mirrors the published releases.
   workplace. Nobody reaches it before the pairing `papaia-work -> mcp-websearch` is confirmed
   (`papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx`)
   and a workplace administrator approves the server.
+- **The manager's API is addressed over TLS.** The platform catalog names the upload operation
+  `rag.uploads` as `https://manager-tls:8443`, a TLS bridge that runs with the profile
+  `manager` (certificate of the platform PKI, issued by `papaia-ctl start`). A counted pairing
+  with `papaia-manager-api` puts the bridge on the calling add-on's network instead of
+  `papaia-manager`: an add-on that has `http://papaia-manager:8000` written down takes the
+  address from the catalog and trusts the platform CA. With `PAPAIA_PKI_MODE=external` supply
+  the certificate below `pki/external/core/manager-tls/` before the upgrade
+  ([#952](https://github.com/Fidonis/papaia/issues/952)).
 
 ### Added
 
