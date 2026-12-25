@@ -277,6 +277,10 @@ class Unavailable(ModelGatewayError):
     """LiteLLM does not run here or does not answer."""
 
 
+class ReservedNameError(ModelGatewayError):
+    """A model need names one of model_routes.RESERVED_ALIASES."""
+
+
 # ── render ─────────────────────────────────────────────────────────────────
 
 
@@ -466,7 +470,9 @@ def _check_need(need: object) -> str:
     _unknown(need, _NEED_FIELDS, "models.needs")
     alias = need.get("alias")
     if not model_routes.is_model_name(alias):
-        raise ModelGatewayError(f"models.needs: {alias!r} is not a model name of the gateway")
+        reserved = isinstance(alias, str) and alias in model_routes.RESERVED_ALIASES
+        error = ReservedNameError if reserved else ModelGatewayError
+        raise error(f"models.needs: {alias!r} is not a model name of the gateway")
     if "features" in need:
         features = need["features"]
         if not isinstance(features, list) or not all(
@@ -1194,7 +1200,16 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             logger.warning("add-on %s: %s", name, reason)
             continue
         try:
-            aliases = module_aliases(manifest)
+            try:
+                aliases = module_aliases(manifest)
+            except ReservedNameError as exc:
+                # `addon start` refuses this add-on, so it holds no model key. `start` names
+                # it among the add-ons that did not start, not as a key left unchecked. It
+                # stays out of `changed`: starting it again would fail.
+                logger.error("add-on %s: model key: %s", name, exc)
+                revoke_module_key(config_dir, repo_root, name, admin,
+                                  reason="model_need_refused", correlation=correlation)
+                continue
             if not aliases and _current_key(config_dir, name) is None:
                 continue
             outcome = ensure_module_key(config_dir, repo_root, name, aliases, admin,

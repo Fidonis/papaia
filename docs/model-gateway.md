@@ -127,7 +127,9 @@ and the next `start` makes the new one. A key is kept while LiteLLM knows it and
 declared classes and route list match the declaration; otherwise the old key is revoked
 and a new one made (so the first start after an update replaces every key made without the
 route list). When a module
-no longer declares needs, its key is revoked.
+no longer declares needs, its key is revoked. An add-on whose need names a reserved name
+(*Aliases*, above) gets no key, and a key it holds is revoked; `addon start` refuses it,
+and `start` lists it with the add-ons that did not start.
 
 The calls run inside the LiteLLM container (`docker exec`) with the master key of that
 container's own environment: the master key does not travel over the network, and no

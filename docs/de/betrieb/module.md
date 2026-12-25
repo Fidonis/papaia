@@ -684,7 +684,8 @@ etwa eine Platzhalter-Route mit `*`, bekommt keine Route; das Gateway lehnt jede
 Modulanfrage an ihn mit `route_class_unknown` ab. `all-proxy-models`, `all-team-models` und
 `no-default-models` hat LiteLLM reserviert; sie sind keine Modellnamen: ein Modellbedarf mit
 einem davon wird abgewiesen, und ein Modell der Liste unter einem solchen Namen kommt auf
-keinen Modulschlüssel.
+keinen Modulschlüssel. Ein Add-on mit einem solchen Modellbedarf startet nicht und hat keinen
+Modulschlüssel; `start` nennt es bei den nicht gestarteten Add-ons.
 
 Nach `papaia-ctl start` steht die Klasse in der Routendatei
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` und für die Namen mit Präfix `papaia-` im

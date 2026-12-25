@@ -152,7 +152,7 @@ based on merged pull requests; this file mirrors the published releases.
   a list of role names: one name written as text counts as that role, and the render reports
   every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
   cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
-  reserves.
+  reserves; an add-on with such a need does not start and holds no module key.
 
 ## [1.15.0] - 2026-12-24
 
