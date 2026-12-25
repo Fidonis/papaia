@@ -881,8 +881,8 @@ async def _pieces(held):
 class _Pictures:
     """Takes a text in pieces and gives it back with a space inside every "![". None is left:
     the short form "![name]" is a picture too, once "[name]: address" stands anywhere in the
-    same text, which may be later than what has been sent already. Source code stays valid
-    (vec![1] becomes vec! [1])."""
+    same text, which may be later than what has been sent already. This changes code as well:
+    vec! [1] still compiles, a pattern like (?![a-z]) does not mean the same any more."""
 
     def __init__(self):
         self._rest = ""
