@@ -384,7 +384,9 @@ def test_the_link_network_follows_the_project_name(tmp_path):
     assert override["services"]["qdrant-mcp-tls"] == {"networks": ["acme-papaia-flow-p-link"]}
 
 
-def test_the_manager_stays_on_flows_app_network_beside_the_bridge(tmp_path, monkeypatch):
+def test_the_managers_bridge_joins_flows_link_network_beside_the_others(tmp_path, monkeypatch):
+    # rag.uploads takes a person's token as well, so the manager has a TLS bridge of its own
+    # (Fidonis/papaia#952); the manager itself joins no network of Flow.
     from tests.test_manager_api import AUDIENCE, _registered_snapshot
 
     _registered_snapshot(tmp_path, monkeypatch)
@@ -401,9 +403,9 @@ def test_the_manager_stays_on_flows_app_network_beside_the_bridge(tmp_path, monk
     override = _override(config_dir, "papaia-flow")
     assert override["services"] == {
         "qdrant-mcp-tls": {"networks": ["papaia-papaia-flow-p-link"]},
-        "papaia-manager": {"networks": ["papaia-papaia-flow-net"]},
+        "manager-tls": {"networks": ["papaia-papaia-flow-p-link"]},
     }
-    assert set(override["networks"]) == {"papaia-papaia-flow-net", "papaia-papaia-flow-p-link"}
+    assert override["networks"] == {"papaia-papaia-flow-p-link": {"external": True}}
 
 
 def test_a_flow_without_the_link_network_keeps_its_other_joins(tmp_path, monkeypatch, capsys):
@@ -416,6 +418,10 @@ def test_a_flow_without_the_link_network_keeps_its_other_joins(tmp_path, monkeyp
     (tmp_path / "addons" / "papaia-flow" / "docker-compose.yml").write_text(
         yaml.safe_dump({"services": {"flow-api": {"image": "x"}}}), encoding="utf-8"
     )
+    (tmp_path / "addons" / "papaia-flow" / "papaia-app.yaml").write_text(
+        yaml.safe_dump(FLOW | {"networks": FLOW["networks"] | {"attach": ["librechat"]}}),
+        encoding="utf-8",
+    )
     _pair(
         config_dir,
         FLOW_ENGINE,
@@ -426,7 +432,7 @@ def test_a_flow_without_the_link_network_keeps_its_other_joins(tmp_path, monkeyp
     _render(config_dir, repo_root)
 
     override = _override(config_dir, "papaia-flow")
-    assert override["services"] == {"papaia-manager": {"networks": ["papaia-papaia-flow-net"]}}
+    assert override["services"] == {"librechat": {"networks": ["papaia-papaia-flow-net"]}}
     assert set(override["networks"]) == {"papaia-papaia-flow-net"}
     assert f"creates no network {FLOW_LINK}" in capsys.readouterr().err
 
