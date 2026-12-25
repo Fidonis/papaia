@@ -1114,6 +1114,9 @@ def write_manifest(
         "version": MANIFEST_VERSION,
         "id": plan.backup_id,
         "created_at": _utc_now(),
+        # `created_at` is the end of the backup: what was erased since its start may be in
+        # it (lib/host_restore.py).
+        **_started_at(plan.backup_id),
         "papaia_version": papaia_version,
         "core_project": plan.core_project,
         "config_dir": str(plan.config_dir),
@@ -1437,6 +1440,15 @@ def validate_target(artifact: Artifact, config_dir: Path) -> None:
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _started_at(backup_id: str) -> dict[str, str]:
+    """The id as the UTC time it names, in the zone of the host that took the backup."""
+    try:
+        local = datetime.strptime(backup_id, _ID_FORMAT).astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return {}
+    return {"started_at": local.isoformat(timespec="seconds").replace("+00:00", "Z")}
 
 
 def _parse_ts(value: str) -> datetime | None:

@@ -69,6 +69,7 @@ files = [
   "test_setup_refused_first_run.py",
   "test_multi_proxy.py",
   "test_rag_tls_bridge.py",
+  "test_manager_api.py",
 ]
 
 # 314 s: the registry and image builds, the golden snapshot and the other files that
@@ -121,6 +122,18 @@ files = [
   "test_knowledge_map_setup.py",
   "test_subnet_pool_docker.py",
   "test_subnet_pool.py",
+]
+
+# Distributed deployments and restore, split off the catch-all shard when it reached the cap
+# of 30 minutes. About 610 s of test time in CI run 51744943827.
+[shards.distributed]
+files = [
+  "test_startgate_seed.py",
+  "test_doctor_distributed.py",
+  "test_erasure_targetless.py",
+  "test_restore_addon_folders.py",
+  "test_cluster_inactive_profiles.py",
+  "test_model_keys_distributed.py",
 ]
 
 # The catch-all shard: every other file (about 290 s locally on 29 November 2026, after

@@ -304,6 +304,22 @@ A whole restore stops every node, puts the configuration back, hands every node 
 release again, writes back each node's data and starts the installation. Restore points of a
 single host are refused in a distributed installation, and the other way round.
 
+**The core start gate** (profile `lifecycle`). Its state and its erasure journal lie on the
+node of Keycloak. A restore that replaces Keycloak's database sets the gate back before the
+platform opens ([lifecycle](./lifecycle.md#core-start-gate)); the node's checkout has to be of
+this release, and state and journal are asked for before anything is touched. The restore
+points of a distributed installation do not record what the journal held, so the time decides:
+every deleted account and removed group, and every change since the day before the point was
+taken, is applied again. Where the set-back of an earlier restore is still pending, the earlier
+of the two times counts. Accounts whose password or directly assigned role changed since then
+are deactivated, which `restore` says before the confirmation; how to activate them again is in
+[Wiederherstellung](./de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben). Nothing of
+chat or model gateway is replayed (`person erase` does not run in a distributed installation).
+Chat or model gateway data is not restored without that database while a journal of the
+controller records a later erasure. A restore of the gateway data deletes the model keys
+revoked since the point again once the gateway runs (with `--no-restart`, at the next
+`start`). A distributed restore does not open encrypted restore points yet.
+
 ## Upgrades
 
 ```sh
@@ -360,8 +376,8 @@ in that node's bundle, and `start --addons`, `addon start` and `addon stop` run 
 
 A pairing can bring a core server onto an add-on's network as well: the TLS bridges
 `qdrant-mcp-tls` and `qdrant-ingest-tls` of the profile `rag` for `flow-engine -> mcp-qdrant`
-and `flow-engine -> mcp-qdrant-ingest`, papaia-manager for a pairing with
-`papaia-manager-api`. All run on the controller (their profiles are
+and `flow-engine -> mcp-qdrant-ingest`, the manager's TLS bridge `manager-tls` for a
+pairing with `papaia-manager-api`. All run on the controller (their profiles are
 controller-only), so the add-on that uses them belongs on the controller, which is where it goes
 without `--node`. On another node the render leaves the server off the add-on's network and
 warns with the pairing; the link gateway carries no route for an add-on. Mein Bereich (`me`)

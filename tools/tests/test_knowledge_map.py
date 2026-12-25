@@ -1232,10 +1232,11 @@ def test_an_operator_override_of_inherited_roles_wins(workspace):
         (["Calendar"], []),  # reaches nothing declared
     ],
 )
-def test_agent_entry_inherits_the_roles_of_what_it_reaches(workspace, servers, expected):
+@pytest.mark.parametrize("written", [["hr"], "hr"], ids=["list", "text"])
+def test_agent_entry_inherits_the_roles_of_what_it_reaches(workspace, servers, expected, written):
     repo, _, config = workspace
     _write_operator(config, [
-        _source("hr.files", required_roles=["hr"], access=[{"via": "mcp", "target": "HR"}]),
+        _source("hr.files", required_roles=written, access=[{"via": "mcp", "target": "HR"}]),
         _source("wiki.main", access=[{"via": "mcp", "target": "Wiki"}]),
     ])
     _agent_setup(config, "m", {name: {} for name in ["HR", "Wiki", "Calendar"]})
@@ -1245,6 +1246,7 @@ def test_agent_entry_inherits_the_roles_of_what_it_reaches(workspace, servers, e
     agent_file.write_text(yaml.safe_dump(data), encoding="utf-8")
     entries, _ = knowledge_map.collect_sources(repo, config, set(), [])
     assert entries["agent.angebot"]["required_roles"] == expected
+    assert entries["mcp.hr"]["required_roles"] == ["hr"]
 
 
 def test_undeclared_servers_are_not_silent(workspace):
@@ -1636,3 +1638,143 @@ def test_a_withheld_prune_keeps_the_index_in_step_with_the_manifests(workspace):
     index = yaml.safe_load((config / "knowledge-map/index.yaml").read_text())["sources"]
     assert [row["id"] for row in index] == manifests == [f"s.{i}" for i in range(5)]
     assert index[3]["system"] == "s.3"
+
+
+# ── a `required_roles` that is no list of role names ──────────────────────
+
+# Stands for [knowledge_map.NO_ROLE] in the table below.
+_NOBODY = "nobody"
+
+_WRITTEN_ROLES = [
+    pytest.param(["finance", "hr"], ["finance", "hr"], False, id="list"),
+    pytest.param([], [], False, id="empty-list"),
+    pytest.param("finance", ["finance"], False, id="one-name"),
+    pytest.param("HR_Staff", ["HR_Staff"], False, id="one-name-of-a-realm"),
+    pytest.param("finance, hr", ["finance, hr"], True, id="list-as-text"),
+    pytest.param("Team Finance", ["Team Finance"], True, id="text-with-spaces"),
+    pytest.param("", _NOBODY, True, id="empty-text"),
+    pytest.param("  ", _NOBODY, True, id="blank-text"),
+    pytest.param(0, _NOBODY, True, id="zero"),
+    pytest.param(False, _NOBODY, True, id="false"),
+    pytest.param(7, _NOBODY, True, id="number"),
+    pytest.param({}, _NOBODY, True, id="empty-mapping"),
+    pytest.param({"finance": True}, _NOBODY, True, id="mapping"),
+    pytest.param(["finance", 7], ["finance"], True, id="list-with-a-number"),
+    pytest.param([None], _NOBODY, True, id="list-of-null"),
+    pytest.param([""], _NOBODY, True, id="list-of-empty-text"),
+    pytest.param([["finance"]], _NOBODY, True, id="nested-list"),
+]
+
+
+def _roles_read(read) -> list[str]:
+    return [knowledge_map.NO_ROLE] if read == _NOBODY else read
+
+
+def _write_overrides(config: Path, sources: dict) -> None:
+    path = config / knowledge_map.OVERRIDES_REL_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"sources": sources}), encoding="utf-8")
+
+
+def _about_roles(warnings: list[str]) -> list[str]:
+    return [w for w in warnings if "required_roles" in w]
+
+
+@pytest.mark.parametrize(("written", "read", "warned"), _WRITTEN_ROLES)
+def test_required_roles_of_a_declaration_are_read_as_role_names(workspace, written, read, warned):
+    repo, _, config = workspace
+    _write_operator(config, [
+        _source("wiki.main", required_roles=written,
+                access=[{"via": "mcp", "target": "WikiMCP", "required_roles": written}]),
+    ])
+    _write_librechat(config, {"WikiMCP": {}})
+    entries, warnings = knowledge_map.collect_sources(repo, config, set(), [])
+    assert entries["wiki.main"]["required_roles"] == _roles_read(read)
+    assert entries["wiki.main"]["access"][0]["required_roles"] == _roles_read(read)
+    assert entries["mcp.wikimcp"]["required_roles"] == sorted(_roles_read(read))
+    said = _about_roles(warnings)
+    assert len(said) == (2 if warned else 0)
+    assert all("operator: source 'wiki.main'" in w for w in said)
+
+
+@pytest.mark.parametrize(("written", "read", "warned"), _WRITTEN_ROLES)
+def test_required_roles_of_an_override_are_read_as_role_names(workspace, written, read, warned):
+    repo, _, config = workspace
+    _write_module_knowledge(repo, [_source("wiki.main", required_roles=["sales"])])
+    _write_overrides(config, {"wiki.main": {
+        "required_roles": written,
+        "access": [{"via": "mcp", "target": "WikiMCP", "required_roles": written}],
+    }})
+    entries, warnings = knowledge_map.collect_sources(repo, config, {"rag"}, [])
+    assert entries["wiki.main"]["required_roles"] == _roles_read(read)
+    assert entries["wiki.main"]["access"][0]["required_roles"] == _roles_read(read)
+    said = _about_roles(warnings)
+    assert len(said) == (2 if warned else 0)
+    assert all(f"{knowledge_map.OVERRIDES_REL_PATH}:wiki.main" in w for w in said)
+
+
+def test_an_override_with_no_role_name_restricts_an_entry_without_roles(workspace):
+    repo, _, config = workspace
+    _write_module_knowledge(repo, [_source("wiki.main")])
+    _write_overrides(config, {"wiki.main": {"required_roles": 0}})
+    entries, _ = knowledge_map.collect_sources(repo, config, {"rag"}, [])
+    assert entries["wiki.main"]["required_roles"] == [knowledge_map.NO_ROLE]
+
+
+def test_required_roles_without_a_value_in_a_declaration_restrict(workspace):
+    repo, _, config = workspace
+    _write_operator(config, [
+        _source("wiki.main", required_roles=None,
+                access=[{"via": "mcp", "target": "WikiMCP", "required_roles": None}]),
+        _source("wiki.other"),
+    ])
+    _write_librechat(config, {"WikiMCP": {}})
+    entries, warnings = knowledge_map.collect_sources(repo, config, set(), [])
+    assert entries["wiki.main"]["required_roles"] == [knowledge_map.NO_ROLE]
+    assert entries["wiki.main"]["access"][0]["required_roles"] == [knowledge_map.NO_ROLE]
+    assert entries["mcp.wikimcp"]["required_roles"] == [knowledge_map.NO_ROLE]
+    assert "required_roles" not in entries["wiki.other"]
+    said = _about_roles(warnings)
+    assert len(said) == 2 and all("has no value" in w for w in said)
+
+
+def test_required_roles_without_a_value_in_an_override_change_no_roles(workspace):
+    repo, _, config = workspace
+    _write_operator(config, [
+        _source("wiki.main", required_roles=["sales"],
+                access=[{"via": "mcp", "target": "WikiMCP"}]),
+    ])
+    _write_librechat(config, {"WikiMCP": {}})
+    _write_overrides(config, {
+        "wiki.main": {"required_roles": None},
+        "mcp.wikimcp": {"required_roles": None},
+    })
+    entries, warnings = knowledge_map.collect_sources(repo, config, set(), [])
+    assert entries["wiki.main"]["required_roles"] == ["sales"]
+    assert entries["mcp.wikimcp"]["required_roles"] == ["sales"]
+    assert len(_about_roles(warnings)) == 2
+
+
+def test_a_path_role_written_as_text_narrows_the_server_entry(workspace):
+    repo, _, config = workspace
+    _write_operator(config, [
+        _source("wiki.main", required_roles=["finance", "hr"],
+                access=[{"via": "mcp", "target": "WikiMCP", "required_roles": "finance"}]),
+    ])
+    _write_librechat(config, {"WikiMCP": {}})
+    entries, _ = knowledge_map.collect_sources(repo, config, set(), [])
+    assert entries["mcp.wikimcp"]["required_roles"] == ["finance"]
+
+
+@pytest.mark.parametrize("written", [date(2026, 1, 1), 1.5, {"a": {"b": 1}}])
+def test_a_render_goes_on_and_reports_a_value_that_is_no_list_of_names(workspace, written):
+    repo, _, config = workspace
+    _write_operator(config, [_source("wiki.main", required_roles=written)])
+    warnings = knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
+    assert _manifest(config, "wiki.main")["required_roles"] == [knowledge_map.NO_ROLE]
+    lints = yaml.safe_load(
+        (config / knowledge_map.MAP_DIR / knowledge_map.LINTS_FILE).read_text(encoding="utf-8")
+    )
+    (said,) = _about_roles(warnings)
+    assert "'wiki.main'" in said and type(written).__name__ in said
+    assert said in lints["warnings"]
