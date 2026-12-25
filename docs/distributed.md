@@ -38,6 +38,10 @@ Two presets cover the common split into an edge node and an internal node:
 - `dmz-split` — Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM at the edge.
 - `dmz-edge` — Nginx Proxy Manager and LiteLLM at the edge; Keycloak stays internal.
 
+**The networks of `rag`.** The override with the networks of the profile
+([rag.md](rag.md#networks)) is part of every node's bundle. It connects the services that
+run on the same node, among them the workplace and the TLS bridges on the controller.
+
 **Public URLs.** The bundled proxy serves every public URL by host name from its node, so each
 URL is a host name without a port (`https://chat.example.org`, `https://auth.example.org`).
 With [several proxies](#several-proxies), each URL is served by exactly one of them.
@@ -439,6 +443,9 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
   installation and a restore.
 - Two services on other nodes that use the same port cannot both be reached from one node, since
   the gateway has one address there. Validation refuses such a placement.
+- The services of the profile `rag` reach peers on the controller only. With LiteLLM or
+  Keycloak on another node, as in the presets, the search server and the ingester cannot reach
+  it.
 - Rolling upgrades are not supported. All nodes move together, and the installation is down for
   the duration.
 - A model server outside the stack is a route only through a [declared inference

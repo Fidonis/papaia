@@ -14,9 +14,9 @@ that reads it.
 |---|---|---|
 | `qdrant` | `papaia-rag-net` | no |
 | `qdrant-mcp` | `papaia-rag-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | no |
-| `qdrant-mcp-tls` | `papaia-rag-net` | no |
+| `qdrant-mcp-tls` | `papaia-rag-net`, `<project>-papaia-rag-work` (with profile `work`) | no |
 | `qdrant-ingest` | `papaia-rag-net`, `papaia-rag-extract-net`, `<project>-papaia-rag-egress` | only through papaia-egress, to the hosts of its catalog |
-| `qdrant-ingest-tls` | `papaia-rag-net` | no |
+| `qdrant-ingest-tls` | `papaia-rag-net`, `<project>-papaia-rag-work` (with profile `work`) | no |
 | `qdrant-ingest-tika` (also profile `work`) | `papaia-extract-net`, `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
@@ -28,8 +28,19 @@ Every network above is internal (`internal: true`): Docker gives it no route out
   override `overrides/docker-compose.rag-net.override.yml` (lib/rag_network.py), each only
   while its profile runs on the host: Keycloak (the signing keys at `OIDC_JWKS_URL`; `iss` is
   still checked against the public issuer), LiteLLM (embeddings, reranking), LibreChat,
-  papaia-manager, me-web, the edge proxy (Qdrant's dashboard) and the link gateway. Nothing
-  else reaches the profile.
+  papaia-manager, me-web, the edge proxy (Qdrant's dashboard) and the link gateway. No other
+  service joins it.
+- **`<project>-papaia-rag-work`**: the two TLS bridges and the workplace's backend
+  `papaia-work-bff`, nothing else. The override writes it while the profiles `rag` and `work`
+  run on the host. The workplace calls the addresses the catalog names
+  (`https://qdrant-mcp-tls:8443/mcp`, `https://qdrant-ingest-tls:8443/mcp`) with the person's
+  token and checks the certificate against the platform CA; the servers check the token. It
+  does not join `papaia-rag-net`, so this network opens neither Qdrant nor the ingester's plain port.
+  The ingester's bridge passes the whole port, so its REST API (`/v1`, with a static token of
+  its own that the workplace does not hold) and `/health` answer on it too. `papaia-ctl doctor
+  rag` names the opening and warns while the workplace or a bridge is not on the network. An
+  installation with an address pool needs one more block
+  ([network.md](network.md#address-range-of-the-networks)).
 - **`papaia-rag-extract-net`**: the text extractors read foreign documents, so they share it
   only with their two callers, the ingester and the search server. `papaia-ctl doctor rag`
   fails when an extractor runs on a network that is not internal. The Tika server also reads
@@ -491,10 +502,13 @@ checks every token itself. The search server is unchanged.
   the whole port through, not only `/mcp`: the ingester's REST API (`/v1`, its own static token)
   and `/health` answer on the bridge too, on every network it joins. It joins
   Flow's `papaia-flow-p-link` while the pairing `flow-engine` -> `mcp-qdrant-ingest` counts.
-  Renewal and placement as for `qdrant-mcp-tls`; Mein Bereich does not call the ingester.
+  Renewal and placement as for `qdrant-mcp-tls`; Mein Bereich does not call the ingester, the
+  workplace does over `<project>-papaia-rag-work`.
+- **Workplace.** The bridge joins `<project>-papaia-rag-work`, the network it shares with
+  `papaia-work-bff` while `rag` and `work` run ([networks](#networks)).
 - **Distributed installations:** the bridge runs on the controller, like every service of the
-  profile `rag`, and so do Mein Bereich and, without `--node`, papaia Flow: both reach it
-  there without a route of the link gateway. Flow installed on another node cannot reach it;
+  profile `rag`, and so do Mein Bereich, the workplace and, without `--node`, papaia Flow:
+  they reach it there without a route of the link gateway. Flow installed on another node cannot reach it;
   the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
   [distributed.md](distributed.md#add-ons)).
 

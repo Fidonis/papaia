@@ -14,6 +14,14 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
+  services of the profile sit on an internal network, and the workplace had no route to
+  `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
+  `work` run, the workplace's backend and the two TLS bridges now share an internal network of
+  their own, `<project>-papaia-rag-work`; it opens nothing else of the profile. The network
+  takes one more block of the address pool: an installation that sets `PAPAIA_SUBNET_POOL` and
+  has no free block enlarges the pool **before** the upgrade, as described below
+  ([#868](https://github.com/Fidonis/papaia/issues/868)).
 - **A new chat that searches the knowledge base no longer starts with web search.** While
   the chat's route class is above `public`, a model spec that names the search server
   `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper
@@ -148,6 +156,10 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **A distributed installation gets the networks of the profile `rag`.** The override that
+  holds them was written but not part of the node bundles, so no node applied it. The
+  services of the profile still reach peers on the controller only (`docs/distributed.md`,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
 - **The Flow console can be paired with the preference store.** `papaia-ctl pairing approve
   --client=flow-console --audience=papaia-prefs --effects=rw` was refused, so the language and
   appearance a person chose in the frame of the console were never stored. It is a write pairing

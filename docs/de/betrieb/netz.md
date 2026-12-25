@@ -38,6 +38,7 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-21 | intern | `papaia-audit` | `papaia-audit-idp-net` | `keycloak` | 8443/tcp | Berechtigungsbericht: Lesen des Realms als `svc-papaia-audit-report` (nur GET); das Netz teilen nur Keycloak und `papaia-audit`, ohne Weg nach außen | immer (Profil `audit`, mitgelieferter Keycloak) | Pflicht | – |
 | K-22 | intern | `papaia-work-bff` | `papaia-extract-net` | `papaia-extract` | 8000/tcp | Text eines Dokuments oder Bildes, das dem Arbeitsplatz übergeben wird; das Netz hat keinen Weg nach außen | immer (Profil `work`) | Pflicht | – |
 | K-23 | intern | `papaia-extract` | `papaia-extract-net` | `qdrant-ingest-tika` | 9998/tcp | Lesen und OCR dieser Datei durch den Apache-Tika-Server der Plattform | immer (Profil `work`) | Pflicht | – |
+| K-24 | intern | `papaia-work-bff` | `papaia-rag-work` | `qdrant-mcp-tls`, `qdrant-ingest-tls` | 8443/tcp | Werkzeugserver des RAG-Systems, mit dem Token der Person über TLS an den Adressen aus dem Plattform-Katalog; in dem Netz sind nur das Backend des Arbeitsplatzes und die beiden TLS-Brücken, ohne Weg nach außen | Profile `rag` und `work` | Pflicht | – |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
 SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`
@@ -62,9 +63,10 @@ tools/papaia-ctl start
   IPv4-Bereich in 10.0.0.0/8, 172.16.0.0/12 oder 192.168.0.0/16 mit Präfix /8 bis /20. Er wird
   in Blöcke zu /24 geteilt (`--subnet-block=24` bis `28`; mit /28 genügt ein Pool bis /24).
   Die Netze des Kerns belegen 15 Blöcke, die Textextraktion des Arbeitsplatzes einen sechzehnten
-  (`papaia-extract-net`) und das Profil `rag`, solange es an ist, drei weitere (`papaia-rag-net`,
-  `papaia-rag-extract-net` und den Ausgang des Ingesters; einen vierten, solange der Ingester mit
-  dem Verbindungsregister verbunden ist): ein Pool mit 16 Blöcken reicht weder für `rag` noch für
+  (`papaia-extract-net`) und das Profil `rag`, solange es an ist, vier weitere (`papaia-rag-net`,
+  `papaia-rag-extract-net`, den Ausgang des Ingesters und das Netz der TLS-Brücken mit dem
+  Arbeitsplatz; einen fünften, solange der Ingester mit dem Verbindungsregister verbunden ist):
+  ein Pool mit 16 Blöcken reicht weder für `rag` noch für
   ein Modul oder einen Ausgang. Für die Ausgänge und die Netze der Module braucht es mindestens 32
   Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu klein, lehnen `setup` und `start`
   ab und nennen beide Einstellungen; `doctor network` warnt, sobald kein Block mehr frei ist.
