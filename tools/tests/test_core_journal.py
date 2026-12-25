@@ -593,8 +593,10 @@ def test_the_workplace_is_not_run_before_start_configured_its_journal(install, j
 
 # ── what `start` runs ────────────────────────────────────────────────────────
 
+# Bash 3.2 (macOS) has no `mapfile`: without the builtin every case below must still hold.
 _HARNESS = r"""
 set -euo pipefail
+enable -n mapfile readarray
 REPO_ROOT="@ROOT@"
 error() { echo "ERROR: $*" >&2; }
 warn() { echo "WARN: $*"; }

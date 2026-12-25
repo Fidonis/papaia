@@ -462,8 +462,11 @@ _core_journal_before_up() {
     [ -n "$plan" ] || return 0
     local -a lines=() parts=() actions=()
     local line name="" backend="" frontend="" database="" init="" title="" hold="" trigger="" cid=""
-    # Not a `while read` over the plan: what runs for a module must not eat the lines after it.
-    mapfile -t lines <<< "$plan"
+    # Read into an array first: what runs for a module must not eat the lines after it. Not
+    # with `mapfile`, which Bash 3.2 (macOS) does not have.
+    while IFS= read -r line; do
+        lines+=("$line")
+    done <<< "$plan"
     for line in "${lines[@]}"; do
         IFS=$'\t' read -r -a parts <<< "$line"
         case "${parts[0]:-}" in
