@@ -172,6 +172,9 @@ services:
       # realm sync writes (folder mounted below). Missing or unreadable, nobody is
       # allowed (fail closed).
       WORK_ME_ALLOWLIST_FILE: /run/papaia/security/azp/azp-allowlist.json
+      # What the workplace proves itself with at the model gateway for the memory of the
+      # person (docs/memory.md). The file is there only while the profile `memory` is on.
+      WORK_MEMORY_KEY_FILE: /run/papaia-memory/key
     volumes:
       - ${PAPAIA_CONFIG_DIR}/platform:/etc/papaia-work/platform:ro
       - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
@@ -183,6 +186,12 @@ services:
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/state
         target: /run/papaia-halt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/infra/memory/work
+        target: /run/papaia-memory
         read_only: true
         bind:
           create_host_path: false

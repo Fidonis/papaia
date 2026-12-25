@@ -62,11 +62,17 @@ restart.
 ## Who may ask
 
 The gateway takes the token of the person only from its request header, only together with the
-proof of the chat (`x-papaia-chat-key`, made by papaia-ctl), and hands it on with a key of
-its own. The chat gives the token to its tool servers as well; without that proof the token
-opens nothing here. The gateway takes token and proof out of the request before a model, a
-log or another service sees it. A run that outlives its token still reads for an hour, team
-entries for ten minutes; it never writes.
+proof of the calling module (`x-papaia-module-key`), and hands it on with a key of its own.
+The chat gives the token to its tool servers as well; without that proof the token opens
+nothing here. The chat and the workplace have a proof each, made by papaia-ctl, and it counts
+only with a token of that module's own client. The workplace does not hand on its sign-in
+token: it exchanges it for one with the audience `papaia-memory` alone, which names the groups
+of the person (the realm sync sets the right while `me`, `work` and `memory` are on). It finds its proof in the folder
+`/run/papaia-memory` (`WORK_MEMORY_KEY_FILE`), which is empty while the profile is off. To
+replace one, delete `infra/memory/gateway/chat-key` or `work-key` and run `papaia-ctl start`.
+The gateway takes token and proof out of the request before a model, a log or another service
+sees it. A run that outlives its token still reads for an hour, in the chat team entries for ten
+minutes, in the workplace none; it never writes.
 
 ## What a tool is told
 
@@ -77,7 +83,8 @@ Each has a class: the one the platform catalog gives its server, `professional_s
 the search in attached files, and `public` for everything else, such as the web search, the web
 crawler, the code interpreter and a server the catalog does not describe. The crawler and the
 search server of the core count as `public` whatever the catalog says, because an address or a
-search text leaves the installation. An add-on whose tools do the same has to declare `public`. When the entries in the request
+search text leaves the installation. An add-on whose tools do the same has to declare `public`. The class never comes from the
+request, and a server is known by the name the calling module gives its tools. When the entries in the request
 were above that class, the call is thrown away and made again by a request that never held
 them; sentences of earlier answers with a word only the memory could have brought are left out
 there as well. The person reads an answer that knows her, the tool gets a call that does not.
@@ -91,6 +98,12 @@ that held entries the gateway therefore turns a picture into a link: an instruct
 a web page cannot send what the model knows to its own server by the address of a picture.
 It puts a space between every `!` and `[`, in code too: `vec![1]` still compiles as `vec! [1]`,
 but a pattern such as `(?![a-z])` changes its meaning and has to be read with that in mind.
+
+A person may go on with another model in the middle of a conversation, and the chat then sends
+all of it. When that model may know less, the gateway leaves out of the earlier answers what they
+repeat from entries above its class: a sentence with two words of one entry that nobody else said,
+or with nothing else in it. An entry an answer told in other words is not recognised, and while the
+memory does not answer nothing is left out. Whoever wants to be sure starts a new conversation.
 
 Not covered: what the person writes herself or a tool returned is part of the conversation
 and may be searched for. That a tool is called at all, and which, can depend on the memory. A

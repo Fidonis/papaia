@@ -992,7 +992,8 @@ def _render_memory_tools(config_dir: Path, repo_root: Path) -> None:
         servers = []
     memory_profile.write_tools(config_dir,
                                {s.name: s.data_class for s in servers
-                                if s.described and not s.outside})
+                                if s.described and not s.outside},
+                               chat_tools.catalog_servers(config_dir, repo_root))
 
 
 def render_litellm_config_label(config_dir: Path) -> None:
