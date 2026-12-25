@@ -1340,6 +1340,31 @@ def _gateway_routes(
         return {}
 
 
+def planned_gateway_config(config_dir: Path, repo_root: Path) -> object | None:
+    """The gateway configuration the next render would write from the layers on disk; None
+    without the gateway or when it cannot be rendered."""
+    return _gateway_config(repo_root, config_dir, _active_layers(config_dir))
+
+
+def check_extra_models(config_dir: Path, repo_root: Path) -> None:
+    """Refuse a further model of a core module (model_gateway.EXTRA_MODEL_VARS) that is no
+    chat model of the gateway, before anything is rendered or started. Judged on the
+    configuration this render would write; without the gateway, or when that cannot be
+    rendered (the render then says why), nothing is checked."""
+    if not any(model_gateway.extra_models(config_dir, module)
+               for module in model_gateway.active_core_modules(config_dir)):
+        return
+    config = planned_gateway_config(config_dir, repo_root)
+    if config is None:
+        return
+    try:
+        problems = model_gateway.extra_model_problems(config_dir, config)
+    except model_routes.ModelRoutesError:
+        return  # malformed model_info: the render names it
+    if problems:
+        raise RenderError("; ".join(problems) + ". Nothing was rendered or started.")
+
+
 def _effective_text(
     rel_path: str,
     repo_root: Path,

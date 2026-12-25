@@ -334,6 +334,7 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
         "py_cli addon-upgrade-plan",
         *_RUNNING_CHECK,
         *_IMAGE_CHECK,  # the new version, before anything is written
+        "py_cli addon-dropped-roles-review",  # which realm roles the new version drops
         "cmd_backup --only=addon:paperless",
         "py_cli addon-upgrade-apply",
         "py_cli addon-path",
@@ -739,6 +740,7 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
         "py_cli addon-image-mirror",
         "docker compose",  # config -q
         "docker compose",  # ps
+        "py_cli addon-dropped-roles-review",
         "py_cli addon-rollback-apply",
         "py_cli addon-path",
         "py_cli addon-image-env",
