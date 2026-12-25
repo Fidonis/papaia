@@ -182,6 +182,14 @@ jobs:
             compose: true
             haproxy: false
             gitleaks: false
+          # Split off unit, which was cut off at 30 minutes in CI run 51744943827; about
+          # 610 s of tests.
+          - shard: distributed
+            timeout: 22
+            subnets: 10.250.0.0/16
+            compose: true
+            haproxy: false
+            gitleaks: false
     env:
       # The golden snapshot compares `docker compose config` only on the Compose release it
       # was recorded with; in CI a missing or different Compose fails instead of skipping.
