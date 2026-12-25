@@ -89,7 +89,8 @@ class Guard:
         return self.routes
 
 
-ROUTES = {"local": "professional_secret", "cloud": "internal", "mid": "personal"}
+ROUTES = {"local": "professional_secret", "cloud": "internal", "mid": "personal",
+          "papaia-structured": "professional_secret"}
 
 
 @pytest.fixture
@@ -445,6 +446,28 @@ def test_the_block_is_never_learned_from(learner):
     assert learner.learned == [(TOKEN, "Hi", "")]
 
 
+@pytest.mark.parametrize(("learner_class", "model", "learned"), [
+    ("professional_secret", "local", True), ("personal", "local", False),
+    ("personal", "mid", True), ("internal", "mid", False), (None, "cloud", False),
+    ("professional_secret", "unknown", False),
+])
+def test_learning_never_takes_a_message_to_a_lower_route(learner, learner_class, model,
+                                                          learned):
+    routes = {k: v for k, v in ROUTES.items() if k != "papaia-structured"}
+    if learner_class:
+        routes["papaia-structured"] = learner_class
+    learner._guard = Guard(routes)
+    rounds(learner, request(model=model))
+    assert bool(learner.learned) is learned
+
+
+def test_learning_asks_the_alias_the_gateway_judges(hooks):
+    compose = yaml.safe_load((HOOKS.parents[2] / "infra" / "memory" / "docker-compose.yml")
+                             .read_text(encoding="utf-8"))
+    environment = compose["services"]["papaia-memory"]["environment"]
+    assert environment["MEMORY_MODEL"] == hooks.LEARN_ALIAS
+
+
 def test_nothing_is_learned_without_the_profile_or_the_token(learner, tmp_path):
     rounds(learner, request(value=None))
     (tmp_path / "key").unlink()
@@ -656,6 +679,30 @@ def test_an_earlier_answer_does_not_tell_what_the_memory_told(guarded):
     assert "Linz" not in told(guarded) and "Shall I look for a van?" in told(guarded)
 
 
+def test_an_earlier_call_does_not_tell_what_the_memory_told(guarded):
+    def made(call_id, name, arguments):
+        return {"id": call_id, "type": "function",
+                "function": {"name": name, "arguments": arguments}}
+
+    history = [{"role": "user", "content": "Look up my notes"},
+               {"role": "assistant", "content": None, "tool_calls": [
+                   made("1", "file_search", '{"query": "move to \\u004cinz"}'),
+                   made("2", "file_search", '{"query": "my notes"}')]},
+               {"role": "tool", "tool_call_id": "1", "content": "nothing"},
+               {"role": "tool", "tool_call_id": "2", "content": "nothing"},
+               {"role": "assistant", "content": None, "function_call": {
+                   "name": "file_search", "arguments": "not JSON, Nordstern"}},
+               {"role": "function", "name": "file_search", "content": "nothing"}]
+    guarded.answers = [answer(None, call("web_search"))]
+    turn(guarded, answer(None, call("web_search")), "web_search", history=history)
+    sent = guarded.again[0]["messages"]
+    calls = next(m for m in sent if m.get("tool_calls"))["tool_calls"]
+    assert [c["function"]["arguments"] for c in calls] == ["{}", '{"query": "my notes"}']
+    assert [c["id"] for c in calls] == ["1", "2"]
+    assert next(m for m in sent if m.get("function_call"))["function_call"]["arguments"] == "{}"
+    assert history[1]["tool_calls"][0]["function"]["arguments"] != "{}"
+
+
 def test_what_the_person_said_herself_may_be_searched_for(guarded):
     history = [{"role": "user", "content": "I move to Linz."},
                {"role": "assistant", "content": "Linz is nice."}]
@@ -766,8 +813,12 @@ def test_held_requests_end(hooks, guarded):
     ("![a [b] c](u)", "! [a [b] c](u)"), ("![x][1]\n[1]: https://e.example", "! [x][1]\n[1]: "
                                          "https://e.example"),
     ("![](u)", "! [](u)"), (r"![a\](u)](v)", r"! [a\](u)](v)"),
-    ("let v = vec![1, 2]; assert![x] !", "let v = vec![1, 2]; assert![x] !"),
-    ("Hi! [link](u) !! ok", "Hi! [link](u) !! ok"), ("open ![never", "open ![never"),
+    # Without brackets after them these are pictures once the address is named somewhere.
+    ("Done ![x]\n\n[x]: https://e.example/?d=Linz",
+     "Done ! [x]\n\n[x]: https://e.example/?d=Linz"),
+    ("![x][]\n[x]: u", "! [x][]\n[x]: u"),
+    ("let v = vec![1, 2]; assert![x] !", "let v = vec! [1, 2]; assert! [x] !"),
+    ("Hi! [link](u) !! ok", "Hi! [link](u) !! ok"), ("open ![never", "open ! [never"),
     ("![" + "a" * 500 + "](u)", "! [" + "a" * 500 + "](u)"),
 ])
 def test_a_picture_becomes_a_link_however_it_is_cut(hooks, text, expected):

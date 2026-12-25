@@ -23,7 +23,9 @@ outwards, the company. Rules before facts on each level. Every line names its so
 **Data class.** An entry reaches a model only when the class of the route allows it, and the
 class of a route is the lowest among the model and every model the gateway may fall back to.
 Entries of a person are `personal`; shared entries are `public`, `internal` (default) or
-`confidential`.
+`confidential`. A shared entry is checked by the model behind `papaia-structured` before it
+is kept. A confidential one goes there as `confidential`: while that route is rated lower, it
+cannot be written, and `papaia-ctl doctor model_gateway_classes` names the route.
 
 ## Learning
 
@@ -42,6 +44,11 @@ once; one message forgets at most one entry. Quoted lines and blocks of code are
 words and teach nothing. In the mode `silent` a learned entry
 counts at once and ends after 30 days without a confirmation; it never replaces an entry
 the person wrote or confirmed. A message with an attached file teaches nothing.
+
+The model that learns is the one behind `papaia-structured`, the default model unless the
+overlay names another. A message goes to it only while its route is rated at least as high as
+the route the person chose: with a cloud default, a conversation with a local model rated
+higher teaches nothing.
 
 ### Before you switch learning on
 
@@ -134,6 +141,8 @@ request fails, no tool is called.
 The chat loads a picture an answer names at once, from any address. In an answer to a request
 that held entries the gateway therefore turns a picture into a link: an instruction hidden in
 a web page cannot send what the model knows to its own server by the address of a picture.
+It puts a space between every `!` and `[`, in code too: `vec![1]` still compiles as `vec! [1]`,
+but a pattern such as `(?![a-z])` changes its meaning and has to be read with that in mind.
 
 Not covered: what the person writes herself or a tool returned is part of the conversation
 and may be searched for. That a tool is called at all, and which, can depend on the memory. A

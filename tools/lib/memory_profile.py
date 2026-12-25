@@ -164,7 +164,9 @@ def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[st
     os.chmod(config_dir / MODULE_DIR, 0o700)
     os.chmod(config_dir / GATEWAY_DIR, 0o700)
     common.ensure_dir(config_dir / WORK_DIR)
-    os.chmod(config_dir / WORK_DIR, 0o700)
+    # The workplace runs as a user of its image (999), not as the owner: it opens its key by
+    # name in this folder. Nobody else on the host comes past the folder above.
+    os.chmod(config_dir / WORK_DIR, 0o711)
     if PROFILE not in profiles:
         (config_dir / GATEWAY_KEY).unlink(missing_ok=True)
         (config_dir / CHAT_KEY).unlink(missing_ok=True)
