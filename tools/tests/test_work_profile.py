@@ -761,7 +761,8 @@ def test_no_service_publishes_a_port_and_the_halt_folder_is_read_only():
         assert "ports" not in service, name
         assert service["profiles"] == ["work"], name
     bff = doc["services"]["papaia-work-bff"]
-    (halt,) = [v for v in bff["volumes"] if isinstance(v, dict)]
+    halt, memory = [v for v in bff["volumes"] if isinstance(v, dict)]
+    assert memory["target"] == "/run/papaia-memory" and memory["read_only"] is True
     assert halt["target"] == bff["environment"]["PAPAIA_HALT_DIR"] == "/run/papaia-halt"
     assert halt["read_only"] is True and halt["bind"]["create_host_path"] is False
 

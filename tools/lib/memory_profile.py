@@ -54,10 +54,15 @@ GROUPS_CLAIM = "memory_groups"
 SECRETS_DIR = Path(MODULE_DIR) / "secrets"
 GATEWAY_DIR = Path(MODULE_DIR) / "gateway"
 GATEWAY_KEY = GATEWAY_DIR / "gateway-key"
-# What the chat proves itself with at the gateway, next to the token of the person: the chat
-# hands the token to its tool servers as well, this value to nobody else.
+# What a module proves itself with at the gateway, next to the token of the person: the chat
+# hands the token to its tool servers as well, this value to nobody else. The chat and the
+# workplace have a key each, so that one can be told from the other and replaced alone.
 CHAT_KEY = GATEWAY_DIR / "chat-key"
-CHAT_KEY_HEADER = "x-papaia-chat-key"
+WORK_KEY = GATEWAY_DIR / "work-key"
+MODULE_KEY_HEADER = "x-papaia-module-key"
+# The folder the workplace mounts: a copy of its own key and nothing else.
+WORK_DIR = Path(MODULE_DIR) / "work"
+WORK_KEY_COPY = WORK_DIR / "key"
 TOOLS_FILE = GATEWAY_DIR / "tools.json"
 TOOLS_FORMAT = "papaia.memory-tools/1"
 # Tools of the chat itself that run inside the installation: the search in attached files
@@ -77,6 +82,7 @@ FILE_SECRETS = (
       for role in ("owner", "person", "editor", "gather", "lifecycle", "audit")),
     GATEWAY_KEY,
     CHAT_KEY,
+    WORK_KEY,
 )
 # 32 random bytes as hex: what a file must hold to count as a secret of this profile.
 _SECRET_RE = re.compile(r"[0-9a-f]{64}")
@@ -178,9 +184,15 @@ def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[st
     # else on the host comes past this folder.
     os.chmod(config_dir / MODULE_DIR, 0o700)
     os.chmod(config_dir / GATEWAY_DIR, 0o700)
+    common.ensure_dir(config_dir / WORK_DIR)
+    # The workplace runs as a user of its image (999), not as the owner: it opens its key by
+    # name in this folder. Nobody else on the host comes past the folder above.
+    os.chmod(config_dir / WORK_DIR, 0o711)
     if PROFILE not in profiles:
         (config_dir / GATEWAY_KEY).unlink(missing_ok=True)
         (config_dir / CHAT_KEY).unlink(missing_ok=True)
+        (config_dir / WORK_KEY).unlink(missing_ok=True)
+        (config_dir / WORK_KEY_COPY).unlink(missing_ok=True)
         (config_dir / TOOLS_FILE).unlink(missing_ok=True)
         return
     common.ensure_dir(config_dir / SECRETS_DIR)
@@ -202,6 +214,8 @@ def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[st
             raise MemoryProfileError(
                 f"{rel}: not a secret papaia-ctl made; restore the file from the backup"
             )
+    common.write_if_changed(config_dir / WORK_KEY_COPY,
+                            (config_dir / WORK_KEY).read_text(encoding="ascii"), mode=0o644)
 
 
 def chat_configuration(merged: Any, profiles: set[str] | frozenset[str] | list[str]) -> Any:
@@ -220,15 +234,26 @@ def chat_configuration(merged: Any, profiles: set[str] | frozenset[str] | list[s
     return out
 
 
-def write_tools(config_dir: Path, servers: Mapping[str, str]) -> None:
-    """gateway/tools.json: the class of what each tool of the chat may be told. The gateway
-    makes a call of any other tool again without the entries above `public`, so a server the
-    catalog does not describe, the web search and the code interpreter are left out here."""
+def work_slug(entry_id: str) -> str:
+    """The name the workplace gives a server of the platform catalog, the front of the names
+    of its tools (papaia-work, mcp/directory.py). A second server of the same name gets a
+    number there and is an unknown one here."""
+    return (re.sub(r"[^a-z0-9]+", "-", entry_id.lower()).strip("-") or "server")[:30]
+
+
+def write_tools(config_dir: Path, servers: Mapping[str, str],
+                work: Mapping[str, str] | None = None) -> None:
+    """gateway/tools.json: the class of what each tool of the chat and of the workplace may be
+    told, from the platform catalog alone. The gateway makes a call of any other tool again
+    without the entries above `public`, so a server the catalog does not describe, the web
+    search and the code interpreter are left out here."""
     if not (config_dir / GATEWAY_KEY).is_file():
         (config_dir / TOOLS_FILE).unlink(missing_ok=True)
         return
-    text = json.dumps({"format": TOOLS_FORMAT, "tools": INSIDE_TOOLS,
-                       "servers": dict(sorted(servers.items()))}, indent=1) + "\n"
+    text = json.dumps({"format": TOOLS_FORMAT, "modules": {
+        "chat": {"tools": INSIDE_TOOLS, "servers": dict(sorted(servers.items()))},
+        "work": {"tools": {}, "servers": dict(sorted((work or {}).items()))},
+    }}, indent=1) + "\n"
     common.write_if_changed(config_dir / TOOLS_FILE, text, mode=0o644)
 
 
@@ -246,7 +271,7 @@ def _with_token(entry: Any) -> Any:
     if str(entry.get("baseURL", "")).rstrip("/") not in GATEWAY_URLS:
         return entry
     kept = {k: v for k, v in (entry.get("headers") or {}).items()
-            if str(k).lower() not in (PERSON_TOKEN_HEADER, CONVERSATION_HEADER, CHAT_KEY_HEADER)}
+            if str(k).lower() not in (PERSON_TOKEN_HEADER, CONVERSATION_HEADER, MODULE_KEY_HEADER)}
     return {**entry, "headers": {**kept, PERSON_TOKEN_HEADER: PERSON_TOKEN,
                                  CONVERSATION_HEADER: CONVERSATION,
-                                 CHAT_KEY_HEADER: f"${{{CHAT_KEY_VAR}}}"}}
+                                 MODULE_KEY_HEADER: f"${{{CHAT_KEY_VAR}}}"}}

@@ -123,7 +123,8 @@ def test_every_reader_gets_exactly_what_the_rules_allow(service, seed):  # noqa:
     world = _world(rng, service)
     seen = 0
     for person, module, route in product(world["persons"], CLIENTS, ROUTES):
-        token = service.realm.chat(person, azp=CLIENTS[module])
+        token = service.realm.chat(person, azp=CLIENTS[module],
+                                   memory_groups=world["members"][person])
         answer = service.send("POST", "/v1/context", token, {"route_class": route},
                               {"X-Papaia-Gateway-Key": GATEWAY})
         assert answer.status == 200

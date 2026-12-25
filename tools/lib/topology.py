@@ -1530,6 +1530,7 @@ def _render_dirs() -> set[str]:
         paperless_gate.PROXY_SECRET_DIR,
         # The key the model gateway proves itself with at papaia-memory, likewise.
         str(memory_profile.GATEWAY_DIR),
+        str(memory_profile.WORK_DIR),
     }
 
 
