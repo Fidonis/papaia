@@ -53,8 +53,10 @@ der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht
 `work-user`; wer MCP-Server und ihre Werkzeuge für ihn freigibt, die Rolle `work-admin`. Seine
 Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
 Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf. Neben
-`papaia-chat` und `papaia-structured` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
-geben (`WORK_EXTRA_MODELS`).
+`papaia-chat` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
+geben (`WORK_EXTRA_MODELS`). Ab papaia-work 0.6.0 zeigt er statt des Alias den Namen des
+Modells, das dahinter steht; der Core schreibt ihn in
+`$PAPAIA_CONFIG_DIR/platform/model-names.json`.
 
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
@@ -743,7 +745,7 @@ Routendatei fehlt oder nicht zur Konfiguration passt; dann hilft `papaia-ctl sta
 Beides gilt auch für den Arbeitsplatz (`papaia-work`): `papaia-ctl start` warnt für ihn, und
 die Prüfung nennt ihn wie ein Add-on.
 
-Der Arbeitsplatz gibt für `papaia-chat` und `papaia-structured` die Klasse
+Der Arbeitsplatz gibt für `papaia-chat` die Klasse
 `professional_secret` als Obergrenze an, denn ein Gespräch kann beliebige Inhalte enthalten.
 Jede Anfrage nennt ihre Klasse im Kopf `x-papaia-data-class`: die höchste aus den Klassen
 dessen, was das Gespräch enthält, den Klassen der Werkzeugergebnisse und der Klasse, die das
@@ -769,8 +771,8 @@ Personen dürfen dann nichts eingeben, was über `internal` liegt, oder der Betr
 `professional_secret`, und eine Route mit der Standardklasse `internal` antwortet mit `403`
 und `class_exceeded`. Der Betreiber hat dann zwei Wege:
 
-- Er gibt beiden Routen diese Klasse: im Overlay mit `model_info.papaia_max_class:
-  professional_secret` für `papaia-chat` und `papaia-structured`, oder für alle Aliasse mit
+- Er gibt der Route diese Klasse: im Overlay mit `model_info.papaia_max_class:
+  professional_secret` für `papaia-chat`, oder für alle Aliasse mit
   `PAPAIA_MODEL_MAX_CLASS=professional_secret` in der Root-`.env`, danach `papaia-ctl start`.
   Das darf nur für ein Modell geschehen, das solche Daten erhalten darf, etwa ein Modell
   innerhalb der Installation.
@@ -789,8 +791,7 @@ Skala lässt die Prüfung fehlschlagen.
 
 ### Weitere Modelle für den Arbeitsplatz
 
-Ohne weitere Einstellung bietet der Arbeitsplatz die Modelle an, die sein Schlüssel nutzen darf:
-`papaia-chat` und `papaia-structured`. Ein weiteres Modell tragen Sie im Overlay
+Ohne weitere Einstellung bietet der Arbeitsplatz das Modell hinter `papaia-chat` an. Ein weiteres Modell tragen Sie im Overlay
 `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` unter einem Namen ein, der mit `papaia-`
 beginnt, nennen den Namen in `$PAPAIA_CONFIG_DIR/infra/work/.env` und führen `papaia-ctl start`
 aus:

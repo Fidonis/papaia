@@ -14,6 +14,11 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The workplace no longer offers `papaia-structured`.** As shipped it is the same model as
+  `papaia-chat`, so persons had one model twice in the model choice. Conversations and settings
+  that name it go on with the default model of the workplace. An installation that gave
+  `papaia-structured` a model of its own and wants persons to choose it sets
+  `WORK_EXTRA_MODELS=papaia-structured` in `infra/work/.env`. The alias stays for modules.
 - **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
   services of the profile sit on an internal network, and the workplace had no route to
   `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
@@ -205,8 +210,16 @@ based on merged pull requests; this file mirrors the published releases.
   lists the connection to the model server. With LiteLLM on another node, as in both presets, the
   route stays refused ([#829](https://github.com/Fidonis/papaia/issues/829)).
 
+- **Persons read the name of the model that answers.** The render writes the models behind the
+  aliases to `platform/model-names.json`, without addresses or keys, and the workplace shows them
+  from papaia-work 0.6.0 on instead of `papaia-chat`. It could not ask the gateway: a module key
+  opens no information route. With the same file it notices another model behind `papaia-embed`
+  and knows which models see pictures (`docs/model-gateway.md`, "Names persons read").
+
 ### Changed
 
+- `papaia-chat` lists `json_schema` and `json_object` in the platform catalog while
+  `papaia-structured` leads to the same deployments, so a module needs one alias for both.
 - The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
   their files as before. It now runs read-only with a memory limit (`QI_TIKA_MEM_LIMIT`, default
   6 GB), and `QI_TIKA_HEAP` (default 2 GB for each of its JVMs) takes effect again, which it had not

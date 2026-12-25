@@ -458,6 +458,30 @@ def test_the_catalog_lists_every_alias_with_its_route_class(tmp_path):
         schema_check.validate(model, schema, "#/$defs/ModelAlias")
 
 
+def _shipped_aliases(chat: str, structured: str, **info) -> dict:
+    return {"model_list": [
+        {"model_name": name, "litellm_params": {"model": f"hosted_vllm/{model}"},
+         "model_info": {"papaia_max_class": "internal", **info}}
+        for name, model in (("papaia-chat", chat), ("papaia-structured", structured))
+    ]}
+
+
+def test_the_chat_alias_carries_structured_output_while_one_model_is_behind_both(tmp_path):
+    config_dir = _gateway_install(tmp_path, config=_shipped_aliases("one", "one"))
+    chat, structured = _models(config_dir)
+    assert chat["features"] == ["chat", "tools", "stream", "json_schema", "json_object"]
+    assert structured["features"] == ["chat", "json_schema", "json_object", "stream"]
+
+
+@pytest.mark.parametrize("config", [
+    _shipped_aliases("one", "two"),
+    _shipped_aliases("one", "one", papaia_features=["chat", "tools"]),
+])
+def test_another_model_or_named_features_leave_the_chat_alias_as_declared(tmp_path, config):
+    chat = _models(_gateway_install(tmp_path, config=config))[0]
+    assert "json_schema" not in chat["features"]
+
+
 def test_the_catalog_with_the_gateway_matches_its_golden_file(tmp_path):
     config_dir = _gateway_install(tmp_path)
     assert catalog.render(config_dir, REAL_REPO, now=NOW) is True
@@ -736,9 +760,8 @@ def test_doctor_reports_the_workplace_above_its_routes(repo_root, config_dir):
     result = _doctor(config_dir, repo_root)
     assert result.status == doctor.WARN
     assert result.details["above_route"] == [
-        {"module": "papaia-work", "alias": alias, "need_class": "professional_secret",
+        {"module": "papaia-work", "alias": "papaia-chat", "need_class": "professional_secret",
          "route_class": "internal"}
-        for alias in ("papaia-chat", "papaia-structured")
     ]
     assert "papaia-work needs papaia-chat up to professional_secret" in result.summary
 
@@ -908,14 +931,13 @@ def test_the_start_check_warns_about_the_workplace_above_its_routes(
 
     out, err = capsys.readouterr()
     assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff" in out
-    for alias in ("papaia-chat", "papaia-structured"):
-        assert (f"WARNING: core module 'papaia-work': its requests of {alias} name up to "
-                "professional_secret (WORK_FILE_DATA_CLASS=professional_secret, "
-                "WORK_MAIL_DATA_CLASS=professional_secret, WORK_TEXT_DATA_CLASS=internal "
-                "in infra/work/.env), above the class of the route (internal)") in err
+    assert ("WARNING: core module 'papaia-work': its requests of papaia-chat name up to "
+            "professional_secret (WORK_FILE_DATA_CLASS=professional_secret, "
+            "WORK_MAIL_DATA_CLASS=professional_secret, WORK_TEXT_DATA_CLASS=internal "
+            "in infra/work/.env), above the class of the route (internal)") in err
     (row,) = gateway.keys.values()  # the key is made all the same
     assert row["metadata"]["papaia_need_classes"] == {
-        "papaia-chat": "professional_secret", "papaia-structured": "professional_secret"}
+        "papaia-chat": "professional_secret"}
 
 
 def _sync_workplace(repo_root, config_dir, monkeypatch, work_env: str = "", **root: str):
@@ -954,7 +976,7 @@ def test_the_start_check_is_silent_when_the_workplace_settings_meet_the_routes(
     assert "WARNING" not in capsys.readouterr().err
     (row,) = gateway.keys.values()
     assert row["metadata"]["papaia_need_classes"] == {
-        "papaia-chat": "professional_secret", "papaia-structured": "professional_secret"}
+        "papaia-chat": "professional_secret"}
 
 
 def test_the_start_check_names_the_setting_that_stays_above_the_routes(
@@ -1002,9 +1024,8 @@ def test_doctor_judges_the_workplace_by_the_class_its_requests_name(repo_root, c
     result = _doctor(config_dir, repo_root)
     assert result.status == doctor.WARN
     assert result.details["above_route"] == [
-        {"module": "papaia-work", "alias": alias, "need_class": "personal",
+        {"module": "papaia-work", "alias": "papaia-chat", "need_class": "personal",
          "route_class": "internal"}
-        for alias in ("papaia-chat", "papaia-structured")
     ]
 
 
@@ -1079,9 +1100,9 @@ def test_the_workplace_is_never_judged_above_its_declared_class(repo_root, confi
     declaration = repo_root / "src" / "infra" / "work" / "exposes.yaml"
     declaration.write_text(
         declaration.read_text("utf-8").replace(
-            "alias: papaia-structured\n          features: [chat, json_schema]\n"
+            "alias: papaia-chat\n          features: [chat, tools, stream]\n"
             "          min_context: 16384\n          max_class: professional_secret",
-            "alias: papaia-structured\n          features: [chat, json_schema]\n"
+            "alias: papaia-chat\n          features: [chat, tools, stream]\n"
             "          min_context: 16384\n          max_class: personal",
         ),
         encoding="utf-8",
@@ -1090,8 +1111,8 @@ def test_the_workplace_is_never_judged_above_its_declared_class(repo_root, confi
     aliases, judged, settings = model_gateway.core_module_judged(
         config_dir, repo_root, "papaia-work"
     )
-    assert aliases == ["papaia-chat", "papaia-structured"]
-    assert judged == {"papaia-chat": "professional_secret", "papaia-structured": "personal"}
+    assert aliases == ["papaia-chat"]
+    assert judged == {"papaia-chat": "personal"}
     assert settings == {"WORK_INPUT_DATA_CLASS": "confidential",
                         "WORK_MAIL_DATA_CLASS": "professional_secret"}
 

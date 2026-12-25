@@ -41,6 +41,27 @@ it (`route_class_unknown`). LiteLLM reserves `all-proxy-models`, `all-team-model
 `no-default-models`; none of them is a model name: a need that names one is refused, and a
 model of the list under such a name goes on no module key.
 
+### Names persons read
+
+An alias keeps modules independent of the model an installation runs; a person should read
+which model answers. The render writes the models behind the names that start with `papaia-`
+to `$PAPAIA_CONFIG_DIR/platform/model-names.json`:
+
+```json
+{"format": "papaia.model-names/1",
+ "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false}}}
+```
+
+`models` is what the deployments of the alias call, without LiteLLM's provider prefix; with
+several names the gateway chooses among them. `vision` is true when every deployment declares
+`model_info.supports_vision: true`. The file holds no address and no key. A module key cannot
+ask the gateway for this (its information routes also return the addresses of the model
+servers), and a field in the platform catalog would make readers of an older kit refuse it.
+
+From papaia-work 0.6.0 on the workplace shows these names (`WORK_MODEL_NAMES_FILE`), notices
+that another embedding model stands behind `papaia-embed`, and knows which models see
+pictures. Requests, settings and the audit go on naming the alias.
+
 ## Default model
 
 `papaia-ctl setup --local-ai` names the shipped default model in `PAPAIA_DEFAULT_MODEL`
@@ -172,7 +193,7 @@ and the two servers of `rag` call with module keys of their own.
 
 ## Further models of the workplace
 
-The workplace offers the models its key may use: `papaia-chat` and `papaia-structured`. To
+The workplace offers the models its key may use; its declaration names `papaia-chat` alone. To
 offer persons a further model, define it in the overlay under a name that starts with
 `papaia-`
 
@@ -198,7 +219,7 @@ WORK_EXTRA_MODELS=papaia-large
 `start` adds the named models to the key of the workplace and recreates its backend. A
 model that is not named is not on the key: the workplace does not list it and the gateway
 refuses it (`403`). The setting is part of the configuration directory and stays through an
-upgrade. Without it the workplace has the two aliases only.
+upgrade. Without it the workplace has `papaia-chat` only.
 
 - **Names.** `papaia-` followed by 1 to 40 lowercase letters, digits or hyphens: the
   platform catalog lists these names only, and the workplace reads the class of a model
@@ -472,7 +493,11 @@ changes, and each model name whose class changed leaves one `config_changed` row
 `test_backend`. `features` follow the purpose of the alias (`papaia-chat`: `chat`,
 `tools`, `stream`; `papaia-structured`: `chat`, `json_schema`, `json_object`, `stream`;
 `papaia-embed`: `embeddings`) unless the overlay names them in
-`model_info.papaia_features`; `context` comes from `model_info.papaia_context`, otherwise
+`model_info.papaia_features`. While `papaia-chat` and `papaia-structured` have the same
+deployments, as shipped, and the overlay names features for neither, `papaia-chat` lists
+`json_schema` and `json_object` as well: one model serves both, and a module that needs
+structured output can name `papaia-chat` alone. `papaia-structured` stays for modules that
+name it and for an operator who gives structured output a model of its own. `context` comes from `model_info.papaia_context`, otherwise
 from the `context_size` of the shipped LocalAI model the entry names, otherwise 4096.
 Without the profile `litellm` the block stays empty. Modules take the class of a route
 from this block only. The block lists the names with the prefix `papaia-` only: a reader
@@ -498,9 +523,8 @@ it made or checked the keys, and the doctor check names it like an add-on. The w
 judged by the class its settings make each request name (below), never above the class it
 declares; a setting off the scale is a `fail` of the doctor check.
 
-**The workplace.** papaia-work declares `professional_secret` for `papaia-chat` and
-`papaia-structured` (`src/infra/work/exposes.yaml`): a conversation may carry anything a
-person puts in. It declares the same for `papaia-embed`, with which it searches attached files
+**The workplace.** papaia-work declares `professional_secret` for `papaia-chat`
+(`src/infra/work/exposes.yaml`): a conversation may carry anything a person puts in. It declares the same for `papaia-embed`, with which it searches attached files
 by meaning; this need counts only while `WORK_FILE_SEARCH` is not `off` and the gateway has
 an embedding route of that name, as with the profile `rag`, since the workplace searches by
 words without it. This route is judged by the higher of the classes of files and of typed
@@ -527,8 +551,8 @@ that class or higher receives it, also one of an external provider. Typed text c
 search query while web search is on: persons must not type content above `internal`, or the
 operator raises `WORK_TEXT_DATA_CLASS`. After an upload, or beside a mailbox, the request is
 `professional_secret`, and a route that takes less (the default is `internal`) answers
-`403 class_exceeded`. Such conversations get an answer only after the operator gives the two
-routes that class, in the overlay
+`403 class_exceeded`. Such conversations get an answer only after the operator gives the
+route that class, in the overlay
 `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
 
 ```yaml
@@ -542,7 +566,7 @@ model_list:
       papaia_max_class: professional_secret
 ```
 
-(one entry like it for `papaia-structured`), or for every alias with
+or for every alias with
 `PAPAIA_MODEL_MAX_CLASS=professional_secret` in the root `.env`, then `papaia-ctl start`.
 Do this only for a model that may receive such data, a model that runs inside the
 installation, for example; the class of a route is the operator's decision and is not

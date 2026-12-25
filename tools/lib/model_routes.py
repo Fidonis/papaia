@@ -89,6 +89,8 @@ PURPOSE_FEATURES: dict[str, tuple[str, ...]] = {
     "papaia-structured": ("chat", "json_schema", "json_object", "stream"),
     "papaia-embed": ("embeddings",),
 }
+CHAT_ALIAS = "papaia-chat"
+STRUCTURED_ALIAS = "papaia-structured"
 # LiteLLM's `model_info.mode` of a reranking deployment (the `/rerank` route).
 RERANK_MODE = "rerank"
 # The values of `model_info.mode` that can hold a conversation; a deployment without one is
@@ -538,6 +540,18 @@ def _shipped_contexts(models_dir: Path) -> dict[str, int]:
     return found
 
 
+def _same_model(config: object, first: str, second: str) -> bool:
+    """Whether both names lead to the same deployments with the same parameters."""
+    def deployments(name: str) -> list[str]:
+        return sorted(
+            json.dumps(entry.get("litellm_params"), sort_keys=True, default=str)
+            for entry in _entries(config) if entry["model_name"] == name
+        )
+
+    behind = deployments(first)
+    return bool(behind) and behind == deployments(second)
+
+
 def _entry_features(alias: str, info: dict) -> list[str]:
     if info.get("mode") == RERANK_MODE:
         return []  # no feature of the kit's ModelAlias; the catalog does not list it
@@ -633,6 +647,14 @@ def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:
             contexts.append(_entry_context(alias, entry, info, shipped))
             test_backend = test_backend or info.get(hosted_model.MARK) is True
         common_features = [f for f in feature_sets[0] if all(f in s for s in feature_sets)]
+        if alias == CHAT_ALIAS and not any(
+            FEATURES_KEY in _info(e) for e in grouped[alias] + grouped.get(STRUCTURED_ALIAS, [])
+        ) and _same_model(config, CHAT_ALIAS, STRUCTURED_ALIAS):
+            # One model behind both: what the second alias declares holds for the first, so a
+            # module needs papaia-chat alone.
+            common_features += [
+                f for f in PURPOSE_FEATURES[STRUCTURED_ALIAS] if f not in common_features
+            ]
         models.append({
             "alias": alias,
             "features": common_features,
