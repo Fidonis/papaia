@@ -113,7 +113,8 @@ model outside the chat, and tools the chat calls without the gateway, are not se
 
 `papaia-ctl person export` and `person erase` include the memory. An erasure takes her
 entries, proposals, ideas, switches and rights as an editor; what she wrote for a team or the
-company stays without her name.
+company stays without her name. With the profile switched off after use, the volume keeps what it
+held: both commands then name the memory as not included, until the profile is on again.
 
 In Mein Bereich an erasure takes her entries, proposals and ideas and leaves her switches, so
 that nothing she switched off comes back on. What still waits to be learned from an earlier
