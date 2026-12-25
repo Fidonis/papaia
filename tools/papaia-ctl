@@ -139,10 +139,13 @@
 #                            contact.name, contact.mail, contact.phone, approvals.four_eyes
 #                            (on|off; always on in security profile kritis),
 #                            chat.default_tools (webSearch,fileSearch,... or none),
-#                            chat.default_mcp_servers (servers of the chat, or none)
+#                            chat.default_mcp_servers (servers of the chat, or none),
+#                            work.web_search_default (on|off; web search on in a new
+#                            conversation of the workplace)
 #   papaia-ctl settings unset <key> [--config-dir=PATH] — branding.name, branding.suffix,
 #                            branding.logo, contact, contact.mail, contact.phone,
-#                            chat.default_tools, chat.default_mcp_servers
+#                            chat.default_tools, chat.default_mcp_servers,
+#                            work.web_search_default
 #   papaia-ctl overlay drift [--json] [--config-dir=PATH] — how far the overlay files and
 #                            the Compose overrides you added are from the standard:
 #                            redundant, overriding, conflicting, additive, orphaned;
@@ -329,7 +332,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,322p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,325p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

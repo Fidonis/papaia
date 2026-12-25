@@ -52,7 +52,9 @@ unter Einstellungen > Module als immer an. Ohne https-Adresse (http, `no_proxy`)
 der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht die Rolle
 `work-user`; wer MCP-Server und ihre Werkzeuge für ihn freigibt, die Rolle `work-admin`. Seine
 Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
-Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
+Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf. Neben
+`papaia-chat` und `papaia-structured` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
+geben (`WORK_EXTRA_MODELS`).
 
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
@@ -293,14 +295,16 @@ Der Chat ist ein Profil des Kerns (`librechat`): LibreChat mit seinen Speichern 
 Chat-Relais. Er ist bei einer neuen Installation und nach einem Upgrade an. Ein- und
 ausschalten: `papaia-ctl setup --librechat` / `--no-librechat`.
 
-- Mit dem Chat geht die Websuche aus, denn sie dient nur ihm; `--web-search` bei
-  ausgeschaltetem Chat lehnt `setup` ab.
+- Die Websuche bleibt ohne den Chat für den Arbeitsplatz an; nur ihr Werkzeugserver für
+  den Chat und der Reranker (Profil `librechat-websearch`) gehen mit ihm aus
+  (`docs/web-search.md`).
 - Seine Daten und Einstellungen bleiben liegen, bis `papaia-ctl stop --clean-up
   --profiles=librechat --volumes` die Daten löscht.
 - Solange er aus ist, meldet sein Client niemanden an, und freigegebene Werkzeug-Server
   außerhalb der Suite warten, bis er wieder an ist.
 - Das Ausschalten wirkt mit dem nächsten `papaia-ctl start`: es entfernt die Container des
-  Profils (LibreChat, seine Speicher, das Chat-Relais, ebenso die Websuche) und nennt sie;
+  Profils (LibreChat, seine Speicher, das Chat-Relais, ebenso den Werkzeugserver der
+  Websuche für den Chat und den Reranker) und nennt sie;
   die Daten bleiben. Derselbe Lauf nimmt den Proxy-Host des Chats samt Zertifikat aus dem
   Nginx Proxy Manager und deaktiviert den Client des Chats im Realm, sodass früher
   begonnene Sitzungen enden. Ein Host, den ein Betreiber auf ein anderes Ziel gelegt hat,
@@ -581,7 +585,7 @@ kann der Betreiber die Klasse senken, für einen ganzen Eintrag oder eine Operat
 ```sh
 papaia-ctl catalog ceiling request --entry=paperless.documents --class=confidential \
     --justification="Archiv enthält nur Rechnungen und Lieferscheine, keine Personalakten."
-# als zweites Konto des Hosts, mit sudo:
+# bestätigen; bei eingeschaltetem Vier-Augen-Prinzip als zweites Konto des Hosts:
 sudo papaia-ctl catalog ceiling approve --entry=paperless.documents
 papaia-ctl catalog render        # oder papaia-ctl start
 papaia-ctl catalog ceiling list
@@ -589,11 +593,20 @@ papaia-ctl catalog ceiling list
 
 - Eine Obergrenze senkt nur; eine höhere Klasse als erklärt gibt es nicht. Ohne bestätigte
   Obergrenze zeigt der Katalog die erklärten Klassen.
-- Ein zweites Konto des Hosts bestätigt sie, nie dasselbe, auch wenn das Vier-Augen-Prinzip
-  ausgeschaltet ist. Eine wartende Obergrenze wirkt nicht.
+- Solange das Vier-Augen-Prinzip (`approvals.four_eyes`) eingeschaltet ist, im Profil
+  `kritis` immer, bestätigt sie ein anderes Konto des Hosts als das beantragende. Ist es
+  ausgeschaltet (Standard), kann auch das beantragende Konto bestätigen; die Audit-Zeile
+  nennt das `selbstfreigabe`. Eine so bestätigte Obergrenze wirkt nur, solange das Prinzip
+  ausgeschaltet bleibt, danach wartet sie auf ein zweites Konto. Eine wartende Obergrenze
+  wirkt nicht.
 - `revoke` nimmt sie zurück; der nächste Katalogstand zeigt wieder die erklärte Klasse.
 - Der Katalog nennt jeden gesenkten Eintrag als Hinweis („Datenklasse … vom Betreiber
   gesenkt“). Wer den Katalog liest, etwa Flow und der Assistent, sieht die wirksame Klasse.
+- Neben der wirksamen Klasse nennt der Katalog die vom Modul erklärte
+  (`data_class_declared`). Das Feld entfällt, solange ein Leser mit einem papaia-kit vor
+  0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt: die Wissenslandkarte
+  (Profil `knowledge-map`), Assist, Data, Studio vor 0.3.0 und Flow vor 0.2.0. Die
+  gesenkte Klasse gilt in beiden Fällen.
 - Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
   einer Prüfsumme über Eintrag, Operation, Klasse, Begründung und beantragendes Konto. Die
   Begründung selbst steht nur in `security/class-ceilings.yaml`.
@@ -604,8 +617,8 @@ weniger schutzbedürftige Daten gedacht sind, etwa ein externes Modell. Die Begr
 deshalb prüfbar sein (welche Dokumente, welcher Bestand), und die Obergrenze ist zu
 überprüfen, sobald neue Dokumentarten ins Archiv kommen. Das Konto, dem das
 Konfigurationsverzeichnis gehört, kann die Datei wie `pairings.yaml` auch von Hand ändern;
-die zweite Freigabe ist eine organisatorische Kontrolle mit Nachweis, keine technische
-Sperre gegen dieses Konto.
+die Freigabe (bei eingeschaltetem Vier-Augen-Prinzip durch ein zweites Konto) ist eine
+organisatorische Kontrolle mit Nachweis, keine technische Sperre gegen dieses Konto.
 
 ## Datenklasse der Modell-Routen
 
@@ -696,6 +709,47 @@ nach der höchsten Klasse, die sich aus den Einstellungen ergibt, höchstens nac
 seiner Obergrenze: Sie nennen eine Route, die ablehnt, was die Einstellungen eine Anfrage
 nennen lassen, und schweigen, sobald Einstellungen oder Routen passen. Ein Wert außerhalb der
 Skala lässt die Prüfung fehlschlagen.
+
+### Weitere Modelle für den Arbeitsplatz
+
+Ohne weitere Einstellung bietet der Arbeitsplatz die Modelle an, die sein Schlüssel nutzen darf:
+`papaia-chat` und `papaia-structured`. Ein weiteres Modell tragen Sie im Overlay
+`$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` unter einem Namen ein, der mit `papaia-`
+beginnt, nennen den Namen in `$PAPAIA_CONFIG_DIR/infra/work/.env` und führen `papaia-ctl start`
+aus:
+
+```
+WORK_EXTRA_MODELS=papaia-large
+```
+
+Mehrere Namen trennen Sie durch Kommas. `start` nimmt sie in den Schlüssel des Arbeitsplatzes
+auf; Personen können sie dann wählen. Ein nicht genanntes Modell steht nicht auf dem Schlüssel:
+Der Arbeitsplatz zeigt es nicht an, und das Gateway lehnt es mit `403` ab. Die Einstellung
+bleibt beim Upgrade erhalten.
+
+- **Name.** `papaia-`, danach 1 bis 40 Kleinbuchstaben, Ziffern oder Bindestriche. Er muss ein
+  Chat-Modell der gerenderten Konfiguration sein (Overlay oder ein von LocalAI geliefertes
+  Modell); ein in der Admin-Oberfläche von LiteLLM angelegtes Modell zählt nicht. Jeder andere
+  Name lässt `start` abbrechen, bevor etwas gerendert oder gestartet wird.
+- **Datenklasse.** Es gilt die Klasse der Route (oben). Eine Anfrage oberhalb dieser Klasse
+  lehnt das Gateway mit `class_exceeded` ab, und der Arbeitsplatz bietet das Modell für ein
+  solches Gespräch nicht an. Nennt eine Anfrage keine Klasse, gilt `professional_secret`.
+  Ein Modell, dessen Route unter der Klasse dessen liegt, was eine Person eingibt, lässt sich
+  gar nicht wählen: Diese Klasse ist `WORK_TEXT_DATA_CLASS`, bei einem papaia-work vor 0.6.0
+  `WORK_INPUT_DATA_CLASS`, das ohne Angabe `professional_secret` ist.
+- **Werkzeuge.** Der Arbeitsplatz erfährt nicht, welche Fähigkeiten ein weiteres Modell hat,
+  und schickt ihm dieselben Werkzeuge wie `papaia-chat`. Nennen Sie nur Modelle, die
+  Werkzeugaufrufe beherrschen.
+- **Vorgabe.** Ein neues Gespräch beginnt weiter mit `papaia-chat`; `WORK_DEFAULT_MODEL` kann
+  stattdessen ein weiteres Modell nennen. Ist `WORK_MODELS` gesetzt, muss die Liste auch die
+  weiteren Modelle nennen, sonst bietet der Arbeitsplatz sie nicht an; `start` und `doctor`
+  warnen dann.
+- **Verschwundenes Modell.** Fehlt ein genanntes Modell später (aus dem Overlay entfernt oder
+  mit seinem Add-on oder Download weggefallen), meldet `papaia-ctl doctor
+  model_gateway_classes` das als Warnung, und der nächste `start` bricht ab, bis der Name aus
+  `WORK_EXTRA_MODELS` entfernt ist. `upgrade` prüft die Namen gegen die Gateway-Konfiguration
+  des Zielreleases und bricht ab, bevor etwas gesichert oder angehalten wird; stehen
+  Migrationen an, warnt es nur.
 
 ### Ablehnung am Modell-Gateway
 
@@ -921,10 +975,23 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   bleibt.
 - **Wissenskarte je Sammlung.** Mit eingeschalteter Wissenskarte erhält jede Sammlung, die
   der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
-  und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant; der Eintrag
-  ist daher nur für `qdrant-admin` sichtbar, bis der Betreiber in `overrides.yaml` die Rollen
-  nennt. Ein eigener Eintrag des Betreibers mit derselben Kennung (der Manager speichert dort
-  einen Entwurf) behält seine Texte; Zugriffsweg, Rollen und Vorschlag bleiben aktuell.
+  und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant. Der Render
+  liest sie nicht dort, sondern aus `platform/rag-collections.json`, die papaia-manager
+  stündlich und nach einer Änderung von Rechten oder Datenklasse schreibt
+  (`docs/knowledge-map.md`). Der Render hält in `knowledge-map/lints.yaml` fest, was er
+  daraus übernommen hat; weichen Klasse, Rollen oder der Tag eines letzten Laufs davon ab und
+  läuft die Wissenskarte, stößt der Manager ein neues Rendern an. Eine angehaltene Karte
+  startet er nicht. Mit einer aktuellen Datei nennt der Eintrag die Datenklasse
+  (`data_class`), ist für `qdrant-admin` und die lesenden Rollen sichtbar und nennt den
+  letzten erfolgreichen Ingest-Lauf, Stand des letzten Renders. Fehlt die Datei, ist sie
+  älter als 7 Tage oder unbrauchbar, bleibt der Eintrag nur für `qdrant-admin` sichtbar und
+  nennt keine Datenklasse; `doctor rag` sagt das. Ein eigener Eintrag des Betreibers mit
+  derselben Kennung (der Manager speichert dort einen Entwurf) behält seine Texte;
+  Zugriffsweg, Rollen, Datenklasse und Vorschlag bleiben abgeleitet. Nennt sein Zugriffsweg
+  eine andere Sammlung als die, die jetzt unter der Kennung steht (umbenannt, ersetzt oder
+  ein zweiter Name mit derselben Kennung), bleibt er nur für `qdrant-admin` sichtbar. Ein
+  Eintrag in `overrides.yaml` hängt allein an der Kennung; er ist zu entfernen, wenn die
+  Sammlung darunter ersetzt wird.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).

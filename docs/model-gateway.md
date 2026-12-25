@@ -73,7 +73,8 @@ its name, and so is the add-on's start.
 
 - key alias `module-<name>`, budget tag `metadata.tags: [module:<name>]`;
 - models: exactly the aliases the module declares, so it can reach no model by name and
-  no alias it did not declare (`403`);
+  no alias it did not declare (`403`); the workplace also gets the models the operator names
+  for it ([further models](#further-models-of-the-workplace));
 - routes (`allowed_routes`): `/v1/chat/completions`, `/v1/embeddings`, their unversioned
   twins and the listing `/v1/models` (`/models`), the routes the class guard judges (see
   below); every other route of the gateway (text completion, responses, files, batches,
@@ -145,6 +146,62 @@ map, the probe of `doctor`, `papaia-replay` and the gateway's metrics.
 [ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md),
 amendments 1 and 2, give each with its reason, and a test fails on a new one. papaia-work
 and the two servers of `rag` call with module keys of their own.
+
+## Further models of the workplace
+
+The workplace offers the models its key may use: `papaia-chat` and `papaia-structured`. To
+offer persons a further model, define it in the overlay under a name that starts with
+`papaia-`
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: papaia-large
+    litellm_params:
+      model: hosted_vllm/my-large-model
+      api_base: http://localai:8080/v1
+      api_key: os.environ/LOCALAI_API_KEY
+    model_info:
+      papaia_max_class: confidential
+```
+
+name it in `WORK_EXTRA_MODELS` (comma-separated) and run `papaia-ctl start`:
+
+```
+# $PAPAIA_CONFIG_DIR/infra/work/.env
+WORK_EXTRA_MODELS=papaia-large
+```
+
+`start` adds the named models to the key of the workplace and recreates its backend. A
+model that is not named is not on the key: the workplace does not list it and the gateway
+refuses it (`403`). The setting is part of the configuration directory and stays through an
+upgrade. Without it the workplace has the two aliases only.
+
+- **Names.** `papaia-` followed by 1 to 40 lowercase letters, digits or hyphens: the
+  platform catalog lists these names only, and the workplace reads the class of a model
+  there. The name must be a chat model of the rendered configuration (the overlay, a model
+  LocalAI serves): every deployment of it in a chat mode, none with
+  `discoverable: false`. A model added in LiteLLM's Admin UI does not count. Any other name
+  stops `start` before anything is rendered or started.
+- **Class.** The route of the model decides, as for every name
+  ([data class of a route](#data-class-of-a-route)). The key declares no class for a
+  further model, so a request that names none counts as `professional_secret`. The
+  workplace names the class of each conversation: a route below it answers
+  `403 class_exceeded`, and the workplace does not offer that model for the conversation.
+  A model whose route is below the class of what a person types cannot be chosen at all:
+  that class is `WORK_TEXT_DATA_CLASS`, and with a papaia-work before 0.6.0
+  `WORK_INPUT_DATA_CLASS`, which is `professional_secret` while not set.
+- **Features.** The workplace does not learn from the gateway which features a further
+  model has and sends it the same tools as `papaia-chat`. Name models that support tool
+  calls.
+- **Default.** A new conversation still starts on `papaia-chat`; `WORK_DEFAULT_MODEL` may
+  name a further model instead. Where `WORK_MODELS` is set, it must name the further models
+  too, or the workplace does not offer them (`start` and `doctor` warn).
+- **A model that disappears** (taken out of the overlay, or gone with the add-on or the
+  download that brought it): `papaia-ctl doctor model_gateway_classes` warns, and the next
+  `start` stops until the name is out of `WORK_EXTRA_MODELS`. `upgrade` judges the names
+  against the gateway configuration of the target release and stops before anything is
+  backed up or stopped; while migrations are due it only warns.
 
 ## An inference host of your own
 
