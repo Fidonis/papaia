@@ -44,7 +44,7 @@ from pathlib import Path
 
 import yaml
 
-from . import client_addresses, exposes, revocations, semver
+from . import client_addresses, decision_clients, exposes, revocations, semver
 
 STATUS_OK = "OK"
 STATUS_INCOMPATIBLE = "INCOMPATIBLE"
@@ -246,6 +246,17 @@ EVENTS_AXIS = "events"
 CHECKS_AXIS = "checks"
 REVOCATIONS_AXIS = revocations.MANIFEST_KEY
 CLIENT_ADDRESSES_AXIS = client_addresses.KEY
+DECISION_CLIENTS_AXIS = decision_clients.KEY
+
+# Every top-level key of a manifest this core reads or that describes the add-on. A key
+# outside the set has no effect here, which the operator is told.
+MANIFEST_KEYS = frozenset({
+    "actions", "addon_repo", "checks", "client_addresses", "client_keys", "components",
+    "decision_clients", "description", "env_prompts", "env_replace_secrets", "events",
+    "exports", "exposes", "install_notes", "integration", "knowledge", "local_ca_env",
+    "module_members", "name", "networks", "papaia_compat", "personal_settings", "pki",
+    "requires", "revocations", "version", "volumes", "work",
+})
 
 MODE_ENFORCE = "enforce"
 MODE_WARN = "warn"
@@ -1281,6 +1292,12 @@ def evaluate_addon(
     except client_addresses.ClientAddressError as exc:
         return CompatResult(name, STATUS_ERROR, axis=CLIENT_ADDRESSES_AXIS, reason=str(exc))
 
+    # The clients that may ask for the right to decide approvals: the same rule for a client.
+    try:
+        decision_clients.check_manifest(manifest, name)
+    except decision_clients.DecisionClientError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=DECISION_CLIENTS_AXIS, reason=str(exc))
+
     # The erasure journals at the backup target (PLT-66): the core alone mounts them, each
     # module its own file. A compose file that mounts the target would let the add-on write
     # the journal of another module, so not even --force lets it in.
@@ -1322,6 +1339,12 @@ def evaluate_addon(
         return CompatResult(name, STATUS_ERROR, axis=REVOCATIONS_AXIS, reason=str(exc))
 
     warnings: list[str] = []
+    unread = sorted(str(key) for key in set(manifest) - MANIFEST_KEYS)
+    if unread:
+        warnings.append(
+            f"this core does not read {', '.join(f'`{key[:64]}`' for key in unread)}: what the"
+            " add-on declares there has no effect"
+        )
     if manifest.get("exposes") is not None:
         # Not an error: an installed add-on keeps running without the widget.
         warnings += [
