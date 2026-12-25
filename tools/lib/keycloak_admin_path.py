@@ -71,6 +71,9 @@ ADMIN_COMMANDS = frozenset(
         # standard input and shows it on its own terminal once Keycloak holds it; the step
         # never sees a terminal (lib/breakglass.py).
         "breakglass-step",
+        # `work clear-history`: the account ids of one e-mail address, the address on
+        # standard input (lib/work_history.py).
+        "work-account-step",
     }
 )
 

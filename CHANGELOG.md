@@ -78,6 +78,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
+  removes the conversations of an account with their messages, files and tool results, with
+  `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
+  connections, mail accounts and analyses stay. It needs papaia-work 0.6.0 or later and the
+  bundled Keycloak, and leaves an audit row with the counts
+  ([#957](https://github.com/Fidonis/papaia/issues/957)).
+- **A retention period for the workplace.** `WORK_RETENTION_DAYS` in
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` (default `0`: none) deletes conversations and analyses
+  without activity for longer, from papaia-work 0.6.0 on
+  ([#957](https://github.com/Fidonis/papaia/issues/957)).
 - **Web search for persons of the workplace**, with and without LibreChat: a server of the
   core with its own audience that offers `web_search`, checks the person's token and writes
   one audit row per search without the search text. New setting `work.web_search_default`
