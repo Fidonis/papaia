@@ -219,6 +219,7 @@ from . import (
     deployment,
     exposes,
     kit_names,
+    memory_profile,
     name_layers,
     uninstall_journal,
 )
@@ -427,7 +428,14 @@ PLATFORM_AUDIENCES = frozenset({"papaia-audit"})
 # (a write) stays an ordinary pairing that waits for a second person.
 # The manager also searches the RAG search server with the signed-in person's token while
 # the profile rag is on (lib/rag_manager_access.py).
-PLATFORM_PAIRS = frozenset({("papaia-manager", "papaia-prefs"), ("papaia-manager", "mcp-qdrant")})
+# Mein Bereich and the manager reach papaia-memory with the person's token while the profile
+# memory is on (lib/memory_profile.py); the service checks person, membership and role. The
+# workplace hands its exchanged token to the model gateway, which asks the memory with it.
+PLATFORM_PAIRS = frozenset({
+    ("papaia-manager", "papaia-prefs"), ("papaia-manager", "mcp-qdrant"),
+    ("papaia-me", "papaia-memory"), ("papaia-manager", "papaia-memory"),
+    ("papaia-work", "papaia-memory"),
+})
 PLATFORM_PERSON = "platform"
 
 # Delegation (offline sessions) is held at exactly one client per purpose family.
@@ -720,15 +728,21 @@ class Register:
 # naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
 # is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py and
 # tests/test_websearch_profiles.py check that). The web search server of the workplace: its
-# audience and the bearer-only client of the same name.
+# audience and the bearer-only client of the same name. The names of the profile `memory`.
 PROFILE_ENTRIES: tuple[dict, ...] = (
     {"name": "mcp-websearch", "kind": "audience", "owner": "papaia-websearch"},
     {"name": "mcp-websearch", "kind": "client", "owner": "papaia-websearch"},
+    {"name": "papaia-memory", "kind": "audience", "owner": "papaia-memory"},
+    {"name": "papaia-memory", "kind": "client", "owner": "papaia-memory"},
+    {"name": "memory-editor", "kind": "role", "owner": "papaia-memory"},
 )
 # The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
 # (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
 # installation runs on Keycloak's node, which has no kit to build it with.
-PROFILE_EXCHANGE_SCOPES: dict[str, str] = {"mcp-websearch": "aud-mcp-websearch"}
+PROFILE_EXCHANGE_SCOPES: dict[str, str] = {
+    "mcp-websearch": "aud-mcp-websearch",
+    "papaia-memory": "aud-papaia-memory",
+}
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
@@ -742,6 +756,9 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),
+    # The memory of persons, teams and the company: the audience papaia-memory and the role
+    # memory-editor (ADR 0052).
+    "memory": ("papaia-memory", "src/infra/memory"),
 }
 
 
@@ -3553,7 +3570,8 @@ _SCOPE_ATTRIBUTES = {
 }
 _AUDIENCE_MAPPERS = frozenset({"oidc-audience-mapper", "oidc-audience-resolve-mapper"})
 # What a claim mapper of an exchange scope writes, for the change the sync reports.
-_CLAIM_TEXTS = {"roles": "the realm roles of the token scope", "groups": "the person's groups"}
+_CLAIM_TEXTS = {"roles": "the realm roles of the token scope", "groups": "the person's groups",
+                "papaia-memory-groups": "the person's groups"}
 
 _IN_TOKENS = {
     "access.token.claim": "true",
@@ -3704,10 +3722,13 @@ def _exchange_groups_mapper() -> dict:
 
 def _exchange_claim_mappers(audience: str) -> list[dict]:
     """The claims of the person the scope `aud-<audience>` adds: the flat `roles` of the
-    token scope and, for Studio's audiences (GROUP_AUDIENCES), the groups."""
+    token scope and, for Studio's audiences (GROUP_AUDIENCES) and the memory, the groups."""
     claims = [_exchange_roles_mapper()]
     if audience in GROUP_AUDIENCES:
         claims.append(_exchange_groups_mapper())
+    if audience == memory_profile.AUDIENCE:
+        # Under a claim of its own, and only in the token made for papaia-memory alone.
+        claims.append(memory_profile.groups_mapper(access=True))
     return claims
 
 

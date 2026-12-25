@@ -78,6 +78,7 @@ from . import (
     envtree,
     hosted_model,
     keycloak_role_sync,
+    memory_profile,
     paperless_gate,
     render_core,
 )
@@ -230,6 +231,13 @@ CATALOGUE: dict[str, ServiceSpec] = {
             start_group=2,
         ),
         ServiceSpec(
+            "memory",
+            "Memory (papaia-memory)",
+            ("memory",),
+            (),
+            start_group=1,
+        ),
+        ServiceSpec(
             "smtp",
             "SMTP relay",
             ("smtp",),
@@ -306,12 +314,13 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # lists rendered there and joins the egress networks of the add-ons, which run there too,
 # papaia-audit mounts its certificates and secrets from it, me-web reads the rendered
 # registry and catalog from it, the connection registry mounts its certificates and
-# the rendered catalog from it and shares its network with me-web, papaia-work-bff
+# the rendered catalog from it and shares its network with me-web, papaia-memory mounts its
+# secrets and shares its key with the gateway through it, papaia-work-bff
 # mounts the catalog, the halt folder, its audit certificate and its azp list from it, and
 # mcp-websearch the last three.
 CONTROLLER_ONLY = (
     "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect",
-    "web-search-mcp",
+    "web-search-mcp", "memory",
 )
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
@@ -1522,6 +1531,9 @@ def _render_dirs() -> set[str]:
     return {target for target in render_core.BASE_RENDER_TARGETS} | {
         "infra/keycloak/realm-import",
         paperless_gate.PROXY_SECRET_DIR,
+        # The key the model gateway proves itself with at papaia-memory, likewise.
+        str(memory_profile.GATEWAY_DIR),
+        str(memory_profile.WORK_DIR),
     }
 
 

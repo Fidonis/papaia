@@ -448,6 +448,11 @@ ATTACHABLE_SERVICES = {
     # Additive.
     "papaia-work-bff": ["work"],
     "work-db": ["work"],
+    # The memory of persons, teams and the company (ADR 0052). The gateway asks it on
+    # papaia-net; its database and the one-shot schema step stay on their own network.
+    "papaia-memory": ["memory"],
+    "papaia-memory-db": ["memory"],
+    "papaia-memory-schema": ["memory"],
     "work-web": ["work"],
 }
 

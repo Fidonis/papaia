@@ -718,6 +718,7 @@ litellm_settings:
   callbacks:                           # none of them passes on a request body
     - "prometheus"                       # counts for /metrics
     - "papaia_hooks.papaia_listing_filter"
+    - "papaia_hooks.papaia_person_memory"  # adds the memory of the person (ADR 0052)
     - "papaia_hooks.papaia_platform_halt"  # see halt.md
     - "papaia_hooks.papaia_class_guard"    # see "Refusal above the route class"
 ```

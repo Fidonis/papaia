@@ -702,15 +702,17 @@ def test_the_shipped_configuration_registers_the_guard_right_after_the_halt():
     assert config["litellm_settings"]["callbacks"] == [
         "prometheus",
         "papaia_hooks.papaia_listing_filter",
+        "papaia_hooks.papaia_person_memory",
         "papaia_hooks.papaia_platform_halt",
         "papaia_hooks.papaia_class_guard",
     ]
 
 
-def test_the_allowed_callbacks_are_exactly_the_four():
+def test_the_allowed_callbacks_are_exactly_the_five():
     assert model_gateway.ALLOWED_CALLBACKS == {
         "prometheus",
         "papaia_hooks.papaia_listing_filter",
+        "papaia_hooks.papaia_person_memory",
         "papaia_hooks.papaia_platform_halt",
         "papaia_hooks.papaia_class_guard",
     }

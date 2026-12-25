@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Export of the memory of one person (papaia.memory-export/1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "entries", "settings", "suggestions"],
+  "properties": {
+    "format": {"const": "papaia.memory-export/1"},
+    "entries": {"type": "array", "items": {"type": "object"}},
+    "settings": {"type": ["object", "null"]},
+    "suggestions": {"type": "array", "items": {"type": "object"}},
+    "editor_of": {"type": "array", "items": {"type": "string"}},
+    "written": {"type": "array", "items": {"type": "object"}}
+  }
+}

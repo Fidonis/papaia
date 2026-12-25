@@ -48,7 +48,7 @@ from urllib.parse import quote
 
 import yaml
 
-from . import common, images, model_routes, rag_images
+from . import common, images, memory_profile, model_routes, rag_images
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,12 @@ CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
     "papaia-rag-ingest": (
         "rag", "src/ai/rag", "ai/rag", "QI_EMBEDDING_API_KEY", ("qdrant-ingest",),
     ),
+    # papaia-memory reads its key from a file of its own at every call (KEY_FILES), so a new
+    # key restarts nothing.
+    "papaia-memory": ("memory", "src/infra/memory", "infra/memory", "model-key", ()),
 }
+# Core modules whose key is no line of a `.env`: module -> the file that holds it alone.
+KEY_FILES: dict[str, Path] = {memory_profile.MODULE: memory_profile.MODEL_KEY_FILE}
 # Core modules whose key the operator can give further chat models of the gateway, beyond the
 # needs of their declaration (Fidonis/papaia#926): module -> (variable of its .env with those
 # names, comma-separated; variable of its own list of offered models, which hides what it
@@ -187,10 +192,12 @@ NO_CONTENT_SETTINGS: tuple[tuple[str, str, bool], ...] = (
 )
 # prometheus counts, the listing filter hides routes, the halt hook refuses requests while
 # the platform halt is active (docs/halt.md), the class guard refuses a module request
-# above the class of its route (ADR 0031); none of them passes on a request body.
+# above the class of its route (ADR 0031), the memory hook hands the person's token to
+# papaia-memory (ADR 0052); none of them passes on a request body.
 ALLOWED_CALLBACKS = frozenset({
     "prometheus",
     "papaia_hooks.papaia_listing_filter",
+    "papaia_hooks.papaia_person_memory",
     "papaia_hooks.papaia_platform_halt",
     "papaia_hooks.papaia_class_guard",
 })
@@ -846,12 +853,26 @@ def _key_var(module: str) -> str:
 
 
 def _current_key(config_dir: Path, module: str) -> str | None:
+    if module in KEY_FILES:
+        try:
+            text = (Path(config_dir) / KEY_FILES[module]).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return None
+        return text or None
     value = common.parse_env_file(_env_path(config_dir, module)).get(_key_var(module), "")
     value = value.strip()
     return None if value in _PLACEHOLDERS else value
 
 
 def _write_key(config_dir: Path, module: str, key: str | None) -> None:
+    if module in KEY_FILES:
+        target = Path(config_dir) / KEY_FILES[module]
+        if key is None:
+            target.unlink(missing_ok=True)
+        else:
+            # Readable for the service's own user; the folder above is the owner's alone.
+            common.atomic_write(target, key, mode=0o644)
+        return
     path = _env_path(config_dir, module)
     var = _key_var(module)
     values = common.parse_env_file(path)

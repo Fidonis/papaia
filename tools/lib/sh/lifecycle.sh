@@ -1247,10 +1247,10 @@ _person_run() {
         IFS=$'\t' read -r -a parts <<< "$line"
         addon_name="${parts[0]}"
         status=0
-        if [ "$addon_name" = "core:work" ]; then
-            # The workplace is a core service (lib/person.py): the core's compose files, and
-            # nothing that runs is started or recreated for it.
-            info "  workplace: ${parts[$((${#parts[@]} - 1))]}"
+        if [ "$addon_name" = "core:work" ] || [ "$addon_name" = "core:memory" ]; then
+            # Core services (lib/person.py, CORE_ACTIONS): the core's compose files, and
+            # nothing that runs is started or recreated for them.
+            info "  ${addon_name#core:}: ${parts[$((${#parts[@]} - 1))]}"
             _core_compose_args 0
             (umask 077 && docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
                 run --rm -T --no-deps "${parts[@]:1}" < /dev/null > "$work/step.out") \
@@ -1568,7 +1568,7 @@ _provisioning_step() {
 # Bereich) and the manager keep theirs. The same set as the profiles of lib/modules.py's
 # MODULES that are not mandatory, and the profiles that follow from web search
 # (tests/test_stop_volumes.py).
-_VOLUME_DELETE_PROFILES="librechat localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect"
+_VOLUME_DELETE_PROFILES="librechat localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect memory"
 
 _require_deletable_profiles() {
     local profiles="$1" profile allowed
