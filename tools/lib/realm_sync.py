@@ -393,8 +393,13 @@ EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-pref
 # the scopes of these two audiences also carry a `groups` mapper (`_exchange_groups_mapper`:
 # full paths, as Flow's console names them). A token for any other audience gets no group
 # from its scope. The level of qualification arrives as a group; the attribute `ty_qual` is
-# not mapped.
-GROUP_AUDIENCES = frozenset({"papaia-studio", "papaia-studio-builder-mcp"})
+# not mapped. The search server of the profile `rag` (`mcp-qdrant`) checks a person's rights
+# on collections against the grants of the person's groups (`group:/<path>`) and the
+# `acl_groups` of the documents, both full paths, and reads the groups from the same claim;
+# Me, the workplace and Flow's engine reach it only with exchanged tokens
+# (Fidonis/papaia#992). Without the claim the server counts no group: nothing is shown to
+# the wrong person, but a group's grant has no effect.
+GROUP_AUDIENCES = frozenset({"papaia-studio", "papaia-studio-builder-mcp", "mcp-qdrant"})
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
 # of a share notice, by Studio's gateway, effect x; the service binds each to its route.
@@ -3756,9 +3761,9 @@ def _exchange_roles_mapper() -> dict:
 
 
 def _exchange_groups_mapper() -> dict:
-    """The `groups` mapper of Studio's exchange scopes: that of the shared person claims
-    (full paths), in access token and introspection only. The ID token and userinfo are
-    the asking client's own: it gets no group there from a scope it asks for."""
+    """The `groups` mapper of the exchange scopes of GROUP_AUDIENCES: that of the shared
+    person claims (full paths), in access token and introspection only. The ID token and
+    userinfo are the asking client's own: it gets no group there from a scope it asks for."""
     mapper = _shared_person_mapper("groups")
     mapper["config"].update({"id.token.claim": "false", "userinfo.token.claim": "false"})
     return mapper
@@ -3766,7 +3771,8 @@ def _exchange_groups_mapper() -> dict:
 
 def _exchange_claim_mappers(audience: str) -> list[dict]:
     """The claims of the person the scope `aud-<audience>` adds: the flat `roles` of the
-    token scope and, for Studio's audiences (GROUP_AUDIENCES), the groups."""
+    token scope and, for Studio's audiences and the search server of `rag`
+    (GROUP_AUDIENCES), the groups."""
     claims = [_exchange_roles_mapper()]
     if audience in GROUP_AUDIENCES:
         claims.append(_exchange_groups_mapper())
@@ -4236,7 +4242,7 @@ class _Reconciler(_Actions):
             # An exchange scope carries an audience and no role but its pairing roles
             # (also when adopted; `exchange_scope_roles` maps those), and the claims of
             # `_exchange_claim_mappers`: the token scope's realm roles as the flat claim
-            # `roles`, for Studio the person's groups. A scope of an earlier core without
+            # `roles`, for GROUP_AUDIENCES the person's groups. A scope of an earlier core without
             # one of them gets it here; any other mapper, a changed one of these included,
             # is removed.
             self.scope_roles(name, scope["id"], self._scope_mapping(name),

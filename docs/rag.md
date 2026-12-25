@@ -412,6 +412,20 @@ professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator
 (catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
 (Fidonis/papaia#864).
 
+## Group rights from the workplace and Mein Bereich
+
+The search server checks a person's rights on a collection against the grants of the
+person's groups (`group:/<path>`, set in the manager) and the `acl_groups` of the documents,
+both as full paths (`/sales/purchasing`). It reads the groups from the claim `groups` of the
+token. The workplace, Mein Bereich and Flow's engine call it with a token they exchange for
+`mcp-qdrant`, and none of these clients maps groups, so the realm sync gives the scope
+`aud-mcp-qdrant` the `groups` mapper of the shared person claims, in the access token and
+the introspection answer only (`realm_sync.GROUP_AUDIENCES`, Fidonis/papaia#992). An
+installation of an earlier core gets it on the next realm sync (`mapper groups set`). Before,
+a person whose group holds a grant found nothing; a missing claim counts as no group, so
+nobody saw what was not theirs. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
+`acl_groups` must name the groups with their full paths as Keycloak does.
+
 ## Operations of the search server
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
