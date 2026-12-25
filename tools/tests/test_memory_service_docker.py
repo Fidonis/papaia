@@ -1539,6 +1539,11 @@ def test_an_older_state_under_a_running_service_is_applied_again(journal):
                 break
         time.sleep(0.1)
     assert _texts(service) == []
+    # A pooled connection of before the restart fails once: used up here, not by the next test.
+    for _ in range(20):
+        if service.me("GET", "/data/summary").status == 200:
+            break
+        time.sleep(0.5)
 
 
 def test_a_journal_replaced_under_the_service_is_named_and_loses_nothing(journal):
