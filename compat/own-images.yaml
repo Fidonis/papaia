@@ -122,6 +122,7 @@ images:
       - src/infra/memory/papaia_memory/context.py
       - src/infra/memory/papaia_memory/delivery.py
       - src/infra/memory/papaia_memory/gather.py
+      - src/infra/memory/papaia_memory/journal.py
       - src/infra/memory/papaia_memory/judge.py
       - src/infra/memory/papaia_memory/service.py
       - src/infra/memory/papaia_memory/settings.py
@@ -130,6 +131,7 @@ images:
       - src/infra/memory/papaia_memory/teams.py
       - src/infra/memory/papaia_memory/text.py
       - src/infra/memory/papaia_memory/schema.sql
+      - src/infra/memory/papaia_memory/journal.sql
       - src/infra/memory/THIRD_PARTY_LICENSES.md
     services: [papaia-memory, papaia-memory-schema]
     license: MIT

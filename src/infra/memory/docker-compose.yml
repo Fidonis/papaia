@@ -21,6 +21,10 @@
 #     which render writes to infra/memory/gateway/, the one folder LiteLLM mounts.
 #   - The service signs in as database roles that own nothing; row level security shows
 #     them one person per transaction.
+#   - With the profile `lifecycle` both papaia-memory services write the erasure journal
+#     papaia-memory.jsonl and nothing else at the backup target; the mount comes from
+#     overrides/docker-compose.memory-erasure-journal.override.yml (tools/lib/render_core.py).
+#     They run as the account that owns the file and the configuration directory.
 #   - Read-only root file systems, no capabilities, no new privileges.
 #
 # Variable paths (docs/configuration.md): ${VAR} below resolves from src/.env.
@@ -38,6 +42,7 @@ services:
     image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:2db5a705a7dcce0ebb40d9e2ddcc4d7257614d1e17c36e6c0867553367a118ac
     restart: unless-stopped
     command: ["serve"]
+    user: "${UID:-1000}:${GID:-1000}"
     depends_on:
       papaia-memory-schema:
         condition: service_completed_successfully
@@ -99,6 +104,7 @@ services:
     image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:2db5a705a7dcce0ebb40d9e2ddcc4d7257614d1e17c36e6c0867553367a118ac
     restart: "no"
     command: ["schema"]
+    user: "${UID:-1000}:${GID:-1000}"
     depends_on:
       papaia-memory-db:
         condition: service_healthy

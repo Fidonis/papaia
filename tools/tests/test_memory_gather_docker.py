@@ -21,7 +21,12 @@ from test_memory_service_docker import (  # noqa: F401 - the fixtures
     OTHER,
     PROJECT,
     SALES,
+    _backup,
     _docker,
+    _journal,
+    _restore,
+    _start,
+    journal,
     pytestmark,
     service,
     stack,
@@ -245,6 +250,26 @@ def test_who_steps_out_takes_her_part_along(world, how):
     if how in ("contribute", "learning", "enabled"):
         tell(service, SECOND, BEN)  # and nothing new comes in
         assert mine(service, BEN) == []
+
+
+def test_a_restore_brings_back_no_statement_a_person_took_back(world, journal):  # noqa: F811
+    """One deletes a single statement, one all of hers, one steps out; the backup is older."""
+    service = world()  # noqa: F811
+    for sub in (ANNA, BEN, CARLA, DORA):
+        tell(service, FIRST if sub != BEN else SECOND, sub, night=False)
+    point = _backup()
+    [item] = service.me("GET", "/contributions/items", sub=ANNA).json["items"]
+    assert service.me("POST", f"/contributions/items/{item['id']}/delete", sub=ANNA,
+                      etag=item["etag"]).status == 200
+    etag = service.me("GET", sub=BEN).json["groups"]["contributions"]["etag"]
+    assert service.me("POST", "/contributions/delete_all", sub=BEN, etag=etag).status == 200
+    settings(service, CARLA, contribute=False)
+    assert [e.object_ref for e in _journal(service, 3)] == [
+        f"contribution:{item['id']}", "contributions", "contributions"]
+    _restore(point)
+    _start(service)
+    assert [mine(service, sub) for sub in (ANNA, BEN, CARLA)] == [[], [], []]
+    assert len(mine(service, DORA)) == 1  # she took nothing back
 
 
 def test_a_statement_goes_with_the_last_person_who_made_it(world):

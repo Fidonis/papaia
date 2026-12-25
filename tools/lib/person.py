@@ -78,7 +78,7 @@ from pathlib import Path
 
 import yaml
 
-from . import age, catalog, common, compat, deployment, exposes, topology
+from . import age, catalog, common, compat, deployment, erasure_journal, exposes, topology
 from . import person_core as pc
 from . import person_request as pr
 from . import realm_sync as rs
@@ -110,8 +110,8 @@ JOURNAL_FOLDER = "erasure-journal"
 KEPT_REASONS = ("legal_obligation", "legal_hold")
 
 # Core services that answer the person actions of the module contract: the same receipts,
-# run with the core's compose files. The core does not wire an erasure journal for them yet,
-# so what is erased there is not applied again after a restore.
+# run with the core's compose files. The memory keeps an erasure journal of its own; the
+# workplace has none yet, so what is erased there is not applied again after a restore.
 # profile -> (module, service that runs the actions, what it is called in a note)
 CORE_ACTIONS: dict[str, tuple[str, str, str]] = {
     "work": ("papaia-work", "papaia-work-bff", "the workplace"),
@@ -388,7 +388,7 @@ def _module(name: str, path: Path, manifest: dict, personal: list[dict]) -> Modu
     )
 
 
-def _profile_module(repo_root: Path, profile: str) -> Module:
+def _profile_module(repo_root: Path, profile: str, journals: bool) -> Module:
     """A core service of CORE_ACTIONS as a module. Read from the profile's exposes.yaml
     itself, not from the catalog: that leaves out the page entry while the workplace has no
     public https address, and with it most categories the workplace erases."""
@@ -407,7 +407,7 @@ def _profile_module(repo_root: Path, profile: str) -> Module:
         "exposes": personal,
     }
     return replace(_module(name, repo_root, manifest, personal), core=profile,
-                   journaled=False)
+                   journaled=journals and profile in erasure_journal.CORE_MODULES)
 
 
 def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple]]:
@@ -447,7 +447,8 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
             raise PersonError(f"add-on {source.provider}: {problem}")
         modules.append(_module(source.provider, path, manifest, personal))
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
-    modules += [_profile_module(repo_root, p) for p in CORE_ACTIONS if p in profiles]
+    modules += [_profile_module(repo_root, p, "lifecycle" in profiles)
+                for p in CORE_ACTIONS if p in profiles]
     for profile, row, entry, path in CORE_SERVICES:
         if profile not in profiles:
             continue

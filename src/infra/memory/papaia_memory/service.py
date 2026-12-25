@@ -16,6 +16,7 @@ from papaia_memory.audit import audit_row
 from papaia_memory.auth import MODULES, Person, Request
 from papaia_memory.context import Entry, choose, render
 from papaia_memory.gather import Gather
+from papaia_memory.journal import Journal, note
 from papaia_memory.judge import WAITING_SECONDS, Item, Judge, Unavailable
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
@@ -39,7 +40,8 @@ FILE_MARK = "Attached document(s):"
 _LIVE = "(valid_until IS NULL OR valid_until > now())"
 _WITH_HISTORY = ("WITH RECURSIVE line(id) AS (SELECT %s::uuid UNION SELECT e.id "
                  "FROM memory.entry e JOIN line l ON e.replaced_by = l.id) "
-                 "DELETE FROM memory.entry WHERE id IN (SELECT id FROM line)")
+                 "DELETE FROM memory.entry WHERE id IN (SELECT id FROM line) "
+                 "RETURNING 'entry:' || id AS name")
 
 
 class Problem(Exception):
@@ -206,10 +208,11 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
 
 class Memory:
     def __init__(self, pool: Pool, settings: Callable[[], Settings], groups: Groups,
-                 membership: Membership, judge: Judge, gather: Gather) -> None:
+                 membership: Membership, judge: Judge, gather: Gather,
+                 journal: Journal | None = None) -> None:
         self._pool, self._settings_now, self._groups = pool, settings, groups
         self._gather = gather
-        self._membership, self._judge = membership, judge
+        self._membership, self._judge, self._journal = membership, judge, journal
 
     # ── The context of one model request ──────────────────────────────────
 
@@ -355,9 +358,8 @@ class Memory:
             return None
         return str(settings["learning"])
 
-    @staticmethod
-    def _take_up(cur: Any, sub: str, item: Item, old: dict[str, Any] | None, explicit: bool,
-                 mode: str, source: str | None) -> tuple[str, str, str] | None:
+    def _take_up(self, cur: Any, sub: str, item: Item, old: dict[str, Any] | None,
+                 explicit: bool, mode: str, source: str | None) -> tuple[str, str, str] | None:
         """(count, audit action, entry id), or None when nothing was left to do."""
         if old is not None:
             cur.execute("SELECT * FROM memory.entry WHERE id = %s FOR UPDATE", (old["id"],))
@@ -366,6 +368,7 @@ class Memory:
                 return None  # changed while the model was thinking
         if item.action == "remove" and explicit and old is not None:
             cur.execute(_WITH_HISTORY, (old["id"],))
+            note(cur, self._journal, sub, [r["name"] for r in cur.fetchall()], "person_forgot")
             return "removed", "forget", str(old["id"])
         replaces = None
         if old is not None:
@@ -579,13 +582,21 @@ class Memory:
                 cur.execute("DELETE FROM memory.observation WHERE id = %s", (entry,))
                 if not cur.rowcount:
                     raise Problem(404, "unknown_item")
+                note(cur, self._journal, call.person.sub, [f"contribution:{entry}"],
+                     "person_deleted")
                 self._end(cur, call, operation, "contribution_delete", "delete", None, 1)
             elif not first:
                 self._match(call, _etag(self._one(cur, entry, state)))
                 # With its history: what the person deletes leaves no older version behind.
                 cur.execute(_WITH_HISTORY, (entry,))
+                self._note(cur, call)
                 self._end(cur, call, operation, "delete", "delete", entry, 1)
             return {"operation_id": operation, "receipt_id": operation, "deleted": 1}
+
+    def _note(self, cur: Any, call: Call) -> None:
+        """The rows the last statement deleted, for the erasure journal."""
+        note(cur, self._journal, call.person.sub, [r["name"] for r in cur.fetchall()],
+             "person_deleted")
 
     def delete_all(self, call: Call, group: str) -> dict[str, Any]:
         state = "" if group == CONTRIBUTIONS else self._state(group)
@@ -599,13 +610,16 @@ class Memory:
                 cur.execute("SELECT memory.note_erasure()")
                 cur.execute("DELETE FROM memory.observation")
                 count = cur.rowcount
+                note(cur, self._journal, call.person.sub, [CONTRIBUTIONS], "person_deleted")
                 self._end(cur, call, operation, "contribution_delete", "delete", None, count)
             elif not first:
                 self._match(call, self._collection(cur, state)[0])
                 cur.execute("SELECT memory.note_erasure()")
                 states = ["active", "replaced"] if state == "active" else [state]
-                cur.execute("DELETE FROM memory.entry WHERE state = ANY(%s)", (states,))
+                cur.execute("DELETE FROM memory.entry WHERE state = ANY(%s) "
+                            "RETURNING 'entry:' || id AS name", (states,))
                 count = cur.rowcount
+                self._note(cur, call)
                 self._end(cur, call, operation, "delete_all", "delete", None, count)
             return {"operation_id": operation, "receipt_id": operation, "deleted": count}
 
@@ -656,6 +670,9 @@ class Memory:
                         and values["learning"] != "off"):
                     # What she said so far goes with it, before anybody saw it.
                     cur.execute("DELETE FROM memory.observation")
+                    if cur.rowcount:
+                        note(cur, self._journal, call.person.sub, [CONTRIBUTIONS],
+                             "person_stepped_out")
                 self._end(cur, call, operation, "settings", "write")
             now = self._settings(cur)
             return {"etag": _settings_etag(now), "values": now, "operation_id": operation}
@@ -703,6 +720,8 @@ class Memory:
                 cur.execute("DELETE FROM memory.suggestion")
                 cur.execute("DELETE FROM memory.observation")
                 cur.execute("DELETE FROM memory.request WHERE operation_id <> %s", (operation,))
+                note(cur, self._journal, call.person.sub, ["memory"], "person_erased",
+                     "erase_subject")
                 self._end(cur, call, operation, "erase", "delete", None, count)
         return {"receipt_id": operation, "operation_id": operation, "mode": "self",
                 "state": "done", "deleted": count}

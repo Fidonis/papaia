@@ -10,7 +10,8 @@
 --   memory_gather     what several persons say about the company or a team, through a
 --                     few functions only; none of them tells who said it.
 --   memory_lifecycle  export and erasure of one named person, through two functions only.
---   memory_audit      takes the audit rows to papaia-audit; they hold no text of an entry.
+--   memory_audit      takes the audit rows to papaia-audit and the noted erasures to the
+--                     erasure journal; neither holds a text or, in the journal, a person.
 -- No role reads the entries of several persons. The database owner is outside this
 -- protection: whoever administers the host can read the volume.
 
@@ -883,6 +884,7 @@ BEGIN
     RETURN v_count;
 END
 $$;
+
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA memory FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text), memory.entry_guard(), memory.my_part(),

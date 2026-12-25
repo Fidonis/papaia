@@ -167,15 +167,19 @@ def test_the_memory_answers_through_its_one_shot_service(tmp_path, signer):  # n
     install = make_install(tmp_path, f"{CORE_PROFILES},memory")
     desk, modules = make_desk(install, signer), Modules(install)
     modules.receipts["core:memory"] = {
-        "categories": [{"id": "memory", "state": "done", "deleted": 4}], "journal": []}
+        "categories": [{"id": "memory", "state": "done", "deleted": 4}],
+        "journal": [modules._journal("papaia-memory", ANNA, "memory")]}
     report = _erase(install, desk, modules)
 
     step = next(s for s in modules.steps if s.addon == "core:memory")
     assert (step.service, step.args) == ("papaia-memory-schema", ("person-erase",))
     assert report.state == "done"
     [proof] = [p for p in report.proof if p["module"] == "papaia-memory"]
-    assert (proof["category"], proof["deleted"], proof["journal"]) == ("memory", 4, "off")
-    assert [n.split(":", 2)[1] for n in report.notes if "erasure journal" in n] == ["memory"]
+    assert (proof["category"], proof["deleted"], proof["journal"]) == ("memory", 4, "at_target")
+    assert not [n for n in report.notes if "core:memory" in n]
+
+    modules.receipts["core:memory"]["journal"] = []
+    assert _erase(install, desk, modules).modules["papaia-memory"] == "failed"
 
 
 def test_without_the_profile_there_is_no_step_and_no_note(tmp_path, signer):  # noqa: F811

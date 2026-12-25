@@ -430,6 +430,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_lifecycle_key(config_dir)
     ensure_lifecycle_journal(config_dir, repo_root)
     render_manager_journal_mount(config_dir)
+    render_memory_journal(config_dir)
     # The logins of papaia-replay (chat role password, gateway key), in the folder its
     # container mounts; Compose must not create it (docs/replay.md).
     try:
@@ -878,6 +879,55 @@ def render_manager_journal_mount(config_dir: Path) -> None:
             }
         }
     }
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(override_path, _dump_override(override))
+
+
+MEMORY_JOURNAL_OVERRIDE = "overrides/docker-compose.memory-erasure-journal.override.yml"
+_MEMORY_JOURNAL_KEY = "/run/papaia/erasure-hmac"
+
+
+def _hand_over(path: Path, owner: int) -> None:
+    """After a `start` as root: the service runs as `owner` and has to open its file."""
+    if getattr(os, "geteuid", lambda: -1)() != 0 or not path.is_file():
+        return
+    try:
+        if os.lstat(path).st_uid != owner:
+            os.chown(path, owner, -1, follow_symlinks=False)
+    except OSError as exc:  # a target that does not let root change owners
+        print(f"WARNING: {path} cannot be handed to user {owner} ({exc.strerror}); "
+              "papaia-memory cannot open it until it belongs to that user", file=sys.stderr)
+
+
+def render_memory_journal(config_dir: Path) -> None:
+    """papaia-memory's own journal file and the installation key, mounted into its two
+    services while the `lifecycle` and `memory` profiles are on; nothing without them."""
+    override_path = config_dir / MEMORY_JOURNAL_OVERRIDE
+    try:
+        folder = erasure_journal.journal_folder(config_dir)
+        found = erasure_journal.core_modules(config_dir)
+        if folder is None or not found:
+            override_path.unlink(missing_ok=True)
+            return
+        ((module, services),) = found.items()
+        problem = erasure_journal.missing_journal(folder, module)
+        if problem is not None:
+            raise RenderError(problem)
+        owner = os.stat(config_dir).st_uid
+        erasure_journal.ensure_journal_file(
+            folder, module, owner, create=erasure_journal.lifecycle_creator(config_dir))
+        _hand_over(folder / f"{module}.jsonl", owner)
+    except erasure_journal.ErasureJournalError as exc:
+        raise RenderError(str(exc)) from exc
+    override = erasure_journal.module_override(folder, module, list(services))
+    for body in override["services"].values():
+        body["volumes"].append({
+            "type": "bind", "source": str(config_dir / ERASURE_KEY_FILE),
+            "target": _MEMORY_JOURNAL_KEY, "read_only": True,
+            "bind": {"create_host_path": False}})
+        body["environment"] = {
+            "MEMORY_JOURNAL": f"{erasure_journal.CONTAINER_DIR}/{module}.jsonl",
+            "MEMORY_JOURNAL_KEY": _MEMORY_JOURNAL_KEY}
     override_path.parent.mkdir(parents=True, exist_ok=True)
     common.atomic_write(override_path, _dump_override(override))
 
