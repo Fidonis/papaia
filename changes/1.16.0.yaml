@@ -17,6 +17,38 @@ entries:
       is on. Where WORK_INPUT_DATA_CLASS is set, it stays in force for text and files. To
       keep the former behaviour, set WORK_TEXT_DATA_CLASS=professional_secret in
       $PAPAIA_CONFIG_DIR/infra/work/.env and run `papaia-ctl start`.
+  - id: core.catalog-declared-class
+    kind: info
+    title: The platform catalog names the declared class below a data class ceiling
+    explanation: >
+      Operations and events below a confirmed data class ceiling now carry
+      data_class_declared in platform/services.json. It is left out while the profile
+      knowledge-map or an add-on with a papaia-kit before 0.4.0 is installed (Assist, Data,
+      Studio before 0.3.0, Flow before 0.2.0), because such a reader refuses the whole
+      catalog for a field it does not know. The effective class is the same either way.
+      The content hash of an entry below a ceiling changes with the field: a module that
+      bound an approval to that hash asks for it again.
+  - id: core.chat-web-rag-separation
+    kind: info
+    title: A new chat with the knowledge base starts without web search
+    applies_to:
+      profiles: [librechat-websearch]
+    explanation: >
+      While the chat's route class (header X-Papaia-Route-Class) is above public, model specs
+      that name the search server Qdrant, themselves or through chat.default_mcp_servers, get
+      no web search and no scraper from the installation defaults. A person can still switch
+      the web search on in a chat. A spec that sets `webSearch: true` or names FirecrawlMCP
+      keeps them, and `papaia-ctl doctor rag` reports the combination.
+  - id: core.person-knowledge-base
+    kind: info
+    title: Information and erasure requests cover the person's own documents
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      `papaia-ctl person export` holds the documents of the person's own collection of the
+      search server and `person erase` removes them, with the grants that name the person.
+      The erasure has no journal entry yet: after a restore of Qdrant from before an erasure,
+      run the erasure again.
   - id: core.work-document-extraction
     kind: info
     title: The workplace reads documents; the address pool needs one more block
@@ -30,3 +62,51 @@ entries:
       --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`);
       otherwise start refuses after the upgrade and names the number of networks needed.
       `papaia-ctl doctor network` warns when no block is free.
+  - id: core.web-search-profile
+    kind: info
+    title: Web search is the profile web-search and runs without the chat
+    applies_to:
+      profiles: [librechat-websearch, web-search]
+    explanation: >
+      SearXNG and Firecrawl belong to the profile web-search from this release on; an
+      installation that has web search gets it at the upgrade and keeps web search, with and
+      without the chat. librechat-websearch stays for the chat's tool server and the reranker.
+      Switching the chat off no longer switches web search off while the workplace runs;
+      papaia-ctl setup --no-web-search does. A script or Compose override of your own that
+      names librechat-websearch for SearXNG or Firecrawl names web-search now.
+  - id: core.websearch-workplace
+    kind: info
+    title: Web search for the workplace starts with the upgrade and waits for two approvals
+    applies_to:
+      profiles: [librechat-websearch, web-search]
+    explanation: >
+      An installation with web search also starts mcp-websearch, the web search server for
+      persons of the workplace. Nobody reaches it until an operator confirms the pairing with
+      "papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch
+      --effects=rx" and runs "papaia-ctl start", and a workplace administrator approves the
+      server websearch.web. The search text then leaves the installation to the external
+      search engines. "papaia-ctl settings set work.web_search_default off" keeps web search
+      off in new conversations; under security profile kritis it is off unless set. See
+      docs/web-search.md.
+  - id: core.rag-ingest-tls
+    kind: info
+    title: The ingester's tool server is addressed over TLS
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      With the profile rag one more container runs, qdrant-ingest-tls, a TLS bridge in front of
+      the ingester. The platform catalog names the ingester's tool server as
+      https://qdrant-ingest-tls:8443/mcp (certificate of the platform PKI, issued by
+      `papaia-ctl start`); a caller that takes the address from the catalog has to trust the
+      platform CA. The chat keeps the plain address.
+  - id: core.knowledge-map-collection-roles
+    kind: info
+    title: Collection entries of the knowledge map follow the grants of the collection
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      With the profile rag and a papaia-manager that writes platform/rag-collections.json,
+      each entry rag.<collection> carries the data class of the collection and is visible to
+      the realm roles that may read it, beside qdrant-admin. Until then nothing changes, and
+      `papaia-ctl doctor rag` names the missing file. Roles set for an entry in
+      overlay/knowledge-map/overrides.yaml still replace the derived ones.

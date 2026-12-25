@@ -75,6 +75,48 @@ _require_profiles_resolve() {
     fi
 }
 
+# A `--profiles` list of `start` or `stop`, completed by the profiles that belong to web
+# search (docs/web-search.md), each name once:
+# - `web-search` takes the workplace's search server with it, and what only the chat needs.
+# - `librechat-websearch` without `librechat` is web search as a whole, the name up to 1.15
+#   that papaia-manager up to 1.13 passes.
+# - `librechat` takes `librechat-websearch` with it while that profile is on.
+# A `start` adds what is on in this installation and nothing else: a part that is off has
+# no certificate and no allow list. `stop` takes every part, on or off.
+# $1 = the list, $2 = the root .env of the installation, $3 = "start" or "stop".
+_complete_profiles() {
+    local list="$1" env_file="$2" action="${3:-start}" name search=0
+    [ -n "$list" ] || return 0
+    local wanted=",$list," on=""
+    [ -f "$env_file" ] && on="$(grep -E '^COMPOSE_PROFILES=' "$env_file" | tail -n 1 | tr -d ' \r"' | tr -d "'")"
+    on=",${on#COMPOSE_PROFILES=},"
+    local -a extra=()
+    case "$wanted" in
+        *,librechat,*)
+            case "$on" in *,librechat-websearch,*) extra+=(librechat-websearch) ;; esac ;;
+        *,librechat-websearch,*)
+            extra+=(web-search)
+            search=1
+            # Web search without the chat: a `start` under the old name leaves the chat's
+            # part out.
+            case "$action:$on" in
+                start:*,librechat-websearch,*) ;;
+                start:*,web-search,*) wanted="${wanted//,librechat-websearch,/,}" ;;
+            esac ;;
+    esac
+    case "$wanted" in *,web-search,*) search=1 ;; esac
+    if [ "$search" -eq 1 ]; then
+        for name in web-search-mcp librechat-websearch; do
+            case "$action:$on" in stop:*|*,"$name",*) extra+=("$name") ;; esac
+        done
+    fi
+    for name in ${extra[@]+"${extra[@]}"}; do
+        case "$wanted" in *",$name,"*) ;; *) wanted="$wanted$name," ;; esac
+    done
+    wanted="${wanted#,}"
+    printf '%s' "${wanted%,}"
+}
+
 # Docker Desktop drops the bind-mount proxy paths of a stopped container, and `up` would
 # start that container with its old mount source. Only a new container gets a valid one.
 _stopped_containers_go_stale() {
@@ -420,6 +462,7 @@ cmd_start() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    profiles="$(_complete_profiles "$profiles" "$CONFIG_DIR/.env" start)"
     # Left by a restore that was cut off before it merged the held add-on names.
     if [ -f "$CONFIG_DIR/state/names-restore/names-tombstones.json" ]; then
         py_cli names-restore-merge \
@@ -463,7 +506,9 @@ cmd_start() {
     py_cli materialize-core
 
     info "Rendering current configuration..."
-    py_cli render
+    # The exit is explicit: the upgrade calls `start` where errexit is off, and a refused
+    # render (an unknown model in WORK_EXTRA_MODELS) must not go on to start anything.
+    py_cli render || exit $?
 
     # With PAPAIA_SUBNET_POOL: no network of another stack in the pool and none of this
     # installation outside it, before the first container (docs/network.md).
@@ -1425,7 +1470,7 @@ _start_distributed() {
     fi
     py_cli sync-env
     info "Rendering the configuration and the node bundles..."
-    py_cli render
+    py_cli render || exit $?
     py_cli audit-prepare
     # Mein Bereich and the connection registry run on the controller only (topology.py),
     # so the folders filled here are the ones their services mount. Unlike `up` on one host,
@@ -1521,8 +1566,9 @@ _provisioning_step() {
 # The profiles of the optional modules. `stop --volumes` deletes data, so it is limited to
 # these: the always-on services (Keycloak, LiteLLM ...), the mandatory components (Mein
 # Bereich) and the manager keep theirs. The same set as the profiles of lib/modules.py's
-# MODULES that are not mandatory (tests/test_stop_volumes.py).
-_VOLUME_DELETE_PROFILES="librechat localai librechat-websearch rag smtp voice knowledge-map connect"
+# MODULES that are not mandatory, and the profiles that follow from web search
+# (tests/test_stop_volumes.py).
+_VOLUME_DELETE_PROFILES="librechat localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect"
 
 _require_deletable_profiles() {
     local profiles="$1" profile allowed
@@ -1558,6 +1604,7 @@ cmd_stop() {
     done
     CONFIG_DIR="$config_dir"
     local env_file="$REPO_ROOT/src/.env"
+    profiles="$(_complete_profiles "$profiles" "$CONFIG_DIR/.env" stop)"
 
     local mode
     mode="$(_topology_mode)" || exit 3

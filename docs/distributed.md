@@ -25,7 +25,8 @@ system. Every other node is reached over SSH and holds only what its own service
 | `keycloak` | Keycloak and its database | anywhere |
 | `litellm` | LiteLLM, its database, Prometheus | anywhere |
 | `librechat` | LibreChat, MongoDB, Meilisearch, the vector database, the RAG API | anywhere |
-| `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` |
+| `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` while the chat is on, otherwise anywhere |
+| `web-search-mcp` | `mcp-websearch`, the [web search](web-search.md) server of the workplace | on the controller |
 | `localai` | LocalAI and its model download | on a node with the GPU its image needs |
 | `voice` | the speech engines (STT, TTS, model init) | anywhere; a GPU TTS image on a node with that GPU |
 | `rag` | Qdrant, its MCP server, the ingester, Tika | on the controller |
@@ -345,9 +346,10 @@ in that node's bundle, and `start --addons`, `addon start` and `addon stop` run 
 reach the workplace from any node: the controller renders them
 ([architecture, "Workplace presets"](architecture.md#workplace-presets-platformpresetsjson)).
 
-A pairing can bring a core server onto an add-on's network as well: the TLS bridge
-`qdrant-mcp-tls` of the profile `rag` for `flow-engine -> mcp-qdrant`, papaia-manager for a
-pairing with `papaia-manager-api`. Both run on the controller (their profiles are
+A pairing can bring a core server onto an add-on's network as well: the TLS bridges
+`qdrant-mcp-tls` and `qdrant-ingest-tls` of the profile `rag` for `flow-engine -> mcp-qdrant`
+and `flow-engine -> mcp-qdrant-ingest`, papaia-manager for a pairing with
+`papaia-manager-api`. All run on the controller (their profiles are
 controller-only), so the add-on that uses them belongs on the controller, which is where it goes
 without `--node`. On another node the render leaves the server off the add-on's network and
 warns with the pairing; the link gateway carries no route for an add-on. Mein Bereich (`me`)

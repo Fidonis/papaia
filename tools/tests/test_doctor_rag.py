@@ -326,3 +326,57 @@ def test_the_encryption_check_is_skipped_off_linux_and_without_the_profile(tmp_p
     other.mkdir()
     off = _config(other, profiles="litellm")
     assert doctor.check_rag_encryption(_ctx(off, Host({}))).summary == "the rag profile is off"
+
+
+# ── the file papaia-manager writes for the knowledge map (platform/rag-collections.json) ──
+
+
+def _collections_file(config: Path, generated_at: str) -> None:
+    path = config / "platform" / "rag-collections.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "format": "papaia.rag-collections/1",
+        "generated_at": generated_at,
+        "collections": [{"collection": "contracts", "data_class": "confidential",
+                         "read_roles": ["legal"], "last_success_at": None}],
+    }), encoding="utf-8")
+
+
+def _map_check(config: Path) -> doctor.CheckResult:
+    return doctor.check_rag(_ctx(config, Docker({}, {})))
+
+
+def test_a_missing_collections_file_is_named_without_a_warning(tmp_path, containers):
+    result = _map_check(_config(tmp_path, profiles="rag,litellm,knowledge-map"))
+    assert result.status == doctor.PASS, result.summary
+    assert "no platform/rag-collections.json" in result.summary
+    assert result.details["rag_collections_file"] == {"state": "missing", "collections": 0}
+
+
+def test_a_current_collections_file_is_counted(tmp_path, containers):
+    config = _config(tmp_path, profiles="rag,litellm,knowledge-map")
+    _collections_file(config, datetime.now(timezone.utc).isoformat())
+    result = _map_check(config)
+    assert result.status == doctor.PASS, result.summary
+    assert "rag-collections" not in result.summary
+    assert result.details["rag_collections_file"] == {"state": "ok", "collections": 1}
+
+
+@pytest.mark.parametrize(
+    "generated_at", ["2020-01-01T00:00:00Z", "not a time"], ids=["stale", "malformed"]
+)
+def test_a_stale_or_malformed_collections_file_warns(tmp_path, containers, generated_at):
+    config = _config(tmp_path, profiles="rag,litellm,knowledge-map")
+    _collections_file(config, generated_at)
+    result = _map_check(config)
+    assert result.status == doctor.WARN
+    assert "platform/rag-collections.json" in result.summary
+    assert "administrators only" in result.summary
+
+
+def test_the_collections_file_is_of_no_interest_without_the_map(tmp_path, containers):
+    config = _config(tmp_path)
+    _collections_file(config, "not a time")
+    result = _map_check(config)
+    assert result.status == doctor.PASS, result.summary
+    assert "rag_collections_file" not in result.details

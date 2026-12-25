@@ -650,5 +650,8 @@ def test_the_bridge_is_the_service_of_the_catalog_entry():
     }
     assert pki_doc["profile"] == profile
     assert pki_doc["pki"]["services"][0] == {"name": service, "server": {"dns": [service]}}
-    # The second entry is the ingester's client certificate for the connection registry.
-    assert all("server" not in s for s in pki_doc["pki"]["services"][1:])
+    # Besides the bridge of the ingester's tool server (Fidonis/papaia#868), which Me does
+    # not call, the other entries are client certificates.
+    others = [s["name"] for s in pki_doc["pki"]["services"][1:] if "server" in s]
+    assert others == ["qdrant-ingest-tls"]
+    assert "qdrant.ingest" not in me_area.CORE_ENTRY_CAS
