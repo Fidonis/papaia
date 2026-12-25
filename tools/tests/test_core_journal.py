@@ -30,8 +30,10 @@ from lib import (
     images,
     module_actions,
     pki,
+    service_files,
 )
 from tests.test_audit_read import signer as signer  # noqa: F401 - the shared fixture
+from tests.test_audit_source_certs import _Owners
 from tests.test_person import (
     ANNA,
     CORE_PROFILES,
@@ -355,6 +357,62 @@ def test_no_backup_holds_the_journal_copy_of_the_workplace(install):
 
     assert [a.source for a in plan.artifacts if a.kind == "volume"] == ["papaia_work-pgdata"]
     assert volume in [e["volume"] for e in plan.excluded]
+
+
+def _handed_to_the_image(monkeypatch, *keys: Path) -> None:
+    """`keys` as a run as root left them on Linux: owned by the user of the image."""
+    real = service_files._stat
+    monkeypatch.setattr(service_files, "_stat", lambda path: SimpleNamespace(
+        st_uid=999, st_mode=0o100600) if path in keys else real(path))
+    monkeypatch.setattr(service_files.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(service_files, "_owner_is_ignored", lambda: False)
+
+
+@needs_posix
+@pytest.mark.parametrize("key", [
+    "pki/core/papaia-work-bff/tls.key", "infra/audit/clients/papaia-work/client.key",
+])  # fmt: skip
+def test_keys_the_workplace_cannot_read_hold_it(install, journaling, monkeypatch, key):
+    _render(install)
+    path = install["config"] / key
+    path.parent.mkdir(parents=True)
+    path.write_text("key", encoding="ascii")
+    path.chmod(0o600)
+    assert core_journal.problem(install["config"], core_journal.WORKPLACE) is None
+
+    _handed_to_the_image(monkeypatch, path)
+
+    _module, hold, _end = _plan(install)
+    assert hold[0] == "HOLD" and str(path) in hold[1]
+    assert "sudo tools/papaia-ctl pki renew" in hold[1]
+    assert core_journal.blocked_services(install["config"], REPO) == \
+        ["papaia-work-bff", "work-web"]
+
+
+@needs_posix
+def test_an_audit_folder_still_the_image_users_does_not_stop_the_whole_start(
+        install, journaling, monkeypatch):
+    """Without root the folder cannot be handed on: the step that issues the certificates
+    of every source goes on, and `start` holds the workplace."""
+    config = install["config"]
+    known = audit.declared_profiles(audit.core_compose_files(REPO))
+    audit.prepare(config)
+    audit.ensure_source_certificates(config, ["work"], known_profiles=known)
+    _render(install)
+    folder = audit.audit_dir(config) / "clients" / NAME
+    image_user = audit.SOURCE_READERS[NAME]
+    owners = _Owners(monkeypatch, euid=os.getuid())
+    owners.own(folder, 0)
+    owners.own(folder / "client.key", image_user)
+
+    result = audit.ensure_source_certificates(config, ["work"], known_profiles=known)
+
+    assert result.issued == []
+    assert any("pki renew" in warning for warning in result.warnings)
+
+    owners.own(folder, 4242)  # a third account is refused as before
+    with pytest.raises(audit.AuditError, match="belongs to uid 4242"):
+        audit.ensure_source_certificates(config, ["work"], known_profiles=known)
 
 
 # ── what a restore leaves due ────────────────────────────────────────────────

@@ -430,6 +430,13 @@ backup target. Its TLS key and its audit key are handed to that account with it.
 of the journal lives in the volume `work-erasure`, which no backup holds; the one-shot service
 `papaia-work-erasure-init` hands that volume to the account at each `start`.
 
+On Linux without root, `start` had the TLS and audit keys of `papaia-work-bff` handed to the
+user of its image before. The first `start` with the journal therefore holds the workplace
+until `sudo tools/papaia-ctl pki renew` handed them to the owner of the configuration
+directory; the rest of the core starts. After an upgrade that stopped there, go on with
+`papaia-ctl upgrade --resume`. Switching the profile `lifecycle` off later moves the keys
+back: `start` then asks for the same command before anything starts.
+
 `restore`, `rollback` and `recover-snapshot` leave `erasure-replay` and `post-restore` of
 `papaia-work` due, like those of an add-on: every restore that writes `work-pgdata`, whole or
 with `--only`, and `recover-snapshot` always. `start` stops the workplace, brings up its

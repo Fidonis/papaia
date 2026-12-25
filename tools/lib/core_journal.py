@@ -229,7 +229,24 @@ def problem(config_dir: Path, core: CoreModule) -> str | None:
     found = erasure_journal.file_problem(key, owner)
     if found is not None:
         return f"the installation key {key} {found}"
-    return None
+    return _foreign_key(config_dir, core, owner)
+
+
+def _foreign_key(config_dir: Path, core: CoreModule, owner: int) -> str | None:
+    """Why the account `core` runs as with its journal cannot read its own keys: a run
+    as root handed them to the image's user before. Only root can hand them on."""
+    from . import audit, pki, service_files  # they import this module
+
+    keys = (pki.pki_dir(config_dir) / "core" / core.backend / "tls.key",
+            audit.audit_dir(config_dir) / "clients" / core.name / "client.key")
+    found = service_files.unreadable_keys(keys, owner)
+    if not found:
+        return None
+    return (
+        f"{found[0]} belongs to another account than the one the {core.title} runs as with "
+        "its erasure journal; run 'sudo tools/papaia-ctl pki renew' once, then "
+        "'papaia-ctl start' (after a stopped upgrade 'papaia-ctl upgrade --resume')"
+    )
 
 
 # ── the override ─────────────────────────────────────────────────────────────

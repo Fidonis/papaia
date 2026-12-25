@@ -186,6 +186,9 @@ höchstens 60 Minuten.
   der übrige Kern startet. Ursache beheben, dann erneut `papaia-ctl start`. Ein verlorenes
   Journal aus dem Spiegel oder der lokalen Kopie zurückholen; gibt es beide nicht, hält
   `papaia-ctl erasure-journal accept-loss --module=papaia-work --confirm` den Verlust fest.
+  Unter Linux ohne Root gehören die Schlüssel von `papaia-work-bff` bis dahin dem Nutzer
+  seines Images: Einmalig `sudo tools/papaia-ctl pki renew` übergibt sie dem Eigentümer des
+  Konfigurationsverzeichnisses; bis dahin startet der Arbeitsplatz nicht.
   Ohne Journal (ältere Version, Profil `lifecycle` aus, verteilte Installation) kommen
   Gelöschtes und Widerrufenes aus dem Arbeitsplatz mit der Datenbank zurück. Auch mit
   Journal steht eine Person nicht darin, die gelöscht wurde, solange keins geführt wurde:

@@ -63,7 +63,8 @@ based on merged pull requests; this file mirrors the published releases.
   backup target. `restore`, `rollback` and `recover-snapshot` leave its replay due, and
   `start` applies it to the database before the workplace comes up; a replay that fails, or a
   journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
-  then runs as the account that owns the configuration directory, with the volume
+  then runs as the account that owns the configuration directory (on Linux without root,
+  `sudo tools/papaia-ctl pki renew` hands its keys to that account once), with the volume
   `work-erasure` for its own copy of the journal. A person erased while no journal was kept
   is in none: erase that person again after restoring an older point. With an older pinned
   version nothing changes, and `doctor erasure_journal` says that a restore can undo an

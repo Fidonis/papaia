@@ -1085,6 +1085,7 @@ def ensure_source_certificates(
     root = _is_root()
     euid = os.geteuid() if hasattr(os, "geteuid") else None
     due: list[tuple[str, str]] = []
+    held: list[str] = []
     for source in wanted:
         folder = base / "clients" / source
         # None: an add-on or host source, never handed over
@@ -1100,6 +1101,17 @@ def ensure_source_certificates(
             if owner != euid and reader is None and _kept_by_root(folder):
                 # An add-on source issued by a run as root; this account cannot look into it.
                 continue
+            image_user = SOURCE_READERS.get(source)
+            if owner != euid and image_user is not None and reader != image_user \
+                    and _handed_over(folder, image_user):
+                # A module that runs as the configuration owner now (lib/core_journal.py)
+                # and whose folder is still the image user's: `start` holds that module
+                # (core_journal.problem), not the whole core.
+                held.append(
+                    f"audit source {source}: the folder {folder} still belongs to the "
+                    "user of the image; run 'sudo tools/papaia-ctl pki renew' once"
+                )
+                continue
             if owner != euid:
                 raise AuditError(
                     f"audit source {source}: the folder {folder} belongs to uid {owner}, "
@@ -1113,7 +1125,7 @@ def ensure_source_certificates(
         if reason:
             due.append((source, reason))
     if not due:
-        return SourceCertificates([], _reader_warnings(config_dir, wanted))
+        return SourceCertificates([], held + _reader_warnings(config_dir, wanted))
 
     from . import realm_sync
 
@@ -1152,7 +1164,7 @@ def ensure_source_certificates(
                                        "issued", f"issue_{reason}")  # fmt: skip
             log.write(change, "allowed", host=True)
             issued.append(Issued(source, reason, new_print))
-    return SourceCertificates(issued, _reader_warnings(config_dir, wanted))
+    return SourceCertificates(issued, held + _reader_warnings(config_dir, wanted))
 
 
 def _reader_warnings(config_dir: Path, sources: Sequence[str]) -> list[str]:
