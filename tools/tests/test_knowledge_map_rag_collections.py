@@ -150,6 +150,25 @@ def test_an_operator_entry_with_the_same_id_keeps_its_texts_and_gets_current_fie
     assert alpha["provenance"] == {"declared_by": "module:rag", "operator_text": True}
 
 
+def test_roles_an_operator_entry_wrote_for_a_collection_are_replaced_without_a_warning(
+    workspace,
+):
+    repo, config = workspace
+    _catalog(config, [_job("a", "alpha")])
+    own = config / knowledge_map.SOURCES_REL_PATH
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text(yaml.safe_dump({"sources": [{
+        "id": "rag.alpha", "system": "Alpha", "coverage": "the operator's own entry",
+        "access": [{"via": "rag", "target": "Qdrant", "collection": "alpha",
+                    "required_roles": "a, b"}],
+        "required_roles": None,
+    }]}), encoding="utf-8")
+    entries, warnings = knowledge_map.collect_sources(repo, config, {"rag"}, [])
+    assert warnings == []
+    assert entries["rag.alpha"]["required_roles"] == ["qdrant-admin"]
+    assert "required_roles" not in entries["rag.alpha"]["access"][0]
+
+
 def test_an_add_on_entry_with_the_same_id_wins_with_a_warning(workspace, tmp_path):
     repo, config = workspace
     _catalog(config, [_job("a", "alpha")])

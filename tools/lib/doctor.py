@@ -3189,8 +3189,12 @@ def check_startgate(ctx: Context) -> CheckResult:
     name = "startgate"
     if not ctx.configured:
         return _not_set_up(name)
-    if LIFECYCLE_PROFILE not in ctx.active_profiles:
-        return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    # In a distributed installation the service may run on another node; a restore that has
+    # not set it back shows on the controller all the same.
+    here = LIFECYCLE_PROFILE in ctx.active_profiles
+    off = CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    if not here and LIFECYCLE_PROFILE not in ctx.installation_profiles:
+        return off
     if (ctx.config_dir / startgate.REWIND_PLAN_FILE).exists():
         return CheckResult(
             name, FAIL,
@@ -3198,6 +3202,8 @@ def check_startgate(ctx: Context) -> CheckResult:
             "point is not applied again. Run 'papaia-ctl stop', then 'papaia-ctl start'",
             {"status": "rewind_pending"},
         )  # fmt: skip
+    if not here:
+        return off
     found = _lifecycle_container(ctx)
     if found is None:
         return CheckResult(name, SKIP, "papaia-lifecycle does not run on this host")
@@ -3601,6 +3607,11 @@ def _off_the_probe_network(
     return verdict, f"{origin} not probed: {why}; {state}", why
 
 
+# A core entry behind a TLS bridge names the bridge, which answers only while it runs: the
+# health that counts is the one of the server behind it.
+BRIDGED_SERVERS = {"manager-tls": "papaia-manager"}
+
+
 def _without_kit_endpoints(
     ctx: Context, provider: str, probe: module_health.Probe
 ) -> tuple[str, str] | None:
@@ -3618,6 +3629,9 @@ def _without_kit_endpoints(
     container = _core_service_container(ctx, probe.origin)
     if container is None:
         return None
+    behind = BRIDGED_SERVERS.get(container.service)
+    if behind is not None:
+        container = _core_service_container(ctx, f"http://{behind}") or container
     verdict, state = _container_verdict(container)
     return verdict, f"{probe.origin} serves no kit health endpoint; {state}"
 

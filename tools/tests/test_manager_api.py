@@ -11,13 +11,15 @@ with the confirmed, assigned pairings once the naming register lists the audienc
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 from papaia_kit.authz import AzpAllowList
 
-from lib import addon_azp, gen_override, kit_names
+from lib import addon_azp, compat, gen_override, images, kit_names, pki
 from lib import realm_sync as rs
 from tests.test_catalog import NOW, REPO, _install, _services
 from tests.test_catalog_azp import FLOW, TWO_PERSONS, _write_pairings
@@ -81,7 +83,8 @@ def test_the_core_copy_matches_the_entry_the_manager_declares():
     doc = yaml.safe_load((REPO / "src/manager/exposes.yaml").read_text(encoding="utf-8"))
     (entry,) = doc["exposes"]
     assert entry["id"] == ENTRY and entry["kind"] == "rest"
-    assert entry["address"] == {"service": "papaia-manager", "port": 8000, "scheme": "http"}
+    # TLS: a caller sends a person's token only over it (Fidonis/papaia#952).
+    assert entry["address"] == {"service": "manager-tls", "port": 8443, "scheme": "https"}
     assert entry["audience"] == AUDIENCE
     assert entry["identity"] == ["person", "service"]
     (operation,) = entry["operations"]
@@ -91,8 +94,8 @@ def test_the_core_copy_matches_the_entry_the_manager_declares():
     assert operation["path"] == "/api/v1/service/rag/uploads/documents"
     assert operation["data_class_max"] == "confidential"
     assert operation["resource"] == {"type": "collection", "id_field": "collection"}
-    compose = yaml.safe_load((REPO / "src/manager/docker-compose.yml").read_text())
-    assert "papaia-manager" in compose["services"]
+    compose = yaml.safe_load((REPO / "src/manager/docker-compose.yml").read_text("utf-8"))
+    assert entry["address"]["service"] in compose["services"]
 
 
 def test_the_catalog_lists_the_entry_while_the_profile_is_on(tmp_path):
@@ -196,18 +199,93 @@ def test_a_pairing_waiting_for_approval_is_not_released(tmp_path, monkeypatch, r
 # ── the network path ─────────────────────────────────────────────────────────
 
 
-def test_the_manager_joins_the_network_of_a_paired_add_on(tmp_path, registered):
+def test_the_managers_bridge_joins_the_network_of_a_paired_add_on(tmp_path, registered):
     from tests.test_pairing_networks import _install_flow, _pair
 
     config_dir, repo_root = _install_flow(tmp_path, "rag,manager")
     _pair(config_dir, ("flow-engine", AUDIENCE, ["w"], "confirmed", TWO_PERSONS))
+    # The bridge alone: the manager itself joins no add-on network any more.
     assert gen_override.paired_services(config_dir, repo_root) == {
-        "papaia-flow": ["papaia-manager"]
+        "papaia-flow": ["manager-tls"]
     }
     # Waiting for approval: no network.
     _pair(config_dir, ("flow-engine", AUDIENCE, ["w"], "pending", {"requested_by": "host:anna"}))
     assert gen_override.paired_services(config_dir, repo_root) == {}
-    # Without the profile `manager` the manager joins nothing.
+    # Without the profile `manager` nothing of the manager joins.
     config_dir, repo_root = _install_flow(tmp_path / "off", "rag")
     _pair(config_dir, ("flow-engine", AUDIENCE, ["w"], "confirmed", TWO_PERSONS))
     assert "papaia-manager" not in str(gen_override.paired_services(config_dir, repo_root))
+
+
+# ── the TLS bridge (Fidonis/papaia#952) ──────────────────────────────────────
+
+BRIDGE = "manager-tls"
+MANAGER_DIR = REPO / "src" / "manager"
+
+
+def _services_of_the_profile() -> dict:
+    return yaml.safe_load((MANAGER_DIR / "docker-compose.yml").read_text("utf-8"))["services"]
+
+
+def test_the_bridge_is_hardened_and_sits_where_the_manager_sits():
+    bridge = _services_of_the_profile()[BRIDGE]
+    assert bridge["profiles"] == ["manager"]
+    assert bridge["read_only"] is True
+    assert bridge["cap_drop"] == ["ALL"]
+    assert bridge["security_opt"] == ["no-new-privileges:true"]
+    assert bridge["user"] == "${UID:-1000}:${GID:-1000}"
+    # The core network only: what reaches the manager there reaches the bridge, and doctor
+    # probes the catalog address from it. Add-on networks come with a counted pairing.
+    assert bridge["networks"] == ["papaia-net"]
+    assert "ports" not in bridge and "environment" not in bridge
+    assert bridge["volumes"] == [
+        f"./{BRIDGE}/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro",
+        f"${{PAPAIA_CONFIG_DIR}}/pki/core/{BRIDGE}:/run/papaia/tls:ro",
+    ]
+    assert list(bridge["depends_on"]) == ["papaia-manager"]
+    # A module reaches the bridge by attaching it to its network; it is not sealed.
+    assert BRIDGE not in compat.NEVER_ATTACHABLE
+
+
+def test_the_bridge_runs_the_pinned_image_of_the_link_gateway():
+    services = images.compose_services(REPO)
+    assert services[BRIDGE] == services["link-gateway"]
+
+
+def test_the_platform_pki_issues_the_bridge_a_certificate_for_its_catalog_name():
+    issued = [r for r in pki.core_requests(REPO, {"manager"}) if r.name == BRIDGE]
+    assert len(issued) == 1 and issued[0].dns == (BRIDGE,)
+    assert BRIDGE not in {r.name for r in pki.core_requests(REPO, {"rag"})}
+
+
+def test_the_bridge_forwards_to_the_manager_and_reads_nothing():
+    text = (MANAGER_DIR / BRIDGE / "haproxy.cfg").read_text(encoding="utf-8")
+    assert "    mode tcp" in text
+    assert "server papaia-manager papaia-manager:8000 " in text
+    assert 'bind :8443 ssl crt "@platform/server"' in text
+    assert 'load crt "/run/papaia/tls/tls.crt" key "/run/papaia/tls/tls.key"' in text
+    assert "mode http" not in text  # no request is parsed, no header is read or set
+
+
+@pytest.mark.skipif(
+    shutil.which("haproxy") is None or shutil.which("openssl") is None,
+    reason="haproxy and openssl are needed",
+)
+def test_the_configuration_of_the_bridge_is_valid_haproxy(tmp_path):
+    key, crt = tmp_path / "tls.key", tmp_path / "tls.crt"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+         "-nodes", "-keyout", str(key), "-out", str(crt), "-days", "1",
+         "-subj", f"/CN={BRIDGE}", "-addext", f"subjectAltName=DNS:{BRIDGE}"],
+        check=True, capture_output=True, timeout=60,
+    )
+    conf = tmp_path / "haproxy.cfg"
+    conf.write_text(
+        (MANAGER_DIR / BRIDGE / "haproxy.cfg").read_text(encoding="utf-8")
+        .replace("/run/papaia/tls", str(tmp_path)),
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        ["haproxy", "-c", "-f", str(conf)], capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr

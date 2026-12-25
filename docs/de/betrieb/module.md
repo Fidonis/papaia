@@ -289,6 +289,37 @@ papaia-ctl start
   (der auch bei jedem `papaia-ctl start` läuft); bis dahin lehnt ein solcher Server jede Person
   wegen fehlender Rolle ab, und Mein Bereich zeigt für die Verbindung keinen Zugriff.
 
+## Gruppen und Qualifikationsstufe für papaia Studio
+
+papaia Studio entscheidet nach den Gruppen der Person, welche Apps sie sieht und welche Prüfungen
+sie übernehmen darf. Mein Bereich (`papaia-me`) und der Arbeitsplatz (`papaia-work`) lesen
+Aufgaben und App-Listen aus Studio mit einem Token, das sie tauschen; der Arbeitsplatz ruft so
+auch den Baukasten-Server auf. Deshalb nennen diese Tokens die Gruppen der Person:
+
+- Die Scopes `aud-papaia-studio` und `aud-papaia-studio-builder-mcp` schreiben den Claim
+  `groups` mit **vollem Pfad** (`/einkauf`, `/verkauf/innendienst`), so wie jedes Token von
+  `flow-console`. Kein anderer Scope `aud-<audience>` schreibt Gruppen. Eine Person ohne Gruppe
+  bekommt keinen Claim `groups`.
+- Die beiden Scopes schreiben den Claim nur in das Access-Token und in die Introspection.
+  ID-Token und Userinfo gehören dem anfragenden Client und bekommen daraus keine Gruppen.
+- Die **Qualifikationsstufe** (0 bis 4) kommt als Gruppe `papaia-studio-q<Stufe>` an, etwa
+  `papaia-studio-q3`. Es muss eine Gruppe der obersten Ebene sein; bei mehreren zählt die
+  höchste. Ausgewertet wird die Gruppe ab papaia Studio 0.3.
+- Das Benutzerattribut `ty_qual` nehmen diese Scopes nicht auf. Steht die Stufe nur im Attribut,
+  nennt das getauschte Token keine. Hat eine Person Attribut und Gruppe mit verschiedenen Stufen,
+  gilt im getauschten Token die Gruppe. Die Stufe deshalb als Gruppe vergeben oder beide Angaben
+  gleich halten.
+
+Eine bestehende Installation bekommt die Zuordnung beim nächsten `papaia-ctl realm sync` (der
+auch bei jedem `papaia-ctl start` läuft); je Scope steht `mapper groups set` im Abgleich und im
+Audit. Gruppen, Mitgliedschaften, Benutzerattribute und eigene Zuordnungen an den Clients bleiben
+unverändert.
+
+Wer als Behelf selbst eine Gruppen-Zuordnung (`groups`) an den Client `papaia-me` oder
+`papaia-work` gesetzt hat, **entfernt sie danach**. Der Abgleich lässt sie stehen; sie nennt die
+Gruppen dann in Tokens dieses Clients für jede Zielgruppe, und Keycloak führt beide Zuordnungen
+in einem Claim zusammen. Ohne vollen Pfad stehen deshalb die kurzen Namen neben den Pfaden.
+
 ## Der Chat
 
 Der Chat ist ein Profil des Kerns (`librechat`): LibreChat mit seinen Speichern und das
@@ -647,7 +678,8 @@ papaia-ctl catalog ceiling list
   (`data_class_declared`). Das Feld entfällt, solange ein Leser mit einem papaia-kit vor
   0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt: die Wissenslandkarte
   (Profil `knowledge-map`), Assist, Data, Studio vor 0.3.0 und Flow vor 0.2.0. Die
-  gesenkte Klasse gilt in beiden Fällen.
+  gesenkte Klasse gilt in beiden Fällen. Solange ein solcher Leser installiert ist, stehen
+  auch die Widgets der Module (Startseite) nicht im Katalog; das Rendern warnt und nennt ihn.
 - Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
   einer Prüfsumme über Eintrag, Operation, Klasse, Begründung und beantragendes Konto. Die
   Begründung selbst steht nur in `security/class-ceilings.yaml`.
@@ -681,7 +713,11 @@ einem Add-on wird nicht übernommen und gemeldet.
 Ein Modellname beginnt mit einem Buchstaben oder einer Ziffer und enthält danach nur
 Buchstaben, Ziffern, `.`, `_`, `:`, `/` und `-`, höchstens 128 Zeichen. Ein anderer Name,
 etwa eine Platzhalter-Route mit `*`, bekommt keine Route; das Gateway lehnt jede
-Modulanfrage an ihn mit `route_class_unknown` ab.
+Modulanfrage an ihn mit `route_class_unknown` ab. `all-proxy-models`, `all-team-models` und
+`no-default-models` hat LiteLLM reserviert; sie sind keine Modellnamen: ein Modellbedarf mit
+einem davon wird abgewiesen, und ein Modell der Liste unter einem solchen Namen kommt auf
+keinen Modulschlüssel. Ein Add-on mit einem solchen Modellbedarf startet nicht und hat keinen
+Modulschlüssel; `start` nennt es bei den nicht gestarteten Add-ons.
 
 Nach `papaia-ctl start` steht die Klasse in der Routendatei
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` und für die Namen mit Präfix `papaia-` im
@@ -1043,6 +1079,12 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   ein zweiter Name mit derselben Kennung), bleibt er nur für `qdrant-admin` sichtbar. Ein
   Eintrag in `overrides.yaml` hängt allein an der Kennung; er ist zu entfernen, wenn die
   Sammlung darunter ersetzt wird.
+- **Rollen eines Eintrags.** `required_roles` ist eine Liste von Rollennamen, am Eintrag und
+  am Zugriffsweg. Ein einzelner Rollenname als Text gilt als diese eine Rolle. Jeden anderen
+  Wert meldet der Render, am Terminal und unter `warnings` in `knowledge-map/lints.yaml`,
+  und der Eintrag oder Zugriffsweg bleibt beschränkt (`docs/knowledge-map.md`). Das gilt auch
+  für ein `required_roles:` ohne Wert; nur an einem Eintrag in `overrides.yaml` ändert es die
+  Rollen nicht.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
@@ -1101,10 +1143,18 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Realm-Abgleich leer, danach mit den bestätigten Kopplungen (`flow-engine` mit `w` ergibt
   `write`). Kopplungen mit der Zielgruppe wirken erst mit dem Kit-Release, das sie im
   Namensregister führt (Fidonis/papaia-kit#120); bis dahin lehnt der Realm-Abgleich sie ab.
-  Gilt eine Kopplung, tritt `papaia-manager` dem Netz des Add-ons bei. Zusätzlich gibt eine
-  Verwalterin den Client je Job im Manager frei. Die Adresse ist `http`; wer Token nur über
-  TLS sendet, braucht dafür noch eine TLS-Adresse. Startet ein Befehl im Manager den
-  Realm-Abgleich, tritt der Manager dem Netz erst beim nächsten `papaia-ctl start` bei.
+  Der Katalog nennt `https://manager-tls:8443`: Der Manager hat keinen TLS-Port,
+  darum läuft mit dem Profil `manager` die TLS-Brücke `manager-tls` davor (HAProxy,
+  Zertifikat der Plattform-PKI, Fidonis/papaia#952). Sie liegt wie der Manager im Kernnetz
+  und reicht den ganzen Port durch; die Seiten des Managers verlangen dort dieselbe
+  Anmeldung wie sonst. Gilt eine Kopplung, tritt die Brücke dem Netz des Add-ons bei (bei
+  Flow `papaia-flow-p-link`), der Manager selbst nicht mehr. Ein Add-on, das bisher
+  `http://papaia-manager:8000` fest eingetragen hat, nimmt die Adresse aus dem Katalog.
+  Zusätzlich gibt eine Verwalterin den Client je Job im Manager frei. Nach
+  `papaia-ctl pki renew` die Brücke neu starten, sie liest ihr Zertifikat nur beim Start;
+  mit `PAPAIA_PKI_MODE=external` liegt das Zertifikat unter
+  `pki/external/core/manager-tls/`. Startet ein Befehl im Manager den
+  Realm-Abgleich, tritt die Brücke dem Netz erst beim nächsten `papaia-ctl start` bei.
 - **Kein Startseiten-Widget.** Ein Widget mit den Sammlungen der Person (Fidonis/papaia#869)
   ist noch nicht deklariert: Der Katalog des Kerns übernimmt Widgets, der Arbeitsplatz zeigt
   sie aber noch nicht an (Fidonis/papaia-work#34), und keine Operation der Suche listet die
