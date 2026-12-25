@@ -54,7 +54,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | Web search | `web-search` | — | SearXNG (metasearch) and Firecrawl (crawler), for the chat (with the Firecrawl MCP bridge and the Jina reranker, profile `librechat-websearch`) and for persons of the workplace (`mcp-websearch`, profile `web-search-mcp`). All internal-only. See [docs/web-search.md](docs/web-search.md). |
 | RAG system | `rag` | 6333 / 8300 | Qdrant vector database, an OIDC + RBAC MCP server for LibreChat, and a scheduled document ingester, managed in papaia-manager. Not LibreChat's built-in file search — see [RAG system](#rag-system). |
 | Mail relay | `smtp` | — | One internal SMTP relay that forwards to your mail server, so Keycloak can send password-reset mails and add-ons can attach it. No published port — see [Outbound mail](#outbound-mail). |
-| Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, wired into LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
+| Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, for dictation and reading aloud in the workplace and LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
 | Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. papaia-knowledge-map 0.3.1: persons only, tokens of the audience `mcp-knowledge-map` from the chat or a client of its azp allow list (`security/knowledge-map/`), connected servers from the platform catalog; needs an https issuer. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
 | Mein Bereich | `me` | — | The page where every person sees and changes their own settings of the installation's modules (`me-web`), and the preference store the modules read: notification channel, language, appearance, time zone (`prefs`, `prefs-db`). One pinned image, no host port; browsers reach it as `me.<domain>` through the proxy. A mandatory component, always on — see [Mein Bereich](#mein-bereich-me). |
@@ -4513,9 +4513,18 @@ port. LiteLLM fronts both as the models `voice-stt` and `voice-tts`, so any hold
 key can call `/v1/audio/transcriptions` and `/v1/audio/speech` on the LiteLLM endpoint — an
 automation, an agent, your own web app — with spend tracking attached, and LibreChat's speech
 panel goes through the same routes. Audio is processed on your host; nothing reaches a cloud
-service.
+service. LibreChat is not required.
 
-What you get once it is on: a microphone button next to LibreChat's message box, spoken replies,
+In the [workplace](#workplace-work) (papaia-work 0.6.0 and later) a button at the input puts
+dictated speech into the field, for the person to check and send, and a button at an answer
+reads it aloud. Audio goes through the workplace's server and the gateway, never from the
+browser to another service, and is not kept. The routes take every data class by default,
+since the engines run on your host ([model gateway](docs/model-gateway.md#data-class-of-a-route)).
+The speech engine reads with the language of its configuration
+(`generation_defaults.language`, German), also an English answer: the gateway passes no
+language with a request.
+
+What you get in LibreChat once it is on: a microphone button next to the message box, spoken replies,
 and transcription of uploaded audio files. Defaults are tuned for German (`languageSTT: de-DE`);
 each user can change language, voice and engines under **Settings → Speech**. A semi-automatic
 voice conversation works with one keypress per turn (Shift+Alt+L starts the recording; it stops

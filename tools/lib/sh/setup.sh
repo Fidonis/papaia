@@ -701,7 +701,7 @@ cmd_setup() {
             local voice_default="2"
             [ "${VOICE_STICKY:-}" = "true" ] && voice_default="1"
             printf '\n%sInstall Voice (speech-to-text and text-to-speech)%s\n' "$CYAN" "$NC" >&2
-            printf '  1) Yes  — run local STT and TTS engines, wired into LibreChat and LiteLLM\n' >&2
+            printf '  1) Yes  — run local STT and TTS engines for LiteLLM, the workplace and LibreChat\n' >&2
             printf '  2) No   — skip the voice engines (default)\n' >&2
             local voice_choice
             voice_choice="$(prompt_with_default "  Choose" "$voice_default")"
