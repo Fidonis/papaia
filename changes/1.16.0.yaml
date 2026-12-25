@@ -28,6 +28,17 @@ entries:
       catalog for a field it does not know. The effective class is the same either way.
       The content hash of an entry below a ceiling changes with the field: a module that
       bound an approval to that hash asks for it again.
+  - id: core.knowledge-map-role-lists
+    kind: info
+    title: required_roles of a knowledge map entry is a list of role names
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      One role name written as text counts as that one role. The render reports every other
+      value, on the terminal and in knowledge-map/lints.yaml, and keeps the entry or the
+      access path restricted, also where the field is left without a value on a
+      declaration. After the upgrade, correct the values it names in the
+      declaration or in overlay/knowledge-map/overrides.yaml.
   - id: core.chat-web-rag-separation
     kind: info
     title: A new chat with the knowledge base starts without web search

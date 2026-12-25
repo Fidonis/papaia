@@ -37,7 +37,9 @@ rendered configuration is a model name a module may need, also one the operator 
 overlay under a name of its own: a letter or digit, then letters, digits, `.`, `_`, `:`,
 `/` and `-`, at most 128 characters. A name outside this pattern, such as a wildcard route
 with `*`, gets a data class but no route, so the class guard refuses every module call to
-it (`route_class_unknown`).
+it (`route_class_unknown`). LiteLLM reserves `all-proxy-models`, `all-team-models` and
+`no-default-models`; none of them is a model name: a need that names one is refused, and a
+model of the list under such a name goes on no module key.
 
 ## Default model
 
@@ -125,7 +127,9 @@ and the next `start` makes the new one. A key is kept while LiteLLM knows it and
 declared classes and route list match the declaration; otherwise the old key is revoked
 and a new one made (so the first start after an update replaces every key made without the
 route list). When a module
-no longer declares needs, its key is revoked.
+no longer declares needs, its key is revoked. An add-on whose need names a reserved name
+(*Aliases*, above) gets no key, and a key it holds is revoked; `addon start` refuses it,
+and `start` lists it with the add-ons that did not start.
 
 The calls run inside the LiteLLM container (`docker exec`) with the master key of that
 container's own environment: the master key does not travel over the network, and no

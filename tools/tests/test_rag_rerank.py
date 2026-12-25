@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from lib import model_gateway, model_routes, rag_network, render_core
@@ -85,3 +86,13 @@ def test_without_a_rendered_gateway_there_is_no_reranker(tmp_path):
 def test_module_keys_may_call_the_rerank_route():
     assert "/v1/rerank" in model_gateway.MODULE_ROUTES
     assert "papaia-rag-search" in model_gateway.RERANK_NEEDS
+
+
+@pytest.mark.parametrize("name", ["all-proxy-models", "all-team-models", "no-default-models"])
+def test_a_route_of_a_reserved_name_goes_on_no_module_key(tmp_path, name):
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=rag,litellm\n")
+    _rendered(tmp_path, [_embed(), {**_embed(), "model_name": name}, _rerank(), _rerank(name)])
+    search, _ = model_gateway.core_module_needs(REPO, "papaia-rag-search", tmp_path)
+    ingest, _ = model_gateway.core_module_needs(REPO, "papaia-rag-ingest", tmp_path)
+    assert search == ["papaia-embed", "papaia-rerank"]
+    assert ingest == ["papaia-embed"]
