@@ -53,6 +53,13 @@ LITELLM_CONFIG = "ai/litellm/config.yaml"
 ROUTES_FILE = "ai/litellm/model-routes.json"
 FORMAT = "papaia.model-routes/1"
 ROOT_VAR = "PAPAIA_MODEL_MAX_CLASS"
+# Models the operator registered in LiteLLM's admin interface, as `name=class` pairs. The render
+# does not see them, so the operator names their class here; without it the route file leaves
+# them out and the class guard refuses every request to them.
+DATABASE_VAR = "PAPAIA_MODEL_DATABASE_ROUTES"
+# Neither the rules for hosts outside the stack nor papaia-egress were checked for such a
+# model, so it receives no more than a hosted test backend.
+DATABASE_CEILING = "internal"
 CLASS_KEY = "papaia_max_class"
 FEATURES_KEY = "papaia_features"
 CONTEXT_KEY = "papaia_context"
@@ -334,6 +341,7 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
             reports.append(plain_http_warning(name, value))
             value = lowest((value, PLAIN_HTTP_CEILING))
         own.setdefault(name, []).append(value)
+    database_routes(env, own)  # refused before anything is written
     if not own:
         return config, reports
     if not isinstance(config, dict):
@@ -346,6 +354,46 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         info = entry.get("model_info")
         entry["model_info"] = {**(info or {}), CLASS_KEY: final[entry["model_name"]]}
     return config, reports
+
+
+def database_routes(env: dict[str, str], rendered: Iterable[str]) -> dict[str, str]:
+    """Model name -> class of DATABASE_VAR. ModelRoutesError for a pair that is not
+    `name=class`, a class above DATABASE_CEILING, a name twice, a name of the shipped aliases
+    (`papaia-`) and one of the `rendered` configuration, whose class the overlay sets."""
+    where = f"{DATABASE_VAR} in $PAPAIA_CONFIG_DIR/.env"
+    listed = frozenset(rendered)
+    found: dict[str, str] = {}
+    for pair in (part.strip() for part in env.get(DATABASE_VAR, "").split(",")):
+        if not pair:
+            continue
+        name, separator, value = (part.strip() for part in pair.partition("="))
+        if not separator or not is_model_name(name):
+            raise ModelRoutesError(f"{where}: {shown(pair)} is not '<model name>=<class>'")
+        if name in found:
+            raise ModelRoutesError(f"{where} names {shown(name)} twice")
+        if name.startswith("papaia-") or name in listed:
+            raise ModelRoutesError(
+                f"{where}: {shown(name)} is a name of the rendered configuration or of the "
+                f"shipped aliases; its class belongs in $PAPAIA_CONFIG_DIR/overlay/"
+                f"{LITELLM_CONFIG} (model_info.{CLASS_KEY})"
+            )
+        check_class(value, f"{where}: {name}")
+        if rank(value) > rank(DATABASE_CEILING):
+            raise ModelRoutesError(
+                f"{where}: {name} receives at most '{DATABASE_CEILING}', not '{value}': the "
+                "render cannot check where a model of LiteLLM's database runs. Add it to the "
+                "overlay for a higher class"
+            )
+        found[name] = value
+    return found
+
+
+def gateway_routes(config_dir: Path, config: object) -> dict[str, str]:
+    """Every route of the route file: the rendered configuration and the declared models of
+    LiteLLM's database."""
+    routes = routes_of(config)
+    env = common.parse_env_file(Path(config_dir) / ".env")
+    return dict(sorted({**routes, **database_routes(env, routes)}.items()))
 
 
 def plain_http_warning(name: str, value: str | None = None) -> str:
@@ -492,7 +540,7 @@ def render(config_dir: Path, now: datetime | None = None) -> list[str]:
     config_dir = Path(config_dir)
     if not gateway_on(config_dir):
         return []
-    routes = routes_of(load_rendered(config_dir))
+    routes = gateway_routes(config_dir, load_rendered(config_dir))
     path = config_dir / ROUTES_FILE
     try:
         before: dict[str, str] | None = read_route_file(config_dir)

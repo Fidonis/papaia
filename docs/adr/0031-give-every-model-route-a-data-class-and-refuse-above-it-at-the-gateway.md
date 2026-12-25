@@ -518,3 +518,25 @@ not judge, as before. Two things follow without a step by the operator:
   Where every other route was declared above the default, the speech routes held that class
   down; it now rises, and the chat searches collections up to it. Where it was `public`, the
   model specs that name the search server lose web search.
+
+## Amendment 6 (2026-12-26): models of LiteLLM's database
+
+The text above and amendments 1 to 5 stand unchanged; this amendment lets the operator declare
+a class for a model the render does not see.
+
+**Context.** A model registered in LiteLLM's admin interface is kept in its database. It is in
+no route file, so the class guard refuses every request of a virtual key to it. Operators who
+need such a model, because the key of a provider stays in the database, added its line to
+`model-routes.json` by hand. Every render dropped the line again, and the requests failed after
+the next `start` or upgrade until somebody noticed; `doctor model_gateway_classes` reported the
+file as wrong in between.
+
+**Decision.** `PAPAIA_MODEL_DATABASE_ROUTES` in the root `.env` names such models with their
+class. The render adds them to the route file, one `model_route.class` row each, and the class
+the chat names to the search server counts them. The class is `internal` at most. The shipped
+names (`papaia-`) and the names of the rendered configuration are refused there.
+
+**Consequences.** The declaration says nothing about where the model runs: the rules for hosts
+outside the stack and `papaia-egress` still do not see it, which is why the ceiling is that of
+a hosted test backend. A model that needs a higher class goes into the overlay. The platform
+catalog does not list these models. Without the variable nothing changes.

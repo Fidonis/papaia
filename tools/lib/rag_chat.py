@@ -90,13 +90,16 @@ def outside_endpoints(librechat: object) -> list[str]:
     return found
 
 
-def chat_route_class(librechat: object, gateway_config: object | None) -> str:
-    """The lowest route class among the models the chat offers; `public` when the chat has
+def chat_route_class(librechat: object, gateway_config: object | None,
+                     env: dict[str, str] | None = None) -> str:
+    """The lowest route class among the models the chat offers, those of LiteLLM's database
+    the root `env` declares (model_routes.DATABASE_VAR) included; `public` when the chat has
     an endpoint outside the gateway, no gateway configuration or no route."""
     if outside_endpoints(librechat) or gateway_config is None:
         return "public"
     try:
         routes = model_routes.routes_of(gateway_config)
+        routes |= model_routes.database_routes(env or {}, routes)
     except model_routes.ModelRoutesError:
         return "public"
     if not routes:

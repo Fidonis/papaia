@@ -391,6 +391,58 @@ def test_the_root_template_documents_the_route_class():
     assert template.get("PAPAIA_MODEL_MAX_CLASS", "internal") == "internal"
 
 
+# ── models of LiteLLM's database ───────────────────────────────────────────
+
+
+def test_a_declared_database_model_keeps_its_route_through_every_render(repo_root, config_dir):
+    _install(repo_root, config_dir, _model("checker-model"),
+             PAPAIA_DEFAULT_MODEL="checker-model", PAPAIA_MODEL_MAX_CLASS="confidential",
+             PAPAIA_MODEL_DATABASE_ROUTES="db-model=internal, other/model=public,")
+    render_core.render(config_dir, repo_root)
+    routes = _route_file(config_dir)["routes"]
+    assert (routes["db-model"], routes["other/model"]) == ("internal", "public")
+    assert routes["papaia-chat"] == "confidential"
+    assert {r["object_ref"]["id"] for r in _route_rows(config_dir)} >= {"db-model", "other/model"}
+
+    # A line added by hand goes with the next render; the declared ones stay.
+    path = config_dir / model_routes.ROUTES_FILE
+    doc = json.loads(path.read_text("utf-8"))
+    doc["routes"]["by-hand"] = "internal"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    render_core.render(config_dir, repo_root)
+    assert _route_file(config_dir)["routes"] == routes
+
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.PASS, result.summary
+    assert result.details["routes"] == routes
+    catalog_names = {m["alias"] for m in model_routes.catalog_models(config_dir, repo_root)}
+    assert catalog_names == {"papaia-chat", "papaia-structured"}
+
+
+@pytest.mark.parametrize(("value", "message"), [
+    ("db-model", "is not '<model name>=<class>'"),
+    ("*=internal", "is not '<model name>=<class>'"),
+    ("all-proxy-models=internal", "is not '<model name>=<class>'"),
+    ("db-model=secret", "not a data class"),
+    ("db-model=", "not a data class"),
+    ("db-model=confidential", "at most 'internal'"),
+    ("db-model=public,db-model=internal", "twice"),
+    ("papaia-extra=internal", "shipped aliases"),
+    ("checker-model=internal", "rendered configuration"),
+])
+def test_a_wrong_database_route_stops_the_render_before_a_file_changes(
+    repo_root, config_dir, value, message
+):
+    _install(repo_root, config_dir, _model("checker-model"), PAPAIA_DEFAULT_MODEL="checker-model")
+    render_core.render(config_dir, repo_root)
+    before = _written(config_dir)
+    hosted._set_root(config_dir, COMPOSE_PROFILES="litellm", PAPAIA_MODEL_DATABASE_ROUTES=value)
+    with pytest.raises(render_core.RenderError, match="PAPAIA_MODEL_DATABASE_ROUTES") as caught:
+        render_core.render(config_dir, repo_root)
+    assert message in str(caught.value)
+    assert _written(config_dir) == before
+
+
 # ── catalog ────────────────────────────────────────────────────────────────
 
 
