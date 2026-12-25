@@ -433,6 +433,13 @@ knowledge:                         # optional (addon_api 6): the knowledge sourc
         classification: internal   # the operator decides in governance.yaml (ADR 0016)
         personal_data: ordinary
         data_subjects: [employees]
+
+work:                              # read by the workplace (profile work)
+  work_api: 1                      # the workplace's own keys; the core ignores them
+  presets:                         # optional (addon_api 31): presets of the workplace,
+    - id: <name>.<preset>          # one file each; see "Workplace presets"
+      title: {de: "<Titel>", en: "<title>"}
+      file: work/presets/<preset>.yaml
 ```
 
 #### `.env.example` value markers
@@ -545,7 +552,10 @@ older core hands Mein Bereich no CA for it. Generation 27 (`revocations`) is des
 [`lifecycle.md`](lifecycle.md), "The revocation list". Generation 28 (`module_members` and
 the audience `papaia-people` of a service account) is described in
 [`people.md`](people.md#module-members): such an add-on lists `requires.addon_api: [28]`,
-because the realm sync of an older core refuses the account.
+because the realm sync of an older core refuses the account. Generation 31
+(`work.presets`) is described under "Workplace presets" below. It is the one generation whose
+manifest key an older core ignores: an add-on runs the same without its presets, so it does
+not add 31 to `requires.addon_api` for them and stays installable on such a core.
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -578,6 +588,8 @@ because the realm sync of an older core refuses the account.
 | 27 | `revocations:`: the services of an add-on that run the kit's check chain; while the profile `lifecycle` is on the core mounts the signed revocation list read-only into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR` | 0043 |
 | 28 | A service account in `exposes[].service_accounts[]` may name the audience `papaia-people`, and `module_members.fields` the fields of a person it needs: after `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on ([`people.md`](people.md#module-members)) | — |
 | 29 | `networks.audit`: an internal network of the add-on for its audit rows, which only `papaia-audit` joins, next to the services the entry names ([`audit.md`](audit.md#an-audit-network-of-the-add-ons-own)) | — |
+| 30 | Roles, service accounts and audiences the platform register does not list, confirmed by the operator ([`addon-names.md`](addon-names.md)) | 0049 |
+| 31 | `work.presets`: presets for the workplace, rendered into `platform/presets.json`; ignored by an older core | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -1673,6 +1685,82 @@ read-only; the core is their only writer.
   `addon install` refuse another name (axis `knowledge`), and the knowledge map
   refuses one in a core profile's `knowledge.yaml`. The key `knowledge:` itself
   stays (generation 6).
+
+### Workplace presets (`platform/presets.json`)
+
+A preset is a ready-made assistant of the workplace: instructions, a selection of tools and a
+model. Add-ons and the operator provide them; the core checks them and renders them into
+`$PAPAIA_CONFIG_DIR/platform/presets.json`, which `papaia-work-bff` reads through the same
+read-only mount as the platform catalog (`WORK_PRESETS_FILE`). The workplace decides who sees
+a preset; a preset grants no right. The files an add-on ships for LibreChat under
+`integration/ai/librechat/` are not converted.
+
+**Declared by an add-on** (contract generation 31), one entry and one file per preset:
+
+```yaml
+# papaia-app.yaml
+work:
+  presets:
+    - id: paperless.invoice-check
+      title: {de: "Rechnungsprüfung", en: "Invoice check"}
+      file: work/presets/invoice-check.yaml      # inside the add-on directory
+```
+
+```yaml
+# work/presets/invoice-check.yaml
+version: "1"                                     # any change means "new version"
+description: {de: "Prüft Rechnungen.", en: "Checks invoices."}
+instructions:
+  de: |
+    Prüfe die Rechnung gegen den Lieferschein.
+  en: |
+    Check the invoice against the delivery note.
+tools: [paperless.documents]                     # optional: catalog entries of kind mcp
+model: papaia-chat                               # optional: a model alias
+roles: [work-user]                               # optional: who the preset is meant for
+examples: {de: ["Prüfe die letzte Rechnung."]}   # optional
+```
+
+**Placed by the operator:** one file per preset in
+`$PAPAIA_CONFIG_DIR/overlay/platform/presets/*.yaml`, with the same fields plus `id` and
+`title`. Then run `papaia-ctl catalog render` (or `start`).
+
+The workplace offers a new preset only once its administrator has enabled it. New content of an
+enabled preset, from an operator file or an add-on update alike, applies there once the
+administrator takes the new version; `roles` are taken at the first import only. Another module
+links a preset as `work:preset:<key>`, the id with `-` for each `.`, because a link key takes
+no dot (`work:preset:paperless-invoice-check`).
+
+| Field | Rule |
+|---|---|
+| `id` | `^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$`, at most 120 characters, unique in the installation. The operator's ids start with `operator.`, those of add-ons never do |
+| `version` | a string of 1 to 40 characters |
+| `title`, `description`, `instructions` | `de`, `en` or both; at most 120, 500 and 20000 characters |
+| `tools` | at most 20 ids of catalog entries of kind `mcp` |
+| `model` | a model alias; whether the installation has it is not checked |
+| `roles` | at most 20 realm role names |
+| `examples` | `de`, `en`: at most 6 each, 200 characters each |
+| all | at most 200 presets and 1 MiB in `presets.json`, 256 KiB per source file; unknown fields, YAML aliases and NUL characters are refused |
+
+**The file** holds `{"schema_version": 1, "presets": [...]}`, sorted by `id`; each preset
+carries the fields above and `source`: `{"type": "addon", "name": "<add-on>"}` or
+`{"type": "operator"}` (schema `tools/schemas/presets.v1.schema.json`). It is written like the
+catalog (atomically, one audit row `catalog.presets_write`), and only once an installation has
+a preset; after the last one goes it holds an empty list.
+
+**Checks.** `addon install` and `addon upgrade` refuse a version whose presets break a rule of
+the table, use an id that is taken, or name a tool that neither the add-on itself, an installed
+add-on nor a core profile declares; nothing is changed then, and `--force` does not pass it.
+A tool of a core profile that is off is accepted with a note. The render, which `start`,
+`upgrade` and `addon uninstall` run too, never fails over a preset: it leaves out one that does
+not pass, or whose tool is not declared by an installed add-on or an active core profile, with
+a warning, and renders it again once that is mended. `addon check` names what is left out of
+an add-on, and `catalog render` exits with status 3 while a preset of the operator is left out.
+A stopped add-on keeps its presets; its catalog entries say `state: stopped`. After `addon
+remove` and `addon uninstall` they are gone.
+
+**Distributed installations.** The workplace runs on the controller only, which renders the
+file from the manifests of all add-ons, whichever node they are placed on.
 
 ---
 

@@ -88,5 +88,9 @@
 #      declaring one declares this generation; `addon install` and `addon upgrade` show its
 #      source and names and register them only once the operator confirmed them
 #      (`--accept-names`), and it starts only unchanged (docs/addon-names.md)
-current=30
+#   31  `work.presets`: presets for the workplace, one file each, which the core checks at
+#      `addon install` and `addon upgrade` and renders into `platform/presets.json`; a core
+#      below 31 ignores the block, so an add-on does not require 31 for it
+#      (docs/architecture.md)
+current=31
 min=1

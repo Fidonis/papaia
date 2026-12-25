@@ -120,6 +120,7 @@ from . import (
     topology,
     upgrade,
     upgrade_stages,
+    work_presets,
 )
 
 
@@ -1092,12 +1093,23 @@ def cmd_render(args: argparse.Namespace) -> int:
 def cmd_catalog_render(args: argparse.Namespace) -> int:
     """`papaia-ctl catalog render`: write platform/services.json from the declarations
     of the installed add-ons and the active core profiles (groups.json is written by
-    `realm sync`, which reads the groups from the identity provider)."""
+    `realm sync`, which reads the groups from the identity provider) and
+    platform/presets.json from the workplace presets (lib/work_presets.py)."""
     config_dir = Path(args.config_dir)
     try:
         written = catalog.render(config_dir, Path(args.repo_root))
+        left_out = work_presets.render(config_dir, Path(args.repo_root))
     except catalog.CatalogError as exc:
         print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
+        return 3
+    # `papaia-ctl catalog render` is how the operator applies a preset of their own, so
+    # one that was left out fails that command; a render on behalf of another command
+    # (`delegations lifetime`) only warns.
+    if args.require_presets and any(fault.operator for fault in left_out):
+        print(
+            f"ERROR: a preset of {work_presets.OPERATOR_DIR} was left out (see above).",
+            file=sys.stderr,
+        )
         return 3
     path = config_dir / catalog.CATALOG_DIR / catalog.SERVICES_FILE
     reason = catalog.skip_reason(config_dir, Path(args.repo_root))
@@ -5355,6 +5367,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_state.set_defaults(func=cli_addon.cmd_addon_state)
 
     p_catalog_render = sub.add_parser("catalog-render")
+    p_catalog_render.add_argument("--require-presets", action="store_true")
     p_catalog_render.set_defaults(func=cmd_catalog_render)
 
     p_rag_egress = sub.add_parser("rag-egress")

@@ -65,6 +65,7 @@ exposes:
         targets:
           conversation: {pattern: "/c/{id}"}
           analysis: {pattern: "/analyses/{id}"}
+          preset: {pattern: "/presets/{id}"}
           mail: {pattern: /mail}
           admin: {pattern: /admin/integrations}
         admin_url: /admin/integrations
