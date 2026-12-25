@@ -79,7 +79,8 @@ class Guard:
         return self.routes
 
 
-ROUTES = {"local": "professional_secret", "cloud": "internal", "mid": "personal"}
+ROUTES = {"local": "professional_secret", "cloud": "internal", "mid": "personal",
+          "papaia-structured": "professional_secret"}
 
 
 @pytest.fixture
@@ -432,6 +433,28 @@ def test_the_block_is_never_learned_from(learner):
     rounds(learner, data)
     assert data["messages"][0]["content"].startswith("[MEMORY]")
     assert learner.learned == [(TOKEN, "Hi", "")]
+
+
+@pytest.mark.parametrize(("learner_class", "model", "learned"), [
+    ("professional_secret", "local", True), ("personal", "local", False),
+    ("personal", "mid", True), ("internal", "mid", False), (None, "cloud", False),
+    ("professional_secret", "unknown", False),
+])
+def test_learning_never_takes_a_message_to_a_lower_route(learner, learner_class, model,
+                                                          learned):
+    routes = {k: v for k, v in ROUTES.items() if k != "papaia-structured"}
+    if learner_class:
+        routes["papaia-structured"] = learner_class
+    learner._guard = Guard(routes)
+    rounds(learner, request(model=model))
+    assert bool(learner.learned) is learned
+
+
+def test_learning_asks_the_alias_the_gateway_judges(hooks):
+    compose = yaml.safe_load((HOOKS.parents[2] / "infra" / "memory" / "docker-compose.yml")
+                             .read_text(encoding="utf-8"))
+    environment = compose["services"]["papaia-memory"]["environment"]
+    assert environment["MEMORY_MODEL"] == hooks.LEARN_ALIAS
 
 
 def test_nothing_is_learned_without_the_profile_or_the_token(learner, tmp_path):

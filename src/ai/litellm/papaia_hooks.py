@@ -598,6 +598,8 @@ LEARN_MAX_CHARS = 4000
 LEARN_PENDING = 32
 LEARN_AGAIN = 120.0
 LEARN_TIMEOUT = 5.0
+# The alias papaia-memory asks while it learns (MEMORY_MODEL of its compose service).
+LEARN_ALIAS = "papaia-structured"
 # The request for the title of a conversation repeats what the person wrote.
 _TITLE_RE = re.compile(
     r"\s*(write|provide|generate|create|analyze|detect)\b[^\n]{0,200}\b(title|conversation)\b",
@@ -1023,6 +1025,12 @@ class _PersonMemory(CustomLogger):
         except Exception as error:  # noqa: BLE001 - learning never touches a conversation
             _memory_log(f"nothing learned ({type(error).__name__})")
 
+    def _may_learn(self, route_class):
+        """Learning gives the message to a second model: never one rated below the route the
+        person chose, and none while that route is not known."""
+        learner = self.lowest_class(LEARN_ALIAS) if route_class else None
+        return learner is not None and _RANK[learner] >= _RANK[route_class]
+
     def _hand_on(self, token, messages, conversation):
         message = said_now(messages)
         if message is None or len(self._learning) >= LEARN_PENDING:
@@ -1072,12 +1080,14 @@ class _PersonMemory(CustomLogger):
             route_class = None if own_way else self.lowest_class(data.get("model"))
             block = await self._ask(token, route_class) if route_class else ""
             told, classes = await self._told(token, data, route_class) if block else ({}, {})
+            learn = self._may_learn(route_class)
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
             if _away(error):  # a fault of this one request pauses nobody else
                 self._quiet_until = self._clock() + MEMORY_PAUSE
             _memory_log(f"no memory ({type(error).__name__})")
             return data
-        self._hand_on(token, messages, conversation)
+        if learn:
+            self._hand_on(token, messages, conversation)
         if block:
             self._hold(data, messages, block, told, classes)
             data["messages"] = add_block(messages, block)

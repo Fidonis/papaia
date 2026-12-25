@@ -43,6 +43,11 @@ words and teach nothing. In the mode `silent` a learned entry
 counts at once and ends after 30 days without a confirmation; it never replaces an entry
 the person wrote or confirmed. A message with an attached file teaches nothing.
 
+The model that learns is the one behind `papaia-structured`, the default model unless the
+overlay names another. A message goes to it only while its route is rated at least as high as
+the route the person chose: with a cloud default, a conversation with a local model rated
+higher teaches nothing.
+
 ### Before you switch learning on
 
 A model then reads what persons write in the chat to find what is worth keeping. Settle
