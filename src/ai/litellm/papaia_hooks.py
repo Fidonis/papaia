@@ -806,10 +806,47 @@ def without_memory(messages, block, low):
                      if isinstance(m, dict) and m.get("role") != "assistant") + " " + low
     secret = "\n".join(line for line in block.splitlines() if line not in low.splitlines())
     stems = {w[:7] for w in _words(secret) - _words(known)}
+    out = _without(messages, lambda text: any(w[:7] in stems for w in _words(text)))
+    return add_block(out, low) if low else out
+
+
+# Words of four letters and more that say nothing about whose entry a sentence repeats.
+_FILLER = frozenset(w[:7] for w in (
+    "aber alle allen aller alles also auch beim bitte damit dann dass deine dein denn diese diesem "
+    "diesen dieser dieses doch durch eine einem einen einer eines etwa gegen gibt haben hier ihre "
+    "ihrem ihren ihrer immer jede jedem jeden jeder jedes kann kein keine keinen können liegt mehr "
+    "mein meine möchte muss müssen nach nicht noch nur oder ohne schon sein seine sich sind soll "
+    "sollen sowie über unser unsere unserem unseren unserer unter viel wenn werden wird wurde "
+    "zwischen about after also always been before does each every from have into more most must "
+    "never only other over same should some such than that their them then there these they this "
+    "those through under want wants were what when where which while will with would your").split())
+
+
+def without_higher(messages, high, low):
+    """The conversation for a model that may know the entries of `low` and not the others of
+    `high`: a person may go on with another model, and an earlier answer may repeat what the
+    first one was told. This looks at every conversation on such a route, so one word in common
+    is not enough: a sentence is left out when it has two words of one entry that nobody else
+    said (one, when the entry has no more than two), or nothing but words of it ("912 euros").
+    An entry told in other words is not recognised."""
+    known = " ".join(_texts(m) for m in messages
+                     if isinstance(m, dict) and m.get("role") != "assistant") + " " + low
+    said = {w[:7] for w in _words(known)} | _FILLER
+    kept = set(low.splitlines())
+    entries = [found for line in high.splitlines() if line.startswith("- (") and line not in kept
+               if (found := {w[:7] for w in _words(line.split(") ", 1)[-1])} - said)]
 
     def telling(text):
-        return any(w[:7] in stems for w in _words(text))
+        words = {w[:7] for w in _words(text)}
+        return any(len(words & entry) > (len(entry) > 2)
+                   or (words & entry and words <= entry | said) for entry in entries)
 
+    return _without(messages, telling)
+
+
+def _without(messages, telling):
+    """The conversation without the sentences of earlier answers, and the arguments of earlier
+    calls, that tell."""
     def clean(text):
         return "".join(s for s in _SENTENCE_RE.findall(text) if not telling(s))
 
@@ -835,7 +872,7 @@ def without_memory(messages, block, low):
             if "function_call" in message:
                 message["function_call"] = blank(message["function_call"])
         out.append(message)
-    return add_block(out, low) if low else out
+    return out
 
 
 def _calls(choice, part):
@@ -1159,6 +1196,8 @@ class _PersonMemory(CustomLogger):
             told, classes = await self._told(
                 token, module, data, route_class) if block else ({}, {})
             learn = self._may_learn(route_class)
+            messages = await self._fitting(token, messages, route_class, block)
+            data["messages"] = messages
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
             if _away(error):  # a fault of this one request pauses nobody else
                 self._quiet_until = self._clock() + MEMORY_PAUSE
@@ -1170,6 +1209,14 @@ class _PersonMemory(CustomLogger):
             self._hold(data, messages, block, told, classes, person=module is not None)
             data["messages"] = add_block(messages, block)
         return data
+
+    async def _fitting(self, token, messages, route_class, block):
+        """The conversation as the model of this route may see it."""
+        if route_class == HIGHEST_CLASS or not any(
+                isinstance(m, dict) and m.get("role") == "assistant" for m in messages):
+            return messages
+        high = await self._ask(token, HIGHEST_CLASS)
+        return without_higher(messages, high, block) if high != block else messages
 
     # ── the calls of tools ──
 

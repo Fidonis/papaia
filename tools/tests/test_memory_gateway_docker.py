@@ -173,13 +173,15 @@ def gateway(stack, tmp_path_factory) -> Iterator[Gateway]:  # noqa: F811
     config["general_settings"] = {"store_prompts_in_spend_logs": False}
     config["litellm_settings"]["num_retries"] = 0
     config["model_list"] = [model("local", "local"), model("cloud", "cloud"),
-                            model("falls-to-cloud", "down")]
+                            model("falls-to-cloud", "down"),
+                            model("papaia-structured", "local")]  # the one that learns
     config["router_settings"]["fallbacks"] = [{"falls-to-cloud": ["cloud"]}]
     (folder / "config.yaml").write_text(yaml.safe_dump(config))
     (folder / "routes.json").write_text(json.dumps({
         "format": "papaia.model-routes/1", "generated_at": "2026-12-23T00:00:00Z",
         "routes": {"local": "professional_secret", "cloud": "internal",
-                   "falls-to-cloud": "professional_secret"}}))
+                   "falls-to-cloud": "professional_secret",
+                   "papaia-structured": "professional_secret"}}))
     memory = folder / memory_profile.GATEWAY_DIR
     memory.mkdir(parents=True)
     (memory / "gateway-key").write_text(GATEWAY)
