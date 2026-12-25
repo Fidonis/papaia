@@ -105,6 +105,14 @@ services:
       # lists. With further models of the operator (WORK_EXTRA_MODELS, added to the key by
       # `start`) that could be one of them, so it stays papaia-chat.
       WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-${WORK_EXTRA_MODELS:+papaia-chat}}
+      # Dictation and reading aloud (profile voice): the speech routes the module key holds,
+      # written by `model-keys sync` while the profile is on; empty, the workplace offers
+      # neither. The reference voices are the ones of the shipped speech engine
+      # (ai/voice/voices and its image); a route elsewhere takes the names of its provider.
+      WORK_VOICE_STT_MODEL: ${WORK_VOICE_STT_MODEL:-}
+      WORK_VOICE_TTS_MODEL: ${WORK_VOICE_TTS_MODEL:-}
+      WORK_VOICE_TTS_VOICE_DE: ${WORK_VOICE_TTS_VOICE_DE:-Karlsson.wav}
+      WORK_VOICE_TTS_VOICE_EN: ${WORK_VOICE_TTS_VOICE_EN:-Emily.wav}
       # The data classes a model request names in x-papaia-data-class: the highest of those
       # that apply to it, of the tool results and of the conversation (docs/model-gateway.md).
       # Text and files fall back to WORK_INPUT_DATA_CLASS, the one setting of earlier

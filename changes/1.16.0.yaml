@@ -228,3 +228,18 @@ entries:
       http://papaia-manager:8000 written down takes the address from the catalog and trusts
       the platform CA. With PAPAIA_PKI_MODE=external, put the certificate below
       pki/external/core/manager-tls/ before the upgrade.
+  - id: core.voice-routes-for-the-workplace
+    kind: info
+    title: The speech routes take every data class, and the workplace can use them
+    applies_to:
+      profiles: [voice]
+    explanation: >
+      The routes voice-stt and voice-tts now take professional_secret, not the default class
+      internal, because both engines run inside the stack; PAPAIA_MODEL_MAX_CLASS does not
+      apply to them. The key of the workplace holds them while the profile voice is on, and
+      the workplace offers dictation and reading aloud from papaia-work 0.6.0. To keep a
+      lower class, add an entry of the same name and parameters with
+      model_info.papaia_max_class to the overlay of ai/litellm/config.yaml and run
+      `papaia-ctl start`. Virtual keys that name no data class can use the two routes now.
+      Where every other route is declared above the default, the class the chat names to the
+      search server of rag rises with them, so the chat searches collections up to it.
