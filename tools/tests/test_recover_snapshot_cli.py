@@ -195,6 +195,11 @@ def test_a_failing_replay_keeps_the_module_down_and_recover_snapshot_fails(tmp_p
     assert not (stack["config"] / "state" / "state-epoch.json").exists()
 
 
+# The harness's docker stays for everything else.
+WRAPPED = ('eval "harness_$(declare -f docker)"\n'
+           '_core_compose_args() { CORE_COMPOSE_ARGS=(-f core.yml); }\n')
+
+
 def test_recover_snapshot_stops_the_memory_that_has_a_journal(tmp_path):
     """It mounts its journal as one file and runs in the core project: the start has to
     mount the file of now and apply it before the memory serves."""
@@ -203,10 +208,9 @@ def test_recover_snapshot_stops_the_memory_that_has_a_journal(tmp_path):
     override = stack["config"] / "overrides" / "docker-compose.memory-erasure-journal.override.yml"
     override.parent.mkdir(parents=True, exist_ok=True)
     override.write_text("services: {}\n")
-    stub = (_start(tmp_path, stack)
-            + '_core_compose_args() { CORE_COMPOSE_ARGS=(-f core.yml); }\n'
+    stub = (_start(tmp_path, stack) + WRAPPED
             + 'docker() { case "$*" in *"stop papaia-memory"*) echo "stop memory" >> "'
-            + (tmp_path / "calls.log").as_posix() + '" ;; *) command docker "$@" ;; esac; }\n')
+            + (tmp_path / "calls.log").as_posix() + '" ;; *) harness_docker "$@" ;; esac; }\n')
 
     done, calls = _run(tmp_path, stack, stub + "cmd_recover_snapshot")
 
@@ -276,10 +280,10 @@ def test_a_restore_restarts_a_running_memory_when_the_mirror_brought_entries(tmp
     override = stack["config"] / "overrides" / "docker-compose.memory-erasure-journal.override.yml"
     override.parent.mkdir(parents=True, exist_ok=True)
     override.write_text("services: {}\n")
-    stub = ('_core_compose_args() { CORE_COMPOSE_ARGS=(-f core.yml); }\n'
-            'docker() { case "$*" in *"ps -q --status running papaia-memory") echo abc ;; '
+    stub = (WRAPPED
+            + 'docker() { case "$*" in *"ps -q --status running papaia-memory") echo abc ;; '
             '*"restart papaia-memory") echo "restart memory" >> "'
-            + (tmp_path / "calls.log").as_posix() + '" ;; *) command docker "$@" ;; esac; }\n')
+            + (tmp_path / "calls.log").as_posix() + '" ;; *) harness_docker "$@" ;; esac; }\n')
 
     done, calls = _run(
         tmp_path, stack,
