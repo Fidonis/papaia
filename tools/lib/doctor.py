@@ -3601,6 +3601,11 @@ def _off_the_probe_network(
     return verdict, f"{origin} not probed: {why}; {state}", why
 
 
+# A core entry behind a TLS bridge names the bridge, which answers only while it runs: the
+# health that counts is the one of the server behind it.
+BRIDGED_SERVERS = {"manager-tls": "papaia-manager"}
+
+
 def _without_kit_endpoints(
     ctx: Context, provider: str, probe: module_health.Probe
 ) -> tuple[str, str] | None:
@@ -3618,6 +3623,9 @@ def _without_kit_endpoints(
     container = _core_service_container(ctx, probe.origin)
     if container is None:
         return None
+    behind = BRIDGED_SERVERS.get(container.service)
+    if behind is not None:
+        container = _core_service_container(ctx, f"http://{behind}") or container
     verdict, state = _container_verdict(container)
     return verdict, f"{probe.origin} serves no kit health endpoint; {state}"
 
