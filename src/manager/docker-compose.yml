@@ -121,3 +121,36 @@ services:
       de.fidonis.module: papaia-manager
       de.fidonis.role:   addon-manager
     profiles: [manager]
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  #  TLS BRIDGE — manager-tls in front of the manager's API
+  #
+  #  The manager has no TLS listener, and a module sends a person's token only
+  #  over TLS: the catalog entry rag.uploads names
+  #  https://manager-tls:8443. The bridge passes the bytes to
+  #  papaia-manager:8000 and holds no token; the manager checks every token
+  #  itself. It sits where the manager sits; a counted pairing with
+  #  papaia-manager-api puts it on the network of the add-on that calls.
+  #  ADR 0048 decision 16, docs/rag.md, Fidonis/papaia#952.
+  # ═══════════════════════════════════════════════════════════════════════════
+  manager-tls:
+    logging: *papaia-logging
+    image: haproxy:3.2.26-alpine@sha256:1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./manager-tls/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      # The folder, not the files: a renewal replaces them.
+      - ${PAPAIA_CONFIG_DIR}/pki/core/manager-tls:/run/papaia/tls:ro
+    depends_on:
+      papaia-manager:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      - papaia-net
+    labels:
+      de.fidonis.module: papaia-manager
+      de.fidonis.role:   tls-bridge
+    profiles: [manager]

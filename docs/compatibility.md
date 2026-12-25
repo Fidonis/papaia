@@ -200,15 +200,15 @@ a module declares: each names a reading operation of its own entry and roles the
 declares (another widget is left out with a warning, and refused with a new version of its
 add-on), with `input` and `refresh` filled with their defaults. A module that still reads the
 catalog with an older kit refuses a catalog that carries a widget and keeps the last one it
-read; after a restart it has none. This concerns the knowledge map of the core
-(`papaia-knowledge-map` 0.3.1, kit 0.1.0), so no widget is rendered while its profile
-`knowledge-map` is on. It also concerns Studio, Data, Flow and the assistant in releases on
-kit 0.1.0; no widget is held back for those add-ons.
+read; after a restart it has none. So no widget is rendered while such a reader is installed,
+and the render warns with its name: the profile `knowledge-map` of the core
+(`papaia-knowledge-map` 0.3.1, kit 0.1.0) that is on, or one of the active add-ons
+`papaia-assist` and `papaia-data`, `papaia-studio` before 0.3.0 and `papaia-flow` before
+0.2.0. An installation without such a reader keeps its widgets.
 
 `data_class_declared` is written for what an operator's data class ceiling lowered. It is
 left out, and the lowered class applies as before, while such a reader is installed: the
-profile `knowledge-map`, the add-ons `papaia-assist` and `papaia-data`, `papaia-studio`
-before 0.3.0 and `papaia-flow` before 0.2.0.
+same profile and add-ons.
 
 Kit 0.5.0 registers the service account of the RAG ingester (`svc-rag-ingest`) and the
 audience of the manager's API (`papaia-manager-api`). It changes nothing kit UI renders,
