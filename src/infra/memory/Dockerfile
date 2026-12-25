@@ -94,7 +94,7 @@ COPY --from=python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f1058
 
 # The packages keep their license files in their *.dist-info folders.
 COPY --from=wheels /opt/wheels/ /usr/local/lib/python3.12/site-packages/
-COPY src/infra/memory/papaia_memory/__init__.py src/infra/memory/papaia_memory/__main__.py src/infra/memory/papaia_memory/auth.py src/infra/memory/papaia_memory/context.py src/infra/memory/papaia_memory/delivery.py src/infra/memory/papaia_memory/judge.py src/infra/memory/papaia_memory/settings.py src/infra/memory/papaia_memory/shared.py src/infra/memory/papaia_memory/teams.py src/infra/memory/papaia_memory/service.py src/infra/memory/papaia_memory/store.py src/infra/memory/papaia_memory/text.py src/infra/memory/papaia_memory/schema.sql /usr/local/lib/python3.12/site-packages/papaia_memory/
+COPY src/infra/memory/papaia_memory/__init__.py src/infra/memory/papaia_memory/__main__.py src/infra/memory/papaia_memory/auth.py src/infra/memory/papaia_memory/context.py src/infra/memory/papaia_memory/delivery.py src/infra/memory/papaia_memory/journal.py src/infra/memory/papaia_memory/judge.py src/infra/memory/papaia_memory/settings.py src/infra/memory/papaia_memory/shared.py src/infra/memory/papaia_memory/teams.py src/infra/memory/papaia_memory/service.py src/infra/memory/papaia_memory/store.py src/infra/memory/papaia_memory/text.py src/infra/memory/papaia_memory/schema.sql src/infra/memory/papaia_memory/journal.sql /usr/local/lib/python3.12/site-packages/papaia_memory/
 
 # What the base image sets for Python (python:3.12.16-alpine3.24; its GPG_KEY and
 # PYTHON_SHA256 only serve the build of Python and are left out). The version follows the

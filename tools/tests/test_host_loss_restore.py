@@ -447,6 +447,15 @@ def test_a_scoped_probe_looks_at_the_selected_add_ons_only(tmp_path):
     assert [m.module for m in result.modules] == ["flow"]
 
 
+def test_the_memory_applies_its_journal_itself(tmp_path):
+    repo, config, target = _probe_setup(tmp_path)
+    _write(target, "papaia-memory", [_line("papaia-memory", 1, "2026-11-22T10:00:05.000Z")])
+    result = _probe(repo, config, target)
+    assert result.passed
+    memory = next(m for m in result.modules if m.module == "papaia-memory")
+    assert (memory.result, memory.journaled) == ("core", 1)
+
+
 def test_core_sources_are_reported_and_left_to_the_core(tmp_path):
     # identity, core-chat and model-gateway are replayed by the core itself, not by an
     # add-on's erasure-replay; the probe names them and does not fail on them.

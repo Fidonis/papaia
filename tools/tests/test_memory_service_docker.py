@@ -20,12 +20,14 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import ANY
 
 import jsonschema
 import live_names
 import pytest
 from audit_row_check import refused_rows
 from memory_tokens import ISSUER, Realm
+from papaia_kit.erasure import ErasureKey, read_journal
 
 REPO = Path(__file__).resolve().parents[2]
 SOURCE = REPO / "src" / "infra" / "memory"
@@ -38,6 +40,7 @@ SUBNET = live_names.subnet("PAPAIA_MEMORY_SERVICE_TEST_SUBNET")
 ANNA, BEN = "anna-0001", "ben-0002"
 GATEWAY = "k" * 43
 ZERO = "00000000-0000-4000-8000-000000000000"
+ERASURE_KEY = b"\x07" * 32
 CARLA, DORA = "carla-0003", "dora-0004"
 
 # The realm and the model gateway in one: keys, userinfo by the person of the token, and
@@ -249,6 +252,15 @@ def stack(tmp_path_factory) -> Iterator[Service]:
     run = ["run", "-d", "--network", network]
     hard = ["--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", user,
             "-v", f"{secrets}:/run/secrets:ro"]
+    target = folder / "erasure-journal"
+    target.mkdir()
+    (target / "papaia-memory.jsonl").touch(mode=0o600)
+    (folder / "erasure-hmac").write_text(ERASURE_KEY.hex() + "\n")
+    # As overrides/docker-compose.memory-erasure-journal.override.yml mounts them.
+    hard += ["-v", f"{target}/papaia-memory.jsonl:/journal/papaia-memory.jsonl",
+             "-v", f"{folder}/erasure-hmac:/journal/key:ro",
+             "-e", "MEMORY_JOURNAL=/journal/papaia-memory.jsonl", "-e",
+             "MEMORY_JOURNAL_KEY=/journal/key"]
     names = [f"{PROJECT}-{part}" for part in ("db", "stub", "service")]
     world = f"{PROJECT}-world"
     try:
@@ -261,13 +273,14 @@ def stack(tmp_path_factory) -> Iterator[Service]:
                 "--entrypoint", "python3", image, "-c", _STUB)
         _docker("exec", names[1], "sh", "-c", "mkdir -p /world/stub /world/run /world/platform")
         service = Service(realm, port)
+        service.target = target
         # As the compose file gives them: the running service has no password that reads a
         # person without her token.
         running = folder / "running"
         shutil.copytree(secrets, running, ignore=shutil.ignore_patterns("*owner*", "*lifecycle*"))
-        service.once = lambda command, sub: subprocess.run(
+        service.once = lambda command, sub, *more: subprocess.run(
             ["docker", "run", "--rm", "--network", network, *hard, "-e",
-             f"MEMORY_DB_HOST={names[0]}", "-e", f"PAPAIA_PERSON_SUB={sub}", image, command],
+             f"MEMORY_DB_HOST={names[0]}", "-e", f"PAPAIA_PERSON_SUB={sub}", *more, image, command],
             capture_output=True, text=True)
         service.write("stub/certs", json.dumps(realm.jwks))
         service.write("run/model-key", "sk-module")
@@ -306,7 +319,7 @@ def stack(tmp_path_factory) -> Iterator[Service]:
 def service(stack) -> Service:
     stack.sql("TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
               "memory.suggestion, memory.team_editor, memory.request, memory.erasure, "
-              "memory.audit_outbox")
+              "memory.audit_outbox, memory.journal_outbox")
     stack.switch()
     stack.groups(GROUPS)
     stack.members()
@@ -665,13 +678,18 @@ def test_the_operator_erases_a_person_who_is_gone(service):
     service.add("Von Ben", sub=BEN)
     done = service.once("person-erase", CARLA)
     assert json.loads(done.stdout) == {
-        "categories": [{"id": "memory", "state": "done", "deleted": 1}], "journal": []}
+        "categories": [{"id": "memory", "state": "done", "deleted": 1}],
+        "journal": [{"id": ANY, "seq": ANY}]}
     assert service.sql("SELECT sub FROM memory.entry") == [BEN]
     # The rule stays for the company, without her name.
     assert service.sql("SELECT text || coalesce(author, '-') FROM memory.shared_version") == [
         "Von Carla-"]
     assert service.once("person-erase", "").returncode != 0
     assert "Meins" not in done.stderr
+    # Without the lifecycle profile neither file is mounted: erased all the same.
+    done = service.once("person-erase", BEN, "-e", "MEMORY_JOURNAL=")
+    assert json.loads(done.stdout) == {
+        "categories": [{"id": "memory", "state": "done", "deleted": 1}], "journal": []}
 
 
 def test_the_personal_area_passes_the_suite_of_the_contract(service):
@@ -1377,3 +1395,248 @@ def test_audit_rows_keep_their_number_over_every_failure(service):
     _, seen = json.loads(_docker("exec", f"{PROJECT}-service", "python3", "-I", "-c", _DELIVER,
                                  json.dumps(["all"])))
     assert seen == [[base + 5]]
+
+
+# ── The erasure journal at the backup target ──────────────────────────────
+
+
+def _journal(service: Service, expected: int) -> list[Any]:
+    """The entries as the kit reads them, once `expected` of them are written."""
+    for _ in range(100):
+        entries = read_journal("papaia-memory", [service.target])
+        if len(entries) >= expected:
+            break
+        time.sleep(0.1)
+    assert len(entries) == expected
+    return entries
+
+
+@pytest.fixture
+def journal(service) -> Iterator[Service]:
+    path = service.target / "papaia-memory.jsonl"
+    path.write_bytes(b"")
+    yield service
+    path.write_bytes(b"")
+
+
+def _backup() -> str:
+    _docker("exec", f"{PROJECT}-db", "pg_dump", "-U", "memory_owner", "-d", "memory", "-Fc",
+            "-f", "/tmp/point")
+    return "/tmp/point"
+
+
+def _restore(point: str) -> None:
+    """An older state of the whole store, while the service is stopped, as `restore` does."""
+    _docker("stop", f"{PROJECT}-service")
+    _docker("exec", f"{PROJECT}-db", "pg_restore", "-U", "memory_owner", "-d", "memory",
+            "--clean", "--if-exists", "--exit-on-error", point)
+
+
+def _start(service: Service) -> None:
+    _docker("start", f"{PROJECT}-service")
+    for _ in range(60):
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            if service.send("GET", "/healthz", None).status == 200:
+                return
+        time.sleep(0.5)
+    raise AssertionError(_logs()[-2000:])
+
+
+def _texts(service: Service) -> list[str]:
+    return service.sql("SELECT text FROM memory.entry ORDER BY text")
+
+
+@pytest.mark.parametrize("way", ["start", "restart of the machine"])
+def test_a_restore_brings_back_nothing_that_was_erased(journal, way, tmp_path):
+    service = journal
+    gone = service.add("Von Anna")
+    service.add("Von Anna, bleibt")
+    service.add("Alt von Ben", sub=BEN)
+    service.add("Von Carla", sub=CARLA)
+    service.add("Von Dora", sub=DORA)
+    service.rule("company", "Angebote immer netto")
+    service.shared("POST", "/scopes/company/suggest", {"text": "Idee von Ben"}, sub=BEN, me=[])
+    point = _backup()
+
+    service.me("POST", f"/memory/items/{gone['id']}/delete", etag=gone["etag"])
+    assert service.me("POST", "/data/memory/erase", sub=BEN).status == 200
+    service.add("Neu von Ben", sub=BEN)
+    done = service.once("person-erase", CARLA)
+    assert done.returncode == 0, done.stderr
+    entries = _journal(service, 3)
+    raw = (service.target / "papaia-memory.jsonl").read_text()
+    assert not any(word in raw for word in (ANNA, BEN, CARLA, "Von", "Alt"))
+    assert [e.seq for e in entries] == [1, 2, 3]
+    assert {(e.object_ref, e.subject_ref) for e in entries} == {
+        (name, ErasureKey(ERASURE_KEY).subject_ref(sub)) for name, sub in (
+            (f"entry:{gone['id']}", ANNA), ("memory", BEN), ("person", CARLA))}
+    receipt = json.loads(done.stdout)
+    assert receipt["journal"] == [{"id": e.id, "seq": e.seq} for e in entries
+                                  if e.object_ref == "person"]
+
+    _restore(point)
+    assert _texts(service) == ["Alt von Ben", "Von Anna", "Von Anna, bleibt", "Von Carla",
+                               "Von Dora"]
+    if way == "start":  # the step before the service, on every `papaia-ctl start`
+        assert service.once("schema", "").returncode == 0
+        assert _texts(service) == ["Von Anna, bleibt", "Von Dora"]
+    _start(service)
+    assert _texts(service) == ["Von Anna, bleibt", "Von Dora"]
+    assert service.sql("SELECT count(*) FROM memory.suggestion") == ["0"]
+    assert service.sql("SELECT text, author IS NULL FROM memory.shared_version") == [
+        "Angebote immer netto|t"]
+    rows = [{**json.loads(r), "source_seq": i + 1} for i, r in enumerate(
+        service.sql("SELECT row FROM memory.audit_outbox"))]
+    replayed = [r for r in rows if r["event"] == "erasure_replayed"]
+    assert len(replayed) == 1 and replayed[0]["detail"] == {"count": 5, "seq": 3}
+    (tmp_path / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert refused_rows(tmp_path) == []
+
+
+def test_a_replay_leaves_what_the_person_wrote_after_her_erasure(journal):
+    service = journal
+    service.add("Alt")
+    service.me("POST", "/data/memory/erase")
+    service.add("Neu")
+    _journal(service, 1)
+    assert service.once("schema", "").returncode == 0
+    assert _texts(service) == ["Neu"]
+
+
+def test_every_deletion_of_a_person_is_journaled_with_its_history(journal):
+    service = journal
+    item = service.add("Arbeitet im Einkauf")
+    old = str(uuid.uuid4())
+    service.sql("INSERT INTO memory.entry (id, sub, kind, text, origin, state, replaced_by) "
+                f"VALUES ('{old}', '{ANNA}', 'fact', 'Frueher', 'manual', 'replaced', "
+                f"'{item['id']}')")
+    service.me("POST", f"/memory/items/{item['id']}/delete", etag=item["etag"])
+    assert {e.object_ref for e in _journal(service, 2)} == {f"entry:{old}", f"entry:{item['id']}"}
+    all_of = [service.add("Eins")["id"], service.add("Zwei")["id"]]
+    etag = service.me("GET").json["groups"]["memory"]["etag"]
+    assert service.me("POST", "/memory/delete_all", etag=etag).status == 200
+    assert {e.object_ref for e in _journal(service, 4)[2:]} == {f"entry:{i}" for i in all_of}
+    idea = service.shared("POST", "/scopes/company/suggest", {"text": "Idee"}, sub=ANNA,
+                          me=[]).json
+    service.shared("POST", f"/suggestions/{service.sql('SELECT id FROM memory.suggestion')[0]}"
+                   "/withdraw", sub=ANNA, me=[])
+    assert _journal(service, 5)[-1].object_ref.startswith("suggestion:"), idea
+
+
+def test_a_damaged_journal_is_named_and_keeps_every_erasure(journal):
+    """The person erases all the same and her entry waits; the operator's erasure stops
+    before anything is gone, and the store does not start."""
+    service, path = journal, journal.target / "papaia-memory.jsonl"
+    service.add("Von Anna")
+    service.add("Von Carla", sub=CARLA)
+    path.write_bytes(b"damaged\n")
+    assert service.me("POST", "/data/memory/erase").status == 200
+    for _ in range(100):
+        health = service.send("GET", "/healthz", None).json
+        if health.get("journal_pending"):
+            break
+        time.sleep(0.1)
+    assert health["journal_pending"] == 1 and "cannot be read" in health["journal"]
+    assert "ERASURE JOURNAL: cannot be read or written" in _logs()
+    refused = service.once("person-erase", CARLA)
+    assert refused.returncode != 0 and "Nothing was erased" in refused.stderr
+    assert _texts(service) == ["Von Carla"]
+    assert service.once("schema", "").returncode != 0
+    path.write_bytes(b"")
+    assert [e.object_ref for e in _journal(service, 1)] == ["memory"]
+
+
+def test_a_changed_journal_counts_without_a_new_start(journal):
+    """A snapshot of a running machine: nothing starts anew, the target is ahead."""
+    service = journal
+    service.add("Von Carla", sub=CARLA)
+    line = {"id": str(uuid.uuid4()), "module": "papaia-memory", "seq": 1,
+            "kind": "erase_subject", "object_ref": "person",
+            "subject_ref": ErasureKey(ERASURE_KEY).subject_ref(CARLA),
+            "at": "2099-01-01T00:00:00.000Z", "reason": "person_erase"}
+    (service.target / "papaia-memory.jsonl").write_text(json.dumps(line) + "\n")
+    for _ in range(100):
+        if not _texts(service):
+            break
+        time.sleep(0.1)
+    assert _texts(service) == []
+
+
+def test_a_repeated_erasure_keeps_what_was_written_in_between(journal):
+    """The replay after the entry is written leaves the erasure's own request."""
+    service, key = journal, str(uuid.uuid4())
+    service.add("Alt")
+    service.sql(f"INSERT INTO memory.person_setting (sub) VALUES ('{ANNA}')")
+    first = service.me("POST", "/data/memory/erase", key=key).json
+    _journal(service, 1)
+    time.sleep(3)  # one round of the keeper: it sees its own entry and applies it
+    service.add("Neu")
+    again = service.me("POST", "/data/memory/erase", key=key).json
+    assert again["operation_id"] == first["operation_id"]
+    assert _texts(service) == ["Neu"]
+
+
+def test_an_older_state_under_a_running_service_is_applied_again(journal):
+    """A snapshot with the memory of the machine: the database comes back older and the
+    process goes on with what it knew."""
+    service = journal
+    gone = service.add("Von Anna")
+    point = _backup()
+    service.me("POST", f"/memory/items/{gone['id']}/delete", etag=gone["etag"])
+    _journal(service, 1)
+    time.sleep(3)
+    _docker("pause", f"{PROJECT}-service")
+    try:
+        _docker("exec", f"{PROJECT}-db", "pg_restore", "-U", "memory_owner", "-d", "memory",
+                "--clean", "--if-exists", "--exit-on-error", point)
+        assert _texts(service) == ["Von Anna"]
+        _docker("restart", f"{PROJECT}-db")
+    finally:
+        _docker("unpause", f"{PROJECT}-service")
+    for _ in range(150):
+        with contextlib.suppress(AssertionError):  # the database is still starting
+            if not _texts(service):
+                break
+        time.sleep(0.1)
+    assert _texts(service) == []
+    # A pooled connection of before the restart fails once: used up here, not by the next test.
+    for _ in range(20):
+        if service.me("GET", "/data/summary").status == 200:
+            break
+        time.sleep(0.5)
+
+
+def test_a_journal_replaced_under_the_service_is_named_and_loses_nothing(journal):
+    service, path = journal, journal.target / "papaia-memory.jsonl"
+    item = service.add("Von Anna")
+    new = path.with_suffix(".new")
+    new.touch(mode=0o600)
+    os.replace(new, path)
+    try:
+        service.me("POST", f"/memory/items/{item['id']}/delete", etag=item["etag"])
+        for _ in range(100):
+            health = service.send("GET", "/healthz", None).json
+            if health.get("journal_pending") and health["journal"] != "ok":
+                break
+            time.sleep(0.1)
+        assert health["journal_pending"] == 1 and "replaced or removed" in health["journal"]
+        assert path.read_bytes() == b""
+    finally:
+        _docker("stop", f"{PROJECT}-service")
+        _start(service)
+    assert [e.object_ref for e in _journal(service, 1)] == [f"entry:{item['id']}"]
+
+
+def test_a_store_made_before_the_journal_gets_it_at_the_next_start(journal):
+    service = journal
+    _docker("stop", f"{PROJECT}-service")
+    service.sql("DROP TABLE memory.journal_outbox; "
+                "DROP FUNCTION memory.replay(jsonb, bytea, bytea)")
+    done = service.once("schema", "")
+    _start(service)
+    assert done.returncode == 0, done.stderr
+    item = service.add("Von Anna")
+    service.me("POST", f"/memory/items/{item['id']}/delete", etag=item["etag"])
+    assert [e.object_ref for e in _journal(service, 1)] == [f"entry:{item['id']}"]
+    assert service.sql("SELECT has_function_privilege('memory_person', "
+                       "'memory.replay(jsonb, bytea, bytea)', 'execute')") == ["f"]
