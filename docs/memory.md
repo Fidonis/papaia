@@ -23,7 +23,9 @@ outwards, the company. Rules before facts on each level. Every line names its so
 **Data class.** An entry reaches a model only when the class of the route allows it, and the
 class of a route is the lowest among the model and every model the gateway may fall back to.
 Entries of a person are `personal`; shared entries are `public`, `internal` (default) or
-`confidential`.
+`confidential`. A shared entry is checked by the model behind `papaia-structured` before it
+is kept. A confidential one goes there as `confidential`: while that route is rated lower, it
+cannot be written, and `papaia-ctl doctor model_gateway_classes` names the route.
 
 ## Learning
 
@@ -47,6 +49,11 @@ sees no pasted conversation, mail or long quotation for this question, and an en
 with the words of the person that say so. In the mode `silent` a learned entry
 counts at once and ends after 30 days without a confirmation; it never replaces an entry
 the person wrote or confirmed. A message with an attached file teaches nothing.
+
+The model that learns is the one behind `papaia-structured`, the default model unless the
+overlay names another. A message goes to it only while its route is rated at least as high as
+the route the person chose: with a cloud default, a conversation with a local model rated
+higher teaches nothing.
 
 ### Before you switch learning on
 

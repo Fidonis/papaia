@@ -598,6 +598,8 @@ LEARN_MAX_CHARS = 4000
 LEARN_PENDING = 32
 LEARN_AGAIN = 120.0
 LEARN_TIMEOUT = 5.0
+# The alias papaia-memory asks while it learns (MEMORY_MODEL of its compose service).
+LEARN_ALIAS = "papaia-structured"
 # The request for the title of a conversation repeats what the person wrote.
 _TITLE_RE = re.compile(
     r"\s*(write|provide|generate|create|analyze|detect)\b[^\n]{0,200}\b(title|conversation)\b",
@@ -758,18 +760,35 @@ def _texts(message):
     return ""
 
 
+def _decoded(arguments):
+    """The arguments of a call as their words read: without the escapes of JSON."""
+    try:
+        return json.dumps(json.loads(arguments), ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return arguments
+
+
 def without_memory(messages, block, low):
     """The conversation as a request may see it that must not learn what `block` holds beyond
     `low`. An earlier answer may repeat the memory: its sentences with a word only the memory
-    could have brought are left out."""
+    could have brought are left out, and so are the arguments of an earlier call with one."""
     known = " ".join(_texts(m) for m in messages
                      if isinstance(m, dict) and m.get("role") != "assistant") + " " + low
     secret = "\n".join(line for line in block.splitlines() if line not in low.splitlines())
     stems = {w[:7] for w in _words(secret) - _words(known)}
 
+    def telling(text):
+        return any(w[:7] in stems for w in _words(text))
+
     def clean(text):
-        return "".join(s for s in _SENTENCE_RE.findall(text)
-                       if not any(w[:7] in stems for w in _words(s)))
+        return "".join(s for s in _SENTENCE_RE.findall(text) if not telling(s))
+
+    def blank(call):
+        """The function call with empty arguments when they tell what the memory told."""
+        arguments = call.get("arguments") if isinstance(call, dict) else None
+        if isinstance(arguments, str) and telling(_decoded(arguments)):
+            return {**call, "arguments": "{}"}
+        return call
 
     out = []
     for message in messages:
@@ -779,6 +798,12 @@ def without_memory(messages, block, low):
             text = _texts(message)
             if text:
                 message["content"] = clean(text)
+            if isinstance(message.get("tool_calls"), list):
+                message["tool_calls"] = [
+                    {**c, "function": blank(c.get("function"))} if isinstance(c, dict)
+                    and "function" in c else c for c in message["tool_calls"]]
+            if "function_call" in message:
+                message["function_call"] = blank(message["function_call"])
         out.append(message)
     return add_block(out, low) if low else out
 
@@ -831,56 +856,22 @@ async def _pieces(held):
 # The chat loads a picture an answer names at once, from any address: an instruction hidden in
 # a page can have what the model knows written into that address. In an answer that knew the
 # memory a picture becomes a link, which loads nothing until somebody follows it.
-_PICTURE_MAX = 400
 
 
 class _Pictures:
-    """Takes a text in pieces and gives it back with a space inside every "![...](" and
-    "![...][". What the brackets of a program hold (vec![1, 2]) is left as it is."""
+    """Takes a text in pieces and gives it back with a space inside every "![". None is left:
+    the short form "![name]" is a picture too, once "[name]: address" stands anywhere in the
+    same text, which may be later than what has been sent already. Source code stays valid
+    (vec![1] becomes vec! [1])."""
 
     def __init__(self):
         self._rest = ""
 
     def feed(self, text, end=False):
-        text, out = self._rest + text, []
-        self._rest = ""
-        while text:
-            at = text.find("!")
-            if at < 0:
-                out.append(text)
-                break
-            out.append(text[:at])
-            text = text[at:]
-            if len(text) == 1 and not end:
-                self._rest = text
-                break
-            if text[1:2] != "[":
-                out.append("!")
-                text = text[1:]
-                continue
-            known = self._picture(text, end)
-            if known is None:
-                self._rest = text
-                break
-            out.append("! [" if known else "![")
-            text = text[2:]
-        return "".join(out)
-
-    @staticmethod
-    def _picture(text, end):
-        """Whether `text` starts a picture; None while that cannot be told yet."""
-        depth, at = 0, 1
-        while at < min(len(text), _PICTURE_MAX):
-            if text[at] == "\\":
-                at += 1
-            elif text[at] == "[":
-                depth += 1
-            elif text[at] == "]":
-                depth -= 1
-                if depth == 0:
-                    return text[at + 1] in "([" if at + 1 < len(text) else (False if end else None)
-            at += 1
-        return True if len(text) >= _PICTURE_MAX else (False if end else None)
+        text, self._rest = self._rest + text, ""
+        if text.endswith("!") and not end:
+            text, self._rest = text[:-1], "!"
+        return text.replace("![", "! [")
 
 
 def _no_pictures(message):
@@ -1034,6 +1025,12 @@ class _PersonMemory(CustomLogger):
         except Exception as error:  # noqa: BLE001 - learning never touches a conversation
             _memory_log(f"nothing learned ({type(error).__name__})")
 
+    def _may_learn(self, route_class):
+        """Learning gives the message to a second model: never one rated below the route the
+        person chose, and none while that route is not known."""
+        learner = self.lowest_class(LEARN_ALIAS) if route_class else None
+        return learner is not None and _RANK[learner] >= _RANK[route_class]
+
     def _hand_on(self, token, messages, conversation):
         message = said_now(messages)
         if message is None or len(self._learning) >= LEARN_PENDING:
@@ -1083,12 +1080,14 @@ class _PersonMemory(CustomLogger):
             route_class = None if own_way else self.lowest_class(data.get("model"))
             block = await self._ask(token, route_class) if route_class else ""
             told, classes = await self._told(token, data, route_class) if block else ({}, {})
+            learn = self._may_learn(route_class)
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
             if _away(error):  # a fault of this one request pauses nobody else
                 self._quiet_until = self._clock() + MEMORY_PAUSE
             _memory_log(f"no memory ({type(error).__name__})")
             return data
-        self._hand_on(token, messages, conversation)
+        if learn:
+            self._hand_on(token, messages, conversation)
         if block:
             self._hold(data, messages, block, told, classes)
             data["messages"] = add_block(messages, block)
