@@ -716,8 +716,9 @@ def test_another_model_does_not_read_what_the_first_one_was_told(changing, answe
     """She goes on with a model of a lower class; the chat sends the whole conversation."""
     data = run(changing, request(model="cloud", messages=_history(answer_before)))
     assert _earlier(data) == [left]
-    assert "912" not in text_of(data) and "Linz" not in text_of(data)
-    assert "net" in text_of(data)  # what it may know is there
+    sent = json.dumps(data["messages"])  # the numbers elsewhere in the request are random
+    assert "912" not in sent and "Linz" not in sent
+    assert "always net" in sent  # what it may know is there
 
 
 def test_the_same_model_keeps_the_conversation_as_it_was(changing):
@@ -740,7 +741,7 @@ def test_what_she_wrote_herself_is_no_secret_from_her_model(changing):
 
 def test_a_model_nobody_rated_reads_nothing_of_the_memory(changing):
     data = run(changing, request(model="unknown", messages=_history("912 euros per ton.")))
-    assert _earlier(data) == [""] and "net" not in text_of(data)
+    assert _earlier(data) == [""] and "always net" not in text_of(data)
 
 
 def test_an_earlier_call_of_a_tool_does_not_tell_another_model(changing):
