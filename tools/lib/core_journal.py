@@ -419,6 +419,10 @@ def blocker(config_dir: Path, repo_root: Path, core: CoreModule) -> tuple[str, s
     if unreadable:
         return "replay_due", unreadable
     if kept(config_dir, repo_root, core):
+        if not journals(config_dir, core.name):
+            return "journal_unusable", (
+                f"the {core.title} is not configured with its erasure journal yet; "
+                "run 'papaia-ctl start' first")
         found = problem(config_dir, core)
         if found is not None:
             return "journal_unusable", found

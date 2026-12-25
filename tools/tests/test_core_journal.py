@@ -584,6 +584,13 @@ def test_nothing_is_exported_from_a_workplace_whose_replay_is_due(install, desk,
     assert report.modules[NAME] == "failed"
 
 
+def test_the_workplace_is_not_run_before_start_configured_its_journal(install, journaling):
+    code, why = core_journal.blocker(install["config"], REPO, core_journal.WORKPLACE)
+
+    assert code == "journal_unusable"
+    assert "not configured with its erasure journal yet" in why and "papaia-ctl start" in why
+
+
 # ── what `start` runs ────────────────────────────────────────────────────────
 
 _HARNESS = r"""
