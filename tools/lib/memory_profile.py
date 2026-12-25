@@ -51,7 +51,7 @@ GATHER: dict[str, tuple[str | int, tuple[str, ...] | range]] = {
     "gather_company": ("review", ("off", "review", "auto")),
     "gather_teams": ("review", ("off", "review", "auto")),
     "gather_min_company": (3, range(2, 101)),
-    "gather_min_team": (2, range(2, 101)),
+    "gather_min_team": (3, range(2, 101)),
     "gather_consent": ("opt_out", ("opt_out", "opt_in")),
 }
 DEFAULTS: dict[str, bool | str | int | list[str]] = {

@@ -19,7 +19,9 @@ from test_memory_service_docker import (  # noqa: F401 - the fixtures
     DORA,
     OFFICE,
     OTHER,
+    PROJECT,
     SALES,
+    _docker,
     pytestmark,
     service,
     stack,
@@ -50,9 +52,17 @@ def world(service):  # noqa: F811
     return setup
 
 
-def tell(service, message, sub):  # noqa: F811
+def tell(service, message, sub, night=True):  # noqa: F811
     # A token of its own each time: the service keeps the groups behind a token for a while.
-    return service.learn(message, sub, jti=str(uuid.uuid4()))
+    done = service.learn(message, sub, jti=str(uuid.uuid4()))
+    if night:
+        hand_on()
+    return done
+
+
+def hand_on():
+    """The run of the night. Most tests look at what comes out, so it follows each message."""
+    _docker("exec", f"{PROJECT}-service", "python3", "-I", "-m", "papaia_memory", "hand-on")
 
 
 def audited(service, action):  # noqa: F811
@@ -269,7 +279,9 @@ def test_each_team_gets_what_its_own_members_said_in_the_innermost_group_they_sh
 
 
 @pytest.mark.parametrize("item", [
-    {"person": True}, {"risky": True}, {"topics": "union"}, {"topics": "privilege"}, {"text": "a​b"},
+    {"person": True}, {"risky": True}, {"heard": True},
+    {"topics": "union"}, {"topics": "privilege"},
+    {"text": "a​b"},
 ])
 def test_what_is_not_kept_is_not_even_noted(world, item):
     topics = {"DATEV": item["topics"]} if "topics" in item else {}
@@ -458,7 +470,7 @@ def test_only_the_statements_the_sentence_was_written_from_hand_it_on(world):
     def hand_on(said, team="NULL"):
         array = "ARRAY[" + ",".join(f"'{i}'" for i in said) + "]::uuid[]"
         return service.sql(f"SET ROLE memory_gather; SELECT memory.gather_hand_on('{candidate}', "
-                           f"{array}, {team}, 2, 2, true, 'Satz', true)")[-1]
+                           f"{array}, {team}, 2, 2, true, 'Satz', true, false)")[-1]
 
     assert hand_on(ids) == "f"  # one of them is gone
     now = service.sql("SELECT id FROM memory.observation ORDER BY sub")
@@ -546,3 +558,97 @@ def test_her_export_holds_what_waits(world):
     export = service.me("GET", "/data/export").json
     assert [c["text"] for c in export["contributions"]] == [TOLD]
     assert EVA not in json.dumps(export)
+
+
+# ── What a colleague, or a backup, could tell from how it comes about ──────
+
+
+def test_nothing_is_handed_on_before_the_night(world):
+    """Else the moment tells who agreed: her list, the editors' page, the calls of the model."""
+    service = world()  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub, night=False)
+    assert mine(service, ANNA) == [TOLD] and scope(service)["suggestions"] == []
+    assert not [a for a in map(json.loads, service.asked("MODEL")[-6:]) if a["name"] == "common"]
+    hand_on()
+    assert mine(service, ANNA) == [] and len(scope(service)["suggestions"]) == 1
+
+
+def test_her_list_does_not_tell_that_a_guess_was_handed_on_before(world):
+    """A statement that repeats one the editors have already is listed like any other, for as
+    long, and leads nowhere, however many repeat it."""
+    service = world(like={TOLD: ["same", TOLD]})  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    for sub, message in zip((DORA, EVA, ANNA), SAYS, strict=True):
+        tell(service, message, sub)
+        tell(service, message, sub)
+        assert len(mine(service, sub)) == 1
+    assert len(scope(service)["suggestions"]) == 1
+    days = service.sql("SELECT DISTINCT round(extract(epoch FROM valid_until - now()) / 86400) "
+                       "FROM memory.observation")
+    assert days == ["30"]
+
+
+@pytest.mark.parametrize("teams", ["review", "off"])
+def test_colleagues_of_one_team_do_not_speak_for_the_company(world, teams):
+    service = world(gather_teams=teams, gather_min_team=4)  # noqa: F811
+    service.members(anna_0001=["/Sales"], ben_0002=["/Sales"], carla_0003=["/Sales"])
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    assert scope(service)["suggestions"] == [] and mine(service, ANNA) == [TOLD]
+
+
+def test_with_the_teams_off_the_scope_is_still_known(world):
+    service = world()  # noqa: F811
+    service.switch(gather_company="review", gather_teams="review", teams=False)
+    service.members(anna_0001=["/Sales"], ben_0002=["/Sales"], carla_0003=["/Sales"])
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    assert scope(service)["suggestions"] == []
+
+
+def test_no_id_leads_from_the_result_to_a_backup(world):
+    service = world()  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub, night=False)
+    before = set(service.sql("SELECT id FROM memory.candidate; SELECT id FROM memory.observation"))
+    hand_on()
+    dump = "\n".join(service.sql("SELECT row_to_json(c) FROM memory.candidate c; "
+                                 "SELECT row_to_json(s) FROM memory.suggestion s"))
+    assert TOLD in dump and not [i for i in before if i in dump]
+
+
+def test_the_editor_learns_that_somebody_said_otherwise_and_no_more(world):
+    against = "Nein, unsere Rechnungen gehen über SAP, oder?"
+    says = {**SAYS, against: {"text": "Rechnungen gehen über SAP.", "relation": "contradicts",
+                              "like": TOLD}}
+    service = world(says)  # noqa: F811
+    tell(service, FIRST, ANNA)
+    tell(service, against, DORA)
+    tell(service, SECOND, BEN)
+    tell(service, THIRD, CARLA)
+    [waiting] = scope(service)["suggestions"]
+    assert waiting["contested"] is True and "SAP" not in json.dumps(scope(service))
+
+
+def test_what_was_known_once_comes_back_only_through_an_editor(world):
+    """Persons may have it from the memory itself."""
+    service = world(gather_company="auto", like={TOLD: ["same", TOLD]})  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    assert len(scope(service)["entries"]) == 1
+    service.sql("UPDATE memory.candidate SET created_at = created_at - interval '91 days'; "
+                "DELETE FROM memory.shared_version")
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    found = scope(service)
+    assert found["entries"] == [] and [s["text"] for s in found["suggestions"]] == [TOLD]
+
+
+def test_the_night_comes_once_a_day(service):  # noqa: F811
+    ask = "SET ROLE memory_gather; SELECT memory.gather_due('{0}')"
+    service.sql("SET ROLE memory_gather; SELECT memory.gather_done('2031-05-01')")
+    assert service.sql(ask.format("2031-05-01"))[-1] == "f"
+    assert service.sql(ask.format("2031-05-02"))[-1] == "t"
+    service.sql("DELETE FROM memory.gather_night")

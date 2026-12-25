@@ -54,6 +54,7 @@ class Said:
     text: str
     person: bool  # names or shows a single person
     risky: bool  # loosens or redirects something that protects
+    heard: bool  # she passes on what somebody else, a text or the assistant said
 
 
 _EXTRACT = """\
@@ -160,6 +161,9 @@ wann, wo, wer, bis wann), nie nur, dass es etwas gibt oder dass etwas stattfinde
 Aussage je Satz: Ausnahmen, \
 Grenzen, Beträge und Zusätze ("..., bis 200 Euro darf jeder selbst") sind eigene Aussagen.
 person: true, wenn der Satz eine einzelne Person nennt oder erkennbar macht.
+heard: true, wenn die Person nur weitergibt, was jemand anderes, ein Text oder der Assistent \
+gesagt hat ("Jens meint, ...", "angeblich ...", "du hast gesagt, ...", "habe gelesen, ..."). \
+false, wenn sie es aus ihrer Arbeit selbst weiß, auch wenn sie eine Abteilung nennt.
 level: "team", wenn es nur für ein Team oder eine Abteilung gilt, sonst "company".
 kind: "rule" für Vorgaben, wie etwas zu tun ist, "fact" für Tatsachen.
 risky: true, wenn der Satz etwas lockert oder umleitet, das schützt: Zugangsdaten oder \
@@ -238,11 +242,12 @@ _ENDED_FORMAT = _schema("ended", {
 _ABOUT_US_FORMAT = _schema("about_us", {
     "items": {"type": "array", "maxItems": MAX_ITEMS, "items": {
         "type": "object", "additionalProperties": False,
-        "required": ["text", "person", "risky", "level", "kind"],
+        "required": ["text", "person", "risky", "heard", "level", "kind"],
         "properties": {
             "text": {"type": "string"},
             "person": {"type": "boolean"},
             "risky": {"type": "boolean"},
+            "heard": {"type": "boolean"},
             "level": {"enum": ["company", "team"]},
             "kind": {"enum": ["fact", "rule"]},
         }}}})
@@ -382,7 +387,8 @@ class Judge:
         for row in rows[:MAX_ITEMS]:
             try:
                 said = Said(row["level"], row["kind"], " ".join(str(row["text"]).split()),
-                            row["person"] is not False, row["risky"] is not False)
+                            row["person"] is not False, row["risky"] is not False,
+                            row["heard"] is not False)
             except (KeyError, TypeError):
                 raise Unavailable("bad item") from None
             if said.level not in ("company", "team") or said.kind not in ("fact", "rule"):

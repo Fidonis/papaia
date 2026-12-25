@@ -98,6 +98,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if isinstance(text, dict):  # no common sentence with an odd one among them
                 text = "" if text["odd"] in said else text["text"]
             answer = {"text": text, "person": False, "risky": False,
+                      "heard": False,
                       "careful": script.get("careful", False)}
         else: answer = {"items": script["items"]}
         self.send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
@@ -173,6 +174,7 @@ class Service:
               like: dict[str, list[str]] | None = None,
               ended: dict[int, Any] | None = None, **topics: str) -> None:
         said = {m: [{"level": "company", "kind": "fact", "person": False, "risky": False,
+                      "heard": False,
                      **{k: v for k, v in i.items() if k not in ("relation", "like")}}
                     for i in items] for m, items in (about_us or {}).items()}
         like = {**(like or {}), **{

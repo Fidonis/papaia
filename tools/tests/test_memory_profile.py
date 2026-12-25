@@ -222,9 +222,8 @@ def test_a_switch_set_by_the_operator_reaches_the_service_and_the_audit(tmp_path
     assert settings.show(tmp_path)["memory"] == {
         "installed": True, "company": "on", "teams": "on", "personal": "on", "learning": "on",
         "modules": "on", "modules_off": "none",
-        "gather_company": "review", "gather_teams": "review",
-        "gather_min_company": "3",
-        "gather_min_team": "2", "gather_consent": "opt_out"}
+        "gather_company": "review", "gather_teams": "review", "gather_min_company": "3",
+        "gather_min_team": "3", "gather_consent": "opt_out"}
     with pytest.raises(settings.SettingsError):
         settings.set_value(tmp_path, REPO, "memory.learning", "perhaps")
     assert settings.unset(tmp_path, REPO, "memory.learning").changed and not service().learning

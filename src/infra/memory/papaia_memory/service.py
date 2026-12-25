@@ -406,7 +406,9 @@ class Memory:
             return self._learns(cur, request.module, since) is not None \
                 and bool(self._settings(cur)["contribute"])
 
-        self._gather.take_up(sub, [t.id for t in self.teams_of_request(request)], own, allowed)
+        belongs = self._groups.of(self._membership.paths(
+            sub, request.digest, request.token, expired=request.expired))
+        self._gather.take_up(sub, [t.id for t in belongs], own, allowed)
 
     def _learns(self, cur: Any, module: str, since: datetime) -> str | None:
         """How the person lets it learn now, or None. Holds back an erasure until the end of

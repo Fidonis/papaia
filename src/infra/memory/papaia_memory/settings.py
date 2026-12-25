@@ -30,7 +30,7 @@ class Settings:
     gather_teams: str = "off"
     # How many different persons have to say it, never fewer than two.
     gather_min_company: int = 3
-    gather_min_team: int = 2
+    gather_min_team: int = 3
     # Whether persons take part until they step out (`opt_out`) or once they join (`opt_in`).
     gather_consent: str = "opt_in"
 

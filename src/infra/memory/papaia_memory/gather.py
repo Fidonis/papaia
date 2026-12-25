@@ -1,9 +1,10 @@
 """Knowledge of the company and of teams that comes about by itself (docs/memory.md).
 
 What a person says about the organisation waits as a candidate, unseen by anybody, until
-enough different persons said the same. Then the model writes one sentence that holds only
-what all of them said, and it goes to the editors, or counts at once where the installation
-wants that. Who said it is forgotten in the same step.
+enough different persons said the same. Once a night the model then writes one sentence that
+holds only what all of them said, and it goes to the editors, or counts where the installation
+wants that. Who said it is forgotten in the same step. All that is due is handed on in one run:
+neither the list of a person nor the calls of the model tell who spoke last.
 
 It reads the message the gateway hands in for learning anyway, and only while the person
 lets it learn there. No conversation is stored for it.
@@ -16,6 +17,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 from papaia_memory.audit import audit_row
@@ -82,10 +84,12 @@ class Gather:
     def wanted(self, own: str) -> bool:
         return says_something(own) and any(m != "off" for m in modes(self._settings()).values())
 
-    def take_up(self, sub: str, teams: list[str], own: str,
+    def take_up(self, sub: str, belongs: list[str], own: str,
                 allowed: Callable[[Any], bool]) -> None:
-        """`teams`: hers, the outermost first. `allowed` asks inside a transaction of the
+        """`belongs`: her teams, the outermost first, also where teams have no memory: what
+        only one team says is not the company's. `allowed` asks inside a transaction of the
         person whether she still lets it; her answer counts until that transaction ends."""
+        teams = belongs if self._settings().teams else []
         if not self.wanted(own):
             return
         with self._people.person(sub, teams=teams) as cur:
@@ -94,7 +98,7 @@ class Gather:
         # The models are asked outside of any transaction.
         for said in self._judge.about_us(own):
             mode, text = modes(self._settings())[said.level], clean(said.text)
-            if mode == "off" or said.person or said.risky \
+            if mode == "off" or said.person or said.risky or said.heard \
                     or not acceptable(text) or len(text) > 500 \
                     or (said.level == "team" and not teams) \
                     or self._judge.category(text) != "ok":
@@ -102,26 +106,22 @@ class Gather:
             known = self._known(sub, teams, text)
             relation, place = self._judge.compare(text, [line for line, _ in known])
             other = known[place][1] if place is not None else None
-            if relation == "same" and (other is None or other["handed_on"]):
-                continue  # an entry, or handed on before: nothing to take up
+            if relation == "same" and other is None:
+                continue  # an entry she can read
             met = other["id"] if other else None
             try:
                 with self._people.person(sub, teams=teams) as cur:
                     if not allowed(cur):
                         return
-                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                                "AS id",
+                    cur.execute("SELECT memory.gather_note(%s, %s, %s, %s, %s, %s, %s::text[], "
+                                "%s, %s, %s)",
                                 (met if relation == "same" else None,
                                  met if relation == "contradicts" else None, said.level,
-                                 said.kind, text, relation == "contradicts",
+                                 said.kind, text, relation == "contradicts", belongs,
                                  marks(own, self._key, 1), marks(own, self._key, 4),
                                  marks(own, self._key, 10)))
-                    candidate = cur.fetchone()["id"]
             except Rejected:
                 continue
-            if candidate is None:
-                continue
-            self._hand_on(candidate, sub, teams)
 
     def _known(self, sub: str, teams: list[str],
                text: str) -> list[tuple[str, dict[str, Any] | None]]:
@@ -152,13 +152,35 @@ class Gather:
                 return text, [s["id"] for s in some], careful
         return "", [], True
 
-    def _hand_on(self, candidate: Any, sub: str, teams: list[str]) -> None:
+    def night(self, day: date) -> bool:
+        """The run of this day: whether there was one. A model that does not answer leaves it
+        undone, and the next round tries again."""
+        with self._gatherers.nobody() as cur:
+            cur.execute("SELECT memory.gather_due(%s) AS due", (day,))
+            if not cur.fetchone()["due"]:
+                return False
+        self.hand_on()
+        with self._gatherers.nobody() as cur:
+            cur.execute("SELECT memory.gather_done(%s)", (day,))
+        return True
+
+    def hand_on(self) -> None:
+        """Hands on everything enough persons said."""
+        with self._gatherers.nobody() as cur:
+            cur.execute("SELECT memory.gather_waiting() AS id")
+            waiting = [r["id"] for r in cur.fetchall()]
+        for candidate in waiting:
+            self._hand_on(candidate)
+
+    def _hand_on(self, candidate: Any) -> None:
         settings = self._settings()
-        rules = (settings.gather_min_company, settings.gather_min_team,
+        on = modes(settings)
+        rules = (settings.gather_min_company if on["company"] != "off" else None,
+                 settings.gather_min_team if on["team"] != "off" else None,
                  settings.gather_consent == "opt_out")
         with self._gatherers.nobody() as cur:
-            cur.execute("SELECT memory.gather_ready(%s, %s, %s, %s, %s) AS found",
-                        (candidate, teams, *rules))
+            cur.execute("SELECT memory.gather_ready(%s, %s, %s, %s) AS found",
+                        (candidate, *rules))
             ready = cur.fetchone()["found"]
         if ready is None:
             return
@@ -166,9 +188,8 @@ class Gather:
         if not text:
             return
         # The entries may have changed while it waited, and the sentence is a new one.
-        with self._people.person(sub, teams=teams) as cur:
-            cur.execute("SELECT text FROM memory.shared_entry WHERE NOT withdrawn "
-                        "ORDER BY created_at, entry_id")
+        with self._gatherers.nobody() as cur:
+            cur.execute("SELECT memory.gather_entries(%s) AS text", (ready["team"],))
             entries = [str(r["text"]) for r in cur.fetchall()]
         entries = [entries[i] for i in closest(text, entries)]
         relation, _ = self._judge.compare(text, entries)
@@ -178,11 +199,12 @@ class Gather:
         try:
             with self._gatherers.nobody() as cur:
                 cur.execute(
-                    "SELECT memory.gather_hand_on(%s, %s::uuid[], %s, %s, %s, %s, %s, %s)",
+                    "SELECT memory.gather_hand_on(%s, %s::uuid[], %s, %s, %s, %s, %s, %s, %s)",
                     (candidate, used, ready["team"], *rules, text,
-                     mode == "auto" and relation == "new" and not careful))
+                     mode == "auto" and relation == "new" and not careful,
+                     relation == "contradicts"))
         except Rejected:
-            return  # the editors have enough to do; it waits until somebody says it again
+            return  # the editors have enough to do; it waits for another night
 
     # ── Now and then ──────────────────────────────────────────────────────
 
