@@ -74,6 +74,7 @@
 # request and without a wait.
 
 import asyncio
+import base64
 import bisect
 import calendar
 import copy
@@ -575,11 +576,12 @@ papaia_class_guard = _ClassGuard()
 
 MEMORY_URL_ENV = "PAPAIA_MEMORY_URL"
 MEMORY_KEY_FILE = "/run/papaia-memory/gateway-key"
-# What the chat proves itself with, next to the key above. The chat hands the token of the
+# What a module proves itself with, next to the key above. The chat hands the token of the
 # person to its tool servers too, and some of them hold a key of this gateway: the token
-# counts only together with this value, which no tool server receives.
-CHAT_KEY_FILE = "chat-key"
-CHAT_KEY_HEADER = "x-papaia-chat-key"
+# counts only together with this value, which no tool server receives. Each module has a key of
+# its own, and the token has to be one of its own client: module -> (key file, client).
+MODULES = {"chat": ("chat-key", "librechat"), "work": ("work-key", "papaia-work")}
+MODULE_KEY_HEADER = "x-papaia-module-key"
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _TOKEN_MAX = 8192
 PERSON_TOKEN_HEADER = "x-papaia-person-token"
@@ -717,21 +719,39 @@ _WORD_RE = re.compile(r"[^\W_]{4,}|\d{2,}")
 _SENTENCE_RE = re.compile(r"[^.!?\n]*(?:[.!?]+(?=\s|$)|\n|$)")
 
 
+def token_client(token):
+    """The client a token names, unchecked; None when it names none."""
+    try:
+        body = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        return claims.get("azp")
+    except (IndexError, ValueError, AttributeError):
+        return None
+
+
 def _flat(name):
     return re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))
 
 
-def tool_class(name, table):
+def _server_of(name, module, servers):
+    """The class of the server a tool belongs to, by the names the module gives its tools:
+    `<tool>_mcp_<server>` in the chat, `<server>__<tool>` in the workplace."""
+    if module == "work":
+        server = name.split("__", 1)[0] if "__" in name else None
+    else:
+        server = _flat(name.rsplit(_MCP, 1)[1]) if _MCP in name else None
+    return {_flat(k): v for k, v in servers.items()}.get(server)
+
+
+def tool_class(name, table, module="chat"):
     """The class of what a tool may be told. Unknown tools may be told public things only."""
+    table = table.get("modules", {}).get(module) if isinstance(table, dict) else None
     if not isinstance(name, str) or not isinstance(table, dict):
         return OUTSIDE
     tools, servers = table.get("tools"), table.get("servers")
-    if _MCP in name:
-        server = _flat(name.rsplit(_MCP, 1)[1])
-        found = {_flat(k): v for k, v in servers.items()}.get(server) \
-            if isinstance(servers, dict) else None
-    else:
-        found = tools.get(name) if isinstance(tools, dict) else None
+    found = tools.get(name) if isinstance(tools, dict) else None
+    if found is None and isinstance(servers, dict):
+        found = _server_of(name, module, servers)
     return found if isinstance(found, str) and found in _RANK else OUTSIDE
 
 
@@ -987,16 +1007,21 @@ class _PersonMemory(CustomLogger):
             return None
         return min((routes[model] for model in models), key=_RANK.__getitem__)
 
-    def _chat(self, proof):
-        """Whether the chat sent this request. Without its key file the profile is off."""
-        try:
-            with open(os.path.join(os.path.dirname(self._key_file), CHAT_KEY_FILE),
-                      encoding="ascii") as fh:
-                key = fh.read(256).strip()
-        except (OSError, ValueError):
-            return False
-        return len(key) >= 32 and os.path.exists(self._key_file) \
-            and hmac.compare_digest(proof.encode(), key.encode())
+    def _module(self, proof, token):
+        """The module that sent this request, or None. Without the key files the profile is
+        off. papaia-memory checks the token; here its client only has to be the module's."""
+        if not os.path.exists(self._key_file):
+            return None
+        for module, (name, client) in MODULES.items():
+            try:
+                with open(os.path.join(os.path.dirname(self._key_file), name),
+                          encoding="ascii") as fh:
+                    key = fh.read(256).strip()
+            except (OSError, ValueError):
+                continue
+            if len(key) >= 32 and hmac.compare_digest(proof.encode(), key.encode()):
+                return module if token_client(token) == client else None
+        return None
 
     async def _post(self, path, token, body, timeout):
         import httpx
@@ -1061,8 +1086,8 @@ class _PersonMemory(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         token, proof, conversation = (
             sent_header(data, name)
-            for name in (PERSON_TOKEN_HEADER, CHAT_KEY_HEADER, CONVERSATION_HEADER))
-        for name in (PERSON_TOKEN_HEADER, CHAT_KEY_HEADER, CONVERSATION_HEADER):
+            for name in (PERSON_TOKEN_HEADER, MODULE_KEY_HEADER, CONVERSATION_HEADER))
+        for name in (PERSON_TOKEN_HEADER, MODULE_KEY_HEADER, CONVERSATION_HEADER):
             take_header(data, name)
         if isinstance(data.get("metadata"), dict):
             data["metadata"].pop(_HELD_KEY, None)  # only a number of ours counts
@@ -1070,7 +1095,10 @@ class _PersonMemory(CustomLogger):
         if not self._url or not token or not isinstance(messages, list) \
                 or call_type not in MEMORY_CALLS:
             return data
-        if len(token) > _TOKEN_MAX or not _TOKEN_RE.fullmatch(token) or not self._chat(proof):
+        if len(token) > _TOKEN_MAX or not _TOKEN_RE.fullmatch(token):
+            return data
+        module = self._module(proof, token)
+        if module is None:
             return data
         if self._clock() < self._quiet_until:
             return data
@@ -1079,7 +1107,8 @@ class _PersonMemory(CustomLogger):
             own_way = any(data.get(name) for name in ROUTING_FIELDS)
             route_class = None if own_way else self.lowest_class(data.get("model"))
             block = await self._ask(token, route_class) if route_class else ""
-            told, classes = await self._told(token, data, route_class) if block else ({}, {})
+            told, classes = await self._told(
+                token, module, data, route_class) if block else ({}, {})
             learn = self._may_learn(route_class)
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
             if _away(error):  # a fault of this one request pauses nobody else
@@ -1105,12 +1134,12 @@ class _PersonMemory(CustomLogger):
             return {}
         return table if isinstance(table, dict) and table.get("format") == TOOLS_FORMAT else {}
 
-    async def _told(self, token, data, route_class):
+    async def _told(self, token, module, data, route_class):
         """What the tools of the request may be told: class -> block, and the class of each
         tool. Empty without tools."""
         names = offered_tools(data)
         table = self._table() if names else {}
-        classes = {n: min(route_class, tool_class(n, table), key=_RANK.__getitem__)
+        classes = {n: min(route_class, tool_class(n, table, module), key=_RANK.__getitem__)
                    for n in names}
         if not classes:
             return {}, {}

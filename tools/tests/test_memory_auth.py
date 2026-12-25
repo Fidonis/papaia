@@ -59,6 +59,9 @@ def test_the_two_callers_are_told_apart(realm, tokens):
     assert (request.person.sub, request.module, request.expired) == ("anna-0001", "chat", False)
     work = tokens.context("Bearer " + realm.chat(now=NOW, azp="papaia-work"), GATEWAY)
     assert work.module == "work"
+    with pytest.raises(Unauthenticated):  # its sign-in token, whatever it opens
+        tokens.context("Bearer " + realm.chat(now=NOW, azp="papaia-work", aud=[
+            "account", "papaia-memory"]), GATEWAY)
     # The token of the chat, which every tool server receives, never opens Mein Bereich.
     with pytest.raises(Unauthenticated):
         tokens.me("Bearer " + realm.chat(now=NOW))

@@ -4,6 +4,7 @@ person's token leaves the request, and only entries every reachable model may se
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import http.server
 import importlib.util
@@ -18,10 +19,18 @@ import pytest
 import yaml
 
 HOOKS = Path(__file__).resolve().parents[2] / "src" / "ai" / "litellm" / "papaia_hooks.py"
-TOKEN = "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"
+
+
+def token_of(client: str) -> str:
+    """A token as the hook looks at it: only its client is read, papaia-memory checks it."""
+    parts = (json.dumps({"alg": "none"}), json.dumps({"azp": client}), "signature")
+    return ".".join(base64.urlsafe_b64encode(p.encode()).decode().rstrip("=") for p in parts)
+
+
+TOKEN = token_of("librechat")
 HEADER = "x-papaia-person-token"
-CHAT = "x-papaia-chat-key"
-CHAT_KEY = "c" * 64
+CHAT = "x-papaia-module-key"
+CHAT_KEY, WORK_KEY = "c" * 64, "w" * 64
 
 
 @pytest.fixture
@@ -540,8 +549,10 @@ def tool(name):
 def guarded(memory, tmp_path):
     """The hook with a router that writes down what it is asked and gives `.answers`."""
     (tmp_path / "tools.json").write_text(json.dumps({
-        "format": "papaia.memory-tools/1", "tools": {"file_search": "professional_secret"},
-        "servers": {"wiki": "internal", "r a g": "professional_secret"}}))
+        "format": "papaia.memory-tools/1", "modules": {
+            "chat": {"tools": {"file_search": "professional_secret"},
+                     "servers": {"wiki": "internal", "r a g": "professional_secret"}},
+            "work": {"tools": {}, "servers": {"mcp-qdrant": "professional_secret"}}}}))
 
     async def ask(token, route_class):
         return BLOCKS[route_class]
@@ -836,3 +847,47 @@ def test_an_answer_without_memory_keeps_its_pictures(guarded):
         return first.choices[0].message.content
 
     assert asyncio.run(go()) == "![x](https://a.example/x.png)"
+
+
+# ── The workplace beside the chat ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("key", "client", "opens"), [
+    (CHAT_KEY, "librechat", True), (WORK_KEY, "papaia-work", True),
+    (CHAT_KEY, "papaia-work", False), (WORK_KEY, "librechat", False),
+    (WORK_KEY, "papaia-me", False), ("x" * 64, "papaia-work", False), ("", "librechat", False)])
+def test_each_module_proves_itself_with_its_own_key_and_token(memory, tmp_path, key, client,
+                                                               opens):
+    (tmp_path / "work-key").write_text(WORK_KEY)
+    data = request(token_of(client))
+    data["proxy_server_request"]["headers"][CHAT] = key
+    data["metadata"] = {}
+    run(memory, data)
+    assert bool(memory.asked) is opens
+    assert WORK_KEY not in text_of(data) and CHAT_KEY not in text_of(data)
+
+
+@pytest.mark.parametrize("token", ["a.b.c", "a.!!!.c", "a." + "e30" + ".c", "a.W10.c", "a.MQ.c"])
+def test_a_token_that_names_no_client_opens_nothing(memory, token):
+    run(memory, request(token))
+    assert memory.asked == []
+
+
+def test_a_key_that_is_replaced_leaves_the_other_module_alone(memory, tmp_path):
+    (tmp_path / "work-key").write_text("n" * 64)
+    run(memory, request())
+    assert len(memory.asked) == 1
+
+
+@pytest.mark.parametrize(("module", "name", "found"), [
+    ("chat", "search_mcp_mcp-qdrant", "internal"), ("work", "mcp-qdrant__search", "personal"),
+    # The way the other module names its tools says nothing here.
+    ("work", "search_mcp_mcp-qdrant", "public"), ("chat", "mcp-qdrant__search", "public"),
+    ("work", "mcp-qdrant-2__search", "public"), ("work", "mcp-qdrant", "public"),
+    ("work", "__search", "public"), ("work", "file_search", "public"), ("work", None, "public"),
+    ("other", "mcp-qdrant__search", "public")])
+def test_a_tool_is_known_by_the_names_its_module_uses(hooks, module, name, found):
+    table = {"modules": {
+        "chat": {"tools": {"file_search": "personal"}, "servers": {"mcp-qdrant": "internal"}},
+        "work": {"tools": {}, "servers": {"mcp-qdrant": "personal"}}}}
+    assert hooks.tool_class(name, table, module) == found
