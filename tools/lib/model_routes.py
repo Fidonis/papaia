@@ -9,6 +9,10 @@ schema `platform-services.v1`, `$defs.DataClass`; this module keeps no list of i
 * otherwise `PAPAIA_MODEL_MAX_CLASS` of the root `.env`, for every alias;
 * otherwise `internal`, so a route the operator decided nothing about stays low.
 
+A route to one of the speech engines of the profile voice (LOCAL_SPEECH_ENGINES) is the
+exception: they run inside the stack, so without a value of its own it takes the highest
+class, whatever `PAPAIA_MODEL_MAX_CLASS` says.
+
 A value outside the scale (another spelling, empty, surrounding text) stops the render with
 the model and the value; it never falls back to the default. A value written by a layer
 below the overlay (repo base, profile or add-on fragment) is dropped and reported, so an
@@ -59,6 +63,11 @@ TEST_BACKEND_CEILING = "internal"
 # A route over plain http carries its requests unencrypted through the LAN (ADR 0031,
 # amendment 3).
 PLAIN_HTTP_CEILING = "internal"
+# The speech engines of the profile voice (src/ai/voice), which run inside the stack: a route
+# to one of them takes every class unless its entry names one, whatever
+# PAPAIA_MODEL_MAX_CLASS says for the other routes, so dictated text and answers of the
+# workplace reach them (ADR 0031, amendment 5).
+LOCAL_SPEECH_ENGINES = frozenset({"http://speaches:8000/v1", "http://chatterbox:8004/v1"})
 # The smallest context of a shipped model, for a route that names none.
 DEFAULT_CONTEXT = 4096
 MAX_CONTEXT = 16_777_216
@@ -67,6 +76,8 @@ MAX_CONTEXT = 16_777_216
 # `models.needs[].alias`). No `*`: a wildcard route would reach any model of a provider.
 # src/ai/litellm/papaia_hooks.py carries the same pattern.
 ALIAS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+# Names LiteLLM reserves (its `SpecialModelNames`): they are not model names.
+RESERVED_ALIASES = frozenset({"all-proxy-models", "all-team-models", "no-default-models"})
 # The model names the catalog lists. A reader of kit 0.4.0 or older refuses the whole
 # catalog when it meets a model name without the prefix, so the core lists only the
 # prefixed names until every module of a suite reads the catalog with a kit that takes any
@@ -133,6 +144,16 @@ def shown(value: object) -> str:
     """A value for a message: its repr, cut short."""
     text = repr(value)
     return text if len(text) <= 48 else text[:45] + "..."
+
+
+def is_model_name(value: object) -> bool:
+    """Whether `value` can stand on a module key as a model: it has the form of ALIAS_RE
+    and is none of RESERVED_ALIASES."""
+    return (
+        isinstance(value, str)
+        and ALIAS_RE.fullmatch(value) is not None
+        and value not in RESERVED_ALIASES
+    )
 
 
 def check_class(value: object, where: str) -> str:
@@ -292,8 +313,11 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         name = entry["model_name"]
         info = _info(entry)
         where = f"model '{name}': model_info"
+        params = entry.get("litellm_params")
         if CLASS_KEY in info:
             value = check_class(info[CLASS_KEY], f"{where}.{CLASS_KEY}")
+        elif isinstance(params, dict) and params.get("api_base") in LOCAL_SPEECH_ENGINES:
+            value = scale()[-1]
         else:
             value = default
         if FEATURES_KEY in info:
@@ -542,7 +566,7 @@ def rerank_aliases(config: object) -> list[str]:
     found: set[str] = set()
     for entry in _entries(config):
         name = entry["model_name"]
-        if ALIAS_RE.fullmatch(name) and _info(entry).get("mode") == RERANK_MODE:
+        if is_model_name(name) and _info(entry).get("mode") == RERANK_MODE:
             found.add(name)
     return sorted(found)
 
@@ -555,7 +579,7 @@ def embedding_aliases(config: object) -> list[str]:
     found: set[str] = set()
     for entry in _entries(config):
         name = entry["model_name"]
-        if ALIAS_RE.fullmatch(name) and "embeddings" in _entry_features(name, _info(entry)):
+        if is_model_name(name) and "embeddings" in _entry_features(name, _info(entry)):
             found.add(name)
     return sorted(found)
 

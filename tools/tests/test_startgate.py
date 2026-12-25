@@ -389,6 +389,22 @@ def test_a_module_behind_the_journal_is_replayed_and_a_failed_one_stays_closed(s
     assert gate.status()["status"] == "open"
 
 
+def test_the_memory_is_counted_and_never_waited_for(stack, tmp_path):
+    """papaia-memory applies its journal itself before it serves."""
+    _running(stack, PERSON)
+    copy = _snapshot(stack, tmp_path)
+    _module_journal(stack.target, "papaia-memory", 4)
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    assert _epoch(stack)["seq"]["papaia-memory"] == 4
+    _roll_back(stack, copy, _keycloak_copy(stack.keycloak))
+    modules = FakeModules()
+    gate = _gate(stack, modules=modules)
+    stack.service.start()
+    assert modules.calls == [] and gate.status()["status"] == "open"
+    assert _epoch(stack)["seq"]["papaia-memory"] == 4
+
+
 def _module_journal(target: Path, module: str, upto: int) -> None:
     lines = [
         json.dumps(

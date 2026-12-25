@@ -70,6 +70,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0049](./0049-confirm-and-record-the-names-an-add-on-brings-outside-the-platform-register.md) | Confirm and record the names an add-on brings outside the platform register | Proposed | 2026-12-22 |
 | [0050](./0050-extract-document-text-for-the-workplace-with-tika-behind-a-gate.md) | Extract document text for the workplace with Apache Tika behind a gate | Proposed | 2026-12-23 |
 | [0051](./0051-offer-web-search-to-persons-through-a-server-of-the-core.md) | Offer web search to persons through a server of the core | Proposed | 2026-12-23 |
+| [0052](./0052-keep-the-memory-of-persons-and-the-company-in-a-core-service.md) | Keep the memory of persons and the company in a core service and add it at the gateway | Proposed | 2026-12-23 |
 
 ## Reserved numbers
 

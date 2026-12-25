@@ -110,3 +110,27 @@ images:
     services: [papaia-docker-gate]
     license: MIT
     license_class: P
+  - name: ghcr.io/fidonis/papaia-memory
+    dockerfile: src/infra/memory/Dockerfile
+    inputs:
+      - src/infra/memory/Dockerfile
+      - src/infra/memory/requirements.txt
+      - src/infra/memory/papaia_memory/__init__.py
+      - src/infra/memory/papaia_memory/__main__.py
+      - src/infra/memory/papaia_memory/auth.py
+      - src/infra/memory/papaia_memory/context.py
+      - src/infra/memory/papaia_memory/delivery.py
+      - src/infra/memory/papaia_memory/journal.py
+      - src/infra/memory/papaia_memory/judge.py
+      - src/infra/memory/papaia_memory/service.py
+      - src/infra/memory/papaia_memory/settings.py
+      - src/infra/memory/papaia_memory/shared.py
+      - src/infra/memory/papaia_memory/store.py
+      - src/infra/memory/papaia_memory/teams.py
+      - src/infra/memory/papaia_memory/text.py
+      - src/infra/memory/papaia_memory/schema.sql
+      - src/infra/memory/papaia_memory/journal.sql
+      - src/infra/memory/THIRD_PARTY_LICENSES.md
+    services: [papaia-memory, papaia-memory-schema]
+    license: MIT
+    license_class: P

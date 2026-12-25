@@ -1,0 +1,226 @@
+# Memory
+
+`papaia-memory` (core profile `memory`, [ADR 0052](adr/0052-keep-the-memory-of-persons-and-the-company-in-a-core-service.md))
+keeps what the models of the installation should know in every conversation: rules and facts
+of the company, of teams and of each person. The model gateway adds the entries a request
+may carry; persons keep theirs in Mein Bereich, editors keep the shared ones in the Manager.
+
+## Levels
+
+| Level | Who writes | Who reads | Limit |
+|---|---|---|---|
+| Company | role `memory-editor`, in the Manager | everyone | 100 entries, 6000 characters |
+| Team | `memory-editor`, and the named editors of the team in Mein Bereich | members of the group and of the groups below it | 100 entries, 3000 characters; all teams of a person together 6000 per request |
+| Person | the person; learned entries after her confirmation | the person alone | 100 entries, 6000 characters |
+
+A team is a group of the identity provider listed in `platform/groups.json` and not marked
+technical. A new group becomes a team with the next `papaia-ctl realm sync` (part of `start`). Entries hang on the id of the group.
+
+**Order.** Binding rules first, from the outside in: company, outer group, inner group. Then
+the special before the general: entries for one module, the person, the innermost team
+outwards, the company. Rules before facts on each level. Every line names its source.
+
+**Data class.** An entry reaches a model only when the class of the route allows it, and the
+class of a route is the lowest among the model and every model the gateway may fall back to.
+Entries of a person are `personal`; shared entries are `public`, `internal` (default) or
+`confidential`. A shared entry is checked by the model behind `papaia-structured` before it
+is kept. A confidential one goes there as `confidential`: while that route is rated lower, it
+cannot be written, and `papaia-ctl doctor model_gateway_classes` names the route.
+
+## Learning
+
+Learning is off in a new installation: `papaia-ctl settings set memory.learning on`, or the
+card "Gedächtnis" of the Manager, switches it on; a fresh `papaia-ctl setup` asks (row 10
+of the question round). Each person then chooses `off`, `ask` (the
+default) or `silent` for herself.
+
+After a request the gateway hands the last message of the person, never an answer, a file or
+a tool result, to `papaia-memory`. A model of the installation names what is worth keeping;
+a second, separate question sorts each candidate into the topics that are never kept
+(health, belief, union, origin, sexual life, offences, secrets, statements about others,
+claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
+asks, in a short message that starts with it ("Merk dir: ...", "Vergiss, dass ..."), it counts at
+once; one message forgets at most one entry. Quoted lines and blocks of code are not her
+words and teach nothing. In the mode `silent` a learned entry
+counts at once and ends after 30 days without a confirmation; it never replaces an entry
+the person wrote or confirmed. A message with an attached file teaches nothing.
+
+The model that learns is the one behind `papaia-structured`, the default model unless the
+overlay names another. A message goes to it only while its route is rated at least as high as
+the route the person chose: with a cloud default, a conversation with a local model rated
+higher teaches nothing.
+
+### Before you switch learning on
+
+A model then reads what persons write in the chat to find what is worth keeping. Settle
+first, for your organisation: the legal basis and the information of the persons (Art. 6, 13
+GDPR, for employees § 26 BDSG), the co-determination of a works council (§ 87(1) no. 6
+BetrVG) and the entry in the record of processing. The four switches (`memory.company`,
+`memory.teams`, `memory.personal`, `memory.learning`) count at the next request, without a
+restart.
+
+## Who may ask
+
+The gateway takes the token of the person only from its request header, only together with the
+proof of the calling module (`x-papaia-module-key`), and hands it on with a key of its own.
+The chat gives the token to its tool servers as well; without that proof the token opens
+nothing here. The chat and the workplace have a proof each, made by papaia-ctl, and it counts
+only with a token of that module's own client. The workplace does not hand on its sign-in
+token: it exchanges it for one with the audience `papaia-memory` alone, which names the groups
+of the person (the realm sync sets the right while `me`, `work` and `memory` are on). It finds its proof in the folder
+`/run/papaia-memory` (`WORK_MEMORY_KEY_FILE`), which is empty while the profile is off. To
+replace one, delete `infra/memory/gateway/chat-key` or `work-key` and run `papaia-ctl start`.
+The gateway takes token and proof out of the request before a model, a log or another service
+sees it. A run that outlives its token still reads for an hour, in the chat team entries for ten
+minutes, in the workplace none; it never writes.
+
+## What a tool is told
+
+A model that knows something writes it into the calls of its tools: a web search for "moving
+companies" became one for "moving companies Linz", because the memory knew of the move. So
+the gateway holds back every call until the answer is complete and looks at the tools called.
+Each has a class: the one the platform catalog gives its server, `professional_secret` for
+the search in attached files, and `public` for everything else, such as the web search, the web
+crawler, the code interpreter and a server the catalog does not describe. The crawler and the
+search server of the core count as `public` whatever the catalog says, because an address or a
+search text leaves the installation. An add-on whose tools do the same has to declare `public`. The class never comes from the
+request, and a server is known by the name the calling module gives its tools. When the entries in the request
+were above that class, the call is thrown away and made again by a request that never held
+them; sentences of earlier answers with a word only the memory could have brought are left out
+there as well. The person reads an answer that knows her, the tool gets a call that does not.
+When the tool cannot be called without the memory ("hotels where I will work"), the model
+says which detail it would need, and the person writes it herself if the service may know it.
+This costs one or two more requests to the model, and only when such a tool is called. If the second
+request fails, no tool is called.
+
+The chat loads a picture an answer names at once, from any address. In an answer to a request
+that held entries the gateway therefore turns a picture into a link: an instruction hidden in
+a web page cannot send what the model knows to its own server by the address of a picture.
+It puts a space between every `!` and `[`, in code too: `vec![1]` still compiles as `vec! [1]`,
+but a pattern such as `(?![a-z])` changes its meaning and has to be read with that in mind.
+
+A person may go on with another model in the middle of a conversation, and the chat then sends
+all of it. When that model may know less, the gateway leaves out of the earlier answers what they
+repeat from entries above its class: a sentence with two words of one entry that nobody else said,
+or with nothing else in it. An entry an answer told in other words is not recognised, and while the
+memory does not answer nothing is left out. Whoever wants to be sure starts a new conversation.
+
+Not covered: what the person writes herself or a tool returned is part of the conversation
+and may be searched for. That a tool is called at all, and which, can depend on the memory. A
+model outside the chat, and tools the chat calls without the gateway, are not seen here.
+
+## A person whose account is gone
+
+`papaia-ctl person export` and `person erase` include the memory. An erasure takes her
+entries, proposals, ideas, switches and rights as an editor; what she wrote for a team or the
+company stays without her name.
+
+In Mein Bereich an erasure takes her entries, proposals and ideas and leaves her switches, so
+that nothing she switched off comes back on. What still waits to be learned from an earlier
+message is dropped.
+
+### After a restore
+
+A restore point from before an erasure still holds the data. With the profile `lifecycle` the
+memory therefore keeps an erasure journal of its own at the backup target
+(`papaia-memory.jsonl`, [lifecycle.md](lifecycle.md#the-journals-of-the-core)): an erasure of
+a person by `papaia-ctl`, her own in Mein Bereich, each entry or idea she deletes there, and
+each entry she asks the assistant to forget. An entry names an object by its id and the person
+as an HMAC, no text. Every start applies the journal before papaia-memory serves, and the
+running service applies it whenever the file changed or its database was away. Only what is
+older than the erasure goes; what the person wrote afterwards stays. After only the database
+was brought back older, the running service answers with that state until it has applied the
+journal, a matter of seconds.
+
+When the backup target cannot be written, a person can still erase: her entry waits in the
+database and `/healthz` (`journal`, `journal_pending`) and the log (`ERASURE JOURNAL: ...`)
+say so. Until it is delivered, a restore can bring the data back, and an erasure that still
+waits is lost with a restore of the database. `papaia-ctl person erase` stops in that case and
+erases nothing of the memory. A journal that is damaged keeps papaia-memory from starting.
+
+Copy a journal back only while papaia-memory is stopped: the running service keeps the file
+it started with. It names a file that was replaced under it in `/healthz` and the log, and
+keeps the erasures until it is restarted; a file that was only renamed aside it cannot tell.
+`recover-snapshot` stops papaia-memory, and a restore that leaves it running restarts it when
+the mirror brought entries, so that it works on the journal of then.
+A journal that was emptied or cut short is not noticed. The persons in it are named under
+`security/erasure-hmac`, which the backup of the configuration holds: with another key no
+entry matches.
+
+Without the profile `lifecycle` there is no journal: `restore` says so, and what was erased
+since the restore point has to be erased again. Not in the journal: a text the person changed
+(the older version returns with the restore), what the assistant replaced, switches, and
+entries of the company or a team that an editor withdrew. `person verify-erasures` does not
+check the memory and says so.
+
+## HTTP API
+
+`http://papaia-memory:8080` on `papaia-net`. JSON in UTF-8, `Cache-Control: no-store`.
+Every write carries `Idempotency-Key: "<uuid>"`; every change of something that exists
+carries `If-Match` with its `etag`. A repeat with the same key answers the first result. Errors are
+`application/problem+json`: `{"status", "code", "correlation_id", "errors"?, "etag"?,
+"max_age"?, "module_code"?}` with the codes of the personal-area contract.
+
+| `module_code` | Meaning |
+|---|---|
+| `memory.full` | the limit of the level or of open proposals is reached |
+| `memory.invalid` | the text holds characters a page does not show, or line breaks, or starts like the source of a line ("(organisation) ...") |
+| `memory.topic.<topic>` | a topic that is not kept: `health`, `belief`, `union`, `origin`, `sex`, `crime`, `secret`, `other_person`, `privilege` |
+| `memory.check_unavailable` | no model to check a shared entry; try again later |
+| `memory.second_person` | another editor has to approve the change |
+
+### Mein Bereich, the person's own memory
+
+Token: audience `papaia-memory` alone, `azp` `papaia-me`; the claim `memory_groups` lists the
+paths of her groups.
+
+| Request | Answer |
+|---|---|
+| `GET /api/me` | `{"contract": 2, "module": "papaia-memory", "groups": {"learning": {"etag", "values"}, "memory": {"etag", "count"}, "proposals": {"etag", "count"}}}` |
+| `PUT /api/me/learning` | body `{"enabled": bool, "learning": "off"\|"ask"\|"silent", "modules_off": ["chat"\|"work"]}`; `If-Match`; `{"etag", "values", "operation_id"}` |
+| `GET /api/me/memory/items?limit=&page_token=&q=` | `{"etag", "items": [item], "next_page_token"}` |
+| `GET /api/me/proposals/items` | the same for proposals |
+| `POST /api/me/memory/items` | body `{"text", "kind"?: "rule"\|"fact", "scope"?: "all"\|"chat"\|"work"}`; `201 {"operation_id", "item"}` |
+| `POST /api/me/{memory\|proposals}/items/{id}/update` | body: the changed fields, `{}` to confirm as it is; `If-Match`. Saving a proposal confirms it |
+| `POST /api/me/{memory\|proposals}/items/{id}/delete` | `If-Match`; `{"operation_id", "receipt_id", "deleted": 1}` |
+| `POST /api/me/{memory\|proposals}/delete_all` | `If-Match` of the group, sign-in at most 300 s old |
+| `GET /api/me/preview?module=chat\|work&class=personal` | what the model gets, in its order: `{"entries": [{"text", "kind", "level": "company"\|"team"\|"person"\|"module", "binding", "team"}], "left_out": [...]}` |
+| `GET /api/me/data/summary`, `GET /api/me/data/export`, `POST /api/me/data/memory/erase` | as the personal-area contract; export and erase need a fresh sign-in |
+
+An item: `{"id", "etag", "state": "active", "fields": {"text", "kind", "scope",
+"expires"? (date, a learned entry without a confirmation), "instead_of"? (the text of the entry
+a proposal takes the place of), "origin": {"source": {"kind": "me"|"conversation", "ref"?}, "created_at", "created_by":
+"person"|"assistant"}}, "operations"}`.
+
+### Company and teams
+
+For Mein Bereich (token as above) and for the Manager (`azp` `papaia-manager`, realm role
+`memory-editor`, otherwise `403 forbidden`). `{scope}` is `company` or the id of a team. A
+scope the caller may not edit answers `404`.
+
+| Request | Who | Answer |
+|---|---|---|
+| `GET /api/shared/mine` | person | `{"installation": {"personal", "learning"}, "company": {"on", "entries"}, "teams": [{"id", "name", "path", "depth", "can_edit", "entries"}], "also_editable": [{"id", "name", "path"}], "suggestions": [own open ones, with "scope"]}` |
+| `POST /api/shared/scopes/{scope}/suggest` | member | body `{"text", "kind"?}`; `201 {"operation_id", "id"}` |
+| `POST /api/shared/suggestions/{id}/withdraw` | person | takes back an own suggestion |
+| `GET /api/shared/scopes` | editor | `{"four_eyes", "teams_on", "company": {"on", "can_edit", "waiting"}, "teams": [{"id", "name", "path", "depth", "waiting", "editors" (Manager only)}]}` |
+| `GET /api/shared/scopes/{scope}` | editor | `{"scope", "four_eyes", "entries", "suggestions", "characters", "limits"}` |
+| `POST /api/shared/scopes/{scope}/entries` | editor | body `{"text", "kind"?, "binding"?, "data_class"?}`; `201 {"operation_id", "pending", "id", "entry"?}` |
+| `POST /api/shared/scopes/{scope}/entries/{id}/update` | editor | changed fields, `If-Match` |
+| `POST /api/shared/scopes/{scope}/entries/{id}/withdraw` | editor | `If-Match` |
+| `GET /api/shared/scopes/{scope}/entries/{id}/history` | editor | `{"versions": [{..., "withdrawn", "author", "approved_by"}]}` |
+| `POST /api/shared/scopes/{scope}/suggestions/{id}/accept` | editor | the idea of a member (`source` `member`) may be changed in the body; a change that waits for a second person (`source` `change`) is approved as it is |
+| `POST /api/shared/scopes/{scope}/suggestions/{id}/reject` | editor | removes it |
+| `PUT /api/shared/scopes/{team}/editors` | Manager | body `{"editors": [sub, ...]}`, at most 50; replaces the list |
+
+A shared entry: `{"id", "etag", "version", "text", "kind", "binding", "data_class",
+"changed_at"}`. A suggestion: `{"id", "source", "from", "mine", "text", "kind", "binding",
+"data_class", "entry_id", "withdraws", "created_at", "stale"}`; `from` is the `sub` of the
+person, `stale` says that the entry changed since, so the change can no longer be approved.
+`binding` is allowed for rules only. While `four_eyes` is true, every change answers
+`"pending": true` and counts once another editor accepted it.
+
+## What it does not protect against
+
+Whoever administers the host can read the database volume. No service, no page and no
+service role returns the entries of a person to anyone but her.

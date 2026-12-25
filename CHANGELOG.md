@@ -14,12 +14,35 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
+  services of the profile sit on an internal network, and the workplace had no route to
+  `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
+  `work` run, the workplace's backend and the two TLS bridges now share an internal network of
+  their own, `<project>-papaia-rag-work`; it opens nothing else of the profile. The network
+  takes one more block of the address pool: an installation that sets `PAPAIA_SUBNET_POOL` and
+  has no free block enlarges the pool **before** the upgrade, as described below
+  ([#868](https://github.com/Fidonis/papaia/issues/868)).
+- **The speech routes take every data class, and the workplace can use them.** With the
+  profile `voice`, `voice-stt` and `voice-tts` change from the default class (`internal`) to
+  `professional_secret`, since both engines run inside the stack, unless the overlay names a
+  class for them; `PAPAIA_MODEL_MAX_CLASS` does not apply to them. The workplace's model key
+  now holds both routes while the profile is on, and it offers dictation and reading aloud
+  from papaia-work 0.6.0. Virtual keys that name no data class can use the two routes now.
+  Where every other route is declared above the default, the class the chat names to the
+  search server of `rag` rises with them, so the chat searches collections up to it; where
+  that class was `public`, the model specs that name the server lose web search. LibreChat is
+  not needed for the profile
+  ([#956](https://github.com/Fidonis/papaia/issues/956)).
 - **A new chat that searches the knowledge base no longer starts with web search.** While
   the chat's route class is above `public`, a model spec that names the search server
   `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper
   from the installation defaults. A person can still switch the web search on in a chat, and
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
+- **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
+  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
+  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
+  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
 - **Entries below a data class ceiling get a new content hash.** With the field
   `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
   changes, at this upgrade and again when a reader that holds the field back is installed or
@@ -55,9 +78,33 @@ based on merged pull requests; this file mirrors the published releases.
   workplace. Nobody reaches it before the pairing `papaia-work -> mcp-websearch` is confirmed
   (`papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx`)
   and a workplace administrator approves the server.
+- **The manager's API is addressed over TLS.** The platform catalog names the upload operation
+  `rag.uploads` as `https://manager-tls:8443`, a TLS bridge that runs with the profile
+  `manager` (certificate of the platform PKI, issued by `papaia-ctl start`). A counted pairing
+  with `papaia-manager-api` puts the bridge on the calling add-on's network instead of
+  `papaia-manager`: an add-on that has `http://papaia-manager:8000` written down takes the
+  address from the catalog and trusts the platform CA. With `PAPAIA_PKI_MODE=external` supply
+  the certificate below `pki/external/core/manager-tls/` before the upgrade
+  ([#952](https://github.com/Fidonis/papaia/issues/952)).
 
 ### Added
 
+- **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
+  removes the conversations of an account with their messages, files and tool results, with
+  `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
+  connections, mail accounts and analyses stay. It needs papaia-work 0.6.0 or later and the
+  bundled Keycloak, and leaves an audit row with the counts
+  ([#957](https://github.com/Fidonis/papaia/issues/957)).
+- **A retention period for the workplace.** `WORK_RETENTION_DAYS` in
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` (default `0`: none) deletes conversations and analyses
+  without activity for longer, from papaia-work 0.6.0 on
+  ([#957](https://github.com/Fidonis/papaia/issues/957)).
+- **Page numbers for documents and an embedding model for the workplace.** `papaia-extract`
+  answers `page_offsets` for a PDF, where its pages lie in the text, and the key of the
+  workplace holds `papaia-embed` where the gateway has that route. papaia-work 0.6.0 uses both
+  to search long attached files and to name file and page; `WORK_FILE_SEARCH=off` switches the
+  search off. Where the route takes the class of files, the workplace sends the stored files to
+  it after the start ([papaia-work#74](https://github.com/Fidonis/papaia-work/issues/74)).
 - **Web search for persons of the workplace**, with and without LibreChat: a server of the
   core with its own audience that offers `web_search`, checks the person's token and writes
   one audit row per search without the search text. New setting `work.web_search_default`
@@ -77,6 +124,14 @@ based on merged pull requests; this file mirrors the published releases.
   `knowledge-map`, the add-ons Assist and Data, Studio before 0.3.0 and Flow before 0.2.0.
   The documentation now says that a ceiling needs a second host account only while
   `approvals.four_eyes` is on ([#623](https://github.com/Fidonis/papaia/issues/623)).
+- **Presets for the workplace.** An add-on declares presets (instructions, tools, model) in its
+  manifest under `work.presets` (contract generation 31), and the operator places own ones in
+  `$PAPAIA_CONFIG_DIR/overlay/platform/presets/`. The core renders them into
+  `platform/presets.json` for the workplace (`WORK_PRESETS_FILE`, read by papaia-work 0.6.0 and
+  later). `addon install` and `addon upgrade` refuse presets of a wrong form or size, with an id
+  that is taken or a tool nothing declares. An older core ignores the block, so the add-on
+  stays installable there; the files for LibreChat are unchanged
+  ([#955](https://github.com/Fidonis/papaia/issues/955)).
 - **Start page widgets in the platform catalog.** `platform/services.json` now carries the
   `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
   show them, and the roles a widget names are part of the token scope of the workplace. A widget
@@ -84,9 +139,13 @@ based on merged pull requests; this file mirrors the published releases.
   carry an `input` that has a JSON form. Another widget is left out of the catalog with a
   warning, so an add-on that is already installed keeps running; `addon check` names it, and
   `addon install` of a new version and `addon upgrade` refuse it. A module that reads the
-  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
-  `knowledge-map` is on, whose server is such a module, no widget is rendered
-  ([#938](https://github.com/Fidonis/papaia/issues/938)).
+  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while such a
+  module is installed, no widget is rendered and the render warns with its name. That is the
+  profile `knowledge-map`, or an active add-on out of Assist, Data, Studio before 0.3.0 and
+  Flow before 0.2.0. An entry with widgets gets a new content hash when such a module is
+  installed or removed, and a module that bound an approval to that hash asks for it again
+  ([#938](https://github.com/Fidonis/papaia/issues/938),
+  [#966](https://github.com/Fidonis/papaia/issues/966)).
 - **Outlines, quotation checks and search options of the search server.** The catalog entry
   `qdrant.collections` declares `outline_document`, `check_quotes` and the optional
   parameters `mode`, `rerank`, `max_per_document` and `phrase` of qdrant-mcp-rbac 0.8.0; the
@@ -106,6 +165,15 @@ based on merged pull requests; this file mirrors the published releases.
   configuration or of Keycloak's database reports where the realm and the records of the core
   differ: unknown names in the realm, missing ones, and objects of an uninstalled add-on whose
   name is held. It deletes nothing ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Tokens exchanged for papaia Studio name the person's groups.** A token that Mein Bereich or
+  the workplace exchanges for `papaia-studio` or `papaia-studio-builder-mcp` carries the claim
+  `groups` with full paths, as a token of the Flow console does, so their lists show what is
+  shared with the person's teams also before a first sign-in to Studio. Tokens for other
+  audiences get no groups from their scope. The level of qualification reaches these tokens as
+  the group `papaia-studio-q<level>` (read by papaia Studio 0.3); the user attribute `ty_qual` is
+  not mapped. The next `papaia-ctl realm sync` adds the mapper to the two scopes and removes
+  nothing an operator set on a client, group or account (`docs/architecture.md`,
+  [#965](https://github.com/Fidonis/papaia/issues/965)).
 - **`addon uninstall` and `addon forget` keep a role a knowledge source names.** A role that a
   knowledge source of another add-on lists is not deleted, and a reference that cannot be read
   keeps the role too ([#903](https://github.com/Fidonis/papaia/issues/903)).
@@ -136,6 +204,11 @@ based on merged pull requests; this file mirrors the published releases.
   leaves the entry as before, and `doctor rag` says so. A manager release that writes the
   file is needed; the contract is in `docs/knowledge-map.md`
   ([#951](https://github.com/Fidonis/papaia/issues/951)).
+- **An inference host of your own in a distributed installation.** A host declared in
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
+  node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
+  lists the connection to the model server. With LiteLLM on another node, as in both presets, the
+  route stays refused ([#829](https://github.com/Fidonis/papaia/issues/829)).
 
 ### Changed
 
@@ -148,11 +221,49 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **`restore` does not replace chat or model gateway data over a later erasure.** The core start
+  gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
+  database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is
+  now refused, before anything is touched, while the store's journal records an erasure after
+  the restore point, or cannot be read; add Keycloak's database to `--only`, or restore the
+  whole point. Chat and gateway data that go back together with Keycloak's database are not
+  written when that database is not. Without the profile `lifecycle` nothing applies these
+  erasures again: such a selection is refused with the database as well, and a restore of a
+  whole point warns ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **A distributed restore sets the core start gate back.** When it replaces Keycloak's
+  database, the state of `papaia-lifecycle` is set back before the platform opens, and a
+  `start` makes up what a cut off restore left. Distributed restore points do not record what
+  the erasure journal held, so the time decides: of the journal on Keycloak's node, every
+  deleted account and removed group and every change since the day before the point was taken
+  is applied again, and everyone is signed out. Accounts whose password or directly assigned
+  role changed in that time are deactivated; `restore` says so before the confirmation.
+  Nothing of chat or model gateway is replayed there; a restore of the gateway data without
+  Keycloak's database now deletes the revoked model keys again. The node's checkout has to be
+  of this release. A distributed restore still opens unencrypted restore points only, while a
+  distributed `backup` encrypts what it writes: this takes effect for points without
+  encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **A Keycloak node other than the controller gets what `papaia-lifecycle` mounts.** Its
+  erasure journal folder is created on that node, and the certificates of `papaia-lifecycle` and
+  `papaia-replay` travel with the node's bundle. Known limit: the files belong to the account
+  of the node, while the services run as `UID`/`GID` of the installation. Where the two differ,
+  the services cannot read the private ones.
+- **`doctor state_epoch` no longer warns about the replay a restore causes.** It asked for
+  `recover-snapshot` after every restore that made the start gate replay
+  ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **A distributed installation gets the networks of the profile `rag`.** The override that
+  holds them was written but not part of the node bundles, so no node applied it. The
+  services of the profile still reach peers on the controller only (`docs/distributed.md`,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
 - **The Flow console can be paired with the preference store.** `papaia-ctl pairing approve
   --client=flow-console --audience=papaia-prefs --effects=rw` was refused, so the language and
   appearance a person chose in the frame of the console were never stored. It is a write pairing
   and is approved like any other; the bill of materials of a suite does not list it yet
   ([#933](https://github.com/Fidonis/papaia/issues/933)).
+- **Input checks for role lists and model names.** `required_roles` of a knowledge map entry is
+  a list of role names: one name written as text counts as that role, and the render reports
+  every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
+  cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
+  reserves; an add-on with such a need does not start and holds no module key.
 
 ## [1.15.0] - 2026-12-24
 

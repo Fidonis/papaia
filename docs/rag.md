@@ -14,9 +14,9 @@ that reads it.
 |---|---|---|
 | `qdrant` | `papaia-rag-net` | no |
 | `qdrant-mcp` | `papaia-rag-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | no |
-| `qdrant-mcp-tls` | `papaia-rag-net` | no |
+| `qdrant-mcp-tls` | `papaia-rag-net`, `<project>-papaia-rag-work` (with profile `work`) | no |
 | `qdrant-ingest` | `papaia-rag-net`, `papaia-rag-extract-net`, `<project>-papaia-rag-egress` | only through papaia-egress, to the hosts of its catalog |
-| `qdrant-ingest-tls` | `papaia-rag-net` | no |
+| `qdrant-ingest-tls` | `papaia-rag-net`, `<project>-papaia-rag-work` (with profile `work`) | no |
 | `qdrant-ingest-tika` (also profile `work`) | `papaia-extract-net`, `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
@@ -28,8 +28,19 @@ Every network above is internal (`internal: true`): Docker gives it no route out
   override `overrides/docker-compose.rag-net.override.yml` (lib/rag_network.py), each only
   while its profile runs on the host: Keycloak (the signing keys at `OIDC_JWKS_URL`; `iss` is
   still checked against the public issuer), LiteLLM (embeddings, reranking), LibreChat,
-  papaia-manager, me-web, the edge proxy (Qdrant's dashboard) and the link gateway. Nothing
-  else reaches the profile.
+  papaia-manager, me-web, the edge proxy (Qdrant's dashboard) and the link gateway. No other
+  service joins it.
+- **`<project>-papaia-rag-work`**: the two TLS bridges and the workplace's backend
+  `papaia-work-bff`, nothing else. The override writes it while the profiles `rag` and `work`
+  run on the host. The workplace calls the addresses the catalog names
+  (`https://qdrant-mcp-tls:8443/mcp`, `https://qdrant-ingest-tls:8443/mcp`) with the person's
+  token and checks the certificate against the platform CA; the servers check the token. It
+  does not join `papaia-rag-net`, so this network opens neither Qdrant nor the ingester's plain port.
+  The ingester's bridge passes the whole port, so its REST API (`/v1`, with a static token of
+  its own that the workplace does not hold) and `/health` answer on it too. `papaia-ctl doctor
+  rag` names the opening and warns while the workplace or a bridge is not on the network. An
+  installation with an address pool needs one more block
+  ([network.md](network.md#address-range-of-the-networks)).
 - **`papaia-rag-extract-net`**: the text extractors read foreign documents, so they share it
   only with their two callers, the ingester and the search server. `papaia-ctl doctor rag`
   fails when an extractor runs on a network that is not internal. The Tika server also reads
@@ -216,9 +227,10 @@ Admin UI and with the entries of the overlay:
 
 **The overlay entry.** Add the model under the name the collection records, with
 `model_info.mode: embedding`. A model server outside the stack must be declared
-([model-gateway.md](model-gateway.md#an-inference-host-of-your-own); single-host
-installations only) and reachable over `https`, or over plain `http` at a private address of
-the LAN (below). For a model `bge-m3` that the Admin UI sent to a vLLM server:
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own); in a distributed
+installation only with LiteLLM on the controller node) and reachable over `https`, or over
+plain `http` at a private address of the LAN (below). For a model `bge-m3` that the Admin UI
+sent to a vLLM server:
 
 ```
 # $PAPAIA_CONFIG_DIR/.env
@@ -400,6 +412,20 @@ professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator
 (catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
 (Fidonis/papaia#864).
 
+## Group rights from the workplace and Mein Bereich
+
+The search server checks a person's rights on a collection against the grants of the
+person's groups (`group:/<path>`, set in the manager) and the `acl_groups` of the documents,
+both as full paths (`/sales/purchasing`). It reads the groups from the claim `groups` of the
+token. The workplace, Mein Bereich and Flow's engine call it with a token they exchange for
+`mcp-qdrant`, and none of these clients maps groups, so the realm sync gives the scope
+`aud-mcp-qdrant` the `groups` mapper of the shared person claims, in the access token and
+the introspection answer only (`realm_sync.GROUP_AUDIENCES`, Fidonis/papaia#992). An
+installation of an earlier core gets it on the next realm sync (`mapper groups set`). Before,
+a person whose group holds a grant found nothing; a missing claim counts as no group, so
+nobody saw what was not theirs. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
+`acl_groups` must name the groups with their full paths as Keycloak does.
+
 ## Operations of the search server
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
@@ -500,10 +526,13 @@ checks every token itself. The search server is unchanged.
   the whole port through, not only `/mcp`: the ingester's REST API (`/v1`, its own static token)
   and `/health` answer on the bridge too, on every network it joins. It joins
   Flow's `papaia-flow-p-link` while the pairing `flow-engine` -> `mcp-qdrant-ingest` counts.
-  Renewal and placement as for `qdrant-mcp-tls`; Mein Bereich does not call the ingester.
+  Renewal and placement as for `qdrant-mcp-tls`; Mein Bereich does not call the ingester, the
+  workplace does over `<project>-papaia-rag-work`.
+- **Workplace.** The bridge joins `<project>-papaia-rag-work`, the network it shares with
+  `papaia-work-bff` while `rag` and `work` run ([networks](#networks)).
 - **Distributed installations:** the bridge runs on the controller, like every service of the
-  profile `rag`, and so do Mein Bereich and, without `--node`, papaia Flow: both reach it
-  there without a route of the link gateway. Flow installed on another node cannot reach it;
+  profile `rag`, and so do Mein Bereich, the workplace and, without `--node`, papaia Flow:
+  they reach it there without a route of the link gateway. Flow installed on another node cannot reach it;
   the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
   [distributed.md](distributed.md#add-ons)).
 
@@ -539,10 +568,12 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
 - **The call.** The workplace calls the operation as the person who looks at the start page,
   with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
   `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
-- **Rendering.** The catalog carries the widget while the profile is on, except while the
-  profile `knowledge-map` is on: its pinned reader refuses a catalog with widgets, so the core
-  leaves every widget out (`catalog.NO_WIDGETS_PROFILES`). The workplace shows it once it
-  renders widgets (Fidonis/papaia-work#34).
+- **Rendering.** The catalog carries the widget while the profile is on, except while a
+  reader of an older kit is installed that refuses a catalog with widgets: the profile
+  `knowledge-map` with its pinned image (`catalog.NO_WIDGETS_PROFILES`) or an active add-on
+  such as Flow before 0.2.0 or Studio before 0.3.0 (`catalog.OLD_READER_ADDONS`). Then the
+  core leaves every widget out. The workplace shows it once it renders widgets
+  (Fidonis/papaia-work#34).
 
 A widget listing the person's collections needs an operation that answers in a shape a widget
 reads (`items` with `title`); `list_collections` answers with `collections`.
@@ -555,8 +586,18 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 `manager` is on (ADR 0048 decision 16, Fidonis/papaia#881):
 
 - **Catalog.** `src/manager/exposes.yaml`, a copy of the manager's `catalog/exposes.yaml`,
-  declares the entry `rag.uploads` (kind `rest`, `http://papaia-manager:8000`, audience
+  declares the entry `rag.uploads` (kind `rest`, `https://manager-tls:8443`, audience
   `papaia-manager-api`, persons and services, effect `write`, `data_class_max: confidential`).
+- **TLS bridge.** The manager has no TLS listener and a caller sends a person's token only
+  over TLS, so the profile `manager` runs `manager-tls`, built like the bridge of the
+  search server (HAProxy in TCP mode, `src/manager/manager-tls/haproxy.cfg`), with a
+  server certificate of the platform PKI for that name (`src/manager/pki.yaml`, Fidonis/papaia#952).
+  It sits on the core network, where the manager is, and passes the whole port through: the
+  manager's pages (behind their own sign-in) and `/health` answer on it as well. The manager's
+  own pages stay behind the edge proxy at `MANAGER_PUBLIC_URL`. After `papaia-ctl pki renew`
+  restart it (`docker restart <project>-manager-tls-1`) within the 30 days before the old
+  certificate ends. With `PAPAIA_PKI_MODE=external` supply the certificate below
+  `pki/external/core/manager-tls/` ([pki.md](pki.md)).
 - **Allow list.** The manager checks every token with the kit's check chain against
   `security/manager-api/azp-allowlist.json`, which it reads through its mount of the
   configuration directory. `start` writes it empty before the first realm sync, so the manager
@@ -566,14 +607,14 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 - **Realm.** The naming register of the vendored kit 0.5.0 lists `papaia-manager-api`, so the
   realm sync keeps its bearer-only client and gives paired clients the exchange scope
   `aud-papaia-manager-api`.
-- **Network.** While a pairing of an add-on's client with the audience counts, `papaia-manager`
-  joins that add-on's network, so `papaia-manager:8000` resolves there (for Flow:
-  `flow-engine -> papaia-manager-api` with `w`, proposed for the next bill of materials).
+- **Network.** While a pairing of an add-on's client with the audience counts,
+  `manager-tls` joins that add-on's network, so the catalog address resolves there; the
+  manager itself joins no add-on network. For Flow it is the network `papaia-flow-p-link` of its
+  link bridge (`flow-engine -> papaia-manager-api` with `w`, in the bill of materials since
+  1.15.0). Flow's link bridge must trust the platform CA for the name `manager-tls`
+  and reach the address from its own network; that is Flow's side.
 - **Approval per job.** The manager admits a client for a job only after an administrator
   approves it on the job's Overview tab; the pairing alone puts no document anywhere.
-
-Open: the address is `http`. A caller that sends a person's token only over TLS (Flow's link
-bridge for run tokens) needs a TLS address, as the search server got with `qdrant-mcp-tls`.
 
 ## The ingester's tool server
 

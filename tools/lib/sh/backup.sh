@@ -429,12 +429,14 @@ _restore_distributed() {
     plan="$(py_cli cluster-restore --plan ${extra[@]+"${extra[@]}"})" || rc=$?
     [ "$rc" -ne 0 ] && exit "$rc"
     local key value restore_id=""
+    local -a notes=()
     warn "This restore will overwrite:"
     while IFS=$'\t' read -r key value; do
         value="${value%$'\r'}"
         case "$key" in
             ID) restore_id="$value" ;;
             WILL) warn "  $value" ;;
+            NOTE) notes+=("$value") ;;
         esac
     done <<< "$plan"
     if [ "$no_restart" -eq 1 ]; then
@@ -447,6 +449,10 @@ _restore_distributed() {
     fi
     warn "  Nodes are restored one after another; their data comes from points a few"
     warn "  minutes apart, as it was archived."
+    # Said before the confirmation, and with -y as well.
+    for value in ${notes[@]+"${notes[@]}"}; do
+        warn "$value"
+    done
     if [ "$assume_yes" -eq 0 ]; then
         if ! is_tty; then
             error "Refusing to restore without confirmation. Re-run with -y in non-interactive contexts."
@@ -470,8 +476,8 @@ _restore_distributed() {
         partial) warn "restore completed with errors: $restore_id" ;;
         *)       error "restore failed: $restore_id"; exit 3 ;;
     esac
-    warn "The start gate of papaia-lifecycle is not set back either: repeat every erasure that"
-    warn "came after the restore point ('papaia-ctl person verify-erasures' lists what is back)."
+    warn "Once the platform is up, 'papaia-ctl person verify-erasures' lists erased accounts"
+    warn "that are back; this restore does not run it."
     warn "post-restore does not run in a distributed installation yet: sessions and"
     warn "delegations from the restore point stay usable until the realm's 'not before' is"
     warn "set and the consents of flow-engine and assist-gate are removed in Keycloak."
@@ -968,9 +974,33 @@ cmd_restore() {
             || warn "Names held by uninstalled add-ons may not survive this restore."
     fi
 
-    local i failed=0 keycloak_restored=0
+    # Chat and model gateway data go back only together with Keycloak's database when both
+    # are selected: the start gate applies their journals to the accounts of that database.
+    # They are written last, and not at all if the database was not written.
+    local -a order=() last=()
+    local i identity_selected=0 identity_written=0
     for i in "${!kinds[@]}"; do
+        case "${kinds[$i]}:${targets[$i]}" in
+            volume:*_librechat-mongodb|volume:*_litellm-postgresql) last+=("$i") ;;
+            volume:*_keycloak-postgresql) identity_selected=1; order+=("$i") ;;
+            *) order+=("$i") ;;
+        esac
+    done
+    order+=(${last[@]+"${last[@]}"})
+
+    local failed=0 keycloak_restored=0
+    for i in ${order[@]+"${order[@]}"}; do
         _restore_step artifact "${targets[$i]}" begin
+        if [ "$identity_selected" -eq 1 ] && [ "$identity_written" -eq 0 ]; then
+            case "${kinds[$i]}:${targets[$i]}" in
+                volume:*_librechat-mongodb|volume:*_litellm-postgresql)
+                    warn "  skipped ${targets[$i]}: Keycloak's database was not restored, and they go back together"
+                    _restore_step artifact "${targets[$i]}" failed
+                    failed=$((failed + 1))
+                    continue
+                    ;;
+            esac
+        fi
         # A scoped teardown leaves most of the stack up, so a volume can still
         # have a user here -- an override outside the selected profiles, or a
         # container the teardown could not reach. After a whole teardown a user is a
@@ -1016,6 +1046,9 @@ cmd_restore() {
             _restore_step artifact "${targets[$i]}" failed
         else
             _restore_step artifact "${targets[$i]}" ok
+            case "${kinds[$i]}:${targets[$i]}" in
+                volume:*_keycloak-postgresql) identity_written=1 ;;
+            esac
         fi
     done
 
@@ -1067,6 +1100,9 @@ cmd_restore() {
             error "The erasure journal mirror could not be merged into the backup target; the"
             error "stack was not started again. Mount the mirror, then run the restore again."
             exit 3
+        fi
+        if [ "$MIRROR_ADDED" -gt 0 ]; then
+            _memory_restart_for_journal
         fi
         # The erasure journal of every add-on of this restore, and the holders' own step,
         # before that add-on starts (lib/module_actions.py); _addon_compose_up runs them.
@@ -1289,6 +1325,29 @@ _erasure_mirror_union() {
     info "mirror: $MIRROR_ADDED entr(ies) the backup target lacked"
 }
 
+# papaia-memory mounts its journal as one file and applies it when that file changed. The
+# union may have put another file in its place, and its database may be back from the
+# snapshot: stopped, so that the start mounts the file of now and applies it before it
+# serves. Nothing to do without its journal.
+_memory_stop_for_journal() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.memory-erasure-journal.override.yml" ] || return 0
+    _core_compose_args 0
+    info "Stopping papaia-memory until its erasure journal is applied again..."
+    docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} stop papaia-memory
+}
+
+# After the union under a memory that runs on, as with a restore that leaves it out: it
+# keeps the file it mounted, so it is restarted to mount the one that is there now.
+_memory_restart_for_journal() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.memory-erasure-journal.override.yml" ] || return 0
+    _core_compose_args 0
+    [ -n "$(docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} ps -q --status running papaia-memory)" ] \
+        || return 0
+    info "Restarting papaia-memory: its erasure journal was merged with the mirror."
+    docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} restart papaia-memory \
+        || warn "papaia-memory was not restarted; restart it, or new erasures may wait."
+}
+
 # After a backup: what the target holds goes to the mirror, then the mirror's retention run.
 # A mirror that cannot be written is reported and makes the backup partial. $1 backup dir.
 _erasure_mirror_sync() {
@@ -1428,6 +1487,10 @@ cmd_recover_snapshot() {
     # which runs the core step before the first add-on and each add-on's steps before it.
     info "Stopping the add-ons until their erasure journal is applied again..."
     _addon_compose_all stop
+    if ! _memory_stop_for_journal; then
+        error "papaia-memory could not be stopped (see above)."
+        exit 3
+    fi
     local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
     [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
     cmd_start ${start_flags[@]+"${start_flags[@]}"}
@@ -1874,12 +1937,20 @@ _startgate_rewind_marker() {
 _STARTGATE_REWIND_WRITE='rm -f /volume/startgate-seed && tar xf - -C /volume &&
 mv -f /volume/startgate-state.json.rewind /volume/startgate-state.json'
 
+# The start gate replays the erasure journal once after this restore and raises its
+# generation by one: record that raise as the restore's own, so that `doctor state_epoch`
+# warns about a later one only. $1 = the generation of the state it starts from, 0 for none.
+_startgate_expect_replay() {
+    py_cli state-epoch-confirm --by=restore --replay-of="$1" > /dev/null \
+        || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
+}
+
 # Write a pending plan into the volume; a service that runs on it is stopped for that moment
 # and started again. $1 = 1 to leave a running service alone (--no-restart): the next `start`
 # then does it. Non-zero when the state could not be written; the service stays stopped, so
 # the edge stays closed.
 _startgate_rewind_pending() {
-    local keep_running="${1:-0}" marker volume volumes holders state archive out="" rc=0
+    local keep_running="${1:-0}" marker volume volumes holders state archive out="" rc=0 from
     marker="$(_startgate_rewind_marker)"
     [ -f "$marker" ] || return 0
     volume="$(py_cli startgate-rewind | tr -d '\r' | cut -f2)" || return 1
@@ -1887,6 +1958,7 @@ _startgate_rewind_pending() {
     volumes="$(docker volume ls -q --filter "name=$volume")" || return 1
     if ! grep -qx "$volume" <<< "$volumes"; then
         # Nothing of the service is left: it starts from nothing and replays the whole journal.
+        _startgate_expect_replay 0
         rm -f "$marker"
         return 0
     fi
@@ -1925,6 +1997,9 @@ _startgate_rewind_pending() {
     else
         rm -f "$marker"
         [ -z "$out" ] || info "Start gate: set back to the restore point; the erasure journal is applied again before the platform opens."
+        # An empty state file has no `DONE` line: the service starts from nothing.
+        from="$(awk -F'\t' '$1 == "DONE" { print $4 }' <<< "$out")"
+        _startgate_expect_replay "${from:-0}"
     fi
     if [ -n "$holders" ]; then
         # shellcheck disable=SC2086  # one argument per container id
@@ -1974,6 +2049,8 @@ _restore_seed_startgate() {
         fi
     fi
     _STARTGATE_STATE_KEPT=0
+    # An empty volume: the gate replays, with a prepared state or without one.
+    _startgate_expect_replay 0
     [ "$write" -eq 1 ] || return 0
     archive="$(mktemp)"
     _BACKUP_TMPFILES+=("$archive")
@@ -1988,6 +2065,8 @@ _restore_seed_startgate() {
             && _docker_run -i -v "$volume:/volume" "$BACKUP_IMAGE" \
                 sh -c 'tar xf - -C /volume' < "$archive"; then
         info "$(awk -F'\t' '$1 == "SEED" { printf "Start gate: %s entries of the erasure journal are replayed, %s are older than the point.", $2, $3 }' <<< "$out")"
+        # The point can be from a copy of the target that is ahead of the installation's.
+        _startgate_expect_replay "$(awk -F'\t' '$1 == "SEED" { print $4 }' <<< "$out")"
         return 0
     fi
     docker volume rm "$volume" >/dev/null 2>&1 || true
@@ -2028,12 +2107,18 @@ _restore_artifact() {
             fi
             info "  volume $target ($owner)"
             docker volume inspect "$target" >/dev/null 2>&1 || docker volume create "$target" >/dev/null
-            # lib/person.py: erasures of the workplace are in no journal.
+            # lib/person.py: erasures of the workplace are in no journal, those of the memory
+            # with the lifecycle profile (papaia-memory applies them before it starts).
             case "$owner:$target" in
                 addon:*) ;;
                 *_work-pgdata)
                     warn "  $target: the workplace keeps no erasure journal. What was erased of a"
                     warn "  person after this restore point is back in it: erase those persons again." ;;
+                *_memory-pgdata)
+                    if [ ! -f "${CONFIG_DIR:-}/overrides/docker-compose.memory-erasure-journal.override.yml" ]; then
+                        warn "  $target: without the lifecycle profile the memory keeps no erasure journal. What"
+                        warn "  was erased of a person after this restore point is back in it: erase it again."
+                    fi ;;
             esac
             if [ "$encrypted" -eq 1 ]; then
                 _restore_open_archive "$snapshot" "$archive" \

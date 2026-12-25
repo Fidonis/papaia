@@ -1,7 +1,7 @@
 {
   "format": "papaia.platform-services/1",
   "generated_at": "2026-11-21T09:30:00Z",
-  "addon_api": 30,
+  "addon_api": 31,
   "security_profile": "standard",
   "identity": {
     "issuer": "https://auth.papaia.example/realms/papaia",
@@ -1489,24 +1489,6 @@
           "rights_check": "server"
         }
       ],
-      "widgets": [
-        {
-          "id": "my-documents",
-          "title": {
-            "de": "Meine Dokumente",
-            "en": "My documents"
-          },
-          "operation": "list_personal_documents",
-          "input": {
-            "limit": 1000
-          },
-          "content_type": "count",
-          "refresh": 300,
-          "visible_for_roles": [
-            "rag-user"
-          ]
-        }
-      ],
       "standard_operations": [
         "describe_access",
         "check_access"
@@ -1524,7 +1506,7 @@
           }
         }
       ],
-      "content_hash": "sha256:d57cee346622281bc0b6b4ad3329992b2e91a786b0bd25525ee9c0e1d9ddba61"
+      "content_hash": "sha256:2cc1617c3876c6f41b2a7728c7e7b623b21e9d9a6d6fe5346488ce66cdff8a4e"
     },
     {
       "id": "qdrant.ingest",

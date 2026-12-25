@@ -2907,3 +2907,39 @@ path = "tools/tests/test_render_core.py"
 term = "agents"
 fingerprint = "92f3b0148013a6a4171244a777e5bb13d4a8441b5f24450ae4099a7a7de53d2c"
 reason = "LibreChat product vocabulary (a feature name of the chat UI) and the provisioning file names built on it, from the merged 1.10.0 milestone"
+
+[[entry]]
+path = "src/infra/memory/papaia_memory/store.py"
+term = "cursor"
+fingerprint = "855f60bb4a86753435a7b10b978ea1d23ad2a4c49463e3b3392352bc206a930b"
+reason = "the handle of a database query, as the driver psycopg names it"
+
+[[entry]]
+path = "src/infra/memory/papaia_memory/store.py"
+term = "cursor"
+fingerprint = "e01a3b75c5fd4fff17efb942105c691381fa3990bba9d363568282f2324a10c7"
+reason = "the handle of a database query, as the driver psycopg names it"
+
+[[entry]]
+path = "src/infra/memory/papaia_memory/store.py"
+term = "cursor"
+fingerprint = "8d017f2b4e22a6393ab6c475c0b00d624d9f011f9ce304d0b2d4f4e0668bf205"
+reason = "the handle of a database query, as the driver psycopg names it"
+
+[[entry]]
+path = "src/infra/memory/papaia_memory/store.py"
+term = "cursor"
+fingerprint = "e5de4c0d1bbbc3d1029deb8b87dec794646c24c8fab225df5f4e797ead28f107"
+reason = "the handle of a database query, as the driver psycopg names it"
+
+[[entry]]
+path = "src/infra/memory/papaia_memory/store.py"
+term = "Cursor"
+fingerprint = "c4bdf1da4bf282b55783546594bdc0c3f01eb1d9adf09dec8d41bc899740ab96"
+reason = "the handle of a database query, as the driver psycopg names it"
+
+[[entry]]
+path = "tools/tests/test_memory_gateway_docker.py"
+term = "openai"
+fingerprint = "a99cff0de1b41a72b9fd9a1b3969d1cb3a7c815dac4763c2458c8210c4819b1d"
+reason = "the name of the provider form in the model gateway's configuration"

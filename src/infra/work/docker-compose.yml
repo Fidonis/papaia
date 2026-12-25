@@ -105,6 +105,14 @@ services:
       # lists. With further models of the operator (WORK_EXTRA_MODELS, added to the key by
       # `start`) that could be one of them, so it stays papaia-chat.
       WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-${WORK_EXTRA_MODELS:+papaia-chat}}
+      # Dictation and reading aloud (profile voice): the speech routes the module key holds,
+      # written by `model-keys sync` while the profile is on; empty, the workplace offers
+      # neither. The reference voices are the ones of the shipped speech engine
+      # (ai/voice/voices and its image); a route elsewhere takes the names of its provider.
+      WORK_VOICE_STT_MODEL: ${WORK_VOICE_STT_MODEL:-}
+      WORK_VOICE_TTS_MODEL: ${WORK_VOICE_TTS_MODEL:-}
+      WORK_VOICE_TTS_VOICE_DE: ${WORK_VOICE_TTS_VOICE_DE:-Karlsson.wav}
+      WORK_VOICE_TTS_VOICE_EN: ${WORK_VOICE_TTS_VOICE_EN:-Emily.wav}
       # The data classes a model request names in x-papaia-data-class: the highest of those
       # that apply to it, of the tool results and of the conversation (docs/model-gateway.md).
       # Text and files fall back to WORK_INPUT_DATA_CLASS, the one setting of earlier
@@ -137,11 +145,17 @@ services:
       # file to this service and never parses it itself. No depends_on: while it is down,
       # the workplace runs and takes text files only.
       WORK_EXTRACT_URL: http://papaia-extract:8000
+      # The search in attached files (papaia-work 0.6.0): off offers it nowhere and a long
+      # file is cut. It searches by meaning with papaia-embed where the gateway has it.
+      WORK_FILE_SEARCH: ${WORK_FILE_SEARCH:-on}
       # The domain of the frame cookies pk_ui and pk_sidebar (setup derives it, empty: the
       # workplace's own host only), so a change in one module reaches the others at their
       # next page (Fidonis/papaia#716). The image refuses a domain that does not cover the
       # host of WORK_PUBLIC_URL, so without that address there is none.
       WORK_COOKIE_DOMAIN: ${WORK_PUBLIC_URL:+${PAPAIA_COOKIE_DOMAIN:-}}
+      # Retention period in days for conversations and analyses without activity (papaia-work
+      # 0.6.0 and later); 0: nothing is deleted.
+      WORK_RETENTION_DAYS: ${WORK_RETENTION_DAYS:-0}
       WORK_ANALYSIS_MAX_BYTES: ${WORK_ANALYSIS_MAX_BYTES:-10485760}
       WORK_ANALYSIS_MAX_ROWS: ${WORK_ANALYSIS_MAX_ROWS:-20000}
       WORK_MAIL_CREDENTIALS_KEY: ${WORK_MAIL_CREDENTIALS_KEY}
@@ -154,6 +168,9 @@ services:
       WORK_MAIL_MICROSOFT_TENANT: ${WORK_MAIL_MICROSOFT_TENANT:-consumers}
       # The installation's MCP servers: the platform catalogue the core renders.
       WORK_MCP_DIRECTORY_FILE: /etc/papaia-work/platform/services.json
+      # The presets of add-ons and the operator, rendered next to the catalogue
+      # (docs/architecture.md, "Workplace presets"); no file: no presets.
+      WORK_PRESETS_FILE: /etc/papaia-work/platform/presets.json
       WORK_MCP_INTERNAL_HOSTS: ${WORK_MCP_INTERNAL_HOSTS:-}
       WORK_MCP_ALLOW_EXTERNAL: ${WORK_MCP_ALLOW_EXTERNAL:-false}
       WORK_MCP_CREDENTIALS_KEY: ${WORK_MCP_CREDENTIALS_KEY}
@@ -172,6 +189,9 @@ services:
       # realm sync writes (folder mounted below). Missing or unreadable, nobody is
       # allowed (fail closed).
       WORK_ME_ALLOWLIST_FILE: /run/papaia/security/azp/azp-allowlist.json
+      # What the workplace proves itself with at the model gateway for the memory of the
+      # person (docs/memory.md). The file is there only while the profile `memory` is on.
+      WORK_MEMORY_KEY_FILE: /run/papaia-memory/key
     volumes:
       - ${PAPAIA_CONFIG_DIR}/platform:/etc/papaia-work/platform:ro
       - ${PAPAIA_CONFIG_DIR}/certs:/certs:ro
@@ -183,6 +203,12 @@ services:
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/state
         target: /run/papaia-halt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/infra/memory/work
+        target: /run/papaia-memory
         read_only: true
         bind:
           create_host_path: false

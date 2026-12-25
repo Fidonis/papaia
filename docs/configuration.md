@@ -284,13 +284,20 @@ database `work-pgdata` and the stored mail and tool credentials readable. The co
 reads every key through `${VAR}` interpolation (path 1). The browser address is
 `WORK_PUBLIC_URL` in the root `.env` (above).
 
+The presets the workplace offers are not set here: add-ons declare them, and the operator
+places one file per preset in `$PAPAIA_CONFIG_DIR/overlay/platform/presets/`. The compose
+file points the workplace at the rendered `platform/presets.json` (`WORK_PRESETS_FILE`), see
+[architecture, "Workplace presets"](./architecture.md#workplace-presets-platformpresetsjson).
+
 | Variable | Purpose |
 |---|---|
 | `WORK_SECRET_KEY` | Generated. Signing key of the session cookie |
 | `WORK_OIDC_CLIENT_SECRET` | Generated. Secret of the confidential client `papaia-work`, which signs the person in and exchanges the person's token per target |
 | `WORK_DB_PASSWORD` | Generated. Password of `work-db`; the database was created with it |
 | `WORK_MAIL_CREDENTIALS_KEY`, `WORK_MCP_CREDENTIALS_KEY` | Generated, each at least 32 characters. Encrypt the passwords and tokens of mail accounts, and the provider tokens, personal keys and client secrets of MCP servers. Comma-separated keys rotate: the first encrypts, all decrypt |
-| `WORK_LITELLM_API_KEY` | Written by `papaia-ctl model-keys sync` on every `start` — do not edit. The workplace's own key of the model gateway, limited to the aliases its declaration needs (`papaia-chat`, `papaia-structured`) and the models of `WORK_EXTRA_MODELS`; never the master key ([model gateway](model-gateway.md)) |
+| `WORK_LITELLM_API_KEY` | Written by `papaia-ctl model-keys sync` on every `start` — do not edit. The workplace's own key of the model gateway, limited to the aliases its declaration needs (`papaia-chat`, `papaia-structured`, and `papaia-embed` where the gateway has that route) and the models of `WORK_EXTRA_MODELS`; never the master key ([model gateway](model-gateway.md)) |
+| `WORK_VOICE_STT_MODEL`, `WORK_VOICE_TTS_MODEL` | Written by `papaia-ctl model-keys sync` — do not edit. The speech routes of the gateway the workplace's key holds while the profile `voice` is on (`voice-stt`, `voice-tts`); empty, the workplace shows no button to dictate or to read aloud ([model gateway](model-gateway.md)) |
+| `WORK_VOICE_TTS_VOICE_DE`, `WORK_VOICE_TTS_VOICE_EN` | The voice an answer is read in, by the language of the interface. Empty: `Karlsson.wav` and `Emily.wav` of the shipped speech engine. A speech route elsewhere takes the names of its provider |
 | `WORK_INSTALLATION_NAME` | Name of the installation without a platform catalog, also on the page after signing out; 1 to 60 visible characters. Empty: `papaia`, the name the image ships |
 | `WORK_TIME_ZONE` | Time zone the workplace shows dates in until a person picks one in Mein Bereich (default `Europe/Berlin`) |
 | `WORK_EXTRA_MODELS` | Further models the workplace may use besides the two aliases (comma-separated model names of the gateway, each starting with `papaia-`). `start` adds them to the workplace's key and refuses a name that is no chat model of the gateway ([further models](model-gateway.md#further-models-of-the-workplace)). Empty: the two aliases only |
@@ -299,6 +306,8 @@ reads every key through `${VAR}` interpolation (path 1). The browser address is
 | `WORK_TEXT_DATA_CLASS`, `WORK_FILE_DATA_CLASS` | Data class of what a person types (messages, personal notes) and of uploaded files and tables, sent with every model request in `x-papaia-data-class` (papaia-work 0.6.0 and later). Not set or empty: `internal` for text, `professional_secret` for files ([the workplace in the model gateway](model-gateway.md)). A value off the scale stops the start of `papaia-work-bff` |
 | `WORK_INPUT_DATA_CLASS` | The one setting for text and files of earlier releases: where set, it applies to each of the two that is not set itself. A papaia-work before 0.6.0 reads only it, a later one takes it for conversations that carry no class of their own (`professional_secret` while not set). A value off the scale stops the start of `papaia-work-bff` |
 | `WORK_MAIL_DATA_CLASS` | Data class of mail, sent the same way (default `professional_secret`) |
+| `WORK_RETENTION_DAYS` | Retention period of the workplace in days (default 0: none; papaia-work 0.6.0 and later). Conversations and analyses without activity for longer are deleted for good with their files and tool results, from a minute after the next start on also those that exist already; mail accounts, settings and connections stay. Opening or reading is no activity, and a person cannot exempt a conversation. The workplace states the period and marks what goes within a week |
+| `WORK_FILE_SEARCH` | Search in attached files, from papaia-work 0.6.0 on: `on` (default) starts new conversations with it, `off` offers it nowhere, a long file is cut and the key of the workplace holds no `papaia-embed` |
 | `WORK_ANALYSIS_MAX_BYTES`, `WORK_ANALYSIS_MAX_ROWS` | Largest upload of an analysis in bytes and most rows per file (defaults 10485760 and 20000; `work-web` takes at most 12 MB) |
 | `WORK_MAIL_PORTS`, `WORK_MAIL_HOSTS` | Ports and, optionally, servers people may enter for a mail account (`.example.org` allows every host below it) |
 | `WORK_MAIL_ALLOW_PRIVATE_HOSTS`, `WORK_MAIL_ALLOW_PLAINTEXT` | `true` allows a mail server in a private network, and plain connections without TLS (for internal relays only); both `false` by default |
@@ -427,7 +436,7 @@ Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
 
 | Variable | Purpose |
 |---|---|
-| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. Single-host installations only |
+| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. In a distributed installation only while LiteLLM runs on the controller node |
 
 ## Hosted test model variable
 

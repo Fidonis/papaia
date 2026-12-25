@@ -78,7 +78,7 @@ from pathlib import Path
 
 import yaml
 
-from . import age, catalog, common, compat, deployment, exposes, topology
+from . import age, catalog, common, compat, deployment, erasure_journal, exposes, topology
 from . import person_core as pc
 from . import person_request as pr
 from . import realm_sync as rs
@@ -109,18 +109,26 @@ KEY_FILE = Path("security") / "erasure-hmac"
 JOURNAL_FOLDER = "erasure-journal"
 KEPT_REASONS = ("legal_obligation", "legal_hold")
 
-# The workplace (profile `work`) is a core service that answers the person actions of the
-# module contract: the same receipts, run with the core's compose files. The core does not
-# wire its erasure journal yet, so what is erased there is not applied again after a restore.
-WORKPLACE_SOURCE = "core:work"
-WORKPLACE_PROFILE = "work"
-WORKPLACE = "papaia-work"
-WORKPLACE_SERVICE = "papaia-work-bff"
-_NOT_JOURNALED = (
-    "core:work: the erasure is not written to an erasure journal, so restoring a restore point "
-    "taken before it brings the data of the workplace back. After such a restore, erase this "
-    "person again; 'person verify-erasures' does not check the workplace"
-)
+# Core services that answer the person actions of the module contract: the same receipts,
+# run with the core's compose files. The memory keeps an erasure journal of its own; the
+# workplace has none yet, so what is erased there is not applied again after a restore.
+# profile -> (module, service that runs the actions, what it is called in a note)
+CORE_ACTIONS: dict[str, tuple[str, str, str]] = {
+    "work": ("papaia-work", "papaia-work-bff", "the workplace"),
+    # The one-shot service, which reaches the database and no other network. The running
+    # service holds no password that reads the memory of a person without her token.
+    "memory": ("papaia-memory", "papaia-memory-schema", "the memory"),
+}
+
+
+def _not_journaled(profile: str) -> str:
+    called = CORE_ACTIONS[profile][2]
+    return (
+        f"core:{profile}: the erasure is not written to an erasure journal, so restoring a "
+        f"restore point taken before it brings the data of {called} back. After such a "
+        f"restore, erase this person again; 'person verify-erasures' does not check {called}"
+    )
+
 
 # Core services that hold personal data without a module contract, by compose profile:
 # (profile, row name, entry, core path or None).
@@ -380,24 +388,26 @@ def _module(name: str, path: Path, manifest: dict, personal: list[dict]) -> Modu
     )
 
 
-def _workplace(repo_root: Path) -> Module:
-    """The workplace as a module. Read from the profile's exposes.yaml itself, not from the
-    catalog: that leaves out the page entry while the workplace has no public https address,
-    and with it most categories the workplace erases."""
-    path = repo_root / catalog.CORE_PROFILES[WORKPLACE_PROFILE] / "exposes.yaml"
+def _profile_module(repo_root: Path, profile: str, journals: bool) -> Module:
+    """A core service of CORE_ACTIONS as a module. Read from the profile's exposes.yaml
+    itself, not from the catalog: that leaves out the page entry while the workplace has no
+    public https address, and with it most categories the workplace erases."""
+    name, service, _ = CORE_ACTIONS[profile]
+    source = f"core:{profile}"
+    path = repo_root / rs.CORE_PROFILE_MODULES[profile][1] / "exposes.yaml"
     try:
         section = yaml.safe_load(path.read_text(encoding="utf-8"))["exposes"]
-        exposes.check(section, WORKPLACE_SOURCE)
+        exposes.check(section, source)
         personal = [e for e in section
                     if (e.get("storage") or {}).get("personal_data") is True]
     except (OSError, KeyError, TypeError, yaml.YAMLError, exposes.ExposesError) as exc:
-        raise PersonError(f"{WORKPLACE_SOURCE}: {path}: {exc}") from None
+        raise PersonError(f"{source}: {path}: {exc}") from None
     manifest = {
-        "actions": {a: {"service": WORKPLACE_SERVICE, "args": [a]} for a in (EXPORT, ERASE)},
+        "actions": {a: {"service": service, "args": [a]} for a in (EXPORT, ERASE)},
         "exposes": personal,
     }
-    return replace(_module(WORKPLACE, repo_root, manifest, personal),
-                   core=WORKPLACE_PROFILE, journaled=False)
+    return replace(_module(name, repo_root, manifest, personal), core=profile,
+                   journaled=journals and profile in erasure_journal.CORE_MODULES)
 
 
 def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple]]:
@@ -422,7 +432,9 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
         personal = [
             e for e in source.section if (e.get("storage") or {}).get("personal_data") is True
         ]
-        if not personal or source.provider == WORKPLACE_SOURCE:
+        if not personal or source.provider in {
+            f"core:{profile}" for profile in CORE_ACTIONS
+        }:
             continue
         if source.provider.startswith("core:"):
             core += [(source.provider, e["id"], _NO_PATH, _NO_PATH, None) for e in personal]
@@ -435,8 +447,8 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
             raise PersonError(f"add-on {source.provider}: {problem}")
         modules.append(_module(source.provider, path, manifest, personal))
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
-    if WORKPLACE_PROFILE in profiles:
-        modules.append(_workplace(repo_root))
+    modules += [_profile_module(repo_root, p, "lifecycle" in profiles)
+                for p in CORE_ACTIONS if p in profiles]
     for profile, row, entry, path in CORE_SERVICES:
         if profile not in profiles:
             continue
@@ -999,14 +1011,14 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         queue += [[m.name, ERASE] for m in modules if ERASE in m.actions]
         queue += [[p, CORE_STEP + "erase"] for p in (pc.CHAT, pc.GATEWAY, pc.KNOWLEDGE)
                   if p in paths]
-        unjournaled = any(ERASE in m.actions and not m.journaled for m in modules)
+        unjournaled = [m.core for m in modules if ERASE in m.actions and not m.journaled]
         if pc.IDENTITY in paths:
             queue.append([pc.IDENTITY, CORE_STEP + "delete"])
         if paths:
             queue.append([RECONCILE, CORE_STEP + "check"])
     notes = []
-    if operation == "erase" and unjournaled:
-        notes.append(_NOT_JOURNALED)
+    if operation == "erase":
+        notes += [_not_journaled(profile) for profile in unjournaled]
     if operation == "erase" and pc.KNOWLEDGE in paths:
         notes.append(_KNOWLEDGE_NOT_JOURNALED)
     if operation == "erase" and any(row[1] == "keycloak" and row[4] is None for row in core):
