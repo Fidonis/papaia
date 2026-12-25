@@ -87,6 +87,23 @@ based on merged pull requests; this file mirrors the published releases.
   catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while the profile
   `knowledge-map` is on, whose server is such a module, no widget is rendered
   ([#938](https://github.com/Fidonis/papaia/issues/938)).
+- **Roles a new version of an add-on drops can be deleted.** `papaia-ctl addon upgrade` and
+  `addon rollback` list a realm role the version they switch to no longer declares, with the
+  users and groups that hold it, and delete it once that version runs, only after confirmation
+  on a terminal or with the new `--delete-roles`, never through `-y`. Without it the role and
+  its assignments stay. A role is deleted only when a register gives it to the add-on, the
+  core created it for the add-on and nothing else installed needs it, and only once no
+  container of the version before can be left; a distributed installation keeps the roles.
+  Without a terminal the list of roles gives numbers only, and `--delete-roles` stops before
+  anything changes where the roles cannot be listed, both for `addon uninstall` too
+  (`docs/addon-names.md`, [#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Add-on names are checked after a restore.** The first realm sync after a restore of the
+  configuration or of Keycloak's database reports where the realm and the records of the core
+  differ: unknown names in the realm, missing ones, and objects of an uninstalled add-on whose
+  name is held. It deletes nothing ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **`addon uninstall` and `addon forget` keep a role a knowledge source names.** A role that a
+  knowledge source of another add-on lists is not deleted, and a reference that cannot be read
+  keeps the role too ([#903](https://github.com/Fidonis/papaia/issues/903)).
 - **Text of documents and pictures for the workplace.** `papaia-extract` takes a PDF, an office
   file, a picture or a text file and returns its text, scans and pictures by OCR in German and
   English, within limits for size, pages and time, without keeping anything. The workplace's
