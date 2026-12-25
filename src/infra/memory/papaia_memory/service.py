@@ -218,6 +218,8 @@ class Memory:
     def teams_of_request(self, request: Request) -> list[Team]:
         if not self._settings_now().teams:
             return []
+        if request.module == "work":  # its token is made for this service and names the groups
+            return [] if request.expired else self._groups.of(request.person.groups)
         return self._groups.of(self._membership.paths(
             request.person.sub, request.digest, request.token, expired=request.expired))
 

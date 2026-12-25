@@ -143,6 +143,10 @@ def test_me_and_the_manager_may_exchange_while_the_profile_is_on():
     assert pairs("me,memory") == {("papaia-me", "papaia-memory", ("x",)),
                                   ("papaia-manager", "papaia-memory", ("x",))}
     assert pairs("me") == set()
+    # The workplace hands the token it gets on to the model gateway.
+    assert pairs("me,memory,work") - pairs("me,memory") == {
+        ("papaia-work", "papaia-memory", ("x",))}
+    assert pairs("me,work") == set()
 
 
 def test_the_scope_of_the_memory_keeps_its_groups_over_every_sync(tmp_path):

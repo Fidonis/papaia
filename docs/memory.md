@@ -58,12 +58,14 @@ The gateway takes the token of the person only from its request header, only tog
 proof of the calling module (`x-papaia-module-key`), and hands it on with a key of its own.
 The chat gives the token to its tool servers as well; without that proof the token opens
 nothing here. The chat and the workplace have a proof each, made by papaia-ctl, and it counts
-only with a token of that module's own client. The workplace finds its proof in the folder
+only with a token of that module's own client. The workplace does not hand on its sign-in
+token: it exchanges it for one with the audience `papaia-memory` alone, which names the groups
+of the person (the realm sync sets the right while `me`, `work` and `memory` are on). It finds its proof in the folder
 `/run/papaia-memory` (`WORK_MEMORY_KEY_FILE`), which is empty while the profile is off. To
 replace one, delete `infra/memory/gateway/chat-key` or `work-key` and run `papaia-ctl start`.
 The gateway takes token and proof out of the request before a model, a log or another service
-sees it. A run that outlives its token still reads for an hour, team entries for ten minutes;
-it never writes.
+sees it. A run that outlives its token still reads for an hour, in the chat team entries for ten
+minutes, in the workplace none; it never writes.
 
 ## Requests without a person
 
