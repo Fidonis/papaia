@@ -145,6 +145,9 @@ services:
       # file to this service and never parses it itself. No depends_on: while it is down,
       # the workplace runs and takes text files only.
       WORK_EXTRACT_URL: http://papaia-extract:8000
+      # The search in attached files (papaia-work 0.6.0): off offers it nowhere and a long
+      # file is cut. It searches by meaning with papaia-embed where the gateway has it.
+      WORK_FILE_SEARCH: ${WORK_FILE_SEARCH:-on}
       # The domain of the frame cookies pk_ui and pk_sidebar (setup derives it, empty: the
       # workplace's own host only), so a change in one module reaches the others at their
       # next page (Fidonis/papaia#716). The image refuses a domain that does not cover the
