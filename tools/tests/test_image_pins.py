@@ -774,6 +774,8 @@ def _shipped_copy(tmp_path: Path) -> Path:
     shutil.copy2(REPO / "VERSION", root / "VERSION")
     shutil.copytree(REPO / "compat", root / "compat")
     shutil.copytree(REPO / "src", root / "src", symlinks=True)
+    # An own image declares the vendored kit among its inputs.
+    shutil.copytree(REPO / "tools" / "vendor", root / "tools" / "vendor")
     return root
 
 

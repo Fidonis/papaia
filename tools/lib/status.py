@@ -31,7 +31,7 @@ Decisions that are easy to get wrong:
   knowing is not the same as knowing it is gone.
 
 A "module" is a `de.fidonis.module` label, not a Compose profile. The mapping
-is many-to-many (`librechat-websearch` brings up four modules, `oauth2-proxy`
+is many-to-many (`web-search` brings up two modules, `oauth2-proxy`
 is labelled `auth`), so it is read out of the fragments, never derived from the
 profile name.
 
