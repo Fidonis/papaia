@@ -38,6 +38,7 @@ import yaml
 from . import (
     access_report,
     addon_data,
+    addon_dropped_roles,
     addon_forget,
     addon_names,
     audit,
@@ -105,6 +106,7 @@ from . import (
     render_core,
     reporting,
     resolve,
+    restore_compare,
     rollback_key,
     secrets,
     service_accounts,
@@ -5450,6 +5452,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_forget.add_argument("--name", required=True)
     p_addon_forget.add_argument("--apply", action="store_true")
     p_addon_forget.set_defaults(func=addon_forget.cmd_forget)
+
+    # The realm roles an upgrade or rollback drops (lib/addon_dropped_roles.py).
+    p_dropped_review = sub.add_parser("addon-dropped-roles-review")
+    p_dropped_review.add_argument("--name", required=True)
+    p_dropped_review.add_argument("--path", required=True)
+    p_dropped_review.add_argument("--plan-file", required=True)
+    p_dropped_review.add_argument("--delete-roles", action="store_true")
+    p_dropped_review.set_defaults(func=addon_dropped_roles.cmd_review)
+
+    p_dropped_settle = sub.add_parser("addon-dropped-roles-settle")
+    p_dropped_settle.add_argument("--name", required=True)
+    p_dropped_settle.add_argument("--plan-file", required=True)
+    p_dropped_settle.add_argument("--delete-roles", action="store_true")
+    p_dropped_settle.set_defaults(func=addon_dropped_roles.cmd_settle)
+
+    # The first realm sync after a restore compares the names (lib/restore_compare.py).
+    p_restore_mark = sub.add_parser("restore-compare-mark")
+    p_restore_mark.set_defaults(func=restore_compare.cmd_mark)
 
     # A restore keeps the held names across the replacement of the configuration directory.
     p_names_stash = sub.add_parser("names-restore-stash")

@@ -23,6 +23,7 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_dropped_roles,
     addon_forget,
     addon_image_pins,
     addon_names,
@@ -1729,6 +1730,11 @@ def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) ->
         current_path=candidate.current_path,
     )  # fmt: skip
     plan["names"] = addon_names.summary(names)
+    # Only where there are some, so a plan without them reads as before.
+    if gone := addon_dropped_roles.plan_roles(
+        config_dir, repo_root, args.name, candidate.new_manifest
+    ):
+        plan["roles_dropped"] = gone
     refusals = [*names.refusals, *names.export_refusals]
     plan["blocked"] = bool(exit_code) or images_refused or bool(folders) or bool(refusals)
     # Printed even when the gate refuses, so fleet tooling can read `reason`.

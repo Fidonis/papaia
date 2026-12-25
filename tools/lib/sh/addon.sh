@@ -1178,7 +1178,7 @@ _addon_switch_certificates() {
 cmd_addon_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" new_path="" answers_file=""
     local dry_run=0 json=0 no_backup=0 no_restart=0 force=0 assume_yes=0 insecure_images=0
-    local accept_unlisted=0 catalog="" accept_names=""
+    local accept_unlisted=0 catalog="" accept_names="" delete_roles=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
@@ -1187,6 +1187,9 @@ cmd_addon_upgrade() {
             --path=*) new_path="${1#*=}" ;;
             --catalog=*) catalog="${1#*=}" ;;
             --accept-names=*) accept_names="${1#*=}" ;;
+            # Realm roles the new version drops are deleted only with this, or a yes to the
+            # question about them; -y is neither.
+            --delete-roles) delete_roles=1 ;;
             --answers-file=*) answers_file="${1#*=}" ;;
             --dry-run) dry_run=1 ;;
             --json) json=1 ;;
@@ -1201,9 +1204,10 @@ cmd_addon_upgrade() {
         shift
     done
     if [ -z "$addon_name" ] || { [ -z "$new_path" ] && [ -z "$catalog" ]; }; then
-        error "Usage: papaia-ctl addon upgrade <name> (--path=DIR | --catalog=NAME) [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--accept-names=HASH] [--force] [--insecure-images | --accept-unlisted-images] [-y]"
+        error "Usage: papaia-ctl addon upgrade <name> (--path=DIR | --catalog=NAME) [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images | --accept-unlisted-images] [-y]"
         exit 2
     fi
+    _addon_refuse_delete_without_restart "$delete_roles" "$no_restart"
     if [ -n "$catalog" ] && [ -n "$new_path" ]; then
         error "Give --path or --catalog, not both."
         exit 2
@@ -1219,6 +1223,8 @@ cmd_addon_upgrade() {
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    local roles_here=0
+    _addon_roles_deletable_here "$delete_roles" && roles_here=1
     # One correlation id for the checks, the switch and its outcome in the audit journal.
     _addon_correlation_id
     if [ -n "$catalog" ]; then
@@ -1318,6 +1324,16 @@ cmd_addon_upgrade() {
         fi
     fi
 
+    # The realm roles the new version drops are listed and confirmed before anything
+    # changes; they are deleted once the new version is in place.
+    local roles_plan
+    roles_plan="$(mktemp)"
+    _ADDON_TMPFILES+=("$roles_plan")
+    if _addon_review_dropped_roles "$addon_name" "$new_path" "$roles_plan" "$delete_roles" \
+            "$(( assume_yes || no_restart || ! roles_here ))"; then
+        delete_roles=1
+    fi
+
     if [ "$no_backup" -eq 0 ]; then
         info "Creating a restore point of $addon_name..."
         _addon_backup "$addon_name" || {
@@ -1348,12 +1364,14 @@ cmd_addon_upgrade() {
         if ! py_cli image-accept ${accept[@]+"${accept[@]}"}; then
             ADDON_RECREATE_STEP=images
             error "The images of the new version of $addon_name could not be accepted."
+            [ "$delete_roles" -eq 0 ] || warn "No realm role of $addon_name was deleted."
             _addon_upgrade_failed "$addon_name" "$force" ${record[@]+"${record[@]}"}
         fi
     fi
 
     if [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-upgrade "$insecure_images"; then
+            [ "$delete_roles" -eq 0 ] || warn "No realm role of $addon_name was deleted."
             _addon_upgrade_failed "$addon_name" "$force" ${record[@]+"${record[@]}"}
         fi
     elif [ "$no_restart" -eq 0 ]; then
@@ -1367,11 +1385,136 @@ cmd_addon_upgrade() {
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
+    delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
+    _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
+        || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     if [ -n "$ADDON_RESTORE_POINT" ]; then
         info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
     fi
     _me_web_reload_module_ca
     success "addon upgrade complete: $addon_name"
+}
+
+# --delete-roles ($1) does not go with --no-restart ($2): containers that run keep the old
+# version, which uses the roles the new one drops.
+_addon_refuse_delete_without_restart() {
+    if [ "$1" -eq 1 ] && [ "$2" -eq 1 ]; then
+        error "--delete-roles does not go with --no-restart: running containers keep the old"
+        error "version, which uses the roles to be deleted. Nothing was changed."
+        exit 2
+    fi
+}
+
+# Whether dropped roles can be deleted on this installation ($1 = 1 with --delete-roles,
+# which is refused where they cannot): in a distributed installation the containers of an
+# add-on run on its node and are not recreated here, so they may still use the roles.
+_addon_roles_deletable_here() {
+    local mode
+    mode="$(_topology_mode 2>/dev/null)" || mode=unknown
+    [ "$mode" != single ] || return 0
+    if [ "$1" -eq 1 ]; then
+        error "--delete-roles needs a single-host installation: elsewhere the add-on's containers"
+        error "run on a node and may still use the roles. Nothing was changed."
+        exit 2
+    fi
+    return 1
+}
+
+# Print 1 where the roles of add-on $1 confirmed for deletion ($2 = 1) are unused: its
+# containers were recreated from the new version ($3 = 1), or docker says that none of its
+# project runs. Any doubt prints 0, so the roles stay.
+_addon_roles_unused() {
+    local project ids
+    if [ "$2" -ne 1 ]; then echo 0; return 0; fi
+    if [ "$3" -eq 1 ]; then echo 1; return 0; fi
+    if project="$(_addon_project "$1")" &&
+        ids="$(docker ps -q --filter "label=com.docker.compose.project=$project")" &&
+        [ -z "${ids//[$'\r\n']/}" ]; then
+        echo 1
+        return 0
+    fi
+    warn "Containers of $1 may still run the version before; its dropped realm roles stay."
+    echo 0
+}
+
+# The same after `rollback --restore-data` ($2 = 1 for confirmed roles), where the restore
+# took add-on $1 down and started it from the version at $3, also when it was stopped
+# before. Print 1 only where every archive was restored and no container of a service
+# runs that this version does not have: the restore's `down` leaves those.
+_addon_roles_after_restore() {
+    if [ "$2" -ne 1 ]; then echo 0; return 0; fi
+    if [ "${RESTORE_RESULT:-}" != ok ]; then
+        warn "The data of $1 was not restored completely; its dropped realm roles stay."
+    elif _addon_only_services_of "$1" "$3"; then
+        echo 1
+        return 0
+    else
+        warn "Containers of $1 that the restore did not replace may still run; its dropped realm roles stay."
+    fi
+    echo 0
+}
+
+# Whether every running container of add-on $1 belongs to a service of the version at $2.
+# What cannot be told counts as not.
+_addon_only_services_of() {
+    local project running known service
+    project="$(_addon_project "$1")" &&
+        running="$(docker ps --filter "label=com.docker.compose.project=$project" \
+            --format '{{.Label "com.docker.compose.service"}}')" || return 1
+    running="${running//$'\r'/}"
+    [ -n "${running//$'\n'/}" ] || return 0
+    known="$(_addon_compose config "$1" "$2" --services)" || return 1
+    known="${known//$'\r'/}"
+    while IFS= read -r service; do
+        grep -Fxq -- "$service" <<< "$known" || return 1
+    done <<< "$running"
+}
+
+# List the realm roles the version at $2 of add-on $1 no longer declares, with their
+# assignments, and decide about them (lib/addon_dropped_roles.py). $3 = plan file, $4 = 1
+# with --delete-roles, $5 = 1 where no question is asked. Returns 0 when they are to be
+# deleted (--delete-roles, or a yes on a terminal) and 1 when they stay.
+_addon_review_dropped_roles() {
+    local addon_name="$1" path="$2" plan="$3" delete="$4" quiet="$5" rc=0
+    local -a flags=(--name="$addon_name" --path="$path" --plan-file="$plan")
+    [ "$delete" -eq 1 ] && flags+=(--delete-roles)
+    py_cli addon-dropped-roles-review ${flags[@]+"${flags[@]}"} || rc=$?
+    case "$rc" in
+        0) ;;
+        # 11: the roles cannot be listed now, so nobody is asked about them, and a
+        # deletion that was asked for has nothing to take.
+        11)
+            if [ "$delete" -eq 1 ]; then
+                error "--delete-roles needs the list of the roles $addon_name drops, which cannot be had now. Nothing was changed."
+                info "Run the command without --delete-roles to go on and keep the roles."
+                exit 2
+            fi
+            ;;
+        10)
+            if [ "$delete" -eq 0 ] && [ "$quiet" -eq 0 ] && is_tty \
+                && confirm "Delete these realm roles and their assignments afterwards? This cannot be undone; neither the restore point nor 'addon rollback' brings the assignments back." "N"; then
+                delete=1
+            fi
+            ;;
+        *)
+            [ "$delete" -eq 0 ] || exit "$rc"
+            warn "The realm roles $addon_name drops could not be listed; none is deleted."
+            ;;
+    esac
+    [ "$delete" -eq 1 ]
+}
+
+# Once the new version is in place: delete the confirmed roles, or say that they stay.
+# $1 = addon name, $2 = plan file, $3 = 1 to delete
+_addon_settle_dropped_roles() {
+    local -a flags=(--name="$1" --plan-file="$2")
+    local rc=0
+    if [ -s "$2" ]; then  # the review found roles that are dropped
+        if [ "$3" -eq 1 ]; then flags+=(--delete-roles); fi
+        py_cli addon-dropped-roles-settle ${flags[@]+"${flags[@]}"} || rc=$?
+    fi
+    rm -f "$2"
+    return "$rc"
 }
 
 # The correlation id of one add-on command: the one the banner of --test-trust-anchor names
@@ -1453,13 +1596,14 @@ _addon_upgrade_failed() {
 # configuration directory).
 cmd_addon_rollback() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" accept_names=""
-    local restore_data=0 no_restart=0 force=0 assume_yes=0 insecure_images=0
+    local restore_data=0 no_restart=0 force=0 assume_yes=0 insecure_images=0 delete_roles=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --insecure-images) insecure_images=1 ;;
             --restore-data) restore_data=1 ;;
             --accept-names=*) accept_names="${1#*=}" ;;
+            --delete-roles) delete_roles=1 ;;
             --no-restart) no_restart=1 ;;
             --force) force=1 ;;
             -y) assume_yes=1 ;;
@@ -1470,9 +1614,10 @@ cmd_addon_rollback() {
         shift
     done
     if [ -z "$addon_name" ]; then
-        error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--force] [--insecure-images] [-y]"
+        error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images] [-y]"
         exit 2
     fi
+    _addon_refuse_delete_without_restart "$delete_roles" "$no_restart"
     if [ "$restore_data" -eq 1 ] && [ "$no_restart" -eq 1 ]; then
         error "--restore-data replaces the add-on's volumes, which needs its containers down; it cannot be combined with --no-restart."
         exit 2
@@ -1480,6 +1625,8 @@ cmd_addon_rollback() {
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    local roles_here=0
+    _addon_roles_deletable_here "$delete_roles" && roles_here=1
 
     local -a target=(--name="$addon_name")
     [ "$force" -eq 1 ] && target+=(--force)
@@ -1536,6 +1683,16 @@ cmd_addon_rollback() {
         was_running=1
     fi
 
+    # The realm roles the previous version does not have, as for an upgrade.
+    local roles_plan
+    roles_plan="$(mktemp)"
+    _ADDON_TMPFILES+=("$roles_plan")
+    trap _addon_cleanup EXIT
+    if _addon_review_dropped_roles "$addon_name" "$to_path" "$roles_plan" "$delete_roles" \
+            "$(( assume_yes || no_restart || ! roles_here ))"; then
+        delete_roles=1
+    fi
+
     # The apply step renders the egress attachment of the old version; whether the version
     # before had one is read first (see _egress_follow).
     local egress_had=0
@@ -1559,11 +1716,19 @@ cmd_addon_rollback() {
     elif [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-rollback "$insecure_images"; then
             error "The containers of $addon_name could not be recreated from the old version."
+            _addon_settle_dropped_roles "$addon_name" "$roles_plan" 0 || true
             exit 3
         fi
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
+    if [ "$restore_data" -eq 1 ]; then
+        delete_roles="$(_addon_roles_after_restore "$addon_name" "$delete_roles" "$to_path")"
+    else
+        delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
+    fi
+    _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
+        || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     _me_web_reload_module_ca
     success "addon rollback complete: $addon_name"
 }
@@ -1763,8 +1928,17 @@ _addon_review_roles() {
     py_cli join-stack-network || true
     py_cli addon-roles-review --name="$addon_name" --plan-file="$plan" || rc=$?
     case "$rc" in
-        # 11: the roles cannot be listed now, so nobody is asked about them.
-        0|11) ;;
+        0) ;;
+        # 11: the roles cannot be listed now, so nobody is asked about them, and a
+        # deletion that was asked for has nothing to take.
+        11)
+            if [ "$delete" -eq 1 ]; then
+                rm -f "$plan"
+                error "--delete-roles needs the list of the realm roles of $addon_name, which cannot be had now. Nothing was changed."
+                info "Run the command without --delete-roles to go on and keep the roles; they can be deleted later."
+                exit 2
+            fi
+            ;;
         10)
             if [ "$delete" -eq 0 ] && is_tty \
                 && confirm "Delete these realm roles and their assignments? This cannot be undone." "N"; then
