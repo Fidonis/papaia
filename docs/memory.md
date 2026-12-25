@@ -92,6 +92,12 @@ a web page cannot send what the model knows to its own server by the address of 
 It puts a space between every `!` and `[`, in code too: `vec![1]` still compiles as `vec! [1]`,
 but a pattern such as `(?![a-z])` changes its meaning and has to be read with that in mind.
 
+A person may go on with another model in the middle of a conversation, and the chat then sends
+all of it. When that model may know less, the gateway leaves out of the earlier answers what they
+repeat from entries above its class: a sentence with two words of one entry that nobody else said,
+or with nothing else in it. An entry an answer told in other words is not recognised, and while the
+memory does not answer nothing is left out. Whoever wants to be sure starts a new conversation.
+
 Not covered: what the person writes herself or a tool returned is part of the conversation
 and may be searched for. That a tool is called at all, and which, can depend on the memory. A
 model outside the chat, and tools the chat calls without the gateway, are not seen here.
