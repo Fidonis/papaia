@@ -67,6 +67,11 @@ _MODULE_KEY_DOMAIN = b"papaia.memory-module/1\x00"
 # Tools of the chat itself that run inside the installation: the search in attached files
 # asks librechat-ragapi, which embeds on the gateway.
 INSIDE_TOOLS = {"file_search": "professional_secret"}
+# The tool servers of the core that carry what they are told out of the installation: a search
+# text, the address of a page. The catalog says who may use them and with what (`internal`); for
+# the memory they are outside, or an instruction in a web page fetches what the model knows.
+# By audience, the name an entry of the catalog keeps (tests/test_memory_profile.py).
+OUTSIDE_AUDIENCES = frozenset({"mcp-firecrawl", "mcp-websearch"})
 # LibreChat writes its whole configuration to its log when it starts, so the file names a
 # variable and the override of the service (render_core) carries the value.
 CHAT_KEY_VAR = "PAPAIA_MEMORY_CHAT_KEY"
