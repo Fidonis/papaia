@@ -1232,10 +1232,11 @@ def test_an_operator_override_of_inherited_roles_wins(workspace):
         (["Calendar"], []),  # reaches nothing declared
     ],
 )
-def test_agent_entry_inherits_the_roles_of_what_it_reaches(workspace, servers, expected):
+@pytest.mark.parametrize("written", [["hr"], "hr"], ids=["list", "text"])
+def test_agent_entry_inherits_the_roles_of_what_it_reaches(workspace, servers, expected, written):
     repo, _, config = workspace
     _write_operator(config, [
-        _source("hr.files", required_roles=["hr"], access=[{"via": "mcp", "target": "HR"}]),
+        _source("hr.files", required_roles=written, access=[{"via": "mcp", "target": "HR"}]),
         _source("wiki.main", access=[{"via": "mcp", "target": "Wiki"}]),
     ])
     _agent_setup(config, "m", {name: {} for name in ["HR", "Wiki", "Calendar"]})
@@ -1245,6 +1246,7 @@ def test_agent_entry_inherits_the_roles_of_what_it_reaches(workspace, servers, e
     agent_file.write_text(yaml.safe_dump(data), encoding="utf-8")
     entries, _ = knowledge_map.collect_sources(repo, config, set(), [])
     assert entries["agent.angebot"]["required_roles"] == expected
+    assert entries["mcp.hr"]["required_roles"] == ["hr"]
 
 
 def test_undeclared_servers_are_not_silent(workspace):
@@ -1751,23 +1753,6 @@ def test_required_roles_without_a_value_in_an_override_change_no_roles(workspace
     assert entries["wiki.main"]["required_roles"] == ["sales"]
     assert entries["mcp.wikimcp"]["required_roles"] == ["sales"]
     assert len(_about_roles(warnings)) == 2
-
-
-def test_servers_and_agents_inherit_a_role_written_as_text(workspace):
-    repo, _, config = workspace
-    agents = config / "ai/librechat/my-agents"
-    agents.mkdir(parents=True)
-    (agents / "offers.yaml").write_text(
-        yaml.safe_dump({"id": "offers", "mcpServers": ["WikiMCP"]}), encoding="utf-8"
-    )
-    _write_operator(config, [
-        _source("wiki.main", required_roles="finance",
-                access=[{"via": "mcp", "target": "WikiMCP"}]),
-    ])
-    _write_librechat(config, {"WikiMCP": {}}, agents_dir=str(agents))
-    entries, _ = knowledge_map.collect_sources(repo, config, set(), [])
-    assert entries["mcp.wikimcp"]["required_roles"] == ["finance"]
-    assert entries["agent.offers"]["required_roles"] == ["finance"]
 
 
 def test_a_path_role_written_as_text_narrows_the_server_entry(workspace):
