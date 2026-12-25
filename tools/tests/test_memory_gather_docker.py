@@ -638,6 +638,19 @@ def test_colleagues_of_one_team_do_not_speak_for_the_company(world, teams):
     assert scope(service)["suggestions"] == [] and mine(service, ANNA) == [TOLD]
 
 
+def test_what_is_said_at_the_workplace_counts_for_the_team_and_not_for_the_company(world):
+    """Its token names the groups itself; the realm would not tell them for it."""
+    says = {FIRST: {**SAYS[FIRST], "level": "team"}, SECOND: SAYS[SECOND],
+            THIRD: {**SAYS[THIRD], "level": "team"}}
+    service = world(says)  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), says, strict=True):
+        service.learn(message, sub, azp="papaia-work", memory_groups=["/Sales"],
+                      jti=str(uuid.uuid4()))
+    hand_on()
+    assert [s["text"] for s in scope(service, SALES)["suggestions"]] == [TOLD]
+    assert scope(service)["suggestions"] == []
+
+
 def test_with_the_teams_off_the_scope_is_still_known(world):
     service = world()  # noqa: F811
     service.switch(gather_company="review", gather_teams="review", teams=False)

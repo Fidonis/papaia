@@ -217,8 +217,10 @@ class Memory:
     # ── The context of one model request ──────────────────────────────────
 
     def teams_of_request(self, request: Request) -> list[Team]:
-        if not self._settings_now().teams:
-            return []
+        return self._belongs(request) if self._settings_now().teams else []
+
+    def _belongs(self, request: Request) -> list[Team]:
+        """Her teams, also where teams have no memory."""
         if request.module == "work":  # its token is made for this service and names the groups
             return [] if request.expired else self._groups.of(request.person.groups)
         return self._groups.of(self._membership.paths(
@@ -343,9 +345,7 @@ class Memory:
             return self._learns(cur, request.module, since) is not None \
                 and bool(self._settings(cur)["contribute"])
 
-        belongs = self._groups.of(self._membership.paths(
-            sub, request.digest, request.token, expired=request.expired))
-        self._gather.take_up(sub, [t.id for t in belongs], own, allowed)
+        self._gather.take_up(sub, [t.id for t in self._belongs(request)], own, allowed)
 
     def _learns(self, cur: Any, module: str, since: datetime) -> str | None:
         """How the person lets it learn now, or None. Holds back an erasure until the end of
