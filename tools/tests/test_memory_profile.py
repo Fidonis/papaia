@@ -55,7 +55,7 @@ def _mode(path: Path) -> int:
 def test_the_secrets_are_made_once_and_differ(tmp_path):
     memory_profile.ensure_files(tmp_path, ON)
     first = {rel: (tmp_path / rel).read_text() for rel in memory_profile.FILE_SECRETS}
-    assert len(set(first.values())) == len(first) == 8
+    assert len(set(first.values())) == len(first) == 9
     assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in first.values())
     assert _mode(tmp_path / memory_profile.SECRETS_DIR) == 0o700
     assert _mode(tmp_path / memory_profile.GATEWAY_DIR) == 0o700
