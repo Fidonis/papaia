@@ -17,8 +17,9 @@ components:
   # them, together with what the core adds for them (add-on contract generation 20).
   # They are no part of suites 1.12.0 to 1.15.0 either: they vendor kit 0.1.0, and kit 0.3.0
   # changes how kit UI renders. Core 1.12.0 judges them by row 1.11.0 (core N accepts suites
-  # N and N-1); no row of core 1.13.0 or later names them, so it judges an installed one by the
-  # add-on contract alone and notes that the matrix lists no version of it.
+  # N and N-1); no row of cores 1.13.0 to 1.15.0 names them, so they judge an installed one by
+  # the add-on contract alone and note that the matrix lists no version of it. Row 1.16.0 names
+  # Studio again, from 0.3.0 on.
   - papaia-studio
   - papaia-data
   - papaia-flow
@@ -146,6 +147,25 @@ suites:
       manager: ">=1.13.0,<1.14.0"
       papaia-me: ">=0.4.0,<0.5.0"
       papaia-work: ">=0.5.0,<0.6.0"
+      paperless: ">=3.0.0,<4.0.0"
+      papaia-connect: ">=0.2.0,<0.3.0"
+      qdrant: ">=3.0.0,<4.0.0"
+      qdrant-connect: ">=3.0.0,<4.0.0"
+      espocrm: ">=0.1.0,<0.2.0"
+  - suite: 1.16.0
+    status: candidate
+    core: ">=1.16.0,<1.17.0"
+    addon_api:
+      min: 1
+      current: 30
+    # Planned versions: those of 1.15.0, and Studio returns to the suite with 0.3 (kit 0.4.1,
+    # add-on contract generation 24; Fidonis/papaia#966). Studio 0.3.0 is not released yet:
+    # its cell goes again if 0.3.0 does not make the suite.
+    versions:
+      manager: ">=1.13.0,<1.14.0"
+      papaia-me: ">=0.4.0,<0.5.0"
+      papaia-work: ">=0.5.0,<0.6.0"
+      papaia-studio: ">=0.3.0,<0.4.0"
       paperless: ">=3.0.0,<4.0.0"
       papaia-connect: ">=0.2.0,<0.3.0"
       qdrant: ">=3.0.0,<4.0.0"
