@@ -284,6 +284,11 @@ database `work-pgdata` and the stored mail and tool credentials readable. The co
 reads every key through `${VAR}` interpolation (path 1). The browser address is
 `WORK_PUBLIC_URL` in the root `.env` (above).
 
+The presets the workplace offers are not set here: add-ons declare them, and the operator
+places one file per preset in `$PAPAIA_CONFIG_DIR/overlay/platform/presets/`. The compose
+file points the workplace at the rendered `platform/presets.json` (`WORK_PRESETS_FILE`), see
+[architecture, "Workplace presets"](./architecture.md#workplace-presets-platformpresetsjson).
+
 | Variable | Purpose |
 |---|---|
 | `WORK_SECRET_KEY` | Generated. Signing key of the session cookie |
@@ -299,6 +304,7 @@ reads every key through `${VAR}` interpolation (path 1). The browser address is
 | `WORK_TEXT_DATA_CLASS`, `WORK_FILE_DATA_CLASS` | Data class of what a person types (messages, personal notes) and of uploaded files and tables, sent with every model request in `x-papaia-data-class` (papaia-work 0.6.0 and later). Not set or empty: `internal` for text, `professional_secret` for files ([the workplace in the model gateway](model-gateway.md)). A value off the scale stops the start of `papaia-work-bff` |
 | `WORK_INPUT_DATA_CLASS` | The one setting for text and files of earlier releases: where set, it applies to each of the two that is not set itself. A papaia-work before 0.6.0 reads only it, a later one takes it for conversations that carry no class of their own (`professional_secret` while not set). A value off the scale stops the start of `papaia-work-bff` |
 | `WORK_MAIL_DATA_CLASS` | Data class of mail, sent the same way (default `professional_secret`) |
+| `WORK_RETENTION_DAYS` | Retention period of the workplace in days (default 0: none; papaia-work 0.6.0 and later). Conversations and analyses without activity for longer are deleted for good with their files and tool results, from a minute after the next start on also those that exist already; mail accounts, settings and connections stay. Opening or reading is no activity, and a person cannot exempt a conversation. The workplace states the period and marks what goes within a week |
 | `WORK_FILE_SEARCH` | Search in attached files, from papaia-work 0.6.0 on: `on` (default) starts new conversations with it, `off` offers it nowhere, a long file is cut and the key of the workplace holds no `papaia-embed` |
 | `WORK_ANALYSIS_MAX_BYTES`, `WORK_ANALYSIS_MAX_ROWS` | Largest upload of an analysis in bytes and most rows per file (defaults 10485760 and 20000; `work-web` takes at most 12 MB) |
 | `WORK_MAIL_PORTS`, `WORK_MAIL_HOSTS` | Ports and, optionally, servers people may enter for a mail account (`.example.org` allows every host below it) |
@@ -428,7 +434,7 @@ Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
 
 | Variable | Purpose |
 |---|---|
-| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. Single-host installations only |
+| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. In a distributed installation only while LiteLLM runs on the controller node |
 
 ## Hosted test model variable
 

@@ -21,6 +21,7 @@ from lib import (
     envtree,
     keycloak_role_sync,
     npm_provision,
+    rag_network,
     realm_hardening,
     realm_sync,
     render_core,
@@ -534,6 +535,20 @@ def test_each_node_starts_only_its_own_profiles(full: Installation):
         profiles = [p for p in env["COMPOSE_PROFILES"].split(",") if p != "link-gateway"]
         assert profiles == sorted(profiles, key=order.index)
     assert edge["PAPAIA_ACTIVE_MODULES"] == internal["PAPAIA_ACTIVE_MODULES"] == cluster
+
+
+def test_the_controller_bundle_carries_the_networks_of_the_rag_system(full: Installation):
+    """A node starts with the overrides of its bundle only. Without this one the services of
+    the profile rag stay on their internal network, and the workplace has no way to the TLS
+    bridges the catalog names."""
+    project(full, dmz_split())
+    name = rag_network.OVERRIDE
+    shipped = topology.bundle_dir(full.config, "internal") / "overrides" / name
+    assert shipped.read_bytes() == (full.config / "overrides" / name).read_bytes()
+    services = yaml.safe_load(shipped.read_text(encoding="utf-8"))["services"]
+    work_net = rag_network.workplace_network(common.parse_env_file(full.config / ".env"))
+    for service in (rag_network.WORKPLACE, *rag_network.BRIDGES):
+        assert work_net in services[service]["networks"], service
 
 
 def test_a_remote_node_gets_its_own_directories_and_a_local_bind_address(full: Installation):

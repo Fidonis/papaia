@@ -37,7 +37,9 @@ rendered configuration is a model name a module may need, also one the operator 
 overlay under a name of its own: a letter or digit, then letters, digits, `.`, `_`, `:`,
 `/` and `-`, at most 128 characters. A name outside this pattern, such as a wildcard route
 with `*`, gets a data class but no route, so the class guard refuses every module call to
-it (`route_class_unknown`).
+it (`route_class_unknown`). LiteLLM reserves `all-proxy-models`, `all-team-models` and
+`no-default-models`; none of them is a model name: a need that names one is refused, and a
+model of the list under such a name goes on no module key.
 
 ## Default model
 
@@ -126,7 +128,9 @@ and the next `start` makes the new one. A key is kept while LiteLLM knows it and
 declared classes and route list match the declaration; otherwise the old key is revoked
 and a new one made (so the first start after an update replaces every key made without the
 route list). When a module
-no longer declares needs, its key is revoked.
+no longer declares needs, its key is revoked. An add-on whose need names a reserved name
+(*Aliases*, above) gets no key, and a key it holds is revoked; `addon start` refuses it,
+and `start` lists it with the add-ons that did not start.
 
 The calls run inside the LiteLLM container (`docker exec`) with the master key of that
 container's own environment: the master key does not travel over the network, and no
@@ -358,7 +362,12 @@ request never goes through the corporate proxy.
 
 - `https`, or `http` to a private address of the LAN with the class cap above; nothing else
   passes `papaia-egress`.
-- Single-host installations only; a distributed installation refuses the route.
+- In a distributed installation the route needs LiteLLM on the controller node, where
+  `papaia-egress` runs: the controller's bundle then starts LiteLLM behind the exit, `topology
+  firewall` lists the connection from the controller, and `doctor` asks the host from there.
+  With LiteLLM on another node the render refuses the route. Both presets, `dmz-split` and
+  `dmz-edge`, place LiteLLM at the edge; a [topology file](distributed.md#the-topology-file)
+  without that placement keeps it on the controller.
 - The content of the requests leaves the host. Processing agreement and transfer are the
   operator's matter.
 - Removing the variable while the overlay still names the host stops the render; remove both.

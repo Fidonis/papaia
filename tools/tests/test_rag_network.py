@@ -67,6 +67,43 @@ def test_peers_join_only_while_their_profile_runs_here(tmp_path):
         assert absent not in services
 
 
+def test_the_workplace_and_the_bridges_share_a_network_of_their_own(tmp_path):
+    doc = rag_network.override(_config(tmp_path, "rag,work,keycloak,litellm"), connect=False)
+    net = "papaia-papaia-rag-work"
+    assert doc["networks"][net] == {"name": net, "internal": True}
+    members = {name for name, body in doc["services"].items() if net in body.get("networks", {})}
+    assert members == {"papaia-work-bff", "qdrant-mcp-tls", "qdrant-ingest-tls"}
+    # Nothing else of the profile is opened to the workplace.
+    assert doc["services"]["papaia-work-bff"] == {"networks": {net: {}}}
+    for bridge in ("qdrant-mcp-tls", "qdrant-ingest-tls"):
+        assert set(doc["services"][bridge]["networks"]) == {rag_network.NETWORK, net}
+    for server in ("qdrant", "qdrant-mcp", "qdrant-ingest"):
+        assert net not in doc["services"].get(server, {}).get("networks", {})
+
+
+@pytest.mark.parametrize("profiles", ["rag,keycloak,litellm,manager", "keycloak,work"])
+def test_the_workplace_network_needs_the_profile_and_the_module(tmp_path, profiles):
+    doc = rag_network.override(_config(tmp_path, profiles), connect=False) or {}
+    assert not any(n.endswith("-papaia-rag-work") for n in doc.get("networks", {}))
+    assert "papaia-work-bff" not in doc.get("services", {})
+
+
+def test_the_workplace_network_follows_the_project(tmp_path):
+    doc = rag_network.override(
+        _config(tmp_path, "rag,work", PAPAIA_PROJECT="two"), connect=False
+    )
+    assert "two-papaia-rag-work" in doc["networks"]
+
+
+def test_the_catalog_addresses_of_the_profile_are_the_members_of_the_workplace_network():
+    """Every address the catalog names for the profile is reachable from the workplace."""
+    catalog = yaml.safe_load((REPO / "src" / "ai" / "rag" / "exposes.yaml").read_text())
+    named = {entry["address"]["service"] for entry in catalog["exposes"] if "address" in entry}
+    assert named == set(rag_network.BRIDGES)
+    services = yaml.safe_load(FRAGMENT.read_text())["services"]
+    assert set(rag_network.BRIDGES) <= set(services)
+
+
 def test_the_ingester_leaves_through_the_proxy_on_a_network_of_its_own(tmp_path):
     doc = rag_network.override(_config(tmp_path, "rag,egress"), connect=False)
     ingester = doc["services"]["qdrant-ingest"]

@@ -578,6 +578,8 @@ papaia-ctl addon     rollback <name> [--restore-data] [--no-restart] [--force]
 papaia-ctl addon     list [--json] [--config-dir=PATH]
 papaia-ctl librechat clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
                      [--config-dir=PATH]
+papaia-ctl work      clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
+                     [--config-dir=PATH]
 papaia-ctl topology  <show [--json]|validate|firewall [--format=table|json|csv]>
                      [--config-dir=PATH]
 papaia-ctl node      <add|list|check|remove|join-bundle|renew-link|sync> [OPTIONS]
@@ -2031,6 +2033,44 @@ LibreChat. Exit status 0 on success, 1 when the user is unknown, LibreChat is no
 or a file could not be removed from storage (its record is kept and named), 2 for wrong
 arguments (also an address or a date that is not one), 3 when the confirmation is declined.
 
+### `work clear-history`
+
+```bash
+tools/papaia-ctl work clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y] \
+                                    [--config-dir=PATH]
+```
+
+Removes one person's conversations in the workplace (profile `work`) before an account is used
+again, the counterpart of [`librechat clear-history`](#librechat-clear-history). It removes the
+conversations, also those beside a mailbox, with their messages, files, tool calls and results.
+The account, its sign-in, settings and notes, connections, mail accounts and **analyses** stay:
+on a shared or training account, delete the analyses in the workplace ("Meine Daten") before the
+account is handed on.
+
+The command asks the bundled Keycloak for the account of the address and hands its id to the
+workplace, which deletes through its own command in the running `papaia-work-bff` container. It
+needs papaia-work 0.6.0 or later and a running workplace. It does not work with an external
+identity provider, nor in a distributed installation whose Keycloak runs on another node than
+the controller. A conversation whose answer is being written is kept and counted; run the
+command again for it. The deletion goes in small steps, so the workplace stays usable; if it
+is interrupted, run it again. It leaves audit rows of the workplace and one of `papaia-ctl`
+with the counts, without the address or content.
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `<email>` | _(required)_ | E-mail address of the account. An unknown address is an error |
+| `--before=YYYY-MM-DD` | _(everything)_ | Only conversations without activity since that day (00:00 UTC). An empty value is an error |
+| `--dry-run` | off | Print what would be removed, per kind, and change nothing |
+| `-y` / `--yes` | _(prompt)_ | Skip the confirmation. Without a terminal, `-y` is required |
+| `--config-dir=PATH` | `../papaia-config` | Config directory location |
+
+Without `-y` the counts are shown first and the deletion waits for a `y`. **The deletion cannot
+be undone** except by restoring a backup, which brings back the data of every account. The core
+does not set up the workplace's erasure journal, so such a restore also brings back what was
+cleared. Exit status 0 on success, 1 when the address is unknown, the workplace is not running
+or a step failed, 2 for wrong arguments (also an address or a date that is not one), 3 when
+the confirmation is declined.
+
 ### `secrets rotate`
 
 ```bash
@@ -2529,7 +2569,7 @@ raw values behind its summary in `details`.
 | `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `skip` without the `litellm` profile |
 | `model_ready` | The default model (`PAPAIA_DEFAULT_MODEL`) answers one request for one token through the alias `papaia-chat`, bounded at 30 s; only status code and seconds are read. | `fail` for an error answer or no answer within 30 s; `skip` while the gateway does not run or no default model is set |
 | `model_gateway_content` | The rendered model gateway configuration (`ai/litellm/config.yaml`) and `ai/litellm/.env` keep no request or response content: prompts out of the spend logs, message logging off, key details redacted, no logging callback, no response cache, no `DEBUG` log level (see [docs/model-gateway.md](docs/model-gateway.md#no-stored-contents)). | `fail` when content would be kept or the configuration cannot be read; `skip` without the gateway |
-| `modules` | One row per module of the platform catalog (`platform/services.json`, see `papaia-ctl catalog render`) and per active add-on: version and state from the catalog, the container state from [`status`](#status), the answer of `GET /healthz` of every running entry, and the network path to every core service the add-on attaches (`networks.attach`, read with `docker network inspect`). `/healthz` is asked from inside the module's own network by a short-lived probe container: the pinned `papaia-manager` image, never pulled, read-only, without capabilities, volumes or ports, removed when it exits. It sends no token and follows no redirect. Core profiles are asked from the core network (`DOCKER_NETWORK`). A core module whose container is not on that network, such as the connection registry of `connect`, and a tool server of a core profile that answers neither `/healthz` nor `/metrics`, such as the web search (`mcp-firecrawl`) or `qdrant-mcp` of `rag`, are reported with the health Docker gives their container instead, and the line names them (`judged by container health, not by the probe: …`). | `fail` for a module that reports `down`, answers with a server error or does not answer from its network, for such a core container that is unhealthy or stopped, for an attached neighbour that is not on the add-on's app network or does not run, and for a catalog that cannot be read; `warn` for `degraded`, a missing `/healthz`, an answer outside the kit form `{"status": ...}` and a probe container that cannot start (for example the manager image is not on the host); `skip` without a catalog and without active add-ons |
+| `modules` | One row per module of the platform catalog (`platform/services.json`, see `papaia-ctl catalog render`) and per active add-on: version and state from the catalog, the container state from [`status`](#status), the answer of `GET /healthz` of every running entry, and the network path to every core service the add-on attaches (`networks.attach`, read with `docker network inspect`). `/healthz` is asked from inside the module's own network by a short-lived probe container: the pinned `papaia-manager` image, never pulled, read-only, without capabilities, volumes or ports, removed when it exits. It sends no token and follows no redirect. Core profiles are asked from the core network (`DOCKER_NETWORK`). A core module whose container is not on that network, such as the connection registry of `connect`, and a tool server of a core profile that answers neither `/healthz` nor `/metrics`, such as the web search (`mcp-firecrawl`) or `qdrant-mcp` of `rag`, are reported with the health Docker gives their container instead, and the line names them (`judged by container health, not by the probe: …`). The manager is asked through its TLS bridge `manager-tls`, which its catalog entry names, and judged by the health of the manager behind it. | `fail` for a module that reports `down`, answers with a server error or does not answer from its network, for such a core container that is unhealthy or stopped, for an attached neighbour that is not on the add-on's app network or does not run, and for a catalog that cannot be read; `warn` for `degraded`, a missing `/healthz`, an answer outside the kit form `{"status": ...}` and a probe container that cannot start (for example the manager image is not on the host); `skip` without a catalog and without active add-ons |
 | `revocations_age` | The gauge `revocations_age_seconds` every module reports under `/metrics` (age of the revocation list it last applied), read by the same probe. | `fail` above 300 s, `warn` above 60 s, when the gauge is missing or `/metrics` cannot be read; a module whose `/metrics` asks for the operations token is listed as `skip`, and so are the core modules `modules` reports by their container, each named in the line; `skip` without a catalog |
 | `image_signatures` | Every running container of the core project runs an image pinned by digest, listed with that digest in the signed bill of materials of the checkout and signed with its key (see [Image pinning and signatures](#image-pinning-and-signatures)). | `fail` for an unpinned, unlisted or unsigned image, for a running image whose digest is not the pinned one, and while containers run without the pinned release key or bill of materials; `warn` if the registry cannot be asked (no connection, rate limit, server error) or Docker does not say what runs |
 | `network` | Only with a SQL source: the direct route of `mcp-mssql` to it (see [docs/network.md](docs/network.md)). The network `<project>-sql-uplink` exists, is not internal, has the rendered range and no member other than `mcp-mssql`; `iptables -S` of the installation's chain equals the rendered host rules and its jump is the first rule of `DOCKER-USER`. | `fail` for a drifted, missing, misplaced or additional rule, another member or another range; `warn` when the network is not created yet or the rules cannot be read (not root, no `iptables`, inside a container); `skip` without a SQL source |
@@ -2668,8 +2708,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 59 core services; with every core profile on, the core's logs therefore
-stay below 2950 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 60 core services; with every core profile on, the core's logs therefore
+stay below 3000 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.

@@ -433,6 +433,13 @@ knowledge:                         # optional (addon_api 6): the knowledge sourc
         classification: internal   # the operator decides in governance.yaml (ADR 0016)
         personal_data: ordinary
         data_subjects: [employees]
+
+work:                              # read by the workplace (profile work)
+  work_api: 1                      # the workplace's own keys; the core ignores them
+  presets:                         # optional (addon_api 31): presets of the workplace,
+    - id: <name>.<preset>          # one file each; see "Workplace presets"
+      title: {de: "<Titel>", en: "<title>"}
+      file: work/presets/<preset>.yaml
 ```
 
 #### `.env.example` value markers
@@ -545,7 +552,10 @@ older core hands Mein Bereich no CA for it. Generation 27 (`revocations`) is des
 [`lifecycle.md`](lifecycle.md), "The revocation list". Generation 28 (`module_members` and
 the audience `papaia-people` of a service account) is described in
 [`people.md`](people.md#module-members): such an add-on lists `requires.addon_api: [28]`,
-because the realm sync of an older core refuses the account.
+because the realm sync of an older core refuses the account. Generation 31
+(`work.presets`) is described under "Workplace presets" below. It is the one generation whose
+manifest key an older core ignores: an add-on runs the same without its presets, so it does
+not add 31 to `requires.addon_api` for them and stays installable on such a core.
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -578,6 +588,8 @@ because the realm sync of an older core refuses the account.
 | 27 | `revocations:`: the services of an add-on that run the kit's check chain; while the profile `lifecycle` is on the core mounts the signed revocation list read-only into them at `/var/lib/papaia-security-state` and sets `PAPAIA_REVOCATIONS_DIR` | 0043 |
 | 28 | A service account in `exposes[].service_accounts[]` may name the audience `papaia-people`, and `module_members.fields` the fields of a person it needs: after `papaia-ctl addon members allow` it lists the persons who hold a role of its add-on ([`people.md`](people.md#module-members)) | — |
 | 29 | `networks.audit`: an internal network of the add-on for its audit rows, which only `papaia-audit` joins, next to the services the entry names ([`audit.md`](audit.md#an-audit-network-of-the-add-ons-own)) | — |
+| 30 | Roles, service accounts and audiences the platform register does not list, confirmed by the operator ([`addon-names.md`](addon-names.md)) | 0049 |
+| 31 | `work.presets`: presets for the workplace, rendered into `platform/presets.json`; ignored by an older core | — |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -997,9 +1009,12 @@ operator who runs both adds it with `papaia-ctl pairing approve --client=flow-co
 module API for Me as well holds that API's effects too, because a client and audience
 pair is listed once (as `papaia-me` -> `papaia-data` below). The module serving the
 audience limits a task-source pairing to these two routes (any other route is answered
-with 403). `flow-console` may be paired with these two audiences and with
-`papaia-prefs` (below) only; a pairing on any other audience (a connection `mcp-*`
-included) refuses the file.
+with 403). There is one exception: Studio from 0.3.0 on answers `flow-console` one more
+read, the list of the apps the person may open (`GET /api/v1/apps/catalog?limit=200`: id,
+name and description of each), for the choice of the Studio app of an approval step in
+Flow; the pairing `flow-console` -> `papaia-studio` opens that read as well.
+`flow-console` may be paired with these two audiences and with `papaia-prefs` (below)
+only; a pairing on any other audience (a connection `mcp-*` included) refuses the file.
 
 Data serves its module API for Me under its own audience `papaia-data` as well, and a
 client and audience pair is listed once. The pairing `papaia-me` -> `papaia-data`
@@ -1072,7 +1087,8 @@ What the sync manages:
 | Object | Rule |
 |---|---|
 | Clients | Every register client of an installed module and the resource-server client of each registered audience a module declares. Attribute `papaia.managed=true` (a fixed value, no wildcard), `papaia.owner=<module>`, `fullScopeAllowed: false`, no implicit flow, no password grant; `standard.token.exchange.enabled` only where the register grants it; PKCE S256 on every managed client (the client policy `papaia-hardening` refuses an update of a managed client without it). Resource servers are bearer-only. A client-level mapper that adds an audience (audience mapper, audience resolve, any mapper writing `aud`) is removed: audiences come only from `aud-*` scopes. So is a client-level mapper that adds a role whatever the token scope says (hardcoded role, role name mapper, script mappers, any other mapper writing `roles`, `realm_access` or `resource_access`); Keycloak's own realm and client role mappers stay, they only show roles already in the token scope. Keycloak puts a client's own client roles, with their composites, into its token scope whatever `fullScopeAllowed` says; module roles are realm roles, so a client role of a managed client may include only other roles of that client, and every other composite (a realm role, a `realm-management` role) is removed, one audit row each. |
-| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed (an audience is installed while an active add-on or core profile serves it: the servers the conflict check of `addon install` counts, the tool server of the profile `rag` with `mcp-qdrant` included, whose client stays the one of the realm template); protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. Every exchange scope (sign-in scopes such as `aud-assist-api` and `aud-flow` and the scopes of service accounts included) also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): a server running the kit's check chain, the assistant's API among them, reads a person's module roles only from that claim, and its tokens come from clients without `papaia-person` (a sign-in client asking for the scope, or `papaia-me` and `papaia-work` exchanging for it). The claim names exactly the roles `realm_access` names and the mapper maps no role, so no token gets a role it would not have had. A scope an earlier core created without the mapper gets it on the next sync (one row `mapper roles set`, event `exchange_right_changed`); a changed `roles` mapper is removed and set again. Any other mapper of an exchange scope is removed. An exchange scope maps no role but its pairing roles: Keycloak adds a scope's mapped roles that the person holds to every token issued with it, also an exchanged one, by every client holding the scope. The sync therefore maps the realm roles that every client able to widen its tokens with the scope declares in its confirmed pairing (`roles`; managed clients, clients of the realm template and sign-in clients count, service accounts do not), once they exist, never `papaia-admin` and never a role whose composite reaches beyond that set or into client roles ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)); every other realm or client role mapped into a managed `aud-*` scope is removed. One audit row per role mapped or removed, object `client_scope` `<scope>/<role>`. An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
+| Exchange scopes | One client scope `aud-<audience>` with exactly one audience mapper per audience of a confirmed pairing whose two sides are installed (an audience is installed while an active add-on or core profile serves it: the servers the conflict check of `addon install` counts, the tool server of the profile `rag` with `mcp-qdrant` included, whose client stays the one of the realm template); protocol `openid-connect`, `include.in.token.scope=true`, `display.on.consent.screen=false`. Every exchange scope (sign-in scopes such as `aud-assist-api` and `aud-flow` and the scopes of service accounts included) also carries the `roles` mapper of `papaia-person` (the realm roles of the token scope, flat): a server running the kit's check chain, the assistant's API among them, reads a person's module roles only from that claim, and its tokens come from clients without `papaia-person` (a sign-in client asking for the scope, or `papaia-me` and `papaia-work` exchanging for it). The claim names exactly the roles `realm_access` names and the mapper maps no role, so no token gets a role it would not have had. A scope an earlier core created without the mapper gets it on the next sync (one row `mapper roles set`, event `exchange_right_changed`); a changed `roles` mapper is removed and set again. Any other mapper of an exchange scope is removed; the two scopes of Studio carry one more of their own (row "Groups for Studio"). An exchange scope maps no role but its pairing roles: Keycloak adds a scope's mapped roles that the person holds to every token issued with it, also an exchanged one, by every client holding the scope. The sync therefore maps the realm roles that every client able to widen its tokens with the scope declares in its confirmed pairing (`roles`; managed clients, clients of the realm template and sign-in clients count, service accounts do not), once they exist, never `papaia-admin` and never a role whose composite reaches beyond that set or into client roles ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)); every other realm or client role mapped into a managed `aud-*` scope is removed. One audit row per role mapped or removed, object `client_scope` `<scope>/<role>`. An existing `aud-*` scope (for example from a module's own setup) is adopted, marked `papaia.managed=true` and stripped of its role mappings in the same run. A managed client's optional scopes are exactly its confirmed pairings (and the sign-in scopes `aud-flow` of `flow-console` and `aud-assist-api` of `assist-api`), at most 12; an `aud-*` scope is never a default scope. It is also removed from the realm's default and optional scopes for new clients and from every unmanaged client that can obtain a token (pairings name only register clients, which are managed once their module is installed). A managed `aud-*` scope without a confirmed pairing is removed. |
+| Groups for Studio | papaia Studio decides by the person's groups which apps a person may see and which reviews a person may do, and `papaia-me` and `papaia-work` read its task and app lists (the workplace also calls its builder server) with tokens they exchange. Neither maps groups, so the scopes `aud-papaia-studio` and `aud-papaia-studio-builder-mcp` also carry a `groups` mapper configured as that of `papaia-person`, whichever client exchanges for them, but for the access token and introspection only: the ID token and userinfo, which are the asking client's own, get no group from these scopes. **The form is the full path** (`/sales/purchasing`, a top level group `/purchasing`), as in every token of `flow-console`, which keeps its `groups` from `papaia-person` and names each group once. A person without a group gets no `groups` claim. No other exchange scope maps groups, and `papaia-me` and `papaia-work` get no such mapper of their own, so a token they obtain for another audience names none. A `groups` mapper an operator added to one of these two clients is left in place; remove it: it names the groups to every audience the client obtains a token for, and Keycloak joins both mappers in one claim, so one without full paths puts the short names beside the paths. **Level of qualification (0 to 4)**: it reaches these tokens as the group `papaia-studio-q<level>`, a top level group, which papaia Studio 0.3 reads from the `groups` claim (of several, the highest counts). The user attribute `ty_qual` is not mapped into the exchange scopes. An exchanged token therefore names the level of the group, never the one of the attribute, and none where the level is given only as the attribute: give it as the group, or keep both in step. An existing realm gets the mapper on the next sync (one row `mapper groups set` per scope, event `exchange_right_changed`). |
 | `offline_access` | Only `flow-engine` and `assist-gate`, and only while Flow (`flow.*`) or the assistant (`assist.*`) is installed and declares `delegation` with purposes of its own. It is removed from every other client that can obtain a token, including a holder client whose module is not installed, and from the realm's default scopes for new clients. A manifest of any other module that declares `delegation`, or a purpose of the other holder, is refused. |
 | Roles | The declared module roles (registered, owned by the declaring module) and the platform roles `papaia-admin`, `papaia-auditor`, `papaia-confirm`, `papaia-legal-hold`. Each declared `<module>-admin` role joins the composite `papaia-admin`, add-on roles such as `espocrm-admin` and `paperless-admin` included, and is marked with the role attribute `papaia.admin-composite=added` (one audit row, operation `mark_admin_composite`); a role already in the composite without the mark gets it. A marked role that is not in the composite was taken out by hand: the sync leaves it out and `realm sync` and `--check` name it in a note (no deviation); added back in Keycloak, it is a member again and kept ([ADR 0003](adr/0003-per-service-admin-roles.md), addendum). `papaia-auditor`, `papaia-operator`, `papaia-legal-hold` and the admin role of a module that is gone are taken out of it, marked or not; the sync clears the mark of an admin role it takes out, so the module's admin role joins again when the module is installed again. |
 | Token scope | A sign-in client's token carries its module's roles, every existing role of a `visible_for_roles` of a page, the roles the widgets of a module name among its own and `papaia-confirm`. `papaia-admin` never enters a module client's scope (it is a composite of every module's admin role and of `realm-management` roles); an admin gets the module's own admin role through it. A role whose composite reaches outside that set or into client roles is left out and named in a note, and client roles are removed from a module client's scope, so an admin's token of a module client carries nothing of `realm-management` and no other module's admin role. A `visible_for_roles` entry of a module that is not installed waits until its role exists. |
@@ -1575,10 +1591,17 @@ read-only; the core is their only writer.
   since releases that did not render widgets accepted it; `addon check` names it, and
   `addon install` of a new version and `addon upgrade` refuse it. The catalog carries each
   widget with `input` and `refresh` filled with their defaults and both languages of the
-  title; it is part of the entry's `content_hash`. No widget is rendered while a profile is on
-  whose pinned server reads the catalog with a kit before 0.4.0, which refuses the whole file
-  (`knowledge-map`; `NO_WIDGETS_PROFILES` in `tools/lib/catalog.py`). The roles the widgets
-  name are in the token scope of the sign-in clients ([Realm sync](#realm-sync-of-declared-clients)).
+  title; it is part of the entry's `content_hash`. A reader with a papaia-kit before 0.4.0
+  refuses the whole catalog for a widget, so no widget is rendered while such a reader is
+  installed: a profile that is on with such a pinned server (`knowledge-map`), or an active
+  add-on known to vendor such a kit (`papaia-assist`, `papaia-data`, `papaia-studio` before
+  0.3.0, `papaia-flow` before 0.2.0; `NO_WIDGETS_PROFILES` and `OLD_READER_ADDONS` in
+  `tools/lib/catalog.py`). The render warns and names the profile or the add-on; an
+  installation without such a reader keeps its widgets. The rule goes by the registration,
+  not by the running containers: after `addon remove` without a stop, or after `addon
+  upgrade --no-restart`, an old reader that still runs refuses the catalog until it is
+  stopped or recreated. The roles the widgets name are in the token scope of the sign-in
+  clients ([Realm sync](#realm-sync-of-declared-clients)).
 - **`services.json`** (`papaia.platform-services/1`). `papaia-ctl catalog render`
   writes it, and so does every render (`setup`, `start`, every `addon` command) and
   `addon stop` and `stop --addons`. It holds one entry per declared id, sorted by id,
@@ -1662,6 +1685,82 @@ read-only; the core is their only writer.
   `addon install` refuse another name (axis `knowledge`), and the knowledge map
   refuses one in a core profile's `knowledge.yaml`. The key `knowledge:` itself
   stays (generation 6).
+
+### Workplace presets (`platform/presets.json`)
+
+A preset is a ready-made assistant of the workplace: instructions, a selection of tools and a
+model. Add-ons and the operator provide them; the core checks them and renders them into
+`$PAPAIA_CONFIG_DIR/platform/presets.json`, which `papaia-work-bff` reads through the same
+read-only mount as the platform catalog (`WORK_PRESETS_FILE`). The workplace decides who sees
+a preset; a preset grants no right. The files an add-on ships for LibreChat under
+`integration/ai/librechat/` are not converted.
+
+**Declared by an add-on** (contract generation 31), one entry and one file per preset:
+
+```yaml
+# papaia-app.yaml
+work:
+  presets:
+    - id: paperless.invoice-check
+      title: {de: "Rechnungsprüfung", en: "Invoice check"}
+      file: work/presets/invoice-check.yaml      # inside the add-on directory
+```
+
+```yaml
+# work/presets/invoice-check.yaml
+version: "1"                                     # any change means "new version"
+description: {de: "Prüft Rechnungen.", en: "Checks invoices."}
+instructions:
+  de: |
+    Prüfe die Rechnung gegen den Lieferschein.
+  en: |
+    Check the invoice against the delivery note.
+tools: [paperless.documents]                     # optional: catalog entries of kind mcp
+model: papaia-chat                               # optional: a model alias
+roles: [work-user]                               # optional: who the preset is meant for
+examples: {de: ["Prüfe die letzte Rechnung."]}   # optional
+```
+
+**Placed by the operator:** one file per preset in
+`$PAPAIA_CONFIG_DIR/overlay/platform/presets/*.yaml`, with the same fields plus `id` and
+`title`. Then run `papaia-ctl catalog render` (or `start`).
+
+The workplace offers a new preset only once its administrator has enabled it. New content of an
+enabled preset, from an operator file or an add-on update alike, applies there once the
+administrator takes the new version; `roles` are taken at the first import only. Another module
+links a preset as `work:preset:<key>`, the id with `-` for each `.`, because a link key takes
+no dot (`work:preset:paperless-invoice-check`).
+
+| Field | Rule |
+|---|---|
+| `id` | `^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$`, at most 120 characters, unique in the installation. The operator's ids start with `operator.`, those of add-ons never do |
+| `version` | a string of 1 to 40 characters |
+| `title`, `description`, `instructions` | `de`, `en` or both; at most 120, 500 and 20000 characters |
+| `tools` | at most 20 ids of catalog entries of kind `mcp` |
+| `model` | a model alias; whether the installation has it is not checked |
+| `roles` | at most 20 realm role names |
+| `examples` | `de`, `en`: at most 6 each, 200 characters each |
+| all | at most 200 presets and 1 MiB in `presets.json`, 256 KiB per source file; unknown fields, YAML aliases and NUL characters are refused |
+
+**The file** holds `{"schema_version": 1, "presets": [...]}`, sorted by `id`; each preset
+carries the fields above and `source`: `{"type": "addon", "name": "<add-on>"}` or
+`{"type": "operator"}` (schema `tools/schemas/presets.v1.schema.json`). It is written like the
+catalog (atomically, one audit row `catalog.presets_write`), and only once an installation has
+a preset; after the last one goes it holds an empty list.
+
+**Checks.** `addon install` and `addon upgrade` refuse a version whose presets break a rule of
+the table, use an id that is taken, or name a tool that neither the add-on itself, an installed
+add-on nor a core profile declares; nothing is changed then, and `--force` does not pass it.
+A tool of a core profile that is off is accepted with a note. The render, which `start`,
+`upgrade` and `addon uninstall` run too, never fails over a preset: it leaves out one that does
+not pass, or whose tool is not declared by an installed add-on or an active core profile, with
+a warning, and renders it again once that is mended. `addon check` names what is left out of
+an add-on, and `catalog render` exits with status 3 while a preset of the operator is left out.
+A stopped add-on keeps its presets; its catalog entries say `state: stopped`. After `addon
+remove` and `addon uninstall` they are gone.
+
+**Distributed installations.** The workplace runs on the controller only, which renders the
+file from the manifests of all add-ons, whichever node they are placed on.
 
 ---
 
@@ -1939,7 +2038,8 @@ papaia-config/                                /srv/papaia-node/
 user `papaia`. The node's `authorized_keys` entry forces `papaia-ctl node-shell`, which
 accepts only an allowlist of verbs and checks every name against the node's bundle:
 `ping`, `version`, `status`, `doctor`, `compose-up|down|stop|restart|ps|pull|logs`,
-`bundle-put`, `checkout-put`, `image-load`, `hook`, `audit-outbox-read` and
+`bundle-put`, `checkout-put`, `image-load`, `hook`, `startgate-state` (the state of the core
+start gate after a restore, [`lifecycle.md`](lifecycle.md)), `audit-outbox-read` and
 `audit-outbox-drop` (the audit rows of a node, [`audit.md`](audit.md#rows-of-other-nodes)). Bundles and releases travel as archives
 over the same channel, and the node needs neither Git nor access to GitHub. The controller
 runs its own node through the same shim (the `local` executor).

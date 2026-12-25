@@ -145,6 +145,9 @@ services:
       # next page (Fidonis/papaia#716). The image refuses a domain that does not cover the
       # host of WORK_PUBLIC_URL, so without that address there is none.
       WORK_COOKIE_DOMAIN: ${WORK_PUBLIC_URL:+${PAPAIA_COOKIE_DOMAIN:-}}
+      # Retention period in days for conversations and analyses without activity (papaia-work
+      # 0.6.0 and later); 0: nothing is deleted.
+      WORK_RETENTION_DAYS: ${WORK_RETENTION_DAYS:-0}
       WORK_ANALYSIS_MAX_BYTES: ${WORK_ANALYSIS_MAX_BYTES:-10485760}
       WORK_ANALYSIS_MAX_ROWS: ${WORK_ANALYSIS_MAX_ROWS:-20000}
       WORK_MAIL_CREDENTIALS_KEY: ${WORK_MAIL_CREDENTIALS_KEY}
@@ -157,6 +160,9 @@ services:
       WORK_MAIL_MICROSOFT_TENANT: ${WORK_MAIL_MICROSOFT_TENANT:-consumers}
       # The installation's MCP servers: the platform catalogue the core renders.
       WORK_MCP_DIRECTORY_FILE: /etc/papaia-work/platform/services.json
+      # The presets of add-ons and the operator, rendered next to the catalogue
+      # (docs/architecture.md, "Workplace presets"); no file: no presets.
+      WORK_PRESETS_FILE: /etc/papaia-work/platform/presets.json
       WORK_MCP_INTERNAL_HOSTS: ${WORK_MCP_INTERNAL_HOSTS:-}
       WORK_MCP_ALLOW_EXTERNAL: ${WORK_MCP_ALLOW_EXTERNAL:-false}
       WORK_MCP_CREDENTIALS_KEY: ${WORK_MCP_CREDENTIALS_KEY}
