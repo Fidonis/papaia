@@ -343,11 +343,11 @@ ATTACHABLE_SERVICES = {
     "connect": ["connect"],
     "connect-db": ["connect"],
     "connect-migrate": ["connect"],
-    "firecrawl": ["librechat-websearch"],
-    "firecrawl-nuq-postgres": ["librechat-websearch"],
-    "firecrawl-playwright-service": ["librechat-websearch"],
-    "firecrawl-rabbitmq": ["librechat-websearch"],
-    "firecrawl-redis": ["librechat-websearch"],
+    "firecrawl": ["web-search"],
+    "firecrawl-nuq-postgres": ["web-search"],
+    "firecrawl-playwright-service": ["web-search"],
+    "firecrawl-rabbitmq": ["web-search"],
+    "firecrawl-redis": ["web-search"],
     "jina-reranker-api": ["librechat-websearch"],
     "keycloak": ["keycloak"],
     "knowledge-map-mcp": ["knowledge-map"],
@@ -363,6 +363,10 @@ ATTACHABLE_SERVICES = {
     "localai": ["localai"],
     "localai-model-init": ["localai"],
     "mcp-firecrawl": ["librechat-websearch"],
+    # The web search server of the workplace; no add-on may attach it
+    # (compat.NEVER_ATTACHABLE). SearXNG and Firecrawl moved to the profile `web-search`,
+    # which is on wherever `librechat-websearch` is. Additive: no ADDON_API bump.
+    "mcp-websearch": ["web-search-mcp"],
     # Mein Bereich and the preference store (addon_api 8, ADR 0020). Add-ons attach
     # `prefs` or `me-web`; the database is on papaia-prefs-db-net with prefs alone
     # (compat.NEVER_ATTACHABLE).
@@ -422,7 +426,7 @@ ATTACHABLE_SERVICES = {
     # The same bridge in front of the ingester's tool server (Fidonis/papaia#868); joined
     # to the network of an add-on whose client is paired with mcp-qdrant-ingest. Additive.
     "qdrant-ingest-tls": ["rag"],
-    "searxng": ["librechat-websearch"],
+    "searxng": ["web-search"],
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],
     "speaches-model-init": ["voice"],

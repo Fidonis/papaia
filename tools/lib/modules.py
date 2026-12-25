@@ -142,7 +142,7 @@ MODULES: dict[str, ModuleSpec] = {
     ),
     "web-search": ModuleSpec(
         name="web-search",
-        profile="librechat-websearch",
+        profile=resolve.WEB_SEARCH_PROFILE,
         env_dirs=("services/searxng", "services/firecrawl", "ai/jinaai"),
     ),
     "rag": ModuleSpec(

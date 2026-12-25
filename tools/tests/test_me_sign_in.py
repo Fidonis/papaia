@@ -23,6 +23,7 @@ from papaia_kit.authz import AzpAllowList
 
 from lib import exposes, keycloak_role_sync, me_area, realm_hardening
 from lib import realm_sync as rs
+from tests.test_realm_sync import _flow
 
 REPO = Path(__file__).resolve().parents[2]
 ME_DIR = REPO / "src" / "infra" / "me"
@@ -299,6 +300,30 @@ def test_the_write_of_the_manager_waits_for_the_second_person(tmp_path):
         plan = _plan(config_dir, pairings, tree)
         doc = me_area.allowlist(plan, _with_platform(pairings, tree))
         assert doc["audiences"]["papaia-prefs"] == {"papaia-manager": ["read", *write]}
+
+
+def test_the_flow_console_is_released_once_a_second_person_confirmed(tmp_path):
+    """Flow's frame keeps the person's language and appearance in `prefs`: the console
+    exchanges the person's token for `papaia-prefs` and `prefs` admits it as `azp`."""
+    config_dir = _config(tmp_path, "keycloak,me")
+    tree = _tree("keycloak,me")
+    for state, confirmed_by, released in (
+        ("pending", "host:anna", None),
+        ("confirmed", "host:dora", ["read", "write"]),
+    ):
+        pairings = _pairings(
+            ("flow-console", "papaia-prefs", ["r", "w"], state, "host:anna", confirmed_by)
+        )
+        plan = rs.build_plan(
+            rs.load_register(),
+            [*rs.load_modules(config_dir, REPO), _flow()],
+            pairings,
+            platform_pairings=me_area.platform_pairings(tree),
+        )
+        doc = me_area.allowlist(plan, _with_platform(pairings, tree))
+        assert doc["audiences"]["papaia-prefs"].get("flow-console") == released
+        scopes = plan.clients["flow-console"].optional_scopes
+        assert ("aud-papaia-prefs" in scopes) is (released is not None)
 
 
 def _flow_with_notify(effects: list[str], audiences: list[str]) -> rs.Module:
