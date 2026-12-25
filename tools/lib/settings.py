@@ -12,6 +12,7 @@ the platform catalog (`platform/services.json`), which every module reads:
 | `contact.name`, `.mail`, `.phone` | `overlay/platform/branding.yaml` | `branding.contact` |
 | `approvals.four_eyes` | `overlay/platform/approvals.yaml`    | `approvals.four_eyes`      |
 | `chat.default_tools`  | `overlay/platform/chat.yaml`         | none (LibreChat at `start`) |
+| `work.web_search_default` | `overlay/platform/work.yaml`     | none (workplace at `start`) |
 
 `approvals.four_eyes` is the only four-eyes setting of the platform (E-18): `on` means an
 approval needs a second person, `off` lets the submitter approve with the audit flag
@@ -50,7 +51,7 @@ from pathlib import Path
 
 import yaml
 
-from . import catalog, chat_tools, common, exposes, schema_check
+from . import catalog, chat_tools, common, exposes, schema_check, work_settings
 from . import realm_sync as rs
 
 WRITER = "papaia-ctl/settings"
@@ -66,9 +67,11 @@ FOUR_EYES_KEY = "approvals.four_eyes"
 CHAT_TOOLS_KEY = chat_tools.SETTING_KEY
 CHAT_SERVERS_KEY = chat_tools.SERVERS_KEY
 CHAT_KEYS = (CHAT_TOOLS_KEY, CHAT_SERVERS_KEY)
-KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS)
+WORK_SEARCH_KEY = work_settings.SETTING_KEY
+KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS, WORK_SEARCH_KEY)
 UNSET_KEYS = (
-    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS
+    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS,
+    WORK_SEARCH_KEY,
 )
 
 # Limits of the Branding definition of platform-services.v1.
@@ -125,7 +128,9 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
         available = (
             None if repo_root is None else chat_tools.available_servers(config_dir, repo_root)
         )
-    except (catalog.CatalogError, chat_tools.ChatToolsError) as exc:
+        work_search = work_settings.stored(config_dir)
+    except (catalog.CatalogError, chat_tools.ChatToolsError,
+            work_settings.WorkSettingsError) as exc:
         raise SettingsError(str(exc)) from None
     profile = _profile(config_dir)
     contact = branding.pop("contact", None)
@@ -149,6 +154,10 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
                 for a in available
             ],
         },
+        "work": {
+            "web_search_default": work_search or work_settings.default(config_dir),
+            "default": work_search is None,
+        },
     }
 
 
@@ -169,6 +178,8 @@ def format_table(shown: dict) -> str:
         (FOUR_EYES_KEY, four_eyes),
         (CHAT_TOOLS_KEY, _tools_text(shown["chat"])),
         (CHAT_SERVERS_KEY, _servers_text(shown["chat"])),
+        (WORK_SEARCH_KEY, shown["work"]["web_search_default"]
+         + (" (default)" if shown["work"]["default"] else "")),
     ]
     width = max(len(key) for key, _ in rows)
     return "\n".join(f"{key.ljust(width)}  {value}" for key, value in rows)
@@ -401,6 +412,28 @@ def _store_chat(config_dir: Path, key: str, values: list[str] | None) -> bool:
     return True
 
 
+def _store_work_search(config_dir: Path, value: str | None) -> bool:
+    """Write (on, off) or remove (None) `work.web_search_default`; False when nothing
+    changes."""
+    try:
+        old = work_settings.stored(config_dir)
+        data = None if value is None else work_settings.document(value)
+    except work_settings.WorkSettingsError as exc:
+        raise SettingsError(str(exc)) from None
+    if old == value:
+        return False
+    path = config_dir / work_settings.OVERLAY
+    if data is None:
+        change = rs.Change("setting", WORK_SEARCH_KEY, f"{WORK_SEARCH_KEY} removed",
+                           "work_web_search_delete", effect="delete")
+        _apply(config_dir, change, lambda: _remove(path))
+    else:
+        change = rs.Change("setting", WORK_SEARCH_KEY, f"{WORK_SEARCH_KEY} written",
+                           "work_web_search_write")
+        _apply(config_dir, change, lambda: _write(path, data))
+    return True
+
+
 def _chat_values(config_dir: Path, repo_root: Path, key: str, value: str) -> list[str]:
     if key == CHAT_TOOLS_KEY:
         return chat_tools.parse(value)
@@ -440,6 +473,8 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
         changed = _store_chat(config_dir, key, values)
         note = chat_tools.web_search_notice(config_dir) if key == CHAT_TOOLS_KEY else None
         return Outcome(changed, at_start=True, note=note)
+    if key == WORK_SEARCH_KEY:
+        return Outcome(_store_work_search(config_dir, value), at_start=True)
     value = _check(key, value)
     if key == FOUR_EYES_KEY:
         if not _set_four_eyes(config_dir, value):
@@ -480,6 +515,8 @@ def _unset_locked(config_dir: Path, repo_root: Path, key: str) -> Outcome:
         raise SettingsError(f"unknown setting {key!r}; can be unset: {', '.join(UNSET_KEYS)}")
     if key in CHAT_KEYS:
         return Outcome(_store_chat(config_dir, key, None), at_start=True)
+    if key == WORK_SEARCH_KEY:
+        return Outcome(_store_work_search(config_dir, None), at_start=True)
     if key == LOGO_KEY:
         path = config_dir / catalog.LOGO_OVERLAY
         if not (path.exists() or path.is_symlink()):

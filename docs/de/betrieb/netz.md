@@ -161,7 +161,7 @@ Container mit eigenem Weg, sondern über den Host oder über `papaia-net`.
 | Unternehmensproxy | K-18 | `PAPAIA_EGRESS_UPSTREAM_PROXY` ist gesetzt | ja |
 | Modellserver außerhalb der Installation | K-20 | Profil `small-no-model` oder `large`, oder eine eigene Modellroute | nein, nur durch Wechsel auf `small` mit lokalem Modell |
 | Modellquellen (`huggingface.co`) | keine; Einrichtungscontainer `localai-model-init` und `speaches-model-init` | erster Start mit lokalem Modell oder Sprache | ja, Volumes `localai-models` bzw. `speaches-hf-cache` vorbefüllen |
-| Websuche (Ziele von SearXNG und Firecrawl) | keine; Profil `librechat-websearch` | nur mit Websuche | ja, Profil aus |
+| Websuche (Ziele von SearXNG und Firecrawl) | keine; Profil `web-search` | nur mit Websuche; den Suchtext erhalten die externen Suchmaschinen | ja, Profil aus |
 | Let's Encrypt (ACME) | keine; der Rand | nur, wenn im Rand ein Let's-Encrypt-Zertifikat angelegt ist | ja, Zertifikat `internal` oder eigenes Bündel (Frage 3 von `setup`) |
 
 **Eigener Inferenz-Host.** Ein Modellserver im Firmennetz, etwa ein GPU-Rechner, ist als

@@ -8,6 +8,8 @@ Welcome to the papAIa documentation.
 - [Configuration](./configuration.md) — environment variables and configuration files
 - [Deployment](./deployment.md) — local and remote deployment paths
 - [Troubleshooting](./troubleshooting.md) — common issues and fixes
+- [Web search](./web-search.md) — web search for the chat and for persons of the workplace:
+  profiles, pairing, tools, audit and limits
 - [Running on several machines](./distributed.md) — the operator guide of a distributed
   installation
 - [Validating a two-node installation](./distributed-validation.md) — the hand-run check of

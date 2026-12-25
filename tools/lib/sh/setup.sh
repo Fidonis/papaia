@@ -553,7 +553,7 @@ cmd_setup() {
             [ "${LIBRECHAT_STICKY:-}" = "false" ] && chat_default="2"
             printf '\n%sInstall the chat (LibreChat)%s\n' "$CYAN" "$NC" >&2
             printf '  1) Yes  — the chat interface with its history and tool servers (default)\n' >&2
-            printf '  2) No   — skip the chat; web search goes with it\n' >&2
+            printf '  2) No   — skip the chat\n' >&2
             local chat_choice
             chat_choice="$(prompt_with_default "  Choose" "$chat_default")"
             case "$chat_choice" in
@@ -580,8 +580,8 @@ cmd_setup() {
                 "Where browsers and services reach the LiteLLM proxy." \
                 "LITELLM_PUBLIC_URL" "$litellm_default")"
         fi
-        # Web search serves only the chat.
-        if [ "$librechat" = "true" ] && [ -z "$web_search" ]; then
+        # Web search serves the chat and the workplace.
+        if [ -z "$web_search" ]; then
             local web_search_default="1"
             [ "${WEB_SEARCH_STICKY:-}" = "false" ] && web_search_default="2"
             printf '\n%sEnable Web Search%s\n' "$CYAN" "$NC" >&2
@@ -598,7 +598,8 @@ cmd_setup() {
                     ;;
             esac
         fi
-        if [ "$web_search" = "true" ] && [ -z "$reranker_model" ]; then
+        # Only the chat reranks results.
+        if [ "$web_search" = "true" ] && [ "$librechat" = "true" ] && [ -z "$reranker_model" ]; then
             reranker_model="$(prompt_field "Reranker Model (optional)" \
                 "LiteLLM model name for reranking (e.g. rerank/jina-reranker-v2-base-multilingual). Press Enter to skip — set RERANKER_MODEL manually later." \
                 "RERANKER_MODEL" "${RERANKER_MODEL_STICKY:-}")"
@@ -1068,7 +1069,7 @@ _prompt_topology() {
                     node="$(prompt_with_default "  Node for $service ($controller or $edge)" "$controller")"
                 fi
                 places+=(--place="$service=$node")
-                # Web search runs with LibreChat, wherever that goes.
+                # Web search runs with LibreChat while both are on, so it is placed with it.
                 [ "$service" = "librechat" ] && places+=(--place="websearch=$node")
             done
             ;;

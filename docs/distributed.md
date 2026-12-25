@@ -25,7 +25,8 @@ system. Every other node is reached over SSH and holds only what its own service
 | `keycloak` | Keycloak and its database | anywhere |
 | `litellm` | LiteLLM, its database, Prometheus | anywhere |
 | `librechat` | LibreChat, MongoDB, Meilisearch, the vector database, the RAG API | anywhere |
-| `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` |
+| `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` while the chat is on, otherwise anywhere |
+| `web-search-mcp` | `mcp-websearch`, the [web search](web-search.md) server of the workplace | on the controller |
 | `localai` | LocalAI and its model download | on a node with the GPU its image needs |
 | `voice` | the speech engines (STT, TTS, model init) | anywhere; a GPU TTS image on a node with that GPU |
 | `rag` | Qdrant, its MCP server, the ingester, Tika | on the controller |
@@ -432,11 +433,11 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
   installation and a restore.
 - Two services on other nodes that use the same port cannot both be reached from one node, since
   the gateway has one address there. Validation refuses such a placement.
-- Rolling upgrades are not supported. All nodes move together, and the installation is down for
-  the duration.
 - The services of the profile `rag` reach peers on the controller only. With LiteLLM or
   Keycloak on another node, as in the presets, the search server and the ingester cannot reach
   it.
+- Rolling upgrades are not supported. All nodes move together, and the installation is down for
+  the duration.
 
 ## Names
 

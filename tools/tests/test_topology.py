@@ -515,12 +515,14 @@ def test_each_node_starts_only_its_own_profiles(full: Installation):
     }
     assert set(internal["COMPOSE_PROFILES"].split(",")) == {
         "librechat",
+        "web-search",
         "librechat-websearch",
+        "web-search-mcp",
         "localai",
         "manager",
         "rag",
         # The single exit, the audit store, Mein Bereich and the workplace (both mandatory)
-        # stay on the controller (CONTROLLER_ONLY).
+        # and the workplace's web search server stay on the controller (CONTROLLER_ONLY).
         "egress",
         "audit",
         "me",
