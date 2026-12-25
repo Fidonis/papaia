@@ -901,9 +901,13 @@ def render_memory_journal(config_dir: Path) -> None:
         problem = erasure_journal.missing_journal(folder, module)
         if problem is not None:
             raise RenderError(problem)
+        owner = os.stat(config_dir).st_uid
         erasure_journal.ensure_journal_file(
-            folder, module, os.stat(config_dir).st_uid,
-            create=erasure_journal.lifecycle_creator(config_dir))
+            folder, module, owner, create=erasure_journal.lifecycle_creator(config_dir))
+        # `start` as root: the service runs as the owner and has to open the file.
+        path = folder / f"{module}.jsonl"
+        if getattr(os, "geteuid", lambda: -1)() == 0 and path.is_file():
+            os.chown(path, owner, -1, follow_symlinks=False)
     except erasure_journal.ErasureJournalError as exc:
         raise RenderError(str(exc)) from exc
     override = erasure_journal.module_override(folder, module, list(services))

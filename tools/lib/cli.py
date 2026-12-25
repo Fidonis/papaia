@@ -2429,10 +2429,12 @@ def _running_containers(project: str, service: str | None = None) -> list[str] |
 
 
 def _running_on_nodes(config_dir: Path, repo_root: Path, module: str,
-                     addon_project: str) -> str | None:
+                     addon_project: str,
+                     core: tuple[str, tuple[str, ...]] | None = None) -> str | None:
     """In a distributed installation: why accept-loss may not go ahead, None when
     papaia-lifecycle and the add-on are stopped on the nodes the topology places them on.
-    A node that cannot be asked counts as running."""
+    A node that cannot be asked counts as running. `core`: (profile, services) when the
+    module is a core service of the controller."""
     try:
         cl = cluster.load(config_dir, repo_root)
     except cluster.ClusterError as exc:
@@ -2441,14 +2443,19 @@ def _running_on_nodes(config_dir: Path, repo_root: Path, module: str,
     for entry in deployment.active_addons(deployment.load(config_dir)):
         if entry.get("name") == module:
             addon_node = topology.addon_node(cl.topology, entry)
+    own = (f"add-on '{module}'", addon_node,
+           lambda m: m.get("kind") == "addon" and (m.get("name") == module
+                                                   or m.get("compose_project") == addon_project),
+           None, f"papaia-ctl addon stop {module}")  # fmt: skip
+    if core is not None:
+        profile, services = core
+        own = (f"'{module}'", cl.topology.controller, lambda m: m.get("kind") == "core",
+               set(services), f"papaia-ctl stop --profiles={profile}")
     checks = (
         ("papaia-lifecycle", cl.topology.node_of("lifecycle"),
          lambda m: m.get("kind") == "core", {"papaia-lifecycle"},
          "papaia-ctl stop --profiles=lifecycle"),
-        (f"add-on '{module}'", addon_node,
-         lambda m: m.get("kind") == "addon" and (m.get("name") == module
-                                                 or m.get("compose_project") == addon_project),
-         None, f"papaia-ctl addon stop {module}"),
+        own,
     )  # fmt: skip
     reports: dict[str, dict | None] = {}
     for what, node, is_module, services, stop in checks:
@@ -2558,15 +2565,24 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         return 2
     project = status.compose_project(config_dir)
     addon_project = deployment.addon_project_of(config_dir, repo_root, module) or module
+    # A core service with a journal of its own runs in the core project.
+    core = next(((profile, services) for profile, (name, services)
+                 in erasure_journal.CORE_MODULES.items() if name == module), None)
     # papaia-lifecycle and the add-on may run on other nodes: those are asked.
-    local = () if topology.is_distributed(config_dir) else (
-        ("papaia-lifecycle", _running_containers(project, "papaia-lifecycle"),
-         "papaia-ctl stop --profiles=lifecycle"),
-        (f"add-on '{module}'", _running_containers(addon_project),
-         f"papaia-ctl addon stop {module}"),
-    )  # fmt: skip
+    local: tuple = ()
+    if not topology.is_distributed(config_dir):
+        if core is None:
+            own = (f"add-on '{module}'", _running_containers(addon_project),
+                   f"papaia-ctl addon stop {module}")
+        else:
+            found = [_running_containers(project, service) for service in core[1]]
+            own = (f"'{module}'",
+                   None if None in found else [c for ids in found for c in ids],
+                   f"papaia-ctl stop --profiles={core[0]}")
+        local = (("papaia-lifecycle", _running_containers(project, "papaia-lifecycle"),
+                  "papaia-ctl stop --profiles=lifecycle"), own)
     if not local:
-        refused = _running_on_nodes(config_dir, repo_root, module, addon_project)
+        refused = _running_on_nodes(config_dir, repo_root, module, addon_project, core)
         if refused is not None:
             print(f"ERROR: {refused}", file=sys.stderr)
             return 2
@@ -2600,8 +2616,9 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         return 1
     print(f"The loss of {recorded} journal entr{'y' if recorded == 1 else 'ies'} of "
           f"'{module}' is recorded and an empty journal created. Start papaia-lifecycle and "
-          f"the add-on again ('{module}' opens), then re-run the erasures above that came "
-          "after the restored backup (docs/lifecycle.md).")  # fmt: skip
+          f"{'the add-on' if core is None else 'the service'} again ('{module}' opens), then "
+          "re-run the erasures above that came after the restored backup "
+          "(docs/lifecycle.md).")  # fmt: skip
     if other_cases:
         print(f"This did not confirm the other case of '{module}' above: run accept-loss "
               "again for it once its deletions are repeated.")
