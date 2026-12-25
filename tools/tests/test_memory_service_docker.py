@@ -376,6 +376,35 @@ def _company(service: Service, text: str, data_class: str = "internal") -> None:
     service.rule("company", text, data_class=data_class)
 
 
+def test_more_than_a_hundred_entries_and_a_block_of_the_size_asked_for(service):
+    for number in range(130):
+        service.add(f"Fakt {number:03} " + "x" * 90)
+    _company(service, "Rechnungen gehen als PDF")
+
+    def block(**room: Any) -> tuple[int, str]:
+        answer = service.send("POST", "/v1/context", service.realm.chat(),
+                              {"route_class": "personal", **room},
+                              {"X-Papaia-Gateway-Key": GATEWAY})
+        return answer.status, (answer.json or {}).get("block", "")
+
+    assert block(room=100_000)[1].count("Fakt ") == 130
+    status, small = block(room=1000)
+    assert status == 200 and small.count("Fakt ") == 9 and "Rechnungen gehen als PDF" in small
+    assert block()[1].count("Fakt ") == 130  # 13000 characters: below what every model takes
+    assert [block(room=wrong)[0] for wrong in (-1, "9", True, None, 1.5)] == [400] * 5
+    page = service.me("GET", "/memory/items?limit=100")
+    assert page.status == 200 and len(page.json["items"]) == 100
+
+
+def test_the_limits_shown_are_the_ones_the_database_keeps(service):
+    limits = service.shared("GET", "/scopes/company").json["limits"]
+    assert limits == {"entries": 500, "characters": 50000}
+    for number in range(40):
+        service.add(f"{number:03}" + "x" * 497)
+    full = service.me("POST", "/memory/items", {"text": "Einer zu viel"})
+    assert full.status in (409, 422), full.json
+
+
 def _logs() -> str:
     result = subprocess.run(["docker", "logs", f"{PROJECT}-service"], capture_output=True,
                             text=True)

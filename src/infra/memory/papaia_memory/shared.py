@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from papaia_memory.auth import MANAGER_CLIENT, Person
+from papaia_memory.context import LIMITS
 from papaia_memory.gather import modes
 from papaia_memory.journal import Journal, note
 from papaia_memory.judge import WAITING_SECONDS, Judge, Unavailable
@@ -257,10 +258,11 @@ class Shared:
                         "stale": r["entry_id"] is not None
                         and versions.get(str(r["entry_id"])) != r["base_version"]}
                        for r in cur.fetchall()]
+        most, characters = LIMITS["company" if team is None else "team"]
         return {"scope": scope, "four_eyes": self._settings().four_eyes, "entries": entries,
                 "suggestions": waiting,
                 "characters": sum(len(e["text"]) for e in entries),
-                "limits": {"entries": 100, "characters": 6000 if team is None else 3000}}
+                "limits": {"entries": most, "characters": characters}}
 
     def history(self, call: Call, scope: str, entry: str) -> dict[str, Any]:
         team = self._scope(call.person, scope)

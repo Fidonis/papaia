@@ -43,6 +43,7 @@ from psycopg import sql
 
 from papaia_memory import delivery
 from papaia_memory.auth import Forbidden, KeySet, Request, Tokens, Unauthenticated
+from papaia_memory.context import DEFAULT_ROOM
 from papaia_memory.gather import Gather
 from papaia_memory.journal import Journal, JournalError, Keeper
 from papaia_memory.judge import Judge, Unavailable, http_model
@@ -94,6 +95,14 @@ SHARED_ROUTES = [
 ]
 # What the Manager may not ask: the view of a person.
 PERSON_ONLY = frozenset({"mine", "suggest", "take_back"})
+
+
+def _room(body: Any) -> int:
+    """Takes out how many characters of entries the model of the route has room for."""
+    room = body.pop("room", DEFAULT_ROOM) if isinstance(body, dict) else DEFAULT_ROOM
+    if type(room) is not int or room < 0:
+        raise Problem(400, "malformed_request")
+    return room
 
 
 def log(message: str) -> None:
@@ -255,18 +264,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     source = None
                 taken = self.learner.take(request, body["message"], source, correlation)
                 return 202, {"taken": taken}, "learn"
+            room = _room(body)
             if not isinstance(body, dict) or set(body) != {"route_class"}:
                 raise Problem(400, "malformed_request")
-            return 200, {"block": self.memory.context(request, body["route_class"])}, "context"
+            return 200, {"block": self.memory.context(request, body["route_class"], room)}, \
+                "context"
         if self.command == "POST" and target.path == "/v1/company":
             self.tokens.gateway(self._single("X-Papaia-Gateway-Key"))
             body = self._json(self._body())
+            room = _room(body)
             # A request with a token is one of a person and has the way above.
             if authorization is not None or not isinstance(body, dict) \
                     or set(body) != {"module", "route_class"} \
                     or not isinstance(body["module"], str) or not body["module"]:
                 raise Problem(400, "malformed_request")
-            return 200, {"block": self.memory.company(body["module"], body["route_class"])}, \
+            return 200, {"block": self.memory.company(body["module"], body["route_class"], room)}, \
                 "company"
         shared = target.path.startswith(SHARED + "/")
         manager = False

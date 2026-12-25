@@ -601,7 +601,12 @@ MEMORY_TIMEOUT = 1.0
 # After a failure the service is left alone for this long: an outage costs one request its
 # timeout, not every request.
 MEMORY_PAUSE = 5.0
-MEMORY_MAX_BYTES = 128 * 1024
+MEMORY_MAX_BYTES = 1024 * 1024
+# How much memory a request carries: a quarter of what its model reads, about three characters
+# a token. The size is `model_info.papaia_context` of the route (docs/model-gateway.md); while
+# a route on the way names none, the service sends what every model takes.
+MEMORY_CHARS_PER_TOKEN = 0.75
+MEMORY_MOST_ROOM = 200_000
 # Chat completions only; every other call has no messages the block belongs to.
 MEMORY_CALLS = ("completion", "acompletion")
 # Learning: the longest message handed on, how many hand-overs may be under way, and how
@@ -1060,6 +1065,22 @@ class _PersonMemory(CustomLogger):
             return None
         return min((routes[model] for model in models), key=_RANK.__getitem__)
 
+    def room(self, alias):
+        """How many characters of memory the smallest model this request may end at takes, or
+        None when one of them does not say."""
+        router = self._live_router()
+        sizes = []
+        for name in reachable_models(alias, router) or ():
+            try:
+                routes = router.get_model_list(model_name=name) or ()
+                found = [(route.get("model_info") or {}).get("papaia_context") for route in routes]
+            except Exception:  # noqa: BLE001 - then the size is unknown
+                return None
+            if not found or not all(type(size) is int and size > 0 for size in found):
+                return None
+            sizes += found
+        return min(int(min(sizes) * MEMORY_CHARS_PER_TOKEN), MEMORY_MOST_ROOM) if sizes else None
+
     def _module(self, proof, token):
         """The module that sent this request, or None. Without the key files the profile is
         off. papaia-memory checks the token; here its client only has to be the module's."""
@@ -1145,13 +1166,14 @@ class _PersonMemory(CustomLogger):
         self._learning.add(task)  # the loop itself keeps only a weak reference
         task.add_done_callback(self._learning.discard)
 
-    async def _ask(self, token, route_class):
+    async def _ask(self, token, route_class, room=None):
         """The block of the person of the token, or of the company for a _Module."""
+        size = {} if room is None else {"room": room}
         if isinstance(token, _Module):
             answer = await self._post("/v1/company", None, {
-                "module": str(token), "route_class": route_class}, MEMORY_TIMEOUT)
+                "module": str(token), "route_class": route_class, **size}, MEMORY_TIMEOUT)
         else:
-            answer = await self._post("/v1/context", token, {"route_class": route_class},
+            answer = await self._post("/v1/context", token, {"route_class": route_class, **size},
                                       MEMORY_TIMEOUT)
         if answer.status_code == 401:
             return ""  # an expired token seen for the first time, or nobody's
@@ -1194,9 +1216,10 @@ class _PersonMemory(CustomLogger):
             route_class = None if own_way else self.lowest_class(data.get("model"))
             if route_class:
                 route_class = min(route_class, named, key=_RANK.__getitem__)
-            block = await self._ask(token, route_class) if route_class else ""
+            room = self.room(data.get("model")) if route_class else None
+            block = await self._ask(token, route_class, room) if route_class else ""
             told, classes = await self._told(
-                token, module, data, route_class) if block else ({}, {})
+                token, module, data, route_class, room) if block else ({}, {})
             learn = self._may_learn(route_class)
             messages = await self._fitting(token, messages, route_class, block)
             data["messages"] = messages
@@ -1217,7 +1240,8 @@ class _PersonMemory(CustomLogger):
         if route_class == HIGHEST_CLASS or not any(
                 isinstance(m, dict) and m.get("role") == "assistant" for m in messages):
             return messages
-        high = await self._ask(token, HIGHEST_CLASS)
+        # All there is: a larger model may have been told more than this one takes.
+        high = await self._ask(token, HIGHEST_CLASS, MEMORY_MOST_ROOM)
         return without_higher(messages, high, block) if high != block else messages
 
     # ── the calls of tools ──
@@ -1233,7 +1257,7 @@ class _PersonMemory(CustomLogger):
             return {}
         return table if isinstance(table, dict) and table.get("format") == expected else {}
 
-    async def _told(self, token, module, data, route_class):
+    async def _told(self, token, module, data, route_class, room=None):
         """What the tools of the request may be told: class -> block, and the class of each
         tool. Empty without tools."""
         names = offered_tools(data)
@@ -1243,7 +1267,7 @@ class _PersonMemory(CustomLogger):
         if not classes:
             return {}, {}
         # Always the one for a tool nobody described: a model may call what was not offered.
-        return {c: await self._ask(token, c) for c in {OUTSIDE, *classes.values()}}, classes
+        return {c: await self._ask(token, c, room) for c in {OUTSIDE, *classes.values()}}, classes
 
     def _hold(self, data, messages, block, told, classes, person=True):
         """Keeps the request as each tool may see it until the answer is there, under a number

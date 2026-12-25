@@ -277,7 +277,7 @@ def test_a_learned_entry_needs_a_confirmation_or_an_end(db):
 
 def test_the_limit_holds_under_parallel_writes(db):
     db.sql("memory_person", "INSERT INTO memory.entry (sub, kind, text, origin) "
-           f"SELECT '{ANNA}', 'fact', 'Entry ' || i, 'manual' FROM generate_series(1, 95) i", ANNA)
+           f"SELECT '{ANNA}', 'fact', 'Entry ' || i, 'manual' FROM generate_series(1, 195) i", ANNA)
 
     def write(i: int) -> str | None:
         try:
@@ -294,7 +294,7 @@ def test_the_limit_holds_under_parallel_writes(db):
 
 def test_the_characters_are_limited_too(db):
     db.sql("memory_person", "INSERT INTO memory.entry (sub, kind, text, origin) SELECT "
-           f"'{ANNA}', 'fact', repeat('x', 500), 'manual' FROM generate_series(1, 12)", ANNA)
+           f"'{ANNA}', 'fact', repeat('x', 500), 'manual' FROM generate_series(1, 40)", ANNA)
     db.refused("memory_person", "INSERT INTO memory.entry (sub, kind, text, origin) "
                f"VALUES ('{ANNA}', 'fact', 'y', 'manual')", "PM001", ANNA)
 
@@ -451,8 +451,8 @@ def test_a_team_has_a_limit_of_its_own(db):
     many = ("INSERT INTO memory.shared_version (entry_id, version, team, kind, text, author) "
             "SELECT gen_random_uuid(), 1, {team}, 'rule', repeat('x', 500), 'carla-0003' "
             "FROM generate_series(1, {n})")
-    db.sql("memory_editor", many.format(team="'t1'", n=6), CARLA, scopes="t1")
+    db.sql("memory_editor", many.format(team="'t1'", n=40), CARLA, scopes="t1")
     db.refused("memory_editor", many.format(team="'t1'", n=1), "PM001", CARLA, scopes="t1")
-    db.sql("memory_editor", many.format(team="'t2'", n=6), CARLA, scopes="t2")
-    db.sql("memory_editor", many.format(team="NULL", n=12), CARLA, scopes="*")
+    db.sql("memory_editor", many.format(team="'t2'", n=40), CARLA, scopes="t2")
+    db.sql("memory_editor", many.format(team="NULL", n=100), CARLA, scopes="*")
     db.refused("memory_editor", many.format(team="NULL", n=1), "PM001", CARLA, scopes="*")

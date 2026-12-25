@@ -19,6 +19,7 @@ import yaml
 from lib import (
     audit,
     catalog,
+    chat_servers,
     chat_tools,
     cli,
     compat,
@@ -205,6 +206,44 @@ def test_the_scope_of_the_memory_keeps_its_groups_over_every_sync(tmp_path):
     assert next(m for m in kept if m["name"] == "papaia-memory-groups")["config"] == \
         memory_profile.groups_mapper(access=True)["config"]
     assert _run(realm, plan) == []
+
+
+def _chat_mappers(profiles: str) -> set:
+    template = json.loads((REPO / "src/infra/keycloak/realm-import/papaia-realm.json.template")
+                          .read_text(encoding="utf-8"))
+    if memory_profile.PROFILE not in profiles.split(","):
+        memory_profile.without_chat_mappers(template)
+    chat = next(c for c in template["clients"] if c["clientId"] == "librechat")
+    return {m["name"] for m in chat["protocolMappers"]}
+
+
+def test_with_the_profile_off_nobody_reads_groups_with_a_token_of_the_chat(tmp_path):
+    both = set(memory_profile.CHAT_MAPPERS)
+    assert both <= _chat_mappers("librechat,memory")
+    assert not both & _chat_mappers("librechat") and _chat_mappers("librechat")
+
+    def plan(profiles: str):
+        (tmp_path / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+        return realm_sync.build_plan(
+            REGISTER, realm_sync.core_profile_modules(tmp_path, REPO), [])
+
+    realm = FakeRealm()
+    realm.call("POST", "/clients", {"clientId": "librechat", "publicClient": False})
+    chat = realm.by_client_id("librechat")
+    chat["protocolMappers"] = [
+        {"id": "1", **chat_servers.audience_mapper("papaia-memory")},
+        {"id": "2", **memory_profile.groups_mapper(access=False)},
+        {"id": "3", **chat_servers.audience_mapper("mcp-knowledge-map")}]
+
+    def names() -> list:
+        return [m["name"] for m in realm.by_client_id("librechat")["protocolMappers"]]
+
+    _run(realm, plan("librechat,memory"))
+    assert names() == [*memory_profile.CHAT_MAPPERS, "mcp-knowledge-map-audience"]
+    changes = _run(realm, plan("librechat"))
+    assert names() == ["mcp-knowledge-map-audience"]
+    assert [c.operation for c in changes if c.name == "librechat"] == ["remove_mapper"] * 2
+    assert _run(realm, plan("librechat")) == []
 
 
 def test_a_new_model_key_starts_nothing_again(tmp_path, monkeypatch, capsys):

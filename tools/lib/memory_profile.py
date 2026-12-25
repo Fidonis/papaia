@@ -141,6 +141,20 @@ def fits(name: str, value: object) -> bool:
     return value in GATHER[name][1]
 
 
+CHAT_CLIENT = "librechat"
+# Its mappers that serve the memory: the audience of its token, and the groups in the answer of
+# the userinfo endpoint, which every tool server that gets the token could ask.
+CHAT_MAPPERS = ("papaia-memory-audience", "papaia-memory-groups")
+
+
+def without_chat_mappers(realm: dict) -> None:
+    """Takes both out of a rendered realm: with the profile off nobody needs them."""
+    for client in realm.get("clients") or []:
+        if client.get("clientId") == CHAT_CLIENT:
+            client["protocolMappers"] = [m for m in client.get("protocolMappers") or []
+                                         if m.get("name") not in CHAT_MAPPERS]
+
+
 def parse(name: str, text: str) -> bool | str | int | list[str]:
     """The value an operator typed; ValueError names what the setting takes."""
     if name in SWITCHES:

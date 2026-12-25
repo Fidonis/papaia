@@ -31,7 +31,11 @@ _RANK = {name: rank for rank, name in enumerate(DATA_CLASSES)}
 PERSON_CLASS = "personal"
 SHARED_LEVELS = ("company", "team")
 # All teams of a person together; the groups closest to her come first.
-MAX_TEAM_CHARS = 6000
+MAX_TEAM_CHARS = 30000
+# What a request holds when nobody says how much its model reads, and the most a scope keeps:
+# entries and characters of the company, of one team, of one person.
+DEFAULT_ROOM = 18000
+LIMITS = {"company": (500, 50000), "team": (200, 20000), "person": (200, 20000)}
 
 HEAD = (
     "[MEMORY]\n"
@@ -97,29 +101,48 @@ def _place(entry: Entry) -> tuple[int, int, int]:
     return level, -entry.depth if entry.level == "team" else 0, rank
 
 
-def choose(entries: Iterable[Entry], route_class: object) -> tuple[list[Entry], list[Entry]]:
+def _within(entries: list[Entry], room: int) -> tuple[list[Entry], list[Entry]]:
+    """What fits into so many characters, and the rest. Binding rules go first, then the other
+    rules, then facts; within each the order the model reads. So a small model loses background
+    before it loses a rule."""
+    kept, left_out = set(), []
+    for entry in sorted(entries, key=lambda e: (not e.binding, e.kind != "rule")):
+        room -= len(entry.text)
+        if room < 0:
+            left_out.append(entry)
+            room += len(entry.text)
+        else:
+            kept.add(id(entry))
+    return [e for e in entries if id(e) in kept], left_out
+
+
+def choose(entries: Iterable[Entry], route_class: object,
+           room: int | None = None) -> tuple[list[Entry], list[Entry]]:
     """(what the route receives in the order the model reads it, what the limit of all teams
-    together left out). The personal area shows a person both."""
+    together or the `room` of the model left out). The personal area shows a person both."""
     kept: list[Entry] = []
     left_out: list[Entry] = []
     may = [e for e in entries if allowed(e, route_class)]
     # Binding rules take the room first, then the groups closest to the person.
     teams = sorted((e for e in may if e.level == "team"),
                    key=lambda e: (not e.binding, -e.depth, e.kind != "rule"))
-    room, full = MAX_TEAM_CHARS, False
+    left, full = MAX_TEAM_CHARS, False
     for entry in teams:
-        full = full or len(entry.text) > room
+        full = full or len(entry.text) > left
         (left_out if full else kept).append(entry)
         if not full:
-            room -= len(entry.text)
+            left -= len(entry.text)
     kept += [e for e in may if e.level != "team"]
     position = {id(e): i for i, e in enumerate(may)}
     kept.sort(key=lambda e: (_place(e), position[id(e)]))
+    if room is not None:
+        kept, more = _within(kept, room)
+        left_out += more
     return kept, left_out
 
 
-def select(entries: Iterable[Entry], route_class: object) -> list[Entry]:
-    return choose(entries, route_class)[0]
+def select(entries: Iterable[Entry], route_class: object, room: int | None = None) -> list[Entry]:
+    return choose(entries, route_class, room)[0]
 
 
 def _line(entry: Entry) -> str:
@@ -135,11 +158,11 @@ def _line(entry: Entry) -> str:
 
 
 def render(entries: Iterable[Entry], route_class: object, *, remember: bool = False,
-           learns: bool = True) -> str:
+           learns: bool = True, room: int | None = None) -> str:
     """The block, or "" when nothing may reach the route. With `remember` (the person has a
     memory and the route may carry it) the model also learns what to answer when somebody
     asks it to remember something; `learns` says whether that is taken up from the chat."""
-    chosen = select(entries, route_class)
+    chosen = select(entries, route_class, room)
     remember = remember and allowed(Entry("x", "fact", "person"), route_class)
     if not chosen and not remember:
         return ""
@@ -147,7 +170,7 @@ def render(entries: Iterable[Entry], route_class: object, *, remember: bool = Fa
     return "\n".join([*head, *(_line(e) for e in chosen), TAIL])
 
 
-def render_company(entries: Iterable[Entry], route_class: object) -> str:
+def render_company(entries: Iterable[Entry], route_class: object, room: int | None = None) -> str:
     """The block for a request without a person: entries of the company alone, or ""."""
-    chosen = select((e for e in entries if e.level == "company"), route_class)
+    chosen = select((e for e in entries if e.level == "company"), route_class, room)
     return "\n".join([HEAD_COMPANY, *(_line(e) for e in chosen), TAIL]) if chosen else ""

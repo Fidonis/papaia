@@ -102,7 +102,7 @@ def memory(hooks, tmp_path):
                                guard=Guard(ROUTES), router=Router())
     hook.asked = []
 
-    async def ask(token, route_class):
+    async def ask(token, route_class, room=None):
         hook.asked.append((token, route_class))
         return "[MEMORY]\n- (person) X\n[/MEMORY]"
 
@@ -567,7 +567,7 @@ def guarded(memory, tmp_path):
                      "servers": {"wiki": "internal", "r a g": "professional_secret"}},
             "work": {"tools": {}, "servers": {"mcp-qdrant": "professional_secret"}}}}))
 
-    async def ask(token, route_class):
+    async def ask(token, route_class, room=None):
         return BLOCKS[route_class]
 
     memory._ask = ask
@@ -697,7 +697,7 @@ LOW = "[MEMORY]\n- (company) Offers are always net.\n[/MEMORY]"
 
 @pytest.fixture
 def changing(memory):
-    async def ask(token, route_class):
+    async def ask(token, route_class, room=None):
         memory.asked.append(route_class)
         return HIGH if route_class == "professional_secret" else LOW
     memory._ask = ask
@@ -997,9 +997,9 @@ def modules(guarded, tmp_path):
         "format": "papaia.memory-modules/1", "modules": {digest(FLOW_KEY): "papaia-flow"}}))
     asked, blocks = [], guarded._ask
 
-    async def ask(who, route_class):
+    async def ask(who, route_class, room=None):
         asked.append((type(who).__name__, str(who), route_class))
-        return await blocks(who, route_class)
+        return await blocks(who, route_class, room)
 
     guarded._ask, guarded.asked = ask, asked
     return guarded
@@ -1119,6 +1119,38 @@ def test_a_tool_of_a_module_is_an_unknown_one(modules, name, stream):
         assert "Nordstern" not in told(modules, index) and "We are polite" in told(modules, index)
         assert asked["response_format"] == {"type": "json_object"}
         assert "tell the person" not in told(modules, index).lower()
+
+
+def _sizes(**named):
+    """A router whose routes say how much their model reads; None: the route does not."""
+    router = Router(fallbacks=[{"local": ["mid"]}])
+    router.get_model_list = lambda model_name: [
+        {"model_name": model_name, "model_info": {} if size is None else {"papaia_context": size}}
+        for size in named.get(model_name, ())]
+    return router
+
+
+@pytest.mark.parametrize("sizes,room", [
+    ({"cloud": [32000]}, 24000),
+    ({"cloud": [32000, 8192]}, 6144),  # the smallest deployment decides
+    ({"cloud": [2_000_000]}, 200_000),
+    ({"cloud": [32000, None]}, None), ({"cloud": [None]}, None), ({"cloud": [True]}, None),
+    ({}, None),
+])
+def test_a_request_carries_as_much_memory_as_its_model_takes(live, sizes, room):
+    hook = live.make()
+    hook._router = _sizes(**sizes)
+    run(hook, request(model="cloud"))
+    assert live.handler.seen[0][1] == {
+        "route_class": "internal", **({} if room is None else {"room": room})}
+
+
+def test_the_model_a_request_may_fall_back_to_counts_too(live):
+    hook = live.make()
+    hook._router = _sizes(local=[200_000], mid=[8192])
+    assert hook.room("local") == 6144 and hook.room("mid") == 6144
+    hook._router = _sizes(local=[200_000])
+    assert hook.room("local") is None  # nobody knows how much the second one reads
 
 
 def test_the_service_gets_the_module_and_no_token(live, tmp_path):

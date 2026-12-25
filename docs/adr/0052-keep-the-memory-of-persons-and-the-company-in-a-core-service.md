@@ -102,10 +102,15 @@ Constraints:
    service asks the realm's userinfo endpoint with the token; only the token made for
    `papaia-memory` alone carries them as a claim. A tool server that holds the chat's token
    can ask the same endpoint: the paths of a person's groups are no secret from it.
+   With the profile off the chat's client carries neither of the two mappers.
 
-11. **Small on purpose.** 100 entries with 6000 characters per person and for the company,
-   3000 characters per team, checked in the database under a lock. All permitted entries are part of every request;
-   there is no search and no vector index. Larger knowledge belongs to the knowledge base.
+11. **No search.** 500 entries with 50,000 characters for the company, 200 with 20,000 per team
+   and per person, checked in the database under a lock. All permitted entries are part of
+   every request, as far as the model has room for them (docs/memory.md, "Size"). Measured
+   before this was raised from 100: beside 1000 other entries a model (qwen4 35B) kept a rule
+   nobody mentioned in 51 of 52 answers, beside 2 others in 50. A search among 1063 entries
+   found the right rule among the first 20 in 83 of 100 requests at best: a rule such as "no
+   exclamation marks" is like no request. Larger knowledge belongs to the knowledge base.
 
 12. **The memory of the chat is switched off** while the profile is on.
 

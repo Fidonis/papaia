@@ -14,8 +14,8 @@ from typing import Any
 
 from papaia_memory.audit import audit_row
 from papaia_memory.auth import MODULES, Person, Request
-from papaia_memory.context import Entry, choose, render, render_company
-from papaia_memory.gather import Gather
+from papaia_memory.context import DEFAULT_ROOM, Entry, choose, render, render_company
+from papaia_memory.gather import Gather, closest
 from papaia_memory.journal import Journal, note
 from papaia_memory.judge import WAITING_SECONDS, Item, Judge, Unavailable
 from papaia_memory.settings import Settings
@@ -33,6 +33,9 @@ from papaia_memory.text import (
 EVERYWHERE = "all"
 MAX_TEXT = 500
 LEARNING = ("off", "ask", "silent")
+# So many characters of her entries a message is compared with, else only the closest ones.
+MAX_COMPARED = 6000
+NEAR = 40
 SETTINGS = {"enabled": True, "learning": "ask", "modules_off": [], "contribute": True}
 # What she said about the company and her teams, while it waits for other persons.
 CONTRIBUTIONS = "contributions"
@@ -265,13 +268,13 @@ class Memory:
                       for r in cur.fetchall()]
         return found, own, own and now.learning and settings["learning"] != "off"
 
-    def context(self, request: Request, route_class: Any) -> str:
+    def context(self, request: Request, route_class: Any, room: int = DEFAULT_ROOM) -> str:
         teams = self.teams_of_request(request)
         with self._pool.person(request.person.sub, teams=[t.id for t in teams]) as cur:
             entries, own, learns = self._entries(cur, request.module, teams)
-        return render(entries, route_class, remember=own, learns=learns)
+        return render(entries, route_class, remember=own, learns=learns, room=room)
 
-    def company(self, module: str, route_class: Any) -> str:
+    def company(self, module: str, route_class: Any, room: int = DEFAULT_ROOM) -> str:
         """The entries of the company for a request of a module without a person."""
         now = self._settings_now()
         if not (now.company and now.modules) or module in now.modules_off:
@@ -281,7 +284,7 @@ class Memory:
                         "WHERE team IS NULL AND NOT withdrawn ORDER BY created_at, entry_id")
             entries = [Entry(r["text"], r["kind"], "company", r["data_class"], r["binding"])
                        for r in cur.fetchall()]
-        return render_company(entries, route_class)
+        return render_company(entries, route_class, room)
 
     def preview(self, call: Call) -> dict[str, Any]:
         """What the model knows: the same selection the gateway receives."""
@@ -323,6 +326,10 @@ class Memory:
             cur.execute("SELECT id, text, state, replaces FROM memory.entry "
                         "WHERE state IN ('active', 'proposed') ORDER BY created_at, id")
             known = cur.fetchall()
+        if sum(len(row["text"]) for row in known) > MAX_COMPARED:
+            # A small model cannot read them all: those closest to the message by their words.
+            near = closest(message, [row["text"] for row in known], limit=NEAR)
+            known = [known[i] for i in near]
         # The models are asked outside of any transaction.
         texts = [row["text"] for row in known]
         items = self._judge.extract(message, texts)

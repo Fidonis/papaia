@@ -3846,6 +3846,7 @@ class _Reconciler(_Actions):
         self.undeclared_accounts(clients)
         self.never_audience()
         self.chat_relay_mapper(clients)
+        self.chat_memory_mappers(clients)
         self.chain_holder_mark()
         self.chat_relay_mark()
         # Policies before stale scopes: a policy may only name a scope that exists.
@@ -5159,6 +5160,28 @@ class _Reconciler(_Actions):
             chat = clients.get(client_id)
             if chat is not None:
                 self._chat_relay_mapper(client_id, chat)
+
+    def chat_memory_mappers(self, clients: dict[str, dict]) -> None:
+        """With the profile `memory` off the chat client carries none of its mappers, so
+        nobody who holds a chat token reads the groups of a person. With it on the role sync
+        makes them from the rendered realm (lib/render_core.py)."""
+        chat = clients.get(memory_profile.CHAT_CLIENT)
+        if chat is None or memory_profile.AUDIENCE in self.plan.clients:
+            return
+        for mapper in chat.get("protocolMappers") or []:
+            if mapper.get("name") in memory_profile.CHAT_MAPPERS:
+                self.do(
+                    Change(
+                        "client",
+                        memory_profile.CHAT_CLIENT,
+                        f"mapper {mapper['name']} removed (the profile memory is off)",
+                        "remove_mapper",
+                        "exchange_right_changed",
+                        "delete",
+                    ),
+                    "DELETE",
+                    f"/clients/{chat['id']}/protocol-mappers/models/{mapper['id']}",
+                )
 
     def _chat_relay_mapper(self, client_id: str, chat: dict) -> None:
         wanted = chat_servers.audience_mapper(chat_relay.RELAY)
