@@ -431,15 +431,25 @@ def test_the_services_reach_their_own_journal_and_nothing_else_of_the_target(tmp
     assert not override.exists()
 
 
-def test_a_start_as_root_hands_the_journal_to_the_owner(tmp_path, monkeypatch):
+def test_a_start_as_root_hands_the_journal_to_the_owner(tmp_path, monkeypatch, capsys):
     """The services run as the owner of the configuration: root's own file stays closed."""
-    config, folder = _with_lifecycle(tmp_path, "lifecycle,memory")
-    handed: list[tuple] = []
+    path = tmp_path / "papaia-memory.jsonl"
+    path.touch()
+    mine = os.lstat(path).st_uid
+    handed: list[int] = []
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
-    monkeypatch.setattr(os, "chown", lambda path, uid, gid, **kw: handed.append((path, uid)),
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid, **kw: handed.append(uid),
                         raising=False)
-    render_core.render_memory_journal(config)
-    assert handed == [(folder / "papaia-memory.jsonl", os.stat(config).st_uid)]
+    render_core._hand_over(path, mine)
+    render_core._hand_over(path, mine + 1)
+    assert handed == [mine + 1]
+
+    def refused(path, uid, gid, **kw):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chown", refused, raising=False)
+    render_core._hand_over(path, mine + 1)
+    assert "cannot be handed to user" in capsys.readouterr().err
 
 
 def test_a_lost_journal_with_entries_stops_the_start(tmp_path):

@@ -481,6 +481,21 @@ def test_accept_loss_asks_the_nodes_of_a_distributed_installation(
     assert not (setup["folder"] / "alpha.jsonl").exists() and _outbox(setup) == []
 
 
+def test_accept_loss_asks_the_controller_for_the_memory_of_a_distributed_installation(
+    setup, monkeypatch, capsys
+):
+    _epoch(setup, {"papaia-memory": 2})
+    nodes = _Nodes({"edge": _node_status(),
+                    "internal": _node_status(("core", "memory", "papaia-memory"))})
+    nodes.install(monkeypatch)
+
+    assert _accept(setup, monkeypatch, "--module=papaia-memory", "--confirm") == 2
+
+    err = capsys.readouterr().err
+    assert "'papaia-memory' is running on node 'internal'" in err
+    assert "papaia-ctl stop --profiles=memory" in err
+
+
 def test_accept_loss_goes_ahead_when_every_node_has_them_stopped(setup, monkeypatch):
     _epoch(setup, {"alpha": 2})
     nodes = _Nodes({"edge": _node_status(("core", "keycloak", "keycloak")),

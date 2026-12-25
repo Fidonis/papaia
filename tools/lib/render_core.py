@@ -887,6 +887,18 @@ MEMORY_JOURNAL_OVERRIDE = "overrides/docker-compose.memory-erasure-journal.overr
 _MEMORY_JOURNAL_KEY = "/run/papaia/erasure-hmac"
 
 
+def _hand_over(path: Path, owner: int) -> None:
+    """After a `start` as root: the service runs as `owner` and has to open its file."""
+    if getattr(os, "geteuid", lambda: -1)() != 0 or not path.is_file():
+        return
+    try:
+        if os.lstat(path).st_uid != owner:
+            os.chown(path, owner, -1, follow_symlinks=False)
+    except OSError as exc:  # a target that does not let root change owners
+        print(f"WARNING: {path} cannot be handed to user {owner} ({exc.strerror}); "
+              "papaia-memory cannot open it until it belongs to that user", file=sys.stderr)
+
+
 def render_memory_journal(config_dir: Path) -> None:
     """papaia-memory's own journal file and the installation key, mounted into its two
     services while the `lifecycle` and `memory` profiles are on; nothing without them."""
@@ -904,10 +916,7 @@ def render_memory_journal(config_dir: Path) -> None:
         owner = os.stat(config_dir).st_uid
         erasure_journal.ensure_journal_file(
             folder, module, owner, create=erasure_journal.lifecycle_creator(config_dir))
-        # `start` as root: the service runs as the owner and has to open the file.
-        path = folder / f"{module}.jsonl"
-        if getattr(os, "geteuid", lambda: -1)() == 0 and path.is_file():
-            os.chown(path, owner, -1, follow_symlinks=False)
+        _hand_over(folder / f"{module}.jsonl", owner)
     except erasure_journal.ErasureJournalError as exc:
         raise RenderError(str(exc)) from exc
     override = erasure_journal.module_override(folder, module, list(services))

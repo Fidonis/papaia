@@ -1289,6 +1289,17 @@ _erasure_mirror_union() {
     info "mirror: $MIRROR_ADDED entr(ies) the backup target lacked"
 }
 
+# papaia-memory mounts its journal as one file and applies it when that file changed. The
+# union may have put another file in its place, and its database may be back from the
+# snapshot: stopped, so that the start mounts the file of now and applies it before it
+# serves. Nothing to do without its journal.
+_memory_stop_for_journal() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.memory-erasure-journal.override.yml" ] || return 0
+    _core_compose_args 0
+    info "Stopping papaia-memory until its erasure journal is applied again..."
+    docker compose "${CORE_COMPOSE_ARGS[@]}" stop papaia-memory
+}
+
 # After a backup: what the target holds goes to the mirror, then the mirror's retention run.
 # A mirror that cannot be written is reported and makes the backup partial. $1 backup dir.
 _erasure_mirror_sync() {
@@ -1428,6 +1439,10 @@ cmd_recover_snapshot() {
     # which runs the core step before the first add-on and each add-on's steps before it.
     info "Stopping the add-ons until their erasure journal is applied again..."
     _addon_compose_all stop
+    if ! _memory_stop_for_journal; then
+        error "papaia-memory could not be stopped (see above)."
+        exit 3
+    fi
     local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
     [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
     cmd_start ${start_flags[@]+"${start_flags[@]}"}

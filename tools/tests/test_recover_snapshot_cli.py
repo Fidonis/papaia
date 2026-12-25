@@ -195,6 +195,26 @@ def test_a_failing_replay_keeps_the_module_down_and_recover_snapshot_fails(tmp_p
     assert not (stack["config"] / "state" / "state-epoch.json").exists()
 
 
+def test_recover_snapshot_stops_the_memory_that_has_a_journal(tmp_path):
+    """It mounts its journal as one file and runs in the core project: the start has to
+    mount the file of now and apply it before the memory serves."""
+    stack = _stack_with_stub(tmp_path)
+    _rolled_back_vm(stack)
+    override = stack["config"] / "overrides" / "docker-compose.memory-erasure-journal.override.yml"
+    override.parent.mkdir(parents=True, exist_ok=True)
+    override.write_text("services: {}\n")
+    stub = (_start(tmp_path, stack)
+            + '_core_compose_args() { CORE_COMPOSE_ARGS=(-f core.yml); }\n'
+            + 'docker() { case "$*" in *"stop papaia-memory"*) echo "stop memory" >> "'
+            + (tmp_path / "calls.log").as_posix() + '" ;; *) command docker "$@" ;; esac; }\n')
+
+    done, calls = _run(tmp_path, stack, stub + "cmd_recover_snapshot")
+
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert _index(calls, "compose-all stop") < _index(calls, "stop memory")
+    assert _index(calls, "stop memory") < _index(calls, "start ")
+
+
 def test_the_mirror_union_restores_a_journal_entry_missing_at_the_main_target(tmp_path):
     stack = _stack_with_stub(tmp_path)
     _rolled_back_vm(stack)
