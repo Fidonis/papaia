@@ -972,8 +972,17 @@ def resolve_reverse_proxy(tree: EnvTree, args: SetupArgs) -> EnvTree:
 # on by default: resolve_reverse_proxy puts it into a first setup's profiles, and an
 # installation that has it keeps it until `--no-librechat`.
 CHAT_PROFILE = "librechat"
-_WEB_SEARCH_PROFILE = "librechat-websearch"
+# Web search. `web-search` (SearXNG and Firecrawl) is the operator's switch; the other two
+# follow from it (derive_web_search_profiles): the server through which persons of the
+# workplace search, and what only the chat needs (its tool server and the reranker).
+WEB_SEARCH_PROFILE = "web-search"
+WEB_SEARCH_MCP_PROFILE = "web-search-mcp"
+CHAT_WEB_SEARCH_PROFILE = "librechat-websearch"
 _WEB_SEARCH_LEGACY_PROFILES = {"searxng", "firecrawl", "jinaai"}
+# Every name under which a stored configuration says that web search is on.
+WEB_SEARCH_NAMES = frozenset(
+    {WEB_SEARCH_PROFILE, CHAT_WEB_SEARCH_PROFILE, *_WEB_SEARCH_LEGACY_PROFILES}
+)
 
 # (dir, old_key) -> (dir, new_key). Renames and relocations of env keys that
 # shipped in earlier releases. Values carry over; the old key is dropped.
@@ -1099,18 +1108,24 @@ def migrate_env_keys(tree: EnvTree) -> EnvTree:
     return tree
 
 
+def _before_proxy(profiles: list[str], profile: str) -> None:
+    """Add `profile` unless it is listed, before the bundled proxy, which
+    resolve_reverse_proxy keeps last: behind it, the profile would move on every later run."""
+    if profile not in profiles:
+        profiles.insert(profiles.index("nginx") if "nginx" in profiles else len(profiles), profile)
+
+
 def migrate_web_search_profiles(tree: EnvTree) -> EnvTree:
-    """Replace legacy per-component web search profiles with the unified
-    `librechat-websearch` profile.  Runs unconditionally so that existing
-    config dirs are migrated transparently on the next `papaia-ctl setup`."""
+    """Give an installation that has web search under an earlier name the profile
+    `web-search`: the per-component names are dropped, `librechat-websearch` (all of web
+    search up to 1.15) stays for what the chat needs. Runs unconditionally, so existing
+    config dirs are migrated on the next `papaia-ctl setup`."""
     root = tree.setdefault("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
-    legacy_present = any(p in _WEB_SEARCH_LEGACY_PROFILES for p in profiles)
-    if not legacy_present:
+    if not WEB_SEARCH_NAMES.intersection(profiles):
         return tree
     profiles = [p for p in profiles if p not in _WEB_SEARCH_LEGACY_PROFILES]
-    if _WEB_SEARCH_PROFILE not in profiles:
-        profiles.append(_WEB_SEARCH_PROFILE)
+    _before_proxy(profiles, WEB_SEARCH_PROFILE)
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 
@@ -1119,8 +1134,8 @@ def resolve_librechat(tree: EnvTree, args: SetupArgs) -> EnvTree:
     """Add or remove the `librechat` Compose profile (the chat, its stores and the chat
     relay) based on the operator's choice; None keeps what a prior run wrote (sticky), so
     a first setup and an upgrade keep the chat on. A profile already listed keeps its
-    place. Switching the chat off keeps its data and settings and also switches off the
-    web search, which serves only the chat (resolve_web_search)."""
+    place. Switching the chat off keeps its data and settings; web search stays for the
+    workplace, only the chat's part of it goes."""
     if args.enable_librechat is None:
         return tree
     root = tree.setdefault("", {})
@@ -1128,21 +1143,19 @@ def resolve_librechat(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_librechat:
         if CHAT_PROFILE in profiles:
             return tree
-        # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
-        # profile would move on every later run.
-        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
-        profiles.insert(at, CHAT_PROFILE)
+        _before_proxy(profiles, CHAT_PROFILE)
     else:
-        dropped = {CHAT_PROFILE, _WEB_SEARCH_PROFILE, *_WEB_SEARCH_LEGACY_PROFILES}
+        dropped = {CHAT_PROFILE, CHAT_WEB_SEARCH_PROFILE, *_WEB_SEARCH_LEGACY_PROFILES}
         profiles = [p for p in profiles if p not in dropped]
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 
 
 def resolve_web_search(tree: EnvTree, args: SetupArgs) -> EnvTree:
-    """Add or remove the `librechat-websearch` Compose profile based on the
-    operator's web-search choice. Web search serves only the chat: switching it on while
-    the profile `librechat` is off is refused (resolve_librechat runs before).
+    """Add or remove the `web-search` Compose profile (SearXNG and Firecrawl) based on the
+    operator's choice. Web search serves the chat and the workplace: switching it on with
+    neither is refused (resolve_librechat runs before; the workplace is switched on after,
+    by resolve_work, in every checkout that ships it).
 
     When `enable_web_search` is None the call is a no-op — whatever was
     already written to COMPOSE_PROFILES on a prior run is preserved (sticky)."""
@@ -1150,17 +1163,34 @@ def resolve_web_search(tree: EnvTree, args: SetupArgs) -> EnvTree:
         return tree
     root = tree.setdefault("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
-    if args.enable_web_search and CHAT_PROFILE not in profiles:
-        raise SetupError(
-            "web search serves the chat and needs it: switch the chat on with "
-            "--librechat or leave out --web-search"
-        )
-    profiles = [
-        p for p in profiles
-        if p != _WEB_SEARCH_PROFILE and p not in _WEB_SEARCH_LEGACY_PROFILES
-    ]
     if args.enable_web_search:
-        profiles.append(_WEB_SEARCH_PROFILE)
+        if CHAT_PROFILE not in profiles and "work" not in profiles and WORK_ENV_DIR not in tree:
+            raise SetupError(
+                "web search serves the chat and the workplace and needs one of them: switch "
+                "the chat on with --librechat or leave out --web-search"
+            )
+        profiles = [p for p in profiles if p not in _WEB_SEARCH_LEGACY_PROFILES]
+        _before_proxy(profiles, WEB_SEARCH_PROFILE)
+    else:
+        dropped = WEB_SEARCH_NAMES | {WEB_SEARCH_MCP_PROFILE}
+        profiles = [p for p in profiles if p not in dropped]
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
+def derive_web_search_profiles(tree: EnvTree) -> EnvTree:
+    """The profiles that follow from web search: the server for persons while the workplace
+    runs, what only the chat needs while the chat does. Runs after every profile is
+    decided, so flags, stored values and upgrades end alike."""
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    on = WEB_SEARCH_PROFILE in profiles
+    hosts = ((WEB_SEARCH_MCP_PROFILE, "work"), (CHAT_WEB_SEARCH_PROFILE, CHAT_PROFILE))
+    for derived, host in hosts:
+        if on and host in profiles:
+            _before_proxy(profiles, derived)
+        else:
+            profiles = [p for p in profiles if p != derived]
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 

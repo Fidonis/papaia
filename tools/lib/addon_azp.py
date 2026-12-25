@@ -84,6 +84,8 @@ CORE_PROFILES: dict[str, tuple[str, str]] = {
     "rag": ("papaia-rag", "src/ai/rag"),
     # papaia-manager's service routes (audience papaia-manager-api, Fidonis/papaia#881).
     "manager": ("papaia-manager", "src/manager"),
+    # The web search server of the workplace (audience mcp-websearch, Fidonis/papaia#925).
+    "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
 }
 # Audiences whose server reads its list from a folder of its own instead of
 # `security/addon-azp/<audience>/`: papaia-manager mounts the whole configuration

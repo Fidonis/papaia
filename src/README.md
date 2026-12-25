@@ -65,12 +65,14 @@ profile is active. The `include:` list is complete — modules are toggled throu
 | `manager` | papaia-manager |
 | `rag` | Qdrant, its OIDC + RBAC MCP server, the ingester and its Tika extractor |
 | `smtp` | `smtp-relay`, the internal mail relay that forwards to your mail server |
-| `librechat-websearch` | SearXNG, Firecrawl, the Firecrawl MCP bridge, Jina reranker |
+| `web-search` | SearXNG, Firecrawl |
+| `web-search-mcp` | `mcp-websearch`, web search for persons of the workplace; follows from `web-search` while `work` is on |
+| `librechat-websearch` | The Firecrawl MCP bridge and the Jina reranker; follows from `web-search` while `librechat` is on |
 
 The default set is `keycloak,nginx,oauth2-proxy,librechat,litellm`. To change it
 permanently, edit `COMPOSE_PROFILES` in `$PAPAIA_CONFIG_DIR/.env` and run
 `tools/papaia-ctl start`; for a single run, use `--profiles=LIST`. The `localai`,
-`manager`, `librechat-websearch`, `rag` and `smtp` profiles have dedicated `setup` flags that also
+`manager`, `web-search`, `rag` and `smtp` profiles have dedicated `setup` flags that also
 keep `deployment.yaml` in sync — prefer those.
 
 > Do **not** edit `src/.env`. Every `start` overwrites the checkout's `.env` files
