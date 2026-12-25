@@ -21,6 +21,7 @@ import yaml
 
 from lib import (
     audit,
+    backup,
     cli,
     core_journal,
     doctor,
@@ -342,6 +343,18 @@ def test_a_target_that_is_not_mounted_holds_the_workplace(install, journaling):
     _module, hold, _end = _plan(install)
 
     assert hold[0] == "HOLD" and "not mounted" in hold[1]
+
+
+def test_no_backup_holds_the_journal_copy_of_the_workplace(install):
+    """The volume carries the project label although no core compose file declares it."""
+    volume = f"papaia_{core_journal.WORKPLACE.volume}"
+    plan = backup.build_plan(
+        install["config"], REPO, install["backup"],
+        existing=[("papaia", "papaia_work-pgdata"), ("papaia", volume)],
+    )  # fmt: skip
+
+    assert [a.source for a in plan.artifacts if a.kind == "volume"] == ["papaia_work-pgdata"]
+    assert volume in [e["volume"] for e in plan.excluded]
 
 
 # ── what a restore leaves due ────────────────────────────────────────────────
