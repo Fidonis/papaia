@@ -216,9 +216,10 @@ Admin UI and with the entries of the overlay:
 
 **The overlay entry.** Add the model under the name the collection records, with
 `model_info.mode: embedding`. A model server outside the stack must be declared
-([model-gateway.md](model-gateway.md#an-inference-host-of-your-own); single-host
-installations only) and reachable over `https`, or over plain `http` at a private address of
-the LAN (below). For a model `bge-m3` that the Admin UI sent to a vLLM server:
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own); in a distributed
+installation only with LiteLLM on the controller node) and reachable over `https`, or over
+plain `http` at a private address of the LAN (below). For a model `bge-m3` that the Admin UI
+sent to a vLLM server:
 
 ```
 # $PAPAIA_CONFIG_DIR/.env

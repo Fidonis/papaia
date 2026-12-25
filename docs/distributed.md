@@ -210,6 +210,16 @@ This lists every connection between the nodes. For `dmz-split`:
 | internal | edge | 7443/tcp | link: keycloak, litellm, the public auth host |
 | edge | internal | 7443/tcp | link: librechat, and whatever is published (localai, papaia-manager, qdrant) |
 
+While a model route goes to a [declared inference
+host](model-gateway.md#an-inference-host-of-your-own), the list also holds one row per host and
+port, from the controller to the model server (row K-20 of the
+[communication matrix](network.md), through `papaia-egress`). Where the exit reaches such a host
+through the corporate proxy (`PAPAIA_EGRESS_UPSTREAM_PROXY`), the list holds the row from the
+controller to the proxy (K-18), and the row of the model server names the corporate proxy as its
+source. Such a route needs LiteLLM on the controller node, so neither preset allows it. A command that writes the node bundles without rendering (`node add`,
+`addon start`) stops while the rendered route is still there and the topology places LiteLLM on
+another node.
+
 With the profile `me` on as well, the internal node's link to the edge also carries
 `smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.
 
@@ -431,6 +441,9 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
   the gateway has one address there. Validation refuses such a placement.
 - Rolling upgrades are not supported. All nodes move together, and the installation is down for
   the duration.
+- A model server outside the stack is a route only through a [declared inference
+  host](model-gateway.md#an-inference-host-of-your-own) and only while LiteLLM runs on the
+  controller node; the hosted test model is not available.
 
 ## Names
 
