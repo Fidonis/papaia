@@ -758,18 +758,35 @@ def _texts(message):
     return ""
 
 
+def _decoded(arguments):
+    """The arguments of a call as their words read: without the escapes of JSON."""
+    try:
+        return json.dumps(json.loads(arguments), ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return arguments
+
+
 def without_memory(messages, block, low):
     """The conversation as a request may see it that must not learn what `block` holds beyond
     `low`. An earlier answer may repeat the memory: its sentences with a word only the memory
-    could have brought are left out."""
+    could have brought are left out, and so are the arguments of an earlier call with one."""
     known = " ".join(_texts(m) for m in messages
                      if isinstance(m, dict) and m.get("role") != "assistant") + " " + low
     secret = "\n".join(line for line in block.splitlines() if line not in low.splitlines())
     stems = {w[:7] for w in _words(secret) - _words(known)}
 
+    def telling(text):
+        return any(w[:7] in stems for w in _words(text))
+
     def clean(text):
-        return "".join(s for s in _SENTENCE_RE.findall(text)
-                       if not any(w[:7] in stems for w in _words(s)))
+        return "".join(s for s in _SENTENCE_RE.findall(text) if not telling(s))
+
+    def blank(call):
+        """The function call with empty arguments when they tell what the memory told."""
+        arguments = call.get("arguments") if isinstance(call, dict) else None
+        if isinstance(arguments, str) and telling(_decoded(arguments)):
+            return {**call, "arguments": "{}"}
+        return call
 
     out = []
     for message in messages:
@@ -779,6 +796,12 @@ def without_memory(messages, block, low):
             text = _texts(message)
             if text:
                 message["content"] = clean(text)
+            if isinstance(message.get("tool_calls"), list):
+                message["tool_calls"] = [
+                    {**c, "function": blank(c.get("function"))} if isinstance(c, dict)
+                    and "function" in c else c for c in message["tool_calls"]]
+            if "function_call" in message:
+                message["function_call"] = blank(message["function_call"])
         out.append(message)
     return add_block(out, low) if low else out
 

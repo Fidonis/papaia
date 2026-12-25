@@ -643,6 +643,30 @@ def test_an_earlier_answer_does_not_tell_what_the_memory_told(guarded):
     assert "Linz" not in told(guarded) and "Shall I look for a van?" in told(guarded)
 
 
+def test_an_earlier_call_does_not_tell_what_the_memory_told(guarded):
+    def made(call_id, name, arguments):
+        return {"id": call_id, "type": "function",
+                "function": {"name": name, "arguments": arguments}}
+
+    history = [{"role": "user", "content": "Look up my notes"},
+               {"role": "assistant", "content": None, "tool_calls": [
+                   made("1", "file_search", '{"query": "move to \\u004cinz"}'),
+                   made("2", "file_search", '{"query": "my notes"}')]},
+               {"role": "tool", "tool_call_id": "1", "content": "nothing"},
+               {"role": "tool", "tool_call_id": "2", "content": "nothing"},
+               {"role": "assistant", "content": None, "function_call": {
+                   "name": "file_search", "arguments": "not JSON, Nordstern"}},
+               {"role": "function", "name": "file_search", "content": "nothing"}]
+    guarded.answers = [answer(None, call("web_search"))]
+    turn(guarded, answer(None, call("web_search")), "web_search", history=history)
+    sent = guarded.again[0]["messages"]
+    calls = next(m for m in sent if m.get("tool_calls"))["tool_calls"]
+    assert [c["function"]["arguments"] for c in calls] == ["{}", '{"query": "my notes"}']
+    assert [c["id"] for c in calls] == ["1", "2"]
+    assert next(m for m in sent if m.get("function_call"))["function_call"]["arguments"] == "{}"
+    assert history[1]["tool_calls"][0]["function"]["arguments"] != "{}"
+
+
 def test_what_the_person_said_herself_may_be_searched_for(guarded):
     history = [{"role": "user", "content": "I move to Linz."},
                {"role": "assistant", "content": "Linz is nice."}]
