@@ -55,9 +55,22 @@ based on merged pull requests; this file mirrors the published releases.
   workplace. Nobody reaches it before the pairing `papaia-work -> mcp-websearch` is confirmed
   (`papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx`)
   and a workplace administrator approves the server.
+- **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
+  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
+  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
+  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
 
 ### Added
 
+- **Tokens exchanged for papaia Studio name the person's groups.** A token that Mein Bereich or
+  the workplace exchanges for `papaia-studio` or `papaia-studio-builder-mcp` carries the claim
+  `groups` with full paths, as a token of the Flow console does, so their lists show what is
+  shared with the person's teams also before a first sign-in to Studio. Tokens for other
+  audiences get no groups from their scope. The level of qualification reaches these tokens as
+  the group `papaia-studio-q<level>` (read by papaia Studio 0.3); the user attribute `ty_qual` is
+  not mapped. The next `papaia-ctl realm sync` adds the mapper to the two scopes and removes
+  nothing an operator set on a client, group or account (`docs/architecture.md`,
+  [#965](https://github.com/Fidonis/papaia/issues/965)).
 - **Web search for persons of the workplace**, with and without LibreChat: a server of the
   core with its own audience that offers `web_search`, checks the person's token and writes
   one audit row per search without the search text. New setting `work.web_search_default`

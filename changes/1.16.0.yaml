@@ -122,3 +122,17 @@ entries:
       the realm roles that may read it, beside qdrant-admin. Until then nothing changes, and
       `papaia-ctl doctor rag` names the missing file. Roles set for an entry in
       overlay/knowledge-map/overrides.yaml still replace the derived ones.
+  - id: core.studio-exchange-groups
+    kind: info
+    title: Tokens exchanged for papaia Studio name the person's groups
+    applies_to:
+      addons: [papaia-studio]
+    explanation: >
+      A token that Mein Bereich or the workplace exchanges for papaia Studio or its builder
+      server now carries the claim `groups` with full paths, so their lists show what is shared
+      with the person's teams. The level of qualification reaches these tokens as the group
+      `papaia-studio-q<level>`, which Studio reads from 0.3 on, not as the user attribute
+      `ty_qual`: a level given only as the attribute is not in them. Remove a groups mapper
+      added by hand to the client papaia-me or papaia-work for this purpose: the sync leaves
+      it, and Keycloak joins both in one claim, so one without full paths adds short names
+      beside the paths. Nothing else has to be done. See docs/architecture.md.

@@ -289,6 +289,39 @@ papaia-ctl start
   (der auch bei jedem `papaia-ctl start` läuft); bis dahin lehnt ein solcher Server jede Person
   wegen fehlender Rolle ab, und Mein Bereich zeigt für die Verbindung keinen Zugriff.
 
+## Gruppen und Qualifikationsstufe für papaia Studio
+
+papaia Studio entscheidet nach den Gruppen der Person, welche Apps sie sieht und welche Prüfungen
+sie übernehmen darf. Mein Bereich (`papaia-me`) und der Arbeitsplatz (`papaia-work`) lesen
+Aufgaben und App-Listen aus Studio mit einem Token, das sie tauschen; der Arbeitsplatz ruft so
+auch den Baukasten-Server auf. Deshalb nennen diese Tokens die Gruppen der Person:
+
+- Die Scopes `aud-papaia-studio` und `aud-papaia-studio-builder-mcp` schreiben den Claim
+  `groups` mit **vollem Pfad** (`/einkauf`, `/verkauf/innendienst`), so wie jedes Token von
+  `flow-console`. Kein anderer Scope `aud-<audience>` schreibt Gruppen. Eine Person ohne Gruppe
+  bekommt keinen Claim `groups`.
+- Die **Qualifikationsstufe** (0 bis 4) kommt als Gruppe `papaia-studio-q<Stufe>` an, etwa
+  `papaia-studio-q3`. Es muss eine Gruppe der obersten Ebene sein; bei mehreren zählt die
+  höchste. Ausgewertet wird die Gruppe ab papaia Studio 0.3.
+- Das Benutzerattribut `ty_qual` nehmen diese Scopes nicht auf. Der Kern legt das Benutzerprofil
+  des Realms weder an noch prüft er es und kann deshalb nicht feststellen, ob eine Person das
+  Attribut am eigenen Konto selbst setzen darf; steht `unmanagedAttributePolicy` auf `ENABLED`,
+  darf sie es. Steht die Stufe nur im Attribut, nennt das getauschte Token keine, und Studio 0.3
+  wendet die Stufe der letzten Anmeldung der Person in Studio an.
+- Hat eine Person Attribut und Gruppe mit verschiedenen Stufen, gilt im getauschten Token die
+  Gruppe. Eine der beiden Angaben verwenden oder beide gleich halten.
+
+Eine bestehende Installation bekommt die Zuordnung beim nächsten `papaia-ctl realm sync` (der
+auch bei jedem `papaia-ctl start` läuft); je Scope steht `mapper groups set` im Abgleich und im
+Audit. Gruppen, Mitgliedschaften, Benutzerattribute und eigene Zuordnungen an den Clients bleiben
+unverändert.
+
+Wer als Behelf selbst eine Gruppen-Zuordnung (`groups`) an den Client `papaia-me` oder
+`papaia-work` gesetzt hat, **entfernt sie danach**. Der Abgleich lässt sie stehen; sie nennt die
+Gruppen dann in Tokens dieses Clients für jede Zielgruppe, und Keycloak führt beide Zuordnungen
+in einem Claim zusammen. Ohne vollen Pfad stehen deshalb die kurzen Namen neben den Pfaden, und
+eine Untergruppe zählt dann nach ihrem kurzen Namen.
+
 ## Der Chat
 
 Der Chat ist ein Profil des Kerns (`librechat`): LibreChat mit seinen Speichern und das
