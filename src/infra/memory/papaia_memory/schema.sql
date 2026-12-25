@@ -8,7 +8,8 @@
 --   memory_editor     the entries of the company and of the teams the transaction names
 --                     (memory.scopes); no right on the memory of any person.
 --   memory_lifecycle  export and erasure of one named person, through two functions only.
---   memory_audit      takes the audit rows to papaia-audit; they hold no text of an entry.
+--   memory_audit      takes the audit rows to papaia-audit and the noted erasures to the
+--                     erasure journal; neither holds a text or, in the journal, a person.
 -- No role reads the entries of several persons. The database owner is outside this
 -- protection: whoever administers the host can read the volume.
 
@@ -470,6 +471,7 @@ BEGIN
     RETURN v_count;
 END
 $$;
+
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA memory FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
                           memory.valid_text(text), memory.entry_guard(), memory.my_part(),
