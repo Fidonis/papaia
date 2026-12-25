@@ -260,7 +260,9 @@ class Engine:
 class _Body(html.parser.HTMLParser):
     """The text in the body of Tika's XHTML of a PDF, and where its pages lie in it: the engine
     puts one `<div class="page">` per page into the body, also for an empty one. What follows
-    the last of them (outline, form values, attached files) is on no page."""
+    the last of them (outline, form values, attached files) is on no page. A file attached to
+    the document comes after its pages, behind a `<div class="embedded">`, and an attached PDF
+    brings pages of its own there."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -268,6 +270,7 @@ class _Body(html.parser.HTMLParser):
         self.starts: list[int] = []
         self.end = 0  # of the last page
         self.seen = False
+        self._attached = False  # an attached file has begun
         self._length = 0
         self._depth: int | None = None  # of the open elements below the body
         self._page = False  # inside a page
@@ -277,9 +280,12 @@ class _Body(html.parser.HTMLParser):
             if tag == "body":
                 self._depth, self.seen = 0, True
             return
-        if self._depth == 0 and tag == "div" and ("class", "page") in attrs:
-            self.starts.append(self._length)
-            self._page = True
+        if self._depth == 0 and tag == "div":
+            if ("class", "embedded") in attrs:
+                self._attached = True
+            elif ("class", "page") in attrs and not self._attached:
+                self.starts.append(self._length)
+                self._page = True
         self._depth += 1
 
     def handle_endtag(self, tag: str) -> None:

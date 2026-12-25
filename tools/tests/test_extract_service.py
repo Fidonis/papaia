@@ -222,6 +222,24 @@ def test_page_offsets_enclose_each_page_of_a_pdf(service, tika):
     assert "Gliederung" in rest and "Anhang" in rest and "Feld: Wert" in rest
 
 
+def test_the_pages_of_an_attached_pdf_are_no_pages_of_the_document(service, tika):
+    tika.probe = pdf_pages(2)
+    # As Tika writes a PDF with a PDF attached to it: the pages of the attachment are
+    # divided like those of the document and stand beside them.
+    after = ('<div source="attachment" class="embedded" id="b.pdf" />\n'
+             '<div class="page"><p>Anhang eins</p></div>\n\n'
+             '<div class="page"><p>Anhang zwei</p></div>\n')
+    tika.full = {"Content-Type": PDF, "tk:content": xhtml(
+        "<p>Eins\n</p>\n", "<p>Zwei\n</p>\n", after=after)}
+
+    _, body, _ = service.post(b"%PDF")
+
+    text, offsets = body["text"], body["page_offsets"]
+    assert [text[a:b].strip() for a, b in zip(offsets, offsets[1:], strict=False)] == [
+        "Eins", "Zwei"]
+    assert "Anhang zwei" in text[offsets[-1]:]
+
+
 @pytest.mark.parametrize("content", [
     xhtml("<p>Eins</p>"),  # one page marked, the file has two
     "Eins\nZwei",  # no XHTML at all
