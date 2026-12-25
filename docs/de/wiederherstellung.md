@@ -187,7 +187,9 @@ höchstens 60 Minuten.
   Journal aus dem Spiegel oder der lokalen Kopie zurückholen; gibt es beide nicht, hält
   `papaia-ctl erasure-journal accept-loss --module=papaia-work --confirm` den Verlust fest.
   Ohne Journal (ältere Version, Profil `lifecycle` aus, verteilte Installation) kommen
-  Gelöschtes und Widerrufenes aus dem Arbeitsplatz mit der Datenbank zurück. `person
+  Gelöschtes und Widerrufenes aus dem Arbeitsplatz mit der Datenbank zurück. Auch mit
+  Journal steht eine Person nicht darin, die gelöscht wurde, solange keins geführt wurde:
+  Liegt die Löschung nach dem Stand des Punktes, diese Person erneut löschen. `person
   verify-erasures` prüft den Arbeitsplatz nicht.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die

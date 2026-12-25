@@ -216,7 +216,9 @@ of `src/infra/work/exposes.yaml`).
 proof then names the journal entries, and `restore`, `rollback` and `recover-snapshot` apply
 them again before the workplace starts. While that is due, or the journal cannot be used,
 `person export` and `person erase` do not run the workplace step and report it as failed
-(`replay_due`, `journal_unusable`): run `papaia-ctl start` first.
+(`replay_due`, `journal_unusable`): run `papaia-ctl start` first. A person erased while no
+journal was kept is in none: after restoring a point from before that erasure, erase that
+person again.
 
 Without the journal (an older pinned version, no `lifecycle` profile, a distributed
 installation) the proof says `not journaled`, and a `note` line says so as well: restoring a

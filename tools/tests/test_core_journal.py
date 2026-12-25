@@ -448,9 +448,13 @@ def test_a_restore_warns_about_the_workplace_only_when_nothing_applies_its_journ
 
 
 @needs_bash
-@pytest.mark.parametrize(("replays", "warned"), [(0, False), (1, True)])
-def test_the_volume_of_the_workplace_is_restored_with_the_right_words(tmp_path, replays,
-                                                                      warned):  # fmt: skip
+@pytest.mark.parametrize(("replays", "words", "not_said"), [
+    # With the journal, what was erased before it was kept is still named.
+    (0, "erased while none was kept", "keeps no erasure journal"),
+    (1, "keeps no erasure journal", "is applied before it starts"),
+])  # fmt: skip
+def test_the_volume_of_the_workplace_is_restored_with_the_right_words(tmp_path, replays, words,
+                                                                      not_said):  # fmt: skip
     (tmp_path / "volume.tar").write_bytes(b"")
     backup_sh = (REPO / "tools" / "lib" / "sh" / "backup.sh").as_posix()
     script = "\n".join((
@@ -464,7 +468,7 @@ def test_the_volume_of_the_workplace_is_restored_with_the_right_words(tmp_path, 
     done = subprocess.run([BASH, "-c", script], capture_output=True, text=True, check=False)
 
     assert done.returncode == 0, done.stderr
-    assert ("keeps no erasure journal" in done.stderr) is warned
+    assert words in done.stderr and not_said not in done.stderr
 
 
 # ── rollback ─────────────────────────────────────────────────────────────────

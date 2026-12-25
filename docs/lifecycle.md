@@ -419,7 +419,9 @@ written by `papaia-work-bff` like an add-on writes its own. It is kept when all 
 - the pinned papaia-work is 0.6.0 or newer.
 
 Otherwise an erasure or a deletion in the workplace is not applied again after a restore, and
-`doctor erasure_journal` warns about an older pinned version.
+`doctor erasure_journal` warns about an older pinned version. An erasure of a person run while
+no journal was kept is in none, also after the journal is switched on: after restoring a point
+from before that erasure, erase the person again.
 
 `render` then writes `overrides/docker-compose.core-erasure-journal.override.yml`. In it,
 `papaia-work-bff` runs as the account that owns the configuration directory (its image names

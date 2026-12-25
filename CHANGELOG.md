@@ -64,8 +64,10 @@ based on merged pull requests; this file mirrors the published releases.
   `start` applies it to the database before the workplace comes up; a replay that fails, or a
   journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
   then runs as the account that owns the configuration directory, with the volume
-  `work-erasure` for its own copy of the journal. With an older pinned version nothing
-  changes, and `doctor erasure_journal` says that a restore can undo an erasure there
+  `work-erasure` for its own copy of the journal. A person erased while no journal was kept
+  is in none: erase that person again after restoring an older point. With an older pinned
+  version nothing changes, and `doctor erasure_journal` says that a restore can undo an
+  erasure there
   ([#521](https://github.com/Fidonis/papaia/issues/521)).
 - **Web search for persons of the workplace**, with and without LibreChat: a server of the
   core with its own audience that offers `web_search`, checks the person's token and writes

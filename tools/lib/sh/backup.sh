@@ -2050,11 +2050,16 @@ _restore_artifact() {
             info "  volume $target ($owner)"
             docker volume inspect "$target" >/dev/null 2>&1 || docker volume create "$target" >/dev/null
             # Without its erasure journal (lib/core_journal.py) nothing applies the
-            # erasures of the workplace again.
+            # erasures of the workplace again; with it, those made while none was kept are
+            # in no journal.
             case "$owner:$target" in
                 addon:*) ;;
                 *_work-pgdata)
-                    if ! py_cli core-journal-replays > /dev/null 2>&1; then
+                    if py_cli core-journal-replays > /dev/null 2>&1; then
+                        warn "  $target: the erasure journal of the workplace is applied before it starts."
+                        warn "  A person erased while none was kept is not in it: if that was after this"
+                        warn "  restore point, erase that person again."
+                    else
                         warn "  $target: the workplace keeps no erasure journal. What was erased of a"
                         warn "  person after this restore point is back in it: erase those persons again."
                     fi ;;
