@@ -261,6 +261,17 @@ def test_doctor_warns_while_web_tools_run_beside_a_class_above_public(tmp_path, 
     assert result.details["chat_web_tools"] == ["webSearch"]
 
 
+def test_doctor_counts_a_missing_header_as_the_search_servers_default(tmp_path, monkeypatch):
+    chat = _chat(GATEWAY)
+    chat["mcpServers"]["Qdrant"].pop("headers", None)
+    chat["webSearch"] = {"searxngInstanceUrl": "http://searxng:8080"}
+    config = _doctor_config(tmp_path, "litellm,librechat,librechat-websearch,rag", chat,
+                            _routes(local="internal", hosted="public"))
+    result = _check(config, monkeypatch)
+    assert result.status == doctor.WARN
+    assert "offers webSearch beside RAG collections up to internal" in result.summary
+
+
 def test_doctor_accepts_web_tools_beside_a_public_header(tmp_path, monkeypatch):
     chat = _with_header("public", webSearch={"searxngInstanceUrl": "http://searxng:8080"})
     config = _doctor_config(tmp_path, "litellm,librechat,librechat-websearch,rag", chat,

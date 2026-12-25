@@ -16,13 +16,14 @@ that reads it.
 | `qdrant-mcp` | `papaia-rag-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | no |
 | `qdrant-mcp-tls` | `papaia-rag-net` | no |
 | `qdrant-ingest` | `papaia-rag-net`, `papaia-rag-extract-net`, `<project>-papaia-rag-egress` | only through papaia-egress, to the hosts of its catalog |
+| `qdrant-ingest-tls` | `papaia-rag-net` | no |
 | `qdrant-ingest-tika` (also profile `work`) | `papaia-extract-net`, `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
 Every network above is internal (`internal: true`): Docker gives it no route out of the host
 (ADR 0048 decisions 19 and 20).
 
-- **`papaia-rag-net`** holds Qdrant, the search server, its TLS bridge and the ingester. The
+- **`papaia-rag-net`** holds Qdrant, the search server, the ingester and their TLS bridges. The
   services that call into the profile, or that it calls, join it through the generated
   override `overrides/docker-compose.rag-net.override.yml` (lib/rag_network.py), each only
   while its profile runs on the host: Keycloak (the signing keys at `OIDC_JWKS_URL`; `iss` is
@@ -363,11 +364,20 @@ those pages report that the manager could not sign in at the search server.
 
 ## Web search beside the RAG system
 
-The profile `librechat-websearch` gives the chat a web search and a scraper (`FirecrawlMCP`),
+Web search gives the chat a search and a scraper (`FirecrawlMCP`, profile `librechat-websearch`),
 which fetch pages from outside. A conversation can use them and the search server together.
 While both run and the chat's route class is above `public`, `papaia-ctl doctor rag` warns.
 Keep the web search in an installation whose collections are `public`, or set the header to
 `public` while it runs.
+
+The render keeps the two apart where a new chat starts (Fidonis/papaia#862): a model spec
+that names the search server `Qdrant`, itself or through `chat.default_mcp_servers`, gets no
+web search and no scraper from the installation defaults while the header is above
+`public`; without a header the search server's default class `internal` applies, so they
+are left out too. A spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps
+them; the warning of `doctor rag` stays. A person can still switch the web search on in a chat:
+LibreChat offers every tool of the configuration, so the preselection is a default, not a
+barrier.
 
 ## Audit rows of the search server
 
@@ -483,23 +493,59 @@ checks every token itself. The search server is unchanged.
   it (`docker restart <project>-qdrant-mcp-tls-1`) within the 30 days before the old
   certificate ends, as for the other services that do not watch `generation`
   ([pki.md](pki.md)).
+- **The ingester's tool server** gets the same bridge, `qdrant-ingest-tls` (Fidonis/papaia#868):
+  `https://qdrant-ingest-tls:8443/mcp` in front of `qdrant-ingest:8300`, with a server
+  certificate for that name (`src/ai/rag/pki.yaml`). The catalog entry `qdrant.ingest` names
+  it; the chat keeps `http://qdrant-ingest:8300/mcp` (`chat_servers._CHAT_ADDRESSES`). It passes
+  the whole port through, not only `/mcp`: the ingester's REST API (`/v1`, its own static token)
+  and `/health` answer on the bridge too, on every network it joins. It joins
+  Flow's `papaia-flow-p-link` while the pairing `flow-engine` -> `mcp-qdrant-ingest` counts.
+  Renewal and placement as for `qdrant-mcp-tls`; Mein Bereich does not call the ingester.
 - **Distributed installations:** the bridge runs on the controller, like every service of the
   profile `rag`, and so do Mein Bereich and, without `--node`, papaia Flow: both reach it
   there without a route of the link gateway. Flow installed on another node cannot reach it;
   the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
   [distributed.md](distributed.md#add-ons)).
 
-**Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
-The kit contract allows widgets (Fidonis/papaia-kit#104) and the core's catalog carries them,
-but two parts are missing:
+## Start page widget
 
-- the workplace does not render widgets yet (Fidonis/papaia-work#34);
-- no operation of `qdrant.collections` answers in a shape a widget reads (`count`, or `items`
-  with `title`): `list_collections` answers with `collections`, and `search_my_collections`
-  answers a query and lists no collections.
+The entry `qdrant.collections` declares one widget for the start page of the workplace
+(Fidonis/papaia#869, kit contract `exposes.md`, section Widgets):
 
-The widget is declared once both are released; until then the start page shows nothing for
-the profile `rag`.
+| Field | Value |
+|---|---|
+| `id` | `my-documents` (known as `qdrant.collections/my-documents`) |
+| `title` | "Meine Dokumente" / "My documents" |
+| `operation` | `list_personal_documents`, with `input: {limit: 1000}` |
+| `content_type` | `count`: the answer's `count` |
+| `refresh` | 300 seconds (the default) |
+| `visible_for_roles` | `rag-user` |
+
+- **The number is capped.** `list_personal_documents` counts the documents of one page, and
+  1000 is the largest page the operation takes: a person with more documents sees 1000. A
+  true total needs a counting operation of the search server.
+- **The role `rag-user`** ("Use the knowledge base") is declared in `roles[]` of the same
+  entry. It decides only whether the start page shows the widget; the search server still
+  checks the person on every call against its grant list. The realm sync creates it while the
+  profile `rag` is on, as a role of `papaia-rag` (`realm_sync.CORE_PROFILE_ROLE_OWNERS`), and
+  puts it into the token scope of the module clients like the role of a module's widget. It
+  is no composite and joins neither `papaia-admin` nor the default roles: operators assign
+  it, like `work-user`. With an external identity provider, create it there (`setup` names
+  it). The profile has no module of its own: the sync plans only its roles, the clients
+  `mcp-qdrant` and `mcp-qdrant-ingest` stay the realm template's.
+  The sync creates roles and does not delete them: once the profile is off again, the role
+  stays in the realm with its assignments, out of every token scope; delete it there if it is
+  no longer wanted.
+- **The call.** The workplace calls the operation as the person who looks at the start page,
+  with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
+  `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
+- **Rendering.** The catalog carries the widget while the profile is on, except while the
+  profile `knowledge-map` is on: its pinned reader refuses a catalog with widgets, so the core
+  leaves every widget out (`catalog.NO_WIDGETS_PROFILES`). The workplace shows it once it
+  renders widgets (Fidonis/papaia-work#34).
+
+A widget listing the person's collections needs an operation that answers in a shape a widget
+reads (`items` with `title`); `list_collections` answers with `collections`.
 
 ## Documents from other modules
 
@@ -532,7 +578,8 @@ bridge for run tokens) needs a TLS address, as the search server got with `qdran
 ## The ingester's tool server
 
 The catalog lists the ingester as `qdrant.ingest` (`src/ai/rag/exposes.yaml`, the entry of the
-ingester's `docs/catalog.md`, Fidonis/papaia#868): its jobs and runs, `trigger_reindex`, the
+ingester's `docs/catalog.md`, Fidonis/papaia#868) at `https://qdrant-ingest-tls:8443/mcp`, the
+TLS bridge above: its jobs and runs, `trigger_reindex`, the
 standard operations `describe_access` and `check_access`, and the events `document.added`,
 `document.updated` and `document.removed`. The chat reaches it through the server the core
 generates from that entry (`mcp-qdrant-ingest`); the profile's chat fragment names only the

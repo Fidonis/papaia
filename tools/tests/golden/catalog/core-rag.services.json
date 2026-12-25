@@ -1364,11 +1364,42 @@
           "rights_check": "server"
         }
       ],
+      "widgets": [
+        {
+          "id": "my-documents",
+          "title": {
+            "de": "Meine Dokumente",
+            "en": "My documents"
+          },
+          "operation": "list_personal_documents",
+          "input": {
+            "limit": 1000
+          },
+          "content_type": "count",
+          "refresh": 300,
+          "visible_for_roles": [
+            "rag-user"
+          ]
+        }
+      ],
       "standard_operations": [
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:6a9514bfa7b9893a8cd72c50ecb74c0899f730cbce688dfd273bc0819630eb98"
+      "roles": [
+        {
+          "name": "rag-user",
+          "title": {
+            "de": "Wissensbasis nutzen",
+            "en": "Use the knowledge base"
+          },
+          "description": {
+            "de": "Sieht auf der Startseite des Arbeitsplatzes die Zahl der eigenen Dokumente in der Wissensbasis.",
+            "en": "Sees the number of their own documents in the knowledge base on the start page of the workplace."
+          }
+        }
+      ],
+      "content_hash": "sha256:8bbc734aca09ca1e45ca4b59a5e933ba933dc02f5ee9eeda4eaffc5d17db9bc7"
     },
     {
       "id": "qdrant.ingest",
@@ -1385,7 +1416,7 @@
         "de": "Aufnahmeaufträge und ihre Läufe einsehen, eine Neuindizierung starten und über neue, geänderte und entfernte Dokumente benachrichtigen.",
         "en": "Inspect ingestion jobs and their runs, start a re-index and announce new, changed and removed documents."
       },
-      "address": "http://qdrant-ingest:8300/mcp",
+      "address": "https://qdrant-ingest-tls:8443/mcp",
       "audience": "mcp-qdrant-ingest",
       "identity": [
         "person"
@@ -1859,7 +1890,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:25780b3366972d38d41c31d0470a1130ffa65076c3215ea98d32f6c658728d85"
+      "content_hash": "sha256:0768baf140f2f1ca466a0294da05c3d49406c854b0daf793ec5568a866ad96fc"
     }
   ],
   "models": [],

@@ -52,6 +52,7 @@ Eigene Images des Kerns (MIT, Hinweisdateien im Image unter `/usr/share/licenses
 | `ghcr.io/fidonis/papaia-chat-relay` | MIT | Chat-Relais zu Werkzeug-Servern außerhalb der Suite; Basis `python` (PSF-2.0) |
 | `ghcr.io/fidonis/papaia-docker-gate` | MIT | Vermittler zum Docker-Socket für den Manager |
 | `ghcr.io/fidonis/papaia-extract` | MIT | Textextraktion für den Arbeitsplatz; Basis `python` (PSF-2.0) |
+| `ghcr.io/fidonis/papaia-websearch` | MIT | Websuche für Personen des Arbeitsplatzes; Basis `python` (PSF-2.0); Komponenten in der Hinweisdatei des Images |
 | `ghcr.io/fidonis/jina-reranker-api` | Apache-2.0 | Umsortierung der Suchtreffer; Modell nach Abschnitt 1.3 |
 | `ghcr.io/fidonis/qdrant-ingest` | MIT | geplante Übernahme von Dokumenten in Qdrant |
 

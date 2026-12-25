@@ -610,6 +610,25 @@ exposes:
         data_class_max: internal
         resource: {type: collection, id_field: resources}
         rights_check: server
+    # The start page of the workplace shows the number of the person's own documents. The
+    # answer of list_personal_documents counts one page, so the widget asks for the largest
+    # one: beyond 1000 documents it shows 1000. The server checks the person on every call.
+    widgets:
+      - id: my-documents
+        title: {de: "Meine Dokumente", en: "My documents"}
+        operation: list_personal_documents
+        input: {limit: 1000}
+        content_type: count
+        visible_for_roles: [rag-user]
+    # Who the start page shows the widget to. The realm sync creates the role while the
+    # profile is on (lib/realm_sync.py CORE_PROFILE_ROLE_OWNERS); operators assign it. It
+    # grants nothing at the server, which keeps to its grant list.
+    roles:
+      - name: rag-user
+        title: {de: "Wissensbasis nutzen", en: "Use the knowledge base"}
+        description:
+          de: "Sieht auf der Startseite des Arbeitsplatzes die Zahl der eigenen Dokumente in der Wissensbasis."
+          en: "Sees the number of their own documents in the knowledge base on the start page of the workplace."
   # The ingester's tool server (qdrant-ingest 1.4.0, entry of its docs/catalog.md):
   # its jobs and runs, a re-index, and the change events its documents send.
   - id: qdrant.ingest
@@ -618,7 +637,9 @@ exposes:
     description:
       de: "Aufnahmeaufträge und ihre Läufe einsehen, eine Neuindizierung starten und über neue, geänderte und entfernte Dokumente benachrichtigen."
       en: "Inspect ingestion jobs and their runs, start a re-index and announce new, changed and removed documents."
-    address: {service: qdrant-ingest, port: 8300, scheme: http, path: /mcp}
+    # The TLS bridge in front of the ingester's MCP endpoint (docs/rag.md); the chat keeps
+    # http://qdrant-ingest:8300/mcp (lib/chat_servers.py).
+    address: {service: qdrant-ingest-tls, port: 8443, scheme: https, path: /mcp}
     audience: mcp-qdrant-ingest
     identity: [person]
     standard_operations: [describe_access, check_access]

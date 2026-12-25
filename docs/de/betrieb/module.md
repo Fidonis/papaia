@@ -52,7 +52,20 @@ unter Einstellungen > Module als immer an. Ohne https-Adresse (http, `no_proxy`)
 der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht die Rolle
 `work-user`; wer MCP-Server und ihre Werkzeuge für ihn freigibt, die Rolle `work-admin`. Seine
 Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
-Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
+Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf. Neben
+`papaia-chat` und `papaia-structured` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
+geben (`WORK_EXTRA_MODELS`).
+
+Mit dem Profil `rag` zeigt die Startseite des Arbeitsplatzes das Widget „Meine Dokumente“, die
+Zahl der eigenen Dokumente in der Wissensbasis (höchstens 1000), nur Personen mit der Rolle
+`rag-user` („Wissensbasis nutzen“). Der Realm-Abgleich legt sie an, solange das Profil an ist;
+Sie weisen sie zu wie `work-user`. Wird das Profil wieder abgeschaltet, bleibt die Rolle
+im Realm stehen (nur ohne Wirkung); löschen Sie sie dort, wenn sie nicht mehr gebraucht wird. Sie steuert nur die Anzeige, der Suchserver prüft jeden
+Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem getauschten Token
+der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
+mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Solange das Profil
+`knowledge-map` an ist, lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
+[docs/rag.md](../../rag.md#start-page-widget).
 
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
@@ -75,6 +88,22 @@ papaia-ctl start
 
 Zwischen dem Entziehen und der Freigabe liest der Arbeitsplatz nichts aus `prefs` und
 zeigt die Werte, die er selbst hält.
+
+Auch die Flow-Konsole (Add-on `papaia-flow`) liest und speichert Sprache und Darstellung der
+Person in `prefs` (Profil `me`, Kopplung `flow-console` -> `papaia-prefs`). Solange keine
+Stückliste diese Kopplung führt, gibt der Betreiber sie frei; ohne sie speichert Flow die Wahl
+nicht. Es ist eine Schreibkopplung: Die Regel zu `approvals.four_eyes` von oben gilt auch hier.
+`prefs` beschränkt eine Kopplung nicht auf einzelne Angaben: Mit `w` ändert das getauschte Token
+jede Angabe im eigenen Datensatz der angemeldeten Person, auch Benachrichtigungskanal und
+Ruhezeiten, und kann die Test-Mail an deren eigene Adresse auslösen. Für andere Personen
+schreibt es nichts, ebenso wenig den Begrüßungshinweis einer Oberfläche.
+
+```sh
+papaia-ctl pairing approve --client=flow-console --audience=papaia-prefs --effects=rw
+# nur mit approvals.four_eyes on, als zweites Konto des Hosts, mit sudo:
+sudo papaia-ctl pairing approve --client=flow-console --audience=papaia-prefs
+papaia-ctl start
+```
 
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
@@ -277,14 +306,16 @@ Der Chat ist ein Profil des Kerns (`librechat`): LibreChat mit seinen Speichern 
 Chat-Relais. Er ist bei einer neuen Installation und nach einem Upgrade an. Ein- und
 ausschalten: `papaia-ctl setup --librechat` / `--no-librechat`.
 
-- Mit dem Chat geht die Websuche aus, denn sie dient nur ihm; `--web-search` bei
-  ausgeschaltetem Chat lehnt `setup` ab.
+- Die Websuche bleibt ohne den Chat für den Arbeitsplatz an; nur ihr Werkzeugserver für
+  den Chat und der Reranker (Profil `librechat-websearch`) gehen mit ihm aus
+  (`docs/web-search.md`).
 - Seine Daten und Einstellungen bleiben liegen, bis `papaia-ctl stop --clean-up
   --profiles=librechat --volumes` die Daten löscht.
 - Solange er aus ist, meldet sein Client niemanden an, und freigegebene Werkzeug-Server
   außerhalb der Suite warten, bis er wieder an ist.
 - Das Ausschalten wirkt mit dem nächsten `papaia-ctl start`: es entfernt die Container des
-  Profils (LibreChat, seine Speicher, das Chat-Relais, ebenso die Websuche) und nennt sie;
+  Profils (LibreChat, seine Speicher, das Chat-Relais, ebenso den Werkzeugserver der
+  Websuche für den Chat und den Reranker) und nennt sie;
   die Daten bleiben. Derselbe Lauf nimmt den Proxy-Host des Chats samt Zertifikat aus dem
   Nginx Proxy Manager und deaktiviert den Client des Chats im Realm, sodass früher
   begonnene Sitzungen enden. Ein Host, den ein Betreiber auf ein anderes Ziel gelegt hat,
@@ -387,6 +418,39 @@ kein Recht in Keycloak. Einzelheiten:
 - Verteilte Installation: Läuft Keycloak auf einem anderen Knoten als der Controller, erreicht
   die Bestätigung den Realm-Abgleich dort nicht, und jede Anfrage wird abgelehnt.
 
+## Rollen, die eine neue Version nicht mehr hat
+
+Deklariert und nennt die Version, auf die `addon upgrade` oder `addon rollback` wechselt, eine
+Realm-Rolle nicht mehr, listet der Befehl die Rolle mit den Benutzern und Gruppen, die sie
+tragen, bevor er etwas ändert; ohne Terminal nennt die Liste dafür nur Anzahlen. Mit
+`--delete-roles` bricht der Befehl ab, bevor er etwas ändert, wenn er die Rollen nicht
+auflisten kann. Gelöscht wird die Rolle mit allen Zuweisungen erst, wenn die neue
+Version läuft, und nur nach Bestätigung: mit „ja“ auf die Rückfrage am Terminal oder mit
+`--delete-roles`. `-y` bestätigt das nicht. Ohne Bestätigung bleiben Rolle und Zuweisungen
+stehen, und der Befehl sagt es. Das Löschen lässt sich nicht zurücknehmen; weder der
+Sicherungsstand des Upgrades noch `addon rollback` bringen die Zuweisungen zurück.
+`addon upgrade --dry-run` nennt die Rollen.
+
+Gelöscht wird nur eine Rolle, die das Namensregister der Plattform oder das Register der
+Installation diesem Modul zuordnet, die der Core für dieses Modul angelegt hat und die kein
+installiertes Modul, kein Kernprofil und kein Pairing deklariert oder nennt, auch kein
+eigenes Pairing des Moduls und keine `required_roles` einer Wissensquelle. Eine Rolle, die
+ein entferntes Modul belegt hält, bleibt ebenfalls. `--delete-roles` geht nicht zusammen mit
+`--no-restart`. Gelöscht wird erst, wenn kein Container der alten Version mehr laufen kann:
+nach dem Neuerstellen der Container oder wenn das Modul nachweislich gestoppt ist; sonst
+bleiben die Rollen. `rollback --restore-data` behält sie auch dann, wenn nicht alles
+wiederhergestellt wurde oder noch ein Container eines Dienstes läuft, den nur die neuere
+Version hat. Eine verteilte Installation behält sie und lehnt `--delete-roles` ab. Die
+Modulschritte von `papaia-ctl upgrade` behalten die Rollen. Bei einem externen Identity
+Provider nennt der Befehl die Rollen und löscht nichts.
+
+Lässt sich die Audit-Zeile nicht schreiben, endet das Löschen; die noch nicht gelöschten
+Rollen bleiben, und der Befehl warnt, auch wenn die fehlende Zeile die der zuletzt
+gelöschten Rolle ist. Bricht ein Lauf ab, nachdem die neue Version übernommen hat und bevor
+gelöscht wurde, bietet ein neuer Lauf die Rollen nicht noch einmal an: in der
+Keycloak-Administration löschen oder zusammen mit dem Modul
+(`addon uninstall --delete-roles`).
+
 ## Module entfernen
 
 ```sh
@@ -431,7 +495,8 @@ Jeder andere bleibt und wird genannt, ebenso ein von Hand importierter.
 Die Realm-Rollen listet der Befehl, bevor er etwas entfernt, mit den Benutzern und Gruppen,
 die sie tragen. Das Löschen einer Rolle entfernt jede Zuweisung und lässt sich nicht
 zurücknehmen, deshalb fragt er nach. Ohne Terminal bleiben die Rollen stehen, solange nicht
-`--delete-roles` angegeben ist. Gelöscht wird nur eine Rolle, die der Core für genau dieses
+`--delete-roles` angegeben ist, und die Liste nennt nur Anzahlen. Kann der Befehl die Rollen
+nicht auflisten, bricht er mit `--delete-roles` ab, bevor er etwas entfernt. Gelöscht wird nur eine Rolle, die der Core für genau dieses
 Modul angelegt hat, die kein anderes installiertes Modul (auch ein abgeschaltetes) und kein
 Kernprofil deklariert oder nennt (auch in `visible_for_roles`) und die kein Pairing anderer
 Beteiligter nennt. Ist ein solches Manifest oder `security/pairings.yaml` nicht lesbar, wird
@@ -463,6 +528,13 @@ bleibt dessen Client; kein anderes Modul darf ihn exportieren.
 Ein Restore der Konfiguration behält die Namen, die seit dem Sicherungsstand belegt wurden, und
 die höchste angenommene Seriennummer jedes Katalogs. Ein danach freigegebener Name ist wieder
 belegt, weil mit dem Stand auch dessen Realm zurückkommt.
+
+Der erste Realm-Abgleich nach einem Restore der Konfiguration oder der Keycloak-Datenbank
+meldet, wo die Namen der Module abweichen, bevor er Rollen oder Clients ändert: Namen im Realm, die der Core
+nirgends verzeichnet hat, verzeichnete oder deklarierte Namen, die im Realm fehlen, und Rollen
+oder Clients eines entfernten Moduls, dessen Name belegt ist. Er meldet nur; aus diesem Bericht
+wird nichts gelöscht. Eine Rolle, die der Abgleich neu anlegt, hat keine Zuweisungen. Nach
+`papaia-ctl realm sync --check` erscheint der Bericht beim nächsten Abgleich noch einmal.
 
 ### Ganze Installation entfernen
 
@@ -565,7 +637,7 @@ kann der Betreiber die Klasse senken, für einen ganzen Eintrag oder eine Operat
 ```sh
 papaia-ctl catalog ceiling request --entry=paperless.documents --class=confidential \
     --justification="Archiv enthält nur Rechnungen und Lieferscheine, keine Personalakten."
-# als zweites Konto des Hosts, mit sudo:
+# bestätigen; bei eingeschaltetem Vier-Augen-Prinzip als zweites Konto des Hosts:
 sudo papaia-ctl catalog ceiling approve --entry=paperless.documents
 papaia-ctl catalog render        # oder papaia-ctl start
 papaia-ctl catalog ceiling list
@@ -573,11 +645,20 @@ papaia-ctl catalog ceiling list
 
 - Eine Obergrenze senkt nur; eine höhere Klasse als erklärt gibt es nicht. Ohne bestätigte
   Obergrenze zeigt der Katalog die erklärten Klassen.
-- Ein zweites Konto des Hosts bestätigt sie, nie dasselbe, auch wenn das Vier-Augen-Prinzip
-  ausgeschaltet ist. Eine wartende Obergrenze wirkt nicht.
+- Solange das Vier-Augen-Prinzip (`approvals.four_eyes`) eingeschaltet ist, im Profil
+  `kritis` immer, bestätigt sie ein anderes Konto des Hosts als das beantragende. Ist es
+  ausgeschaltet (Standard), kann auch das beantragende Konto bestätigen; die Audit-Zeile
+  nennt das `selbstfreigabe`. Eine so bestätigte Obergrenze wirkt nur, solange das Prinzip
+  ausgeschaltet bleibt, danach wartet sie auf ein zweites Konto. Eine wartende Obergrenze
+  wirkt nicht.
 - `revoke` nimmt sie zurück; der nächste Katalogstand zeigt wieder die erklärte Klasse.
 - Der Katalog nennt jeden gesenkten Eintrag als Hinweis („Datenklasse … vom Betreiber
   gesenkt“). Wer den Katalog liest, etwa Flow und der Assistent, sieht die wirksame Klasse.
+- Neben der wirksamen Klasse nennt der Katalog die vom Modul erklärte
+  (`data_class_declared`). Das Feld entfällt, solange ein Leser mit einem papaia-kit vor
+  0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt: die Wissenslandkarte
+  (Profil `knowledge-map`), Assist, Data, Studio vor 0.3.0 und Flow vor 0.2.0. Die
+  gesenkte Klasse gilt in beiden Fällen.
 - Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
   einer Prüfsumme über Eintrag, Operation, Klasse, Begründung und beantragendes Konto. Die
   Begründung selbst steht nur in `security/class-ceilings.yaml`.
@@ -588,8 +669,8 @@ weniger schutzbedürftige Daten gedacht sind, etwa ein externes Modell. Die Begr
 deshalb prüfbar sein (welche Dokumente, welcher Bestand), und die Obergrenze ist zu
 überprüfen, sobald neue Dokumentarten ins Archiv kommen. Das Konto, dem das
 Konfigurationsverzeichnis gehört, kann die Datei wie `pairings.yaml` auch von Hand ändern;
-die zweite Freigabe ist eine organisatorische Kontrolle mit Nachweis, keine technische
-Sperre gegen dieses Konto.
+die Freigabe (bei eingeschaltetem Vier-Augen-Prinzip durch ein zweites Konto) ist eine
+organisatorische Kontrolle mit Nachweis, keine technische Sperre gegen dieses Konto.
 
 ## Datenklasse der Modell-Routen
 
@@ -681,6 +762,47 @@ seiner Obergrenze: Sie nennen eine Route, die ablehnt, was die Einstellungen ein
 nennen lassen, und schweigen, sobald Einstellungen oder Routen passen. Ein Wert außerhalb der
 Skala lässt die Prüfung fehlschlagen.
 
+### Weitere Modelle für den Arbeitsplatz
+
+Ohne weitere Einstellung bietet der Arbeitsplatz die Modelle an, die sein Schlüssel nutzen darf:
+`papaia-chat` und `papaia-structured`. Ein weiteres Modell tragen Sie im Overlay
+`$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` unter einem Namen ein, der mit `papaia-`
+beginnt, nennen den Namen in `$PAPAIA_CONFIG_DIR/infra/work/.env` und führen `papaia-ctl start`
+aus:
+
+```
+WORK_EXTRA_MODELS=papaia-large
+```
+
+Mehrere Namen trennen Sie durch Kommas. `start` nimmt sie in den Schlüssel des Arbeitsplatzes
+auf; Personen können sie dann wählen. Ein nicht genanntes Modell steht nicht auf dem Schlüssel:
+Der Arbeitsplatz zeigt es nicht an, und das Gateway lehnt es mit `403` ab. Die Einstellung
+bleibt beim Upgrade erhalten.
+
+- **Name.** `papaia-`, danach 1 bis 40 Kleinbuchstaben, Ziffern oder Bindestriche. Er muss ein
+  Chat-Modell der gerenderten Konfiguration sein (Overlay oder ein von LocalAI geliefertes
+  Modell); ein in der Admin-Oberfläche von LiteLLM angelegtes Modell zählt nicht. Jeder andere
+  Name lässt `start` abbrechen, bevor etwas gerendert oder gestartet wird.
+- **Datenklasse.** Es gilt die Klasse der Route (oben). Eine Anfrage oberhalb dieser Klasse
+  lehnt das Gateway mit `class_exceeded` ab, und der Arbeitsplatz bietet das Modell für ein
+  solches Gespräch nicht an. Nennt eine Anfrage keine Klasse, gilt `professional_secret`.
+  Ein Modell, dessen Route unter der Klasse dessen liegt, was eine Person eingibt, lässt sich
+  gar nicht wählen: Diese Klasse ist `WORK_TEXT_DATA_CLASS`, bei einem papaia-work vor 0.6.0
+  `WORK_INPUT_DATA_CLASS`, das ohne Angabe `professional_secret` ist.
+- **Werkzeuge.** Der Arbeitsplatz erfährt nicht, welche Fähigkeiten ein weiteres Modell hat,
+  und schickt ihm dieselben Werkzeuge wie `papaia-chat`. Nennen Sie nur Modelle, die
+  Werkzeugaufrufe beherrschen.
+- **Vorgabe.** Ein neues Gespräch beginnt weiter mit `papaia-chat`; `WORK_DEFAULT_MODEL` kann
+  stattdessen ein weiteres Modell nennen. Ist `WORK_MODELS` gesetzt, muss die Liste auch die
+  weiteren Modelle nennen, sonst bietet der Arbeitsplatz sie nicht an; `start` und `doctor`
+  warnen dann.
+- **Verschwundenes Modell.** Fehlt ein genanntes Modell später (aus dem Overlay entfernt oder
+  mit seinem Add-on oder Download weggefallen), meldet `papaia-ctl doctor
+  model_gateway_classes` das als Warnung, und der nächste `start` bricht ab, bis der Name aus
+  `WORK_EXTRA_MODELS` entfernt ist. `upgrade` prüft die Namen gegen die Gateway-Konfiguration
+  des Zielreleases und bricht ab, bevor etwas gesichert oder angehalten wird; stehen
+  Migrationen an, warnt es nur.
+
 ### Ablehnung am Modell-Gateway
 
 Das Gateway prüft jede Modellanfrage eines Moduls ein zweites Mal, bevor sie ein Modell
@@ -769,8 +891,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   dafür auch in dessen internem Netz (siehe
   [Textextraktion für den Arbeitsplatz](#textextraktion-für-den-arbeitsplatz)). `papaia-ctl doctor rag`
   meldet einen Fehler, wenn ein Extraktor in einem Netz mit Weg nach außen hängt.
-- **Kein Weg nach außen für Qdrant, Suchserver und Brücke.** Qdrant, `qdrant-mcp`,
-  `qdrant-mcp-tls` und der Ingester liegen im internen Netz `papaia-rag-net`. Nur die Dienste,
+- **Kein Weg nach außen für Qdrant, Suchserver, Ingester und Brücken.** Qdrant, `qdrant-mcp`,
+  `qdrant-mcp-tls`, der Ingester und `qdrant-ingest-tls` liegen im internen Netz `papaia-rag-net`. Nur die Dienste,
   die das Profil aufrufen oder die es aufruft (Keycloak, LiteLLM, LibreChat, Manager,
   Mein Bereich, Rand-Proxy, Link-Gateway), treten diesem Netz über den erzeugten Override
   `docker-compose.rag-net.override.yml` bei. `doctor rag` meldet einen Fehler, wenn einer der
@@ -890,7 +1012,13 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   der berechneten Klasse, warnen Render und `doctor rag`, denn dann lesen alle Modelle des
   Chats Sammlungen bis zu dieser Klasse.
 - **Websuche.** Laufen Websuche oder Scraper des Chats (Profil `librechat-websearch`) neben
-  einer Routenklasse über `public`, warnt `doctor rag`.
+  einer Routenklasse über `public`, warnt `doctor rag`. Ein neuer Chat hält beides getrennt
+  (Fidonis/papaia#862): Ein Model-Spec, der den Suchserver `Qdrant` nennt, selbst oder über
+  `chat.default_mcp_servers`, bekommt dann keine Websuche und keinen Scraper aus den Vorgaben
+  der Installation; ohne den Kopf gilt die Standardklasse `internal` des Suchservers, also
+  ebenso. Setzt ein Model-Spec `webSearch: true` oder nennt er `FirecrawlMCP` selbst, bleiben
+  beide, und die Warnung bleibt. Das ist eine Vorauswahl, keine Sperre: Im Chat lässt sich die
+  Websuche wieder einschalten.
 - **Eigene Sammlung je Person.** Ab qdrant-mcp-rbac 0.7.0 bettet der Suchserver die eigenen
   Dokumente einer Person mit `papaia-embed` und der Klasse `personal` ein. Ab diesem
   gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die Route
@@ -899,10 +1027,23 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   bleibt.
 - **Wissenskarte je Sammlung.** Mit eingeschalteter Wissenskarte erhält jede Sammlung, die
   der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
-  und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant; der Eintrag
-  ist daher nur für `qdrant-admin` sichtbar, bis der Betreiber in `overrides.yaml` die Rollen
-  nennt. Ein eigener Eintrag des Betreibers mit derselben Kennung (der Manager speichert dort
-  einen Entwurf) behält seine Texte; Zugriffsweg, Rollen und Vorschlag bleiben aktuell.
+  und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant. Der Render
+  liest sie nicht dort, sondern aus `platform/rag-collections.json`, die papaia-manager
+  stündlich und nach einer Änderung von Rechten oder Datenklasse schreibt
+  (`docs/knowledge-map.md`). Der Render hält in `knowledge-map/lints.yaml` fest, was er
+  daraus übernommen hat; weichen Klasse, Rollen oder der Tag eines letzten Laufs davon ab und
+  läuft die Wissenskarte, stößt der Manager ein neues Rendern an. Eine angehaltene Karte
+  startet er nicht. Mit einer aktuellen Datei nennt der Eintrag die Datenklasse
+  (`data_class`), ist für `qdrant-admin` und die lesenden Rollen sichtbar und nennt den
+  letzten erfolgreichen Ingest-Lauf, Stand des letzten Renders. Fehlt die Datei, ist sie
+  älter als 7 Tage oder unbrauchbar, bleibt der Eintrag nur für `qdrant-admin` sichtbar und
+  nennt keine Datenklasse; `doctor rag` sagt das. Ein eigener Eintrag des Betreibers mit
+  derselben Kennung (der Manager speichert dort einen Entwurf) behält seine Texte;
+  Zugriffsweg, Rollen, Datenklasse und Vorschlag bleiben abgeleitet. Nennt sein Zugriffsweg
+  eine andere Sammlung als die, die jetzt unter der Kennung steht (umbenannt, ersetzt oder
+  ein zweiter Name mit derselben Kennung), bleibt er nur für `qdrant-admin` sichtbar. Ein
+  Eintrag in `overrides.yaml` hängt allein an der Kennung; er ist zu entfernen, wenn die
+  Sammlung darunter ersetzt wird.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
@@ -926,8 +1067,9 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
   `ai/rag/.env` bereit; sein Katalogeintrag `qdrant.ingest` steht in
-  `src/ai/rag/exposes.yaml` (Fidonis/papaia#868). Der Chat erreicht den Ingester über den
-  Server, den der Kern aus diesem Eintrag erzeugt (`mcp-qdrant-ingest`); das Chat-Fragment
+  `src/ai/rag/exposes.yaml` (Fidonis/papaia#868) und nennt die TLS-Brücke
+  `https://qdrant-ingest-tls:8443/mcp` (siehe unten). Der Chat erreicht den Ingester weiter
+  direkt über den Server, den der Kern aus diesem Eintrag erzeugt (`mcp-qdrant-ingest`); das Chat-Fragment
   des Profils nennt nur noch den Suchserver. Die Quelle ist
   `urn:papaia:addon:qdrant-ingest`, wie Flow sie aus dem Eintrag ableitet; eine andere
   Quelle lehnt Flow ab (Fidonis/papaia#882). Sobald der Versand gilt, tritt der Ingester
@@ -945,6 +1087,13 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   sendet, nicht dem App-Netz von Flow, solange die Kopplung `flow-engine` -> `mcp-qdrant`
   gilt (Fidonis/papaia-flow#69). Nach `papaia-ctl pki renew`
   die Brücke neu starten, sie liest ihr Zertifikat nur beim Start (Fidonis/papaia#882).
+- **TLS-Brücke vor dem Ingester.** Dieselbe Brücke gibt es für den Werkzeugserver des
+  Ingesters: `qdrant-ingest-tls` reicht `https://qdrant-ingest-tls:8443/mcp` an
+  `qdrant-ingest:8300` weiter, mit eigenem Zertifikat der Plattform-PKI. Der Katalogeintrag
+  `qdrant.ingest` nennt diese Adresse, der Chat ruft den Ingester weiter direkt auf. Die
+  Brücke tritt Flows Netz `papaia-flow-p-link` bei, solange die Kopplung `flow-engine` ->
+  `mcp-qdrant-ingest` gilt (Fidonis/papaia#868). Erneuerung und Platzierung wie bei
+  `qdrant-mcp-tls`.
 - **Dokumente von anderen Modulen.** Mit dem Profil `manager` nennt der Katalog den Eintrag
   `rag.uploads` des Managers (Zielgruppe `papaia-manager-api`): ein anderes Modul, etwa ein
   Ablauf in Flow, legt ein Dokument in den Ordner eines Einlesejobs und stößt ihn an

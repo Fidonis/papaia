@@ -55,6 +55,7 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
         "ghcr.io/fidonis/papaia-chat-relay",
         "ghcr.io/fidonis/papaia-docker-gate",
         "ghcr.io/fidonis/papaia-extract",
+        "ghcr.io/fidonis/papaia-websearch",
     }
     assert declared["ghcr.io/fidonis/papaia-egress"].services == ("papaia-egress",)
     assert declared["ghcr.io/fidonis/papaia-lifecycle"].services == (
@@ -68,6 +69,7 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
         "papaia-audit-schema",
     )
     assert declared["ghcr.io/fidonis/papaia-people"].services == ("papaia-people",)
+    assert declared["ghcr.io/fidonis/papaia-websearch"].services == ("mcp-websearch",)
     assert declared["ghcr.io/fidonis/papaia-chat-relay"].services == ("papaia-chat-relay",)
     assert declared["ghcr.io/fidonis/papaia-docker-gate"].services == ("papaia-docker-gate",)
     assert declared["ghcr.io/fidonis/papaia-extract"].services == ("papaia-extract",)
@@ -224,7 +226,7 @@ ALPINE_FIXES: dict[str, str | dict[str, str]] = {
     "sqlite-libs": "3.54.1-r1",
 }
 ALPINE_FIXED_BASES: frozenset[str] = frozenset()
-ALPINE_IMAGES = {"ghcr.io/fidonis/papaia-audit"}
+ALPINE_IMAGES = {"ghcr.io/fidonis/papaia-audit", "ghcr.io/fidonis/papaia-websearch"}
 
 
 def alpine_fixes(arch: str) -> dict[str, str]:

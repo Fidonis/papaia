@@ -358,8 +358,11 @@ def entry_key(entry: str) -> str:
 
 
 def entry_slug(entry: str) -> str:
-    """`qdrant.ingest` -> `qdrant-ingest`: the entry as a link name (`{entry_slug}`)."""
-    return entry.replace(".", "-")
+    """`qdrant.ingest` -> `qdrant-ingest`, `demo_doc.events` -> `demo-doc-events`: the entry
+    as a link name (`{entry_slug}`), with `-` for `.` and `_`. Flow derives its link name from
+    the entry the same way (`platform_catalog.link_name`) and refuses events of another
+    source, so the two must not differ."""
+    return entry.replace(".", "-").replace("_", "-")
 
 
 def event_source(entry: str) -> str:
@@ -784,7 +787,7 @@ def render(
         except EventsError as exc:
             print(f"WARNING: event delivery: {exc}", file=sys.stderr)
             previous = None
-        item = f"{delivery.entry.replace('.', '-')}:{secret}"
+        item = f"{entry_slug(delivery.entry)}:{secret}"
         if previous is not None and previous[1] > moment:
             consumer_values[delivery.consumer][key + PREVIOUS_SUFFIX] = previous[0]
             consumer_values[delivery.consumer][key + NOT_AFTER_SUFFIX] = _stamp(previous[1])

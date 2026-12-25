@@ -1489,11 +1489,42 @@
           "rights_check": "server"
         }
       ],
+      "widgets": [
+        {
+          "id": "my-documents",
+          "title": {
+            "de": "Meine Dokumente",
+            "en": "My documents"
+          },
+          "operation": "list_personal_documents",
+          "input": {
+            "limit": 1000
+          },
+          "content_type": "count",
+          "refresh": 300,
+          "visible_for_roles": [
+            "rag-user"
+          ]
+        }
+      ],
       "standard_operations": [
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:6d3d3b47d6fc7b1f58ecb92ce50c1ac6fe0d086c12edc90a4f82331b18fb4e27"
+      "roles": [
+        {
+          "name": "rag-user",
+          "title": {
+            "de": "Wissensbasis nutzen",
+            "en": "Use the knowledge base"
+          },
+          "description": {
+            "de": "Sieht auf der Startseite des Arbeitsplatzes die Zahl der eigenen Dokumente in der Wissensbasis.",
+            "en": "Sees the number of their own documents in the knowledge base on the start page of the workplace."
+          }
+        }
+      ],
+      "content_hash": "sha256:d57cee346622281bc0b6b4ad3329992b2e91a786b0bd25525ee9c0e1d9ddba61"
     },
     {
       "id": "qdrant.ingest",
@@ -1510,7 +1541,7 @@
         "de": "Aufnahmeaufträge und ihre Läufe einsehen, eine Neuindizierung starten und über neue, geänderte und entfernte Dokumente benachrichtigen.",
         "en": "Inspect ingestion jobs and their runs, start a re-index and announce new, changed and removed documents."
       },
-      "address": "http://qdrant-ingest:8300/mcp",
+      "address": "https://qdrant-ingest-tls:8443/mcp",
       "audience": "mcp-qdrant-ingest",
       "identity": [
         "person"
@@ -1984,7 +2015,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:25780b3366972d38d41c31d0470a1130ffa65076c3215ea98d32f6c658728d85"
+      "content_hash": "sha256:0768baf140f2f1ca466a0294da05c3d49406c854b0daf793ec5568a866ad96fc"
     },
     {
       "id": "work.me",

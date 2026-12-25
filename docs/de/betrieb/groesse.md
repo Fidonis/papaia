@@ -64,7 +64,7 @@ Image und Volume einmal gezählt.
 | `keycloak` | 2 | 2 | 1 | 0 | Anmeldedienst mit Datenbank |
 | `knowledge-map` | 1 | 1 | 1 | 0 | KI-Landkarte |
 | `librechat` | 6 | 6 | 6 | 0 | Chat mit Datenbanken und Weiterleitung zu Werkzeugservern außerhalb der Suite (`papaia-chat-relay`) |
-| `librechat-websearch` | 8 | 8 | 2 | 0 | Websuche für den Chat |
+| `librechat-websearch` | 2 | 2 | 0 | 0 | Werkzeugserver und Reranker der Websuche für den Chat (mit `web-search`) |
 | `lifecycle` | 4 | 2 | 3 | 0 | Entzug, Löschjournal des Anmeldedienstes, Startsperre, Nachspielen von Löschungen in Chat und Modell-Gateway (`papaia-replay`) |
 | `litellm` | 3 | 3 | 2 | 0 | Modell-Gateway mit Datenbank und Messwerten |
 | `localai` | 2 | 2 | 2 | 0 | lokales Modell (Profil `small`; nativ auf einem Mac ohne Container) |
@@ -73,12 +73,14 @@ Image und Volume einmal gezählt.
 | `nginx` | 2 | 2 | 0 | 3 | Rand (443, 80; Verwaltungs-API nur auf 127.0.0.1) |
 | `oauth2-proxy` | 1 | 1 | 0 | 0 | Anmeldung vor Diensten ohne eigene Anmeldung |
 | `people` | 1 | 1 | 0 | 0 | Personensuche für Module |
-| `rag` | 6 | 5 | 4 | 0 | Wissenssuche mit Qdrant |
+| `rag` | 7 | 5 | 4 | 0 | Wissenssuche mit Qdrant |
 | `rag-docling` | 1 | 1 | 0 | 0 | Layout-Erkennung mit docling-serve neben Tika (nur mit `rag`) |
 | `smtp` | 1 | 1 | 1 | 0 | Mail-Relais |
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
+| `web-search` | 6 | 6 | 2 | 0 | Websuche: SearXNG und Firecrawl |
+| `web-search-mcp` | 1 | 1 | 1 | 0 | Websuche für Personen des Arbeitsplatzes (mit `web-search` und `work`) |
 | `work` | 5 | 5 | 1 | 0 | Arbeitsplatz mit Datenbank und Textextraktion (`papaia-extract`, Apache Tika) |
-| `gesamt` | 57 | 47 | 29 | 3 | alle Kern-Profile |
+| `gesamt` | 59 | 48 | 30 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 
