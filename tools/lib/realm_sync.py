@@ -418,10 +418,12 @@ PLATFORM_AUDIENCES = frozenset({"papaia-audit"})
 # The manager also searches the RAG search server with the signed-in person's token while
 # the profile rag is on (lib/rag_manager_access.py).
 # Mein Bereich and the manager reach papaia-memory with the person's token while the profile
-# memory is on (lib/memory_profile.py); the service checks person, membership and role.
+# memory is on (lib/memory_profile.py); the service checks person, membership and role. The
+# workplace hands its exchanged token to the model gateway, which asks the memory with it.
 PLATFORM_PAIRS = frozenset({
     ("papaia-manager", "papaia-prefs"), ("papaia-manager", "mcp-qdrant"),
     ("papaia-me", "papaia-memory"), ("papaia-manager", "papaia-memory"),
+    ("papaia-work", "papaia-memory"),
 })
 PLATFORM_PERSON = "platform"
 

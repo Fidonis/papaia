@@ -105,7 +105,7 @@ class Gateway:
         before = len(self.seen())
         headers = {"Authorization": f"Bearer {MASTER}", "Content-Type": "application/json",
                    "X-Papaia-Person-Token": token or self.memory.realm.chat(sub),
-                   "X-Papaia-Chat-Key": CHAT_KEY if proof is None else proof}
+                   "X-Papaia-Module-Key": CHAT_KEY if proof is None else proof}
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             connection.request("POST", "/v1/chat/completions", json.dumps({
@@ -147,8 +147,8 @@ def gateway(stack, tmp_path_factory) -> Iterator[Gateway]:  # noqa: F811
     (folder / "memory" / "gateway-key").write_text(GATEWAY)
     (folder / "memory" / "chat-key").write_text(CHAT_KEY)
     (folder / "memory" / "tools.json").write_text(json.dumps({
-        "format": "papaia.memory-tools/1", "tools": {"file_search": "professional_secret"},
-        "servers": {}}))
+        "format": "papaia.memory-tools/1", "modules": {"chat": {
+            "tools": {"file_search": "professional_secret"}, "servers": {}}}}))
     (folder / "state").mkdir()
     port = live_names.port("PAPAIA_MEMORY_GATEWAY_TEST_PORT")
     network = f"{MEMORY_PROJECT}-net"
