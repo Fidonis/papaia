@@ -865,6 +865,7 @@ def _current_key(config_dir: Path, module: str) -> str | None:
 
 
 def _write_key(config_dir: Path, module: str, key: str | None) -> None:
+    memory_profile.note_module_key(Path(config_dir), module, key_id(key) if key else None)
     if module in KEY_FILES:
         target = Path(config_dir) / KEY_FILES[module]
         if key is None:
@@ -1134,6 +1135,7 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
         current_id = key_id(current) if current else None
         matching = [r for r in rows if r["token"] == current_id]
         if matching and len(rows) == 1 and _key_matches(matching[0], wanted, classes, routes):
+            memory_profile.note_module_key(Path(config_dir), module, current_id)
             return "unchanged"
         stale = [r["token"] for r in rows]
         _revoke_tokens(config_dir, repo_root, admin, module, stale, "key_replaced", correlation)

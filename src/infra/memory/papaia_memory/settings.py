@@ -21,6 +21,9 @@ class Settings:
     learning: bool = False
     # Changes to the company and to teams need a second person.
     four_eyes: bool = True
+    # Modules get the entries of the company for requests without a person, all but these.
+    modules: bool = False
+    modules_off: tuple[str, ...] = ()
     # What several persons say about the company or a team: `off`, `review` (an editor decides)
     # or `auto` (a plain fact counts at once). Only while `learning` is on.
     gather_company: str = "off"
@@ -60,6 +63,9 @@ class SettingsFile:
         names = {f.name for f in fields(Settings)}
         if data.pop("format", None) != FORMAT or set(data) != names:
             raise ValueError
+        off = data.pop("modules_off")
+        if not isinstance(off, list) or not all(isinstance(name, str) for name in off):
+            raise ValueError
         for name, value in data.items():
             if name in _CHOICES:
                 fits = value in _CHOICES[name]
@@ -69,4 +75,4 @@ class SettingsFile:
                 fits = isinstance(value, bool)
             if not fits:
                 raise ValueError
-        return Settings(**data)
+        return Settings(**data, modules_off=tuple(off))

@@ -12,6 +12,8 @@
 --   memory_lifecycle  export and erasure of one named person, through two functions only.
 --   memory_audit      takes the audit rows to papaia-audit and the noted erasures to the
 --                     erasure journal; neither holds a text or, in the journal, a person.
+-- memory_module cannot sign in: memory_person takes it for a transaction without a person,
+-- which then sees the entries of the company and no other row.
 -- No role reads the entries of several persons. The database owner is outside this
 -- protection: whoever administers the host can read the volume.
 
@@ -23,12 +25,15 @@ CREATE ROLE memory_editor LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_gather LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_lifecycle LOGIN NOINHERIT NOBYPASSRLS;
 CREATE ROLE memory_audit LOGIN NOINHERIT NOBYPASSRLS;
+CREATE ROLE memory_module NOLOGIN NOINHERIT NOBYPASSRLS;
+GRANT memory_module TO memory_person WITH INHERIT FALSE, SET TRUE;
 GRANT CONNECT ON DATABASE memory
     TO memory_person, memory_editor, memory_gather, memory_lifecycle, memory_audit;
 
 CREATE SCHEMA memory;
 GRANT USAGE ON SCHEMA memory
-    TO memory_person, memory_editor, memory_gather, memory_lifecycle, memory_audit;
+    TO memory_module, memory_person, memory_editor, memory_gather, memory_lifecycle,
+       memory_audit;
 
 -- The person of the transaction; NULL when none is set, which matches no row.
 CREATE FUNCTION memory.current_sub() RETURNS text
@@ -72,6 +77,8 @@ CREATE TABLE memory.entry (
     -- The entry a proposal would replace, and the entry that replaced this one.
     replaces    uuid,
     replaced_by uuid,
+    -- A proposal to drop the entry it names; saving it leaves nothing behind.
+    ends        boolean        NOT NULL DEFAULT false,
     -- Whether the person confirmed a learned entry.
     confirmed   boolean        NOT NULL DEFAULT false,
     valid_until timestamptz(3),
@@ -88,6 +95,7 @@ CREATE TABLE memory.entry (
         ON DELETE SET NULL (replaced_by),
     CHECK (state = 'replaced' OR replaced_by IS NULL),
     CHECK (state = 'proposed' OR replaces IS NULL),
+    CHECK (state = 'proposed' OR NOT ends),
     CHECK (state <> 'proposed' OR (origin = 'learned' AND NOT confirmed)),
     -- A learned entry that nobody confirmed never counts without an end.
     CHECK (origin <> 'learned' OR state <> 'active' OR confirmed OR valid_until IS NOT NULL)
@@ -254,9 +262,11 @@ CREATE POLICY own_requests ON memory.request TO memory_person, memory_editor
 
 -- id, version and the times are the database's; person, origin and source never change.
 GRANT SELECT, DELETE ON memory.entry TO memory_person;
-GRANT INSERT (sub, module, kind, text, origin, source_ref, state, replaces, valid_until)
+GRANT INSERT (sub, module, kind, text, origin, source_ref, state, replaces, ends,
+              valid_until)
     ON memory.entry TO memory_person;
-GRANT UPDATE (module, kind, text, state, replaces, replaced_by, confirmed, valid_until)
+GRANT UPDATE (module, kind, text, state, replaces, replaced_by, ends, confirmed,
+              valid_until)
     ON memory.entry TO memory_person;
 GRANT SELECT, INSERT, DELETE ON memory.person_setting TO memory_person;
 GRANT UPDATE (enabled, learning, modules_off, contribute, changed_at)
@@ -411,6 +421,8 @@ ALTER TABLE memory.team_editor FORCE ROW LEVEL SECURITY;
 CREATE POLICY my_teams ON memory.shared_version FOR SELECT TO memory_person
     USING (memory.current_sub() IS NOT NULL
            AND (team IS NULL OR team = ANY (memory.current_list('memory.teams'))));
+CREATE POLICY company_only ON memory.shared_version FOR SELECT TO memory_module
+    USING (team IS NULL);
 CREATE POLICY my_suggestions ON memory.suggestion TO memory_person
     USING (sub = memory.current_sub())
     WITH CHECK (sub = memory.current_sub() AND source = 'member'
@@ -441,8 +453,8 @@ CREATE POLICY name_editors ON memory.team_editor TO memory_editor
 -- Without author and second person: who wrote an entry is not for every reader.
 GRANT SELECT (entry_id, version, team, kind, text, binding, data_class, withdrawn, created_at,
               source, valid_until)
-    ON memory.shared_version TO memory_person;
-GRANT SELECT ON memory.shared_entry TO memory_person, memory_editor;
+    ON memory.shared_version TO memory_person, memory_module;
+GRANT SELECT ON memory.shared_entry TO memory_person, memory_module, memory_editor;
 GRANT SELECT, DELETE ON memory.suggestion TO memory_person, memory_editor;
 GRANT INSERT (team, source, sub, kind, text) ON memory.suggestion TO memory_person;
 GRANT INSERT (team, source, sub, kind, text, binding, data_class, entry_id, base_version,

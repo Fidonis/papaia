@@ -409,7 +409,7 @@ def _tell_memory(config_dir: Path) -> None:
         raise SettingsError(str(exc)) from None
 
 
-def _set_memory(config_dir: Path, key: str, value: bool | str | int | None) -> bool:
+def _set_memory(config_dir: Path, key: str, value: bool | str | int | list[str] | None) -> bool:
     """One setting of the memory; None brings back what a new installation has."""
     name = key.split(".", 1)[1]
     try:

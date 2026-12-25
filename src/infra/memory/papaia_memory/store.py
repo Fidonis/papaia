@@ -1,6 +1,7 @@
 """The database of papaia-memory: one transaction per request, bound to one person. There is
 no way to a row without naming the person first, and for an editor the scopes; the role that
-gathers names nobody and reaches no row."""
+gathers names nobody and reaches no row. For a module without a person (`company`) it runs as a
+role that sees the entries of the company and nothing else."""
 
 from __future__ import annotations
 
@@ -49,6 +50,12 @@ class Pool:
     def nobody(self) -> Iterator[Any]:
         """For the role that never sees a person: no policy matches a row for it."""
         with self._transaction("", (), ()) as cur:
+            yield cur
+
+    @contextmanager
+    def company(self) -> Iterator[Any]:
+        with self._transaction("", (), ()) as cur:
+            cur.execute("SET LOCAL ROLE memory_module")
             yield cur
 
     @contextmanager
