@@ -3513,6 +3513,11 @@ def cmd_core_journal_images(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_core_journal_unsupported(args: argparse.Namespace) -> int:
+    """Exit 0 when the pinned papaia-work of this checkout keeps no erasure journal."""
+    return int(core_journal.supported(Path(args.repo_root), core_journal.WORKPLACE))
+
+
 def cmd_core_journal_replays(args: argparse.Namespace) -> int:
     """Exit 0 when a restore that writes the database of the workplace leaves its erasure
     journal to be applied, 1 when nothing applies it."""
@@ -5945,6 +5950,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("core-journal-blocked-services").set_defaults(
         func=cmd_core_journal_blocked_services)
     sub.add_parser("core-journal-replays").set_defaults(func=cmd_core_journal_replays)
+    sub.add_parser("core-journal-unsupported").set_defaults(
+        func=cmd_core_journal_unsupported)
     sub.add_parser("core-journal-images").set_defaults(func=cmd_core_journal_images)
     p_cj_rollback = sub.add_parser("core-journal-rollback-check")
     p_cj_rollback.add_argument("--replays", type=int, choices=[0, 1], required=True)

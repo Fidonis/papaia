@@ -154,6 +154,20 @@ _core_overrides() {
             warn "Addon not running — skipping override: $(basename "$f")"
         fi
     done
+    f="$(_core_journal_override)"
+    [ -z "$f" ] || CORE_OVERRIDES+=(-f "$f")
+}
+
+# The override of the core's erasure journal (lib/core_journal.py), by name: it is not
+# among the files an older release loads. Printed when it is there, unless this checkout's
+# papaia-work is known to keep no journal.
+_core_journal_override() {
+    local file="$CONFIG_DIR/overrides/core-erasure-journal.compose.yml"
+    [ -f "$file" ] || return 0
+    if py_cli core-journal-unsupported > /dev/null 2>&1; then
+        return 0
+    fi
+    printf '%s\n' "$file"
 }
 
 # Internal to one command, never stored: the release key fingerprint of the installed
@@ -275,6 +289,7 @@ _core_override_files() {
             warn "Addon not running — skipping override: $(basename "$f")"
         fi
     done
+    _core_journal_override
 }
 
 # The arguments of a core Compose call as `start` passes them, in CORE_COMPOSE_ARGS: the

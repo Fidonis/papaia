@@ -78,7 +78,10 @@ WORKPLACE = CoreModule(
 )
 MODULES: tuple[CoreModule, ...] = (WORKPLACE,)
 
-OVERRIDE = Path("overrides") / "docker-compose.core-erasure-journal.override.yml"
+# Not named like the other overrides: an older release loads every
+# `docker-compose.*.override.yml`, and its workplace keeps no journal. This release loads it
+# by name (lib/sh/lifecycle.sh, _core_journal_override).
+OVERRIDE = Path("overrides") / "core-erasure-journal.compose.yml"
 # A profile nothing switches on: the one-shot service is only ever run by name, so `up`
 # never leaves a container of it behind.
 INIT_PROFILE = "core-journal-init"

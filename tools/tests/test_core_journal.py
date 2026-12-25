@@ -415,6 +415,41 @@ def test_an_audit_folder_still_the_image_users_does_not_stop_the_whole_start(
         audit.ensure_source_certificates(config, ["work"], known_profiles=known)
 
 
+def test_an_older_release_does_not_load_the_override():
+    """1.15.0 and older add every `docker-compose.*.override.yml`, and their workplace keeps
+    no journal."""
+    assert not core_journal.OVERRIDE.match("docker-compose.*.override.yml")
+
+
+@needs_bash
+@pytest.mark.parametrize(("unsupported", "loaded"), [(1, True), (0, False)])
+def test_this_release_loads_the_override_by_name(tmp_path, unsupported, loaded):
+    override = tmp_path / core_journal.OVERRIDE
+    override.parent.mkdir()
+    override.write_text("services: {}\n", encoding="utf-8")
+    path = override.as_posix()
+    script = "\n".join((
+        "set -euo pipefail", "warn() { :; }", "docker() { :; }",
+        "py_cli() {",
+        f'    [ "$1" != core-journal-unsupported ] || return {unsupported}',
+        "}",
+        f'source "{LIFECYCLE_SH.as_posix()}"',
+        f'CONFIG_DIR="{tmp_path.as_posix()}"',
+        "_core_override_files 0",
+        "_core_overrides",
+        'echo "${CORE_OVERRIDES[*]:-}"',
+    ))  # fmt: skip
+    done = subprocess.run([BASH, "-c", script], capture_output=True, text=True, check=False)
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ([path, "-f", path] if loaded else [])
+
+
+def test_the_loaders_ask_for_the_pinned_version(tmp_path, journaling):
+    args = argparse.Namespace(config_dir=str(tmp_path), repo_root=str(REPO))
+    assert cli.cmd_core_journal_unsupported(args) == 1
+
+
 # ── what a restore leaves due ────────────────────────────────────────────────
 
 

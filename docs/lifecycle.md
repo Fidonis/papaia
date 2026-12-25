@@ -423,7 +423,8 @@ Otherwise an erasure or a deletion in the workplace is not applied again after a
 no journal was kept is in none, also after the journal is switched on: after restoring a point
 from before that erasure, erase the person again.
 
-`render` then writes `overrides/docker-compose.core-erasure-journal.override.yml`. In it,
+`render` then writes `overrides/core-erasure-journal.compose.yml`, which only a release with
+the journal loads. In it,
 `papaia-work-bff` runs as the account that owns the configuration directory (its image names
 another user), reads the installation key and sees its own journal file, nothing else of the
 backup target. Its TLS key and its audit key are handed to that account with it. Its own copy
