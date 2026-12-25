@@ -400,6 +400,27 @@ def test_accept_loss_refuses_and_changes_nothing(setup, monkeypatch, capsys, fla
     assert _outbox(setup) == []
 
 
+def test_accept_loss_asks_the_core_project_for_the_memory(setup, monkeypatch, capsys):
+    """papaia-memory has a journal of its own and is no add-on: its two services of the core
+    project are asked."""
+    _epoch(setup, {"papaia-memory": 2})
+    asked: list[list[str]] = []
+
+    def run(argv, timeout=None):
+        asked.append(argv)
+        running = any(a.endswith("compose.service=papaia-memory") for a in argv)
+        return CommandResult(0, "abc\n" if running else "", "")
+
+    assert _accept(setup, monkeypatch, "--module=papaia-memory", "--confirm", docker=run) == 2
+
+    assert "'papaia-ctl stop --profiles=memory'" in capsys.readouterr().err
+    services = {a.split("=")[-1] for argv in asked for a in argv
+                if a.startswith("label=com.docker.compose.service=")}
+    assert services == {"papaia-lifecycle", "papaia-memory", "papaia-memory-schema"}
+    assert all("label=com.docker.compose.project=papaia" in argv for argv in asked)
+    assert not (setup["folder"] / "papaia-memory.jsonl").exists()
+
+
 class _Nodes:
     """A distributed installation: papaia-lifecycle placed on `edge`, the add-on on the
     controller `internal`; `status` of each node as `papaia-ctl node-shell` answers it."""
@@ -458,6 +479,21 @@ def test_accept_loss_asks_the_nodes_of_a_distributed_installation(
     assert says in err and "nothing was changed" in err
     assert "edge" in nodes.asked
     assert not (setup["folder"] / "alpha.jsonl").exists() and _outbox(setup) == []
+
+
+def test_accept_loss_asks_the_controller_for_the_memory_of_a_distributed_installation(
+    setup, monkeypatch, capsys
+):
+    _epoch(setup, {"papaia-memory": 2})
+    nodes = _Nodes({"edge": _node_status(),
+                    "internal": _node_status(("core", "memory", "papaia-memory"))})
+    nodes.install(monkeypatch)
+
+    assert _accept(setup, monkeypatch, "--module=papaia-memory", "--confirm") == 2
+
+    err = capsys.readouterr().err
+    assert "'papaia-memory' is running on node 'internal'" in err
+    assert "papaia-ctl stop --profiles=memory" in err
 
 
 def test_accept_loss_goes_ahead_when_every_node_has_them_stopped(setup, monkeypatch):

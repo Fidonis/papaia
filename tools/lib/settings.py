@@ -12,6 +12,7 @@ the platform catalog (`platform/services.json`), which every module reads:
 | `contact.name`, `.mail`, `.phone` | `overlay/platform/branding.yaml` | `branding.contact` |
 | `approvals.four_eyes` | `overlay/platform/approvals.yaml`    | `approvals.four_eyes`      |
 | `chat.default_tools`  | `overlay/platform/chat.yaml`         | none (LibreChat at `start`) |
+| `memory.*`            | `overlay/platform/memory.yaml`       | none (papaia-memory, live) |
 | `work.web_search_default` | `overlay/platform/work.yaml`     | none (workplace at `start`) |
 
 `approvals.four_eyes` is the only four-eyes setting of the platform (E-18): `on` means an
@@ -51,7 +52,7 @@ from pathlib import Path
 
 import yaml
 
-from . import catalog, chat_tools, common, exposes, schema_check, work_settings
+from . import catalog, chat_tools, common, exposes, memory_profile, schema_check, work_settings
 from . import realm_sync as rs
 
 WRITER = "papaia-ctl/settings"
@@ -67,10 +68,12 @@ FOUR_EYES_KEY = "approvals.four_eyes"
 CHAT_TOOLS_KEY = chat_tools.SETTING_KEY
 CHAT_SERVERS_KEY = chat_tools.SERVERS_KEY
 CHAT_KEYS = (CHAT_TOOLS_KEY, CHAT_SERVERS_KEY)
+MEMORY_KEYS = tuple(f"memory.{name}" for name in memory_profile.SWITCHES)
 WORK_SEARCH_KEY = work_settings.SETTING_KEY
-KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS, WORK_SEARCH_KEY)
+KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS, *MEMORY_KEYS,
+        WORK_SEARCH_KEY)
 UNSET_KEYS = (
-    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS,
+    *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS, *MEMORY_KEYS,
     WORK_SEARCH_KEY,
 )
 
@@ -98,6 +101,8 @@ class Outcome:
     catalog_written: bool | None = None
     # The setting is not in the catalog and takes effect at the next `start`.
     at_start: bool = False
+    # The setting is not in the catalog and counts already.
+    at_once: bool = False
     # Something the operator should know about the value now stored.
     note: str | None = None
 
@@ -128,8 +133,10 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
         available = (
             None if repo_root is None else chat_tools.available_servers(config_dir, repo_root)
         )
+        memory = memory_profile.stored_switches(config_dir)
+        active = common.parse_env_file(config_dir / ".env").get("COMPOSE_PROFILES", "")
         work_search = work_settings.stored(config_dir)
-    except (catalog.CatalogError, chat_tools.ChatToolsError,
+    except (catalog.CatalogError, chat_tools.ChatToolsError, memory_profile.MemoryProfileError,
             work_settings.WorkSettingsError) as exc:
         raise SettingsError(str(exc)) from None
     profile = _profile(config_dir)
@@ -153,6 +160,10 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
                  "described": a.described}
                 for a in available
             ],
+        },
+        "memory": {
+            "installed": memory_profile.PROFILE in {p.strip() for p in active.split(",")},
+            **{name: "on" if value else "off" for name, value in memory.items()},
         },
         "work": {
             "web_search_default": work_search or work_settings.default(config_dir),
@@ -178,6 +189,7 @@ def format_table(shown: dict) -> str:
         (FOUR_EYES_KEY, four_eyes),
         (CHAT_TOOLS_KEY, _tools_text(shown["chat"])),
         (CHAT_SERVERS_KEY, _servers_text(shown["chat"])),
+        *((key, shown["memory"][key.split(".", 1)[1]]) for key in MEMORY_KEYS),
         (WORK_SEARCH_KEY, shown["work"]["web_search_default"]
          + (" (default)" if shown["work"]["default"] else "")),
     ]
@@ -384,6 +396,34 @@ def _tell_audit_store(config_dir: Path) -> None:
 
     if (audit_store.audit_dir(config_dir) / "service").is_dir():
         audit_store.write_approvals(config_dir)
+    _tell_memory(config_dir)
+
+
+def _tell_memory(config_dir: Path) -> None:
+    """papaia-memory reads its switches and the four-eyes setting again when the file is
+    replaced; without the profile there is no folder and nothing to write."""
+    try:
+        memory_profile.write_settings(
+            config_dir, four_eyes=not rs.self_approval_allowed(config_dir))
+    except memory_profile.MemoryProfileError as exc:
+        raise SettingsError(str(exc)) from None
+
+
+def _set_memory(config_dir: Path, key: str, value: bool | None) -> bool:
+    """One switch of the memory; None brings back what a new installation has."""
+    name = key.split(".", 1)[1]
+    try:
+        stored = memory_profile.stored_switches(config_dir)
+    except memory_profile.MemoryProfileError as exc:
+        raise SettingsError(f"{exc}; fix or remove the file first") from None
+    wanted = memory_profile.SWITCHES[name] if value is None else value
+    if stored[name] == wanted:
+        return False
+    data = yaml.safe_dump({**stored, name: wanted}, sort_keys=True).encode("ascii")
+    change = rs.Change("setting", key, f"{key} {'on' if wanted else 'off'}", "memory_switch_write")
+    _apply(config_dir, change, lambda: _write(config_dir / memory_profile.OVERLAY, data))
+    _tell_memory(config_dir)
+    return True
 
 
 _CHAT_OPERATIONS = {CHAT_TOOLS_KEY: "chat_tools", CHAT_SERVERS_KEY: "chat_mcp_servers"}
@@ -473,6 +513,10 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
         changed = _store_chat(config_dir, key, values)
         note = chat_tools.web_search_notice(config_dir) if key == CHAT_TOOLS_KEY else None
         return Outcome(changed, at_start=True, note=note)
+    if key in MEMORY_KEYS:
+        if value not in ("on", "off"):
+            raise SettingsError(f"{key}: the value must be on or off")
+        return Outcome(_set_memory(config_dir, key, value == "on"), at_once=True)
     if key == WORK_SEARCH_KEY:
         return Outcome(_store_work_search(config_dir, value), at_start=True)
     value = _check(key, value)
@@ -509,6 +553,8 @@ def unset(config_dir: Path, repo_root: Path, key: str) -> Outcome:
 def _unset_locked(config_dir: Path, repo_root: Path, key: str) -> Outcome:
     if key == FOUR_EYES_KEY:
         raise SettingsError(f"{FOUR_EYES_KEY} cannot be unset; set it to on or off")
+    if key in MEMORY_KEYS:
+        return Outcome(_set_memory(config_dir, key, None), at_once=True)
     if key == "contact.name":
         raise SettingsError("contact.name cannot be unset alone; unset contact instead")
     if key not in UNSET_KEYS:

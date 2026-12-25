@@ -667,7 +667,7 @@ def test_the_workplace_reaches_the_models_the_operator_names_and_no_other(gatewa
     status, body = _as_module(key, "GET", "/v1/models")
     assert status == 200, body
     assert sorted(m["id"] for m in json.loads(body)["data"]) == [
-        "papaia-big", "papaia-chat", "papaia-structured"
+        "papaia-big", "papaia-chat", "papaia-embed", "papaia-structured"
     ]
 
     def chat(model: str, data_class: str | None = None) -> dict:

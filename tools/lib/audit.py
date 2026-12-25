@@ -115,6 +115,7 @@ SOURCES = (
     "papaia-me",
     "papaia-work",
     "papaia-connect",
+    "papaia-memory",
     "papaia-manager",
     "papaia-lifecycle",
     "papaia-egress",
@@ -664,6 +665,7 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "me": ("papaia-me",),
     "work": ("papaia-work",),
     "connect": ("papaia-connect",),
+    "memory": ("papaia-memory",),
     "litellm": ("litellm",),
     "manager": ("papaia-manager",),
     # The search server of the profile rag delivers as the source of the audience it serves
@@ -691,10 +693,11 @@ SOURCE_READERS: dict[str, int] = {
     "mcp-websearch": 65532,
 }
 # Sources whose services run as the host account `setup` stamps into the root .env
-# (compose `user: "${UID:-1000}:${GID:-1000}"`, papaia-manager): the key of the root .env
+# (compose `user: "${UID:-1000}:${GID:-1000}"`): the key of the root .env
 # and the default compose takes without it. source_reader() resolves them.
 ENV_READERS: dict[str, tuple[str, int]] = {
     "papaia-manager": ("UID", 1000),
+    "papaia-memory": ("UID", 1000),
 }
 
 

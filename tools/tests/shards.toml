@@ -92,6 +92,7 @@ files = [
 [shards.live-gateway]
 files = [
   "test_model_gateway_docker.py",
+  "test_memory_gateway_docker.py",
   "test_model_gateway_audit_docker.py",
   "test_paperless_gate_docker.py",
   "test_keycloak_trust_docker.py",
@@ -113,6 +114,9 @@ files = [
   "test_pki_docker.py",
   "test_isolated_network_docker.py",
   "test_audit_docker.py",
+  "test_memory_isolation_docker.py",
+  "test_memory_service_docker.py",
+  "test_memory_store_docker.py",
   "test_me_connect_candidates_docker.py",
   "test_egress_docker.py",
   "test_knowledge_map_setup.py",

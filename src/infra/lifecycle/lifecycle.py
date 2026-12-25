@@ -2848,6 +2848,9 @@ MAX_EPOCH_BYTES = 64 * 1024
 MAX_EPOCH_SOURCES = 256
 MAX_MODULE_JOURNAL_BYTES = 64 << 20
 CORE_SOURCES = ("identity", "core-chat", "model-gateway")
+# Core services that apply their own journal before they serve and whenever it changed
+# (papaia-memory): compared and counted in `epoch`, never a backlog of the gate.
+SELF_REPLAYED = ("papaia-memory",)
 # The key the edge names a public host by: `identity`, `core-chat`, `model-gateway`, a
 # module's name, `core` for every other public host, and `admin` for the proxy's own
 # administration host, which the gate never closes.
@@ -3582,7 +3585,8 @@ class StartGate:
             or any(epoch["seq"].get(s, 0) > applied.get(s, 0) for s in CORE_SOURCES)
         )
         modules = sorted(
-            m for m, v in epoch["seq"].items() if m not in CORE_SOURCES and v > applied.get(m, 0)
+            m for m, v in epoch["seq"].items()
+            if m not in (*CORE_SOURCES, *SELF_REPLAYED) and v > applied.get(m, 0)
         )
         due = core_behind or st["pending_core"] or not st["chat_built"] or bool(st["chat_jobs"])
         if not due and not modules:

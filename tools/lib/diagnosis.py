@@ -48,6 +48,7 @@ MODULE_NAMES = {
     "extract": "Textextraktion",
     "paperless": "Paperless",
     "knowledge-map": "Wissenslandkarte",
+    "memory": "Gedächtnis",
 }
 
 # Roles (`de.fidonis.role`) of the core services the sentences name.

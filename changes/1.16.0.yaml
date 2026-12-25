@@ -109,6 +109,24 @@ entries:
       --subnet-pool=CIDR`, `papaia-ctl stop --clean-up --addons`, `papaia-ctl start`);
       otherwise start refuses after the upgrade and names the number of networks needed.
       `papaia-ctl doctor network` warns when no block is free.
+  - id: core.work-file-search
+    kind: info
+    title: The workplace searches attached files
+    applies_to:
+      profiles: [work]
+    explanation: >
+      From papaia-work 0.6.0 on, long and many attached files are searched instead of cut off,
+      in existing conversations too; WORK_FILE_SEARCH=off in $PAPAIA_CONFIG_DIR/infra/work/.env
+      switches that off. The search goes by words, and by meaning where the gateway has the
+      route papaia-embed (profile rag) and that route takes the class of files
+      (WORK_FILE_DATA_CLASS, default professional_secret; that of typed text where higher). Where
+      it does, the workplace sends
+      the text of the stored files to that route after the start, also text that no model has
+      seen so far (beyond the old limit, of files uploaded and not sent, of conversations
+      nobody opens again); raising the class of the route later does the same. A route below
+      that class gets nothing and needs no action; `papaia-ctl start` and `doctor
+      model_gateway_classes` name it. Give a route that class only for a model that may
+      receive such data.
   - id: core.web-search-profile
     kind: info
     title: Web search is the profile web-search and runs without the chat

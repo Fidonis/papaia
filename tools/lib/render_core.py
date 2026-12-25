@@ -57,6 +57,7 @@ from . import (
     local_ca,
     localai_native,
     me_profile,
+    memory_profile,
     model_gateway,
     model_routes,
     name_layers,
@@ -367,6 +368,15 @@ def render(config_dir: Path, repo_root: Path) -> None:
     # release or restore point keeps them there), before any of them starts.
     for name in local_ca.secure(config_dir):
         print(f"Moved certs/{name} to {local_ca.KEYS_DIR}/{name}.", file=sys.stderr)
+    from . import realm_sync  # it imports the render path
+
+    try:
+        memory_profile.ensure_files(
+            config_dir, _active_profiles(config_dir),
+            four_eyes=not realm_sync.self_approval_allowed(config_dir),
+        )
+    except memory_profile.MemoryProfileError as exc:
+        raise RenderError(str(exc)) from exc
     active_addons = _active_layers(config_dir)
 
     for target in BASE_RENDER_TARGETS:
@@ -397,6 +407,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
         raise RenderError(f"model gateway: {exc}") from exc
 
     render_litellm_config_label(config_dir)
+    _render_memory_tools(config_dir, repo_root)
     render_librechat_config_label(config_dir)
     render_librechat_addon_content(config_dir, repo_root)
     for warning in render_docker_gate_projects(config_dir, repo_root):
@@ -420,6 +431,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_lifecycle_key(config_dir)
     ensure_lifecycle_journal(config_dir, repo_root)
     render_manager_journal_mount(config_dir)
+    render_memory_journal(config_dir)
     # The logins of papaia-replay (chat role password, gateway key), in the folder its
     # container mounts; Compose must not create it (docs/replay.md).
     try:
@@ -878,6 +890,55 @@ def render_manager_journal_mount(config_dir: Path) -> None:
     common.atomic_write(override_path, _dump_override(override))
 
 
+MEMORY_JOURNAL_OVERRIDE = "overrides/docker-compose.memory-erasure-journal.override.yml"
+_MEMORY_JOURNAL_KEY = "/run/papaia/erasure-hmac"
+
+
+def _hand_over(path: Path, owner: int) -> None:
+    """After a `start` as root: the service runs as `owner` and has to open its file."""
+    if getattr(os, "geteuid", lambda: -1)() != 0 or not path.is_file():
+        return
+    try:
+        if os.lstat(path).st_uid != owner:
+            os.chown(path, owner, -1, follow_symlinks=False)
+    except OSError as exc:  # a target that does not let root change owners
+        print(f"WARNING: {path} cannot be handed to user {owner} ({exc.strerror}); "
+              "papaia-memory cannot open it until it belongs to that user", file=sys.stderr)
+
+
+def render_memory_journal(config_dir: Path) -> None:
+    """papaia-memory's own journal file and the installation key, mounted into its two
+    services while the `lifecycle` and `memory` profiles are on; nothing without them."""
+    override_path = config_dir / MEMORY_JOURNAL_OVERRIDE
+    try:
+        folder = erasure_journal.journal_folder(config_dir)
+        found = erasure_journal.core_modules(config_dir)
+        if folder is None or not found:
+            override_path.unlink(missing_ok=True)
+            return
+        ((module, services),) = found.items()
+        problem = erasure_journal.missing_journal(folder, module)
+        if problem is not None:
+            raise RenderError(problem)
+        owner = os.stat(config_dir).st_uid
+        erasure_journal.ensure_journal_file(
+            folder, module, owner, create=erasure_journal.lifecycle_creator(config_dir))
+        _hand_over(folder / f"{module}.jsonl", owner)
+    except erasure_journal.ErasureJournalError as exc:
+        raise RenderError(str(exc)) from exc
+    override = erasure_journal.module_override(folder, module, list(services))
+    for body in override["services"].values():
+        body["volumes"].append({
+            "type": "bind", "source": str(config_dir / ERASURE_KEY_FILE),
+            "target": _MEMORY_JOURNAL_KEY, "read_only": True,
+            "bind": {"create_host_path": False}})
+        body["environment"] = {
+            "MEMORY_JOURNAL": f"{erasure_journal.CONTAINER_DIR}/{module}.jsonl",
+            "MEMORY_JOURNAL_KEY": _MEMORY_JOURNAL_KEY}
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(override_path, _dump_override(override))
+
+
 def _check_erasure_key(key: Path) -> None:
     st = os.lstat(key)
     if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) & 0o077:
@@ -927,14 +988,32 @@ def render_librechat_config_label(config_dir: Path) -> None:
     except FileNotFoundError:
         override_path.unlink(missing_ok=True)
         return
-    override = {
-        "services": {
-            "librechat": {
-                "labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}
-            }
-        }
-    }
-    common.atomic_write(override_path, _dump_override(override))
+    service: dict = {"labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}}
+    environment = memory_profile.chat_environment(config_dir)
+    if environment:
+        service["environment"] = environment
+    # With a secret in it the file is the owner's alone; only Compose reads it.
+    common.atomic_write(override_path, _dump_override({"services": {"librechat": service}}),
+                        mode=0o600 if environment else common.SHARED_FILE_MODE)
+
+
+def _render_memory_tools(config_dir: Path, repo_root: Path) -> None:
+    """The classes of the chat's tool servers for the memory hook of the gateway. Whatever
+    keeps them from being read leaves the servers out: their calls then carry no memory."""
+    if memory_profile.PROFILE not in _active_profiles(config_dir):
+        memory_profile.write_tools(config_dir, {})
+        return  # without the profile no catalog is built for nothing
+    from . import chat_tools  # it imports the catalog, which imports the render path
+
+    try:
+        servers = chat_tools.available_servers(config_dir, repo_root) or []
+    except chat_tools.ChatToolsError as exc:
+        logger.warning("memory: no classes of the chat's tool servers (%s)", exc)
+        servers = []
+    memory_profile.write_tools(config_dir,
+                               {s.name: s.data_class for s in servers
+                                if s.described and not s.outside},
+                               chat_tools.catalog_servers(config_dir, repo_root))
 
 
 def render_litellm_config_label(config_dir: Path) -> None:
@@ -1377,6 +1456,7 @@ def _effective_text(
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
             # Every layer is in: a model spec may bind only the MCP servers they define.
+            merged = memory_profile.chat_configuration(merged, _active_profiles(config_dir))
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))

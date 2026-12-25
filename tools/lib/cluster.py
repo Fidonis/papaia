@@ -307,6 +307,8 @@ def _restart_for_new_keys(
     restart: dict[str, list[str]] = {}
     problems: list[str] = []
     for module in changed:
+        if module in model_gateway.KEY_FILES:
+            continue  # its service reads the key again at every call
         if module in model_gateway.CORE_MODULES:
             service = topology.service_of_profile(model_gateway.CORE_MODULES[module][0])
             node, target = cluster.topology.node_of(service), service
