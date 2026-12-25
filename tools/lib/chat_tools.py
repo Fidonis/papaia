@@ -276,6 +276,25 @@ def _catalog(config_dir: Path, repo_root: Path) -> dict | None:
         return None
 
 
+def catalog_servers(config_dir: Path, repo_root: Path) -> dict[str, str]:
+    """Every tool server of the platform catalog with its data class, by the id of its entry,
+    without those that carry what they are told out of the installation (the web search).
+    Two entries that lead to one name of the workplace are left out: which is which is
+    known there alone."""
+    found: dict[str, str] = {}
+    twice: set[str] = set()
+    for entry in (_catalog(config_dir, repo_root) or {}).get("services") or []:
+        if not isinstance(entry, dict) or entry.get("kind") != "mcp":
+            continue
+        name, cls = memory_profile.work_slug(str(entry.get("id") or "")), _entry_class(entry)
+        if name in found:
+            twice.add(name)
+        found[name] = cls or UNKNOWN_CLASS
+        if cls is None or entry.get("audience") in memory_profile.OUTSIDE_AUDIENCES:
+            twice.add(name)
+    return {name: cls for name, cls in found.items() if name not in twice}
+
+
 def available_servers(config_dir: Path, repo_root: Path) -> list[Server] | None:
     """The tool servers of the rendered librechat.yaml with their data class; None while
     there is no rendered file."""

@@ -254,6 +254,10 @@ class Tokens:
             else None
         if AUDIENCE not in audiences or module is None:
             raise Unauthenticated
+        # The workplace exchanges the token of the person for one that opens this service
+        # alone; its sign-in token, which other services get as well, counts for nothing.
+        if module == "work" and len(audiences) != 1:
+            raise Unauthenticated
         now = self._clock()
         with self._lock:
             if claims["exp"] > now:
