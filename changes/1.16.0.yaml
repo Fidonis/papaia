@@ -39,6 +39,18 @@ entries:
       no web search and no scraper from the installation defaults. A person can still switch
       the web search on in a chat. A spec that sets `webSearch: true` or names FirecrawlMCP
       keeps them, and `papaia-ctl doctor rag` reports the combination.
+  - id: core.addon-dropped-roles
+    kind: info
+    title: An add-on upgrade can delete the roles it drops; a restore is followed by a name check
+    explanation: >
+      From this release on, `papaia-ctl addon upgrade` and `addon rollback` list the realm
+      roles the new version no longer declares, with their assignments, and delete them only
+      after confirmation on a terminal or with --delete-roles (-y does not confirm it).
+      Otherwise they stay, as before. Without a terminal these lists, and the one of
+      `addon uninstall`, give numbers of users, groups and containing roles only, and
+      --delete-roles stops before anything changes where the roles cannot be listed.
+      The first realm sync after a restore reports where the
+      add-on names in the realm and in the records of the core differ, and deletes nothing.
   - id: core.person-knowledge-base
     kind: info
     title: Information and erasure requests cover the person's own documents
