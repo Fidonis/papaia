@@ -354,7 +354,8 @@ def test_the_web_crawler_of_the_chat_is_told_public_things_only(tmp_path):
     assert [(s.data_class, s.described, s.outside) for s in found] == [
         ("internal", True, True)] * 2
     render_core._render_memory_tools(config_dir, REPO)
-    assert json.loads((config_dir / memory_profile.TOOLS_FILE).read_text())["servers"] == {}
+    table = json.loads((config_dir / memory_profile.TOOLS_FILE).read_text())
+    assert table["modules"]["chat"]["servers"] == {}
 
 
 def test_every_tool_server_of_the_core_is_said_to_stay_inside_or_not():
