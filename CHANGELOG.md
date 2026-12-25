@@ -14,11 +14,6 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
-- **Studio below 0.3.0 stops the upgrade to 1.16.0.** Suite 1.16.0 names papaia Studio again,
-  from 0.3.0 on, so core 1.16.0 judges an installed Studio by that row and `upgrade` stops
-  before anything changes at an older one. Studio 0.3 needs add-on contract generation 24,
-  which core 1.15.0 serves as well, so it can come before the core; its images are in no bill
-  of materials of suite 1.15.0 ([#966](https://github.com/Fidonis/papaia/issues/966)).
 - **A new chat that searches the knowledge base no longer starts with web search.** While
   the chat's route class is above `public`, a model spec that names the search server
   `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper

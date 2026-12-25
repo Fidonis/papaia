@@ -29,7 +29,6 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 | 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
 | 1.14.0 | released | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 | 1.15.0 | released | `>=1.15.0,<1.16.0` | 1..30 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
-| 1.16.0 | candidate | `>=1.16.0,<1.17.0` | 1..30 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | `>=0.3.0,<0.4.0` | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 
 Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
 `papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -59,9 +58,9 @@ older core refuses it.
 Studio, Data, Flow and the assistant are no part of suites 1.12.0 to 1.15.0: they vendor kit
 0.1.0, and the kits 0.3.0 and 0.4.0, which the manager, Me and the workplace of these suites
 vendor, change how kit UI renders, so `pk-check bom` refuses the mix. The matrix keeps them as
-components, but no row of the suites 1.12.0 to 1.15.0 names them, so `papaia-ctl addon check`
+components, but no row from suite 1.12.0 on names them, so `papaia-ctl addon check`
 judges an installed one by the add-on contract alone and notes that the matrix lists no
-version of it; before suite 1.16.0 the last row that names them is suite 1.11.0.
+version of it; the last row that names them is suite 1.11.0.
 The bills of materials of suites 1.12.0 to 1.15.0 list none of their images: `upgrade` stops
 at its first check, before any change, while one of them is active, and installing one under
 one of them takes `papaia-ctl addon install <name> --accept-unlisted-images`, which
@@ -77,14 +76,6 @@ The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
 pinned in `src/infra/connect/docker-compose.yml`.
-
-Suite 1.16.0 names Studio again, from 0.3.0 on (kit 0.4.1, add-on contract generation 24);
-Data, Flow and the assistant stay out. Core 1.16.0 therefore judges Studio by that row, and
-an installed Studio below 0.3.0 is incompatible: `upgrade` stops before anything changes.
-Studio 0.3 needs generation 24, which core 1.15.0 serves as well, so it can come before the
-core; Studio's own upgrade notes say how, and the bill of materials of suite 1.15.0 lists no
-image of Studio. The row is a `candidate` and Studio 0.3.0 is not released yet: the cell
-goes again if 0.3.0 does not make the suite.
 
 ### How `papaia-ctl addon check` uses it
 

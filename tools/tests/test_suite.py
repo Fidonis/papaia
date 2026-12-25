@@ -869,28 +869,6 @@ def test_the_shipped_matrix_keeps_the_qdrant_add_ons_through_the_upgrade(
     assert verdict.status == status
 
 
-@pytest.mark.parametrize(
-    ("version", "core", "status"),
-    [
-        ("0.3.0", "1.16.0", compat.STATUS_OK),
-        ("0.3.0", "1.16.0-rc.1", compat.STATUS_OK),
-        ("0.2.0", "1.16.0", compat.STATUS_INCOMPATIBLE),
-        ("0.4.0", "1.16.0", compat.STATUS_INCOMPATIBLE),
-        ("0.2.0", "1.15.0", compat.STATUS_OK),
-    ],
-    ids=["0.3-on-1.16", "0.3-on-a-candidate", "0.2-refused", "0.4-refused", "1.15-has-no-cell"],
-)
-def test_the_shipped_matrix_judges_studio_by_the_row_of_suite_1_16_0(
-    version: str, core: str, status: str
-) -> None:
-    """Studio returns to the suite with 1.16.0, from 0.3.0 on (Fidonis/papaia#966); the
-    rows before it name no Studio, so core 1.15.0 judges it by the add-on contract alone."""
-    matrix = suite.load_matrix(REPO)
-    verdict = suite.evaluate_matrix(compat.CompatResult("papaia-studio", compat.STATUS_OK),
-                                    version, matrix, core)
-    assert verdict.status == status
-
-
 def test_unknown_core_version_is_reported_not_silent():
     """With only --target-addon-api the core version is unknown; the matrix is
     not applied and the result says so."""

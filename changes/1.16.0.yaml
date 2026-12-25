@@ -39,17 +39,6 @@ entries:
       an installation without one keeps its widgets. The content hash of an entry with
       widgets changes when such a module is installed or removed: a module that bound an
       approval to that hash asks for it again.
-  - id: core.studio-suite-row
-    kind: info
-    title: The suite takes papaia Studio again, from 0.3.0 on
-    applies_to:
-      addons: [papaia-studio]
-    explanation: >
-      Suite 1.16.0 names papaia Studio from 0.3.0 on, so core 1.16.0 judges an installed
-      Studio by that row. A Studio below 0.3.0 is incompatible and `papaia-ctl upgrade`
-      stops before anything changes. Studio 0.3 needs add-on contract generation 24, which
-      core 1.15.0 serves as well, so it can come before the core; its images are in no bill
-      of materials of suite 1.15.0.
   - id: core.chat-web-rag-separation
     kind: info
     title: A new chat with the knowledge base starts without web search
