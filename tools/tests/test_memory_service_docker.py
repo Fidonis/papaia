@@ -867,6 +867,23 @@ def test_cloud_routes_get_shared_entries_by_their_class_alone(service):
         assert _facts(service.context(route_class=route, sid="t6")) == facts
 
 
+def test_a_confidential_entry_is_checked_as_one(service):
+    def checked(text):
+        calls = [json.loads(line) for line in service.asked("MODEL")]
+        return [c["class"] for c in calls if c["name"] == "category" and text in c["user"]]
+
+    service.rule("company", "Klasse offen", data_class="public")
+    entry = service.rule("company", "Klasse geheim", data_class="confidential")["id"]
+    assert checked("Klasse offen") == ["personal"]
+    assert checked("Klasse geheim") == ["confidential"]
+    listed = service.shared("GET", "/scopes/company").json["entries"]
+    etag = next(e["etag"] for e in listed if e["id"] == entry)
+    answer = service.shared("POST", f"/scopes/company/entries/{entry}/update",
+                            {"text": "Klasse neu"}, etag=etag)
+    assert answer.status == 200, answer.json
+    assert checked("Klasse neu") == ["confidential"]
+
+
 # ── Editing the company and teams ─────────────────────────────────────────
 
 

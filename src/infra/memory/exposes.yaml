@@ -22,13 +22,14 @@ exposes:
           en: "Keeps what the models know about the company and the teams and names the editors of teams. Sees no personal memory."
     # Learning asks a model twice per message, with the module's own key and the class
     # `personal` (docs/memory.md, "Learning"). A route below that class refuses, and then
-    # nothing is learned.
+    # nothing is learned. A confidential shared entry is checked with the class
+    # `confidential`: a route below it refuses, and the entry cannot be written.
     models:
       needs:
         - alias: papaia-structured
           features: [chat, json_schema]
           min_context: 16384
-          max_class: personal
+          max_class: confidential
     volumes:
       - name: memory-pgdata
         backup: include
