@@ -86,6 +86,7 @@ logger = logging.getLogger(__name__)
 PROFILE = "me"
 CLIENT = "papaia-me"
 PREFS_AUDIENCE = "papaia-prefs"
+WORK_CLIENT = "papaia-work"
 AUDIT_AUDIENCE = "papaia-audit"
 AUDIT_EFFECTS = ("x",)
 # The manager reads the preferences of the signed-in account at `prefs` (platform pairing).
@@ -141,8 +142,9 @@ def enabled(root_env: dict[str, str]) -> bool:
 
 
 def platform_pairings(tree: dict) -> list[rs.Pairing]:
-    """`papaia-manager` -> `papaia-prefs` (effect r) while `me` is on and `papaia-me` ->
-    `papaia-audit` (effect x) while `me` and `audit` are both on."""
+    """`papaia-manager` -> `papaia-prefs` (effect r) while `me` is on, `papaia-me` ->
+    `papaia-audit` (effect x) while `me` and `audit` are both on, and `papaia-me`, the manager
+    and the workplace (while `work` is on) -> `papaia-memory` with the profile `memory`."""
     profiles = common.cluster_profiles(tree.get("", {}))
     if PROFILE not in profiles:
         return []
@@ -169,10 +171,11 @@ def platform_pairings(tree: dict) -> list[rs.Pairing]:
         )
     if memory_profile.PROFILE in profiles:
         # Effect x: papaia-memory judges every operation itself.
+        clients = [CLIENT, MANAGER_CLIENT] + ([WORK_CLIENT] if "work" in profiles else [])
         pairings += [
             rs.Pairing(client, memory_profile.AUDIENCE, ("x",), True, rs.PLATFORM_PERSON,
                        rs.PLATFORM_PERSON)
-            for client in (CLIENT, MANAGER_CLIENT)
+            for client in clients
         ]
     return pairings
 

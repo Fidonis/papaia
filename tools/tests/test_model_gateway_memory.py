@@ -4,6 +4,7 @@ person's token leaves the request, and only entries every reachable model may se
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import http.server
 import importlib.util
@@ -18,10 +19,18 @@ import pytest
 import yaml
 
 HOOKS = Path(__file__).resolve().parents[2] / "src" / "ai" / "litellm" / "papaia_hooks.py"
-TOKEN = "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"
+
+
+def token_of(client: str) -> str:
+    """A token as the hook looks at it: only its client is read, papaia-memory checks it."""
+    parts = (json.dumps({"alg": "none"}), json.dumps({"azp": client}), "signature")
+    return ".".join(base64.urlsafe_b64encode(p.encode()).decode().rstrip("=") for p in parts)
+
+
+TOKEN = token_of("librechat")
 HEADER = "x-papaia-person-token"
-CHAT = "x-papaia-chat-key"
-CHAT_KEY = "c" * 64
+CHAT = "x-papaia-module-key"
+CHAT_KEY, WORK_KEY = "c" * 64, "w" * 64
 
 
 @pytest.fixture
@@ -540,8 +549,10 @@ def tool(name):
 def guarded(memory, tmp_path):
     """The hook with a router that writes down what it is asked and gives `.answers`."""
     (tmp_path / "tools.json").write_text(json.dumps({
-        "format": "papaia.memory-tools/1", "tools": {"file_search": "professional_secret"},
-        "servers": {"wiki": "internal", "r a g": "professional_secret"}}))
+        "format": "papaia.memory-tools/1", "modules": {
+            "chat": {"tools": {"file_search": "professional_secret"},
+                     "servers": {"wiki": "internal", "r a g": "professional_secret"}},
+            "work": {"tools": {}, "servers": {"mcp-qdrant": "professional_secret"}}}}))
 
     async def ask(token, route_class):
         return BLOCKS[route_class]
@@ -664,6 +675,80 @@ def test_an_earlier_answer_does_not_tell_what_the_memory_told(guarded):
     guarded.answers = [answer(None, call("web_search"))]
     turn(guarded, answer(None, call("web_search")), "web_search", history=history)
     assert "Linz" not in told(guarded) and "Shall I look for a van?" in told(guarded)
+
+
+HIGH = ("[MEMORY]\n- (company) Our goal for steel is 912 euros per ton.\n"
+        "- (person) Lives in Linz.\n- (company) Offers are always net.\n[/MEMORY]")
+LOW = "[MEMORY]\n- (company) Offers are always net.\n[/MEMORY]"
+
+
+@pytest.fixture
+def changing(memory):
+    async def ask(token, route_class):
+        memory.asked.append(route_class)
+        return HIGH if route_class == "professional_secret" else LOW
+    memory._ask = ask
+    return memory
+
+
+def _history(*answers, asked="What is the goal?"):
+    turns = [m for a in answers for m in (
+        {"role": "user", "content": asked}, {"role": "assistant", "content": a})]
+    return [*turns, {"role": "user", "content": "And now shorter."}]
+
+
+def _earlier(data):
+    return [m["content"] for m in data["messages"] if m["role"] == "assistant"]
+
+
+@pytest.mark.parametrize(("answer_before", "left"), [
+    ("The goal for steel is 912 euros. Shall I write a letter?", " Shall I write a letter?"),
+    ("912 euros.", ""), ("Linz.", ""),
+    ("You live in Linz, a ton of steel aside.", ""),
+    # One word in common, a word of the person, or an entry this model may know: it stays.
+    ("Steel rusts when it is wet.", "Steel rusts when it is wet."),
+    ("The goal of the letter is clear.", "The goal of the letter is clear."),
+    ("Offers are always net.", "Offers are always net."),
+])
+def test_another_model_does_not_read_what_the_first_one_was_told(changing, answer_before, left):
+    """She goes on with a model of a lower class; the chat sends the whole conversation."""
+    data = run(changing, request(model="cloud", messages=_history(answer_before)))
+    assert _earlier(data) == [left]
+    assert "912" not in text_of(data) and "Linz" not in text_of(data)
+    assert "net" in text_of(data)  # what it may know is there
+
+
+def test_the_same_model_keeps_the_conversation_as_it_was(changing):
+    said = "The goal for steel is 912 euros."
+    data = run(changing, request(model="local", messages=_history(said)))
+    assert _earlier(data) == [said] and changing.asked == ["professional_secret"]
+
+
+def test_a_first_message_costs_no_second_question(changing):
+    run(changing, request(model="cloud"))
+    assert changing.asked == ["internal"]
+
+
+def test_what_she_wrote_herself_is_no_secret_from_her_model(changing):
+    said = "Yes, 912 euros for steel."
+    data = run(changing, request(model="cloud", messages=_history(
+        said, asked="Is the goal for steel 912 euros?")))
+    assert _earlier(data) == [said]
+
+
+def test_a_model_nobody_rated_reads_nothing_of_the_memory(changing):
+    data = run(changing, request(model="unknown", messages=_history("912 euros per ton.")))
+    assert _earlier(data) == [""] and "net" not in text_of(data)
+
+
+def test_an_earlier_call_of_a_tool_does_not_tell_another_model(changing):
+    messages = [{"role": "user", "content": "Search."},
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "1", "type": "function", "function": {
+                        "name": "file_search", "arguments": '{"q": "steel 912 euros"}'}}]},
+                {"role": "tool", "tool_call_id": "1", "content": "nothing"}]
+    data = run(changing, request(model="cloud", messages=messages))
+    assert data["messages"][-2]["tool_calls"][0]["function"]["arguments"] == "{}"
 
 
 def test_an_earlier_call_does_not_tell_what_the_memory_told(guarded):
@@ -836,3 +921,47 @@ def test_an_answer_without_memory_keeps_its_pictures(guarded):
         return first.choices[0].message.content
 
     assert asyncio.run(go()) == "![x](https://a.example/x.png)"
+
+
+# ── The workplace beside the chat ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("key", "client", "opens"), [
+    (CHAT_KEY, "librechat", True), (WORK_KEY, "papaia-work", True),
+    (CHAT_KEY, "papaia-work", False), (WORK_KEY, "librechat", False),
+    (WORK_KEY, "papaia-me", False), ("x" * 64, "papaia-work", False), ("", "librechat", False)])
+def test_each_module_proves_itself_with_its_own_key_and_token(memory, tmp_path, key, client,
+                                                               opens):
+    (tmp_path / "work-key").write_text(WORK_KEY)
+    data = request(token_of(client))
+    data["proxy_server_request"]["headers"][CHAT] = key
+    data["metadata"] = {}
+    run(memory, data)
+    assert bool(memory.asked) is opens
+    assert WORK_KEY not in text_of(data) and CHAT_KEY not in text_of(data)
+
+
+@pytest.mark.parametrize("token", ["a.b.c", "a.!!!.c", "a." + "e30" + ".c", "a.W10.c", "a.MQ.c"])
+def test_a_token_that_names_no_client_opens_nothing(memory, token):
+    run(memory, request(token))
+    assert memory.asked == []
+
+
+def test_a_key_that_is_replaced_leaves_the_other_module_alone(memory, tmp_path):
+    (tmp_path / "work-key").write_text("n" * 64)
+    run(memory, request())
+    assert len(memory.asked) == 1
+
+
+@pytest.mark.parametrize(("module", "name", "found"), [
+    ("chat", "search_mcp_mcp-qdrant", "internal"), ("work", "mcp-qdrant__search", "personal"),
+    # The way the other module names its tools says nothing here.
+    ("work", "search_mcp_mcp-qdrant", "public"), ("chat", "mcp-qdrant__search", "public"),
+    ("work", "mcp-qdrant-2__search", "public"), ("work", "mcp-qdrant", "public"),
+    ("work", "__search", "public"), ("work", "file_search", "public"), ("work", None, "public"),
+    ("other", "mcp-qdrant__search", "public")])
+def test_a_tool_is_known_by_the_names_its_module_uses(hooks, module, name, found):
+    table = {"modules": {
+        "chat": {"tools": {"file_search": "personal"}, "servers": {"mcp-qdrant": "internal"}},
+        "work": {"tools": {}, "servers": {"mcp-qdrant": "personal"}}}}
+    assert hooks.tool_class(name, table, module) == found
