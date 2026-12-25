@@ -923,10 +923,23 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   bleibt.
 - **Wissenskarte je Sammlung.** Mit eingeschalteter Wissenskarte erhält jede Sammlung, die
   der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
-  und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant; der Eintrag
-  ist daher nur für `qdrant-admin` sichtbar, bis der Betreiber in `overrides.yaml` die Rollen
-  nennt. Ein eigener Eintrag des Betreibers mit derselben Kennung (der Manager speichert dort
-  einen Entwurf) behält seine Texte; Zugriffsweg, Rollen und Vorschlag bleiben aktuell.
+  und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant. Der Render
+  liest sie nicht dort, sondern aus `platform/rag-collections.json`, die papaia-manager
+  stündlich und nach einer Änderung von Rechten oder Datenklasse schreibt
+  (`docs/knowledge-map.md`). Der Render hält in `knowledge-map/lints.yaml` fest, was er
+  daraus übernommen hat; weichen Klasse, Rollen oder der Tag eines letzten Laufs davon ab und
+  läuft die Wissenskarte, stößt der Manager ein neues Rendern an. Eine angehaltene Karte
+  startet er nicht. Mit einer aktuellen Datei nennt der Eintrag die Datenklasse
+  (`data_class`), ist für `qdrant-admin` und die lesenden Rollen sichtbar und nennt den
+  letzten erfolgreichen Ingest-Lauf, Stand des letzten Renders. Fehlt die Datei, ist sie
+  älter als 7 Tage oder unbrauchbar, bleibt der Eintrag nur für `qdrant-admin` sichtbar und
+  nennt keine Datenklasse; `doctor rag` sagt das. Ein eigener Eintrag des Betreibers mit
+  derselben Kennung (der Manager speichert dort einen Entwurf) behält seine Texte;
+  Zugriffsweg, Rollen, Datenklasse und Vorschlag bleiben abgeleitet. Nennt sein Zugriffsweg
+  eine andere Sammlung als die, die jetzt unter der Kennung steht (umbenannt, ersetzt oder
+  ein zweiter Name mit derselben Kennung), bleibt er nur für `qdrant-admin` sichtbar. Ein
+  Eintrag in `overrides.yaml` hängt allein an der Kennung; er ist zu entfernen, wenn die
+  Sammlung darunter ersetzt wird.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
