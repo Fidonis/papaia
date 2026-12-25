@@ -614,8 +614,10 @@ LEARN_TIMEOUT = 5.0
 LEARN_ALIAS = "papaia-structured"
 # The request for the title of a conversation repeats what the person wrote.
 _TITLE_RE = re.compile(
-    r"\s*(write|provide|generate|create|analyze|detect)\b[^\n]{0,200}\b(title|conversation)\b",
-    re.IGNORECASE)
+    r"\s*((write|provide|generate|create|analyze|detect)\b[^\n]{0,200}\b(title|conversation)"
+    # An overlay may ask in German; "Schreibe einen Titel für mein Buch" is a person's wish.
+    r"|(schreib|erstell|erzeug|generier|formulier|gib|nenn)e?\b[^\n]{0,120}\b(titel|überschrift)\b"
+    r"[^\n]{0,80}\b(unterhaltung|gespräche?s?|konversation|chats?))\b", re.IGNORECASE)
 _FALLBACK_LISTS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
 # What a person or a model wrote; no header is copied there, and it may be large.
 _CONTENT_FIELDS = ("messages", "input", "tools", "prompt")

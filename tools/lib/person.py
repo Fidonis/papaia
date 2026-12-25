@@ -78,7 +78,17 @@ from pathlib import Path
 
 import yaml
 
-from . import age, catalog, common, compat, deployment, erasure_journal, exposes, topology
+from . import (
+    age,
+    catalog,
+    common,
+    compat,
+    deployment,
+    erasure_journal,
+    exposes,
+    memory_profile,
+    topology,
+)
 from . import person_core as pc
 from . import person_request as pr
 from . import realm_sync as rs
@@ -119,6 +129,14 @@ CORE_ACTIONS: dict[str, tuple[str, str, str]] = {
     # service holds no password that reads the memory of a person without her token.
     "memory": ("papaia-memory", "papaia-memory-schema", "the memory"),
 }
+
+
+# The memory was on once and is off now: its volume keeps what it held, and no service runs that
+# could hand it out or erase it.
+_MEMORY_OFF = (
+    "the profile memory is off, and its volume memory-pgdata keeps what was stored while it was "
+    "on: turn the profile on and run this again, unless that volume was removed"
+)
 
 
 def _not_journaled(profile: str) -> str:
@@ -449,6 +467,9 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     modules += [_profile_module(repo_root, p, "lifecycle" in profiles)
                 for p in CORE_ACTIONS if p in profiles]
+    was_on = (config_dir / memory_profile.SECRETS_DIR).exists()
+    if was_on and memory_profile.PROFILE not in profiles:
+        core.append(("core:memory", "papaia-memory", _MEMORY_OFF, _MEMORY_OFF, None))
     for profile, row, entry, path in CORE_SERVICES:
         if profile not in profiles:
             continue

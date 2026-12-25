@@ -410,6 +410,17 @@ def test_the_request_for_a_title_is_no_message_of_the_person(hooks):
     assert hooks.said_now([{"role": "user", "content": asked}]) is None
 
 
+@pytest.mark.parametrize("asked,learned", [
+    ("Erstelle einen kurzen Titel für die folgende Unterhaltung:\nIch leite das Lager.", False),
+    ("Generiere einen Titel mit höchstens fünf Wörtern für dieses Gespräch: Ich leite das Lager.",
+     False),
+    ("Schreib mir einen Titel für mein Buch über Bienen, ich bin Imkerin.", True),
+    ("Gib mir eine Überschrift für den Aushang, ich leite das Lager.", True),
+])
+def test_a_title_asked_for_in_german_is_told_from_a_wish(hooks, asked, learned):
+    assert (hooks.said_now([{"role": "user", "content": asked}]) is not None) is learned
+
+
 @pytest.fixture
 def learner(memory):
     """The hook of `memory`; `.learned` lists (token, message, conversation)."""
