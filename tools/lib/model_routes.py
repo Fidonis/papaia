@@ -80,6 +80,9 @@ PURPOSE_FEATURES: dict[str, tuple[str, ...]] = {
 }
 # LiteLLM's `model_info.mode` of a reranking deployment (the `/rerank` route).
 RERANK_MODE = "rerank"
+# The values of `model_info.mode` that can hold a conversation; a deployment without one is
+# a chat model.
+CHAT_MODES = frozenset({"chat", "completion", "responses"})
 # Where LiteLLM's configuration sends a request of one model to another.
 _FALLBACK_SECTIONS = ("router_settings", "litellm_settings")
 _FALLBACK_KEYS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
@@ -555,6 +558,24 @@ def embedding_aliases(config: object) -> list[str]:
         if ALIAS_RE.fullmatch(name) and "embeddings" in _entry_features(name, _info(entry)):
             found.add(name)
     return sorted(found)
+
+
+def chat_aliases(config: object) -> list[str]:
+    """The model names of a rendered configuration a module can offer for conversations,
+    sorted: names the catalog lists (CATALOG_ALIAS_RE, so their class is known in advance)
+    of which every deployment serves `chat`, in a mode of CHAT_MODES, and is listed
+    (`discoverable` not false)."""
+    found: dict[str, bool] = {}
+    for entry in _entries(config):
+        name = entry["model_name"]
+        info = _info(entry)
+        chats = (
+            str(info.get("mode") or "chat") in CHAT_MODES
+            and info.get("discoverable") is not False
+            and "chat" in _entry_features(name, info)
+        )
+        found[name] = found.get(name, True) and chats
+    return sorted(n for n, ok in found.items() if ok and CATALOG_ALIAS_RE.fullmatch(n))
 
 
 def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:

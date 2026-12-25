@@ -62,6 +62,10 @@ The workplace (`papaia-work-bff`, profile `work`) mounts the folder read-only at
 and the writes of mail and of the administration of integrations (`PK-HALT-001`), and shows
 the kit's notice in its frame.
 
+The web search server of the workplace (`mcp-websearch`, profile `web-search-mcp`) mounts the
+folder the same way. While the halt is active it refuses every search (`PK-HALT-001`) and
+sends nothing to the search engine.
+
 ### In the modules
 
 Each module (add-on) mounts `${PAPAIA_CONFIG_DIR}/state` read-only and applies the rules
