@@ -3189,8 +3189,12 @@ def check_startgate(ctx: Context) -> CheckResult:
     name = "startgate"
     if not ctx.configured:
         return _not_set_up(name)
-    if LIFECYCLE_PROFILE not in ctx.active_profiles:
-        return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    # In a distributed installation the service may run on another node; a restore that has
+    # not set it back shows on the controller all the same.
+    here = LIFECYCLE_PROFILE in ctx.active_profiles
+    off = CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    if not here and LIFECYCLE_PROFILE not in ctx.installation_profiles:
+        return off
     if (ctx.config_dir / startgate.REWIND_PLAN_FILE).exists():
         return CheckResult(
             name, FAIL,
@@ -3198,6 +3202,8 @@ def check_startgate(ctx: Context) -> CheckResult:
             "point is not applied again. Run 'papaia-ctl stop', then 'papaia-ctl start'",
             {"status": "rewind_pending"},
         )  # fmt: skip
+    if not here:
+        return off
     found = _lifecycle_container(ctx)
     if found is None:
         return CheckResult(name, SKIP, "papaia-lifecycle does not run on this host")

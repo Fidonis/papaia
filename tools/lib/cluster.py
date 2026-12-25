@@ -83,6 +83,83 @@ def _say(text: str) -> None:
     print(f"[papaia-ctl] {text}", flush=True)
 
 
+def _warn(text: str) -> None:
+    print(f"WARNING: {text}", file=sys.stderr, flush=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the start gate after a restore
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def set_startgate_back(cluster: Cluster, *, stop_service: bool = True) -> None:
+    """Apply the pending plan of a restore that replaced Keycloak's database
+    (lib/startgate_seed.py) to the state of papaia-lifecycle, on the node it runs on; without
+    a plan nothing happens. `stop_service` stops it first; without (--no-restart) a running
+    one is left alone and the plan stays for the next `start`. ClusterError when the state
+    could not be written: the plan stays, and the service must not start on its old state."""
+    from . import erasure_mirror, module_actions, node_shell, startgate_seed  # papaia_kit
+
+    plan = startgate_seed.read_plan(cluster.config_dir)
+    if plan is None or "lifecycle" not in cluster.active:
+        return
+    name = cluster.topology.node_of("lifecycle")
+
+    def failed(reason: str) -> ClusterError:
+        return ClusterError(
+            f"the start gate could not be set back to the restore point: {reason} "
+            f"papaia-lifecycle on node '{name}' must not run on its old state; fix the cause, "
+            "then run 'papaia-ctl start'."
+        )
+
+    try:
+        node = cluster.executor(name)
+        if stop_service and node.run(["compose-stop", "lifecycle"]).returncode != 0:
+            raise failed("it could not be stopped.")
+        found = node.run(["startgate-state", "get"], capture=True)
+        if found.returncode not in (0, node_shell.EXIT_MISSING):
+            raise failed(f"its state could not be read ({found.stderr.strip()}).")
+        generation = 0
+        if found.stdout:
+            # The journal the service writes lies on its node, which the controller's own
+            # copy is not for a remote one.
+            journal = node.run(["startgate-state", "journal"], capture=True)
+            if journal.returncode not in (0, node_shell.EXIT_MISSING):
+                raise failed(f"its erasure journal could not be read ({journal.stderr.strip()}).")
+            rewind = startgate_seed.apply_since(
+                cluster.config_dir, cluster.repo_root, plan, found.stdout.encode("utf-8"),
+                journal.stdout.encode("utf-8"))
+            put = node.run(["startgate-state", "put"], stdin=rewind.archive, capture=True)
+            if put.returncode == node_shell.EXIT_BUSY and not stop_service:
+                _warn("The start gate still counts every deletion since the restore point as "
+                      "applied. Run 'papaia-ctl stop', then 'papaia-ctl start': it is set back "
+                      "before anything starts.")
+                return
+            if put.returncode != 0:
+                raise failed(f"its state could not be written ({put.stderr.strip()}).")
+            startgate_seed.record_rewind(
+                cluster.config_dir, plan, rewind, module_actions.env_correlation())
+            generation = rewind.generation
+            _say("Start gate: set back to the restore point; what was deleted or changed since "
+                 "is applied again before the platform opens.")
+    except startgate_seed.StateUnreadable as exc:
+        # The service cannot read that state either and keeps the edge closed.
+        _warn(f"The start gate was not set back: {exc}")
+        return
+    except (executor.ExecutorError, startgate_seed.SeedError) as exc:
+        raise failed(f"{exc}.") from None
+    (Path(cluster.config_dir) / startgate_seed.PLAN_FILE).unlink(missing_ok=True)
+    # The replay that is ahead raises the generation once: the restore's own raise.
+    backup_dir = common.parse_env_file(cluster.config_dir / ".env").get("PAPAIA_BACKUP_DIR", "")
+    if backup_dir:
+        try:
+            erasure_mirror.confirm_generation(
+                cluster.config_dir, Path(backup_dir) / erasure_mirror.JOURNAL_FOLDER,
+                by="restore", replay_of=generation)
+        except (erasure_mirror.MirrorError, OSError) as exc:
+            _warn(f"The generation of the erasure journal was not confirmed: {exc}")
+
+
 def _nodes(cluster: Cluster, only: str | None) -> list[str]:
     if only is None:
         return list(cluster.topology.nodes)
@@ -272,6 +349,13 @@ def start(
 ) -> int:
     names = _nodes(cluster, node)
     push(cluster, names)
+    # A restore cut off before the start gate was set back: nothing starts until it is, as
+    # on one host.
+    try:
+        set_startgate_back(cluster)
+    except ClusterError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        return 3
     for name in names:
         _say(f"node {name}: link gateway")
         code = _run(cluster, name, ["compose-up", link.GATEWAY_SERVICE])
