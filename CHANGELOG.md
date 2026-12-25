@@ -14,12 +14,24 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
+  services of the profile sit on an internal network, and the workplace had no route to
+  `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
+  `work` run, the workplace's backend and the two TLS bridges now share an internal network of
+  their own, `<project>-papaia-rag-work`; it opens nothing else of the profile. The network
+  takes one more block of the address pool: an installation that sets `PAPAIA_SUBNET_POOL` and
+  has no free block enlarges the pool **before** the upgrade, as described below
+  ([#868](https://github.com/Fidonis/papaia/issues/868)).
 - **A new chat that searches the knowledge base no longer starts with web search.** While
   the chat's route class is above `public`, a model spec that names the search server
   `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper
   from the installation defaults. A person can still switch the web search on in a chat, and
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
+- **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
+  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
+  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
+  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
 - **Entries below a data class ceiling get a new content hash.** With the field
   `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
   changes, at this upgrade and again when a reader that holds the field back is installed or
@@ -55,22 +67,9 @@ based on merged pull requests; this file mirrors the published releases.
   workplace. Nobody reaches it before the pairing `papaia-work -> mcp-websearch` is confirmed
   (`papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx`)
   and a workplace administrator approves the server.
-- **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
-  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
-  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
-  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
 
 ### Added
 
-- **Tokens exchanged for papaia Studio name the person's groups.** A token that Mein Bereich or
-  the workplace exchanges for `papaia-studio` or `papaia-studio-builder-mcp` carries the claim
-  `groups` with full paths, as a token of the Flow console does, so their lists show what is
-  shared with the person's teams also before a first sign-in to Studio. Tokens for other
-  audiences get no groups from their scope. The level of qualification reaches these tokens as
-  the group `papaia-studio-q<level>` (read by papaia Studio 0.3); the user attribute `ty_qual` is
-  not mapped. The next `papaia-ctl realm sync` adds the mapper to the two scopes and removes
-  nothing an operator set on a client, group or account (`docs/architecture.md`,
-  [#965](https://github.com/Fidonis/papaia/issues/965)).
 - **Web search for persons of the workplace**, with and without LibreChat: a server of the
   core with its own audience that offers `web_search`, checks the person's token and writes
   one audit row per search without the search text. New setting `work.web_search_default`
@@ -114,6 +113,15 @@ based on merged pull requests; this file mirrors the published releases.
   configuration or of Keycloak's database reports where the realm and the records of the core
   differ: unknown names in the realm, missing ones, and objects of an uninstalled add-on whose
   name is held. It deletes nothing ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Tokens exchanged for papaia Studio name the person's groups.** A token that Mein Bereich or
+  the workplace exchanges for `papaia-studio` or `papaia-studio-builder-mcp` carries the claim
+  `groups` with full paths, as a token of the Flow console does, so their lists show what is
+  shared with the person's teams also before a first sign-in to Studio. Tokens for other
+  audiences get no groups from their scope. The level of qualification reaches these tokens as
+  the group `papaia-studio-q<level>` (read by papaia Studio 0.3); the user attribute `ty_qual` is
+  not mapped. The next `papaia-ctl realm sync` adds the mapper to the two scopes and removes
+  nothing an operator set on a client, group or account (`docs/architecture.md`,
+  [#965](https://github.com/Fidonis/papaia/issues/965)).
 - **`addon uninstall` and `addon forget` keep a role a knowledge source names.** A role that a
   knowledge source of another add-on lists is not deleted, and a reference that cannot be read
   keeps the role too ([#903](https://github.com/Fidonis/papaia/issues/903)).
@@ -144,6 +152,11 @@ based on merged pull requests; this file mirrors the published releases.
   leaves the entry as before, and `doctor rag` says so. A manager release that writes the
   file is needed; the contract is in `docs/knowledge-map.md`
   ([#951](https://github.com/Fidonis/papaia/issues/951)).
+- **An inference host of your own in a distributed installation.** A host declared in
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
+  node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
+  lists the connection to the model server. With LiteLLM on another node, as in both presets, the
+  route stays refused ([#829](https://github.com/Fidonis/papaia/issues/829)).
 
 ### Changed
 
@@ -156,11 +169,20 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **A distributed installation gets the networks of the profile `rag`.** The override that
+  holds them was written but not part of the node bundles, so no node applied it. The
+  services of the profile still reach peers on the controller only (`docs/distributed.md`,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
 - **The Flow console can be paired with the preference store.** `papaia-ctl pairing approve
   --client=flow-console --audience=papaia-prefs --effects=rw` was refused, so the language and
   appearance a person chose in the frame of the console were never stored. It is a write pairing
   and is approved like any other; the bill of materials of a suite does not list it yet
   ([#933](https://github.com/Fidonis/papaia/issues/933)).
+- **Input checks for role lists and model names.** `required_roles` of a knowledge map entry is
+  a list of role names: one name written as text counts as that role, and the render reports
+  every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
+  cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
+  reserves; an add-on with such a need does not start and holds no module key.
 
 ## [1.15.0] - 2026-12-24
 

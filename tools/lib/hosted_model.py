@@ -49,8 +49,10 @@ whose allow list is exactly the hosts and ports of these entries, and a generate
 puts LiteLLM on an internal network of its own with papaia-egress as its HTTP(S) proxy.
 The plain-http hosts are the source's `http` targets, to which papaia-egress forwards one
 plain-HTTP request per connection instead of a tunnel.
-The exit and that network run on the controller, so neither case is available on a
-distributed installation.
+The exit and that network run on the controller. In a distributed installation a declared
+inference host is therefore a route only while LiteLLM runs on the controller node, whose
+bundle then carries the override (lib/topology.py); the hosted test model is not available
+there.
 
 In every installation the configuration may not carry a `credential_list` (a credential
 can bring its own `api_base` and key) nor set a proxy variable through
@@ -629,6 +631,28 @@ def _check_settings(config: object) -> None:
             )
 
 
+def _require_gateway_on_controller(config_dir: Path) -> None:
+    """A declared inference host in a distributed installation: papaia-egress and the
+    internal network LiteLLM reaches it over are on the controller, so LiteLLM must be too."""
+    from . import topology
+
+    if not topology.is_distributed(config_dir):
+        return
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError as exc:
+        raise HostedModelError(
+            f"a declared inference host: the topology of deployment.yaml is unusable: {exc}"
+        ) from exc
+    node = topo.node_of(SERVICE)
+    if node != topo.controller:
+        raise HostedModelError(
+            f"a declared inference host needs LiteLLM on the controller node '{topo.controller}',"
+            f" where papaia-egress runs; this topology places it on node '{node}'. An inference"
+            " host for a LiteLLM on another node is not supported (docs/model-gateway.md)"
+        )
+
+
 def guard(
     config: dict,
     config_dir: Path,
@@ -686,12 +710,13 @@ def guard(
             f" the shipped model stays local, and a hosted model is allowed only in the"
             f" test stack ({FLAG}=1)"
         )
-    if topology.is_distributed(config_dir):
-        what = f"{FLAG}=1: the hosted test model" if hosted else "a declared inference host"
+    if hosted and topology.is_distributed(config_dir):
         raise HostedModelError(
-            f"{what} runs on a single host only, not on a distributed installation"
+            f"{FLAG}=1: the hosted test model runs on a single host only, not on a distributed"
+            " installation"
         )
     if trusted:
+        _require_gateway_on_controller(config_dir)
         _check_host_environment(config)
     for entry in trusted:
         _check_host_entry(entry, config_dir)
