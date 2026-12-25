@@ -101,7 +101,10 @@ services:
       WORK_LITELLM_URL: http://litellm:4000
       WORK_LITELLM_API_KEY: ${WORK_LITELLM_API_KEY:-}
       WORK_MODELS: ${WORK_MODELS:-}
-      WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-}
+      # Without a default the workplace starts a conversation on the first model its key
+      # lists. With further models of the operator (WORK_EXTRA_MODELS, added to the key by
+      # `start`) that could be one of them, so it stays papaia-chat.
+      WORK_DEFAULT_MODEL: ${WORK_DEFAULT_MODEL:-${WORK_EXTRA_MODELS:+papaia-chat}}
       # The data classes a model request names in x-papaia-data-class: the highest of those
       # that apply to it, of the tool results and of the conversation (docs/model-gateway.md).
       # Text and files fall back to WORK_INPUT_DATA_CLASS, the one setting of earlier

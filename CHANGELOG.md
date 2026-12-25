@@ -92,6 +92,14 @@ based on merged pull requests; this file mirrors the published releases.
   English, within limits for size, pages and time, without keeping anything. The workplace's
   backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
   (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
+- **Further models for the workplace.** `WORK_EXTRA_MODELS` in
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` names chat models of the gateway, each starting with
+  `papaia-`, that the workplace may use besides `papaia-chat` and `papaia-structured`. `start`
+  adds them to the key of the workplace and refuses a name that is no chat model of the gateway
+  before it starts anything; `papaia-ctl doctor model_gateway_classes` reports a named model that
+  has disappeared. The class of the route applies as for every model, and a new conversation
+  still starts on `papaia-chat`. Without the setting nothing changes
+  (`docs/model-gateway.md`, [#926](https://github.com/Fidonis/papaia/issues/926)).
 - **The ingester's tool server over TLS.** With the profile `rag`, `qdrant-ingest-tls` stands
   in front of the ingester, and the catalog entry `qdrant.ingest` names
   `https://qdrant-ingest-tls:8443/mcp` with a certificate of the platform PKI, as

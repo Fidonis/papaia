@@ -4721,7 +4721,8 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     if not model_routes.gateway_on(config_dir):
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     try:
-        routes = model_routes.routes_of(model_routes.load_rendered(config_dir))
+        rendered = model_routes.load_rendered(config_dir)
+        routes = model_routes.routes_of(rendered)
     except model_routes.ModelRoutesError as exc:
         return CheckResult(name, FAIL, f"{exc}; run 'papaia-ctl start' to render it")
     details: dict[str, Any] = {"routes": routes}
@@ -4793,6 +4794,28 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         f"{i['module']} declares no class for {i['alias']} (judged as the highest)"
         for i in undeclared
     ]
+    # The operator's further models of the workplace (WORK_EXTRA_MODELS): one that
+    # disappeared, and one the workplace's own list hides.
+    core = model_gateway.active_core_modules(config_dir)
+    planned = None
+    # What the next `start` judges is the configuration it would write: the rendered file
+    # still holds a model taken out of the overlay since. A node's bundle has no overlay
+    # and is judged by the rendered file.
+    if (config_dir / "overlay").is_dir() and any(
+        model_gateway.extra_models(config_dir, module) for module in core
+    ):
+        planned = render_core.planned_gateway_config(config_dir, repo_root)
+    try:
+        further = model_gateway.extra_model_problems(
+            config_dir, rendered if planned is None else planned
+        )
+    except model_routes.ModelRoutesError as exc:
+        further = [str(exc)]
+    further += filter(None, (model_gateway.hidden_extra_models(config_dir, module)
+                             for module in core))
+    if further:
+        details["further_models"] = further
+    notes += further
     if notes:
         return CheckResult(name, WARN, "; ".join(notes), details)
     return CheckResult(
