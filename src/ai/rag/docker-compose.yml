@@ -27,6 +27,10 @@
 #                            host: Keycloak (signing keys), LiteLLM (embeddings,
 #                            reranking), LibreChat, papaia-manager, me-web, the edge and
 #                            the link gateway.
+#   <project>-papaia-rag-work
+#                            internal, generated while the profile work runs: the two TLS
+#                            bridges and papaia-work-bff, which calls the catalog addresses.
+#                            The workplace joins no other network of this profile.
 #   papaia-rag-extract-net   internal, no route out: the ingester, the search server
 #                            and the text extractors (Tika, and docling-serve with the
 #                            profile rag-docling). The extractors parse foreign

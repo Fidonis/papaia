@@ -169,9 +169,10 @@ tools/papaia-ctl start
   10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. It is cut into blocks of `/PAPAIA_SUBNET_BLOCK` (24
   to 28, default 24, `--subnet-block=N`) and must hold at least 16 of them: /8 to /20 for blocks
   of /24, up to /24 for blocks of /28. The core networks take 15 of them, `papaia-extract-net` of
-  the workplace a sixteenth, and the profile `rag` three more while it is on (`papaia-rag-net`,
-  `papaia-rag-extract-net` and the ingester's exit; a fourth while the ingester is linked to the
-  connection registry): a pool of 16 blocks holds neither `rag` nor an add-on nor an exit. The
+  the workplace a sixteenth, and the profile `rag` four more while it is on (`papaia-rag-net`,
+  `papaia-rag-extract-net`, the ingester's exit and the network of the TLS bridges with the
+  workplace; a fifth while the ingester is linked to the connection registry): a pool of 16
+  blocks holds neither `rag` nor an add-on nor an exit. The
   exits and the networks of add-ons need further blocks, so choose a pool of at least 32 blocks
   (/19 for blocks of /24, /23 for blocks of /28). When the pool is too small, `setup` and `start`
   refuse and name both settings; `doctor network` warns once no block is left.
@@ -270,7 +271,9 @@ directory of the upstream provider (K-17, while federation is on), the corporate
 and a model server outside the stack (K-20). Rows still pending in this release are left
 out. Below the table come the host rules of the SQL source and the command that loads them;
 `--format=json` gives `routes`, `host_rules` and `rules_file`. In a distributed installation it
-lists the connections between the nodes ([distributed.md](distributed.md#the-firewall)).
+lists the connections between the nodes and those to model servers outside the stack (K-20),
+through the corporate proxy (K-18) where one is in front of them
+([distributed.md](distributed.md#the-firewall)).
 
 Limits: the uplink is IPv4 only; IPv6 addresses of a SQL source are refused. The host rules
 cover containers; the host's own processes are not filtered.
