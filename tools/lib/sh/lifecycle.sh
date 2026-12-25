@@ -482,7 +482,7 @@ _core_journal_before_up() {
     while IFS= read -r line; do
         lines+=("$line")
     done <<< "$plan"
-    for line in "${lines[@]}"; do
+    for line in ${lines[@]+"${lines[@]}"}; do
         IFS=$'\t' read -r -a parts <<< "$line"
         case "${parts[0]:-}" in
             MODULE)
@@ -539,15 +539,15 @@ _core_journal_apply() {
         return 1
     fi
     local action status output recorded rc kind text
-    for action in "${actions[@]}"; do
+    for action in ${actions[@]+"${actions[@]}"}; do
         output="$(mktemp)"
         # The output is kept as well: an `erasure-replay` reports its counts in it.
         if docker compose ${compose_args[@]+"${compose_args[@]}"} run --rm -T --no-deps \
                 -e "PAPAIA_ERASURE_TRIGGER=$trigger" -e "PAPAIA_CORRELATION_ID=$cid" \
                 "$backend" "$action" < /dev/null | tee "$output"; then
-            piped=("${PIPESTATUS[@]}")
+            piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
         else
-            piped=("${PIPESTATUS[@]}")
+            piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
         fi
         status="${piped[0]:-1}"
         recorded="" rc=0
