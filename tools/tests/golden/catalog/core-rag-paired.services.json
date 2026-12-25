@@ -1384,24 +1384,6 @@
           "rights_check": "server"
         }
       ],
-      "widgets": [
-        {
-          "id": "my-documents",
-          "title": {
-            "de": "Meine Dokumente",
-            "en": "My documents"
-          },
-          "operation": "list_personal_documents",
-          "input": {
-            "limit": 1000
-          },
-          "content_type": "count",
-          "refresh": 300,
-          "visible_for_roles": [
-            "rag-user"
-          ]
-        }
-      ],
       "standard_operations": [
         "describe_access",
         "check_access"
@@ -1419,7 +1401,7 @@
           }
         }
       ],
-      "content_hash": "sha256:363dde4aff235516801a4f876428d5ad722d490832039241dcf43a6ae0e32a2d"
+      "content_hash": "sha256:c8b2bc06383740213dda90cc659bfb0cf7da5c4cfbeacd842555eaa5bdd1682c"
     },
     {
       "id": "qdrant.ingest",

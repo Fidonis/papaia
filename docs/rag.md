@@ -558,10 +558,12 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
 - **The call.** The workplace calls the operation as the person who looks at the start page,
   with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
   `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
-- **Rendering.** The catalog carries the widget while the profile is on, except while the
-  profile `knowledge-map` is on: its pinned reader refuses a catalog with widgets, so the core
-  leaves every widget out (`catalog.NO_WIDGETS_PROFILES`). The workplace shows it once it
-  renders widgets (Fidonis/papaia-work#34).
+- **Rendering.** The catalog carries the widget while the profile is on, except while a
+  reader of an older kit is installed that refuses a catalog with widgets: the profile
+  `knowledge-map` with its pinned image (`catalog.NO_WIDGETS_PROFILES`) or an active add-on
+  such as Flow before 0.2.0 or Studio before 0.3.0 (`catalog.OLD_READER_ADDONS`). Then the
+  core leaves every widget out. The workplace shows it once it renders widgets
+  (Fidonis/papaia-work#34).
 
 A widget listing the person's collections needs an operation that answers in a shape a widget
 reads (`items` with `title`); `list_collections` answers with `collections`.

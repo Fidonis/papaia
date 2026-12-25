@@ -64,7 +64,8 @@ im Realm stehen (nur ohne Wirkung); löschen Sie sie dort, wenn sie nicht mehr g
 Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem getauschten Token
 der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
 mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Solange das Profil
-`knowledge-map` an ist, lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
+`knowledge-map` an ist oder ein Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
+Studio vor 0.3.0), lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
 [docs/rag.md](../../rag.md#start-page-widget).
 
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus

@@ -369,7 +369,7 @@
       "overrides/docker-compose.web-search.override.yml": "abc38770f0ef46c984e61301f711e99f24ee6946276c6820b697079fc70d59b0",
       "personal-settings/registry.yaml": "8fea6a4f21ea36a39dadd85d173a5e4b96cbc7f8890b61ebfb3260706000a08e",
       "platform/groups.json": "f07dc3a83627aade434350e2a7e6b36bcf01c4ac694780e6c2e32ba4d4e67874",
-      "platform/services.json": "6d565a1dbb993a0b666a89f50aad8bec09c3283647a2620b16e0baa4b1463ac1",
+      "platform/services.json": "8e811781a1f2a990a9beb4ec3c3551cde71e4a47c8b5053f793f5eedbf17a9b3",
       "secrets/paperless-gate/proxy/nginx.conf": "a9cc3c142044f8a6f3e45052791d4a34d0f96fa1dc5d166707eeb8edbbbf70f1",
       "secrets/paperless-gate/proxy/secret": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "security/addon-azp/mcp-qdrant-ingest/azp-allowlist.json": "4334953f2cfbda273bbfd98ec5bdd76553eb8859b379bb23fae85a3bc4e97002",
