@@ -58,6 +58,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **An erasure in the workplace survives a restore, from papaia-work 0.6.0 on.** With the
+  profiles `work` and `lifecycle` on one host, the workplace keeps an erasure journal at the
+  backup target. `restore`, `rollback` and `recover-snapshot` leave its replay due, and
+  `start` applies it to the database before the workplace comes up; a replay that fails, or a
+  journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
+  then runs as the account that owns the configuration directory, with the volume
+  `work-erasure` for its own copy of the journal. With an older pinned version nothing
+  changes, and `doctor erasure_journal` says that a restore can undo an erasure there
+  ([#521](https://github.com/Fidonis/papaia/issues/521)).
 - **Web search for persons of the workplace**, with and without LibreChat: a server of the
   core with its own audience that offers `web_search`, checks the person's token and writes
   one audit row per search without the search text. New setting `work.web_search_default`

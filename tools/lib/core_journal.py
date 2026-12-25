@@ -1,0 +1,502 @@
+"""The erasure journal of a core module that keeps personal data: the workplace (profile
+`work`, Fidonis/papaia#521).
+
+An add-on's journal (lib/erasure_journal.py) is one file at the backup target that the
+add-on alone writes. The workplace has the same, `erasure-journal/papaia-work.jsonl`,
+written by papaia-work-bff. The core keeps it once the profiles `work` and `lifecycle` are
+on, on one host, and the pinned papaia-work is `since` or newer. With an older pin nothing
+changes, and `doctor erasure_journal` says that a restore can undo an erasure in the
+workplace.
+
+Keeping it takes a generated override of the core (OVERRIDE):
+
+* The service runs as the account that owns the configuration directory instead of its
+  image's user: the journal file is mode 0600 and that account's, like every other one. Its
+  TLS and audit keys are handed to that account too (lib/pki.py, lib/audit.py).
+* It reads the installation key `security/erasure-hmac` and sees its journal file, and
+  nothing else of the backup target.
+* Its own copy of the journal lives in a volume that no backup holds. A one-shot service,
+  run by `start` alone, hands that volume to the account.
+
+`restore`, `rollback` and `recover-snapshot` leave `erasure-replay` and `post-restore` due
+in `module-actions.pending` (lib/module_actions.py) under the module's name. `start` runs
+them against the database before the module comes up, and does not create the module's
+services while a step is due or its journal cannot be used (`plan`).
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from . import common, erasure_journal, images, module_actions, semver
+
+
+@dataclass(frozen=True)
+class CoreModule:
+    """A core module with an erasure journal of its own."""
+
+    name: str  # the journal `<name>.jsonl` and the module its entries name
+    title: str
+    profile: str
+    compose: str  # the fragment under the repository that pins the image
+    backend: str  # the service that writes the journal and runs the module actions
+    frontend: str  # the service that needs the backend
+    database: str
+    data_volume: str  # the volume of the database, as the compose file names it
+    since: tuple[int, int, int]  # first image version whose commands fit this core
+
+    @property
+    def volume(self) -> str:
+        return f"{self.profile}-erasure"
+
+    @property
+    def init_service(self) -> str:
+        return f"{self.name}-erasure-init"
+
+    @property
+    def local_dir(self) -> str:
+        return f"/var/lib/{self.name}-erasure"
+
+
+WORKPLACE = CoreModule(
+    name="papaia-work",
+    title="workplace",
+    profile="work",
+    compose="src/infra/work/docker-compose.yml",
+    backend="papaia-work-bff",
+    frontend="work-web",
+    database="work-db",
+    data_volume="work-pgdata",
+    since=(0, 6, 0),
+)
+MODULES: tuple[CoreModule, ...] = (WORKPLACE,)
+
+OVERRIDE = Path("overrides") / "docker-compose.core-erasure-journal.override.yml"
+# A profile nothing switches on: the one-shot service is only ever run by name, so `up`
+# never leaves a container of it behind.
+INIT_PROFILE = "core-journal-init"
+# Its image is the one the lifecycle profile already pins, signs and checks; the journal is
+# only kept while that profile is on.
+INIT_IMAGE_COMPOSE = Path("src") / "infra" / "lifecycle" / "docker-compose.yml"
+INIT_IMAGE_SERVICE = "papaia-lifecycle-init"
+KEY_FILE = Path("security") / "erasure-hmac"
+KEY_TARGET = "/run/papaia/erasure/erasure-hmac"
+
+
+class CoreJournalError(Exception):
+    """The override of the core journals cannot be written."""
+
+
+def module(name: str) -> CoreModule | None:
+    return next((m for m in MODULES if m.name == name), None)
+
+
+def by_restored_volumes(volumes: Iterable[str]) -> list[str]:
+    """The modules whose database volume is among `volumes`, as a restore names them
+    (`<project>_<volume>`)."""
+    names = list(volumes)
+    return [m.name for m in MODULES
+            if any(v == m.data_volume or v.endswith(f"_{m.data_volume}") for v in names)]
+
+
+# ── when the journal is kept ─────────────────────────────────────────────────
+
+
+def _env(config_dir: Path) -> dict[str, str]:
+    return common.parse_env_file(Path(config_dir) / ".env")
+
+
+def _profiles(env: dict[str, str]) -> set[str]:
+    return {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
+
+
+def _image(repo_root: Path, compose: str | Path, service: str) -> str | None:
+    try:
+        document = yaml.safe_load((Path(repo_root) / compose).read_text(encoding="utf-8"))
+        image = document["services"][service]["image"]
+    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        return None
+    return image if isinstance(image, str) else None
+
+
+def _tag(image: str | None) -> str:
+    """The tag of `image`, "" without one."""
+    try:
+        return images.parse_ref(image or "").tag or ""
+    except images.ImageError:
+        return ""
+
+
+def fits(image: str | None, core: CoreModule) -> bool:
+    """Whether the tag of `image` is a version the journal of `core` goes with: `since` or
+    newer. A pre-release of `since` comes before it."""
+    try:
+        return semver.compare(_tag(image), ".".join(map(str, core.since))) >= 0
+    except ValueError:
+        return False
+
+
+def pinned_version(repo_root: Path, core: CoreModule) -> str:
+    """The version of the pinned image as written, `?` without one."""
+    return _tag(_image(repo_root, core.compose, core.backend)) or "?"
+
+
+def supported(repo_root: Path, core: CoreModule) -> bool:
+    """Whether the release pins an image the journal of `core` is switched on for. Without
+    one, nothing of the journal reaches the service: no setting, no key, no file."""
+    return fits(_image(repo_root, core.compose, core.backend), core)
+
+
+def profile_on(config_dir: Path, core: CoreModule) -> bool:
+    return core.profile in _profiles(_env(config_dir))
+
+
+def _distributed(config_dir: Path) -> bool:
+    from . import topology  # topology imports compat, which reaches this module
+
+    return topology.is_distributed(Path(config_dir))
+
+
+def kept(config_dir: Path, repo_root: Path, core: CoreModule) -> bool:
+    """Whether the core keeps the journal of `core` for this installation."""
+    env = _env(config_dir)
+    profiles = _profiles(env)
+    return (core.profile in profiles and "lifecycle" in profiles
+            and bool(env.get("PAPAIA_BACKUP_DIR")) and not _distributed(config_dir)
+            and supported(repo_root, core))  # fmt: skip
+
+
+def has_entries(config_dir: Path, core: CoreModule) -> bool:
+    """Whether the journal of `core` at the backup target holds entries, or may: also with
+    the lifecycle profile off, when an earlier time wrote it."""
+    backup = _env(config_dir).get("PAPAIA_BACKUP_DIR", "")
+    if not backup or not Path(backup).is_absolute():
+        return False
+    folder = Path(backup) / erasure_journal.JOURNAL_FOLDER
+    try:
+        if (folder / f"{core.name}.jsonl").stat().st_size > 0:
+            return True
+    except OSError:
+        pass
+    if not folder.is_dir():
+        return False
+    try:
+        return erasure_journal.recorded_entries(folder, core.name) > 0
+    except erasure_journal.ErasureJournalError:
+        return True
+
+
+def restore_due(config_dir: Path, repo_root: Path, core: CoreModule) -> bool:
+    """Whether a restore that brought back data of `core` leaves its replay due."""
+    return (profile_on(config_dir, core) and supported(repo_root, core)
+            and not _distributed(config_dir)
+            and (kept(config_dir, repo_root, core) or has_entries(config_dir, core)))
+
+
+def problem(config_dir: Path, core: CoreModule) -> str | None:
+    """Why the journal of `core` cannot be used, so the module must not start; None when
+    it can. Only for an installation that keeps it."""
+    config_dir = Path(config_dir)
+    try:
+        folder = erasure_journal.journal_folder(config_dir)
+    except erasure_journal.ErasureJournalError as exc:
+        return str(exc)
+    if folder is None:
+        return "the lifecycle profile is off, so there is no erasure journal"
+    if not folder.is_dir():
+        return f"{folder} is missing: the backup target is not mounted"
+    path = folder / f"{core.name}.jsonl"
+    if erasure_journal.missing_journal(folder, core.name) is not None:
+        return (
+            f"journal_missing: the erasure journal {path} is gone although it had entries. "
+            "An empty one would bring erased persons back, so none is created. Restore it "
+            "from the mirror or from the module's own copy; when neither has it, "
+            f"'papaia-ctl erasure-journal accept-loss --module={core.name} --confirm' "
+            "records the loss (docs/lifecycle.md)"
+        )
+    owner = os.stat(config_dir).st_uid
+    found = erasure_journal.file_problem(path, owner)
+    if found is not None:
+        return f"the erasure journal {path} {found}"
+    key = config_dir / KEY_FILE
+    found = erasure_journal.file_problem(key, owner)
+    if found is not None:
+        return f"the installation key {key} {found}"
+    return None
+
+
+# ── the override ─────────────────────────────────────────────────────────────
+
+
+def _override(config_dir: Path) -> dict:
+    try:
+        document = yaml.safe_load((Path(config_dir) / OVERRIDE).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    services = document.get("services") if isinstance(document, dict) else None
+    return services if isinstance(services, dict) else {}
+
+
+def one_shot_images(config_dir: Path) -> list[str]:
+    """The images of the one-shot services of the last render. `config --images` leaves
+    them out with their profile, and `start` checks them like every image it runs."""
+    services = _override(config_dir)
+    return [services[m.init_service]["image"] for m in MODULES
+            if isinstance(services.get(m.init_service), dict)]
+
+
+def service_user(config_dir: Path, service: str) -> int | None:
+    """The user the override of the last render runs `service` as, None when it leaves the
+    service as its compose file has it. What holds keys of the service follows this."""
+    body = _override(config_dir).get(service)
+    user = body.get("user") if isinstance(body, dict) else None
+    if not isinstance(user, str):
+        return None
+    uid = user.split(":", 1)[0]
+    return int(uid) if uid.isdigit() else None
+
+
+def journals(config_dir: Path, name: str) -> bool:
+    """Whether the module `name` runs with its erasure journal, by the last render."""
+    core = module(name)
+    return core is not None and service_user(config_dir, core.backend) is not None
+
+
+def _hand_over_script(core: CoreModule, user: str) -> str:
+    """Hand the module's volume to `user` with CAP_CHOWN alone: root takes the folder
+    first, so it can list what is in it. `$$` is one `$` for Compose."""
+    return "; ".join((
+        "set -eu",
+        f"d={core.local_dir}",
+        f'[ "$$(stat -c %u:%g "$$d")" != "{user}" ] || exit 0',
+        'chown 0:0 "$$d"',
+        'chmod 0700 "$$d"',
+        'for f in "$$d"/..?* "$$d"/.[!.]* "$$d"/*',
+        f'do if [ -e "$$f" ]; then chown -h {user} "$$f"; fi',
+        "done",
+        f'chown {user} "$$d"',
+    ))  # fmt: skip
+
+
+def _services(config_dir: Path, folder: Path, core: CoreModule, user: str, init_image: str,
+              *, bind_journal: bool) -> dict:  # fmt: skip
+    def bind(source: Path, target: str, read_only: bool) -> dict:
+        return {"type": "bind", "source": str(source), "target": target,
+                "read_only": read_only, "bind": {"create_host_path": False}}  # fmt: skip
+
+    target = f"{erasure_journal.CONTAINER_DIR}/{core.name}.jsonl"
+    volumes: list = [bind(config_dir / KEY_FILE, KEY_TARGET, True)]
+    if bind_journal:
+        volumes.append(bind(folder / f"{core.name}.jsonl", target, False))
+    volumes.append(f"{core.volume}:{core.local_dir}")
+    logging = {"driver": "json-file", "options": {"max-size": "10m", "max-file": "5"}}
+    return {
+        core.backend: {
+            "user": user,
+            "environment": {
+                "WORK_ERASURE_KEY_FILE": KEY_TARGET,
+                "WORK_ERASURE_TARGET_DIR": erasure_journal.CONTAINER_DIR,
+                "WORK_ERASURE_LOCAL_DIR": core.local_dir,
+            },
+            "tmpfs": [erasure_journal.TMPFS],
+            "volumes": volumes,
+        },
+        core.init_service: {
+            "logging": logging,
+            "image": init_image,
+            "restart": "no",
+            "user": "0:0",
+            "network_mode": "none",
+            "read_only": True,
+            "cap_drop": ["ALL"],
+            "cap_add": ["CHOWN"],
+            "security_opt": ["no-new-privileges:true"],
+            "command": ["sh", "-c", _hand_over_script(core, user)],
+            "volumes": [f"{core.volume}:{core.local_dir}"],
+            "labels": {"de.fidonis.module": core.name, "de.fidonis.role": "init"},
+            "profiles": [INIT_PROFILE],
+        },
+    }
+
+
+def _init_image(config_dir: Path, repo_root: Path) -> str:
+    image = _image(repo_root, INIT_IMAGE_COMPOSE, INIT_IMAGE_SERVICE)
+    if image is None:
+        raise CoreJournalError(f"{INIT_IMAGE_COMPOSE} names no image of {INIT_IMAGE_SERVICE}")
+    try:
+        mirror = images.validate_mirror(_env(config_dir).get(images.MIRROR_VAR, "").strip())
+    except images.ImageError:
+        mirror = ""  # the render refuses the setting itself
+    return mirror + image
+
+
+def _journal_file(config_dir: Path, folder: Path, core: CoreModule, owner: int) -> None:
+    """The module's empty journal, the configuration owner's also after a run as root. A
+    file that cannot be made or trusted is left to `problem`, which holds the module."""
+    path = folder / f"{core.name}.jsonl"
+    existed = os.path.lexists(path)
+    try:
+        erasure_journal.ensure_journal_file(
+            folder, core.name, owner, create=erasure_journal.lifecycle_creator(config_dir))
+    except (erasure_journal.ErasureJournalError, OSError):
+        return
+    if (not existed and os.path.lexists(path) and hasattr(os, "geteuid")
+            and os.geteuid() == 0 and os.lstat(path).st_uid != owner):  # fmt: skip
+        os.chown(path, owner, -1, follow_symlinks=False)
+
+
+def generate_override(config_dir: Path, repo_root: Path) -> Path | None:
+    """Write OVERRIDE for every module whose journal is kept, and remove it without one.
+
+    A module that gets its journal here although the journal at the target already has
+    entries has its replay marked due: its data may be older than the journal (a release
+    without the journal ran in between, or the target was used before)."""
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    out = config_dir / OVERRIDE
+    wanted = [core for core in MODULES if kept(config_dir, repo_root, core)]
+    if not wanted:
+        out.unlink(missing_ok=True)
+        return None
+    try:
+        folder = erasure_journal.journal_folder(config_dir)
+    except erasure_journal.ErasureJournalError as exc:
+        raise CoreJournalError(str(exc)) from None
+    st = os.stat(config_dir)
+    user = f"{st.st_uid}:{st.st_gid}"
+    init_image = _init_image(config_dir, repo_root)
+    services: dict = {}
+    volumes: dict = {}
+    for core in wanted:
+        _journal_file(config_dir, folder, core, st.st_uid)
+        bind_journal = os.path.lexists(folder / f"{core.name}.jsonl")
+        # Before the override says the journal is on: a render cut off here marks again.
+        if not journals(config_dir, core.name) and has_entries(config_dir, core):
+            try:
+                module_actions.mark_module(
+                    config_dir, core.name, correlation_id=module_actions.env_correlation())
+            except (module_actions.ModuleActionError, images.ImageError, OSError) as exc:
+                raise CoreJournalError(
+                    f"the erasure journal of {core.name} has entries, but its replay cannot "
+                    f"be recorded as due: {exc}") from None  # fmt: skip
+        services.update(_services(config_dir, folder, core, user, init_image,
+                                  bind_journal=bind_journal))  # fmt: skip
+        volumes[core.volume] = None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(
+        out, common.generated_override_text({"services": services, "volumes": volumes}))
+    return out
+
+
+# ── what `start` does ────────────────────────────────────────────────────────
+
+
+def _one_line(text: str) -> str:
+    return " ".join(str(text).split())
+
+
+def _due(config_dir: Path) -> tuple[dict, str | None]:
+    try:
+        return module_actions.load(config_dir) or {}, None
+    except module_actions.ModuleActionError as exc:
+        return {}, f"what a restore left due cannot be read: {exc}"
+
+
+def blocker(config_dir: Path, repo_root: Path, core: CoreModule) -> tuple[str, str] | None:
+    """(code, why) when nothing may be erased or read for one person in `core` now: a step
+    is due, or its journal cannot be used."""
+    pending, unreadable = _due(config_dir)
+    if core.name in pending.get("modules", {}):
+        return "replay_due", (
+            f"the {core.title} has not applied its erasure journal since the last restore; "
+            "run 'papaia-ctl start' first")
+    if not supported(repo_root, core):
+        return None
+    if unreadable:
+        return "replay_due", unreadable
+    if kept(config_dir, repo_root, core):
+        found = problem(config_dir, core)
+        if found is not None:
+            return "journal_unusable", found
+    return None
+
+
+def plan(config_dir: Path, repo_root: Path, profiles: Iterable[str] | None = None) -> list[str]:
+    """What `start` does for the core modules before the core comes up, as tab-separated
+    lines, nothing for a module without a journal and without a due step:
+
+        MODULE <name> <backend> <frontend> <database> <init service> <title>
+        HOLD <why>                     the module's services are not created
+        TRIGGER <trigger> <cid>        a step is due
+        ACTION <action>                in the order they run
+        END
+
+    `profiles`: those of this start; None or empty for the installation's own."""
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    active = set(profiles or ()) or _profiles(_env(config_dir))
+    pending, unreadable = _due(config_dir)
+    lines: list[str] = []
+    for core in MODULES:
+        if core.profile not in active:
+            continue
+        actions = list(pending.get("modules", {}).get(core.name, []))
+        on = kept(config_dir, repo_root, core)
+        hold = None
+        if unreadable and (on or has_entries(config_dir, core)) and supported(repo_root, core):
+            hold = unreadable
+        elif on:
+            hold = problem(config_dir, core)
+            if hold is None and not journals(config_dir, core.name):
+                hold = "the configuration was not rendered with its erasure journal"
+        elif actions:
+            hold = (
+                f"a restore left {', '.join(actions)} due, and the erasure journal is not "
+                + ("kept: switch the profile lifecycle on"
+                   if supported(repo_root, core) else
+                   "kept by the pinned version: run a release with "
+                   f"{core.name} {'.'.join(map(str, core.since))} or newer"))
+        if not on and not actions and hold is None:
+            continue
+        lines.append("\t".join(("MODULE", core.name, core.backend, core.frontend,
+                                core.database, core.init_service, core.title)))  # fmt: skip
+        if hold is not None:
+            lines.append(f"HOLD\t{_one_line(hold)}")
+        elif actions:
+            lines.append(f"TRIGGER\t{pending['trigger']}\t{pending['correlation_id']}")
+            lines += [f"ACTION\t{action}" for action in actions]
+        lines.append("END")
+    return lines
+
+
+def blocked_services(config_dir: Path, repo_root: Path) -> list[str]:
+    """The services of every module nothing but `start` may create or recreate: a step is
+    due, or its journal cannot be used (`blocker`). Stopped after a restore, and left as
+    they are by the add-on commands."""
+    return [service for core in MODULES
+            if profile_on(config_dir, core) and blocker(config_dir, repo_root, core)
+            for service in (core.backend, core.frontend)]
+
+
+def rollback_warnings(config_dir: Path, target_compose: str, *, replays: bool) -> list[str]:
+    """What a rollback to a release loses of the core journals: `replays` says whether its
+    papaia-ctl applies them, `target_compose` is its compose fragment of the workplace."""
+    core = WORKPLACE
+    if not profile_on(config_dir, core) or not has_entries(config_dir, core):
+        return []
+    try:
+        document = yaml.safe_load(target_compose)
+        image = document["services"][core.backend]["image"]
+    except (yaml.YAMLError, KeyError, TypeError):
+        image = None
+    if replays and fits(image if isinstance(image, str) else None, core):
+        return []
+    return [
+        f"the target release does not apply the erasure journal of the {core.title}: what "
+        "was deleted or erased there since the restore point comes back and stays. Erase "
+        "those persons again after the rollback ('papaia-ctl person erase'), or upgrade "
+        "again, which applies the journal"
+    ]

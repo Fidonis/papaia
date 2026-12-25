@@ -2,6 +2,19 @@ format: papaia.change-manifest/1
 component: core
 version: 1.16.0
 entries:
+  - id: core.workplace-erasure-journal
+    kind: info
+    title: An erasure in the workplace survives a restore from papaia-work 0.6.0 on
+    applies_to:
+      profiles: [work]
+    explanation: >
+      With the profiles work and lifecycle on one host and papaia-work 0.6.0 or newer, the
+      workplace keeps an erasure journal at the backup target. restore, rollback and
+      recover-snapshot leave its replay due, and `papaia-ctl start` applies it before the
+      workplace comes up; while that fails or the journal is gone, the workplace stays down
+      and start ends with exit 3. papaia-work-bff then runs as the account that owns the
+      configuration directory. With an older papaia-work nothing changes: restoring a restore
+      point from before an erasure brings the data back, so erase that person again.
   - id: core.work-data-classes
     kind: info
     title: The workplace sends typed text to the model gateway as internal

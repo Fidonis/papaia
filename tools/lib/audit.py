@@ -701,8 +701,13 @@ ENV_READERS: dict[str, tuple[str, int]] = {
 def source_reader(config_dir: Path, source: str) -> int | None:
     """The numeric user the services of `source` run as (SOURCE_READERS, ENV_READERS), or
     None for a source no core service reads from a client folder."""
+    from . import core_journal  # it imports modules that import this one
+
     if source in SOURCE_READERS:
-        return SOURCE_READERS[source]
+        # A module with its erasure journal runs as the configuration owner instead.
+        core = core_journal.module(source)
+        user = core and core_journal.service_user(Path(config_dir), core.backend)
+        return SOURCE_READERS[source] if user is None else user
     entry = ENV_READERS.get(source)
     if entry is None:
         return None

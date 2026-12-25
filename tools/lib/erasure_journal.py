@@ -486,7 +486,8 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     its journal file; remove the override of every other add-on, and of all while the
     lifecycle profile is off. Raises ErasureJournalError for a file the core cannot hand
     over safely, so the add-on does not start with it."""
-    from . import deployment  # deployment imports compat, which imports this module
+    # deployment imports compat, which imports this module; core_journal imports it too
+    from . import core_journal, deployment
 
     config_dir = Path(config_dir)
     folder = journal_folder(config_dir)
@@ -506,6 +507,10 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             out.unlink(missing_ok=True)
             continue
         check_module_name(name)
+        if core_journal.module(name) is not None:
+            raise ErasureJournalError(
+                f"add-on '{name}': the erasure journal '{name}' belongs to the core"
+            )
         ensure_journal_file(folder, name, owner, create=create)
         out.parent.mkdir(parents=True, exist_ok=True)
         override = module_override(folder, name, services)

@@ -968,7 +968,7 @@ cmd_restore() {
             || warn "Names held by uninstalled add-ons may not survive this restore."
     fi
 
-    local i failed=0 keycloak_restored=0
+    local i failed=0 keycloak_restored=0 restored_volumes="" core_running=0
     for i in "${!kinds[@]}"; do
         _restore_step artifact "${targets[$i]}" begin
         # A scoped teardown leaves most of the stack up, so a volume can still
@@ -1009,6 +1009,10 @@ cmd_restore() {
                 fi
                 ;;
         esac
+        # A volume written or failed on the way: a core module whose database is among
+        # them applies its erasure journal again (lib/core_journal.py).
+        [ "${kinds[$i]}" != volume ] \
+            || restored_volumes+="${restored_volumes:+,}${targets[$i]}"
         if ! _restore_artifact "$snapshot" "${kinds[$i]}" "${archives[$i]}" \
                 "${targets[$i]}" "${owners[$i]}"; then
             failed=$((failed + 1))
@@ -1071,8 +1075,9 @@ cmd_restore() {
         # The erasure journal of every add-on of this restore, and the holders' own step,
         # before that add-on starts (lib/module_actions.py); _addon_compose_up runs them.
         local -a mark_flags=(--trigger="$RESTORE_TRIGGER" --restore-point="$restore_id")
-        [ -n "$only" ] && mark_flags+=(--addons="$sel_addons")
-        local marked="" name actions
+        [ -n "$only" ] && mark_flags+=(--addons="$sel_addons" \
+            --restored-volumes="$restored_volumes")
+        local marked="" name actions kind
         if ! marked="$(py_cli module-actions-mark ${mark_flags[@]+"${mark_flags[@]}"})"; then
             _backup_log "$backup_dir" "$op" "$restore_id" "$result" "$details" \
                 "post_restore=pending module_actions=failed"
@@ -1081,11 +1086,18 @@ cmd_restore() {
             exit 3
         fi
         _RESTORE_MARKED=0
-        while IFS=$'\t' read -r name actions; do
+        local core_marked=0
+        while IFS=$'\t' read -r name actions kind; do
             [ -n "$name" ] || continue
             _RESTORE_MARKED=1
-            info "  add-on $name: $actions due before it starts"
+            [ "${kind%$'\r'}" != "core module" ] || core_marked=1
+            info "  ${kind%$'\r'} $name: $actions due before it starts"
         done <<< "$marked"
+        # With --no-restart nothing else would stop a core module that still runs on the
+        # data just replaced.
+        if [ "$core_marked" -eq 1 ] && ! _core_journal_stop_due && [ "$no_restart" -eq 1 ]; then
+            core_running=1
+        fi
         py_cli state-epoch-confirm --backup-dir="$backup_dir" --by=restore > /dev/null \
             || warn "The generation of the erasure journal was not confirmed; doctor state_epoch warns."
         # Before anything starts, and only when every archive was written: what the point
@@ -1168,6 +1180,12 @@ cmd_restore() {
         _erasure_verify_after "${RESTORE_TRIGGER:-restore}" "$restore_id"
     elif [ "$result" != "failed" ]; then
         warn "The erasure probe did not run: the modules were not started again."
+    fi
+
+    if [ "$core_running" -eq 1 ]; then
+        error "A core module may still run on the restored data with its erasure journal not"
+        error "applied (see above): stop it, then run 'papaia-ctl start'."
+        exit 3
     fi
 
     case "$result" in
@@ -1413,21 +1431,24 @@ cmd_recover_snapshot() {
         error "Could not record the pending post-restore step in $CONFIG_DIR."
         exit 3
     fi
-    local marked="" name actions
+    local marked="" name actions kind
     if ! marked="$(py_cli module-actions-mark --trigger=recover-snapshot \
             --restore-point="$_RECOVER_ID")"; then
         error "Could not record the erasure journals due before the add-ons start."
         exit 3
     fi
-    while IFS=$'\t' read -r name actions; do
+    while IFS=$'\t' read -r name actions kind; do
         [ -n "$name" ] || continue
-        info "  add-on $name: $actions due before it starts"
+        info "  ${kind%$'\r'} $name: $actions due before it starts"
     done <<< "$marked"
 
     # No add-on serves on while its journal is still due: stopped first, started by `start`,
     # which runs the core step before the first add-on and each add-on's steps before it.
     info "Stopping the add-ons until their erasure journal is applied again..."
     _addon_compose_all stop
+    if grep -q 'core module' <<< "$marked"; then
+        _core_journal_stop_due || true  # `start` stops it again, or fails
+    fi
     local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
     [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
     cmd_start ${start_flags[@]+"${start_flags[@]}"}
@@ -2028,12 +2049,15 @@ _restore_artifact() {
             fi
             info "  volume $target ($owner)"
             docker volume inspect "$target" >/dev/null 2>&1 || docker volume create "$target" >/dev/null
-            # lib/person.py: erasures of the workplace are in no journal.
+            # Without its erasure journal (lib/core_journal.py) nothing applies the
+            # erasures of the workplace again.
             case "$owner:$target" in
                 addon:*) ;;
                 *_work-pgdata)
-                    warn "  $target: the workplace keeps no erasure journal. What was erased of a"
-                    warn "  person after this restore point is back in it: erase those persons again." ;;
+                    if ! py_cli core-journal-replays > /dev/null 2>&1; then
+                        warn "  $target: the workplace keeps no erasure journal. What was erased of a"
+                        warn "  person after this restore point is back in it: erase those persons again."
+                    fi ;;
             esac
             if [ "$encrypted" -eq 1 ]; then
                 _restore_open_archive "$snapshot" "$archive" \

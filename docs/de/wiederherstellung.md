@@ -174,8 +174,21 @@ höchstens 60 Minuten.
   Probe (`erasure_probe=open`), fällt deshalb aber nicht durch.
   Personen, die seit dem Punkt gelöscht wurden, sind im Kern wieder da: jede mit
   `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie. Das gilt
-  auch für den Arbeitsplatz: Er führt noch kein Löschjournal, deshalb kommen seine gelöschten
-  Daten mit der Datenbank zurück, und `person verify-erasures` prüft ihn nicht.
+  auch für den Arbeitsplatz, solange er kein Löschjournal führt (siehe unten): Seine
+  gelöschten Daten kommen dann mit der Datenbank zurück.
+- **Arbeitsplatz.** Ab papaia-work 0.6.0 führt der Arbeitsplatz (Profil `work`) mit dem
+  Profil `lifecycle` auf einem Host das Löschjournal `papaia-work.jsonl`. `restore` mit
+  seiner Datenbank, `rollback` und `recover-snapshot` setzen `erasure-replay` und
+  `post-restore` auf fällig. `start` führt beide gegen die Datenbank aus, solange der
+  Arbeitsplatz steht, und startet ihn erst danach. Scheitert ein Schritt, ist das
+  Sicherungsziel nicht eingehängt oder fehlt das Journal, legt `start` `papaia-work-bff` und
+  `work-web` nicht an, nennt den Arbeitsplatz als nicht gestartet und endet mit Ausgang 3;
+  der übrige Kern startet. Ursache beheben, dann erneut `papaia-ctl start`. Ein verlorenes
+  Journal aus dem Spiegel oder der lokalen Kopie zurückholen; gibt es beide nicht, hält
+  `papaia-ctl erasure-journal accept-loss --module=papaia-work --confirm` den Verlust fest.
+  Ohne Journal (ältere Version, Profil `lifecycle` aus, verteilte Installation) kommen
+  Gelöschtes und Widerrufenes aus dem Arbeitsplatz mit der Datenbank zurück. `person
+  verify-erasures` prüft den Arbeitsplatz nicht.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.
