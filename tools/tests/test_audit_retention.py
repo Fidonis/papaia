@@ -220,7 +220,8 @@ def test_audit_continue_runs_the_request_in_the_service(tmp_path, monkeypatch, c
     calls = []
     monkeypatch.setattr(audit, "run_in_service",
                         lambda config, argv, stdin: calls.append((config, argv, stdin)) or 0)
-    base = ["--config-dir", str(tmp_path), "audit-continue", "--source", "papaia-connect"]
+    base = ["--repo-root", str(REPO), "--config-dir", str(tmp_path), "audit-continue",
+            "--source", "papaia-connect"]
 
     assert cli.main([*base, "--reason", CONTINUE_REASON]) == 0
     assert calls == [(tmp_path, ["source-continue"],
