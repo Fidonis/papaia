@@ -98,6 +98,9 @@ KEY_ID_HEADER = "x-papaia-key-id"
 PARTIAL_HEADER = "x-envoy-auth-partial-body"
 # Has to be at least the gateway's own limit for the body it sends along.
 MAX_BODY_BYTES = 64 * 1024 * 1024
+# The most `[` a JSON body may hold: every array costs memory beside its bytes.
+MAX_ARRAYS = 1_000_000
+_OBJECT_START_RE = re.compile(r"[ \t\n\r]*\{")
 # The routes of MODULE_ROUTES and AUDIO_ROUTES in tools/lib/model_gateway.py, each in the
 # one form the gateway serves; /models is a listing for it too.
 LISTING_ROUTES = frozenset({("GET", "/v1/models"), ("GET", "/models")})
@@ -170,6 +173,22 @@ class _Object(dict):
             self.repeated = frozenset(n for n, count in counts.items() if count > 1)
 
 
+def _top_object(text):
+    """The object a JSON text holds, as an _Object; None when it holds something else or
+    more arrays than MAX_ARRAYS. The objects below it are dropped while they are read: kept,
+    a body of many small ones takes some two hundred times its own size."""
+    if not _OBJECT_START_RE.match(text) or text.count("[") > MAX_ARRAYS:
+        return None
+    last = []
+
+    def keep(pairs):
+        last[:] = [pairs]
+
+    # The outermost object is the last one to end.
+    json.loads(text, object_pairs_hook=keep)
+    return _Object(last[0])
+
+
 def _form_fields(content_type, body):
     """(name, value) of every part of a multipart body, or None when it is not read in
     one way only: no preamble, no other header lines, nothing after the last boundary."""
@@ -212,8 +231,8 @@ def read_body(path, content_type, body):
             model = model.decode("utf-8") if model is not None else None
         else:
             # Decoded here: json.loads takes UTF-16 and UTF-32 bytes too.
-            document = json.loads(body.decode("utf-8"), object_pairs_hook=_Object)
-            if not isinstance(document, _Object):
+            document = _top_object(body.decode("utf-8"))
+            if document is None:
                 return None, None, False
             model = document.get("model")
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -324,7 +343,6 @@ class Guard:
         `path` is the request target as it was sent; `headers` have lower-case names, a
         repeated one has a list as its value."""
         path = path.partition("?")[0]
-        names, model, repeated = read_body(path, headers.get("content-type"), body)
         with self._lock:
             asyncio.run(self._halt.async_pre_call_hook(None, None, {}, None))
             key_id = headers.get(KEY_ID_HEADER)
@@ -339,6 +357,9 @@ class Guard:
                 self._refuse(403, "route_refused", key, headers)
             if (method, path) in LISTING_ROUTES and not body:
                 return
+            # Read only for a key that may ask, and one body at a time: what reading one
+            # takes beside its bytes is then held once.
+            names, model, repeated = read_body(path, headers.get("content-type"), body)
             if not key.judged and not repeated:
                 return
             data = {

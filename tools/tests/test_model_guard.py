@@ -25,6 +25,7 @@ import socket
 import sys
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -488,6 +489,46 @@ def test_a_body_that_cannot_be_read_is_refused(gw, body):
     assert (status, document["error"]["code"]) == (400, "routing_field_refused")
     (row,) = gw.rows()
     _valid_audit(row)
+
+
+@pytest.mark.parametrize("body", [b"null", b" [{\"model\": \"papaia-chat\"}]", b"3 {}"])
+def test_a_body_that_holds_no_object_is_refused(gw, body):
+    status, _, document = gw.ask(body=body)
+    assert (status, document["error"]["code"]) == (400, "routing_field_refused")
+
+
+def test_a_model_below_the_top_level_is_none(gw):
+    status, _, document = gw.ask(body=b' \r\n\t{"x": {"model": "papaia-chat"}}')
+    assert (status, document["error"]["code"]) == (503, "route_class_unknown")
+
+
+def test_many_small_objects_are_not_kept_while_a_body_is_read(guard):
+    body = b'{"model": "papaia-chat", "messages": [' + b"{}," * 100_000 + b"{}]}"
+    tracemalloc.start()
+    try:
+        read = guard.read_body("/v1/chat/completions", "application/json", body)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert read == (frozenset({"model", "messages"}), "papaia-chat", False)
+    assert peak < 10 * len(body)
+
+
+def test_a_body_with_too_many_arrays_is_refused(gw, monkeypatch):
+    monkeypatch.setattr(gw.module, "MAX_ARRAYS", 3)
+    gw.passes(body=b'{"model": "papaia-chat", "messages": [[], []]}')
+    status, _, document = gw.ask(body=b'{"model": "papaia-chat", "messages": [[], [], []]}')
+    assert (status, document["error"]["code"]) == (400, "routing_field_refused")
+
+
+@pytest.mark.parametrize(
+    "kwargs, code",
+    [({"key": _key_id("other")}, "unknown_key"), ({"path": "/v1/completions"}, "route_refused")],
+)
+def test_the_body_of_a_refused_key_or_route_is_not_read(gw, monkeypatch, kwargs, code):
+    monkeypatch.setattr(gw.module, "read_body", lambda *args: pytest.fail("read"))
+    status, _, document = gw.ask(**kwargs)
+    assert (status, document["error"]["code"]) == (403, code)
 
 
 # ── transcriptions ─────────────────────────────────────────────────────────
