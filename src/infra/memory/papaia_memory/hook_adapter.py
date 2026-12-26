@@ -6,8 +6,9 @@ imports from LiteLLM and gives it what LiteLLM gives it, namely
 
 - answers and pieces of a streamed answer as objects with attributes (`Box`), which become
   the same JSON again with every field they came with;
-- a router that names the failover targets of a model (`fallbacks`) and asks a model again
-  (`acompletion`), here over HTTP through the model gateway with a key of the module.
+- a router that names the failover targets of a model (`fallbacks`), says how much a model
+  reads (`get_model_list`) and asks a model again (`acompletion`), here over HTTP through
+  the model gateway with a key of the module.
 
 In the image the hook file lies next to this module.
 """
@@ -29,8 +30,15 @@ CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 # Failover targets of the model gateway, rendered next to the keys.
 FAILOVER_FILE = "failover.json"
 FAILOVER_FORMAT = "papaia.model-failover/1"
-# The key a module's second call is made with: `again-<name of the module's key file>`.
+# What LiteLLM's configuration holds as `model_info.papaia_context`: alias -> the smallest
+# context of its deployments, rendered next to the keys. Without the file, or without a
+# model in it, papaia-memory sends what every model takes.
+CONTEXT_FILE = "model-context.json"
+CONTEXT_FORMAT = "papaia.model-context/1"
+# The key a module's second call is made with: `again-<name of the module's key file>`, and
+# `again-module-<module>-key` for a module that asks without a person.
 AGAIN_PREFIX = "again-"
+_MODULE_RE = re.compile(r"(?=.{1,64}\Z)[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 # Where what the router needs to know about one request travels: a key of `metadata`, the
 # one thing the hook hands from a request on to its second call.
 CALL = "papaia_memory_gateway"
@@ -274,6 +282,17 @@ class Router:
             return [None]
         return document["fallbacks"]
 
+    def get_model_list(self, *, model_name: str) -> list:
+        """The one route of a model as far as the hook reads it: how much it takes."""
+        try:
+            document = json.loads((self._folder / CONTEXT_FILE).read_bytes())
+            if document["format"] != CONTEXT_FORMAT:
+                return []
+            size = document["context"][model_name]
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+        return [{"model_info": {"papaia_context": size}}]
+
     async def acompletion(self, *, messages, stream, metadata=None, **fields):
         call = (metadata or {}).get(CALL) or {}
         try:
@@ -285,7 +304,13 @@ class Router:
     async def _ask(self, call: dict, body: dict):
         import httpx
 
-        name = self._modules[call.get("module")][0]
+        company = call.get("company")
+        if company is None:
+            name = self._modules[call.get("module")][0]
+        elif _MODULE_RE.fullmatch(company):
+            name = f"module-{company}-key"
+        else:
+            raise ValueError("no name of a module")
         key = (self._folder / f"{AGAIN_PREFIX}{name}").read_text(encoding="ascii").strip()
         if not key:
             raise ValueError("no key for the second call")

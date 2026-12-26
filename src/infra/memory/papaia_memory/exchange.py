@@ -17,6 +17,7 @@ import asyncio
 import json
 import re
 import sys
+import types
 
 from papaia_memory.hook_adapter import CALL, DONE, MAX_ANSWER, Answer, Events, dumps, read_event
 
@@ -60,8 +61,9 @@ class Exchange:
     def __init__(self, hooks, hook, send):
         self._hooks, self._hook, self._send = hooks, hook, send
         self._private = (hooks.PERSON_TOKEN_HEADER, hooks.MODULE_KEY_HEADER,
-                         hooks.CONVERSATION_HEADER)
+                         hooks.CONVERSATION_HEADER, hooks.MEMORY_HEADER)
         self._request_headers: dict[str, str] = {}
+        self._key_id = None  # of the key the gateway checked, never anything a caller sent
         self._request = bytearray()
         self._read_request = False
         self._data = None  # what the hook saw of the request, once its answer is held
@@ -75,7 +77,10 @@ class Exchange:
 
     # ── the request ──
 
-    async def request_headers(self, pairs, end: bool) -> None:
+    async def request_headers(self, pairs, end: bool, key_id: str | None = None) -> None:
+        """`key_id`: the SHA-256 of the key of the request, as the gateway's own
+        configuration names it beside the headers."""
+        self._key_id = key_id
         # Answered before anything is read or asked: the gateway waits only a moment for
         # the first answer of the service.
         await self._send(("headers", "request", [*self._private, "content-length"]))
@@ -134,12 +139,19 @@ class Exchange:
         proof = headers.get(self._hooks.MODULE_KEY_HEADER, "").strip()
         if token and proof:
             call["module"] = self._hook._module(proof, token)
+        # What the hook knows of the key: the one thing it reads of LiteLLM's record of it.
+        key = types.SimpleNamespace(api_key=self._key_id)
+        wanted = headers.get(self._hooks.MEMORY_HEADER, "").strip()
+        if not token and wanted == self._hooks.COMPANY:
+            module = self._hook._module_of_key(key)
+            if module is not None:
+                call["company"] = str(module)
         data = {**request,
                 "proxy_server_request": {"url": self._request_headers.get(":path", ""),
                                          "headers": headers, "body": request},
                 "metadata": {CALL: call}}
         messages = request.get("messages")
-        data = await self._hook.async_pre_call_hook(None, None, data, "acompletion")
+        data = await self._hook.async_pre_call_hook(key, None, data, "acompletion")
         changed = data.get("messages") != messages
         if before is not None:
             for name in self._private:

@@ -6,8 +6,11 @@
     PAPAIA_MODEL_GATEWAY_URL   the model gateway, for the second call of a held answer
 
 Read like the hook in LiteLLM: /run/papaia-memory (gateway-key, chat-key, work-key,
-tools.json, again-chat-key, again-work-key, failover.json) and
-/app/model-routes.json.
+tools.json, modules.json, again-chat-key, again-work-key, again-module-<module>-key,
+failover.json, model-context.json) and /app/model-routes.json.
+
+Who a key belongs to is told by the gateway alone: its configuration sends the SHA-256 of
+the key it checked as the request attribute `papaia_key_id` (`requestAttributes`).
 
 The one rule of this file: a stream is closed cleanly only after the whole answer has been
 sent back. The gateway takes a clean close as leave to pass the rest on unprocessed; any
@@ -34,6 +37,9 @@ PORT = 9001
 MAX_MESSAGE = 64 * 1024 * 1024
 # Longer than a stop of compose waits, the container is killed anyway.
 GRACE_SECONDS = 8.0
+# Where the gateway puts the attributes its configuration names, and the one read here.
+ATTRIBUTES = "envoy.filters.http.ext_proc"
+KEY_ID = "papaia_key_id"
 
 
 def _reply(sent) -> pb.ProcessingResponse:
@@ -49,6 +55,14 @@ def _reply(sent) -> pb.ProcessingResponse:
     else:
         content = pb.TrailersResponse()
     return pb.ProcessingResponse(**{f"{phase}_{kind}": content})
+
+
+def _key_id(message) -> str | None:
+    """The id of the key, from the attributes only: a header may be anybody's."""
+    if ATTRIBUTES not in message.attributes:
+        return None
+    fields = message.attributes[ATTRIBUTES].fields
+    return fields[KEY_ID].string_value or None if KEY_ID in fields else None
 
 
 def _pairs(headers):
@@ -89,9 +103,13 @@ class Processor(rpc.ExternalProcessorServicer):
     @staticmethod
     async def _handle(exchange, message) -> None:
         kind = message.WhichOneof("request")
-        if kind in ("request_headers", "response_headers"):
-            headers = getattr(message, kind)
-            await getattr(exchange, kind)(_pairs(headers), headers.end_of_stream)
+        if kind == "request_headers":
+            headers = message.request_headers
+            await exchange.request_headers(_pairs(headers), headers.end_of_stream,
+                                           _key_id(message))
+        elif kind == "response_headers":
+            headers = message.response_headers
+            await exchange.response_headers(_pairs(headers), headers.end_of_stream)
         elif kind in ("request_body", "response_body"):
             body = getattr(message, kind)
             await getattr(exchange, kind)(body.body, body.end_of_stream)

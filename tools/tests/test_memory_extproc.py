@@ -91,7 +91,8 @@ def test_a_whole_exchange_is_closed_cleanly(hooks):
         "response_body"]
     removed = replies[0].request_headers.response.header_mutation.remove_headers
     assert list(removed) == ["x-papaia-person-token", "x-papaia-module-key",
-                             "x-papaia-conversation", "content-length"]
+                             "x-papaia-conversation", "x-papaia-memory",
+                             "content-length"]
     assert sent_back(replies, "request") == b'{"model": "m"}'
     assert sent_back(replies, "response") == b'{"choices": []}'
     last = replies[-1].response_body.response.body_mutation.streamed_response
@@ -125,6 +126,24 @@ def test_a_failure_inside_is_an_error_and_says_nothing(hooks, capsys, monkeypatc
 def test_a_request_without_a_body_ends_with_the_headers_of_the_answer(hooks):
     _, code = talk(hooks, [request_headers(end=True), answer_headers(end=True)])
     assert code == grpc.StatusCode.OK
+
+
+def test_the_key_is_named_by_the_attributes_of_the_gateway_alone(hooks, monkeypatch):
+    seen = []
+
+    async def note(self, pairs, end, key_id=None):
+        seen.append(key_id)
+        raise RuntimeError("enough")
+
+    monkeypatch.setattr(extproc.Exchange, "request_headers", note)
+    named = pb.ProcessingRequest(request_headers=request_headers().request_headers)
+    named.attributes["envoy.filters.http.ext_proc"].update({"papaia_key_id": "a" * 64})
+    other = pb.ProcessingRequest(request_headers=request_headers().request_headers)
+    other.attributes["envoy.filters.http.ext_proc"].update({"papaia_key_id": 7})
+    claimed = pb.ProcessingRequest(request_headers=headers(**{"papaia_key_id": "a" * 64}))
+    for message in (named, other, claimed):
+        talk(hooks, [message])
+    assert seen == ["a" * 64, None, None]
 
 
 def test_the_service_needs_to_know_both_addresses(monkeypatch, capsys):

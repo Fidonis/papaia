@@ -46,7 +46,8 @@ def hooks(monkeypatch):
 
 # ── A gateway that speaks to the processor ───────────────────────────────
 
-PRIVATE = ("x-papaia-person-token", "x-papaia-module-key", "x-papaia-conversation")
+PRIVATE = ("x-papaia-person-token", "x-papaia-module-key", "x-papaia-conversation",
+           "x-papaia-memory")
 PATHS = {"acompletion": "/v1/chat/completions", "completion": "/v1/chat/completions",
          "aembedding": "/v1/embeddings", "aresponses": "/v1/responses",
          "atext_completion": "/v1/completions", None: "/v1/models"}
@@ -74,9 +75,10 @@ class Gateway:
     def ends(self, phase: str) -> list:
         return [r[3] for r in self.sent if r[:2] == ("body", phase)]
 
-    async def request(self, headers, body: bytes, path=ex.CHAT_PATHS[0], cut=1000):
+    async def request(self, headers, body: bytes, path=ex.CHAT_PATHS[0], cut=1000,
+                      key_id=None):
         pairs = [(":method", "POST"), (":path", path), *headers]
-        await self.exchange.request_headers(pairs, False)
+        await self.exchange.request_headers(pairs, False, key_id)
         pieces = [body[i:i + cut] for i in range(0, len(body), cut)] or [b""]
         for number, piece in enumerate(pieces):
             await self.exchange.request_body(piece, number == len(pieces) - 1)
@@ -100,7 +102,7 @@ def sent_headers(data: dict) -> list:
     return list(data["proxy_server_request"]["headers"].items())
 
 
-async def through_request(hook, data: dict, call_type="acompletion") -> None:
+async def through_request(hook, data: dict, call_type="acompletion", key_id=None) -> None:
     """`data` as the hook tests write it, sent through the processor; afterwards it holds
     what the model gateway sends on."""
     body = {k: v for k, v in data.items() if k not in LITELLM}
@@ -108,7 +110,8 @@ async def through_request(hook, data: dict, call_type="acompletion") -> None:
     if extra:
         body["metadata"] = extra
     gateway = Gateway(hook, hooks_of(hook))
-    raw = await gateway.request(sent_headers(data), json.dumps(body).encode(), PATHS[call_type])
+    raw = await gateway.request(sent_headers(data), json.dumps(body).encode(), PATHS[call_type],
+                                key_id=key_id)
     await gateway.exchange.close()
     removed = gateway.removed("request")
     assert set(PRIVATE) <= set(removed)
@@ -121,6 +124,13 @@ async def through_request(hook, data: dict, call_type="acompletion") -> None:
 
 def run(hook, data, call_type="acompletion"):
     asyncio.run(through_request(hook, data, call_type))
+    return data
+
+
+def run_as(hook, who, data, call_type="acompletion"):
+    """The same with a key: of LiteLLM's record of it the gateway gives the processor its
+    SHA-256, and no more."""
+    asyncio.run(through_request(hook, data, call_type, getattr(who, "api_key", None)))
     return data
 
 
@@ -217,14 +227,15 @@ def turn(hook, first, *names, history=(), **more):
     return asyncio.run(go())
 
 
-cases.run, cases.rounds, cases.turn = run, rounds, turn
+cases.run, cases.run_as, cases.rounds, cases.turn = run, run_as, rounds, turn
 
-# The same cases, not copies of them: they call `run`, `rounds` or `turn` of their module.
+# The same cases, not copies of them: they call `run`, `run_as`, `rounds` or `turn` of their
+# module.
 memory, live, learner = cases.memory, cases.live, cases.learner
-guarded, changing = cases.guarded, cases.changing
+guarded, changing, modules = cases.guarded, cases.changing, cases.modules
 for _name, _case in list(vars(cases).items()):
     if _name.startswith("test_") and inspect.isfunction(_case) \
-            and {"run", "rounds", "turn"} & set(_case.__code__.co_names):
+            and {"run", "run_as", "rounds", "turn"} & set(_case.__code__.co_names):
         globals()[_name] = _case
 del _case
 
@@ -234,6 +245,8 @@ def test_the_cases_of_the_hook_run_here():
     assert sum(1 for name in globals() if name.startswith("test_a")) > 10
     assert "test_a_call_that_leaves_the_house_is_made_again_without_the_memory" in globals()
     assert "test_a_stream_gives_no_piece_of_the_first_call" in globals()
+    assert "test_only_a_key_papaia_ctl_made_for_a_module_counts" in globals()
+    assert "test_the_lower_of_the_route_and_the_named_class_counts" in globals()
 
 
 # ── The request ──────────────────────────────────────────────────────────
@@ -618,13 +631,13 @@ def reply(document, status=200):
     return status, "application/json", json.dumps(document).encode()
 
 
-def asked_again(routed, headers, first, stream=False, **more):
+def asked_again(routed, headers, first, stream=False, key_id=None, **more):
     gateway = exchange_of(routed.hook)
     body = chat_body(tools=[cases.tool("web_search")], stream=stream,
                      metadata={"tag": "of the caller"}, **more)
 
     async def go():
-        await gateway.request(headers, body)
+        await gateway.request(headers, body, key_id=key_id)
         raw = events(*first) if stream else json.dumps(first).encode()
         kind = "text/event-stream" if stream else "application/json"
         try:
@@ -701,6 +714,90 @@ def test_a_second_stream_that_is_no_answer_makes_no_call(routed, second):
     except ex.Abort:
         return
     assert b"web_search" not in given
+
+
+# ── A module without a person ────────────────────────────────────────────
+
+
+COMPANY_HEADERS = [("x-papaia-memory", "company"), ("x-papaia-data-class", "internal")]
+
+
+@pytest.fixture
+def of_a_module(routed, tmp_path):
+    """`routed` with a key papaia-ctl made for a module and the key of its second call."""
+    (tmp_path / "modules.json").write_text(json.dumps({
+        "format": "papaia.memory-modules/1",
+        "modules": {cases.digest(cases.FLOW_KEY): "papaia-flow"}}))
+    (tmp_path / "again-module-papaia-flow-key").write_text("sk-again-flow\n")
+    return routed
+
+
+def test_the_second_call_of_a_module_has_a_key_of_its_own(of_a_module):
+    of_a_module.handler.answers = [reply(message("nothing to look up")), reply(message("done"))]
+    given = asked_again(of_a_module, COMPANY_HEADERS, message(**called("web_search")),
+                        key_id=cases.FLOW_KEY, response_format={"type": "json_object"})
+    [clean, whole] = of_a_module.handler.seen
+    for _, sent, body in (clean, whole):
+        assert sent["authorization"] == "Bearer sk-again-flow"
+        assert sent["x-papaia-data-class"] == "internal"
+        assert not set(PRIVATE) & set(sent)
+        assert body["response_format"] == {"type": "json_object"}
+    # Nobody is there to be asked: the answer without calls never held the entries.
+    assert whole[2]["tool_choice"] == "none" and "tell the person" not in json.dumps(whole[2])
+    assert json.loads(given) == message("done")
+
+
+def test_without_that_key_a_module_gets_no_call(of_a_module, tmp_path):
+    (tmp_path / "again-module-papaia-flow-key").unlink()
+    given = asked_again(of_a_module, COMPANY_HEADERS, message(**called("web_search")),
+                        key_id=cases.FLOW_KEY)
+    assert b"web_search" not in given and of_a_module.handler.seen == []
+
+
+@pytest.mark.parametrize("key_id", [None, "", "a" * 64, "sk-flow"])
+def test_a_key_the_gateway_does_not_name_is_no_module(guarded, tmp_path, key_id):
+    """Nor does a header that claims to name it."""
+    (tmp_path / "modules.json").write_text(json.dumps({
+        "format": "papaia.memory-modules/1",
+        "modules": {cases.digest(cases.FLOW_KEY): "papaia-flow"}}))
+    headers = [*COMPANY_HEADERS, ("x-papaia-key-id", cases.FLOW_KEY),
+               ("papaia_key_id", cases.FLOW_KEY)]
+    body = chat_body()
+    out = asyncio.run(exchange_of(guarded).request(headers, body, key_id=key_id))
+    assert json.loads(out) == json.loads(body)
+
+
+@pytest.mark.parametrize(("content", "size"), [
+    ('{"format": "papaia.model-context/1", "context": {"local": 8192}}', 6144),
+    (None, None), ('{"format": "x", "context": {"local": 8192}}', None),
+    ('{"format": "papaia.model-context/1", "context": {}}', None),
+    ('{"format": "papaia.model-context/1", "context": {"local": "8192"}}', None),
+    ('{"format": "papaia.model-context/1", "context": []}', None), ("{", None), ("[]", None),
+])
+def test_the_context_file_says_how_much_memory_a_model_takes(memory, tmp_path, content, size):
+    if content is not None:
+        (tmp_path / "model-context.json").write_text(content)
+    no_failover(tmp_path)
+    hooks = hooks_of(memory)
+    memory._router = adapter.Router("http://m", memory._key_file, hooks.MODULES)
+    rooms = []
+
+    async def ask(token, route_class, room=None):
+        rooms.append(room)
+        return "[MEMORY]\n- (person) X\n[/MEMORY]"
+
+    memory._ask = ask
+    asyncio.run(exchange_of(memory).request(chat_headers(), chat_body()))
+    assert rooms == [size]
+
+
+@pytest.mark.parametrize("path", [
+    "/v1/chat/completions?model=other", "/v1/chat/completions?api_base=x",
+])
+def test_a_query_that_names_a_way_gets_no_memory(memory, path):
+    body = chat_body()
+    assert asyncio.run(exchange_of(memory).request(chat_headers(), body, path)) == body
+    assert memory.asked == []
 
 
 # ── The failover targets ─────────────────────────────────────────────────
