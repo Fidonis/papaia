@@ -83,6 +83,7 @@ from . import (
     librechat_history,
     localai_native,
     migrations,
+    model_names,
     model_routes,
     module_actions,
     module_offer,
@@ -1097,10 +1098,12 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
     """`papaia-ctl catalog render`: write platform/services.json from the declarations
     of the installed add-ons and the active core profiles (groups.json is written by
     `realm sync`, which reads the groups from the identity provider) and
-    platform/presets.json from the workplace presets (lib/work_presets.py)."""
+    platform/presets.json from the workplace presets (lib/work_presets.py), and
+    platform/model-names.json with the models behind the aliases (lib/model_names.py)."""
     config_dir = Path(args.config_dir)
     try:
         written = catalog.render(config_dir, Path(args.repo_root))
+        model_names.render(config_dir)
         left_out = work_presets.render(config_dir, Path(args.repo_root))
     except catalog.CatalogError as exc:
         print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
