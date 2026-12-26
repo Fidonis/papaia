@@ -80,13 +80,19 @@ model server is easy to guess and a plain hash would confirm a guess. The key be
 configuration directory and so to its backup. With a new key every digest changes, and the
 digests of two installations cannot be compared.
 
+A key file that cannot be used (damaged, unreadable) stops neither a render nor a start: the
+names are written without `target`, so that what answers is not known to a module, and the
+render warns with the path. The file is not replaced. Restore it from the backup, which
+brings the former digests back, or delete it for a new key.
+
 From papaia-work 0.6.0 on the workplace shows these names (`WORK_MODEL_NAMES_FILE`), notices
 that another embedding model stands behind `papaia-embed`, and knows which models see
-pictures. The file follows the rendered configuration. What the Admin UI or a running gateway
-changes is not in it, and neither is a model server that answers with another model under the
-same name, such as a LocalAI model whose description points to other weights. Requests,
-settings and the audit go on naming the alias. Every change of the file is one
-`catalog.model_names_write` row of the audit.
+pictures. It compares the names and not `target`: a change between two models the file leaves
+out, or lists with an empty `models`, it does not notice. The file follows the rendered
+configuration. What the Admin UI or a running gateway changes is not in it, and neither is a
+model server that answers with another model under the same name, such as a LocalAI model
+whose description points to other weights. Requests, settings and the audit go on naming the
+alias. Every change of the file is one `catalog.model_names_write` row of the audit.
 
 ## Default model
 

@@ -62,8 +62,10 @@ oder eines, das ein Platzhaltereintrag bedient), liest die Person den Alias. Die
 nennt je Alias unter `target` einen Fingerabdruck dessen, was hinter ihm antwortet: Er ändert
 sich mit dem Modell oder der Adresse und bleibt über Neustarts gleich. Gebildet wird er mit
 einem Schlüssel der Installation (`$PAPAIA_CONFIG_DIR/security/model-names-hmac.key`, Teil
-der Sicherung); Adressen und Schlüssel stehen nicht in der Datei
-([Names persons read](../../model-gateway.md#names-persons-read)).
+der Sicherung); Adressen und Schlüssel stehen nicht in der Datei. Ist die Schlüsseldatei
+unbrauchbar, fehlt `target`, das Rendern warnt mit ihrem Pfad, und der Start läuft weiter:
+Stellen Sie die Datei aus der Sicherung wieder her oder löschen Sie sie für einen neuen
+Schlüssel ([Names persons read](../../model-gateway.md#names-persons-read)).
 
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der

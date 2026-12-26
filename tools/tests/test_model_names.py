@@ -3,6 +3,7 @@ the workplace shows to persons, and the digest of what answers behind each alias
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
@@ -265,16 +266,75 @@ def test_the_key_of_the_digests_is_made_once_and_kept(tmp_path):
     assert _written(config_dir)["models"]["papaia-chat"]["target"] != target
 
 
-@pytest.mark.parametrize("content", ["", "short\n", "z" * 64])
-def test_a_damaged_key_is_an_error_and_is_not_replaced(tmp_path, content):
+@pytest.mark.parametrize("content", [b"", b"short\n", b"z" * 64, b"\xff\xfe"])
+def test_a_damaged_key_leaves_the_digests_out_and_is_not_replaced(tmp_path, caplog, content):
     config_dir = _gateway_install(tmp_path)
     path = config_dir / "security" / "model-names-hmac.key"
     path.parent.mkdir()
-    path.write_text(content, encoding="ascii")
-    with pytest.raises(catalog.CatalogError, match="not a key"):
-        model_names.render(config_dir)
-    assert path.read_text(encoding="ascii") == content
-    assert not (config_dir / "platform" / "model-names.json").exists()
+    path.write_bytes(content)
+    assert model_names.render(config_dir) is True
+    entry = _written(config_dir)["models"]["papaia-chat"]
+    assert set(entry) == {"models", "vision"}
+    assert path.read_bytes() == content
+    assert str(path) in caplog.text and "delete it for a new key" in caplog.text
+
+    path.unlink()
+    assert model_names.render(config_dir) is True
+    assert len(_written(config_dir)["models"]["papaia-chat"]["target"]) == 64
+
+
+def test_a_key_that_cannot_be_read_leaves_the_digests_out(tmp_path, caplog):
+    config_dir = _gateway_install(tmp_path)
+    path = config_dir / "security" / "model-names-hmac.key"
+    path.mkdir(parents=True)
+    assert model_names.render(config_dir) is True
+    assert "target" not in _written(config_dir)["models"]["papaia-chat"]
+    assert "cannot be used" in caplog.text
+
+
+def test_a_key_that_could_not_be_made_leaves_nothing_behind(tmp_path, monkeypatch):
+    config_dir = _gateway_install(tmp_path)
+    folder = config_dir / "security"
+
+    def full(_fd):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(model_names.os, "fsync", full)
+        assert model_names._digest_key(config_dir) is None
+    assert list(folder.iterdir()) == []
+    model_names.render(config_dir)
+    assert len(_written(config_dir)["models"]["papaia-chat"]["target"]) == 64
+
+
+def test_a_key_that_is_there_is_never_replaced(tmp_path):
+    # Two first renders at once: the second one must not take the first one's key away.
+    path = tmp_path / "model-names-hmac.key"
+    model_names._make_key(path)
+    first = path.read_bytes()
+    model_names._make_key(path)
+    assert path.read_bytes() == first
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_the_key_is_made_without_hard_links_too(tmp_path, monkeypatch):
+    def refused(_source, _target):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    config_dir = _gateway_install(tmp_path)
+    with monkeypatch.context() as patched:
+        patched.setattr(model_names.os, "link", refused)
+        assert model_names._digest_key(config_dir) is not None
+    assert [p.name for p in (config_dir / "security").iterdir()] == ["model-names-hmac.key"]
+
+
+def test_a_damaged_key_stops_no_render(repo_root, config_dir):
+    # `start` ends where a render fails; a file of names for persons is no reason for that.
+    _install(repo_root, config_dir, _model("one"), PAPAIA_DEFAULT_MODEL="one")
+    render_core.render(config_dir, repo_root)
+    (config_dir / "security" / "model-names-hmac.key").write_text("", encoding="ascii")
+    render_core.render(config_dir, repo_root)
+    assert "target" not in _written(config_dir)["models"]["papaia-chat"]
 
 
 def test_the_file_follows_the_gateway(tmp_path):

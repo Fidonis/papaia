@@ -293,5 +293,7 @@ entries:
       that a module can notice another model or endpoint under the same alias. The first
       render makes its key, $PAPAIA_CONFIG_DIR/security/model-names-hmac.key, which the
       backup of the configuration directory carries; with another key every digest changes.
+      A key file that cannot be used stops no start: the digests are then left out, and the
+      render names the file in a warning.
       Where the requests of an alias can reach a model the model list of the gateway does
       not hold, the alias is left out of the file and persons read the alias.

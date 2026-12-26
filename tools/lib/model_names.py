@@ -21,7 +21,9 @@ declares `model_info.supports_vision`.
 model or another endpoint also where the names stay the same: provider, model, address and
 order of the same deployments (_answers), those of the alias's own told apart from the rest.
 It is an HMAC-SHA256 under a key of the installation (KEY_FILE), since the addresses of
-model servers are easy to guess from a plain hash.
+model servers are easy to guess from a plain hash. Where that key cannot be used, the
+entries have no `target`: what answers is then not known to a module, and nothing else
+stops.
 
 An alias for which the configuration does not say what answers is left out: a request can
 reach a model the model list does not hold, or a deployment with no model, a wildcard or an
@@ -33,18 +35,21 @@ class of a route comes from the catalog alone.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
+import tempfile
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 
 from . import catalog, common, model_routes
+
+logger = logging.getLogger(__name__)
 
 NAMES_FILE = "model-names.json"
 FORMAT = "papaia.model-names/1"
@@ -111,11 +116,11 @@ def _digest(key: bytes, own: list[str], reached: list[str]) -> str:
     return hmac.new(key, text.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def collect(config: object, key: Callable[[], bytes]) -> dict[str, dict]:
+def collect(config: object, key: Callable[[], bytes | None]) -> dict[str, dict]:
     """Alias -> the models that can answer it, whether they all see pictures and the digest
-    under `key` of what answers, from a rendered configuration. An alias for which the
-    configuration does not say what answers is left out. ModelRoutesError for routing
-    settings that cannot be read."""
+    under `key` of what answers, from a rendered configuration; without a key, no digest.
+    An alias for which the configuration does not say what answers is left out.
+    ModelRoutesError for routing settings that cannot be read."""
     models = config.get("model_list") if isinstance(config, dict) else None
     grouped: dict[str, list[dict]] = {}
     for entry in models if isinstance(models, list) else []:
@@ -145,31 +150,55 @@ def collect(config: object, key: Callable[[], bytes]) -> dict[str, dict]:
             "vision": all(
                 isinstance(info, dict) and info.get("supports_vision") is True for info in infos
             ),
-            "target": _digest(key(), [_answers(entry) for entry in own], answering),
         }
+        secret = key()
+        if secret is not None:
+            found[alias]["target"] = _digest(secret, [_answers(e) for e in own], answering)
     return found
 
 
-def _digest_key(config_dir: Path) -> bytes:
-    """The key of KEY_FILE, made once (mode 0600) and kept. CatalogError for a file that
-    cannot be read or holds something else: a silent new key would change every digest."""
+def _make_key(path: Path) -> None:
+    """A new key as `path`, unless one is there by now. It is written in full beside the name
+    first, so an interrupted run leaves no half-made key, and then linked to it, so of two
+    runs at once the key of the first one stays."""
+    fd, made = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)  # mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(secrets.token_hex(32) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.link(made, path)
+        except FileExistsError:
+            pass
+        except OSError:  # a file system without hard links
+            os.replace(made, path)
+    finally:
+        Path(made).unlink(missing_ok=True)
+
+
+def _digest_key(config_dir: Path) -> bytes | None:
+    """The key of KEY_FILE, made on first use (mode 0600) and kept. None, with a warning, for
+    a file that cannot be used: the names are then written without digests, since no start
+    depends on them. Such a file is not replaced: restored, it brings the digests back."""
     path = config_dir / KEY_FILE
     try:
         common.ensure_owned_dir(path.parent)
-        with contextlib.suppress(FileExistsError):
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="ascii") as fh:
-                fh.write(secrets.token_hex(32) + "\n")
+        if not os.path.lexists(path):
+            _make_key(path)
         common.restrict(path, 0o600)  # a root run hands it to the owner of its folder
         text = path.read_text(encoding="ascii")
     except (OSError, UnicodeDecodeError) as exc:
-        raise catalog.CatalogError(f"model names: {path} cannot be used: {exc}") from None
-    if not _KEY_TEXT.fullmatch(text):
-        raise catalog.CatalogError(
-            f"model names: {path} is not a key papaia-ctl made; restore it from the backup, "
-            "or delete it for a new one (every digest then changes)"
-        )
-    return bytes.fromhex(text.strip())
+        problem = f"cannot be used ({exc})"
+    else:
+        if _KEY_TEXT.fullmatch(text):
+            return bytes.fromhex(text.strip())
+        problem = "is not a key papaia-ctl made"
+    logger.warning(
+        "model names: %s %s; the names are written without digests. Restore the file from "
+        "the backup, or delete it for a new key (every digest then changes).", path, problem,
+    )
+    return None
 
 
 def render(config_dir: Path) -> bool:
