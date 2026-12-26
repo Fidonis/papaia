@@ -458,9 +458,14 @@ While a step is due, or the journal cannot be used, `start` does not create
 `papaia-work-bff` and `work-web`, reports the workplace as not started and exits 3; the rest
 of the core starts. Causes: a replay that failed, a backup target that is not mounted, a
 journal file that is gone although `epoch` records entries (restore it from the mirror or
-the local copy, or record the loss with `papaia-ctl erasure-journal accept-loss
---module=papaia-work --confirm`), and a `lifecycle` profile switched off while a step is due.
-`person export` and `person erase` report the workplace as failed in that state.
+the local copy, or record the loss with `papaia-ctl stop --profiles=lifecycle,work` and then
+`papaia-ctl erasure-journal accept-loss --module=papaia-work --confirm`), and a `lifecycle`
+profile switched off while a step is due. `person export` and `person erase` report the
+workplace as failed in that state.
+
+The core start gate counts the entries of this journal in `epoch` and never waits for them.
+After a returned VM or volume snapshot the workplace answers 503 while its database is behind
+the journal; `papaia-ctl recover-snapshot` applies it.
 
 A `rollback` to a release without this journal brings back what was deleted or erased there
 since the restore point; `rollback` says so before it asks for the confirmation.
