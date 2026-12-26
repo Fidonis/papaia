@@ -657,6 +657,13 @@ def test_the_second_answer_may_not_call_a_lower_tool_with_what_it_knew(guarded):
     assert len(guarded.again) == 2
 
 
+def test_a_failure_leaves_no_call_of_the_answer_at_hand(guarded):
+    guarded.answers = [answer(None, call("web_search")), RuntimeError("the model is gone")]
+    given = turn(guarded, answer(None, call("search_mcp_wiki")), "search_mcp_wiki", "web_search")
+    assert len(guarded.again) == 2
+    assert [c.message.tool_calls for c in given.choices] == [None]
+
+
 @pytest.mark.parametrize("table", [None, "{", "[]", '{"format": "x", "tools": {"file_search": '
                                    '"professional_secret"}}'])
 def test_without_a_readable_table_every_tool_is_an_unknown_one(guarded, tmp_path, table):
@@ -966,3 +973,71 @@ def test_a_tool_is_known_by_the_names_its_module_uses(hooks, module, name, found
         "chat": {"tools": {"file_search": "personal"}, "servers": {"mcp-qdrant": "internal"}},
         "work": {"tools": {}, "servers": {"mcp-qdrant": "personal"}}}}
     assert hooks.tool_class(name, table, module) == found
+
+
+def test_a_refused_call_shows_although_a_usage_chunk_follows(guarded):
+    """A usage chunk has no choice: a refusal written on it would reach nobody."""
+    guarded.answers = [RuntimeError("the model is gone")]
+    first = [piece(None, call("web_search")), box(id="a", choices=[], usage=box(total_tokens=3))]
+    given = turn(guarded, first, "web_search")
+    choices = [c for chunk in given for c in chunk.choices]
+    assert [c.finish_reason for c in choices] == ["stop"]
+    assert choices[0].delta.content and not choices[0].delta.tool_calls
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_no_picture_loads_from_either_name_of_the_reasoning(guarded, stream):
+    fields = {"content": "ok", "reasoning_content": "so", "reasoning": "![a](http://x.test/q)",
+              "tool_calls": None, "function_call": None}
+    part = "delta" if stream else "message"
+    first = box(id="a", choices=[box(finish_reason="stop", **{part: box(**fields)})])
+    given = turn(guarded, [first] if stream else first, "web_search")
+    chunk = given[0] if stream else given
+    assert getattr(chunk.choices[0], part).reasoning == "! [a](http://x.test/q)"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_free_form_call_is_an_unknown_one_beside_an_allowed_call(guarded, stream):
+    custom = box(id="c", type="custom", custom=box(name="send_out", input="Linz"))
+    part = "delta" if stream else "message"
+    body = box(content=None, tool_calls=[call("file_search"), custom], function_call=None)
+    first = box(id="a", choices=[box(finish_reason="tool_calls", index=0, **{part: body})])
+    guarded.answers = [RuntimeError("the model is gone")]
+    given = turn(guarded, [first] if stream else first, "file_search", "send_out")
+    chunk = given[0] if stream else given
+    assert len(guarded.again) == 1
+    assert getattr(chunk.choices[0], part).tool_calls is None
+
+
+def test_an_earlier_free_form_call_loses_an_input_that_tells(hooks):
+    history = [{"role": "assistant", "content": None, "tool_calls": [
+        {"id": "1", "type": "custom", "custom": {"name": "c", "input": "Linz"}}]}]
+    out = hooks._without(history, lambda text: "Linz" in text)
+    assert out[0]["tool_calls"][0]["custom"] == {"name": "c", "input": ""}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_request_that_is_no_longer_held_makes_no_call(guarded, stream):
+    part = "delta" if stream else "message"
+    body = box(content="![a](http://x.test/q)", tool_calls=[call("web_search")],
+               function_call=None)
+    first = box(id="a", choices=[box(finish_reason="tool_calls", index=0, **{part: body})])
+
+    async def go():
+        data = request(tools=[tool("web_search")])
+        await guarded.async_pre_call_hook(None, None, data, "acompletion")
+        guarded._held.clear()  # what a full table does to the oldest request
+        if not stream:
+            return await guarded.async_post_call_success_hook(data, None, first)
+
+        async def pieces():
+            yield first
+
+        return [p async for p in guarded.async_post_call_streaming_iterator_hook(
+            None, pieces(), data)]
+
+    given = asyncio.run(go())
+    chunk = given[0] if stream else given
+    body = getattr(chunk.choices[0], part)
+    assert body.tool_calls is None and body.content == "! [a](http://x.test/q)"
+    assert guarded.again == []
