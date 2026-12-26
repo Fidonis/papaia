@@ -97,7 +97,7 @@ opens it (off until `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` is set, refused under 
 see [Keycloak admin console window](../../../README.md#keycloak-admin-console-window)).
 
 > Read the current password with:
-> `grep KC_ADMIN_PASSWORD "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2`
+> `grep '^KC_ADMIN_PASSWORD=' "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2-`
 
 ### Pre-configured Realm: `papaia`
 

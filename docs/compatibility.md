@@ -263,8 +263,8 @@ Any change to the file after signing, even one digest, fails the check. The
 command exits 0 when the file can be trusted and 2 otherwise; `--json` prints
 a summary. `openssl` must be installed (it is already required by `setup`).
 
-The release key is not pinned yet; until `compat/release-key.pub` is added,
-pass `--key` or `--fingerprint` with a key obtained out of band.
+`suite verify` is part of the checkout it verifies. To check a fresh download without running
+anything from it, see [Check the download](../README.md#check-the-download).
 
 ### Images: checked against the bill of materials before they start
 
@@ -375,6 +375,10 @@ release (and a hotfix) is not cut until all of the following hold:
    `python -m lib.knowledge_map_env generate`), and removed from the list; then
    `tools/check-image-pins check --mode=release` passes with the list empty.
    Release mode fails while the list has an entry.
+9. The tagged tree differs from the commit the bill of materials names for
+   `papaia` in Markdown files and `compat/suite-*` only. The download check of
+   the README compares the files against that commit and tells the operator not
+   to install on any other difference.
 
 Without 1 to 3 every operator would need `--insecure-images`.
 
