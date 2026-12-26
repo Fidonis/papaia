@@ -58,6 +58,23 @@ geben (`WORK_EXTRA_MODELS`). Ab papaia-work 0.6.0 zeigt er statt des Alias den N
 Modells, das dahinter steht; der Core schreibt ihn in
 `$PAPAIA_CONFIG_DIR/platform/model-names.json`.
 
+Mit dem Profil `rag` zeigt die Startseite des Arbeitsplatzes das Widget „Meine Dokumente“, die
+Zahl der eigenen Dokumente in der Wissensbasis (höchstens 1000), nur Personen mit der Rolle
+`rag-user` („Wissensbasis nutzen“). Der Realm-Abgleich legt sie an, solange das Profil an ist;
+Sie weisen sie zu wie `work-user`. Wird das Profil wieder abgeschaltet, bleibt die Rolle
+im Realm stehen (nur ohne Wirkung); löschen Sie sie dort, wenn sie nicht mehr gebraucht wird. Sie steuert nur die Anzeige, der Suchserver prüft jeden
+Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem getauschten Token
+der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
+mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Die eigene Sammlung einer
+Person trägt die Datenklasse `personal`, der Aufruf braucht deshalb die Routenklasse im Header
+`X-Papaia-Route-Class`. Der Arbeitsplatz schickt ihn bei Widgets noch nicht mit: Bis dahin
+zeigt das Widget 0, solange eine Person keine Dokumente hat, und danach seinen Fehlerzustand.
+Außerdem lehnt der Arbeitsplatz Antworten über 256 KiB ab (Vorgabe), was die Liste bei einigen
+hundert Dokumenten erreicht. Solange das Profil
+`knowledge-map` an ist oder ein Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
+Studio vor 0.3.0), lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
+[docs/rag.md](../../rag.md#start-page-widget).
+
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
 Person (Kopplung `papaia-work` -> `papaia-prefs`). Zum Lesen genügt die Wirkung `r`; die
@@ -884,7 +901,8 @@ Docker darf sie nicht anlegen. Das Gateway liefert die Zeilen als Audit-Quelle `
 in die Quarantäne; eine Markerzeile übernimmt ihre `source_seq`, und
 `papaia-ctl doctor audit_outbox` warnt. Ein Format, das `papaia-audit` noch nicht kennt, ein
 laufendes Upgrade, drei Quarantänen innerhalb einer Stunde und eine volle Quarantäne halten
-die Zeilen stattdessen an. Bis 1.11 schrieb das Gateway für einen Schlüssel ohne Alias Zeilen
+die Zeilen stattdessen an. Sie warten auch, wenn `papaia-audit` unter ihrer Nummer schon ein
+anderes Ereignis gespeichert hat ([§S-11](stoerungen.md#s-11-audit-zeilen-einer-quelle-werden-abgelehnt)). Bis 1.11 schrieb das Gateway für einen Schlüssel ohne Alias Zeilen
 ohne Akteur, die `papaia-audit` ablehnt; nach dem Upgrade auf 1.12.0 kommen sie alle in die
 Quarantäne, als Altzeilen markiert und ohne für die drei je Stunde zu zählen, und die
 Zeilen dahinter folgen. `papaia-ctl audit quarantine --source=litellm` zeigt die Einträge;

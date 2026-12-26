@@ -4811,6 +4811,16 @@ def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
         return 2
 
 
+def cmd_audit_continue(args: argparse.Namespace) -> int:
+    """`audit continue`: store the rows of a source whose numbering started over."""
+    try:
+        argv, stdin = audit.continue_command(args.source, args.at, args.reason)
+        return audit.run_in_service(Path(args.config_dir), argv, stdin)
+    except audit.AuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
 def cmd_audit_idmap(args: argparse.Namespace) -> int:
     """`audit idmap`: one person, one direction, with a confirmed person filter. The token
     of the auditor comes from PAPAIA_AUDIT_TOKEN, never from the command line."""
@@ -5845,6 +5855,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_project.add_argument("--name", required=True)
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
 
+    p_late_joins = sub.add_parser("addon-late-joins")
+    p_late_joins.add_argument("--name", required=True)
+    p_late_joins.set_defaults(func=cli_addon.cmd_addon_late_joins)
+
     p_addon_override_files = sub.add_parser("addon-override-files")
     p_addon_override_files.add_argument("--name", required=True)
     # For a verb that starts containers: leave out the join of a network an add-on offers
@@ -6185,6 +6199,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_siem_skip.add_argument("--reason", default="")
     p_audit_siem_skip.add_argument("--target", default=None)
     p_audit_siem_skip.set_defaults(func=cmd_audit_siem_skip)
+    p_audit_continue = sub.add_parser("audit-continue")
+    p_audit_continue.add_argument("--source", required=True)
+    p_audit_continue.add_argument("--at", default="")
+    p_audit_continue.add_argument("--reason", default="")
+    p_audit_continue.set_defaults(func=cmd_audit_continue)
     p_audit_deliver = sub.add_parser("audit-deliver")
     p_audit_deliver.add_argument("--wait", type=float, default=0.0)
     p_audit_deliver.add_argument("--quiet", action="store_true")

@@ -11,10 +11,13 @@ nothing. Two sources tell the membership:
 - for Mein Bereich the claim `memory_groups` of the token made for this service alone.
 
 What cannot be read is no membership: then a person has no team entries, and keeps her own.
+Gathering has to know more than that. "No team" there means that she shares none with the
+others who said the same, so `known_paths` and `known_of` say None where nobody can tell.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import threading
@@ -80,6 +83,14 @@ class Groups:
     def all(self) -> list[Team]:
         return sorted((t for t in self._load().values() if t), key=lambda t: t.path)
 
+    def known_of(self, paths: Iterable[Any]) -> list[Team] | None:
+        """As `of`, or None where the list cannot be read or lacks one of the groups."""
+        listed, known = list(paths), self._load()
+        if self._stamp is None or len(listed) > MAX_GROUPS \
+                or any(not isinstance(p, str) or p not in known for p in listed):
+            return None
+        return self.of(listed)
+
     def of(self, paths: Iterable[Any]) -> list[Team]:
         """The teams behind group paths, with every group above them, outermost first."""
         known, found = self._load(), {}
@@ -106,23 +117,30 @@ class Membership:
         self._lock = threading.Lock()
 
     def paths(self, sub: str, digest: bytes, token: str, *, expired: bool) -> tuple[str, ...]:
+        return self.known_paths(sub, digest, token, expired=expired) or ()
+
+    def known_paths(self, sub: str, digest: bytes, token: str, *,
+                    expired: bool) -> tuple[str, ...] | None:
+        """Her group paths, empty when the realm names none, None when it did not say."""
         key, now = (sub, digest), self._clock()
         with self._lock:
             known = self._known.get(key)
         if known and now - known[0] < (GRACE_SECONDS if expired else CACHE_SECONDS):
             return known[1]
         if expired:
-            return ()
+            return None
         try:
             answer = self._ask(token)
-            groups = answer.get(CLAIM, []) if answer.get("sub") == sub else []
-            paths = tuple(p for p in groups if isinstance(p, str)) \
-                if isinstance(groups, list) else ()
-        except (OSError, ValueError, AttributeError):
+            # A realm that leaves the claim out says that she is in no group.
+            groups = answer.get(CLAIM, []) if answer.get("sub") == sub else None
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            groups = None
+        if not isinstance(groups, list):
             # Refused or unreachable: no team now, and no answer is remembered.
             with self._lock:
                 self._known.pop(key, None)
-            return ()
+            return None
+        paths = tuple(p for p in groups if isinstance(p, str))
         with self._lock:
             self._known[key] = (now, paths)
             self._known.move_to_end(key)

@@ -179,6 +179,12 @@ def test_the_rag_hint_leaves_the_embedding_step_out_once_it_is_registered(tmp_pa
     assert "2. Manage connections" in out
 
 
+def test_the_rag_hint_names_the_role_of_the_start_page_widget(tmp_path, capsys):
+    _litellm_lists(tmp_path, "nomic-embed-text")
+    reporting.print_rag_next_steps(tmp_path, _rag_tree())
+    assert "the realm role 'rag-user'" in capsys.readouterr().out
+
+
 def test_the_rag_hint_follows_the_configured_embedding_model(tmp_path, capsys):
     _litellm_lists(tmp_path, "nomic-embed-text")
     reporting.print_rag_next_steps(tmp_path, _rag_tree("bge-m3"))
@@ -324,6 +330,16 @@ def test_external_oidc_checklist_lists_the_workplace_client_while_the_profile_is
     assert "'work-user'" in out and "'work-admin'" in out and "'papaia-work-me'" in out
     steps = out.split("Replace REPLACE_WITH_VALID_SECRET in:", 1)[1]
     assert "infra/work/.env" in steps and "WORK_OIDC_CLIENT_SECRET" in steps
+
+
+def test_external_oidc_checklist_lists_the_rag_roles_while_the_profile_is_on(config_dir, capsys):
+    reporting.print_external_oidc_checklist(
+        config_dir, _external_tree("oauth2-proxy,librechat,litellm,egress,audit,rag,work")
+    )
+
+    out = capsys.readouterr().out
+    assert "RAG system (profile rag)" in out
+    assert "'qdrant-ingest-operator'" in out and "'rag-user'" in out
 
 
 def test_external_oidc_checklist_leaves_the_workplace_out_while_the_profile_is_off(

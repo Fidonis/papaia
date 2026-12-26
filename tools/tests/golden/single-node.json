@@ -2,7 +2,7 @@
   "connect": {
     "backup_manifest": "a2435abc738f23f238990a111dc8a859185a09e28b05429f4c6c125377db6e0d",
     "compose": {
-      "config": "67a9e62eea608b0ba94dce0f9e86ee4ce5c6b09cfbf10dbd36bfdd5935f74304",
+      "config": "61fda9a6935c57f869ae5ebd3931f0146a53e6144d4b54d7d27d067c84e1bdc7",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.papaia.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.papaia.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://litellm.papaia.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.papaia.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.papaia.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=false\nMANAGER_STICKY=false\nRAG_STICKY=false\nVOICE_STICKY=false\nKNOWLEDGE_MAP_STICKY=false\nMEMORY_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=true\nVOICE_VARIANT_STICKY=\nSMTP_STICKY=false\nSMTP_HOST_STICKY=\nSMTP_PORT_STICKY=\nSMTP_SECURITY_STICKY=\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=\nSMTP_FROM_NAME_STICKY=\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.papaia.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=false\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,me,work,connect,nginx\nPLATFORM_VERSION=1.15.0\nCONFIG_SEEDED=true\n",
@@ -51,7 +51,7 @@
       "infra/egress/egress.json": "735c50c7b395e4892d3e9a113ad18e0a795b9a3f7493cdd20b6e362b2c4e537a",
       "infra/keycloak/.env": "52daca1dae9e732a25fb02fbbb5f892b7d126401885748e782204f232c7929c4",
       "infra/keycloak/keycloak.conf": "1300ad21f5372d2450106049fdf51ac302eae201e433a9380fe2af640c11333e",
-      "infra/keycloak/realm-import/papaia-realm.json": "de5636e867953414265466598f46cc8f4fe3c2c3e4876a23a46418f2fd1f5ec2",
+      "infra/keycloak/realm-import/papaia-realm.json": "f28ff956554113e2c6f1cd61ec13d1918d9a7e67ca2a40c16701de26222f33af",
       "infra/keycloak/themes/papaia/login/messages/messages_de.properties": "cb63c6ad67e618ad90d9a5ea4eaf85c50f7ce15e5156babd503073f353ca276c",
       "infra/keycloak/themes/papaia/login/messages/messages_en.properties": "8a01fcf77be0708134c2c138e04bac3b184e4142d9067bb1d20e7716392de29f",
       "infra/keycloak/themes/papaia/login/resources/css/papaia-login.css": "c99bc4a1b2671afcfd712a4c996e7652eb5e2e88911e9d6b67a59bf2d6b71963",
@@ -99,7 +99,7 @@
   "default": {
     "backup_manifest": "a2435abc738f23f238990a111dc8a859185a09e28b05429f4c6c125377db6e0d",
     "compose": {
-      "config": "5604774c105bdcf4c8d182ba6d625c157d9b8a69e6498990dc20ecf0e21c4063",
+      "config": "31e915e1b27b65763e57ffaf92625401982b6374c8de0d62914a1d09076bbc8f",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.papaia.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.papaia.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://litellm.papaia.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.papaia.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.papaia.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=false\nMANAGER_STICKY=false\nRAG_STICKY=false\nVOICE_STICKY=false\nKNOWLEDGE_MAP_STICKY=false\nMEMORY_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=\nSMTP_STICKY=false\nSMTP_HOST_STICKY=\nSMTP_PORT_STICKY=\nSMTP_SECURITY_STICKY=\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=\nSMTP_FROM_NAME_STICKY=\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.papaia.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=false\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,me,work,nginx\nPLATFORM_VERSION=1.15.0\nCONFIG_SEEDED=true\n",
@@ -146,7 +146,7 @@
       "infra/egress/egress.json": "735c50c7b395e4892d3e9a113ad18e0a795b9a3f7493cdd20b6e362b2c4e537a",
       "infra/keycloak/.env": "52daca1dae9e732a25fb02fbbb5f892b7d126401885748e782204f232c7929c4",
       "infra/keycloak/keycloak.conf": "1300ad21f5372d2450106049fdf51ac302eae201e433a9380fe2af640c11333e",
-      "infra/keycloak/realm-import/papaia-realm.json": "de5636e867953414265466598f46cc8f4fe3c2c3e4876a23a46418f2fd1f5ec2",
+      "infra/keycloak/realm-import/papaia-realm.json": "f28ff956554113e2c6f1cd61ec13d1918d9a7e67ca2a40c16701de26222f33af",
       "infra/keycloak/themes/papaia/login/messages/messages_de.properties": "cb63c6ad67e618ad90d9a5ea4eaf85c50f7ce15e5156babd503073f353ca276c",
       "infra/keycloak/themes/papaia/login/messages/messages_en.properties": "8a01fcf77be0708134c2c138e04bac3b184e4142d9067bb1d20e7716392de29f",
       "infra/keycloak/themes/papaia/login/resources/css/papaia-login.css": "c99bc4a1b2671afcfd712a4c996e7652eb5e2e88911e9d6b67a59bf2d6b71963",
@@ -193,7 +193,7 @@
   "external-oidc": {
     "backup_manifest": "a2435abc738f23f238990a111dc8a859185a09e28b05429f4c6c125377db6e0d",
     "compose": {
-      "config": "1ee34d9caf57c2d6b79e67e0cffa6df398b3bb98a92581c594590b42145fbb36",
+      "config": "6c0e00afff979685e936e310dc6916cc27f9fdcb1f98d075377cf92178c2332d",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://papaia.example.org:8000\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://papaia.example.org:8080\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://papaia.example.org:8200\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://papaia.example.org:8120\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://papaia.example.org:6333\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=false\nMANAGER_STICKY=false\nRAG_STICKY=false\nVOICE_STICKY=false\nKNOWLEDGE_MAP_STICKY=false\nMEMORY_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=\nSMTP_STICKY=false\nSMTP_HOST_STICKY=\nSMTP_PORT_STICKY=\nSMTP_SECURITY_STICKY=\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=\nSMTP_FROM_NAME_STICKY=\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=external_oidc\nREVERSE_PROXY_PROVIDER_STICKY=external_proxy\nNPM_ADMIN_HOST_STICKY=https://papaia.example.org:8100\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=true\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=false\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=oauth2-proxy,librechat,litellm,egress,audit,me,work\nPLATFORM_VERSION=1.15.0\nCONFIG_SEEDED=true\n",
@@ -240,7 +240,7 @@
       "infra/egress/egress.json": "735c50c7b395e4892d3e9a113ad18e0a795b9a3f7493cdd20b6e362b2c4e537a",
       "infra/keycloak/.env": "71b45567ed3b1e420f44798f1f12027b3d1acbb77c156cf8990755e1b7be7571",
       "infra/keycloak/keycloak.conf": "1300ad21f5372d2450106049fdf51ac302eae201e433a9380fe2af640c11333e",
-      "infra/keycloak/realm-import/papaia-realm.json": "aa04d315bccd5a6e3085b6153b32c720ec635fb2b5e23492fe34c7c490e89898",
+      "infra/keycloak/realm-import/papaia-realm.json": "04f1779e2695d4beb6d8babec5fbb651c459ab1f9f1c9b26c2f69262c9f0b927",
       "infra/keycloak/themes/papaia/login/messages/messages_de.properties": "cb63c6ad67e618ad90d9a5ea4eaf85c50f7ce15e5156babd503073f353ca276c",
       "infra/keycloak/themes/papaia/login/messages/messages_en.properties": "8a01fcf77be0708134c2c138e04bac3b184e4142d9067bb1d20e7716392de29f",
       "infra/keycloak/themes/papaia/login/resources/css/papaia-login.css": "c99bc4a1b2671afcfd712a4c996e7652eb5e2e88911e9d6b67a59bf2d6b71963",
@@ -287,7 +287,7 @@
   "full": {
     "backup_manifest": "a2435abc738f23f238990a111dc8a859185a09e28b05429f4c6c125377db6e0d",
     "compose": {
-      "config": "f9f313a57e8c9d139e648527f5970129d264538816bc705cd81e8e59bfda3362",
+      "config": "e0f4ee5b39cb1a91f97f377d66c202edf9b49fcb24c21143185196af44627393",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://llm.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=true\nMANAGER_STICKY=true\nRAG_STICKY=true\nVOICE_STICKY=true\nKNOWLEDGE_MAP_STICKY=false\nMEMORY_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=cpu\nSMTP_STICKY=true\nSMTP_HOST_STICKY=smtp.example.org\nSMTP_PORT_STICKY=587\nSMTP_SECURITY_STICKY=starttls\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=noreply@example.org\nSMTP_FROM_NAME_STICKY=papAIa\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=true\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,web-search,me,work,web-search-mcp,librechat-websearch,localai,manager,rag,voice,smtp,nginx\nPLATFORM_VERSION=1.15.0\nCONFIG_SEEDED=true\n",
@@ -336,7 +336,7 @@
       "infra/egress/egress.json": "78456bd9406540b9350cb13eb0a38578aa2e037c03c9e61ebbdaa9ca68e258f2",
       "infra/keycloak/.env": "52daca1dae9e732a25fb02fbbb5f892b7d126401885748e782204f232c7929c4",
       "infra/keycloak/keycloak.conf": "1300ad21f5372d2450106049fdf51ac302eae201e433a9380fe2af640c11333e",
-      "infra/keycloak/realm-import/papaia-realm.json": "bf5b1528a0f54998bd1bdd40e67f2754237374f562a910798334dac688fb42f9",
+      "infra/keycloak/realm-import/papaia-realm.json": "fb97e3479684e259c8257948f372d0bf6622e471c829e12efa06efd952515c4b",
       "infra/keycloak/themes/papaia/login/messages/messages_de.properties": "cb63c6ad67e618ad90d9a5ea4eaf85c50f7ce15e5156babd503073f353ca276c",
       "infra/keycloak/themes/papaia/login/messages/messages_en.properties": "8a01fcf77be0708134c2c138e04bac3b184e4142d9067bb1d20e7716392de29f",
       "infra/keycloak/themes/papaia/login/resources/css/papaia-login.css": "c99bc4a1b2671afcfd712a4c996e7652eb5e2e88911e9d6b67a59bf2d6b71963",
@@ -370,7 +370,7 @@
       "personal-settings/registry.yaml": "8fea6a4f21ea36a39dadd85d173a5e4b96cbc7f8890b61ebfb3260706000a08e",
       "platform/groups.json": "f07dc3a83627aade434350e2a7e6b36bcf01c4ac694780e6c2e32ba4d4e67874",
       "platform/model-names.json": "ebd7019cf4ded0f607ee6365a0fc45cb891b897c8283a17f2cf26bd1a9cc04ee",
-      "platform/services.json": "b1e1e74ce1df658071136bf6d5a257028b7de8f7c4e08a77f54488791024a11c",
+      "platform/services.json": "f5b57c89ca3516f78f2e809722cc5c1c803d036ea35d800ef53339e6a59242fc",
       "secrets/paperless-gate/proxy/nginx.conf": "a9cc3c142044f8a6f3e45052791d4a34d0f96fa1dc5d166707eeb8edbbbf70f1",
       "secrets/paperless-gate/proxy/secret": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "security/addon-azp/mcp-qdrant-ingest/azp-allowlist.json": "4334953f2cfbda273bbfd98ec5bdd76553eb8859b379bb23fae85a3bc4e97002",

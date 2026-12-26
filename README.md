@@ -1948,6 +1948,7 @@ catalog"), which modules read within 60 s:
 | `approvals.four_eyes` | `on`: an approval in Studio, Data, Flow or the core needs a second person (role "Bestätigung" is enough), and the submitter cannot approve. `off`: the submitter may approve; the module marks the audit row `selbstfreigabe`. | `off`; always `on` in security profile `kritis` |
 | `chat.default_tools` | The tools every new chat in LibreChat starts with: a comma-separated list of `webSearch`, `fileSearch`, `executeCode`, `memory` and `artifacts`, or `none` (see [render](#configuration--render-lifecycle)) | `webSearch,fileSearch`; web search only while its profile is on, and not in security profile `kritis` |
 | `memory.company`, `memory.teams`, `memory.personal`, `memory.learning` | `on` or `off`: the levels of the [memory](docs/memory.md) and whether it learns from conversations; counts at the next request | `on`, learning `off` |
+| `memory.modules`, `memory.modules_off` | whether modules may ask for the entries of the company for [requests without a person](docs/memory.md#requests-without-a-person) (`on` or `off`), and the modules that may not (names separated by commas, or `none`); counts at the next request | `on`, `none` |
 | `chat.default_mcp_servers` | The MCP servers every new chat starts with: a comma-separated list of servers the rendered `librechat.yaml` defines (`settings show --json` lists them with their data class), or `none`; each only for the models whose route may receive what the server returns | none |
 | `work.web_search_default` | `on` or `off`: whether web search is on in a new conversation of the workplace; `off` keeps it off, with `on` the workplace administrator's choice for the server decides ([docs/web-search.md](docs/web-search.md)) | follows the security profile: `standard` on, `kritis` off |
 
@@ -4383,7 +4384,8 @@ deactivate the add-on first (`papaia-ctl addon stop <name> --clean-up`, then `ad
 With the bundled Keycloak, `start` also creates what the module needs in an existing realm: the
 resource-server clients `mcp-qdrant` and `mcp-qdrant-ingest` (no login flows), the audience
 mappers on the `librechat` client, and the realm roles `qdrant-admin` and `qdrant-ingest-operator`
-(both are part of `papaia-admin`). A client that already exists is left as it is; the
+(both are part of `papaia-admin`), plus the realm role `rag-user`, which is part of no
+composite. A client that already exists is left as it is; the
 `qdrant-ingest-ui` client of an older install is no longer used and can be deleted. With an
 external OIDC provider, create the same objects there yourself.
 
@@ -4398,7 +4400,10 @@ external OIDC provider, create the same objects there yourself.
    rendered LiteLLM configuration already lists the model.
 2. Give the people who run ingestion through the MCP tools the `qdrant-ingest-operator` realm
    role. Without it the ingester's MCP tools reject them. `qdrant-admin` is a break-glass role
-   for the MCP server's access rules; both are included in `papaia-admin`.
+   for the MCP server's access rules; both are included in `papaia-admin`. Give `rag-user` to
+   the people whose workplace start page shows the number of their own documents (widget
+   *My documents*, [docs/rag.md](docs/rag.md#start-page-widget)); it decides only what the start
+   page shows, the search server still checks every call.
 3. Open [papaia-manager](#papaia-manager) and its *RAG* menu (administrators only). It creates the
    connection `default` to the integrated Qdrant itself, and it is where collections and their
    access roles, the embedding of files and the ingest jobs, their runs and the credentials of

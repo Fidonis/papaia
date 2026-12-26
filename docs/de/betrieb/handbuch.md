@@ -16,7 +16,7 @@ Handbuch steht kurz `papaia-ctl …`.
 | [Netz](netz.md) | Kommunikationsmatrix (eingehend, zwischen den Docker-Netzen, ausgehend), Ausgangsliste, Freigaben für die Firewall |
 | [Module](module.md) | Abhängigkeitsmatrix Modul × Modul, Module nachrüsten und entfernen |
 | [Neustart und Dauerlauf](neustart-und-dauerlauf.md) | Verhalten bei Neustart des Hosts, von Docker und einzelner Container; was im Dauerbetrieb wächst |
-| [Störungsleitfaden](stoerungen.md) | Abschnitte S-1 bis S-10 und Diagnose, auf die `papaia-ctl doctor` verweist |
+| [Störungsleitfaden](stoerungen.md) | Abschnitte S-1 bis S-11 und Diagnose, auf die `papaia-ctl doctor` verweist |
 | [Sicherung](sicherung.md) | Sicherung durch den Hypervisor, Kopien außer Haus |
 | [Wiederherstellung](../wiederherstellung.md) | Wiederherstellung aus einer Sicherung, nach Verlust des Hosts, zurückgesetzter Server, Rückweg nach einem Upgrade |
 | [Auskunft und Löschung](auskunft-und-loeschung.md) | Betroffenenanfrage in sechs Schritten, auch ohne aktives Konto |

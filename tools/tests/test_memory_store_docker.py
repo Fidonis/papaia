@@ -294,7 +294,7 @@ def test_the_limit_holds_under_parallel_writes(db):
 
 def test_the_characters_are_limited_too(db):
     db.sql("memory_person", "INSERT INTO memory.entry (sub, kind, text, origin) SELECT "
-           f"'{ANNA}', 'fact', repeat('x', 500), 'manual' FROM generate_series(1, 12)", ANNA)
+           f"'{ANNA}', 'fact', repeat('x', 500), 'manual' FROM generate_series(1, 20)", ANNA)
     db.refused("memory_person", "INSERT INTO memory.entry (sub, kind, text, origin) "
                f"VALUES ('{ANNA}', 'fact', 'y', 'manual')", "PM001", ANNA)
 
@@ -345,6 +345,26 @@ def test_a_person_reads_the_company_and_her_teams_and_no_other(db):
         "Of None"]
     for teams in ("t", "t1x", "%", "T1", " t1", "{t1}"):
         assert db.sql("memory_person", read, ANNA, teams=teams) == ["Of None"]
+
+
+def test_a_module_sees_the_company_and_no_other_row(db):
+    db.sql("memory_editor", _shared(1, "Of the company"), CARLA, scopes="*")
+    db.sql("memory_editor", _shared(1, "Of t1", team="t1", entry=ENTRY.replace("1", "2")), CARLA,
+           scopes="t1")
+    module = "SET LOCAL ROLE memory_module; "
+    # Also in a transaction that still names a person and her teams.
+    for more in ((), (ANNA,)):
+        assert db.sql("memory_person", module + "SELECT text FROM memory.shared_entry",
+                      *more) == ["Of the company"]
+        for table in ("entry", "person_setting", "suggestion", "team_editor", "request",
+                      "erasure", "audit_outbox"):
+            db.refused("memory_person", f"{module}SELECT count(*) FROM memory.{table}", "42501",
+                       *more)
+        db.refused("memory_person", module + "SELECT author FROM memory.shared_version", "42501",
+                   *more)
+        db.refused("memory_person", module + "DELETE FROM memory.shared_version", "42501", *more)
+    for role in ("memory_editor", "memory_audit", "memory_lifecycle"):
+        db.refused(role, module + "SELECT 1", "42501")
 
 
 def test_a_person_neither_writes_shared_entries_nor_sees_who_wrote_them(db):
@@ -431,8 +451,8 @@ def test_a_team_has_a_limit_of_its_own(db):
     many = ("INSERT INTO memory.shared_version (entry_id, version, team, kind, text, author) "
             "SELECT gen_random_uuid(), 1, {team}, 'rule', repeat('x', 500), 'carla-0003' "
             "FROM generate_series(1, {n})")
-    db.sql("memory_editor", many.format(team="'t1'", n=6), CARLA, scopes="t1")
+    db.sql("memory_editor", many.format(team="'t1'", n=20), CARLA, scopes="t1")
     db.refused("memory_editor", many.format(team="'t1'", n=1), "PM001", CARLA, scopes="t1")
-    db.sql("memory_editor", many.format(team="'t2'", n=6), CARLA, scopes="t2")
-    db.sql("memory_editor", many.format(team="NULL", n=12), CARLA, scopes="*")
+    db.sql("memory_editor", many.format(team="'t2'", n=20), CARLA, scopes="t2")
+    db.sql("memory_editor", many.format(team="NULL", n=60), CARLA, scopes="*")
     db.refused("memory_editor", many.format(team="NULL", n=1), "PM001", CARLA, scopes="*")

@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -219,7 +220,8 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     (st.config / ".env").write_text(f"PAPAIA_BACKUP_DIR={st.backup}\n", encoding="utf-8")
     audit.ensure_heads_folder(st.config)
     clients = st.config / "infra" / "audit" / "clients"
-    for source in ("papaia-flow", "papaia-data", "papaia-me"):
+    for source in ("papaia-flow", "papaia-data", "papaia-me", "papaia-studio", "papaia-assist",
+                   "papaia-connect"):  # fmt: skip
         audit.issue_source_certificate(st.config, source)
     # papaia-me's certificate is from the right CA but no longer listed (a revoked or
     # replaced certificate); the foreign one is from another installation's CA.
@@ -232,7 +234,10 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     for name, directory in (
         ("flow", clients / "papaia-flow"),
         ("data", clients / "papaia-data"),
+        ("studio", clients / "papaia-studio"),
+        ("assist", clients / "papaia-assist"),
         ("me", clients / "papaia-me"),
+        ("connect", clients / "papaia-connect"),
         ("foreign", st.foreign / "infra" / "audit" / "clients" / "papaia-flow"),
     ):
         shutil.copytree(directory, st.certs / name)
@@ -450,6 +455,125 @@ def test_service_credentials_cannot_change_or_remove_rows(stack: Stack):
     assert "cannot be changed or removed" in owner.stderr
 
 
+def _studio(source_seq: int, correlation_id: str | None = None) -> str:
+    return _event(source_seq, writer="papaia-studio/api",
+                  correlation_id=correlation_id or f"studio-{source_seq}")
+
+
+def _continue(stack: Stack, source: str, at: int) -> subprocess.CompletedProcess:
+    request = {"source": source, "source_seq": at,
+               "reason": "Add-on installed again with an empty database"}  # fmt: skip
+    return stack.service("source-continue", stdin=json.dumps(request))
+
+
+def _refused(stack: Stack) -> list[tuple[str, int]]:
+    report = json.loads(stack.service("siem-status", check=True).stdout)
+    return [(s["source"], s["source_seq"]) for s in report.get("refused_sources", [])]
+
+
+CONFLICT = {"status": 422, "body": {"error_code": "audit.source_seq_conflict"}}
+
+
+def _seqs(result: dict[str, Any]) -> list[tuple[int, int]]:
+    assert result["status"] == 200, result
+    return [(row["source_seq"], row["seq"]) for row in result["body"]["acknowledged"]]
+
+
+def test_a_source_that_started_over_is_refused_until_an_operator_continues_it(stack: Stack):
+    (first,) = stack.deliver(("studio", _batch(_studio(1), _studio(2), _studio(3))))
+    assert _seqs(first) == [(1, 1), (2, 2), (3, 3)]
+    early = _continue(stack, "papaia-studio", 1)
+    assert early.returncode == 2 and "no refused row" in early.stderr
+
+    # Installed again: the same numbers, other events. The stored event is still a repeat.
+    refused, repeat = stack.deliver(
+        ("studio", _batch(_studio(1, "new-1"), _studio(2, "new-2"))),
+        ("studio", _batch(_studio(2))),
+    )
+    assert refused == CONFLICT
+    assert _seqs(repeat) == [(2, 2)]
+    assert _refused(stack) == [("papaia-studio", 1)]
+    direct = stack.psql("ingest", (
+        "SELECT audit.source_continue('papaia-studio', 1, 'a reason of enough characters',"
+        " 'c-1', 7)"
+    ))
+    assert direct.returncode != 0 and "permission denied" in direct.stderr
+    # Only the number doctor names.
+    assert _continue(stack, "papaia-studio", 2).returncode == 2
+
+    done = _continue(stack, "papaia-studio", 1)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["continued_at_source_seq"] == 1
+    assert _refused(stack) == []
+    again = _continue(stack, "papaia-studio", 1)
+    assert again.returncode == 2 and "no refused row" in again.stderr
+
+    retried, old, gap = stack.deliver(
+        ("studio", _batch(_studio(1, "new-1"), _studio(2, "new-2"))),
+        ("studio", _batch(_studio(2))),
+        ("studio", _batch(_studio(9))),
+    )
+    assert _seqs(retried) == [(1, 4), (2, 5)]
+    assert _seqs(old) == [(2, 2)]
+    assert gap["body"] == {"error_code": "audit.source_seq_gap"}
+    # A gap is not continued.
+    assert _continue(stack, "papaia-studio", 9).returncode == 2
+
+    # Installed a third time: below the numbering that started again, so no gap either.
+    (third,) = stack.deliver(("studio", _batch(_studio(1, "third-1"))))
+    assert third == CONFLICT
+    assert _continue(stack, "papaia-studio", 1).returncode == 0
+    (stored,) = stack.deliver(("studio", _batch(_studio(1, "third-1"))))
+    assert _seqs(stored) == [(1, 6)]
+
+    # The first installation is back with what follows its own numbering: no gap, so that
+    # it can be continued as well.
+    (back,) = stack.deliver(("studio", _batch(_studio(4))))
+    assert back == CONFLICT
+    assert _continue(stack, "papaia-studio", 4).returncode == 0
+    (stored,) = stack.deliver(("studio", _batch(_studio(4))))
+    assert _seqs(stored) == [(4, 7)]
+
+    verified = stack.service("verify", "--source", "papaia-studio")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    recorded = stack.psql("read", (
+        "SELECT count(*) FROM audit.event WHERE source = 'papaia-audit' AND body ->>"
+        " 'operation' = 'audit_source.continue' AND body -> 'object_ref' ->> 'id' ="
+        " 'papaia-studio@1'"
+    ))
+    assert recorded.stdout.split()[2] == "2"
+    kept = stack.psql("owner", "UPDATE audit.numbering SET reason = repeat('x', 30)")
+    assert "cannot be changed or removed" in kept.stderr
+
+
+def test_a_removed_number_is_a_repeat_only_for_an_event_old_enough(stack: Stack):
+    def assist(source_seq: int, time: str = "2025-01-10T08:00:00.000Z") -> str:
+        return _event(source_seq, writer="papaia-assist/api", time=time)
+
+    (first,) = stack.deliver(("assist", _batch(assist(1), assist(2))))
+    assert _seqs(first) == [(1, 1), (2, 2)]
+    run = stack.service("retention")
+    assert run.returncode == 0, run.stderr
+    left = stack.psql("read", "SELECT count(*) FROM audit.event WHERE source = 'papaia-assist'")
+    assert left.stdout.split()[2] == "0"
+
+    repeat, fresh = stack.deliver(
+        ("assist", _batch(assist(2))),
+        ("assist", _batch(assist(1, time="2026-11-21T08:00:00.000Z"))),
+    )
+    assert _seqs(repeat) == [(2, 2)]
+    assert fresh == CONFLICT
+
+    assert _continue(stack, "papaia-assist", 1).returncode == 0
+    (stored,) = stack.deliver(
+        ("assist", _batch(assist(1, time="2026-11-21T08:00:00.000Z"),
+                          assist(2, time="2026-11-21T08:00:00.000Z"))),
+    )  # fmt: skip
+    assert _seqs(stored) == [(1, 3), (2, 4)]
+    verified = stack.service("verify", "--source", "papaia-assist")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
 def test_the_verification_job_finds_a_tampered_row_and_a_cut_chain(stack: Stack):
     clean = stack.service("verify", "--json")
     assert clean.returncode == 0, clean.stderr
@@ -498,3 +622,126 @@ def test_the_verification_job_finds_a_tampered_row_and_a_cut_chain(stack: Stack)
     rejected = stack.service("verify", "--against", "-", stdin=forged)
     assert rejected.returncode != 0
     assert "not signed by this installation" in rejected.stderr
+
+
+def test_a_restored_source_behind_its_last_number_can_be_continued_back(stack: Stack):
+    """The first installation stored 1 to 17, a second one took over, then the database of
+    the first one is restored with its counter at 11."""
+
+    def connect(source_seq: int, tag: str = "a") -> str:
+        return _event(source_seq, writer="papaia-connect/api",
+                      correlation_id=f"{tag}-{source_seq}")  # fmt: skip
+
+    def send(*events: str) -> dict[str, Any]:
+        (result,) = stack.deliver(("connect", _batch(*events)))
+        return result
+
+    assert _seqs(send(*(connect(n) for n in range(1, 18))))[-1] == (17, 17)
+    assert send(connect(1, "b")) == CONFLICT
+    assert _continue(stack, "papaia-connect", 1).returncode == 0
+    assert _seqs(send(*(connect(n, "b") for n in range(1, 8))))[-1] == (7, 24)
+
+    assert _seqs(send(connect(11))) == [(11, 11)]
+    # One more than any numbering held is a gap; the number after its own last one is not.
+    assert send(connect(19, "restored"))["body"] == {"error_code": "audit.source_seq_gap"}
+    assert send(connect(12, "restored")) == CONFLICT
+    assert _refused(stack) == [("papaia-connect", 12)]
+    assert _continue(stack, "papaia-connect", 12).returncode == 0
+    assert _seqs(send(connect(12, "restored"))) == [(12, 25)]
+
+    # A second sender under the same name, while the first one goes on: the refusal stays
+    # in the store, and it is reported again as soon as the held sender tries again.
+    assert send(connect(12, "other")) == CONFLICT
+    assert _seqs(send(connect(13, "restored"))) == [(13, 26)]
+    assert _refused(stack) == []
+    assert _continue(stack, "papaia-connect", 12).returncode == 2
+    assert send(connect(12, "other")) == CONFLICT
+    assert _seqs(send(connect(14, "restored"))) == [(14, 27)]
+    assert _refused(stack) == [("papaia-connect", 12)]
+    removed = stack.psql("owner", "DELETE FROM audit.source_refusal")
+    assert "cannot be changed or removed" in removed.stderr
+    denied = stack.psql("ingest", "UPDATE audit.source_refusal SET cleared_at = now()")
+    assert "permission denied" in denied.stderr
+
+    # An old refusal is neither reported nor continued.
+    aged = stack.psql("owner", (
+        "UPDATE audit.source_refusal SET refused_at = refused_at - interval '8 days',"
+        " cleared_at = cleared_at - interval '8 days' WHERE source = 'papaia-connect'"
+    ))
+    assert aged.returncode == 0, aged.stderr
+    assert _refused(stack) == []
+    assert _continue(stack, "papaia-connect", 12).returncode == 2
+
+    verified = stack.service("verify", "--source", "papaia-connect")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+# Runs next to an empty database: first the store of release 1.15.0 (every schema file of
+# this image but the numbering one, which that release did not have) with rows in it, then
+# the whole schema step on it. argv: the events before and after.
+_UPGRADE = r"""
+import json, sys
+from pathlib import Path
+from papaia_audit import __main__ as m, core
+
+check = core.SubmissionCheck()
+
+
+def send(events):
+    answers = []
+    with m.connect("ingest", autocommit=True) as conn:
+        for event in events:
+            line = check.check(event.encode(), "papaia-flow")[1].decode()
+            try:
+                answers.append(m.PgStore(conn).append("papaia-flow", line))
+            except core.Refused as refused:
+                answers.append(refused.code)
+    return answers
+
+
+before, after = json.loads(sys.argv[1])
+nothing = Path("/tmp/nothing.sql")
+nothing.write_text("SELECT 1")
+numbering, m.SCHEMA_NUMBERING_SQL = m.SCHEMA_NUMBERING_SQL, nothing
+assert m.schema() == 0
+stored = send(before)
+m.SCHEMA_NUMBERING_SQL = numbering
+assert m.schema() == 0
+print("RESULT " + json.dumps([stored, send(after)]))
+sys.exit(m.main(["verify"]))
+"""
+
+
+def test_the_schema_step_adds_the_numbering_to_a_store_with_rows(stack: Stack, tmp_path):
+    database = f"{PROJECT}-upgrade-db"
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    for role in ("owner", "ingest", "read", "retention", "hold"):
+        (secrets / f"audit_db_{role}_password").write_text(f"test-{role}", encoding="utf-8")
+    image = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["papaia-audit-db"]
+    _run("docker", "run", "-d", "--name", database, "--network", "none",
+         "-e", "POSTGRES_DB=audit", "-e", "POSTGRES_USER=audit_owner",
+         "-e", "POSTGRES_PASSWORD=test-owner", image["image"])  # fmt: skip
+    try:
+        for _ in range(60):
+            ready = _run("docker", "exec", database, "pg_isready", "-h", "127.0.0.1",
+                         "-U", "audit_owner", "-d", "audit", check=False)  # fmt: skip
+            if ready.returncode == 0:
+                break
+            time.sleep(1)
+        assert ready.returncode == 0, ready.stdout + ready.stderr
+        before = [_event(1), _event(2), _event(3)]
+        after = [_event(2), _event(2, correlation_id="other"), _event(4)]
+        result = _run("docker", "run", "--rm", "--network", f"container:{database}",
+                      "--user", f"{os.getuid()}:{os.getgid()}",
+                      "-e", "PAPAIA_AUDIT_DB_HOST=127.0.0.1",
+                      "-v", f"{secrets}:/run/secrets:ro", "--entrypoint", "python3", IMAGE,
+                      "-I", "-c", _UPGRADE, json.dumps([before, after]), check=False)  # fmt: skip
+        assert result.returncode == 0, result.stdout + result.stderr
+        (line,) = [x for x in result.stdout.splitlines() if x.startswith("RESULT ")]
+        assert json.loads(line.removeprefix("RESULT ")) == [
+            [1, 2, 3],
+            [2, "audit.source_seq_conflict", 4],
+        ]
+    finally:
+        _run("docker", "rm", "-f", "-v", database, check=False)

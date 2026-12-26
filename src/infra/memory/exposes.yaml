@@ -49,20 +49,21 @@ exposes:
           title: {de: "Gedächtnis", en: "Memory"}
           purpose:
             de: >-
-              Tatsachen und Wünsche, die die Person selbst einträgt oder bestätigt, damit
-              Antworten der Modelle zu ihr und ihrer Arbeit passen; dazu ihre Schalter und ihre
-              Vorschläge für Team und Unternehmen.
+              Tatsachen und Wünsche, die die Person einträgt oder bestätigt, damit Antworten zu
+              ihr passen; ihre Schalter und Vorschläge. Mit eingeschaltetem Sammeln auch Aussagen
+              aus ihren Gesprächen über Unternehmen und Team, höchstens 30 Tage.
             en: >-
-              Facts and wishes the person enters or confirms, so that the answers of the models
-              fit her and her work; with her switches and her suggestions for team and company.
+              Facts and wishes the person enters or confirms, so that answers fit her; her
+              switches and suggestions. With the gathering on, also statements from her
+              conversations about the company and her team, for at most 30 days.
           legal_basis:
             de: >-
-              Art. 6 Abs. 1 lit. b DSGVO als Vorlage; bei Beschäftigten prüft der Betreiber § 26
-              BDSG und die Mitbestimmung nach § 87 Abs. 1 Nr. 6 BetrVG. Verantwortlicher ist der
+              Art. 6 Abs. 1 lit. b DSGVO als Vorlage; bei Beschäftigten prüft der Betreiber die
+              Rechtsgrundlage und die Mitbestimmung nach § 87 Abs. 1 Nr. 6 BetrVG. Verantwortlicher ist der
               Betreiber; er führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
             en: >-
-              Art. 6(1)(b) GDPR as a template; for employees the operator checks § 26 BDSG and
-              the co-determination under § 87(1) no. 6 BetrVG. The operator is the controller
+              Art. 6(1)(b) GDPR as a template; for employees the operator checks the legal
+              basis and the co-determination under § 87(1) no. 6 BetrVG. The operator is the controller
               and keeps the processing in the record of Art. 30 GDPR.
           retention: {until: deleted_by_person}
           data_class: personal

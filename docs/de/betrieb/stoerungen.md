@@ -293,6 +293,38 @@ danach die Neuerteilung der Vollmachten nach
 **Eskalation.** Bei `CORE-STARTGATE-REPLAY-FAILED` gibt es keine Übersteuerung; den genannten
 Dienst lauffähig machen, sonst Archiv aus `papaia-ctl support-bundle` an den Dienstleister.
 
+## S-11 Audit-Zeilen einer Quelle werden abgelehnt
+
+**Anzeichen.** Von einem Add-on (oder von `litellm` oder `papaia-ctl`) kommen keine neuen
+Einträge mehr im Audit an, obwohl es läuft. Typisch ist das, nachdem ein Add-on samt Volumes
+entfernt und neu installiert oder nur seine Datenbank zurückgespielt wurde.
+
+**Prüfung.** `papaia-ctl doctor siem` meldet „papaia-audit lehnt die Zeilen von <Quelle> ab:
+Die Nummer <n> ist vergeben oder gehört zu einer früheren Nummerierung.“ Die Zeilen warten in
+der Warteschlange der Quelle; nichts ist gelöscht.
+
+**Behebung.** Zuerst sicherstellen, dass nur eine Installation diese Quelle verwendet: Zwei
+Installationen eines Add-ons am selben Audit-Speicher teilen sich die Nummern, dann eine davon
+entfernen. Danach:
+
+```sh
+papaia-ctl audit continue --source=<Quelle> --at=<n> --reason="<Grund, 20 bis 1000 Zeichen>"
+```
+
+`<n>` ist die Nummer aus der Meldung; mit einer anderen Nummer ändert der Befehl nichts. Er
+beginnt an dieser Nummer eine neue Nummerierung der Quelle und schreibt
+einen Audit-Eintrag; die früheren Einträge und die Prüfkette bleiben unverändert. Die Quelle
+liefert beim nächsten Versuch nach, `papaia-ctl` mit `papaia-ctl audit deliver`
+(Einzelheiten: [docs/audit.md](../../audit.md#a-source-that-started-over-audit-continue)).
+
+**Rückkehr.** `papaia-ctl doctor siem` nennt die Quelle nicht mehr.
+
+**Eskalation.** Wie oben. Wurde die Quelle weder neu installiert noch zurückgespielt, vor
+`audit continue` die Ursache klären: Die Meldung bedeutet, dass zwei verschiedene Ereignisse
+dieselbe Nummer tragen oder dass die Quelle zu einer früheren Nummerierung zurückgekehrt ist.
+Nach einem früheren `audit continue` meldet der Audit-Speicher auch eine Lücke in deren
+Nummernbereich so.
+
 ## Diagnose
 
 Meldet eine Prüfung einen Fehler, den keiner der Abschnitte erklärt, lautet der Satz „Die

@@ -79,7 +79,7 @@ services:
   # password besides the database.
   papaia-audit-schema:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-audit:1.15.0@sha256:2ede5a841961816e06ba7c9b8a382d5736926ecaa3acf1885edebdfc8e3adada
+    image: ghcr.io/fidonis/papaia-audit:1.15.0@sha256:2c6e2857215dd016d37699ab8f746285ce30e82765d8f0d26561a93749655ecc
     restart: "no"
     user: "${UID:-1000}:${GID:-1000}"
     command: ["schema"]
@@ -106,7 +106,7 @@ services:
     logging: *papaia-logging
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml).
     # Built, signed and pinned by tools/build-images.
-    image: ghcr.io/fidonis/papaia-audit:1.15.0@sha256:2ede5a841961816e06ba7c9b8a382d5736926ecaa3acf1885edebdfc8e3adada
+    image: ghcr.io/fidonis/papaia-audit:1.15.0@sha256:2c6e2857215dd016d37699ab8f746285ce30e82765d8f0d26561a93749655ecc
     restart: unless-stopped
     user: "${UID:-1000}:${GID:-1000}"
     command: ["serve"]

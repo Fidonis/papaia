@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 import yaml
 
-from lib import audit, egress, gen_override
+from lib import audit, cli, egress, gen_override
 
 REPO = Path(__file__).resolve().parents[2]
 SERVICE_DIR = REPO / "src" / "infra" / "audit"
@@ -70,6 +70,7 @@ class Store:
     def __init__(self, clock: Callable[[], datetime] = lambda: NOW) -> None:
         self.rows: dict[str, list[core.StoredRow]] = {}
         self.anchors: dict[str, tuple[int, int, bytes]] = {}  # source -> seq, source_seq, hash
+        self.removed_at: dict[str, datetime] = {}  # when retention last removed of a source
         self.holds: set[str] = set()
         self.targets: dict[str, bool] = {}
         self.cursors: dict[tuple[str, str], int] = {}
@@ -82,11 +83,9 @@ class Store:
         body = json.loads(canonical)
         rows = self.rows.setdefault(source, [])
         for row in rows:
-            if row.body["source_seq"] == body["source_seq"]:
+            if row.body == body:
                 return row.seq
         anchor = self.anchors.get(source)
-        if anchor and body["source_seq"] <= anchor[1]:
-            return anchor[0] - (anchor[1] - body["source_seq"])
         if rows:
             last_seq, last_ss, prev = rows[-1].seq, rows[-1].body["source_seq"], rows[-1].hash
         elif anchor:
@@ -94,7 +93,14 @@ class Store:
         else:
             last_seq, last_ss, prev = 0, 0, core.ZERO_HASH
         if body["source_seq"] != last_ss + 1:
-            raise core.Refused(core.GAP)
+            # A removed event cannot be compared: only one old enough to have been removed
+            # passes as a repeat.
+            if (anchor and body["source_seq"] <= anchor[1]
+                    and not any(r.body["source_seq"] == body["source_seq"] for r in rows)
+                    and body["time"] < _time(retention.cutoff(
+                        self.removed_at.get(source, self.clock()), retention.MIN_MONTHS))):
+                return anchor[0] - (anchor[1] - body["source_seq"])
+            raise core.Refused(core.CONFLICT if body["source_seq"] <= last_ss else core.GAP)
         digest = hashlib.sha256(prev + canonical.encode("utf-8")).digest()
         rows.append(core.StoredRow(last_seq + 1, prev, digest, core.derived_columns(body), body))
         return last_seq + 1
@@ -134,6 +140,7 @@ class Store:
                 assert self.cursors.get((target, source), 0) >= upto
             last = cut[-1]
             self.anchors[source] = (last.seq, last.body["source_seq"], last.hash)
+            self.removed_at[source] = self.clock()
             self.rows[source] = [r for r in rows if r.seq > upto]
             removed = len(cut)
         anchor = self.anchors.get(source)
@@ -187,6 +194,69 @@ def _fill(store: Store, times: Sequence[datetime], subs: Sequence[str] | None = 
 
 def _run(store: Store, months: int = 12, now: datetime = NOW) -> retention.RunReport:
     return retention.run(store, CHECK, months, lambda: now)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# audit continue
+# ─────────────────────────────────────────────────────────────────────────
+
+CONTINUE_REASON = "Add-on installed again with an empty database"
+
+
+def test_the_continue_request_travels_on_stdin_and_is_checked_again_in_the_service():
+    argv, stdin = audit.continue_command("papaia-connect", "12", f"  {CONTINUE_REASON}  ")
+
+    assert argv == ["source-continue"]
+    request = json.loads(stdin)
+    assert request == {"source": "papaia-connect", "source_seq": 12, "reason": CONTINUE_REASON}
+    assert retention.parse_continue(request) == ("papaia-connect", 12, CONTINUE_REASON)
+    with pytest.raises(ValueError):
+        retention.parse_continue({**request, "extra": 1})
+    with pytest.raises(ValueError):
+        retention.parse_continue({**request, "source": "Papaia Connect"})
+    for source_seq in (0, -1, True, "12", 2**63):
+        with pytest.raises(ValueError, match="source_seq"):
+            retention.parse_continue({**request, "source_seq": source_seq})
+
+
+def test_audit_continue_runs_the_request_in_the_service(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(audit, "run_in_service",
+                        lambda config, argv, stdin: calls.append((config, argv, stdin)) or 0)
+    base = ["--repo-root", str(REPO), "--config-dir", str(tmp_path), "audit-continue",
+            "--source", "papaia-connect"]
+
+    assert cli.main([*base, "--at", "12", "--reason", CONTINUE_REASON]) == 0
+    request = {"source": "papaia-connect", "source_seq": 12, "reason": CONTINUE_REASON}
+    assert calls == [(tmp_path, ["source-continue"], json.dumps(request))]
+    # Without a reason or the refused number nothing is asked of the service.
+    assert cli.main([*base, "--at", "12"]) == 2
+    assert "needs --reason" in capsys.readouterr().err
+    assert cli.main([*base, "--reason", CONTINUE_REASON]) == 2
+    assert "needs --at" in capsys.readouterr().err and len(calls) == 1
+
+
+@pytest.mark.parametrize("at", ["", "0", "-1", "1.5", "seq", "9" * 19])
+def test_continue_without_the_refused_number_is_refused(at):
+    with pytest.raises(audit.AuditError, match="--at"):
+        audit.continue_command("papaia-connect", at, CONTINUE_REASON)
+
+
+@pytest.mark.parametrize("reason", ["", "   ", "zu kurz", "x" * 1001, "y" * 30 + "\x07"])
+def test_continue_without_a_reason_is_refused(reason):
+    with pytest.raises(audit.AuditError, match="reason"):
+        audit.continue_command("papaia-connect", "1", reason)
+    with pytest.raises(ValueError, match="reason"):
+        retention.parse_continue({"source": "papaia-connect", "source_seq": 1, "reason": reason})
+
+
+def test_the_image_carries_the_numbering_schema_and_only_an_operator_role_may_continue():
+    service = REPO / "src" / "infra" / "audit"
+    sql = (service / "papaia_audit" / "schema_numbering.sql").read_text(encoding="utf-8")
+    for text in (service / "Dockerfile", REPO / "compat" / "own-images.yaml"):
+        assert "papaia_audit/schema_numbering.sql" in text.read_text(encoding="utf-8")
+    assert re.findall(r"GRANT EXECUTE ON FUNCTION audit\.source_continue\([^)]*\) TO (\w+);",
+                      sql) == ["audit_retention"]
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -405,9 +475,24 @@ def test_a_repeat_of_a_removed_event_is_acknowledged_with_its_seq():
     _fill(store, [NOW - timedelta(days=500)] * 3)
     _run(store)
 
-    _, canonical = CHECK.check(json.dumps(_event(2, NOW)).encode(), "papaia-flow")
+    _, canonical = CHECK.check(
+        json.dumps(_event(2, NOW - timedelta(days=500))).encode(), "papaia-flow")
 
     assert store.append("papaia-flow", canonical.decode()) == 2
+    assert store.rows["papaia-flow"] == []
+
+
+def test_a_recent_event_under_a_removed_number_is_not_taken_for_a_repeat():
+    # A source that started over: its first event is new, the number was removed long ago.
+    store = Store()
+    _fill(store, [NOW - timedelta(days=500)] * 3)
+    _run(store)
+
+    _, canonical = CHECK.check(json.dumps(_event(1, NOW)).encode(), "papaia-flow")
+
+    with pytest.raises(core.Refused) as refused:
+        store.append("papaia-flow", canonical.decode())
+    assert refused.value.code == core.CONFLICT
     assert store.rows["papaia-flow"] == []
 
 

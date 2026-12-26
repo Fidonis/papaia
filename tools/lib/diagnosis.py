@@ -16,6 +16,9 @@ handbook, sections S-1 to S-9):
     S-8  certificate expired                   certs
     S-9  mail server not reachable             smtp
 
+S-11 is the one for a `siem` failure because the rows of an audit source are refused for a
+number that is taken.
+
 A failing check none of them explains gets a general sentence that points at the
 diagnosis section of the guide. Nothing here probes anything: the sentences are built
 from the check results and the container states `status` already read, so they never
@@ -71,7 +74,7 @@ _PATH_MAX = 1024
 @dataclass(frozen=True)
 class Cause:
     text: str
-    section: str | None  # "S-1" ... "S-9"; None: the general diagnosis section
+    section: str | None  # "S-1" ... "S-11"; None: the general diagnosis section
 
     @property
     def reference(self) -> str:
@@ -219,6 +222,18 @@ def _model_ready(details: dict[str, Any]) -> list[Cause]:
     return [Cause(f"Das Modell {model} ist nicht geladen; Anfragen schlagen fehl.", "S-2")]
 
 
+def _siem(details: dict[str, Any]) -> list[Cause]:
+    return [
+        Cause(
+            f"papaia-audit lehnt die Zeilen von {_shown(entry.get('source', '?'))} ab: Die "
+            f"Nummer {_shown(entry.get('source_seq', '?'))} ist vergeben oder gehört zu einer "
+            "früheren Nummerierung.",
+            "S-11",
+        )
+        for entry in details.get("refused_sources") or []
+    ]
+
+
 def _halt(details: dict[str, Any]) -> list[Cause]:
     if details.get("problem"):
         return [Cause(
@@ -261,6 +276,7 @@ _BY_CHECK = {
     "model_ready": _model_ready,
     "halt": _halt,
     "realm": _realm,
+    "siem": _siem,
 }
 # Checks whose failure is a container that does not run: their sentence comes from the
 # container states, so both rows name the same cause.

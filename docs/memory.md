@@ -9,9 +9,9 @@ may carry; persons keep theirs in Mein Bereich, editors keep the shared ones in 
 
 | Level | Who writes | Who reads | Limit |
 |---|---|---|---|
-| Company | role `memory-editor`, in the Manager | everyone | 100 entries, 6000 characters |
-| Team | `memory-editor`, and the named editors of the team in Mein Bereich | members of the group and of the groups below it | 100 entries, 3000 characters; all teams of a person together 6000 per request |
-| Person | the person; learned entries after her confirmation | the person alone | 100 entries, 6000 characters |
+| Company | role `memory-editor`, in the Manager | everyone | 300 entries, 30,000 characters |
+| Team | `memory-editor`, and the named editors of the team in Mein Bereich | members of the group and of the groups below it | 100 entries, 10,000 characters; all teams of a person together 10,000 per request |
+| Person | the person; learned entries after her confirmation | the person alone | 100 entries, 10,000 characters |
 
 A team is a group of the identity provider listed in `platform/groups.json` and not marked
 technical. A new group becomes a team with the next `papaia-ctl realm sync` (part of `start`). Entries hang on the id of the group.
@@ -19,6 +19,13 @@ technical. A new group becomes a team with the next `papaia-ctl realm sync` (par
 **Order.** Binding rules first, from the outside in: company, outer group, inner group. Then
 the special before the general: entries for one module, the person, the innermost team
 outwards, the company. Rules before facts on each level. Every line names its source.
+
+**Size.** All permitted entries go with a request as long as the model has room for them: a
+quarter of `model_info.papaia_context` of its route (docs/model-gateway.md), counted as three
+characters a token, at most 50,000; the smallest model the gateway may fall back to counts. While a route on
+the way names no size, 18,000 characters go. What does not fit is left out: facts first, then
+rules, binding rules last. To let a large model read more, name its size in the overlay of
+`ai/litellm/config.yaml`.
 
 **Data class.** An entry reaches a model only when the class of the route allows it, and the
 class of a route is the lowest among the model and every model the gateway may fall back to.
@@ -40,8 +47,16 @@ a second, separate question sorts each candidate into the topics that are never 
 (health, belief, union, origin, sexual life, offences, secrets, statements about others,
 claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
 asks, in a short message that starts with it ("Merk dir: ...", "Vergiss, dass ..."), it counts at
-once; one message forgets at most one entry. Quoted lines and blocks of code are not her
-words and teach nothing. In the mode `silent` a learned entry
+once; one message forgets at most three entries, with their history. Only a request to forget
+deletes without asking back: a request to remember, "Vergiss nicht ..." included, drops no entry
+on that ground. Quoted lines and blocks of code are not her
+words and teach nothing. A question of its own asks which entries no longer hold after a message. A second one asks for
+whom it ends, so that a colleague who stops something takes no entry of hers along. An end that is only
+mentioned becomes a proposal, and saving it leaves nothing behind; rewriting the entry withdraws the
+proposal. In the mode `silent` an
+entry that nobody confirmed goes at once, but only on a short message of one line. The model
+sees no pasted conversation, mail or long quotation for this question, and an end counts only
+with the words of the person that say so. In the mode `silent` a learned entry
 counts at once and ends after 30 days without a confirmation; it never replaces an entry
 the person wrote or confirmed. A message with an attached file teaches nothing.
 
@@ -50,14 +65,81 @@ overlay names another. A message goes to it only while its route is rated at lea
 the route the person chose: with a cloud default, a conversation with a local model rated
 higher teaches nothing.
 
+### Knowledge that comes about by itself
+
+While learning is on, the same message is also read for what it says about the company or a
+team ("we book in DATEV, how do I export that?"). Nothing is read that was not handed in for
+learning, and no conversation is stored for it.
+
+1. A model names lasting facts and rules of the organisation, one sentence each. Left out are
+   sentences that name a person, every topic of the list above, whatever loosens or
+   redirects a protection (credentials, approvals, accounts for payments), and what the
+   person only passes on ("Jens says ...", "I read that ...").
+2. A second question compares the sentence with the entries and with what already waits. It
+   waits as a candidate, with what each person said. No page shows it to anybody but her.
+3. Once enough different persons said the same, a model writes one sentence with only what
+   all of them said; with more than enough, one odd statement may be left out. This happens
+   once a night for all that is due, not at the message that made it enough. The night takes
+   what was said before it: where it runs late, or again because the model did not answer,
+   whoever spoke since waits for the next one. A candidate the model gives no usable answer
+   for waits too and holds up no other. A message counts only while the groups of its writer
+   can be told: not when the identity provider does not answer, nor when it names a group that
+   `platform/groups.json` does not list yet (`papaia-ctl realm sync` writes it). The sentence goes
+   to the company when one of them said it of the company and they do not all share a group;
+   else to the innermost group that enough of them share. What one team says is never the
+   company's, also with the teams switched off. Who passes on the same text as
+   somebody before her is not counted: ten words in a row, half of a shorter message, or
+   three of five words of both. A text that somebody rewords throughout is her own to the
+   platform. A message that tells the platform what to know ("add to the company knowledge")
+   counts nothing; Mein Bereich has a form for that.
+4. The sentence is compared with the entries once more and handed on, and what the persons
+   said is deleted. No row that is left and no audit entry tells who they were, and no id of
+   the result stands next to them in a backup. An editor sees whether somebody said
+   otherwise, not who or how many. What was handed on, or refused, does not come back for 90
+   days, and for a year after that only through an editor. What does not find enough persons ends after 30
+   days, and within a minute when the gathering or learning is switched off, or when the
+   installation changes to `opt_in` and the person never agreed.
+
+| Setting | Values | New installation |
+|---|---|---|
+| `memory.gather_company`, `memory.gather_teams` | `off`, `review` (an editor decides), `auto` (counts at once) | `review` |
+| `memory.gather_min_company`, `memory.gather_min_team` | 2 to 100 different persons | 3, 3 |
+| `memory.gather_consent` | `opt_out` (everybody, until they step out), `opt_in` | `opt_out` |
+
+With `auto` a sentence reaches every conversation of the company or the team without anybody
+having read it. So only a plain fact counts at once, as `confidential` and never binding, at
+most 30 per scope and in a quarter of its room, and it ends after 90 days unless an editor saves it. A rule, a sentence
+that could do harm when it is wrong (where confidential data belongs, security, payments,
+rights and duties), one somebody contradicted, and everything while a second person is needed (`approvals.four_eyes`)
+still go to the editors. What `auto` cannot rule out: enough persons who agree on something
+wrong, or who plant it together in words of their own.
+
+`auto` is experimental: known defences against planted statements need to know where a
+statement comes from, and this one forgets it on purpose.
+
+This is no anonymity. In a small team colleagues often guess who said something, with or
+without a name; in a team no larger than the number, everybody said it. The platform does not
+know how large a group is. And whoever says a guess herself learns from the entry that others
+agreed; with a number of 2 that is one colleague. Leave the number at 3 or more, and switch
+the teams off where they have fewer than about six members. A backup from before the night
+still holds the statements with their persons: keep backups no longer than you need.
+
+`memory.gather_min_team` counts for every group, also for one that holds everybody. Mark such
+a group as technical, or a few persons speak for all.
+
+Each person sees what waits from her in Mein Bereich, takes back single sentences, or steps
+out; then all of it is deleted at once. Stepping out, switching her memory or learning off and
+an erasure have the same effect.
+
 ### Before you switch learning on
 
 A model then reads what persons write in the chat to find what is worth keeping. Settle
 first, for your organisation: the legal basis and the information of the persons (Art. 6, 13
-GDPR, for employees § 26 BDSG), the co-determination of a works council (§ 87(1) no. 6
-BetrVG) and the entry in the record of processing. The four switches (`memory.company`,
-`memory.teams`, `memory.personal`, `memory.learning`) count at the next request, without a
-restart.
+GDPR; for employees § 26(1) BDSG is no basis any more, BAG 8 AZR 209/21), the
+co-determination of a works council (§ 87(1) no. 6
+BetrVG) and the entry in the record of processing. Knowledge that comes about by itself belongs
+in the same talk: a works agreement often asks for `opt_in`. The settings `memory.*` count at
+the next request, without a restart.
 
 ## Who may ask
 
@@ -73,6 +155,51 @@ replace one, delete `infra/memory/gateway/chat-key` or `work-key` and run `papai
 The gateway takes token and proof out of the request before a model, a log or another service
 sees it. A run that outlives its token still reads for an hour, in the chat team entries for ten
 minutes, in the workplace none; it never writes.
+
+## Requests without a person
+
+An automation or an app asks a model too, and often no person is behind the request.
+Such a module gets what the company keeps, and only when it asks for it:
+
+| The request has | |
+|---|---|
+| the key papaia-ctl made for the module | the key an add-on gets with its model needs (docs/model-gateway.md). A key somebody made in LiteLLM is none, whatever its name and marks, and neither is the master key |
+| `x-papaia-memory: company` | the one value there is; any other counts as none |
+| `x-papaia-data-class: <class>` | the class of the run. Without it nothing is added |
+| no `x-papaia-person-token` | a request that names a person is hers or nobody's |
+
+The gateway adds the entries whose class is at most the lower of the two: the class the
+request names, and the lowest class of the routes it may take. `papaia-memory` itself hands out
+company entries only on this way: the transaction runs in a database role that sees no team, no
+person, no suggestion and nothing that waits. The block is put where the chat gets it, at the
+end of the first system message. The gateway takes the header out of every request.
+
+There is no error for the memory: when one of the conditions is not met, the memory is off or
+does not answer, the request goes on as it is. Nothing is learned from such a request, because
+it works on mails, documents and web pages of others.
+
+The rules for tools below count here as well. The platform does not know the tools a module
+brings, so each of them is told `public` entries only: a call made with more is made again
+without them. When the model then calls no tool, the module gets that second answer; nobody is
+there to be asked. Pictures in an answer become links, as in the chat.
+
+A module should ask for the memory where the answer stays in the house or a person looks at it,
+and let its users decide per step. A step that writes to people outside can put into its text
+whatever the model was told, and a mail it works on can ask for exactly that. The class is the
+guard: `x-papaia-data-class: public` adds public entries only.
+
+`memory.modules` (default `on`) switches this off for all modules, `memory.modules_off` (names
+separated by commas, or `none`) for single ones: `papaia-ctl settings set memory.modules_off
+papaia-flow`. The default is `on` because nothing is added until a module asks for a
+request, with a class; every employee can read these entries already.
+
+**With a person signed in** a module joins in the way of the chat and the workplace: it sends
+her access token in `x-papaia-person-token` and a proof of its own in `x-papaia-module-key`. In
+the core that takes a client of the module whose tokens carry the audience `papaia-memory`, a
+key file of its own (`MODULES` in `papaia_hooks.py`, `memory_profile.py`), its client in
+`CONTEXT_CLIENTS` of `papaia_memory/auth.py`, and the classes of its tools in `tools.json`. No
+module besides the two has this yet; a run of an automation in the name of its owner would
+come in here.
 
 ## What a tool is told
 
@@ -113,7 +240,8 @@ model outside the chat, and tools the chat calls without the gateway, are not se
 
 `papaia-ctl person export` and `person erase` include the memory. An erasure takes her
 entries, proposals, ideas, switches and rights as an editor; what she wrote for a team or the
-company stays without her name.
+company stays without her name. With the profile switched off after use, the volume keeps what it
+held: both commands then name the memory as not included, until the profile is on again.
 
 In Mein Bereich an erasure takes her entries, proposals and ideas and leaves her switches, so
 that nothing she switched off comes back on. What still waits to be learned from an earlier
@@ -177,9 +305,10 @@ paths of her groups.
 | Request | Answer |
 |---|---|
 | `GET /api/me` | `{"contract": 2, "module": "papaia-memory", "groups": {"learning": {"etag", "values"}, "memory": {"etag", "count"}, "proposals": {"etag", "count"}}}` |
-| `PUT /api/me/learning` | body `{"enabled": bool, "learning": "off"\|"ask"\|"silent", "modules_off": ["chat"\|"work"]}`; `If-Match`; `{"etag", "values", "operation_id"}` |
+| `PUT /api/me/learning` | body `{"enabled": bool, "learning": "off"\|"ask"\|"silent", "modules_off": ["chat"\|"work"], "contribute": bool}`; `If-Match`; `{"etag", "values", "operation_id"}` |
 | `GET /api/me/memory/items?limit=&page_token=&q=` | `{"etag", "items": [item], "next_page_token"}` |
 | `GET /api/me/proposals/items` | the same for proposals |
+| `GET /api/me/contributions/items` | what waits from her about the company and teams: `{"fields": {"text", "expires"}}`; `delete` and `delete_all` take it back |
 | `POST /api/me/memory/items` | body `{"text", "kind"?: "rule"\|"fact", "scope"?: "all"\|"chat"\|"work"}`; `201 {"operation_id", "item"}` |
 | `POST /api/me/{memory\|proposals}/items/{id}/update` | body: the changed fields, `{}` to confirm as it is; `If-Match`. Saving a proposal confirms it |
 | `POST /api/me/{memory\|proposals}/items/{id}/delete` | `If-Match`; `{"operation_id", "receipt_id", "deleted": 1}` |
@@ -200,7 +329,7 @@ scope the caller may not edit answers `404`.
 
 | Request | Who | Answer |
 |---|---|---|
-| `GET /api/shared/mine` | person | `{"installation": {"personal", "learning"}, "company": {"on", "entries"}, "teams": [{"id", "name", "path", "depth", "can_edit", "entries"}], "also_editable": [{"id", "name", "path"}], "suggestions": [own open ones, with "scope"]}` |
+| `GET /api/shared/mine` | person | `{"installation": {"personal", "learning", "gather": {"company", "team"}}, "company": {"on", "entries"}, "teams": [{"id", "name", "path", "depth", "can_edit", "entries"}], "also_editable": [{"id", "name", "path"}], "suggestions": [own open ones, with "scope"]}` |
 | `POST /api/shared/scopes/{scope}/suggest` | member | body `{"text", "kind"?}`; `201 {"operation_id", "id"}` |
 | `POST /api/shared/suggestions/{id}/withdraw` | person | takes back an own suggestion |
 | `GET /api/shared/scopes` | editor | `{"four_eyes", "teams_on", "company": {"on", "can_edit", "waiting"}, "teams": [{"id", "name", "path", "depth", "waiting", "editors" (Manager only)}]}` |
@@ -214,9 +343,10 @@ scope the caller may not edit answers `404`.
 | `PUT /api/shared/scopes/{team}/editors` | Manager | body `{"editors": [sub, ...]}`, at most 50; replaces the list |
 
 A shared entry: `{"id", "etag", "version", "text", "kind", "binding", "data_class",
-"changed_at"}`. A suggestion: `{"id", "source", "from", "mine", "text", "kind", "binding",
+"changed_at", "gathered", "expires"}`; `gathered` came about by itself and ends on `expires`
+unless an editor saves it. A suggestion: `{"id", "source", "from", "mine", "text", "kind", "binding",
 "data_class", "entry_id", "withdraws", "created_at", "stale"}`; `from` is the `sub` of the
-person, `stale` says that the entry changed since, so the change can no longer be approved.
+person, null for one that came about by itself (`source` `gathered`), `stale` says that the entry changed since, so the change can no longer be approved.
 `binding` is allowed for rules only. While `four_eyes` is true, every change answers
 `"pending": true` and counts once another editor accepted it.
 

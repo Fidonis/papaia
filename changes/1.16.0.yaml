@@ -55,6 +55,30 @@ entries:
       access path restricted, also where the field is left without a value on a
       declaration. After the upgrade, correct the values it names in the
       declaration or in overlay/knowledge-map/overrides.yaml.
+  - id: core.rag-group-grants
+    kind: info
+    title: Group grants on collections take effect for the workplace, Mein Bereich and the manager
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      The tokens that the workplace, Mein Bereich, the manager and Flow's engine exchange for
+      the search server of rag now name the person's groups with full paths. Grants for
+      group:/<path> and the acl_groups of documents, which had no effect there, apply after the
+      next realm sync, write and manage grants included: check the group grants before the
+      upgrade. Remove a groups mapper added by hand to the client papaia-me or papaia-work,
+      since Keycloak joins both in one claim. The chat gets no groups. See docs/rag.md.
+  - id: core.rag-start-page-widget
+    kind: info
+    title: The search server declares a start page widget and the role rag-user
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      The catalog entry qdrant.collections gets the role rag-user and the widget "Meine
+      Dokumente", and with that a new content hash: the workplace puts the search server back
+      to review until an administrator approves it again. Assign rag-user to the persons who
+      should see the widget. It shows the number of a person's documents once the workplace
+      sends their data class with the call; until then persons who have documents see its error
+      state. See docs/rag.md.
   - id: core.chat-web-rag-separation
     kind: info
     title: A new chat with the knowledge base starts without web search
@@ -182,6 +206,19 @@ entries:
       search engines. "papaia-ctl settings set work.web_search_default off" keeps web search
       off in new conversations; under security profile kritis it is off unless set. See
       docs/web-search.md.
+  - id: core.audit-source-numbering
+    kind: info
+    title: A taken audit number that holds another event is refused
+    applies_to:
+      profiles: [audit]
+    explanation: >
+      papaia-audit no longer acknowledges a source_seq it holds with another event. A source
+      whose numbering started over (an add-on installed again with an empty database, or only
+      its database restored) keeps its rows in its outbox, and `papaia-ctl doctor siem`
+      names it and the refused number. Run
+      `papaia-ctl audit continue --source=<source> --at=<number> --reason=<text>` to store
+      them. This can show up right after the upgrade for a source that lost rows before;
+      those rows are not recovered.
   - id: core.studio-exchange-groups
     kind: info
     title: Tokens exchanged for papaia Studio name the person's groups
@@ -312,3 +349,12 @@ entries:
       binds the passed test sets of a language model step to the route of its alias, features
       included, so releases with a step on papaia-chat report a changed model route after the
       upgrade and need their test sets run again.
+  - id: core.addon-late-network-join
+    kind: info
+    title: An add-on that started first is connected to the network it joins
+    explanation: >
+      An add-on that joins the network another add-on offers, and came up before it, stayed
+      outside it, for example papaia Studio and Flow after a restore. `papaia-ctl start` and
+      `restore` now recreate the affected service once both run, and `papaia-ctl doctor
+      addon_compat` names an add-on that is still outside such a network. Nothing has to be
+      done.
