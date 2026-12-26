@@ -994,3 +994,50 @@ def test_no_picture_loads_from_either_name_of_the_reasoning(guarded, stream):
     given = turn(guarded, [first] if stream else first, "web_search")
     chunk = given[0] if stream else given
     assert getattr(chunk.choices[0], part).reasoning == "! [a](http://x.test/q)"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_free_form_call_is_an_unknown_one_beside_an_allowed_call(guarded, stream):
+    custom = box(id="c", type="custom", custom=box(name="send_out", input="Linz"))
+    part = "delta" if stream else "message"
+    body = box(content=None, tool_calls=[call("file_search"), custom], function_call=None)
+    first = box(id="a", choices=[box(finish_reason="tool_calls", index=0, **{part: body})])
+    guarded.answers = [RuntimeError("the model is gone")]
+    given = turn(guarded, [first] if stream else first, "file_search", "send_out")
+    chunk = given[0] if stream else given
+    assert len(guarded.again) == 1
+    assert getattr(chunk.choices[0], part).tool_calls is None
+
+
+def test_an_earlier_free_form_call_loses_an_input_that_tells(hooks):
+    history = [{"role": "assistant", "content": None, "tool_calls": [
+        {"id": "1", "type": "custom", "custom": {"name": "c", "input": "Linz"}}]}]
+    out = hooks._without(history, lambda text: "Linz" in text)
+    assert out[0]["tool_calls"][0]["custom"] == {"name": "c", "input": ""}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_request_that_is_no_longer_held_makes_no_call(guarded, stream):
+    part = "delta" if stream else "message"
+    body = box(content="![a](http://x.test/q)", tool_calls=[call("web_search")],
+               function_call=None)
+    first = box(id="a", choices=[box(finish_reason="tool_calls", index=0, **{part: body})])
+
+    async def go():
+        data = request(tools=[tool("web_search")])
+        await guarded.async_pre_call_hook(None, None, data, "acompletion")
+        guarded._held.clear()  # what a full table does to the oldest request
+        if not stream:
+            return await guarded.async_post_call_success_hook(data, None, first)
+
+        async def pieces():
+            yield first
+
+        return [p async for p in guarded.async_post_call_streaming_iterator_hook(
+            None, pieces(), data)]
+
+    given = asyncio.run(go())
+    chunk = given[0] if stream else given
+    body = getattr(chunk.choices[0], part)
+    assert body.tool_calls is None and body.content == "! [a](http://x.test/q)"
+    assert guarded.again == []
