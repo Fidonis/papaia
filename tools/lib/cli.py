@@ -5337,6 +5337,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_names_check.add_argument("--name", required=True)
     p_names_check.set_defaults(func=cli_addon.cmd_addon_names_check)
 
+    p_account_folders = sub.add_parser("addon-account-folders")
+    p_account_folders.add_argument("--name", required=True)
+    p_account_folders.set_defaults(func=cli_addon.cmd_addon_account_folders)
+
     p_names_stage = sub.add_parser("addon-names-stage")
     p_names_stage.add_argument("--addon-path", action="append", default=None)
     p_names_stage.add_argument("--accept-names", action="append", default=None)

@@ -374,6 +374,12 @@ based on merged pull requests; this file mirrors the published releases.
   every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
   cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
   reserves; an add-on with such a need does not start and holds no module key.
+- **The first `addon start` of an add-on with service accounts succeeds.** The key folder of
+  each declared account, which a service may mount, was made by the realm sync, which runs
+  after the containers are started, so the first start failed and a second one succeeded.
+  `addon start`, `addon upgrade`, `addon rollback` and a restore that starts add-ons now
+  create a missing folder, empty, before the containers; the sync puts the key in
+  ([#995](https://github.com/Fidonis/papaia/issues/995)).
 
 ## [1.15.0] - 2026-12-24
 

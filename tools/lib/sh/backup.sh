@@ -1820,6 +1820,12 @@ _restore_restart_scoped() {
             continue
         fi
         _verify_addon_images restore "$insecure_images" "$addon_name" "$addon_path"
+        # The key folders of its service accounts, as before `addon start`: the version
+        # that starts may mount one the realm sync removed (`addon rollback --restore-data`).
+        if ! py_cli addon-account-folders --name="$addon_name"; then
+            _restore_step restart "addon:$addon_name" failed
+            continue
+        fi
         info "Starting addon $addon_name from $addon_path"
         _addon_compose_up "$addon_name" "$addon_path"
         _restore_step restart "addon:$addon_name" ok
