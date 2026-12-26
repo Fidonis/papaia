@@ -709,8 +709,16 @@ festgelegt:
 Zulässig sind nur die Kennungen der Skala: `public`, `internal`, `partner_contact`,
 `personal`, `employee`, `confidential`, `special`, `professional_secret`. Ein anderer Wert,
 auch in anderer Schreibweise oder leer, lässt `papaia-ctl start` mit dem Alias und dem Wert
-abbrechen. Ein extern gehostetes Testmodell erhält nie mehr als `internal`. Ein Wert aus
-einem Add-on wird nicht übernommen und gemeldet.
+abbrechen. Ein in der Admin-Oberfläche von LiteLLM angelegtes Modell sieht der Render nicht.
+Soll ein Schlüssel es aufrufen dürfen, nennen Sie seine Klasse in der Root-`.env`, höchstens
+`internal`: `PAPAIA_MODEL_DATABASE_ROUTES=mein-modell=internal`. Eine von Hand in
+`model-routes.json` ergänzte Zeile geht mit dem nächsten `start` verloren. Fallbacks und
+Gruppen der gerenderten Konfiguration zählen mit: Ein genanntes Modell erhält nie mehr als eine
+Route, bei der seine Anfragen landen können, und ein Alias, der auf ein genanntes Modell
+ausweicht, nie mehr als dessen Klasse. Die Klasse, die der Chat dem Suchserver von `rag` nennt,
+zählt jedes genannte Modell mit, auch wenn der Chat es nicht anbietet: Mit `public` durchsucht
+der Chat nur noch öffentliche Sammlungen. Ein extern gehostetes Testmodell erhält nie mehr als
+`internal`. Ein Wert aus einem Add-on wird nicht übernommen und gemeldet.
 
 Ein Modellname beginnt mit einem Buchstaben oder einer Ziffer und enthält danach nur
 Buchstaben, Ziffern, `.`, `_`, `:`, `/` und `-`, höchstens 128 Zeichen. Ein anderer Name,

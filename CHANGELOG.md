@@ -218,6 +218,10 @@ based on merged pull requests; this file mirrors the published releases.
   lists the connection to the model server. With LiteLLM on another node, as in both presets, the
   route stays refused ([#829](https://github.com/Fidonis/papaia/issues/829)).
 
+- **Data classes for models of LiteLLM's database.** `PAPAIA_MODEL_DATABASE_ROUTES` in the root
+  `.env` gives a model registered in the admin interface a class, `internal` at most, so virtual
+  keys can call it. Until now every render dropped such a route from `model-routes.json`
+  (`docs/model-gateway.md`, "Data class of a route").
 - **Persons read the name of the model that answers.** The render writes the models behind the
   aliases to `platform/model-names.json`, without addresses or keys, and the workplace shows them
   from papaia-work 0.6.0 on instead of `papaia-chat`. It could not ask the gateway: a module key
