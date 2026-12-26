@@ -328,20 +328,22 @@ have from elsewhere, for example from an installation you already run, and do no
 from the release page of the same release. This repository names no second place to get it
 from, so a first installation rests on the HTTPS connection to GitHub.
 
-The images need no step of their own: before any container starts, `start` checks every image
-against this bill of materials, digest and signature
-([Image pinning and signatures](#image-pinning-and-signatures)). Two cases are outside this,
-and both take an explicit switch: `--insecure-images` skips the check for that one command,
-and an add-on that is not part of the release starts with images accepted by their digest
-(`--accept-unlisted-images`), which carry no signature check.
+The images need no step of their own: before any container of the installation starts,
+`start` checks each image it is about to run against this bill of materials, digest and
+signature ([Image pinning and signatures](#image-pinning-and-signatures)). Outside that check
+are the helper container of `backup` and `restore`, whose image is pinned by its digest in
+`tools/`, and what an explicit switch lets through: `--insecure-images` skips the check for
+that command, and `--accept-unlisted-images` accepts the images of an add-on that is not part
+of the release by their digest, without a signature.
 
 ### Address range before the first `setup`
 
 Every network of the installation takes an address range. Without a setting it comes from
 Docker's default address pools, which all Compose projects of the host share and which hold
-about thirty networks. The core alone takes 15, the RAG system four or five more, and each
-add-on further ones. Once the pools are used up, `start`, `addon start` or `addon upgrade`
-cannot create a network, and Docker answers with one of these, depending on its release:
+about thirty networks. The core alone takes 12 to 16, depending on the modules, the RAG system
+four or five more, and each add-on further ones. Once the pools are used up, `start`,
+`addon start` or `addon upgrade` cannot create a network, and Docker answers with one of
+these, depending on its release:
 
 ```text
 all predefined address pools have been fully subnetted

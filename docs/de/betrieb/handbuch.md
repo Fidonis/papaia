@@ -55,9 +55,10 @@ Freigaben aus der [Kommunikationsmatrix](netz.md) in der Firewall eintragen.
 sind nicht signiert. Geprüft werden die Signatur der Stückliste des Releases
 (`compat/suite-<Version>.yaml`), der Fingerabdruck des Schlüssels und der Stand der Dateien
 gegen den Commit, den die Stückliste nennt. Befehle und Grenzen dieser Prüfung: README,
-Abschnitt „Check the download“. Die Images des Releases prüft `start` selbst gegen die
-Stückliste; ausgenommen ist nur, was ausdrücklich per Schalter zugelassen wird
-(`--insecure-images`, `--accept-unlisted-images`).
+Abschnitt „Check the download“. Die Images, die `start` ausführen will, prüft er selbst gegen
+die Stückliste. Nicht darunter fallen der Hilfscontainer von `backup` und `restore` (Image per
+Digest festgelegt) und was ausdrücklich per Schalter zugelassen wird (`--insecure-images`,
+`--accept-unlisted-images`).
 
 **Adressbereich der Netze** vor dem ersten `setup` entscheiden: Ohne eigenen Pool nimmt jedes
 Netz einen Bereich aus den Standard-Pools von Docker, die bei mehreren Modulen nicht
