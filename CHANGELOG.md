@@ -217,6 +217,11 @@ based on merged pull requests; this file mirrors the published releases.
   lists the connection to the model server. With LiteLLM on another node, as in both presets, the
   route stays refused ([#829](https://github.com/Fidonis/papaia/issues/829)).
 
+- **Data classes for models of LiteLLM's database.** `PAPAIA_MODEL_DATABASE_ROUTES` in the root
+  `.env` gives a model registered in the admin interface a class, `internal` at most, so virtual
+  keys can call it. Until now every render dropped such a route from `model-routes.json`
+  (`docs/model-gateway.md`, "Data class of a route").
+
 ### Changed
 
 - The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
