@@ -172,17 +172,17 @@ name each of the two routes while its class is below `personal`; the gateway wou
 requests with `class_exceeded`. Give a route that class only when it stays inside the
 installation. The alias copies the entry of the model, with its class; an overlay entry
 replaces the generated one, so it repeats the parameters. One that holds only `model_info`
-leaves the model, or the alias it names, without parameters. For a LocalAI model, with the
-parameters of the rendered `ai/litellm/config.yaml`:
+leaves the model, or the alias it names, without parameters. Take the whole `litellm_params`
+of the model from the rendered `$PAPAIA_CONFIG_DIR/ai/litellm/config.yaml`:
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
 model_list:
   - model_name: nomic-embed-text      # the model PAPAIA_DEFAULT_EMBED_MODEL names
-    litellm_params:                   # as in the rendered configuration
-      model: openai/nomic-embed-text
-      api_base: http://localai:8080/v1
-      api_key: os.environ/LOCALAI_API_KEY
+    litellm_params:                   # every key of the rendered entry
+      model: <model>
+      api_base: <api_base>
+      api_key: <api_key>
     model_info:
       mode: embedding
       papaia_max_class: personal
