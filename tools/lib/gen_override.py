@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -1145,7 +1146,8 @@ def usable_addon_override_files(config_dir: Path, name: str) -> list[Path]:
                 print(
                     f"NOTE: addon '{name}': '{target}' is not running (network"
                     f" {', '.join(missing)} missing); '{name}' starts without docking onto"
-                    f" it. After '{target}' starts, 'papaia-ctl addon start {name}' docks.",
+                    f" it. Once '{target}' runs, 'papaia-ctl start' or 'papaia-ctl addon start"
+                    f" {name}' docks.",
                     file=sys.stderr,
                 )
                 continue
@@ -1159,6 +1161,64 @@ def usable_addon_override_files(config_dir: Path, name: str) -> list[Path]:
                 continue
         usable.append(path)
     return usable
+
+
+# `docker ps` of one Compose project: the service and the networks of each running or
+# restarting container, without the one-off containers of `compose run`.
+_PS_NETWORKS = '{{.Label "com.docker.compose.service"}}\t{{.Networks}}'
+
+
+def late_joins(
+    config_dir: Path,
+    name: str,
+    project: str,
+    run: Callable[[list[str], float], Any] | None = None,
+    timeout: float = 15,
+) -> list[dict[str, str]]:
+    """The offered networks (addon_api 17) that exist while a running container of add-on
+    `name` (Compose project `project`) is not on them: it started before the add-on that
+    offers them, so `usable_addon_override_files` left the join out. One {service, network,
+    target} each; empty when Docker cannot be asked. A service without a running container
+    is not named, so whatever is stopped stays stopped."""
+    from . import status  # status reads deployment state; imported where it is needed
+
+    run = run or status.run_command
+    wanted: dict[tuple[str, str], str] = {}
+    for path in deployment.addon_override_files(config_dir, name):
+        target = offer_target(path, name)
+        if target is None:
+            continue
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for network in external_networks(path):
+            if run(["docker", "network", "inspect", network], timeout).returncode != 0:
+                continue
+            for service, body in (doc.get("services") or {}).items():
+                if network in ((body or {}).get("networks") or []):
+                    wanted[(service, network)] = target
+    if not wanted:
+        return []
+    listed = run(
+        [
+            "docker", "ps", "--no-trunc",
+            "--filter", f"label=com.docker.compose.project={project}",
+            "--filter", "label=com.docker.compose.oneoff=False",
+            # A service that keeps restarting may do so for lack of the network.
+            "--filter", "status=running", "--filter", "status=restarting",
+            "--format", _PS_NETWORKS,
+        ],
+        timeout,
+    )  # fmt: skip
+    if listed.returncode != 0:
+        return []
+    missing: set[tuple[str, str]] = set()
+    for line in listed.stdout.splitlines():
+        service, _, networks = line.strip().partition("\t")
+        joined = networks.split(",")
+        missing |= {key for key in wanted if key[0] == service and key[1] not in joined}
+    return [
+        {"service": service, "network": network, "target": wanted[(service, network)]}
+        for service, network in sorted(missing)
+    ]
 
 
 # Services that mount the local Keycloak CA cert via SSL_CERT_FILE.  For
