@@ -27,6 +27,8 @@
 #    "keys": {"<key id>": {"module": "<name>", "need_classes": {"<alias>": "<class>"},
 #                          "judged": true}}}
 #
+# The folder of the file is mounted read-only, as the folder of the halt is.
+#
 # `judged: false` is a key that is not judged by class, as the master key today. Every
 # request is checked in this order: the halt (503 platform_halt), the key (503
 # key_file_unavailable, 403 unknown_key), then, for a judged key, the class guard. A
@@ -75,7 +77,9 @@ sys.path.append(str(Path(__file__).resolve().parent.parent / "litellm"))
 import papaia_hooks as hooks  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
-KEYS_FILE = "/app/model-keys.json"
+# In a folder of its own, which is what gets mounted: a single-file mount keeps the file a
+# rename has replaced, so a withdrawn key would pass until a restart.
+KEYS_FILE = "/run/papaia-model-keys/model-keys.json"
 KEYS_FORMAT = "papaia.model-keys/1"
 KEYS_MAX_BYTES = 1024 * 1024
 PORT = 8000
