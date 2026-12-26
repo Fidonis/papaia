@@ -406,6 +406,14 @@ identity, the account sees only the documents whose persons name
 applies its default, `internal`, and refuses a collection above it. That is what Flow sends,
 not a limit on the account: grant only collections that the workflows may read.
 
+While the account holds the audience, the scope `aud-mcp-qdrant` maps no role that a pairing
+names (`--roles`,
+[ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)), for no client:
+a mapped role would reach the account's token if the account holds it, and would take the
+audience from that token if it does not. `papaia-ctl realm sync` names the roles it leaves
+out. A collection that persons reach through the workplace only by such a role needs a grant
+that names the person (`user:<user id>`) or a role the workplace's tokens carry anyway.
+
 ## Web search beside the RAG system
 
 Web search gives the chat a search and a scraper (`FirecrawlMCP`, profile `librechat-websearch`),

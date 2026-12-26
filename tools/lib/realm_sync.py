@@ -2661,7 +2661,10 @@ def build_plan(
             )
     # The user of a service account keeps the default roles of the realm (`account_users`).
     # A role that the scope of a reading account mapped would reach its token, and with it
-    # every grant made to that role, without a grant to the account itself.
+    # every grant made to that role, without a grant to the account itself. A role the
+    # account does not hold is no safer: the identity provider leaves a scope that maps roles
+    # out of the token of a user who holds none of them, audience included. So the scope
+    # maps no role at all, for none of the clients that hold it.
     for audience, account_id in sorted(readers.items()):
         withheld = scope_roles.pop(register.exchange_scope(audience), None)
         if withheld:

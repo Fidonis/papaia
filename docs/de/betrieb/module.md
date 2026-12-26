@@ -280,6 +280,11 @@ papaia-ctl start
   und meldet das; ihre Teile sind dann einzeln zu nennen.
 - Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
   alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Solange das Dienstkonto `svc-flow-knowledge` die Zielgruppe `mcp-qdrant` hält, ordnet der
+  Abgleich ihrem Scope keine Rolle aus einer Kopplung zu, auch für keinen anderen Client. Das
+  Beispiel oben wirkt dann nicht; Personen brauchen eine Freigabe, die sie selbst nennt
+  (`user:<Benutzer-ID>`), oder eine Rolle, die die Tokens des Arbeitsplatzes ohnehin tragen
+  ([rag.md](../../rag.md#workflows-that-read-the-knowledge-base)).
 - Eine Rolle, die es im Realm noch nicht gibt, ordnet der Abgleich zu, sobald sie angelegt
   ist.
 - Jede Freigabe schreibt je Rolle eine Audit-Zeile (`pairing_role`), der Abgleich je

@@ -121,6 +121,50 @@ def test_the_scope_the_account_holds_maps_no_role():
     assert open_to_persons.scope_roles.get(SCOPE) == frozenset({"user"})
 
 
+def test_the_sync_takes_a_mapped_role_off_the_scope_and_gives_it_back_without_flow(tmp_path):
+    """Also a role the account does not hold: a scope that maps roles is left out of the token
+    of a user who holds none of them, so the account would get no audience."""
+    roles = {"qdrant-readers", "user"}
+    realm, keys = FakeRealm(), rs.keystore(tmp_path / "config")
+    for role in sorted(roles):
+        realm.add_realm_role(role)
+    paired = rs.parse_pairings(
+        {
+            "format": rs.PAIRINGS_FORMAT,
+            "pairings": [
+                {"client": client, "audience": SEARCH, "effects": ["r"], "state": "confirmed",
+                 "roles": sorted(roles)}
+                for client in ("flow-engine", "papaia-work")
+            ],
+        },
+        REGISTER,
+    )  # fmt: skip
+    work = rs.Module("papaia-work", [], {})
+
+    def run(plan: rs.Plan, apply: bool = True) -> list[rs.Change]:
+        return rs.reconcile(realm.call, plan, apply=apply, keys=keys, master=realm.call)
+
+    def mapped() -> set[str]:
+        return set(realm.scope_by_name(SCOPE)["_role_scope"])
+
+    run(_plan(_flow(audiences=()), work, pairings=paired))
+    assert mapped() == roles
+
+    held = _plan(_flow(), work, pairings=paired)
+    drift = {c.name for c in run(held, apply=False) if c.name.startswith(f"{SCOPE}/")}
+    assert drift == {f"{SCOPE}/{role}" for role in roles}
+    run(held)
+    assert mapped() == set()
+    assert SCOPE in realm.scope_names(ACCOUNT, "optional")
+    assert run(held, apply=False) == []
+
+    without_flow = _plan(work, pairings=paired)
+    run(without_flow)
+    assert mapped() == roles
+    assert ACCOUNT not in {client["clientId"] for client in realm.clients.values()}
+    assert run(without_flow, apply=False) == []
+
+
 def test_the_server_of_an_add_on_leaves_the_audience_closed_to_the_account():
     # The add-ons' server has no effects per client: it would not limit the account.
     plan = _plan(QDRANT_ADDON, _flow(), served=None, pairings=_paired())
