@@ -1221,7 +1221,7 @@ class _PersonMemory(CustomLogger):
             told, classes = await self._told(
                 token, module, data, route_class, room) if block else ({}, {})
             learn = self._may_learn(route_class)
-            messages = await self._fitting(token, messages, route_class, block)
+            messages = await self._fitting(token, messages, route_class, block, room)
             data["messages"] = messages
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
             if _away(error):  # a fault of this one request pauses nobody else
@@ -1235,14 +1235,23 @@ class _PersonMemory(CustomLogger):
             data["messages"] = add_block(messages, block)
         return data
 
-    async def _fitting(self, token, messages, route_class, block):
+    async def _fitting(self, token, messages, route_class, block, room):
         """The conversation as the model of this route may see it."""
         if route_class == HIGHEST_CLASS or not any(
                 isinstance(m, dict) and m.get("role") == "assistant" for m in messages):
             return messages
-        # All there is: a larger model may have been told more than this one takes.
+        # All there is, on both sides: a larger model may have been told more than this one
+        # takes, and what only lacks room in this request is no secret from it.
         high = await self._ask(token, HIGHEST_CLASS, MEMORY_MOST_ROOM)
-        return without_higher(messages, high, block) if high != block else messages
+        if high == block:
+            return messages
+        low = block
+        if route_class and room != MEMORY_MOST_ROOM:
+            try:
+                low = await self._ask(token, route_class, MEMORY_MOST_ROOM)
+            except Exception as error:  # noqa: BLE001 - then more is left out, not less
+                _memory_log(f"history compared with the block ({type(error).__name__})")
+        return without_higher(messages, high, low) if high != low else messages
 
     # ── the calls of tools ──
 

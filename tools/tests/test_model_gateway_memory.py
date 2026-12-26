@@ -738,6 +738,39 @@ def test_the_same_model_keeps_the_conversation_as_it_was(changing):
     assert _earlier(data) == [said] and changing.asked == ["professional_secret"]
 
 
+@pytest.mark.parametrize(("answer_before", "left"), [
+    # No room for it in this request, but its class allows it: it stays.
+    ("The canteen closes at two.", "The canteen closes at two."),
+    ("The goal for steel is 912 euros.", ""),
+])
+def test_what_a_model_only_has_no_room_for_stays_in_the_history(memory, answer_before, left):
+    canteen = "- (company) The canteen closes at two.\n"
+    goal = "- (company) Our goal for steel is 912 euros per ton.\n"
+
+    async def ask(token, route_class, room=None):
+        high = route_class == "professional_secret"
+        fits = room == 50_000  # else the route takes the first line alone
+        return ("[MEMORY]\n- (company) Offers are always net.\n" + (canteen if fits else "")
+                + (goal if high else "") + "[/MEMORY]")
+
+    memory._ask = ask
+    data = run(memory, request(model="cloud", messages=_history(answer_before)))
+    assert _earlier(data) == [left]
+
+
+def test_where_the_route_cannot_be_asked_for_all_it_knows_more_is_left_out(memory):
+    async def ask(token, route_class, room=None):
+        if route_class == "professional_secret":
+            return HIGH
+        if room == 50_000:
+            raise TimeoutError
+        return LOW
+
+    memory._ask = ask
+    data = run(memory, request(model="cloud", messages=_history("912 euros.")))
+    assert _earlier(data) == [""] and "always net" in text_of(data)
+
+
 def test_a_first_message_costs_no_second_question(changing):
     run(changing, request(model="cloud"))
     assert changing.asked == ["internal"]
