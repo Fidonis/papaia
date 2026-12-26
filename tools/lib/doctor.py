@@ -4741,7 +4741,7 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     try:
         rendered = model_routes.load_rendered(config_dir)
-        routes = model_routes.routes_of(rendered)
+        routes = model_routes.gateway_routes(config_dir, rendered)
     except model_routes.ModelRoutesError as exc:
         return CheckResult(name, FAIL, f"{exc}; run 'papaia-ctl start' to render it")
     details: dict[str, Any] = {"routes": routes}
@@ -5106,7 +5106,9 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
             gateway = model_routes.load_rendered(ctx.files_dir)
         except model_routes.ModelRoutesError:
             gateway = None
-    computed = rag_chat.chat_route_class(librechat, gateway)
+    computed = rag_chat.chat_route_class(
+        librechat, gateway, common.parse_env_file(ctx.files_dir / ".env")
+    )
     rendered = rag_chat.rendered_class(librechat)
     web = rag_chat.web_tools(librechat, ctx.installation_profiles)
     warns: list[str] = []
