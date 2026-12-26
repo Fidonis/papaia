@@ -375,6 +375,10 @@ release (and a hotfix) is not cut until all of the following hold:
    `python -m lib.knowledge_map_env generate`), and removed from the list; then
    `tools/check-image-pins check --mode=release` passes with the list empty.
    Release mode fails while the list has an entry.
+9. The tagged tree differs from the commit the bill of materials names for
+   `papaia` in Markdown files and `compat/suite-*` only. The download check of
+   the README compares the files against that commit and tells the operator not
+   to install on any other difference.
 
 Without 1 to 3 every operator would need `--insecure-images`.
 

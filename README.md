@@ -271,10 +271,11 @@ switch then brings up the core and every installed module.
 
 Command 2 builds the runtime environment of `papaia-ctl` (see
 [Prerequisites](#prerequisites)), so it needs the package index or the mirror; commands 3
-and 4 reuse it. Between commands 1 and 2, [check the download](#check-the-download). Before
-command 4: install Docker, create the DNS entries `hostnames` lists, mount the backup
-target, with internal TLS plan to distribute the root certificate of the platform CA, and
-decide the [address range of the networks](#address-range-before-the-first-setup).
+and 4 reuse it. Between commands 1 and 2, [check the download](#check-the-download) inside
+`papaia/` and return with `cd ..`. Before command 4: install Docker, create the DNS entries
+`hostnames` lists, mount the backup target, with internal TLS plan to distribute the root
+certificate of the platform CA, and decide the
+[address range of the networks](#address-range-before-the-first-setup).
 With a SQL Server source for Data, building the SQL Server driver layer is one command more,
 documented by the Data module; accepting the vendor's licence there is one more input
 (typically 14, at most 16).
@@ -298,8 +299,8 @@ The release tags are not signed, and a release on GitHub carries no checksum or 
 file. What a checkout does carry is the signed bill of materials of its release,
 `compat/suite-<VERSION>.yaml`: it names the commit of this repository the release was built
 from and the digest of every image. Check it in the checkout before the first `papaia-ctl`
-command, with `openssl` and `git` alone. This needs a `git clone`: a source archive has no
-history to compare against.
+command, with `openssl` and `git` alone. This needs a fresh `git clone`: a source archive has
+no history to compare against, and 3 does not list files added beside the tracked ones.
 
 ```bash
 V="$(cat VERSION)"
@@ -329,7 +330,10 @@ from, so a first installation rests on the HTTPS connection to GitHub.
 
 The images need no step of their own: before any container starts, `start` checks every image
 against this bill of materials, digest and signature
-([Image pinning and signatures](#image-pinning-and-signatures)).
+([Image pinning and signatures](#image-pinning-and-signatures)). Two cases are outside this,
+and both take an explicit switch: `--insecure-images` skips the check for that one command,
+and an add-on that is not part of the release starts with images accepted by their digest
+(`--accept-unlisted-images`), which carry no signature check.
 
 ### Address range before the first `setup`
 
