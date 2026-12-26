@@ -312,6 +312,28 @@ def test_a_header_that_comes_twice_is_nobodys(memory):
     assert memory.asked == []
 
 
+def test_the_hook_is_shown_the_body_the_caller_sent(memory):
+    """It tells from that body what the request asks for beside its messages."""
+    seen = []
+    given = memory.async_pre_call_hook
+
+    async def look(user, cache, data, call_type):
+        seen.append(copy.deepcopy(data["proxy_server_request"]["body"]))
+        return await given(user, cache, data, call_type)
+
+    memory.async_pre_call_hook = look
+    body = chat_body(metadata={"tags": ["a"]}, extra_body={"top_k": 3}, temperature=0.5)
+    out = asyncio.run(exchange_of(memory).request(chat_headers(), body))
+    assert seen == [json.loads(body)] and b"[MEMORY]" in out
+
+
+@pytest.mark.parametrize("field", ["api_base", "fallbacks"])
+def test_a_request_that_names_a_way_of_its_own_gets_no_memory(memory, field):
+    body = chat_body(**{field: "x"})
+    assert asyncio.run(exchange_of(memory).request(chat_headers(), body)) == body
+    assert memory.asked == []
+
+
 def test_half_a_surrogate_pair_does_not_cost_the_request(memory):
     gateway = exchange_of(memory)
     body = chat_body(note="\ud800")
