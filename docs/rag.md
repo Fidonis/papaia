@@ -171,13 +171,18 @@ model declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor model_ga
 name each of the two routes while its class is below `personal`; the gateway would refuse those
 requests with `class_exceeded`. Give a route that class only when it stays inside the
 installation. The alias copies the entry of the model, with its class; an overlay entry
-replaces the generated one, so it repeats the parameters:
+replaces the generated one, so it repeats the parameters. One that holds only `model_info`
+leaves the model, or the alias it names, without parameters. For a LocalAI model, with the
+parameters of the rendered `ai/litellm/config.yaml`:
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
 model_list:
   - model_name: nomic-embed-text      # the model PAPAIA_DEFAULT_EMBED_MODEL names
-    litellm_params: {}                # copy them from the rendered ai/litellm/config.yaml
+    litellm_params:                   # as in the rendered configuration
+      model: openai/nomic-embed-text
+      api_base: http://localai:8080/v1
+      api_key: os.environ/LOCALAI_API_KEY
     model_info:
       mode: embedding
       papaia_max_class: personal
@@ -186,7 +191,9 @@ model_list:
 A collection that already records `papaia-embed` keeps that name. While one exists
 (`papaia-ctl doctor rag --json` lists the model of each collection), keep the alias on the
 model that filled it: a model with the same vector size is not noticed, and the search then
-compares vectors of two models.
+compares vectors of two models. A collection that records the name of a model needs that
+route as long as it exists: keep the model in the gateway after another one became the
+default (`papaia-ctl doctor rag` fails for a recorded model without a route).
 
 `papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
 in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.

@@ -1095,8 +1095,10 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   diesem gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die
   Routen des Modells und von `papaia-embed`, solange ihre Klasse unter `personal` liegt; der
   Betreiber hebt sie am Modell im Overlay (`model_info.papaia_max_class: personal`), nur wenn
-  das Modell in der Installation bleibt. Ist nur `papaia-embed` angehoben, bleibt es bei
-  diesem Namen (`docs/rag.md`).
+  das Modell in der Installation bleibt. Ein Eintrag im Overlay ersetzt den erzeugten, er muss
+  deshalb auch dessen `litellm_params` nennen. Ist nur `papaia-embed` angehoben, bleibt es bei
+  diesem Namen. Ein Modell, das eine Sammlung sich gemerkt hat, bleibt im Modell-Gateway,
+  solange es die Sammlung gibt (`docs/rag.md`).
 - **Wissenskarte je Sammlung.** Mit eingeschalteter Wissenskarte erhält jede Sammlung, die
   der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
   und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant. Der Render
