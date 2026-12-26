@@ -657,6 +657,13 @@ def test_the_second_answer_may_not_call_a_lower_tool_with_what_it_knew(guarded):
     assert len(guarded.again) == 2
 
 
+def test_a_failure_leaves_no_call_of_the_answer_at_hand(guarded):
+    guarded.answers = [answer(None, call("web_search")), RuntimeError("the model is gone")]
+    given = turn(guarded, answer(None, call("search_mcp_wiki")), "search_mcp_wiki", "web_search")
+    assert len(guarded.again) == 2
+    assert [c.message.tool_calls for c in given.choices] == [None]
+
+
 @pytest.mark.parametrize("table", [None, "{", "[]", '{"format": "x", "tools": {"file_search": '
                                    '"professional_secret"}}'])
 def test_without_a_readable_table_every_tool_is_an_unknown_one(guarded, tmp_path, table):

@@ -1249,7 +1249,7 @@ class _PersonMemory(CustomLogger):
                             _refuse(choice, choice.message)
         except Exception as error:  # noqa: BLE001 - no call is better than one that tells
             _memory_log(f"a tool call was not made ({type(error).__name__})")
-            for choice in choices:
+            for choice in getattr(response, "choices", None) or []:
                 _refuse(choice, choice.message)
         if held is not None:
             for choice in getattr(response, "choices", None) or []:
