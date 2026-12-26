@@ -23,6 +23,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -134,6 +135,8 @@ class Gateway:
             sent = []
         if key is not None:
             sent.append(("x-papaia-key-id", key))
+        # As the gateway sends it with a whole body.
+        sent.append(("x-envoy-auth-partial-body", "false"))
         sent += list((headers or {}).items()) + list(repeated)
         if body is not None:
             sent.append(("content-length", str(len(body))))
@@ -421,6 +424,16 @@ def test_a_form_that_reads_in_more_than_one_way_is_refused(gw, body):
     assert (status, document["error"]["code"]) == (400, "routing_field_refused")
 
 
+@pytest.mark.parametrize("value", ["", '"a"'])
+def test_a_long_header_line_of_a_form_is_refused_at_once(gw, value):
+    """A megabyte of blanks: a match that steps back through them would take hours."""
+    line = f'form-data; name="file"; filename={value}' + " " * 1_000_000 + '"'
+    started = time.monotonic()
+    status, _, _ = _transcribe(gw, _form(("model", "voice-stt"), disposition=line))
+    assert status == 400
+    assert time.monotonic() - started < 20
+
+
 def test_a_transcription_without_its_content_type_is_refused(gw):
     status, _, document = gw.ask(path="/v1/audio/transcriptions",
                                  body=_form(("model", "voice-stt")))
@@ -604,6 +617,8 @@ def test_nothing_of_a_request_is_logged_or_stored(gw, capfd):
         (b"content-length: two\r\n", 400),
         (b"content-length: 67108865\r\n", 413),
         (b"content-length: 2\r\nx-envoy-auth-partial-body: true\r\n", 400),
+        (b"content-length: 2\r\nx-envoy-auth-partial-body: false\r\n"
+         b"x-envoy-auth-partial-body: true\r\n", 400),
     ],
 )
 def test_a_body_that_does_not_arrive_whole_is_refused(gw, head, status):

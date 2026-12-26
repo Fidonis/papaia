@@ -80,7 +80,7 @@ KEYS_FORMAT = "papaia.model-keys/1"
 KEYS_MAX_BYTES = 1024 * 1024
 PORT = 8000
 KEY_ID_HEADER = "x-papaia-key-id"
-# Set by the gateway when it sends only the start of a body.
+# The gateway sets it on every check: `false` for a whole body, `true` for only its start.
 PARTIAL_HEADER = "x-envoy-auth-partial-body"
 # Has to be at least the gateway's own limit for the body it sends along.
 MAX_BODY_BYTES = 64 * 1024 * 1024
@@ -115,7 +115,9 @@ _BOUNDARY_RE = re.compile(
 # backslash, so no reader of the line can find another one.
 _DISPOSITION_RE = re.compile(
     rb'(?i:content-disposition):[ \t]*form-data;[ \t]*name="([^"\\\r\n]*)"'
-    rb'(?:;[ \t]*filename\*?=(?:"[^"\r\n]*"|[^;"\r\n]*))*[ \t]*'
+    # An unquoted value takes no blank: beside the blanks that may end the line it would
+    # make a line that does not match cost the square of its length.
+    rb'(?:;[ \t]*filename\*?=(?:"[^"\r\n]*"|[^; \t"\r\n]*))*[ \t]*'
 )
 _PART_TYPE_RE = re.compile(rb"(?i:content-type):[^\r\n]*")
 
@@ -132,7 +134,10 @@ class _Object(dict):
 
     def __init__(self, pairs):
         super().__init__(pairs)
-        self.repeated = {n for n, count in Counter(n for n, _ in pairs).items() if count > 1}
+        self.repeated = frozenset()
+        if len(self) != len(pairs):
+            counts = Counter(n for n, _ in pairs)
+            self.repeated = frozenset(n for n, count in counts.items() if count > 1)
 
 
 def _form_fields(content_type, body):
@@ -359,6 +364,7 @@ class _Handler(BaseHTTPRequestHandler):
         read before every other answer: unread data would reset the connection, and the
         client would see the gateway's own refusal instead."""
         lengths = self.headers.get_all("content-length") or ["0"]
+        partial = self.headers.get_all(PARTIAL_HEADER) or []
         chunked = self.headers.get("transfer-encoding") is not None
         length = lengths[0].strip()
         if chunked or len(lengths) > 1 or not (length.isascii() and length.isdigit()):
@@ -367,7 +373,7 @@ class _Handler(BaseHTTPRequestHandler):
             status, code = 413, "request_too_large"
         else:
             body = self.rfile.read(int(length))
-            if len(body) == int(length) and self.headers.get(PARTIAL_HEADER) is None:
+            if len(body) == int(length) and all(value == "false" for value in partial):
                 return body
             status, code = 400, "invalid_request"
         self.close_connection = True
