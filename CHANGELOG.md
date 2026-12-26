@@ -221,6 +221,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **The quick start says how to check a download and names the address pools before the first
+  `setup`.** The release tags are not signed; the README now shows how to check the signature
+  of the bill of materials and the files against the commit it names, with `openssl` and
+  `git`. It tells to decide `--subnet-pool` before the first `setup`, names both error texts of
+  used-up address pools, and reads the first passwords with anchored `grep` commands: the
+  former ones also printed a comment line of the same file
+  ([#991](https://github.com/Fidonis/papaia/issues/991)).
 - **Persons can decide the approvals of papaia Flow.** The core ignored `decision_clients` of
   an add-on's manifest, so the scope `flow:approval.decide` never existed, every decision was
   refused, and a scope created by hand went with the next `start`. The realm sync now creates
