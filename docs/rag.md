@@ -423,8 +423,14 @@ token. The workplace, Mein Bereich and Flow's engine call it with a token they e
 the introspection answer only (`realm_sync.GROUP_AUDIENCES`, Fidonis/papaia#992). An
 installation of an earlier core gets it on the next realm sync (`mapper groups set`). Before,
 a person whose group holds a grant found nothing; a missing claim counts as no group, so
-nobody saw what was not theirs. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
+nobody saw what was not theirs. Grants of groups apply from that sync on, `rw` and manage
+grants included. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
 `acl_groups` must name the groups with their full paths as Keycloak does.
+
+The manager holds the same scope through the platform pair `papaia-manager` -> `mcp-qdrant`,
+so its search counts the grants of the person's groups too. The chat gets no groups: its
+token names `mcp-qdrant` through a mapper of its own client, not through this scope, so a
+group's grant has no effect in the chat.
 
 ## Operations of the search server
 
@@ -541,8 +547,10 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
 | `visible_for_roles` | `rag-user` |
 
 - **The number is capped.** `list_personal_documents` counts the documents of one page, and
-  1000 is the largest page the operation takes: a person with more documents sees 1000. A
-  true total needs a counting operation of the search server.
+  1000 is the largest page the operation takes: a person with more documents would see 1000.
+  The workplace also refuses an answer larger than its result limit (256 KiB by default),
+  which the listing reaches at several hundred documents; the widget then shows its error
+  state. A true total needs a counting operation of the search server.
 - **The role `rag-user`** ("Use the knowledge base") is declared in `roles[]` of the same
   entry. It decides only whether the start page shows the widget; the search server still
   checks the person on every call against its grant list. The realm sync creates it while the
@@ -558,6 +566,12 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
 - **The call.** The workplace calls the operation as the person who looks at the start page,
   with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
   `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
+- **The data class of the call.** A personal collection holds data of class `personal`, so the
+  call needs a route class of at least `personal` (header `X-Papaia-Route-Class`); without the
+  header the server applies `RBAC_DEFAULT_ROUTE_CLASS` (`internal`) and refuses it with
+  `class_exceeded`. The workplace does not send the header with a widget call yet. Until it
+  does, the widget shows 0 to a person without documents and its error state to a person who
+  has some.
 - **Rendering.** The catalog carries the widget while the profile is on, except while a
   reader of an older kit is installed that refuses a catalog with widgets: the profile
   `knowledge-map` with its pinned image (`catalog.NO_WIDGETS_PROFILES`) or an active add-on

@@ -63,7 +63,12 @@ Sie weisen sie zu wie `work-user`. Wird das Profil wieder abgeschaltet, bleibt d
 im Realm stehen (nur ohne Wirkung); löschen Sie sie dort, wenn sie nicht mehr gebraucht wird. Sie steuert nur die Anzeige, der Suchserver prüft jeden
 Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem getauschten Token
 der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
-mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Solange das Profil
+mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Die eigene Sammlung einer
+Person trägt die Datenklasse `personal`, der Aufruf braucht deshalb die Routenklasse im Header
+`X-Papaia-Route-Class`. Der Arbeitsplatz schickt ihn bei Widgets noch nicht mit: Bis dahin
+zeigt das Widget 0, solange eine Person keine Dokumente hat, und danach seinen Fehlerzustand.
+Außerdem lehnt der Arbeitsplatz Antworten über 256 KiB ab (Vorgabe), was die Liste bei einigen
+hundert Dokumenten erreicht. Solange das Profil
 `knowledge-map` an ist oder ein Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
 Studio vor 0.3.0), lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
 [docs/rag.md](../../rag.md#start-page-widget).

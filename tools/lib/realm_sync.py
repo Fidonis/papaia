@@ -35,8 +35,8 @@ What it manages:
   roles); every such scope (sign-in and service-account scopes included) also carries the
   `roles` mapper of `papaia-person`, which shows only the realm roles of the token scope
   (the ones `realm_access` names) as the flat claim `roles`, and the scopes of
-  `papaia-studio` and `papaia-studio-builder-mcp` a `groups` mapper (full paths, access
-  token and introspection only), no other one; a managed client's optional scopes are
+  `papaia-studio`, `papaia-studio-builder-mcp` and `mcp-qdrant` a `groups` mapper (full
+  paths, access token and introspection only), no other one; a managed client's optional scopes are
   exactly its confirmed pairings (at most 12), never a default scope; an `aud-*` scope is
   removed from the realm's default scopes and from every unmanaged client that can obtain
   a token;
@@ -397,9 +397,10 @@ EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-pref
 # not mapped. The search server of the profile `rag` (`mcp-qdrant`) checks a person's rights
 # on collections against the grants of the person's groups (`group:/<path>`) and the
 # `acl_groups` of the documents, both full paths, and reads the groups from the same claim;
-# Me, the workplace and Flow's engine reach it only with exchanged tokens
-# (Fidonis/papaia#992). Without the claim the server counts no group: nothing is shown to
-# the wrong person, but a group's grant has no effect.
+# Me, the workplace, Flow's engine and the manager (platform pair below) reach it with
+# exchanged tokens (Fidonis/papaia#992). The chat names the server through a mapper of its
+# own client and gets no group. Without the claim the server counts no group: nothing is
+# shown to the wrong person, but a group's grant has no effect.
 GROUP_AUDIENCES = frozenset({"papaia-studio", "papaia-studio-builder-mcp", "mcp-qdrant"})
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members

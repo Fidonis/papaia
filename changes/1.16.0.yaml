@@ -243,3 +243,27 @@ entries:
       `papaia-ctl start`. Virtual keys that name no data class can use the two routes now.
       Where every other route is declared above the default, the class the chat names to the
       search server of rag rises with them, so the chat searches collections up to it.
+  - id: core.rag-group-grants
+    kind: info
+    title: Group grants on collections take effect for the workplace, Mein Bereich and the manager
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      The tokens that the workplace, Mein Bereich, the manager and Flow's engine exchange for
+      the search server of rag now name the person's groups with full paths. Grants for
+      group:/<path> and the acl_groups of documents, which had no effect there, apply after the
+      next realm sync, write and manage grants included: check the group grants before the
+      upgrade. Remove a groups mapper added by hand to the client papaia-me or papaia-work,
+      since Keycloak joins both in one claim. The chat gets no groups. See docs/rag.md.
+  - id: core.rag-start-page-widget
+    kind: info
+    title: The search server declares a start page widget and the role rag-user
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      The catalog entry qdrant.collections gets the role rag-user and the widget "Meine
+      Dokumente", and with that a new content hash: the workplace puts the search server back
+      to review until an administrator approves it again. Assign rag-user to the persons who
+      should see the widget. It shows the number of a person's documents once the workplace
+      sends their data class with the call; until then persons who have documents see its error
+      state. See docs/rag.md.
