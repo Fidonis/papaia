@@ -335,3 +335,12 @@ entries:
       binds the passed test sets of a language model step to the route of its alias, features
       included, so releases with a step on papaia-chat report a changed model route after the
       upgrade and need their test sets run again.
+  - id: core.addon-late-network-join
+    kind: info
+    title: An add-on that started first is connected to the network it joins
+    explanation: >
+      An add-on that joins the network another add-on offers, and came up before it, stayed
+      outside it, for example papaia Studio and Flow after a restore. `papaia-ctl start` and
+      `restore` now recreate the affected service once both run, and `papaia-ctl doctor
+      addon_compat` names an add-on that is still outside such a network. Nothing has to be
+      done.

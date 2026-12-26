@@ -2122,9 +2122,10 @@ def check_addon_compat(ctx: Context) -> CheckResult:
         )
 
     joins = _missing_offered_networks(ctx, deployed)
-    overall = _worst([*(i["status"] for i in items), *(WARN for _ in joins)])
+    late = _late_offered_joins(ctx, deployed)
+    overall = _worst([*(i["status"] for i in items), *(WARN for _ in (*joins, *late))])
     problems = [i for i in items if i["status"] != PASS]
-    if problems or joins:
+    if problems or joins or late:
         summary = "; ".join(
             [
                 f"{i['name']}: {i['compat_status']}"
@@ -2136,12 +2137,18 @@ def check_addon_compat(ctx: Context) -> CheckResult:
                 " not exist; the add-on runs without it"
                 for j in joins
             ]
+            + [
+                f"{j['addon']}: {j['service']} is not on the network {j['network']} that"
+                f" '{j['target']}' offers; run 'papaia-ctl addon start {j['addon']}'"
+                for j in late
+            ]
         )
     else:
         summary = f"{len(items)} add-on(s) compatible with core {core.platform_version or '?'}"
     return CheckResult(
-        name, overall, summary, {"mode": mode, "addons": items, "missing_joins": joins}
-    )
+        name, overall, summary,
+        {"mode": mode, "addons": items, "missing_joins": joins, "late_joins": late},
+    )  # fmt: skip
 
 
 def check_addon_data(ctx: Context) -> CheckResult:
@@ -2250,6 +2257,25 @@ def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, st
                 if found.returncode != 0:
                     missing.append({"addon": consumer, "target": target, "network": network})
     return missing
+
+
+def _late_offered_joins(ctx: Context, deployed: dict) -> list[dict[str, str]]:
+    """The running services of active add-ons that lack an offered network which exists by
+    now, also an optional one (addon_api 22): one {addon, service, network, target} each
+    (gen_override.late_joins)."""
+    found: list[dict[str, str]] = []
+    for addon in deployment.active_addons(deployed):
+        consumer = addon.get("name")
+        if not consumer or not addon.get("path"):
+            continue
+        project = deployment.addon_project(addon, ctx.repo_root)
+        found += [
+            {"addon": consumer, **join}
+            for join in gen_override.late_joins(
+                ctx.config_dir, consumer, project, ctx.run, DOCKER_PROBE_TIMEOUT_SECONDS
+            )
+        ]
+    return found
 
 
 _HEALTH_VERDICT = {
