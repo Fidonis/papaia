@@ -76,7 +76,7 @@ services:
       KM_AMBIGUITY_MARGIN:     ${KM_AMBIGUITY_MARGIN:-0.05}
       KM_ROUTE_UNDECLARED:     ${KM_ROUTE_UNDECLARED:-true}
       KM_TELEMETRY_RETENTION_DAYS: ${KM_TELEMETRY_RETENTION_DAYS:-30}
-      KM_LEARNING_MODE:        ${KM_LEARNING_MODE:-aggregate}
+      KM_LEARNING_MODE:        ${KM_LEARNING_MODE:-off}
       # Admin API for the management interface; generated during setup.
       KM_ADMIN_TOKEN:          ${KM_ADMIN_TOKEN}
       KM_GOLDSET_PATH:         /overlay/goldset.yaml
@@ -106,9 +106,9 @@ services:
       - ${PAPAIA_CONFIG_DIR}/overlay/knowledge-map/goldset.yaml:/overlay/goldset.yaml:ro
       # Routing telemetry (JSONL): raw material for the gold-set evaluation
       # and a later learned router. No caller identifiers (roles only as a
-      # hash); need texts are kept as KM_LEARNING_MODE says (masked by
-      # default, verbatim with `full`) — treat as personal data unless the
-      # mode is `off`.
+      # hash); need texts are kept only as KM_LEARNING_MODE says
+      # (`off` by default: none; masked with `aggregate`, verbatim with `full`)
+      # — treat as personal data unless the mode is `off`.
       - knowledge-map-telemetry:/telemetry
     healthcheck:
       test:

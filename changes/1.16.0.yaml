@@ -312,3 +312,18 @@ entries:
       binds the passed test sets of a language model step to the route of its alias, features
       included, so releases with a step on papaia-chat report a changed model route after the
       upgrade and need their test sets run again.
+  - id: core.knowledge-map-learning-off
+    kind: info
+    title: The knowledge map records no question texts by default
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      KM_LEARNING_MODE now defaults to off instead of aggregate, because the masking of need
+      texts does not cover names. An installation that did not set it in
+      ai/knowledge-map/.env changes with the update. Counts, abstention rates and
+      report_outcome feedback keep working; suggestions that need question texts (example
+      queries, gold questions, declarations for undeclared servers) and the list of
+      unanswered questions stay empty. Texts already recorded stay until
+      KM_TELEMETRY_RETENTION_DAYS (30) ends; to delete them at once see docs/knowledge-map.md,
+      "Refinement and telemetry". To record them again set KM_LEARNING_MODE=aggregate in
+      ai/knowledge-map/.env and run `papaia-ctl start`; names can then be stored.

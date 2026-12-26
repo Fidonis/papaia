@@ -624,12 +624,33 @@ checked against the gold set. It carries no caller identifiers (the role
 set is stored only as a hash). What happens to the distilled need texts,
 which routinely derive from user questions, follows `KM_LEARNING_MODE`:
 
-- `off` — no need texts are kept, only counts;
-- `aggregate` (default) — need texts are masked when they are written and
-  shown only aggregated (pseudonymised, aggregated — not anonymised);
-- `full` — need texts are kept verbatim.
+- `off` (default) — no need texts are kept: records hold only the shortlist
+  with scores, the abstention code, the outcome, a role hash and the time;
+- `aggregate` — need texts are masked when they are written (mail addresses,
+  phone numbers, IBAN-like strings, long digit runs; **not names**) and shown
+  only aggregated (pseudonymised, aggregated — not anonymised); the time is
+  kept at day precision;
+- `full` — need texts are kept verbatim, with the full time.
 
-Treat the volume as personal data in every mode but `off`:
+With `off` the counts, the abstention rates and the feedback of `report_outcome`
+(which source answered, was empty or was wrong) keep working. What needs the
+question texts stops: the suggestions of example questions, delimitations
+derived from questions, declarations for undeclared servers and gold
+questions, and the list of unanswered questions on the management page. The
+records are not time-coarsened either: `off` keeps the full time stamp. Where a
+set of roles belongs to one person only, role hash and time can point to that
+person; `KM_TELEMETRY_RETENTION_DAYS=0` records nothing at all. To
+turn the texts on, set `KM_LEARNING_MODE=aggregate` in
+`ai/knowledge-map/.env` and run `papaia-ctl start`; from then on names in
+questions can be stored, because masking does not catch them.
+
+Installations that did not set `KM_LEARNING_MODE` change from `aggregate` to
+`off` with the update. Texts recorded before stay in the volume until the
+retention ends. To delete them at once, run
+`docker compose -p <COMPOSE_PROJECT_NAME> exec knowledge-map-mcp sh -c 'rm -f /telemetry/routing-*.jsonl'`
+(this also removes the recorded outcomes and counts).
+
+Treat the volume as personal data in every mode but `off` (and as the records of an earlier `aggregate` run, until they expire):
 `KM_TELEMETRY_RETENTION_DAYS` (default 30) deletes older records, and the
 volume belongs in the record of processing activities. For professions bound
 by professional secrecy (in Germany § 203 StGB: tax advisers, lawyers,
