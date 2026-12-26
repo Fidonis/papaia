@@ -31,12 +31,23 @@ def test_the_example_file_says_off_is_the_default_and_names_the_switch():
 
 
 def test_the_documentation_names_what_stops_and_how_to_switch_it_on():
-    text = (REPO / "docs" / "knowledge-map.md").read_text(encoding="utf-8")
-    assert "- `off` (default)" in text and "- `aggregate` —" in text
+    guide = (REPO / "docs" / "knowledge-map.md").read_text(encoding="utf-8")
+    assert "- `off` (default)" in guide and "- `aggregate` —" in guide
+    text = " ".join(guide.split())  # the sentences, however the lines break
     assert "list of unanswered questions" in text
     assert "set `KM_LEARNING_MODE=aggregate`" in text
-    assert "names in\nquestions can be stored" in text
+    assert "names in questions can be stored" in text
     assert "rm -f /telemetry/routing-*.jsonl" in text
+
+
+def test_the_documentation_does_not_promise_more_than_the_mode_does():
+    text = " ".join((REPO / "docs" / "knowledge-map.md").read_text(encoding="utf-8").split())
+    # The server builds these from abstention codes and role hashes alone.
+    assert "need no text: source-of-truth decisions and declarations for undeclared" in text
+    # The mode acts at write time, so earlier texts keep showing until they are gone.
+    assert "still show in the list of unanswered questions" in text
+    # Role hash and full time stamp remain, so `off` is no exception.
+    assert "personal data in every mode, `off` included" in text
 
 
 def test_the_change_is_in_the_changelog_and_the_change_manifest():

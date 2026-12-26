@@ -109,8 +109,8 @@ services:
       # Routing telemetry (JSONL): raw material for the gold-set evaluation
       # and a later learned router. No caller identifiers (roles only as a
       # hash); need texts are kept only as KM_LEARNING_MODE says
-      # (`off` by default: none; masked with `aggregate`, verbatim with `full`)
-      # — treat as personal data unless the mode is `off`.
+      # (`off` by default: none; masked with `aggregate`, verbatim with `full`).
+      # Personal data in every mode: role hash and time can point to a person.
       - knowledge-map-telemetry:/telemetry
     healthcheck:
       test:

@@ -671,23 +671,28 @@ which routinely derive from user questions, follows `KM_LEARNING_MODE`:
 - `full` — need texts are kept verbatim, with the full time.
 
 With `off` the counts, the abstention rates and the feedback of `report_outcome`
-(which source answered, was empty or was wrong) keep working. What needs the
-question texts stops: the suggestions of example questions, delimitations
-derived from questions, declarations for undeclared servers and gold
-questions, and the list of unanswered questions on the management page. The
-records are not time-coarsened either: `off` keeps the full time stamp. Where a
-set of roles belongs to one person only, role hash and time can point to that
-person; `KM_TELEMETRY_RETENTION_DAYS=0` records nothing at all. To
-turn the texts on, set `KM_LEARNING_MODE=aggregate` in
-`ai/knowledge-map/.env` and run `papaia-ctl start`; from then on names in
+(which source answered, was empty or was wrong) keep working, and so do the
+suggestions that need no text: source-of-truth decisions and declarations for
+undeclared servers. What needs the question texts stops: the suggestions of
+example questions, delimitations and gold questions, and the list of unanswered
+questions on the management page. The records are not time-coarsened either:
+`off` keeps the full time stamp, where `aggregate` keeps the day. Where a set of
+roles belongs to one person only, role hash and time can point to that person,
+and otherwise the time can be matched with the time of a chat message;
+`KM_TELEMETRY_RETENTION_DAYS=0` records nothing at all. To turn the texts on,
+set `KM_LEARNING_MODE=aggregate` in `ai/knowledge-map/.env` and run
+`papaia-ctl start`; from then on names in
 questions can be stored, because masking does not catch them.
 
 Installations that did not set `KM_LEARNING_MODE` change from `aggregate` to
-`off` with the update. Texts recorded before stay in the volume until the
-retention ends; the command that deletes them at once is given below (it also removes
-the recorded outcomes and counts).
+`off` with the update. The mode acts when a record is written: texts recorded
+before stay in the volume until the retention ends, and until then they still
+show in the list of unanswered questions and in the suggestions. The command
+that deletes them at once is given below (it also removes the recorded outcomes
+and counts). It reaches the volume only: backups taken before still hold the
+texts, and texts accepted from a suggestion stay in `overlay/knowledge-map/`.
 
-Treat the volume as personal data in every mode but `off` (and as the records of an earlier `aggregate` run, until they expire):
+Treat the volume as personal data in every mode, `off` included:
 `KM_TELEMETRY_RETENTION_DAYS` (default 30) deletes older records, and the
 volume belongs in the record of processing activities.
 
