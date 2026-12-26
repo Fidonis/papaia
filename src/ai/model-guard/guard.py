@@ -30,6 +30,10 @@
 #
 # The folder of the file is mounted read-only, as the folder of the halt is.
 #
+# Which models a key may name is not checked here: an alias without a declared class counts
+# as the highest one and the header may lower it. The gateway has to hold each judged key to
+# its models with `allowedModels`; a key without that list is not limited by the gateway.
+#
 # `judged: false` is a key that is not judged by class, as the master key today. Every
 # request is checked in this order: the halt (503 platform_halt), the key (503
 # key_file_unavailable, 403 unknown_key), the route (403 route_refused), then, for a
