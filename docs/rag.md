@@ -156,21 +156,44 @@ judging the keys by `internal` (`personal` for the personal model), the class ev
 installation sends.
 
 **Personal collections.** From qdrant-mcp-rbac 0.7.0 on the search server keeps one
-collection per person (`add_personal_document`), embedded with `PERSONAL_EMBEDDING_MODEL`, set
-to the gateway's local embedding alias `papaia-embed`, and with the class `personal` in
-`x-papaia-data-class`. From that pinned release on, the need of `papaia-rag-search` for
-`papaia-embed` declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor
-model_gateway_classes` name the route while its class is below `personal`; the gateway would
-refuse those requests with `class_exceeded`. Give the route that class only when it stays
-inside the installation:
+collection per person (`add_personal_document`) with the class `personal` in
+`x-papaia-data-class`. A new collection records the model in `PERSONAL_EMBEDDING_MODEL` and is
+filled and searched with that name from then on. `start` sets it to the **model behind
+`papaia-embed`** (for example `nomic-embed-text`), so another `PAPAIA_DEFAULT_EMBED_MODEL` later
+does not mix vectors of two models in one collection. It stays `papaia-embed` where
+
+- no single embedding route has the same `litellm_params` as the alias, or
+- the route of the model takes a lower class than the alias, up to `personal`: set
+  `papaia_max_class` for the model, not only for the alias.
+
+From that pinned release on, the need of `papaia-rag-search` for `papaia-embed` and for that
+model declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor model_gateway_classes`
+name each of the two routes while its class is below `personal`; the gateway would refuse those
+requests with `class_exceeded`. Give a route that class only when it stays inside the
+installation. The alias copies the entry of the model, with its class; an overlay entry
+replaces the generated one, so it repeats the parameters. One that holds only `model_info`
+leaves the model, or the alias it names, without parameters. Take the whole `litellm_params`
+of the model from the rendered `$PAPAIA_CONFIG_DIR/ai/litellm/config.yaml`:
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
 model_list:
-  - model_name: papaia-embed
+  - model_name: nomic-embed-text      # the model PAPAIA_DEFAULT_EMBED_MODEL names
+    litellm_params:                   # every key of the rendered entry
+      model: <model>
+      api_base: <api_base>
+      api_key: <api_key>
     model_info:
+      mode: embedding
       papaia_max_class: personal
 ```
+
+A collection that already records `papaia-embed` keeps that name. While one exists
+(`papaia-ctl doctor rag --json` lists the model of each collection), keep the alias on the
+model that filled it: a model with the same vector size is not noticed, and the search then
+compares vectors of two models. A collection that records the name of a model needs that
+route as long as it exists: keep the model in the gateway after another one became the
+default (`papaia-ctl doctor rag` fails for a recorded model without a route).
 
 `papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
 in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.
@@ -374,6 +397,46 @@ the realm sync sets that exchange right itself: the platform pairing
 manager's client (`lib/rag_manager_access.py`). Without it Keycloak refuses the exchange and
 those pages report that the manager could not sign in at the search server.
 
+## Workflows that read the knowledge base
+
+A workflow that starts without a person, for example on a changed document, reads the
+knowledge base as Flow's service account `svc-flow-knowledge`. It is the one account that
+may hold the audience `mcp-qdrant`, for reads only (Fidonis/papaia#1000;
+[architecture.md](architecture.md#declared-service-accounts)). The realm sync creates it
+once the installed Flow release declares it. While the profile `rag` is on, it assigns the
+account the audience and lists it with the effect `read` in the client effects of the search
+server. The search servers of the add-ons `qdrant` and `qdrant-connect` have no client
+effects, so their audience stays closed to the account.
+
+Two steps stay with the administrator:
+
+1. **Pair Flow with the search server**, as for workflows that act as a person:
+   `papaia-ctl pairing approve --client=flow-engine --audience=mcp-qdrant --effects=r`.
+   Flow asks for a token of this audience only while the pairing stands. The pairing does
+   not open or close the audience for the account in the realm; to take the access away,
+   revoke its grants.
+2. **Grant the account read access per collection.** The account holds no role, so the grant
+   names the account itself: `user:<user id>`, with access `r`. The user id is shown by
+   `papaia-ctl service-account list`. In papaia-manager, add a holder of the type *person*
+   with that id to the access rights of the collection; through the tools, a collection
+   administrator calls `grant_access` with `role: user:<user id>`. The name
+   `service-account-svc-flow-knowledge` as a holder is read as a role and grants nothing.
+
+The grant names the id, not the name: after the account was removed and created again, for
+example by uninstalling and installing Flow, grant it again. On a collection filtered by
+identity, the account sees only the documents whose persons name
+`service-account-svc-flow-knowledge`. Flow names no route class, so the search server
+applies its default, `internal`, and refuses a collection above it. That is what Flow sends,
+not a limit on the account: grant only collections that the workflows may read.
+
+While the account holds the audience, the scope `aud-mcp-qdrant` maps no role that a pairing
+names (`--roles`,
+[ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)), for no client:
+a mapped role would reach the account's token if the account holds it, and would take the
+audience from that token if it does not. `papaia-ctl realm sync` names the roles it leaves
+out. A collection that persons reach through the workplace only by such a role needs a grant
+that names the person (`user:<user id>`) or a role the workplace's tokens carry anyway.
+
 ## Web search beside the RAG system
 
 Web search gives the chat a search and a scraper (`FirecrawlMCP`, profile `librechat-websearch`),
@@ -423,8 +486,14 @@ token. The workplace, Mein Bereich and Flow's engine call it with a token they e
 the introspection answer only (`realm_sync.GROUP_AUDIENCES`, Fidonis/papaia#992). An
 installation of an earlier core gets it on the next realm sync (`mapper groups set`). Before,
 a person whose group holds a grant found nothing; a missing claim counts as no group, so
-nobody saw what was not theirs. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
+nobody saw what was not theirs. Grants of groups apply from that sync on, `rw` and manage
+grants included. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
 `acl_groups` must name the groups with their full paths as Keycloak does.
+
+The manager holds the same scope through the platform pair `papaia-manager` -> `mcp-qdrant`,
+so its search counts the grants of the person's groups too. The chat gets no groups: its
+token names `mcp-qdrant` through a mapper of its own client, not through this scope, so a
+group's grant has no effect in the chat.
 
 ## Operations of the search server
 
@@ -551,8 +620,10 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
 | `visible_for_roles` | `rag-user` |
 
 - **The number is capped.** `list_personal_documents` counts the documents of one page, and
-  1000 is the largest page the operation takes: a person with more documents sees 1000. A
-  true total needs a counting operation of the search server.
+  1000 is the largest page the operation takes: a person with more documents would see 1000.
+  The workplace also refuses an answer larger than its result limit (256 KiB by default),
+  which the listing reaches at several hundred documents; the widget then shows its error
+  state. A true total needs a counting operation of the search server.
 - **The role `rag-user`** ("Use the knowledge base") is declared in `roles[]` of the same
   entry. It decides only whether the start page shows the widget; the search server still
   checks the person on every call against its grant list. The realm sync creates it while the
@@ -568,6 +639,12 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
 - **The call.** The workplace calls the operation as the person who looks at the start page,
   with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
   `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
+- **The data class of the call.** A personal collection holds data of class `personal`, so the
+  call needs a route class of at least `personal` (header `X-Papaia-Route-Class`); without the
+  header the server applies `RBAC_DEFAULT_ROUTE_CLASS` (`internal`) and refuses it with
+  `class_exceeded`. The workplace does not send the header with a widget call yet. Until it
+  does, the widget shows 0 to a person without documents and its error state to a person who
+  has some.
 - **Rendering.** The catalog carries the widget while the profile is on, except while a
   reader of an older kit is installed that refuses a catalog with widgets: the profile
   `knowledge-map` with its pinned image (`catalog.NO_WIDGETS_PROFILES`) or an active add-on

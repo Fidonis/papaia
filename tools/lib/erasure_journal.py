@@ -284,13 +284,14 @@ def lifecycle_creator(config_dir: Path, *, run=None) -> Creator:
 
 
 def ensure_journal_file(folder: Path, module: str, owner: int, *,
-                        create: Creator | None = None) -> None:
+                        create: Creator | None = None, hand_over: bool = False) -> None:
     """Create `<folder>/<module>.jsonl` empty with mode 0600, or check the one there. A
     missing folder (an unmounted target) is left alone: the mount then refuses to start
     the module, which is the safe outcome. A missing journal that existed is never
     created again (`missing_journal`): the module's mount then has no file, and Compose
     refuses to start it, while the render goes on for everything else. Where the folder
-    is read-only, `create` (lifecycle_creator) has papaia-lifecycle make the file."""
+    is read-only, `create` (lifecycle_creator) has papaia-lifecycle make the file.
+    `hand_over`: a run as root gives the file it makes to `owner`, by its descriptor."""
     if not folder.is_dir():
         return
     path = folder / f"{check_module_name(module)}.jsonl"
@@ -332,7 +333,13 @@ def ensure_journal_file(folder: Path, module: str, owner: int, *,
             "the host once; that creates the empty journal, and the add-on starts from here "
             "afterwards."
         ) from None
-    os.close(fd)
+    try:
+        # By the descriptor of the file just created, never by its path: what stands there
+        # a moment later may be another file.
+        if hand_over and hasattr(os, "geteuid") and os.geteuid() == 0:
+            os.fchown(fd, owner, -1)
+    finally:
+        os.close(fd)
 
 
 def addon_journal_problem(config_dir: Path, repo_root: Path, name: str) -> str | None:
@@ -497,7 +504,8 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
     its journal file; remove the override of every other add-on, and of all while the
     lifecycle profile is off. Raises ErasureJournalError for a file the core cannot hand
     over safely, so the add-on does not start with it."""
-    from . import deployment  # deployment imports compat, which imports this module
+    # deployment imports compat, which imports this module; core_journal imports it too
+    from . import core_journal, deployment
 
     config_dir = Path(config_dir)
     folder = journal_folder(config_dir)
@@ -517,6 +525,11 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             out.unlink(missing_ok=True)
             continue
         check_module_name(name)
+        if core_journal.module(name) is not None or any(
+                name == journal for journal, _services in CORE_MODULES.values()):
+            raise ErasureJournalError(
+                f"add-on '{name}': the erasure journal '{name}' belongs to the core"
+            )
         ensure_journal_file(folder, name, owner, create=create)
         out.parent.mkdir(parents=True, exist_ok=True)
         override = module_override(folder, name, services)

@@ -1465,6 +1465,17 @@ cmd_rollback() {
             warn "has to be deleted there again (docs/lifecycle.md)."
         fi
     fi
+    # The erasure journal of the workplace (lib/core_journal.py): a release that cannot apply
+    # it brings back what was deleted or erased there.
+    local work_compose="" work_replays=0 work_lost=""
+    git -C "$REPO_ROOT" grep -q '^_core_journal_before_up()' "$commit" -- tools/lib/sh/lifecycle.sh \
+        && work_replays=1
+    work_compose="$(git -C "$REPO_ROOT" show "$commit:src/infra/work/docker-compose.yml" 2>/dev/null)" \
+        || work_compose=""
+    work_lost="$(printf '%s\n' "$work_compose" \
+        | py_cli core-journal-rollback-check --replays="$work_replays" | tr -d '\r')" \
+        || work_lost="Whether release $from applies the erasure journal of the workplace cannot be told."
+    [ -z "$work_lost" ] || warn "$work_lost"
     # With an empty volume papaia-lifecycle applies the whole erasure journal of the accounts
     # again (docs/de/wiederherstellung.md). No release up to this one prevents that; one that
     # does has the function looked for here.

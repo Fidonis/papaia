@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import knowledge_map
+from lib import knowledge_map, render_core, topology
 from lib.knowledge_map import KnowledgeMapError
 
 NOW = datetime(2026, 11, 13, 12, 0, 0, tzinfo=timezone.utc)
@@ -1778,3 +1778,384 @@ def test_a_render_goes_on_and_reports_a_value_that_is_no_list_of_names(workspace
     (said,) = _about_roles(warnings)
     assert "'wiki.main'" in said and type(written).__name__ in said
     assert said in lints["warnings"]
+
+
+# ---- the access facts of the tool servers (lints.yaml `servers`) ----
+
+
+def _rendered_lints(config: Path) -> dict:
+    return yaml.safe_load(
+        (config / knowledge_map.MAP_DIR / knowledge_map.LINTS_FILE).read_text(encoding="utf-8")
+    )
+
+
+def test_every_chat_server_has_its_access_facts_without_a_finding(workspace):
+    repo, _, config = workspace
+    _write_operator(config, [
+        _source("news.main", required_roles=["sales"],
+                access=[{"via": "mcp", "target": "News"}]),
+    ])
+    person = {"Authorization": "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"}
+    _write_librechat(config, {
+        "News": {"url": "http://news:1/mcp", "headers": person},
+        "Shared": {"url": "http://erp:1/mcp?key=in-the-url",
+                   "headers": {"X-Api-Key": "s3cr3t-value"}, "chatMenu": False},
+        "OwnKey": {"apiKey": {"source": "user", "authorization_type": "bearer"}},
+        "SignIn": {"requiresOAuth": True},
+        "Plain": {"headers": {"X-User-Id": "{{LIBRECHAT_USER_ID}}"}},
+        knowledge_map.SELF_SERVER: {"headers": person},
+    })
+    _write_governance(config, {"sources": {
+        "news.main": {"classification": "public", "personal_data": "none"},
+    }})
+    knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
+    lints = _rendered_lints(config)
+    servers = lints["servers"]
+
+    assert sorted(servers) == ["News", "OwnKey", "Plain", "Shared", "SignIn"]
+    assert servers["News"] == {
+        "chat_servers": ["News"],
+        "server_entries": ["mcp.news"],
+        "credential": "person",
+        "free_chat": True,
+        "entries": ["news.main"],
+    }
+    assert servers["Shared"]["credential"] == "shared"
+    assert servers["Shared"]["free_chat"] is False
+    assert servers["OwnKey"]["credential"] == servers["SignIn"]["credential"] == "person"
+    assert servers["Plain"]["credential"] == "not_determined"
+    # An undeclared server reaches its own entry, as the findings see it.
+    assert servers["Plain"]["entries"] == ["mcp.plain"]
+    text = (config / knowledge_map.MAP_DIR / knowledge_map.LINTS_FILE).read_text("utf-8")
+    assert "s3cr3t-value" not in text and "in-the-url" not in text
+
+
+def test_the_access_facts_are_left_out_while_the_chat_configuration_is_unreadable(workspace):
+    repo, _, config = workspace
+    _write_operator(config, [_source("wiki.main")])
+    knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
+    assert "servers" not in _rendered_lints(config)
+
+    _write_librechat(config, {})
+    knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
+    assert _rendered_lints(config)["servers"] == {}
+
+
+def test_the_access_facts_are_keyed_by_the_id_the_manifests_use(workspace):
+    repo, _, config = workspace
+    _write_operator(config, [
+        _source("docs.main", access=[{"via": "rag", "target": "Qdrant"}]),
+    ])
+    person = {"Authorization": "Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}"}
+    servers = {
+        "Qdrant": {"headers": person, "chatMenu": False},
+        "QdrantAgain": {"headers": {"Authorization": "Bearer shared"}},
+        "Other": {},
+    }
+    _write_librechat(config, servers)
+    entries, _ = knowledge_map.collect_sources(repo, config, set(), [])
+    aliases = {"Qdrant": "qdrant.collections", "QdrantAgain": "qdrant.collections"}
+    governance = knowledge_map.load_governance(config)
+    facts = knowledge_map.server_facts(servers, aliases, entries, governance)
+
+    assert sorted(facts) == ["Other", "qdrant.collections"]
+    # Two chat servers of one catalog entry: one record with the weaker facts of the two.
+    assert facts["qdrant.collections"] == {
+        "chat_servers": ["Qdrant", "QdrantAgain"],
+        "server_entries": ["mcp.qdrant", "mcp.qdrantagain"],
+        "credential": "shared",
+        "free_chat": True,
+        "entries": ["docs.main", "mcp.qdrantagain"],
+    }
+
+
+def test_the_operator_of_a_model_is_a_known_key(workspace):
+    repo, _, config = workspace
+    _write_governance(config, {"models": {"m": {"tier": "local", "operator": "Acme"}}})
+    assert knowledge_map.load_governance(config)["models"]["m"]["operator"] == "Acme"
+    assert knowledge_map.load_governance(config)["unknown_keys"] == []
+
+    repo, _, config = workspace
+    _agent_setup(config, "m", {})
+    knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
+    # The row of the model's user in lints.yaml carries it next to the tier.
+    written = (config / knowledge_map.MAP_DIR / knowledge_map.LINTS_FILE).read_text("utf-8")
+    assert "operator: Acme" in written
+
+
+# ---- declared list items an override leaves out ----
+
+
+def _write_overrides(config: Path, sources: dict, accepted: dict | None = None) -> None:
+    path = config / knowledge_map.OVERRIDES_REL_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data: dict = {"sources": sources}
+    if accepted is not None:
+        data[knowledge_map.ACCEPTED_OMISSIONS_KEY] = accepted
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _omissions(workspace_tuple) -> list[dict]:
+    findings = _render_lints(workspace_tuple)
+    return [f for f in findings if f["code"] == "override_omits_declared"]
+
+
+def _declare(addon: Path, **fields) -> None:
+    _write_addon_manifest(addon, [_source("wiki.main", **fields)])
+
+
+def test_an_override_that_lacks_declared_items_is_reported_once_per_entry(workspace):
+    repo, addon, config = workspace
+    layer = _addon_layer(repo, addon)
+    _declare(addon, example_queries=["old", "new"],
+             not_covered=[{"what": "invoices"}, {"what": "contracts"}])
+    _write_overrides(config, {"wiki.main": {
+        "example_queries": ["old", "mine"], "not_covered": [{"what": "invoices"}],
+    }})
+    (finding,) = [
+        f for f in _render_lints(workspace, addons=layer)
+        if f["code"] == "override_omits_declared"
+    ]
+    assert (finding["severity"], finding["target"]) == ("low", "wiki.main")
+    assert finding["params"]["left_out"] == {
+        "example_queries": ["new"], "not_covered": [{"what": "contracts"}],
+    }
+    assert "'new'" in finding["message"] and "'contracts'" in finding["message"]
+    assert finding["params"]["fingerprint"] in finding["message"]
+    # The override still replaces the lists as a whole.
+    assert _manifest(config, "wiki.main")["example_queries"] == ["old", "mine"]
+
+
+def test_an_accepted_omission_returns_only_when_the_declaration_changes(workspace):
+    repo, addon, config = workspace
+    layer = _addon_layer(repo, addon)
+
+    def found() -> list[dict]:
+        return [
+            f for f in _render_lints(workspace, addons=layer)
+            if f["code"] == "override_omits_declared"
+        ]
+
+    _declare(addon, example_queries=["old", "new"])
+    override = {"wiki.main": {"example_queries": ["mine"]}}
+    _write_overrides(config, override)
+    (first,) = found()
+    before = _manifest(config, "wiki.main")
+
+    accepted = {"wiki.main": first["params"]["fingerprint"]}
+    _write_overrides(config, override, accepted)
+    assert found() == []
+    # Accepting changes no manifest.
+    assert _manifest(config, "wiki.main") == before
+
+    # Another edit of the operator, also of a further list that keeps what is declared, and
+    # another order or field of the declaration: quiet.
+    _write_overrides(config, {"wiki.main": {
+        "example_queries": ["mine", "too"], "topics": [{"id": "t.wiki.main", "label": "Wiki"}],
+    }}, accepted)
+    _declare(addon, example_queries=["new", "old"], coverage="reworded")
+    assert found() == []
+
+    _declare(addon, example_queries=["old", "new", "newer"])
+    (again,) = found()
+    assert again["params"]["left_out"] == {"example_queries": ["old", "new", "newer"]}
+    assert again["params"]["fingerprint"] != first["params"]["fingerprint"]
+
+
+def test_completing_one_accepted_list_does_not_bring_back_the_others(workspace):
+    repo, addon, config = workspace
+    layer = _addon_layer(repo, addon)
+
+    def found() -> list[dict]:
+        return [
+            f for f in _render_lints(workspace, addons=layer)
+            if f["code"] == "override_omits_declared"
+        ]
+
+    contracts = [{"what": "contracts"}]
+    _declare(addon, example_queries=["old", "new"], not_covered=contracts)
+    short = {"example_queries": ["mine"], "not_covered": []}
+    _write_overrides(config, {"wiki.main": short})
+    (first,) = found()
+    accepted = {"wiki.main": first["params"]["fingerprint"]}
+
+    completed = {**short, "example_queries": ["old", "new", "mine"]}
+    _write_overrides(config, {"wiki.main": completed}, accepted)
+    assert found() == []
+    # Left out again while the declaration is the same: still the accepted state.
+    _write_overrides(config, {"wiki.main": short}, accepted)
+    assert found() == []
+
+    _declare(addon, example_queries=["old", "new"], not_covered=[*contracts, {"what": "bids"}])
+    _write_overrides(config, {"wiki.main": completed}, accepted)
+    (again,) = found()
+    assert list(again["params"]["left_out"]) == ["not_covered"]
+
+
+def test_the_line_a_finding_names_accepts_the_state_as_it_is_pasted(workspace):
+    repo, addon, config = workspace
+    layer = _addon_layer(repo, addon)
+    _declare(addon, example_queries=["old", "new"])
+    _write_overrides(config, {"wiki.main": {"example_queries": ["mine"]}})
+    (finding,) = [
+        f for f in _render_lints(workspace, addons=layer)
+        if f["code"] == "override_omits_declared"
+    ]
+    line = finding["message"].split("add `", 1)[1].split("`", 1)[0]
+    with (config / knowledge_map.OVERRIDES_REL_PATH).open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    assert [
+        f for f in _render_lints(workspace, addons=layer)
+        if f["code"] == "override_omits_declared"
+    ] == []
+
+
+def test_an_item_the_operator_edited_in_place_is_not_left_out(workspace):
+    """Items are compared by what names them: the entry editor of the management view
+    rewrites them, and a path the operator restricted is still the declared path."""
+    repo, addon, config = workspace
+    _write_addon_manifest(addon, [_source(
+        "wiki.main",
+        topics=["handbook"],
+        not_covered=[{"what": "invoices", "instead": "wiki.main"}],
+        access=[{"via": "mcp", "target": "Wiki", "freshness": "live"}],
+        required_roles=["staff", "user"],
+    )])
+    _write_overrides(config, {"wiki.main": {
+        "topics": [{"id": "handbook", "label": "Handbook"}],
+        "not_covered": [{"what": " invoices "}],
+        "access": [{"via": "mcp", "target": "Wiki", "required_roles": ["staff"]}],
+        "required_roles": ["staff"],
+    }})
+    assert [
+        f for f in _render_lints(workspace, addons=_addon_layer(repo, addon))
+        if f["code"] == "override_omits_declared"
+    ] == []
+
+
+def test_an_emptied_list_and_a_malformed_acceptance(workspace):
+    repo, addon, config = workspace
+    _write_operator(config, [_source("wiki.main", example_queries=["a"])])
+    path = config / knowledge_map.OVERRIDES_REL_PATH
+    path.write_text(yaml.safe_dump({
+        "sources": {"wiki.main": {"example_queries": None}},
+        knowledge_map.ACCEPTED_OMISSIONS_KEY: ["wiki.main"],
+    }), encoding="utf-8")
+    warnings = knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
+    assert any("accepted_omissions is not a mapping" in w for w in warnings)
+    assert [
+        f["target"] for f in _rendered_lints(config)["findings"]
+        if f["code"] == "override_omits_declared"
+    ] == ["wiki.main"]
+
+
+def test_an_override_of_an_inventoried_entry_reports_nothing(workspace):
+    repo, _, config = workspace
+    _write_librechat(config, {"Wiki": {}})
+    _write_overrides(config, {"mcp.wiki": {"access": []}})
+    assert _omissions(workspace) == []
+
+
+# ---- routing telemetry under professional secrecy ----
+
+
+def _write_envs(config: Path, root: str, module: str = "") -> None:
+    (config / "ai/knowledge-map").mkdir(parents=True, exist_ok=True)
+    (config / ".env").write_text("COMPOSE_PROFILES=knowledge-map\n" + root, encoding="utf-8")
+    (config / knowledge_map.MODULE_ENV_REL_PATH).write_text(module, encoding="utf-8")
+
+
+_SECRECY = "PAPAIA_PROFESSIONAL_SECRECY=true\n"
+
+
+@pytest.mark.parametrize(
+    ("root", "module", "days", "source"),
+    [
+        ("", "", 30, "default"),
+        ("PAPAIA_PROFESSIONAL_SECRECY=false\n", "", 30, "default"),
+        ("PAPAIA_PROFESSIONAL_SECRECY=\n", "", 30, "default"),
+        (_SECRECY, "", 0, "professional_secrecy"),
+        (_SECRECY, "# KM_TELEMETRY_RETENTION_DAYS=30\n", 0, "professional_secrecy"),
+        (_SECRECY, "KM_TELEMETRY_RETENTION_DAYS=\n", 0, "professional_secrecy"),
+        (_SECRECY, "KM_TELEMETRY_RETENTION_DAYS= # later\n", 0, "professional_secrecy"),
+        (_SECRECY, "KM_TELEMETRY_RETENTION_DAYS=30\n", 30, "explicit"),
+        (_SECRECY + "KM_TELEMETRY_RETENTION_DAYS=7\n", "", 7, "explicit"),
+        ("", "KM_TELEMETRY_RETENTION_DAYS=0 # off\n", 0, "explicit"),
+        ("", "KM_TELEMETRY_RETENTION_DAYS=soon\n", None, "explicit"),
+        # `export` before the key, as Compose reads it.
+        (_SECRECY, "export KM_TELEMETRY_RETENTION_DAYS=14\n", 14, "explicit"),
+        ("export " + _SECRECY, "", 0, "professional_secrecy"),
+    ],
+)
+def test_the_telemetry_retention_and_why(workspace, root, module, days, source):
+    _, _, config = workspace
+    _write_envs(config, root, module)
+    assert knowledge_map.telemetry_retention(config) == {
+        "retention_days": days, "source": source,
+    }
+
+
+def test_professional_secrecy_switches_the_telemetry_off_by_an_override(workspace):
+    repo, _, config = workspace
+    override = config / render_core.KNOWLEDGE_MAP_TELEMETRY_OVERRIDE
+    _write_envs(config, _SECRECY)
+    def written() -> str:
+        render_core.render_knowledge_map_telemetry(config)
+        document = yaml.safe_load(override.read_text(encoding="utf-8"))
+        assert list(document["services"]) == ["knowledge-map-mcp"]
+        return document["services"]["knowledge-map-mcp"]["environment"][
+            "KM_TELEMETRY_RETENTION_DAYS"
+        ]
+
+    # A default only: Compose puts a value of the shell or the root `.env` before it.
+    assert written() == "${KM_TELEMETRY_RETENTION_DAYS:-0}"
+    knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
+    assert _rendered_lints(config)["telemetry"] == {
+        "retention_days": 0, "source": "professional_secrecy",
+    }
+    # `start` collects it, and a distributed installation ships it with the map's node.
+    assert override in (config / "overrides").glob("docker-compose.*.override.yml")
+    assert override.name in topology.CORE_OVERRIDES
+
+    # A value of the operator's own wins. The override does not read the module's `.env`,
+    # so it carries what that file says.
+    _write_envs(config, _SECRECY, "KM_TELEMETRY_RETENTION_DAYS=14\n")
+    assert written() == "${KM_TELEMETRY_RETENTION_DAYS:-14}"
+    # An empty key in the root `.env` must not put the compose file's 30 back.
+    _write_envs(config, _SECRECY + "KM_TELEMETRY_RETENTION_DAYS=\n",
+                "KM_TELEMETRY_RETENTION_DAYS=0\n")
+    assert written() == "${KM_TELEMETRY_RETENTION_DAYS:-0}"
+
+    # Also without the statement: the module's value counts over an empty root key.
+    _write_envs(config, "KM_TELEMETRY_RETENTION_DAYS=\n", "KM_TELEMETRY_RETENTION_DAYS=0\n")
+    assert written() == "${KM_TELEMETRY_RETENTION_DAYS:-0}"
+
+    # Where the compose file's own default applies, and for a value the server refuses
+    # anyway, there is none.
+    for root, module in (
+        ("", ""),
+        ("", "KM_TELEMETRY_RETENTION_DAYS=30\n"),
+        (_SECRECY, "KM_TELEMETRY_RETENTION_DAYS=soon\n"),
+    ):
+        _write_envs(config, _SECRECY)
+        written()
+        _write_envs(config, root, module)
+        render_core.render_knowledge_map_telemetry(config)
+        assert not override.exists()
+
+    # As it goes with the module switched off.
+    _write_envs(config, _SECRECY)
+    render_core.render_knowledge_map_telemetry(config)
+    (config / ".env").write_text("COMPOSE_PROFILES=rag\n" + _SECRECY, encoding="utf-8")
+    render_core.render_knowledge_map_telemetry(config)
+    assert not override.exists()
+
+
+def test_a_mistyped_secrecy_setting_refuses_the_render(workspace):
+    repo, _, config = workspace
+    _write_envs(config, "PAPAIA_PROFESSIONAL_SECRECY=yes\n")
+    with pytest.raises(KnowledgeMapError, match="true or false"):
+        knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
+    with pytest.raises(render_core.RenderError, match="true or false"):
+        render_core.render_knowledge_map_telemetry(config)
+    assert not (config / knowledge_map.MAP_DIR).exists()

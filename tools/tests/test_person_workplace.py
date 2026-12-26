@@ -1,17 +1,19 @@
 """The workplace in `papaia-ctl person export|erase` (Fidonis/papaia#521): the core service
-of the profile `work` answers the person actions of the module contract. Its erasure journal
-is not wired by the core, so an erasure there counts without a journal entry and is named as
-one a restore can bring back."""
+of the profile `work` answers the person actions of the module contract. Without its erasure
+journal (an older pinned papaia-work) an erasure there counts without a journal entry and is
+named as one a restore can bring back; the workplace with its journal is in
+test_core_journal.py."""
 
 from __future__ import annotations
 
 import json
 import shutil
 import subprocess
+from dataclasses import replace
 
 import pytest
 
-from lib import person
+from lib import core_journal, person
 from lib import person_request as pr
 from tests.test_audit_person_requests import CONFIRM
 from tests.test_audit_read import DANA, EMIL
@@ -62,6 +64,16 @@ def desk(install, signer):  # noqa: F811
     return make_desk(install, signer)
 
 
+@pytest.fixture()
+def without_journal(monkeypatch):
+    """The workplace as a release runs it that pins a papaia-work without the journal,
+    whatever this one pins."""
+    workplace = replace(core_journal.WORKPLACE, since=(999, 0, 0))
+    monkeypatch.setattr(core_journal, "WORKPLACE", workplace)
+    monkeypatch.setattr(core_journal, "MODULES", (workplace,))
+
+
+@pytest.mark.usefixtures("without_journal")
 def test_export_holds_the_part_of_the_workplace(install, desk):
     modules = Modules(install)
     report, passphrase = _export(install, desk, modules)
@@ -80,6 +92,7 @@ def test_export_holds_the_part_of_the_workplace(install, desk):
     assert (part["title"], part["status"]) == ("Arbeitsplatz", "ok")
 
 
+@pytest.mark.usefixtures("without_journal")
 def test_the_erasure_of_the_workplace_is_named_as_not_journaled(install, desk):
     modules = Modules(install)
     modules.receipts["core:work"] = _receipt(3)
@@ -100,6 +113,7 @@ def test_the_erasure_of_the_workplace_is_named_as_not_journaled(install, desk):
     assert list(SUBMISSION.iter_errors(row)) == []
 
 
+@pytest.mark.usefixtures("without_journal")
 def test_a_repeated_erasure_still_says_that_nothing_is_journaled(install, desk):
     modules = Modules(install)
     modules.receipts["core:work"] = _receipt(0)
@@ -110,6 +124,7 @@ def test_a_repeated_erasure_still_says_that_nothing_is_journaled(install, desk):
     assert any("core:work" in note for note in report.notes)
 
 
+@pytest.mark.usefixtures("without_journal")
 def test_another_module_still_needs_its_journal_entry(install, desk):
     modules = Modules(install)
     modules.receipts["core:work"] = _receipt(3)
@@ -120,6 +135,7 @@ def test_another_module_still_needs_its_journal_entry(install, desk):
     assert report.modules["tasks"] == "failed" and report.modules["papaia-work"] == "done"
 
 
+@pytest.mark.usefixtures("without_journal")
 @pytest.mark.parametrize("answer", ["fails", "other categories"])
 def test_a_workplace_that_cannot_erase_leaves_the_run_partial(install, desk, answer):
     modules = Modules(install)
@@ -152,6 +168,7 @@ def test_restoring_the_workplace_database_says_what_comes_back(
         "set -euo pipefail\n"
         'info() { :; }\nwarn() { echo "$*" >&2; }\n'
         "docker() { :; }\n"
+        "py_cli() { return 1; }  # no erasure journal applies\n"
         f'source "{(REPO / "tools" / "lib" / "sh" / "backup.sh").as_posix()}"\n'
         '_docker_hostpath() { echo "$1"; }\n'
         f'_restore_artifact "{tmp_path.as_posix()}" volume volume.tar {volume} {owner}\n',
@@ -209,6 +226,8 @@ def test_the_shell_runs_the_workplace_with_the_core_compose_files(
 ):
     import tests.test_person as harness
 
+    # As `start` renders it where the pinned papaia-work keeps the journal.
+    core_journal.generate_override(install["config"], REPO)
     monkeypatch.setattr(harness, "_BASH",
                         _BASH.replace('source "@LIFECYCLE@"\n', _CORE_STUB))
     filed = _bash(install, "export", f"--sub={ANNA}", f"--requested-by={DANA}",

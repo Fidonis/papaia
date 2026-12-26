@@ -29,7 +29,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common, envtree, keycloak_admin_path, status, topology
+from . import common, core_journal, envtree, keycloak_admin_path, status, topology
 from . import keycloak_role_sync as kcs
 from . import realm_sync as rs
 from .librechat_history import (
@@ -287,6 +287,11 @@ def clear_history(
         env["PAPAIA_HISTORY_BEFORE"] = before
     if dry_run:
         return {**_run(container, "history-count", env, runner), "dry_run": True, "email": email}
+
+    # Nothing is deleted that a restore could not delete again (lib/core_journal.py).
+    held = core_journal.blocker(config_dir, repo_root, core_journal.WORKPLACE)
+    if held is not None:
+        raise ClearHistoryError(f"Nothing was deleted: {held[1]}")
 
     correlation = rs.new_correlation_id()
     env["PAPAIA_CORRELATION_ID"] = correlation

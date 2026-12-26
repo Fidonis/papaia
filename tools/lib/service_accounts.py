@@ -190,6 +190,7 @@ def describe(call, *, now: float | None = None) -> list[dict]:
             continue
         client_id = client["clientId"]
         scope = call("GET", f"/clients/{client['id']}/scope-mappings") or {}
+        user = call("GET", f"/clients/{client['id']}/service-account-user") or {}
         query = urllib.parse.urlencode({"client": client_id, "type": rs.LOGIN_EVENT, "max": 1})
         events = call("GET", f"/events?{query}") or []
         days = int(attributes.get("papaia.rotation_days") or rs.ROTATION_DAYS)
@@ -206,6 +207,8 @@ def describe(call, *, now: float | None = None) -> list[dict]:
             {
                 "id": client_id,
                 "module": attributes.get(rs.OWNER),
+                # The `sub` of the account's tokens: a grant to the account itself names it.
+                "user_id": user.get("id"),
                 "purpose": purpose,
                 "owner_sub": attributes.get("papaia.owner_sub"),
                 "deputy_sub": attributes.get("papaia.deputy_sub"),
@@ -255,6 +258,7 @@ def list_accounts(tree: dict, config_dir: Path, *, as_json: bool = False) -> int
         print(
             f"{row['id']}  module {row['module']}  owner {row['owner_sub']}  "
             f"deputy {row['deputy_sub']}\n"
+            f"    user id {row['user_id'] or '-'}\n"
             f"    audiences {', '.join(row['audiences']) or '-'}  roles "
             f"{', '.join(row['roles']) or '-'}  effects {', '.join(row['effects'])}\n"
             f"    key rotated {row['key_rotated_at'] or 'never'}, every "

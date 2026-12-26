@@ -12,6 +12,22 @@ entries:
       outline_document, check_quotes and optional parameters of the searches. Its
       content_hash changes, so modules that approved the search server ask for a new
       approval.
+  - id: core.workplace-erasure-journal
+    kind: info
+    title: An erasure in the workplace survives a restore from papaia-work 0.6.0 on
+    applies_to:
+      profiles: [work]
+    explanation: >
+      With the profiles work and lifecycle on one host and papaia-work 0.6.0 or newer, the
+      workplace keeps an erasure journal at the backup target. restore, rollback and
+      recover-snapshot leave its replay due, and `papaia-ctl start` applies it before the
+      workplace comes up; while that fails or the journal is gone, the workplace stays down
+      and start ends with exit 3. papaia-work-bff then runs as the account that owns the
+      configuration directory; on Linux without root, `sudo tools/papaia-ctl pki renew`
+      hands its keys to that account once. A person erased while no journal was kept is in
+      none: erase that person again after restoring an older point. With an older
+      papaia-work nothing changes: restoring a restore point from before an erasure brings
+      the data back, so erase that person again.
   - id: core.work-data-classes
     kind: info
     title: The workplace sends typed text to the model gateway as internal
@@ -49,6 +65,30 @@ entries:
       access path restricted, also where the field is left without a value on a
       declaration. After the upgrade, correct the values it names in the
       declaration or in overlay/knowledge-map/overrides.yaml.
+  - id: core.rag-group-grants
+    kind: info
+    title: Group grants on collections take effect for the workplace, Mein Bereich and the manager
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      The tokens that the workplace, Mein Bereich, the manager and Flow's engine exchange for
+      the search server of rag now name the person's groups with full paths. Grants for
+      group:/<path> and the acl_groups of documents, which had no effect there, apply after the
+      next realm sync, write and manage grants included: check the group grants before the
+      upgrade. Remove a groups mapper added by hand to the client papaia-me or papaia-work,
+      since Keycloak joins both in one claim. The chat gets no groups. See docs/rag.md.
+  - id: core.rag-start-page-widget
+    kind: info
+    title: The search server declares a start page widget and the role rag-user
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      The catalog entry qdrant.collections gets the role rag-user and the widget "Meine
+      Dokumente", and with that a new content hash: the workplace puts the search server back
+      to review until an administrator approves it again. Assign rag-user to the persons who
+      should see the widget. It shows the number of a person's documents once the workplace
+      sends their data class with the call; until then persons who have documents see its error
+      state. See docs/rag.md.
   - id: core.chat-web-rag-separation
     kind: info
     title: A new chat with the knowledge base starts without web search
@@ -93,6 +133,42 @@ entries:
       search server and `person erase` removes them, with the grants that name the person.
       The erasure has no journal entry yet: after a restore of Qdrant from before an erasure,
       run the erasure again.
+  - id: core.personal-embedding-model
+    kind: info
+    title: New personal collections record the embedding model, not the alias papaia-embed
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      New personal collections of the search server record the model behind papaia-embed;
+      existing ones keep the alias. `papaia-ctl start` and `doctor model_gateway_classes` may
+      now name the route of that model as well as papaia-embed while its class is below
+      personal. Keep the model in the gateway while a collection records it. An overlay entry
+      for papaia-embed that holds only model_info, as the documentation of 1.15.0 showed,
+      replaces the generated entry and leaves the alias without a model: add its
+      litellm_params. See docs/rag.md.
+  - id: core.knowledge-map-professional-secrecy
+    kind: info
+    title: Under professional secrecy the knowledge map records no routing telemetry
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      With PAPAIA_PROFESSIONAL_SECRECY=true in the root .env the default of
+      KM_TELEMETRY_RETENTION_DAYS is 0 from the next `papaia-ctl start`; a value set in
+      ai/knowledge-map/.env or the root .env wins. The setting is false by default, and then
+      the 30 days stay. A retention of 0 deletes nothing: records written before stay in the
+      volume knowledge-map-telemetry, are no longer pruned and are removed by the operator
+      (docs/knowledge-map.md, "Refinement and telemetry").
+  - id: core.knowledge-map-omitted-items
+    kind: info
+    title: The knowledge map reports declared items an override leaves out
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      An override in overlay/knowledge-map/overrides.yaml replaces a list as a whole. Where
+      it lacks a declared item, lints.yaml and the management page now show the low finding
+      override_omits_declared, one per entry, also for overrides written before. Overrides
+      apply as before. Add the items to the list, or accept the state with the
+      accepted_omissions pair the finding names.
   - id: core.restore-keeps-erasures
     kind: info
     title: A restore of chat or gateway data alone is refused after an erasure
@@ -106,6 +182,20 @@ entries:
       deleted accounts, removed groups and every change since the day before the restore point
       are applied again. Accounts whose password or directly assigned role changed in that time
       are deactivated, administrators included; restore says so before the confirmation.
+  - id: core.workplace-journal-keys
+    kind: info
+    title: Without root, the upgrade to papaia-work 0.6.0 stops once at the workplace
+    applies_to:
+      profiles: [work]
+    explanation: >
+      Concerns Linux without root, with the profiles work and lifecycle on one host and
+      PAPAIA_BACKUP_DIR set. The upgrade that first brings papaia-work 0.6.0 or newer stops
+      at the start of the workplace: its erasure journal runs it as the account that owns
+      the configuration directory, while its TLS and audit keys still belong to the user of
+      its image, and only root can hand them over. The rest of the core starts, the write
+      lock stays and the upgrade ends with exit 3. Then run `sudo tools/papaia-ctl pki renew`
+      and `papaia-ctl upgrade --resume`. Running `pki renew` before the upgrade does not help.
+      With an older papaia-work there is nothing to do.
   - id: core.work-document-extraction
     kind: info
     title: The workplace reads documents; the address pool needs one more block
@@ -224,6 +314,18 @@ entries:
       the realm roles that may read it, beside qdrant-admin. Until then nothing changes, and
       `papaia-ctl doctor rag` names the missing file. Roles set for an entry in
       overlay/knowledge-map/overrides.yaml still replace the derived ones.
+  - id: core.approval-decisions-of-add-ons
+    kind: info
+    title: The realm sync creates the scope that lets persons decide approvals
+    applies_to:
+      addons: [papaia-flow]
+    explanation: >
+      The sync now creates flow:approval.decide and gives it to the clients Flow names in
+      decision_clients, which is flow-console; until now nobody could decide an approval.
+      A scope of that name made by hand is adopted: its mappers and role mappings are
+      removed, and every other client and the scopes of new clients lose it. The install
+      and start checks now name manifest keys the core does not read; for papaia Flow
+      that is secret_stores, and nothing has to be done about it.
   - id: core.manager-api-tls
     kind: info
     title: The manager's API is addressed over TLS
@@ -253,3 +355,40 @@ entries:
       `papaia-ctl start`. Virtual keys that name no data class can use the two routes now.
       Where every other route is declared above the default, the class the chat names to the
       search server of rag rises with them, so the chat searches collections up to it.
+  - id: core.work-one-default-model
+    kind: info
+    title: The workplace shows the real model name and no longer offers papaia-structured
+    applies_to:
+      profiles: [work]
+    explanation: >
+      papaia-structured leads to the same model as papaia-chat unless the overlay names
+      another, so persons saw one model twice. The key of the workplace no longer holds it.
+      What persons chose before stays stored. From papaia-work 0.6.0 on such a choice counts
+      as none and the conversation goes on with the default model; an older papaia-work
+      refuses further messages in a conversation held with papaia-structured, and a person
+      who made it their default model cannot start a conversation from the start page. If
+      the overlay gives papaia-structured a model of its own that persons should choose, set
+      WORK_EXTRA_MODELS=papaia-structured in $PAPAIA_CONFIG_DIR/infra/work/.env (and name it
+      in WORK_MODELS where that list is set) and run `papaia-ctl start`. From papaia-work
+      0.6.0 on persons read the name of the model behind papaia-chat, from
+      platform/model-names.json.
+  - id: core.chat-alias-features
+    kind: info
+    title: papaia-chat lists structured output in the platform catalog
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      While papaia-chat and papaia-structured have the same deployments and the overlay names
+      features for neither, papaia-chat also lists json_schema and json_object. papaia-flow
+      binds the passed test sets of a language model step to the route of its alias, features
+      included, so releases with a step on papaia-chat report a changed model route after the
+      upgrade and need their test sets run again.
+  - id: core.addon-late-network-join
+    kind: info
+    title: An add-on that started first is connected to the network it joins
+    explanation: >
+      An add-on that joins the network another add-on offers, and came up before it, stayed
+      outside it, for example papaia Studio and Flow after a restore. `papaia-ctl start` and
+      `restore` now recreate the affected service once both run, and `papaia-ctl doctor
+      addon_compat` names an add-on that is still outside such a network. Nothing has to be
+      done.

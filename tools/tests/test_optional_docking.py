@@ -300,3 +300,122 @@ def test_the_add_on_starts_after_the_module_it_docks_onto():
     assert compat.dependency_order(["assist", "flow"], manifests) == ["flow", "assist"]
     # Without the module nothing changes.
     assert compat.dependency_order(["assist"], manifests) == ["assist"]
+
+
+def test_two_add_ons_that_dock_onto_each_other_have_no_order_that_serves_both():
+    """One of them always starts before the network it joins exists: `start` connects it
+    afterwards (gen_override.late_joins)."""
+    back = {"addon": "assist", "services": ["gate"], "optional": True,
+            "network": "${PAPAIA_PROJECT:-papaia}-assist-modules"}
+    manifests = {"assist": _docking_manifest(), "flow": _docking_manifest(back) | {"name": "flow"}}
+    for order in (["assist", "flow"], ["flow", "assist"]):
+        assert compat.dependency_order(order, manifests) == order
+
+
+# ── after start ───────────────────────────────────────────────────────────────
+
+NETWORK = "papaia-flow-modules"
+
+
+def _docker(networks: set[str], containers: dict[str, str], calls: list | None = None):
+    """A docker with `networks` and the running containers {service: "net,net"}."""
+
+    def run(cmd, timeout):
+        if calls is not None:
+            calls.append(list(cmd))
+        if cmd[:3] == ["docker", "network", "inspect"]:
+            return CommandResult(0 if cmd[3] in networks else 1, "", "")
+        if cmd[:2] == ["docker", "ps"]:
+            rows = "".join(f"{service}\t{nets}\n" for service, nets in containers.items())
+            return CommandResult(0, rows, "")
+        return CommandResult(0, "", "")
+
+    return run
+
+
+def _docked(installed, repo_root, tmp_path) -> None:
+    _install(installed, tmp_path, _docking_manifest())
+    gen_override.generate_addon_join_overrides(installed, repo_root)
+
+
+def test_a_service_that_started_before_the_network_existed_is_named(
+    installed, repo_root, tmp_path
+):
+    _docked(installed, repo_root, tmp_path)
+    calls: list = []
+
+    joins = gen_override.late_joins(
+        installed, "assist", "assist",
+        _docker({NETWORK}, {"gate": "papaia-assist-net", "web": "papaia-assist-net"}, calls),
+    )
+
+    assert joins == [{"service": "gate", "network": NETWORK, "target": "flow"}]
+    [listed] = [c for c in calls if c[:2] == ["docker", "ps"]]
+    assert "label=com.docker.compose.project=assist" in listed
+    assert "label=com.docker.compose.oneoff=False" in listed
+    assert "status=running" in listed and "status=restarting" in listed
+
+
+@pytest.mark.parametrize("networks,containers", [
+    # Already on it.
+    ({NETWORK}, {"gate": f"papaia-assist-net,{NETWORK}"}),
+    # The module is stopped: the add-on is built to run without it.
+    (set(), {"gate": "papaia-assist-net"}),
+    # The service is not running, so it stays stopped.
+    ({NETWORK}, {"web": "papaia-assist-net"}),
+    ({NETWORK}, {}),
+])
+def test_nothing_is_named_that_needs_no_join(installed, repo_root, tmp_path, networks, containers):
+    _docked(installed, repo_root, tmp_path)
+    run = _docker(networks, containers)
+    assert gen_override.late_joins(installed, "assist", "assist", run) == []
+
+
+def test_nothing_is_named_while_up_would_leave_the_override_out(installed):
+    """One file holds every network of one target, and `up` leaves all of it out while one of
+    them is missing (usable_addon_override_files): recreating the service would join nothing."""
+    other = "papaia-flow-events"
+    path = gen_override.offer_override_path(installed, "assist", "flow")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({
+        "services": {"gate": {"networks": ["app", NETWORK, other]}},
+        "networks": {NETWORK: {"external": True}, other: {"external": True}},
+    }), "utf-8")
+    containers = {"gate": "papaia-assist-net"}
+
+    one = _docker({NETWORK}, containers)
+    assert gen_override.late_joins(installed, "assist", "assist", one) == []
+
+    both = gen_override.late_joins(
+        installed, "assist", "assist", _docker({NETWORK, other}, containers)
+    )
+    assert [join["network"] for join in both] == [other, NETWORK]
+
+
+def test_nothing_is_named_when_docker_cannot_be_asked(installed, repo_root, tmp_path):
+    _docked(installed, repo_root, tmp_path)
+
+    def run(cmd, timeout):
+        return CommandResult(1 if cmd[1] == "ps" else 0, "", "Cannot connect")
+
+    assert gen_override.late_joins(installed, "assist", "assist", run) == []
+
+
+def test_doctor_names_the_add_on_that_is_not_docked_and_the_repair(
+    installed, repo_root, tmp_path
+):
+    shutil_copy_addon_api(repo_root)
+    _docked(installed, repo_root, tmp_path)
+    ctx = doctor.Context(
+        installed, repo_root, run=_docker({NETWORK}, {"gate": "papaia-assist-net"}),
+        probes=None, now=datetime(2026, 12, 26, tzinfo=UTC),
+    )
+
+    check = doctor.check_addon_compat(ctx)
+
+    assert check.status == doctor.WARN
+    assert check.details["late_joins"] == [
+        {"addon": "assist", "service": "gate", "network": NETWORK, "target": "flow"}
+    ]
+    assert f"assist: gate is not on the network {NETWORK} that 'flow' offers" in check.summary
+    assert "run 'papaia-ctl addon start assist'" in check.summary

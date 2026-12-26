@@ -59,6 +59,7 @@ from . import (
     me_profile,
     memory_profile,
     model_gateway,
+    model_names,
     model_routes,
     name_layers,
     rag_chat,
@@ -481,6 +482,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
             raise RenderError(str(exc)) from exc
         for warning in warnings:
             logger.warning("%s", warning)
+    render_knowledge_map_telemetry(config_dir)
 
     # The platform catalog follows every change of the add-ons, their state and the
     # active profiles; it is written only when its content changed.
@@ -488,6 +490,11 @@ def render(config_dir: Path, repo_root: Path) -> None:
         catalog.render(config_dir, repo_root)
     except catalog.CatalogError as exc:
         raise RenderError(f"platform catalog: {exc}") from exc
+    # The models behind the aliases, for what a module shows to persons.
+    try:
+        model_names.render(config_dir)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"platform folder: {exc}") from exc
     # The workplace presets next to it. A preset that does not pass is left out with a
     # warning and never stops a render.
     try:
@@ -939,6 +946,36 @@ def render_memory_journal(config_dir: Path) -> None:
     common.atomic_write(override_path, _dump_override(override))
 
 
+# How long the map server keeps routing telemetry is resolved by
+# lib/knowledge_map.telemetry_retention: 0 by default under professional secrecy, which
+# Compose cannot derive from the setting. Where the result is not the compose file's own
+# default, an override carries it. It wins over the compose file, so it only sets a default:
+# a value of the shell or the root `.env` still counts, and the module's `.env`, which an
+# override does not read, is taken into that default.
+KNOWLEDGE_MAP_TELEMETRY_OVERRIDE = "overrides/docker-compose.knowledge-map-telemetry.override.yml"
+KNOWLEDGE_MAP_SERVICE = "knowledge-map-mcp"
+
+
+def render_knowledge_map_telemetry(config_dir: Path) -> None:
+    """Write the override of the map's retention while the `knowledge-map` profile is on
+    and the retention is not the compose file's default; remove it otherwise."""
+    override_path = config_dir / KNOWLEDGE_MAP_TELEMETRY_OVERRIDE
+    days = None
+    if "knowledge-map" in _active_profiles(config_dir):
+        try:
+            # None for a value that is no number: the map server refuses that one.
+            days = knowledge_map.telemetry_retention(config_dir)["retention_days"]
+        except knowledge_map.KnowledgeMapError as exc:
+            raise RenderError(str(exc)) from exc
+    if days in (None, knowledge_map.DEFAULT_RETENTION_DAYS):
+        override_path.unlink(missing_ok=True)
+        return
+    environment = {knowledge_map.RETENTION_VAR: f"${{{knowledge_map.RETENTION_VAR}:-{days}}}"}
+    override = {"services": {KNOWLEDGE_MAP_SERVICE: {"environment": environment}}}
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(override_path, _dump_override(override))
+
+
 def _check_erasure_key(key: Path) -> None:
     st = os.lstat(key)
     if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) & 0o077:
@@ -1333,7 +1370,8 @@ def _chat_route_class(
     class of the gateway configuration this render writes, `public` when it has none or
     cannot be rendered (its own render then reports why)."""
     return rag_chat.chat_route_class(
-        librechat, _gateway_config(repo_root, config_dir, active_addons)
+        librechat, _gateway_config(repo_root, config_dir, active_addons),
+        common.parse_env_file(config_dir / ".env"),
     )
 
 
