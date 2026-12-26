@@ -39,7 +39,7 @@ services:
   papaia-memory:
     logging: *papaia-logging
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml).
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:0a0a1e0b986184fcb042640bf0e28bb3a0dcf119173668e0459297b69f23f85b
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:1d90c5a7307263a234708b025bc629b108a28e788607443b9dfe252573f24bca
     restart: unless-stopped
     command: ["serve"]
     user: "${UID:-1000}:${GID:-1000}"
@@ -60,6 +60,7 @@ services:
     secrets:
       - memory_person_password
       - memory_editor_password
+      - memory_gather_password
       - memory_audit_password
       - memory_gateway_key
     volumes:
@@ -100,7 +101,7 @@ services:
   # on the network of the database alone, and only as long as that command.
   papaia-memory-schema:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:0a0a1e0b986184fcb042640bf0e28bb3a0dcf119173668e0459297b69f23f85b
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:1d90c5a7307263a234708b025bc629b108a28e788607443b9dfe252573f24bca
     restart: "no"
     command: ["schema"]
     user: "${UID:-1000}:${GID:-1000}"
@@ -111,6 +112,7 @@ services:
       - memory_owner_password
       - memory_person_password
       - memory_editor_password
+      - memory_gather_password
       - memory_lifecycle_password
       - memory_audit_password
     read_only: true
@@ -158,6 +160,8 @@ secrets:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_person_password
   memory_editor_password:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_editor_password
+  memory_gather_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_gather_password
   memory_lifecycle_password:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_lifecycle_password
   memory_audit_password:
