@@ -372,6 +372,12 @@ def test_two_add_ons_that_dock_onto_each_other_are_both_joined_afterwards(
         assert f"{PROJECT}-assist-modules" in _attached_to(compose("flow"), "api", env)
         # The other service was not touched.
         assert _run(*compose("assist"), "ps", "-q", "relay", env=env).stdout == relay
+        # A further start finds the containers as the files describe them.
+        ids = {name: _run(*compose(name), "ps", "-q", env=env).stdout for name in paths}
+        for name in ("assist", "flow"):
+            _run(*compose(name), "up", "-d", env=env)
+        assert {name: _run(*compose(name), "ps", "-q", env=env).stdout for name in paths} == ids
+        assert (late("assist"), late("flow")) == ([], [])
     finally:
         for name in ("assist", "flow"):
             # The join of the other one's network first goes with the containers.

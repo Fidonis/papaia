@@ -1189,9 +1189,12 @@ def late_joins(
         if target is None:
             continue
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        for network in external_networks(path):
-            if run(["docker", "network", "inspect", network], timeout).returncode != 0:
-                continue
+        networks = external_networks(path)
+        # As usable_addon_override_files: `up` takes this file whole or not at all, so a
+        # service is named only once every network of the file exists.
+        if any(run(["docker", "network", "inspect", n], timeout).returncode for n in networks):
+            continue
+        for network in networks:
             for service, body in (doc.get("services") or {}).items():
                 if network in ((body or {}).get("networks") or []):
                     wanted[(service, network)] = target

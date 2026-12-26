@@ -371,6 +371,27 @@ def test_nothing_is_named_that_needs_no_join(installed, repo_root, tmp_path, net
     assert gen_override.late_joins(installed, "assist", "assist", run) == []
 
 
+def test_nothing_is_named_while_up_would_leave_the_override_out(installed):
+    """One file holds every network of one target, and `up` leaves all of it out while one of
+    them is missing (usable_addon_override_files): recreating the service would join nothing."""
+    other = "papaia-flow-events"
+    path = gen_override.offer_override_path(installed, "assist", "flow")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({
+        "services": {"gate": {"networks": ["app", NETWORK, other]}},
+        "networks": {NETWORK: {"external": True}, other: {"external": True}},
+    }), "utf-8")
+    containers = {"gate": "papaia-assist-net"}
+
+    one = _docker({NETWORK}, containers)
+    assert gen_override.late_joins(installed, "assist", "assist", one) == []
+
+    both = gen_override.late_joins(
+        installed, "assist", "assist", _docker({NETWORK, other}, containers)
+    )
+    assert [join["network"] for join in both] == [other, NETWORK]
+
+
 def test_nothing_is_named_when_docker_cannot_be_asked(installed, repo_root, tmp_path):
     _docked(installed, repo_root, tmp_path)
 
