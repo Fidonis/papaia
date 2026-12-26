@@ -130,6 +130,10 @@ images:
       - src/infra/memory/papaia_memory/text.py
       - src/infra/memory/papaia_memory/schema.sql
       - src/infra/memory/papaia_memory/journal.sql
+      - src/infra/memory/papaia_memory/hook_adapter.py
+      - src/infra/memory/papaia_memory/exchange.py
+      - src/infra/memory/papaia_memory/extproc.py
+      - src/ai/litellm/papaia_hooks.py
       - src/infra/memory/THIRD_PARTY_LICENSES.md
     services: [papaia-memory, papaia-memory-schema]
     license: MIT

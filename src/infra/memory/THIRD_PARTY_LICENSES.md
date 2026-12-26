@@ -4,11 +4,13 @@ This file is part of the image `ghcr.io/fidonis/papaia-memory` and lies there at
 `/usr/share/licenses/papaia-memory/THIRD_PARTY_LICENSES.md`, next to the license of
 papAIa (`LICENSE`, MIT).
 
-The image holds the package `papaia_memory` of this repository and the Python packages
+The image holds the package `papaia_memory` of this repository (with the memory hook
+`src/ai/litellm/papaia_hooks.py` next to it) and the Python packages
 below, installed unmodified from the wheels pinned by hash in
 `src/infra/memory/requirements.txt`. They lie under `/usr/local/lib/python3.12/site-packages/`,
-each with its license files in `<package>-<version>.dist-info/licenses/`. The libraries are
-loaded by the Python process (dynamic linking); none is changed.
+each with its license files in `<package>-<version>.dist-info/licenses/` unless the table
+names another place. The libraries are loaded by the Python process (dynamic linking); none
+is changed.
 
 | Component | Version | License | Full text in the image |
 |---|---|---|---|
@@ -19,6 +21,17 @@ loaded by the Python process (dynamic linking); none is changed.
 | psycopg-binary | 3.3.8 | LGPL-3.0-only | `psycopg_binary-3.3.8.dist-info/licenses/LICENSE.txt` |
 | libraries bundled in the psycopg-binary wheel (`psycopg_binary.libs/`): libpq, OpenSSL, MIT Kerberos, OpenLDAP, Cyrus SASL, keyutils, com_err | as bundled by psycopg-binary 3.3.8 | PostgreSQL, Apache-2.0, MIT, OLDAP-2.8, BSD-style (Cyrus SASL), LGPL-2.1-or-later, MIT | published with the sources of psycopg-binary and of each library |
 | typing-extensions | 4.16.0 | PSF-2.0 | `typing_extensions-4.16.0.dist-info/licenses/LICENSE` |
+| grpcio | 1.86.1 | Apache-2.0 | `grpcio-1.86.1.dist-info/licenses/LICENSE` |
+| libraries built into the grpcio wheel: BoringSSL, Abseil, RE2, c-ares, zlib, upb, xxHash and the GCC C++ runtime, among others | as built into grpcio 1.86.1 | Apache-2.0, ISC, MIT, BSD-style, Zlib, GPL-3.0-or-later WITH GCC-exception-3.1 | published with the sources of gRPC and of each library |
+| root certificates shipped with grpcio (`grpc/_cython/_credentials/roots.pem`) | as bundled | MPL-2.0 | `grpcio-1.86.1.dist-info/licenses/LICENSE` |
+| xds-protos (Python code generated from the protocol files of Envoy, xDS, UDPA, protoc-gen-validate, CEL, OpenCensus and OpenTelemetry) | 1.86.1 | Apache-2.0 | the wheel carries no copy; the text of the license is in `grpcio-1.86.1.dist-info/licenses/LICENSE` |
+| protobuf | 7.37.1 | BSD-3-Clause | `protobuf-7.37.1.dist-info/LICENSE` |
+| httpx | 0.28.1 | BSD-3-Clause | `httpx-0.28.1.dist-info/licenses/LICENSE.md` |
+| httpcore | 1.0.9 | BSD-3-Clause | `httpcore-1.0.9.dist-info/licenses/LICENSE.md` |
+| h11 | 0.16.0 | MIT | `h11-0.16.0.dist-info/licenses/LICENSE.txt` |
+| anyio | 4.16.0 | MIT | `anyio-4.16.0.dist-info/licenses/LICENSE` |
+| idna | 3.22 | BSD-3-Clause | `idna-3.22.dist-info/licenses/LICENSE.md` |
+| certifi (root certificates of Mozilla) | 2026.11.20 | MPL-2.0 | `certifi-2026.11.20.dist-info/licenses/LICENSE` |
 
 psycopg is used as an unmodified library; under LGPL-3.0 its sources are those of the
 pinned release (<https://github.com/psycopg/psycopg>), and the image may be rebuilt with

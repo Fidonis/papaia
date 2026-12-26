@@ -1,5 +1,9 @@
 # papaia-memory: the memory of the company and of each person (docs/adr/0052).
 #
+# The same image runs the command `gateway`: the memory behind agentgateway, which runs the
+# memory hook of the LiteLLM service (src/ai/litellm/papaia_hooks.py, copied next to it)
+# as it is.
+#
 # Built by tools/build-images from the files listed for it in compat/own-images.yaml,
 # nothing else is in the build context. The build is reproducible: the same inputs give
 # the same digest, which the compose file pins.
@@ -94,7 +98,7 @@ COPY --from=python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f1058
 
 # The packages keep their license files in their *.dist-info folders.
 COPY --from=wheels /opt/wheels/ /usr/local/lib/python3.12/site-packages/
-COPY src/infra/memory/papaia_memory/__init__.py src/infra/memory/papaia_memory/__main__.py src/infra/memory/papaia_memory/auth.py src/infra/memory/papaia_memory/context.py src/infra/memory/papaia_memory/delivery.py src/infra/memory/papaia_memory/journal.py src/infra/memory/papaia_memory/judge.py src/infra/memory/papaia_memory/settings.py src/infra/memory/papaia_memory/shared.py src/infra/memory/papaia_memory/teams.py src/infra/memory/papaia_memory/service.py src/infra/memory/papaia_memory/store.py src/infra/memory/papaia_memory/text.py src/infra/memory/papaia_memory/schema.sql src/infra/memory/papaia_memory/journal.sql /usr/local/lib/python3.12/site-packages/papaia_memory/
+COPY src/infra/memory/papaia_memory/__init__.py src/infra/memory/papaia_memory/__main__.py src/infra/memory/papaia_memory/auth.py src/infra/memory/papaia_memory/context.py src/infra/memory/papaia_memory/delivery.py src/infra/memory/papaia_memory/journal.py src/infra/memory/papaia_memory/judge.py src/infra/memory/papaia_memory/settings.py src/infra/memory/papaia_memory/shared.py src/infra/memory/papaia_memory/teams.py src/infra/memory/papaia_memory/service.py src/infra/memory/papaia_memory/store.py src/infra/memory/papaia_memory/text.py src/infra/memory/papaia_memory/schema.sql src/infra/memory/papaia_memory/journal.sql src/infra/memory/papaia_memory/hook_adapter.py src/infra/memory/papaia_memory/exchange.py src/infra/memory/papaia_memory/extproc.py src/ai/litellm/papaia_hooks.py /usr/local/lib/python3.12/site-packages/papaia_memory/
 
 # What the base image sets for Python (python:3.12.16-alpine3.24; its GPG_KEY and
 # PYTHON_SHA256 only serve the build of Python and are left out). The version follows the
@@ -105,6 +109,7 @@ ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
     PYTHONDONTWRITEBYTECODE=1
 # Not root; compose runs it as the user that owns the configuration directory.
 USER 65532:65532
-EXPOSE 8080
+# 8080: `serve`; 9001: `gateway`.
+EXPOSE 8080 9001
 ENTRYPOINT ["python3", "-I", "-m", "papaia_memory"]
 CMD ["--help"]
