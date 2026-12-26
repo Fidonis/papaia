@@ -41,9 +41,9 @@
 # key_file_unavailable, 403 unknown_key), the route (403 route_refused), then, for a
 # judged key, the class guard. A body that names `model` or a routing field twice is
 # refused for every key, and so is a JSON body that cannot be read; a form that cannot be
-# read is refused for a judged key (all 400 routing_field_refused). The model is the one the body names; the listing has
-# none and passes. Every error inside this service refuses. No message content is logged
-# or stored.
+# read is refused for a judged key (all 400 routing_field_refused). The model is the one
+# the body names; the listing has none and passes. Every error inside this service refuses.
+# No message content is logged or stored.
 #
 # Only the routes below pass, by method and exact path without the query; nothing is
 # decoded or normalized. agentgateway (v1.8.1) reads a request as a model request only on
