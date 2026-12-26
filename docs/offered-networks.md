@@ -171,5 +171,6 @@ two dock onto each other (papaia Studio and Flow), where no order serves both.
 
 Single host only: a network cannot span two nodes of a distributed installation. `start`
 connects nothing there, and `doctor` sees the containers of the controller alone. A node
-starts an add-on with every offer override of its bundle, also one whose network is
-missing on the node; `up` of that add-on fails while it is missing.
+starts an add-on with every offer override of its bundle, also one whose network is missing
+on that node, and `up` of the add-on then fails: for a module on another node, and for two
+add-ons that dock onto each other while neither network exists yet.
