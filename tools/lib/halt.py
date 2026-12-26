@@ -220,9 +220,12 @@ def publish_signals(config_dir: Path, *, create: bool = False) -> None:
                 os.chmod(folder, 0o755)
         elif not folder.is_dir():
             return
-        # The folder itself is the lock: a lock file a run as root left would shut out the
-        # account that runs next.
-        lock = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        # A link in place of the folder is not followed.
+        os.close(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        # The lock is a folder, not a file: a lock file a run as root left would shut out the
+        # account that runs next. The configuration directory, not `signals/`: the lock is
+        # one between runs of papaia-ctl, and `signals/` is mounted into a service.
+        lock = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for name in (STATE_FILE, WRITE_LOCK_FILE):

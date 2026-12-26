@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import halt, render_core, upgrade_stages
+from lib import halt, images, render_core, upgrade_stages
 from lib import realm_sync as rs
 from tests.test_hosted_model import _setup
 
@@ -674,3 +674,39 @@ def test_a_copy_that_cannot_be_written_fails_the_command_with_the_halt_in_force(
     assert "it does not see the change" in err and "The platform halt is active" in err
     assert halt.read(halt.state_path(config_dir)).active
     assert [r["operation"] for r in _rows(config_dir)] == ["halt.set"]
+
+
+def test_the_lock_of_the_copies_is_not_the_folder_the_workplace_mounts(tmp_path):
+    fcntl = pytest.importorskip("fcntl")
+    config_dir = _seeded(tmp_path / "config")
+    halt.publish_signals(config_dir, create=True)
+    held = os.open(halt.signals_dir(config_dir), os.O_RDONLY | os.O_DIRECTORY)
+    command = threading.Thread(target=halt.set_halt, args=(config_dir, "incident"), daemon=True)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        command.start()
+        command.join(WRITE_DEADLINE)
+        waited = command.is_alive()
+    finally:
+        os.close(held)
+    command.join(WRITE_DEADLINE)
+
+    assert not waited
+    assert halt.read(_copy(config_dir)).active
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 0)() == 0, reason="root writes anyway")
+def test_a_write_lock_that_cannot_be_copied_names_the_way_out(tmp_path):
+    config_dir = _seeded(tmp_path / "config")
+    halt.publish_signals(config_dir, create=True)
+    halt.signals_dir(config_dir).chmod(0o500)
+    try:
+        with pytest.raises(upgrade_stages.StageError, match="upgrade --release-lock -y"):
+            upgrade_stages.begin(config_dir, source="1.0.0", target="1.1.0",
+                                 restore_point="r0", steps=[])  # fmt: skip
+    finally:
+        halt.signals_dir(config_dir).chmod(0o755)
+
+    assert upgrade_stages.read_lock(config_dir).active
+    rows = (config_dir / images.AUDIT_LOG).read_text(encoding="utf-8").splitlines()
+    assert [json.loads(row)["operation"] for row in rows] == ["upgrade.begin"]
