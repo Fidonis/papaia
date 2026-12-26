@@ -136,6 +136,8 @@ jobs:
         # Limits of cluster, nodes, chat-modules and lifecycle raised in December 2026: nodes took
         # 833 s of tests in CI run 51753120557 and was cut off at 14 minutes. live-network grew by
         # the audit and memory tests and was cut off at 20 minutes in CI run 52012507265, hence 30.
+        # unit took 1686 s of tests in CI run 52019217810, so setup was split off it and its
+        # largest file on distributed deployments moved to distributed.
         include:
           - shard: cluster
             timeout: 25
@@ -192,10 +194,17 @@ jobs:
             haproxy: false
             gitleaks: false
           # Split off unit, which was cut off at 30 minutes in CI run 51744943827; about
-          # 610 s of tests.
+          # 800 s of tests.
           - shard: distributed
-            timeout: 22
+            timeout: 30
             subnets: 10.250.0.0/16
+            compose: true
+            haproxy: false
+            gitleaks: false
+          # Split off unit at 1686 s of tests; about 540 s of them.
+          - shard: setup
+            timeout: 20
+            subnets: 10.251.0.0/16
             compose: true
             haproxy: false
             gitleaks: false
