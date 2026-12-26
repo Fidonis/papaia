@@ -4731,7 +4731,7 @@ def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
 def cmd_audit_continue(args: argparse.Namespace) -> int:
     """`audit continue`: store the rows of a source whose numbering started over."""
     try:
-        argv, stdin = audit.continue_command(args.source, args.reason)
+        argv, stdin = audit.continue_command(args.source, args.at, args.reason)
         return audit.run_in_service(Path(args.config_dir), argv, stdin)
     except audit.AuditError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -6096,6 +6096,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_siem_skip.set_defaults(func=cmd_audit_siem_skip)
     p_audit_continue = sub.add_parser("audit-continue")
     p_audit_continue.add_argument("--source", required=True)
+    p_audit_continue.add_argument("--at", default="")
     p_audit_continue.add_argument("--reason", default="")
     p_audit_continue.set_defaults(func=cmd_audit_continue)
     p_audit_deliver = sub.add_parser("audit-deliver")

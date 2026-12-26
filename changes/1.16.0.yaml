@@ -264,6 +264,7 @@ entries:
       papaia-audit no longer acknowledges a source_seq it holds with another event. A source
       whose numbering started over (an add-on installed again with an empty database, or only
       its database restored) keeps its rows in its outbox, and `papaia-ctl doctor siem`
-      names it. Run `papaia-ctl audit continue --source=<source> --reason=<text>` to store
+      names it and the refused number. Run
+      `papaia-ctl audit continue --source=<source> --at=<number> --reason=<text>` to store
       them. This can show up right after the upgrade for a source that lost rows before;
       those rows are not recovered.

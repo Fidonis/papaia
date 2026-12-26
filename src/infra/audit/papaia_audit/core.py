@@ -266,8 +266,9 @@ class Store(Protocol):
         """Store one event (or find the repeat) and return its `seq`.
 
         A repeat is the same event under the same `source_seq`. Raises Refused(CONFLICT)
-        when the number holds another event, Refused(GAP) when it is past the next one of
-        the source and Refused(STORAGE, 503) when the store fails.
+        when the number holds another event or belongs to an earlier numbering of the
+        source, Refused(GAP) when it is past the next one of the source and
+        Refused(STORAGE, 503) when the store fails.
         """
         ...
 

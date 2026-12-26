@@ -362,8 +362,8 @@ def test_a_refused_audit_source_is_named_with_the_guide_section():
         {"source": "papaia-connect", "source_seq": 1, "age_seconds": 40},
     ]})
     assert [c.line() for c in causes] == [
-        "papaia-audit lehnt die Zeilen von papaia-connect ab: Die Nummer 1 ist bereits "
-        "vergeben. (siehe Handbuch §S-11)"
+        "papaia-audit lehnt die Zeilen von papaia-connect ab: Die Nummer 1 ist vergeben oder "
+        "gehört zu einer früheren Nummerierung. (siehe Handbuch §S-11)"
     ]
     # Another failure of the check keeps the general sentence.
     assert diagnosis._siem({"targets": []}) == []

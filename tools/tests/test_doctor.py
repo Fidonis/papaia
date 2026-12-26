@@ -3053,7 +3053,7 @@ def test_siem_fails_and_names_a_source_refused_for_a_taken_number(stack):
 
     assert found.status == FAIL
     assert "refuses the rows of papaia-connect: source_seq 1" in found.summary
-    assert "papaia-ctl audit continue --source=papaia-connect" in found.summary
+    assert "papaia-ctl audit continue --source=papaia-connect --at=1" in found.summary
     assert found.details["refused_sources"] == refused
 
 

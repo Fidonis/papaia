@@ -233,6 +233,8 @@ höchstens 60 Minuten.
 
   Das Audit auf diesem Host steht nach einem ganzen Restore ebenfalls auf dem Stand des
   Punkts. Was seither geschah, zeigen ein angeschlossenes SIEM oder die eigenen Unterlagen.
+  Lehnt der Audit-Speicher danach die Zeilen einer Quelle ab (`papaia-ctl doctor siem`), siehe
+  [Störung S-11](betrieb/stoerungen.md#s-11-audit-zeilen-einer-quelle-werden-abgelehnt).
 - **Dauer.** `restore` gibt „Restore took N s“ aus und schreibt die Dauer in `backup.log`
   (`duration=`) und in das Audit (`restore_applied`, `duration_s`). Das ist die gemessene
   Wiederherstellungszeit; Ziel sind höchstens 60 Minuten.

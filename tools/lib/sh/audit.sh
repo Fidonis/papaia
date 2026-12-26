@@ -8,7 +8,7 @@ cmd_audit() {
     local sub="${1:-}"
     shift || true
     local config_dir="$DEFAULT_CONFIG_DIR" source="" against="" json=0
-    local until="" reason="" target="" ticket="" pseud="" tid="" oid=""
+    local until="" reason="" target="" ticket="" pseud="" tid="" oid="" at=""
     local target_set=0 pseud_set=0 tid_set=0 oid_set=0 archive=0 resume=0 from_issuer=0
     local -a positional=()
     while [ $# -gt 0 ]; do
@@ -21,6 +21,7 @@ cmd_audit() {
             --resume) resume=1 ;;
             --from-issuer) from_issuer=1 ;;
             --until=*) until="${1#*=}" ;;
+            --at=*) at="${1#*=}" ;;
             --reason=*) reason="${1#*=}" ;;
             --target=*) target="${1#*=}"; target_set=1 ;;
             --ticket=*) ticket="${1#*=}" ;;
@@ -91,11 +92,11 @@ cmd_audit() {
             ;;
         continue)
             [ "${#positional[@]}" -eq 0 ] || { error "audit continue takes only options."; exit 2; }
-            if [ -z "$source" ]; then
-                error "Usage: papaia-ctl audit continue --source=NAME --reason=TEXT"
+            if [ -z "$source" ] || [ -z "$at" ]; then
+                error "Usage: papaia-ctl audit continue --source=NAME --at=SEQ --reason=TEXT"
                 exit 2
             fi
-            py_cli audit-continue --source="$source" --reason="$reason"
+            py_cli audit-continue --source="$source" --at="$at" --reason="$reason"
             ;;
         idmap)
             [ "${#positional[@]}" -eq 0 ] || { error "audit idmap takes only options."; exit 2; }

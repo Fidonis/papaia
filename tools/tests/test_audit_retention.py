@@ -204,16 +204,19 @@ CONTINUE_REASON = "Add-on installed again with an empty database"
 
 
 def test_the_continue_request_travels_on_stdin_and_is_checked_again_in_the_service():
-    argv, stdin = audit.continue_command("papaia-connect", f"  {CONTINUE_REASON}  ")
+    argv, stdin = audit.continue_command("papaia-connect", "12", f"  {CONTINUE_REASON}  ")
 
     assert argv == ["source-continue"]
     request = json.loads(stdin)
-    assert request == {"source": "papaia-connect", "reason": CONTINUE_REASON}
-    assert retention.parse_continue(request) == ("papaia-connect", CONTINUE_REASON)
+    assert request == {"source": "papaia-connect", "source_seq": 12, "reason": CONTINUE_REASON}
+    assert retention.parse_continue(request) == ("papaia-connect", 12, CONTINUE_REASON)
     with pytest.raises(ValueError):
         retention.parse_continue({**request, "extra": 1})
     with pytest.raises(ValueError):
         retention.parse_continue({**request, "source": "Papaia Connect"})
+    for source_seq in (0, -1, True, "12", 2**63):
+        with pytest.raises(ValueError, match="source_seq"):
+            retention.parse_continue({**request, "source_seq": source_seq})
 
 
 def test_audit_continue_runs_the_request_in_the_service(tmp_path, monkeypatch, capsys):
@@ -223,20 +226,28 @@ def test_audit_continue_runs_the_request_in_the_service(tmp_path, monkeypatch, c
     base = ["--repo-root", str(REPO), "--config-dir", str(tmp_path), "audit-continue",
             "--source", "papaia-connect"]
 
-    assert cli.main([*base, "--reason", CONTINUE_REASON]) == 0
-    assert calls == [(tmp_path, ["source-continue"],
-                      json.dumps({"source": "papaia-connect", "reason": CONTINUE_REASON}))]
-    # Without a reason nothing is asked of the service.
-    assert cli.main(base) == 2
-    assert "needs --reason" in capsys.readouterr().err and len(calls) == 1
+    assert cli.main([*base, "--at", "12", "--reason", CONTINUE_REASON]) == 0
+    request = {"source": "papaia-connect", "source_seq": 12, "reason": CONTINUE_REASON}
+    assert calls == [(tmp_path, ["source-continue"], json.dumps(request))]
+    # Without a reason or the refused number nothing is asked of the service.
+    assert cli.main([*base, "--at", "12"]) == 2
+    assert "needs --reason" in capsys.readouterr().err
+    assert cli.main([*base, "--reason", CONTINUE_REASON]) == 2
+    assert "needs --at" in capsys.readouterr().err and len(calls) == 1
+
+
+@pytest.mark.parametrize("at", ["", "0", "-1", "1.5", "seq", "9" * 19])
+def test_continue_without_the_refused_number_is_refused(at):
+    with pytest.raises(audit.AuditError, match="--at"):
+        audit.continue_command("papaia-connect", at, CONTINUE_REASON)
 
 
 @pytest.mark.parametrize("reason", ["", "   ", "zu kurz", "x" * 1001, "y" * 30 + "\x07"])
 def test_continue_without_a_reason_is_refused(reason):
     with pytest.raises(audit.AuditError, match="reason"):
-        audit.continue_command("papaia-connect", reason)
+        audit.continue_command("papaia-connect", "1", reason)
     with pytest.raises(ValueError, match="reason"):
-        retention.parse_continue({"source": "papaia-connect", "reason": reason})
+        retention.parse_continue({"source": "papaia-connect", "source_seq": 1, "reason": reason})
 
 
 def test_the_image_carries_the_numbering_schema_and_only_an_operator_role_may_continue():

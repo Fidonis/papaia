@@ -300,8 +300,8 @@
 #   papaia-ctl audit retention [--config-dir=PATH]
 #   papaia-ctl audit siem status [--config-dir=PATH]
 #   papaia-ctl audit siem skip --source=NAME --until=SEQ --reason=TEXT [--target=TARGET]
-#   papaia-ctl audit continue --source=NAME --reason=TEXT — after a source was set up again
-#                            or restored alone: stores its rows papaia-audit refused
+#   papaia-ctl audit continue --source=NAME --at=SEQ --reason=TEXT — after a source was set up
+#                            again or restored alone: stores its rows refused from SEQ on
 #   papaia-ctl audit idmap --ticket=ID (--pseud=P-XXXXXXXX | --tid=ID --oid=ID)
 #       (token of the auditor in PAPAIA_AUDIT_TOKEN) [--config-dir=PATH]
 #   papaia-ctl audit deliver [--config-dir=PATH] — papaia-ctl's audit rows to papaia-audit

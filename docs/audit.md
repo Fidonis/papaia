@@ -64,7 +64,8 @@ and the certificate counts only while its SHA-256 fingerprint is listed for that
 A line whose `source_seq` is already stored with the same event is a repeated delivery: it
 is acknowledged with the `seq` it already has and not stored again. The same event means the
 same JSON value: every member with the same value; the order of the members, white space and
-escaping do not matter. A `source_seq` that holds another event is refused
+escaping do not matter. A `source_seq` that holds another event, or that belongs to an
+earlier numbering of the source, is refused
 ([A source that started over](#a-source-that-started-over-audit-continue)). At the first
 line that is not stored the request ends; the lines before it are acknowledged (`200`,
 `{"acknowledged": [{"source_seq": …, "seq": …}]}`). When already the first line is refused,
@@ -89,32 +90,45 @@ taken:
 
 `papaia-audit` refuses such a row with `422` `audit.source_seq_conflict`. Nothing is
 quarantined and nothing is removed: the rows wait in the outbox of the source. `doctor siem`
-fails and names the source and the refused number for as long as the source keeps trying
-(until 7 days after its last attempt). Rows the source sends again that are already stored
-are still acknowledged.
+fails and names the source and the refused number until an event of the source is stored
+again, or until 7 days after its last attempt. When the same number is refused again after
+such an event, two senders write under one name, and it stays named for as long as the held
+one keeps trying. Rows the source sends again that are already stored are still
+acknowledged.
 
 To store the waiting rows:
 
 ```sh
-papaia-ctl audit continue --source=papaia-connect \
+papaia-ctl audit continue --source=papaia-connect --at=1 \
     --reason="Add-on neu installiert, die Datenbank begann leer"
 ```
 
-This starts a new numbering of the source at the refused number. The reason (20 to 1000
+`--at` is the refused number `doctor siem` names. The command starts a new numbering of the
+source there. The reason (20 to 1000
 characters) is required and kept in `audit.numbering`; in the same transaction
 `papaia-audit` writes one `config_changed` event of its own (writer `papaia-audit/config`,
 operation `audit_source.continue`, `object_ref` `audit_source` `<source>@<source_seq>`,
 without the reason). The source delivers at its next attempt. `seq` and the hash chain
 continue, and the earlier events stay as they are; `(source, seq)` names an event, while
-`source_seq` can repeat after a continuation. The command works only while such a refusal
-is recorded, and a gap is not one, so it never closes a gap.
+`source_seq` can repeat after a continuation. The command takes only the number
+`doctor siem` names at that moment: with any other number, with a refusal the source has
+moved on from and with one older than 7 days it fails and changes nothing.
+
+Every refusal also stays in `audit.source_refusal`: one row per source, numbering and
+number, with the first and the last attempt and the time the source went on or was
+continued. Its rows are never removed; it is a table of the store, not part of the hash
+chain.
 
 A source has one writer. Two installations of an add-on that deliver to the same store share
 its numbering and one of them is refused: remove one of them before continuing the source,
-otherwise the other one is refused next. A row that follows on the last number of an earlier
-numbering is refused the same way, not as a gap, so a source that was continued away from
-(the wrong installation was kept, or the right backup restored afterwards) can be continued
-back.
+otherwise the other one is refused next. A row with a number an earlier numbering used, or
+the one after its last, is refused the same way, not as a gap, so a source that was
+continued away from (the wrong installation was kept, or the right backup restored
+afterwards) can be continued back. The store cannot tell such a row from one that follows
+rows removed from the outbox: after a continuation, a gap whose number lies in the range of
+an earlier numbering is answered as a taken number too. Check that the source really was
+set up again or restored before continuing it; `audit.numbering` and the `config_changed`
+event keep the jump visible.
 
 No sender of the core and no release of the platform kit's audit writer needs a change for
 this: they hold their rows on every refusal other than `audit.invalid_submission`.
@@ -322,7 +336,7 @@ Table `audit.event`: `source`, `seq`, `source_seq`, `time`, `received_at`, `prev
 of `body` for searching; verification compares them with the body. `source_seq` is unique
 within one numbering of a source: `audit.numbering` keeps one row per
 [continuation](#a-source-that-started-over-audit-continue) (append-only, with the reason),
-`audit.source_refusal` the last refusal of a taken number per source.
+`audit.source_refusal` the refusals of taken numbers.
 
 Roles in `papaia-audit-db`:
 
@@ -629,8 +643,8 @@ older than the limit, and stops
 role can never remove a younger, locked or undelivered event. The last removed event is
 kept as the source's anchor (`audit.anchor`); a source whose events were all removed
 continues its chain from there, and a repeated delivery of a removed event is acknowledged
-with its old `seq`. A removed event cannot be compared any more: a row with a number at or
-below the anchor counts as its repeat only when its `time` lies more than 6 months before
+with its old `seq`. A removed event cannot be compared any more: a row with a number of the
+numbering in force at or below the anchor counts as its repeat only when its `time` lies more than 6 months before
 the removal (retention never removes a younger event), otherwise it is refused like every
 taken number.
 
@@ -759,7 +773,7 @@ level of the volume of `papaia-audit-db` (mounted read-only into the service, on
 | volume of `papaia-audit-db` 80 % full or more | `warn` |
 | volume 95 % full or more | `fail` and one warning mail |
 | a chain that does not verify (at the last hourly verification) | `fail` |
-| a source refused for a taken number (`audit.source_seq_conflict`), up to 7 days after its last attempt | `fail` in `doctor siem`, no mail ([`audit continue`](#a-source-that-started-over-audit-continue)) |
+| a source refused for a taken number (`audit.source_seq_conflict`) that it has not moved on from, up to 7 days after its last attempt | `fail` in `doctor siem`, no mail ([`audit continue`](#a-source-that-started-over-audit-continue)) |
 | no hourly verification yet, or the last one older than 2 h | `warn` |
 | `PAPAIA_OPERATIONS_MAIL` set without an active mail relay | `warn` |
 

@@ -2734,9 +2734,10 @@ def check_siem(ctx: Context) -> CheckResult:
     for entry in refused:
         failures.append(
             f"papaia-audit refuses the rows of {entry['source']}: source_seq "
-            f"{entry['source_seq']} already holds another event (set up again, or only its "
-            "database restored); the rows wait in its outbox ('papaia-ctl audit continue "
-            f"--source={entry['source']} --reason=...', docs/audit.md)"
+            f"{entry['source_seq']} is taken or belongs to an earlier numbering (set up "
+            "again, or only its database restored); the rows wait in its outbox "
+            f"('papaia-ctl audit continue --source={entry['source']} "
+            f"--at={entry['source_seq']} --reason=...', docs/audit.md)"
         )
     for target in targets:
         line = f"{target['target']} {target['text']}"

@@ -1253,7 +1253,7 @@ def siem_skip_command(source: str, until: str, reason: str,
     return ["siem-skip"], json.dumps(request)
 
 
-def continue_command(source: str, reason: str) -> tuple[list[str], str]:
+def continue_command(source: str, at: str, reason: str) -> tuple[list[str], str]:
     """`source-continue` and its request on stdin; the service checks everything again."""
     text = (reason or "").strip()
     if not SKIP_REASON_MIN <= len(text) <= SKIP_REASON_MAX or any(
@@ -1265,7 +1265,12 @@ def continue_command(source: str, reason: str) -> tuple[list[str], str]:
         )
     if not _SOURCE_RE.fullmatch(source or ""):
         raise AuditError(f"'{source}' is not a source name.")
-    return ["source-continue"], json.dumps({"source": source, "reason": text})
+    if not at.isascii() or not at.isdigit() or len(at) > 18 or int(at) < 1:
+        raise AuditError(
+            "audit continue needs --at=<source_seq>, the refused number 'doctor siem' names."
+        )
+    request = {"source": source, "source_seq": int(at), "reason": text}
+    return ["source-continue"], json.dumps(request)
 
 
 def idmap_command(ticket: str, token: str, *, pseud: str | None = None,

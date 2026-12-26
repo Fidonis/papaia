@@ -226,7 +226,8 @@ def _siem(details: dict[str, Any]) -> list[Cause]:
     return [
         Cause(
             f"papaia-audit lehnt die Zeilen von {_shown(entry.get('source', '?'))} ab: Die "
-            f"Nummer {_shown(entry.get('source_seq', '?'))} ist bereits vergeben.",
+            f"Nummer {_shown(entry.get('source_seq', '?'))} ist vergeben oder gehört zu einer "
+            "früheren Nummerierung.",
             "S-11",
         )
         for entry in details.get("refused_sources") or []

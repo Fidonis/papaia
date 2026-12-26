@@ -17,7 +17,8 @@ based on merged pull requests; this file mirrors the published releases.
 - **`doctor siem` may name an audit source after the upgrade.** A source whose numbering
   started over earlier (an add-on installed again, or only its database restored) has had its
   rows acknowledged and dropped. From now on they are refused and wait in its outbox:
-  `papaia-ctl audit continue --source=<source> --reason=<text>` stores them from there on.
+  `papaia-ctl audit continue --source=<source> --at=<number> --reason=<text>` stores them from
+  there on.
   Rows dropped before are not recovered (`docs/audit.md`,
   [#988](https://github.com/Fidonis/papaia/issues/988)).
 - **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the

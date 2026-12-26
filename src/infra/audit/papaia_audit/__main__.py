@@ -125,18 +125,26 @@ class PgStore:
     def append(self, source: str, canonical: str) -> int:
         try:
             with self.conn.transaction():
-                row = self.conn.execute(
-                    "SELECT audit.append(%s, %s)", (source, canonical)
-                ).fetchone()
+                # The lock audit.append takes, held beyond its rollback: a continuation
+                # cannot run between a refusal and its record.
+                self.conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (source,))
+                try:
+                    with self.conn.transaction():
+                        row = self.conn.execute(
+                            "SELECT audit.append(%s, %s)", (source, canonical)
+                        ).fetchone()
+                except psycopg.Error as error:
+                    if error.sqlstate != "PA004":
+                        raise
+                    self._record_refusal(source, canonical)
+                    row = None
         except psycopg.Error as error:
             if error.sqlstate == "PA001":
                 raise core.Refused(core.GAP) from None
-            if error.sqlstate == "PA004":
-                self._record_refusal(source, canonical)
-                raise core.Refused(core.CONFLICT) from None
             log(f"store failed ({type(error).__name__})")
             raise core.Refused(core.STORAGE, 503) from None
-        assert row is not None
+        if row is None:
+            raise core.Refused(core.CONFLICT)
         return int(row[0])
 
     def _record_refusal(self, source: str, canonical: str) -> None:
@@ -1424,9 +1432,12 @@ def siem_status() -> int:
         states = conn.execute(
             "SELECT source, valid, verified_at FROM audit.verify_state"
         ).fetchall()
+        # The latest open refusal of each source: the one `audit continue` takes.
         refused = conn.execute(
-            "SELECT source, source_seq, refused_at FROM audit.source_refusal"
-            " WHERE refused_at > now() - make_interval(days => %s) ORDER BY source",
+            "SELECT DISTINCT ON (source) source, source_seq, refused_at"
+            " FROM audit.source_refusal WHERE (cleared_at IS NULL OR refused_at > cleared_at)"
+            " AND refused_at > now() - make_interval(days => %s)"
+            " ORDER BY source, refused_at DESC",
             (REFUSAL_REPORT_DAYS,),
         ).fetchall()
     verified = {source: bool(valid) for source, valid, _ in states}
@@ -1482,7 +1493,7 @@ def source_continue(stdin: str) -> int:
     """`source-continue`: start a new numbering of a source at the row papaia-audit
     refused, with a reason; a `config_changed` event in the same transaction."""
     try:
-        source, reason = retention.parse_continue(json.loads(stdin))
+        source, refused_seq, reason = retention.parse_continue(json.loads(stdin))
     except (ValueError, json.JSONDecodeError) as error:
         print(f"papaia-audit: {error}", file=sys.stderr)
         return 2
@@ -1491,7 +1502,8 @@ def source_continue(stdin: str) -> int:
     try:
         with connect("retention") as conn, conn.transaction():
             row = conn.execute(
-                "SELECT audit.source_continue(%s, %s, %s)", (source, reason, correlation_id)
+                "SELECT audit.source_continue(%s, %s, %s, %s, %s)",
+                (source, refused_seq, reason, correlation_id, REFUSAL_REPORT_DAYS),
             ).fetchone()
             seq_row = conn.execute(
                 "SELECT audit.next_seq(%s)", (retention.OWN_SOURCE,)
@@ -1507,8 +1519,8 @@ def source_continue(stdin: str) -> int:
             ),))
     except psycopg.Error as error:
         if error.sqlstate == "PA005":
-            print(f"papaia-audit: {source} has no refused row to continue from",
-                  file=sys.stderr)
+            print(f"papaia-audit: {source} has no refused row {refused_seq} to continue from"
+                  " ('papaia-ctl doctor siem' names the number)", file=sys.stderr)
             return 2
         raise
     log(f"source continued source={source} source_seq={first} correlation_id={correlation_id}")
