@@ -230,6 +230,18 @@ entries:
       the realm roles that may read it, beside qdrant-admin. Until then nothing changes, and
       `papaia-ctl doctor rag` names the missing file. Roles set for an entry in
       overlay/knowledge-map/overrides.yaml still replace the derived ones.
+  - id: core.approval-decisions-of-add-ons
+    kind: info
+    title: The realm sync creates the scope that lets persons decide approvals
+    applies_to:
+      addons: [papaia-flow]
+    explanation: >
+      The sync now creates flow:approval.decide and gives it to the clients Flow names in
+      decision_clients, which is flow-console; until now nobody could decide an approval.
+      A scope of that name made by hand is adopted: its mappers and role mappings are
+      removed, and every other client and the scopes of new clients lose it. The install
+      and start checks now name manifest keys the core does not read; for papaia Flow
+      that is secret_stores, and nothing has to be done about it.
   - id: core.manager-api-tls
     kind: info
     title: The manager's API is addressed over TLS
