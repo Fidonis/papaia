@@ -154,6 +154,20 @@ _core_overrides() {
             warn "Addon not running — skipping override: $(basename "$f")"
         fi
     done
+    f="$(_core_journal_override)"
+    [ -z "$f" ] || CORE_OVERRIDES+=(-f "$f")
+}
+
+# The override of the core's erasure journal (lib/core_journal.py), by name: it is not
+# among the files an older release loads. Printed when it is there, unless this checkout's
+# papaia-work is known to keep no journal.
+_core_journal_override() {
+    local file="$CONFIG_DIR/overrides/core-erasure-journal.compose.yml"
+    [ -f "$file" ] || return 0
+    if py_cli core-journal-unsupported > /dev/null 2>&1; then
+        return 0
+    fi
+    printf '%s\n' "$file"
 }
 
 # Internal to one command, never stored: the release key fingerprint of the installed
@@ -275,6 +289,7 @@ _core_override_files() {
             warn "Addon not running — skipping override: $(basename "$f")"
         fi
     done
+    _core_journal_override
 }
 
 # The arguments of a core Compose call as `start` passes them, in CORE_COMPOSE_ARGS: the
@@ -435,6 +450,165 @@ _require_no_pending_post_restore() {
     exit 2
 }
 
+# ── the erasure journal of core modules (lib/core_journal.py) ───────────
+# What the next `up` of the core must not create, as `--scale` flags and by name, and the
+# modules `start` reports as not started. Set by _core_journal_before_up.
+CORE_HOLD_FLAGS=()
+CORE_HELD_SERVICES=""
+CORE_HELD_MODULES=""
+CORE_JOURNAL_REASON=""
+
+# Before the core comes up: the volume of each module's own journal copy is handed to its
+# user, and what a restore left due is applied to its database while the module is
+# stopped. A module that cannot be brought level with its journal is held: `up` does not
+# create its services, the step stays due and `start` fails at its end. Non-zero only when
+# it cannot be told what is due: then nothing of the core may start.
+# $1 = the profiles of this start ("" = the configured ones), $2... = the arguments `up`
+# gets before its verb
+_core_journal_before_up() {
+    local profiles="$1"; shift
+    CORE_HOLD_FLAGS=() CORE_HELD_SERVICES="" CORE_HELD_MODULES=""
+    local plan=""
+    if ! plan="$(py_cli core-journal-plan --profiles="$profiles" | tr -d '\r')"; then
+        error "Whether the erasure journals of the core modules are applied cannot be told"
+        error "(see above); the core was not started."
+        return 3
+    fi
+    [ -n "$plan" ] || return 0
+    local -a lines=() parts=() actions=()
+    local line name="" backend="" frontend="" database="" init="" title="" hold="" trigger="" cid=""
+    # Read into an array first: what runs for a module must not eat the lines after it. Not
+    # with `mapfile`, which Bash 3.2 (macOS) does not have.
+    while IFS= read -r line; do
+        lines+=("$line")
+    done <<< "$plan"
+    for line in ${lines[@]+"${lines[@]}"}; do
+        IFS=$'\t' read -r -a parts <<< "$line"
+        case "${parts[0]:-}" in
+            MODULE)
+                name="${parts[1]}" backend="${parts[2]}" frontend="${parts[3]}"
+                database="${parts[4]}" init="${parts[5]}" title="${parts[6]}"
+                hold="" trigger="" cid="" actions=()
+                ;;
+            HOLD) hold="${parts[1]}" ;;
+            TRIGGER) trigger="${parts[1]}" cid="${parts[2]}" ;;
+            ACTION) actions+=("${parts[1]}") ;;
+            END)
+                if [ -z "$hold" ]; then
+                    CORE_JOURNAL_REASON=""
+                    _core_journal_apply "$name" "$backend" "$frontend" "$database" "$init" \
+                        "$trigger" "$cid" "$#" "$@" ${actions[@]+"${actions[@]}"} \
+                        || hold="$CORE_JOURNAL_REASON"
+                fi
+                if [ -n "$hold" ]; then
+                    CORE_HOLD_FLAGS+=(--scale "$backend=0" --scale "$frontend=0")
+                    CORE_HELD_SERVICES+=" $backend $frontend"
+                    CORE_HELD_MODULES+=" $name"
+                    error "The $title is not started: $hold"
+                fi
+                ;;
+        esac
+    done
+    return 0
+}
+
+# One module of the plan: $1-$5 its name and services, $6/$7 trigger and correlation id of
+# what is due, $8 the number of compose arguments that follow, then the due actions.
+# Non-zero with the reason in CORE_JOURNAL_REASON.
+_core_journal_apply() {
+    local name="$1" backend="$2" frontend="$3" database="$4" init="$5" trigger="$6" cid="$7"
+    local count="$8"; shift 8
+    local -a compose_args=("${@:1:count}") actions=("${@:count+1}") piped=()
+    if [ "${#actions[@]}" -gt 0 ]; then
+        info "  $name: applying its erasure journal before it starts"
+        if ! docker compose ${compose_args[@]+"${compose_args[@]}"} \
+                stop "$frontend" "$backend" < /dev/null; then
+            CORE_JOURNAL_REASON="it could not be stopped"
+            return 1
+        fi
+    fi
+    if ! docker compose ${compose_args[@]+"${compose_args[@]}"} \
+            run --rm -T --no-deps "$init" < /dev/null; then
+        CORE_JOURNAL_REASON="the volume of its journal copy could not be prepared"
+        return 1
+    fi
+    [ "${#actions[@]}" -gt 0 ] || return 0
+    if ! docker compose ${compose_args[@]+"${compose_args[@]}"} \
+            up -d --wait --no-deps --no-recreate "$database" < /dev/null; then
+        CORE_JOURNAL_REASON="its database did not come up"
+        return 1
+    fi
+    local action status output recorded rc kind text
+    for action in ${actions[@]+"${actions[@]}"}; do
+        output="$(mktemp)"
+        # The output is kept as well: an `erasure-replay` reports its counts in it.
+        if docker compose ${compose_args[@]+"${compose_args[@]}"} run --rm -T --no-deps \
+                -e "PAPAIA_ERASURE_TRIGGER=$trigger" -e "PAPAIA_CORRELATION_ID=$cid" \
+                "$backend" "$action" < /dev/null | tee "$output"; then
+            piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
+        else
+            piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
+        fi
+        status="${piped[0]:-1}"
+        recorded="" rc=0
+        recorded="$(py_cli module-actions-done --name="$name" --action="$action" \
+            --exit-code="$status" --output="$output")" || rc=$?
+        rm -f "$output"
+        if [ "$rc" -ne 0 ]; then
+            CORE_JOURNAL_REASON="$action could not be recorded; it stays due"
+            return 1
+        fi
+        while IFS=$'\t' read -r kind text; do
+            case "$kind" in
+                COUNT) info "  $name: ${text%$'\r'}" ;;
+                WARN) warn "  ${text%$'\r'}" ;;
+            esac
+        done <<< "$recorded"
+        if [ "$status" -ne 0 ]; then
+            CORE_JOURNAL_REASON="$action failed (exit $status); it stays due"
+            return 1
+        fi
+    done
+    return 0
+}
+
+# A core module with a step due stays stopped until `start` ran it (after a restore without
+# restart, and before the start that `recover-snapshot` runs). Non-zero when it may still
+# run.
+_core_journal_stop_due() {
+    local services=""
+    if ! services="$(py_cli core-journal-blocked-services | tr -d '\r')"; then
+        warn "Which core modules have to be stopped cannot be told (see above)."
+        return 1
+    fi
+    [ -n "$services" ] || return 0
+    _core_compose_args 0
+    # shellcheck disable=SC2086  # the service names are single words
+    if ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} stop $services; then
+        warn "Could not stop $services; stop them before anyone uses them again."
+        return 1
+    fi
+}
+
+# Takes out of the caller's `services` array the ones only `start` may create or recreate:
+# a core module with a step due, or whose erasure journal cannot be used.
+_core_journal_leave_blocked() {
+    local blocked="" service
+    local -a left=()
+    if ! blocked="$(py_cli core-journal-blocked-services 2>/dev/null | tr -d '\r')"; then
+        # Not knowing, the workplace is left to `start`.
+        blocked="papaia-work-bff work-web"
+    fi
+    [ -n "$blocked" ] || return 0
+    for service in ${services[@]+"${services[@]}"}; do
+        case " $blocked " in
+            *" $service "*) info "$service stays as it is until 'papaia-ctl start'" ;;
+            *) left+=("$service") ;;
+        esac
+    done
+    services=(${left[@]+"${left[@]}"})
+}
+
 cmd_start() {
     local config_dir="$DEFAULT_CONFIG_DIR" addons="" profiles="" force=0 node="" unlock=0
     local insecure_images=0
@@ -586,6 +760,12 @@ cmd_start() {
     local image_list
     image_list="$(mktemp)"
     _core_image_list "$image_list" "$profiles" ${compose_args[@]+"${compose_args[@]}"}
+    # A one-shot service of an erasure journal is in no profile `config --images` lists.
+    if ! py_cli core-journal-images >> "$image_list"; then
+        error "Could not list the images to check. Nothing was started."
+        rm -f "$image_list"
+        return 2
+    fi
     ADDON_IMAGE_FLAGS=() ADDON_IMAGE_FILES=()
     [ "$addons" -eq 1 ] && _addon_image_flags
     local verified=0
@@ -622,6 +802,10 @@ cmd_start() {
         compose_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
     fi
 
+    # A core module with an erasure journal comes up level with it, or not at all.
+    _core_journal_before_up "${profiles:-${COMPOSE_PROFILES:-}}" \
+        ${compose_args[@]+"${compose_args[@]}"} || return 3
+
     local up_flags=(-d)
     if _stopped_containers_go_stale; then
         up_flags+=(--force-recreate)
@@ -630,6 +814,7 @@ cmd_start() {
         up_flags+=(--quiet-pull)
         info "Starting the containers; missing images are pulled without progress output..."
     fi
+    up_flags+=(${CORE_HOLD_FLAGS[@]+"${CORE_HOLD_FLAGS[@]}"})
 
     # A whole start (no --profiles) runs exactly the profiles that are on: what a profile
     # switched off since the last start left running goes now, its data stays.
@@ -716,15 +901,20 @@ cmd_start() {
             if [ "${compose_args[*]}" != "$chosen" ]; then
                 info "Attaching the core to the networks of the add-ons started again..."
                 if [ -n "$profiles" ]; then
-                    COMPOSE_PROFILES="$profiles" docker compose ${compose_args[@]+"${compose_args[@]}"} up -d || again=$?
+                    COMPOSE_PROFILES="$profiles" docker compose ${compose_args[@]+"${compose_args[@]}"} up -d \
+                        ${CORE_HOLD_FLAGS[@]+"${CORE_HOLD_FLAGS[@]}"} || again=$?
                 else
-                    docker compose ${compose_args[@]+"${compose_args[@]}"} up -d || again=$?
+                    docker compose ${compose_args[@]+"${compose_args[@]}"} up -d \
+                        ${CORE_HOLD_FLAGS[@]+"${CORE_HOLD_FLAGS[@]}"} || again=$?
                 fi
                 if [ "$again" -ne 0 ]; then
                     failed_steps+=("The core could not be attached to the networks of the add-ons started again with their model key. Once the cause above is fixed, run 'papaia-ctl start' again.")
                 fi
             fi
         fi
+    fi
+    if [ -n "$CORE_HELD_MODULES" ]; then
+        failed_steps+=("Core module(s) not started, not level with their erasure journal:${CORE_HELD_MODULES} (see above). Fix the cause, then run 'papaia-ctl start' again.")
     fi
     # An add-on that did not start is the one failure that leaves the core as `start` meant
     # it: the exit status says so (4, below) as long as no other step failed.
@@ -827,6 +1017,18 @@ _model_keys_sync() {
     # bundle, and Compose reads the checkout copy the start materialised before `up`: copy
     # the bundle again first, or the services come back with the old key (the master key
     # of an installation up to 1.14, none on a first start).
+    # A held module (see _core_journal_before_up) is not created here either; the next
+    # start creates it with the key.
+    if [ -n "$CORE_HELD_SERVICES" ]; then
+        local service changed_now=""
+        for service in $core_changed; do
+            case " $CORE_HELD_SERVICES " in
+                *" $service "*) ;;
+                *) changed_now+=" $service" ;;
+            esac
+        done
+        core_changed="$changed_now"
+    fi
     if [ -n "$core_changed" ]; then
         info "  new model key for core service(s):${core_changed}; starting them again"
         _core_compose_args "$addons"

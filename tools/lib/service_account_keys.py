@@ -160,6 +160,40 @@ class KeyStore:
         self._safe_dir(folder, create=True)
         return folder
 
+    def _make_for_folder_owner(self, account_id: str) -> None:
+        """The folders of `_prepare` in a root run. Each one made goes to the owner of the
+        folder it is made in, so it belongs to whoever holds the keys there, the account the
+        realm sync writes them as (lib/keycloak_admin_path.py): root where root made the
+        others, else the account that set the installation up. No symbolic link is followed
+        below the configuration directory."""
+        from . import config_owner  # POSIX only
+
+        path = self.root.parent.parent
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for name in (self.root.parent.name, self.root.name, account_name(account_id)):
+                path /= name
+                owner = config_owner.owner_of(os.fstat(fd))
+                below = config_owner.open_folder(fd, name, owner, path, create=True)
+                os.close(fd)
+                fd = below
+        except config_owner.OwnerError as exc:
+            raise KeyFileError(str(exc)) from None
+        finally:
+            os.close(fd)
+
+    def ensure_folder(self, account_id: str) -> bool:
+        """The account's folder, empty, as `generate` makes it, for a container that mounts
+        it before the first key exists. Whatever already stands there is left alone.
+        Returns whether it was made."""
+        if os.path.lexists(self.folder(account_id)):
+            return False
+        if os.name != "nt" and os.geteuid() == 0:
+            self._make_for_folder_owner(account_id)
+        else:
+            self._prepare(account_id)
+        return True
+
     def _read(self, path: Path) -> bytes | None:
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)

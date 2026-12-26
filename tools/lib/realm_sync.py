@@ -2659,6 +2659,19 @@ def build_plan(
             clients[account.id].record[READ_ONLY_ATTRIBUTE] = (
                 "true" if account.id in readers.values() else "false"
             )
+    # The user of a service account keeps the default roles of the realm (`account_users`).
+    # A role that the scope of a reading account mapped would reach its token, and with it
+    # every grant made to that role, without a grant to the account itself. A role the
+    # account does not hold is no safer: the identity provider leaves a scope that maps roles
+    # out of the token of a user who holds none of them, audience included. So the scope
+    # maps no role at all, for none of the clients that hold it.
+    for audience, account_id in sorted(readers.items()):
+        withheld = scope_roles.pop(register.exchange_scope(audience), None)
+        if withheld:
+            notes.append(
+                f"audience {audience}: the roles {', '.join(sorted(withheld))} of its pairings "
+                f"are not mapped while the service account {account_id} holds its scope"
+            )
 
     roles = {name: "papaia" for name in PLATFORM_ROLES}
     for module_name, declared in own_roles.items():
@@ -2798,8 +2811,9 @@ def _plan_scope_roles(
     holds it. A scope therefore maps only the roles that every client able to widen its
     tokens with it declares in its confirmed pairing: a managed client, a client of the
     realm template (its platform pairing declares none) and a sign-in client (none
-    either). A service account is no such client: its user holds exactly the roles of its
-    own token scope (`account_users`), so a mapped role adds nothing to its tokens."""
+    either). A service account does not count here: it declares no pairing. Its user keeps
+    the default roles of the realm beside those of its own token scope (`account_users`),
+    so `build_plan` maps no role for a scope that a reading account holds."""
     holders: dict[str, set[str]] = {}
     for spec in clients.values():
         if spec.service_account:

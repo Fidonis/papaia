@@ -2,6 +2,22 @@ format: papaia.change-manifest/1
 component: core
 version: 1.16.0
 entries:
+  - id: core.workplace-erasure-journal
+    kind: info
+    title: An erasure in the workplace survives a restore from papaia-work 0.6.0 on
+    applies_to:
+      profiles: [work]
+    explanation: >
+      With the profiles work and lifecycle on one host and papaia-work 0.6.0 or newer, the
+      workplace keeps an erasure journal at the backup target. restore, rollback and
+      recover-snapshot leave its replay due, and `papaia-ctl start` applies it before the
+      workplace comes up; while that fails or the journal is gone, the workplace stays down
+      and start ends with exit 3. papaia-work-bff then runs as the account that owns the
+      configuration directory; on Linux without root, `sudo tools/papaia-ctl pki renew`
+      hands its keys to that account once. A person erased while no journal was kept is in
+      none: erase that person again after restoring an older point. With an older
+      papaia-work nothing changes: restoring a restore point from before an erasure brings
+      the data back, so erase that person again.
   - id: core.work-data-classes
     kind: info
     title: The workplace sends typed text to the model gateway as internal
@@ -83,6 +99,42 @@ entries:
       search server and `person erase` removes them, with the grants that name the person.
       The erasure has no journal entry yet: after a restore of Qdrant from before an erasure,
       run the erasure again.
+  - id: core.personal-embedding-model
+    kind: info
+    title: New personal collections record the embedding model, not the alias papaia-embed
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      New personal collections of the search server record the model behind papaia-embed;
+      existing ones keep the alias. `papaia-ctl start` and `doctor model_gateway_classes` may
+      now name the route of that model as well as papaia-embed while its class is below
+      personal. Keep the model in the gateway while a collection records it. An overlay entry
+      for papaia-embed that holds only model_info, as the documentation of 1.15.0 showed,
+      replaces the generated entry and leaves the alias without a model: add its
+      litellm_params. See docs/rag.md.
+  - id: core.knowledge-map-professional-secrecy
+    kind: info
+    title: Under professional secrecy the knowledge map records no routing telemetry
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      With PAPAIA_PROFESSIONAL_SECRECY=true in the root .env the default of
+      KM_TELEMETRY_RETENTION_DAYS is 0 from the next `papaia-ctl start`; a value set in
+      ai/knowledge-map/.env or the root .env wins. The setting is false by default, and then
+      the 30 days stay. A retention of 0 deletes nothing: records written before stay in the
+      volume knowledge-map-telemetry, are no longer pruned and are removed by the operator
+      (docs/knowledge-map.md, "Refinement and telemetry").
+  - id: core.knowledge-map-omitted-items
+    kind: info
+    title: The knowledge map reports declared items an override leaves out
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      An override in overlay/knowledge-map/overrides.yaml replaces a list as a whole. Where
+      it lacks a declared item, lints.yaml and the management page now show the low finding
+      override_omits_declared, one per entry, also for overrides written before. Overrides
+      apply as before. Add the items to the list, or accept the state with the
+      accepted_omissions pair the finding names.
   - id: core.restore-keeps-erasures
     kind: info
     title: A restore of chat or gateway data alone is refused after an erasure
@@ -270,8 +322,8 @@ entries:
       approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx` and
       `papaia-ctl start`; a workplace administrator then approves the server. Until the
       pairing is confirmed the workplace cannot exchange a person's token for the map. The
-      entry declares describe_access and check_access, which come with papaia-knowledge-map
-      0.4.0 (not published yet); the pinned 0.3.1 does not offer them.
+      entry declares describe_access, check_access and list_candidates, which
+      papaia-knowledge-map offers from 0.4.0 on, the release the core pins.
   - id: core.work-one-default-model
     kind: info
     title: The workplace shows the real model name and no longer offers papaia-structured

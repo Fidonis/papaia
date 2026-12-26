@@ -66,6 +66,7 @@ from . import (
     cli_addon,
     common,
     compat,
+    core_journal,
     ctl_runtime,
     deployment,
     diagnosis,
@@ -3273,6 +3274,11 @@ def check_state_epoch(ctx: Context) -> CheckResult:
             details["behind"] = due
         behind = []
         for module in due:
+            core = core_journal.module(module)
+            if core is not None:
+                fails.append(f"{module}: the {core.title} has not applied its erasure journal "
+                             "since the last restore. Run 'papaia-ctl start'")
+                continue
             try:
                 if erasure_targetless.find_target(ctx.files_dir, module) == \
                         erasure_targetless.KEPT:
@@ -4263,7 +4269,8 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     that can write the journal folder, the backup target or a journal or `epoch` not its
     own, for a file that is a link, has a second name, belongs to another account or can
     be written by others, and for a journal holding a line of another module (planted;
-    the kit does not replay it); `warn` for a module that can read journals not its own."""
+    the kit does not replay it); `warn` for a module that can read journals not its own,
+    and for the workplace while its pinned version keeps no journal."""
     name = "erasure_journal"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4299,6 +4306,7 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
         problem = erasure_journal.missing_journal(folder, module)
         if problem:
             findings.append(erasure_journal.Finding(f"{module}.jsonl", FAIL, problem))
+    findings.extend(_core_journal_findings(ctx))
     overall = _worst(f.status for f in findings) if findings else PASS
     shown = [f for f in findings if f.status != PASS]
     summary = (
@@ -4328,7 +4336,12 @@ def _journal_mounts(
                     else "core"
                 )
                 own = core_owned.get(container.service)
-                roles[container.name] = (role, own and f"{own}.jsonl")
+                journal = next((m.name for m in core_journal.MODULES
+                                if m.backend == container.service), None)
+                if journal:
+                    roles[container.name] = ("module", f"{journal}.jsonl")
+                else:
+                    roles[container.name] = (role, own and f"{own}.jsonl")
     projects = {a.project: a.name for a in module_health.active_addons(
         ctx.config_dir, ctx.repo_root)}
     for module in report.addons:
@@ -4363,6 +4376,36 @@ def _journal_mounts(
         findings.append(erasure_journal.Finding(
             "mounts", WARN, f"the mounts of {', '.join(unread)} could not be read"
         ))
+    return findings
+
+
+def _core_journal_findings(ctx: Context) -> list[erasure_journal.Finding]:
+    """The core modules with personal data whose journal is not kept by the pinned
+    version, cannot be used, or did not reach the running configuration."""
+    findings: list[erasure_journal.Finding] = []
+    if topology.is_distributed(ctx.config_dir):
+        return findings
+    for core in core_journal.MODULES:
+        if not core_journal.profile_on(ctx.config_dir, core):
+            continue
+        since = ".".join(map(str, core.since))
+        problem = None
+        status_of = FAIL
+        if not core_journal.supported(ctx.repo_root, core):
+            status_of = WARN
+            pinned = core_journal.pinned_version(ctx.repo_root, core)
+            problem = (
+                f"the {core.title} keeps no erasure journal with {core.name} {pinned}: "
+                "restoring a restore point taken before an erasure or a deletion there "
+                f"brings the data back. It keeps one from {core.name} {since} on"
+            )
+        elif not core_journal.journals(ctx.config_dir, core.name):
+            problem = (f"the {core.title} is not configured with its erasure journal yet; "
+                       "run 'papaia-ctl start'")
+        else:
+            problem = core_journal.problem(ctx.config_dir, core)
+        if problem:
+            findings.append(erasure_journal.Finding(f"{core.name}.jsonl", status_of, problem))
     return findings
 
 

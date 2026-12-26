@@ -280,6 +280,11 @@ papaia-ctl start
   und meldet das; ihre Teile sind dann einzeln zu nennen.
 - Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
   alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Solange das Dienstkonto `svc-flow-knowledge` die Zielgruppe `mcp-qdrant` hält, ordnet der
+  Abgleich ihrem Scope keine Rolle aus einer Kopplung zu, auch für keinen anderen Client. Das
+  Beispiel oben wirkt dann nicht; Personen brauchen eine Freigabe, die sie selbst nennt
+  (`user:<Benutzer-ID>`), oder eine Rolle, die die Tokens des Arbeitsplatzes ohnehin tragen
+  ([rag.md](../../rag.md#workflows-that-read-the-knowledge-base)).
 - Eine Rolle, die es im Realm noch nicht gibt, ordnet der Abgleich zu, sobald sie angelegt
   ist.
 - Jede Freigabe schreibt je Rolle eine Audit-Zeile (`pairing_role`), der Abgleich je
@@ -1104,11 +1109,16 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   beide, und die Warnung bleibt. Das ist eine Vorauswahl, keine Sperre: Im Chat lässt sich die
   Websuche wieder einschalten.
 - **Eigene Sammlung je Person.** Ab qdrant-mcp-rbac 0.7.0 bettet der Suchserver die eigenen
-  Dokumente einer Person mit `papaia-embed` und der Klasse `personal` ein. Ab diesem
-  gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die Route
-  von `papaia-embed`, solange ihre Klasse unter `personal` liegt; der Betreiber hebt sie im
-  Overlay (`model_info.papaia_max_class: personal`), nur wenn das Modell in der Installation
-  bleibt.
+  Dokumente einer Person mit der Klasse `personal` ein. Eine neue Sammlung merkt sich den
+  Namen des Modells hinter `papaia-embed`, damit ein späterer Wechsel des Standardmodells
+  keine Vektoren zweier Modelle mischt; bestehende Sammlungen behalten `papaia-embed`. Ab
+  diesem gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die
+  Routen des Modells und von `papaia-embed`, solange ihre Klasse unter `personal` liegt; der
+  Betreiber hebt sie am Modell im Overlay (`model_info.papaia_max_class: personal`), nur wenn
+  das Modell in der Installation bleibt. Ein Eintrag im Overlay ersetzt den erzeugten, er muss
+  deshalb auch dessen `litellm_params` nennen. Ist nur `papaia-embed` angehoben, bleibt es bei
+  diesem Namen. Ein Modell, das eine Sammlung sich gemerkt hat, bleibt im Modell-Gateway,
+  solange es die Sammlung gibt (`docs/rag.md`).
 - **Wissenskarte je Sammlung.** Mit eingeschalteter Wissenskarte erhält jede Sammlung, die
   der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
   und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant. Der Render
@@ -1134,6 +1144,19 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   und der Eintrag oder Zugriffsweg bleibt beschränkt (`docs/knowledge-map.md`). Das gilt auch
   für ein `required_roles:` ohne Wert; nur an einem Eintrag in `overrides.yaml` ändert es die
   Rollen nicht.
+- **Routing-Telemetrie bei Berufsgeheimnis.** Die Wissenskarte hält ihre Routing-Telemetrie
+  30 Tage (`KM_TELEMETRY_RETENTION_DAYS`). Steht in der Wurzel-`.env`
+  `PAPAIA_PROFESSIONAL_SECRECY=true`, ist die Vorgabe ab dem nächsten `papaia-ctl start` 0:
+  keine Telemetrie, damit auch keine Vorschläge und keine Liste unbeantworteter Fragen. Ein
+  gesetztes `KM_TELEMETRY_RETENTION_DAYS` gilt immer. Die 0 löscht nichts: ältere
+  Aufzeichnungen bleiben im Volume `knowledge-map-telemetry`, bis der Betreiber sie löscht
+  (`docs/knowledge-map.md`). `knowledge-map/lints.yaml` nennt unter `telemetry` den Wert und
+  seinen Grund.
+- **Ausgelassene Listenpunkte.** Ein Eintrag in `overrides.yaml` ersetzt Listen ganz. Fehlt
+  darin ein Punkt der Deklaration, meldet der Render das je Eintrag als Befund mit niedriger
+  Stufe (`override_omits_declared`). Der Befund nennt die Punkte sowie Kennung und
+  Fingerabdruck, mit denen der Betreiber den Stand unter `accepted_omissions` annimmt; er
+  kehrt wieder, wenn sich die Deklaration der Liste ändert.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).

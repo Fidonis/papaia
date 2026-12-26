@@ -2155,9 +2155,9 @@ with the counts, without the address or content.
 | `--config-dir=PATH` | `../papaia-config` | Config directory location |
 
 Without `-y` the counts are shown first and the deletion waits for a `y`. **The deletion cannot
-be undone** except by restoring a backup, which brings back the data of every account. The core
-does not set up the workplace's erasure journal, so such a restore also brings back what was
-cleared. Exit status 0 on success, 1 when the address is unknown, the workplace is not running
+be undone** except by restoring a backup, which brings back the data of every account. Where the
+workplace keeps its [erasure journal](docs/lifecycle.md#the-journal-of-the-workplace), such a
+restore applies the clearing again; elsewhere it brings back what was cleared. Exit status 0 on success, 1 when the address is unknown, the workplace is not running
 or a step failed, 2 for wrong arguments (also an address or a date that is not one), 3 when
 the confirmation is declined.
 

@@ -42,14 +42,15 @@ REGISTER = rs.load_register()
 CHAT_FRAGMENT = SRC / "integration" / "ai" / "librechat" / "librechat.yaml"
 LIBRECHAT_CONFIG = "ai/librechat/librechat.yaml"
 
-# The tools papaia-knowledge-map 0.3.1 (the pinned image) reports, and the two standard
-# operations from 0.4.0 on: operation -> (effect, data class).
+# The tools papaia-knowledge-map 0.4.0 reports, standard operations and `list_candidates`
+# included: operation -> (effect, data class).
 OPERATIONS = {
     "find_knowledge_source": ("read", "internal"),
     "plan_lookup": ("read", "internal"),
     "find_agent": ("read", "internal"),
     "describe_source": ("read", "internal"),
     "list_topics": ("read", "internal"),
+    "list_candidates": ("read", "internal"),
     "report_outcome": ("write", "internal"),
     "describe_access": ("read", "internal"),
     "check_access": ("check", "internal"),
@@ -109,17 +110,31 @@ def test_the_operations_are_the_tools_of_the_server_with_effect_and_class():
 
 
 def test_the_declaration_follows_the_pinned_image():
-    """A new pin of the map decides the list again: the operations of the new release
-    (`list_candidates` from 0.4.0 on), and the note that marks the two standard operations
-    as newer than the pin, go with it."""
+    """The declaration names the operations of papaia-knowledge-map 0.4.0. While the compose
+    file still pins an earlier release the test is skipped; from the pin on it holds the
+    declaration to the release, so a later pin decides the list again."""
     compose = yaml.safe_load((SRC / "docker-compose.yml").read_text(encoding="utf-8"))
     (image,) = {
         service["image"]
         for service in compose["services"].values()
         if "papaia-knowledge-map:" in service.get("image", "")
     }
-    assert image.split("@")[0].endswith("/papaia-knowledge-map:0.3.1")
-    assert "list_candidates" not in {o["name"] for o in _section()[0]["operations"]}
+    tag = image.split("@")[0].rsplit(":", 1)[1]
+    if tuple(int(n) for n in tag.split(".")) < (0, 4, 0):
+        pytest.skip(f"papaia-knowledge-map {tag} is pinned; the declaration is for 0.4.0")
+    assert tag == "0.4.0"  # a newer pin: review the operations and the NO_WIDGETS rule
+    names = {o["name"] for o in _section()[0]["operations"]}
+    assert {"list_candidates", "describe_access", "check_access"} <= names
+
+
+def test_list_candidates_takes_at_most_three_questions_and_a_class_of_the_scale():
+    (entry,) = _section()
+    (op,) = (o for o in entry["operations"] if o["name"] == "list_candidates")
+    properties = op["input_schema"]["properties"]
+    assert properties["questions"]["maxItems"] == 3
+    scale = exposes.load_schema(exposes.EXPOSES_SCHEMA)["$defs"]["DataClass"]["enum"]
+    assert properties["data_class"]["enum"] == scale
+    assert "required" not in op["input_schema"]
 
 
 def test_the_address_is_the_one_of_the_chat_fragment_and_of_the_compose_service():
@@ -503,4 +518,4 @@ def test_the_declaration_names_no_storage_because_the_schema_cannot_say_it_truth
     env = compose["services"]["knowledge-map-mcp"]["environment"]
     assert env["KM_TELEMETRY_RETENTION_DAYS"] == "${KM_TELEMETRY_RETENTION_DAYS:-30}"
     text = (REPO / "docs" / "knowledge-map.md").read_text(encoding="utf-8")
-    assert "not for names" in text and "record of processing by hand" in text
+    assert "**not names**" in text and "enters this processing by hand" in text

@@ -964,6 +964,26 @@ def test_a_restore_does_not_start_a_changed_add_on(tmp_path):
     assert "RESTORE-STEP\trestart\taddon:acme\tfailed" in out
 
 
+def test_a_restore_makes_the_key_folders_before_it_starts_an_add_on(tmp_path):
+    """`addon rollback --restore-data` starts a version whose folder the sync removed."""
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    out = _shell(
+        "backup.sh",
+        f'_addon_path() {{ echo "{tmp_path.as_posix()}"; }}\n'
+        '_split_list() { printf "%s\\n" ${1//,/ }; }\n'
+        "_post_restore_before_modules() { :; }\n"
+        '_verify_addon_images() { echo "verify $3"; }\n'
+        '_addon_compose_up() { echo "up $1"; }\n'
+        'py_cli() { echo "py_cli $*"; [ "$*" != "addon-account-folders --name=acme" ]; }\n'
+        '_restore_restart_scoped "" "acme,other"\n',
+        tmp_path,
+    )
+    lines = out.splitlines()
+    assert "up acme" not in lines and "RESTORE-STEP\trestart\taddon:acme\tfailed" in lines
+    assert lines.index("py_cli addon-account-folders --name=other") < lines.index("up other")
+    assert lines.index("verify other") < lines.index("py_cli addon-account-folders --name=other")
+
+
 def test_a_run_that_is_continued_is_told_the_confirmations_again(tmp_path):
     out = _shell(
         "upgrade.sh",

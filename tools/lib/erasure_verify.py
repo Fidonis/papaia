@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import common, deployment, erasure_mirror, images, module_actions, startgate
+from . import common, core_journal, deployment, erasure_mirror, images, module_actions, startgate
 
 FORMAT = "papaia.erasure-verify/1"
 STEP_FORMAT = "papaia.erasure-verify-keycloak/1"
@@ -615,9 +615,16 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
     problems: list[str] = list(doc["problems"])
     notes: list[str] = []
     if "work" in common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env")):
-        # lib/person.py: erasures of the workplace are in no journal, so nothing to compare.
-        notes.append("the workplace is not checked: it keeps no erasure journal. After a "
-                     "restore of its database, erase again who was erased since that point")
+        # The workplace declares no check of its own (lib/core_journal.py).
+        if core_journal.journals(Path(config_dir), "papaia-work"):
+            notes.append("the workplace is not checked: it has no check of its own. A "
+                         "restore applies its erasure journal before it starts; a person "
+                         "erased while it kept none is not in it, so erase that person "
+                         "again after a restore of an older point")
+        else:
+            notes.append("the workplace is not checked: it keeps no erasure journal. After "
+                         "a restore of its database, erase again who was erased since that "
+                         "point")
     profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
     if "memory" in profiles:
         notes.append(

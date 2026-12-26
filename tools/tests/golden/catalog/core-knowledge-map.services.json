@@ -170,6 +170,50 @@
           "rights_check": "server"
         },
         {
+          "name": "list_candidates",
+          "version": 1,
+          "title": {
+            "de": "Kandidaten auflisten",
+            "en": "List candidates"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "questions": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "\\S"
+                }
+              },
+              "data_class": {
+                "enum": [
+                  "public",
+                  "internal",
+                  "partner_contact",
+                  "personal",
+                  "employee",
+                  "confidential",
+                  "special",
+                  "professional_secret"
+                ]
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
           "name": "list_topics",
           "version": 1,
           "title": {
@@ -332,7 +376,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:81a5c83f7f64f7cf3b9ba131dee2d2812b93def982f3e04b07ac9100f0406599"
+      "content_hash": "sha256:c87c6e5a55a5cca906f676f1b417867c8696b4c7fbb030250c18803e4d04482f"
     }
   ],
   "models": [],

@@ -60,6 +60,7 @@ from . import (
     render_core,
     reporting,
     semver,
+    service_account_keys,
     suite,
     topology,
     uninstall_journal,
@@ -879,6 +880,89 @@ def _ensure_paperless_users(config_dir: Path, name: str, manifest: dict) -> int:
     return 0
 
 
+def _declared_service_accounts(config_dir: Path, name: str, manifest: dict) -> list[str]:
+    """The ids in `exposes[].service_accounts[]` that the names register lets add-on `name`
+    declare. Any other id is left to the realm sync, which refuses it: it never becomes a
+    path here."""
+    ids: list[object] = []
+    for entry in manifest.get("exposes") or []:
+        accounts = entry.get("service_accounts") if isinstance(entry, dict) else None
+        if isinstance(accounts, list):
+            ids += [a.get("id") for a in accounts if isinstance(a, dict)]
+    if not ids:
+        return []
+    register = realm_sync.reading_register(config_dir)
+    declared: list[str] = []
+    for value in ids:
+        try:
+            account = service_account_keys.account_name(value)
+        except ValueError:
+            continue
+        registered = register.service_accounts.get(account)
+        if registered is not None and registered.declared_by(name) and account not in declared:
+            declared.append(account)
+    return declared
+
+
+def _ensure_service_account_folders(config_dir: Path, name: str, manifest: dict) -> int:
+    """Before the containers of an add-on with `service_accounts` start: the key folder of
+    every declared account that does not exist yet, empty, as the key store makes it. A
+    service may mount it, Docker refuses a bind mount whose source does not exist, and the
+    realm sync, which puts the key in, runs only after the first `up`. An existing folder
+    is left alone. One audit row per folder made; exit 2 with the cause when it cannot be."""
+    keys = realm_sync.keystore(config_dir)
+    missing = [
+        account for account in _declared_service_accounts(config_dir, name, manifest)
+        if not os.path.lexists(keys.folder(account))
+    ]
+    if not missing:
+        return 0
+    try:
+        log = realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id()
+        )
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': the audit outbox cannot be written: {exc}",
+              file=sys.stderr)
+        return 2
+    with log:
+        for account in missing:
+            change = realm_sync.Change(
+                "file", f"security/service-accounts/{account}",
+                "key folder made, empty until the realm sync", "service_account_folder.write",
+            )
+            try:
+                made = keys.ensure_folder(account)
+            except (service_account_keys.KeyFileError, OSError) as exc:
+                log.write(change, "error", "file", host=True)
+                print(f"ERROR: addon '{name}': the key folder of {account}: {exc}",
+                      file=sys.stderr)
+                return 2
+            if made:
+                log.write(change, "allowed", host=True)
+                print(f"  {change.kind} {change.name}: {change.action}", flush=True)
+    return 0
+
+
+def cmd_addon_account_folders(args: argparse.Namespace) -> int:
+    """The step of `addon upgrade` and `addon rollback` before they recreate the containers
+    (`addon start` does it itself): a version that adds a service account mounts a key
+    folder no sync has made yet."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    for entry in (deployment.load(config_dir) or {}).get("addons") or []:
+        if entry.get("name") != args.name:
+            continue
+        manifest, error = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(entry, repo_root)
+        )
+        if manifest is None:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 2
+        return _ensure_service_account_folders(config_dir, args.name, manifest)
+    print(f"ERROR: addon '{args.name}' is not registered.", file=sys.stderr)
+    return 2
+
+
 def _interactive() -> bool:
     return sys.stdin.isatty() and sys.stderr.isatty()
 
@@ -1274,6 +1358,8 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
     if _ensure_audit_certificate(config_dir, repo_root, name):
         return 2
     if _ensure_paperless_users(config_dir, name, manifest):
+        return 2
+    if _ensure_service_account_folders(config_dir, name, manifest):
         return 2
     # Event signing secrets and the receiver's address (addon_api 23), into the bundle
     # before it is materialized, so the containers start with them.

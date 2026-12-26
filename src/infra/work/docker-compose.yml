@@ -176,6 +176,21 @@ services:
       WORK_MODEL_NAMES_FILE: /etc/papaia-work/platform/model-names.json
       WORK_MCP_INTERNAL_HOSTS: ${WORK_MCP_INTERNAL_HOSTS:-}
       WORK_MCP_ALLOW_EXTERNAL: ${WORK_MCP_ALLOW_EXTERNAL:-false}
+      # The binding of the tool servers to the knowledge map (experimental; papaia-work
+      # 0.6.0 and later, docs/configuration.md). Off: the map is never called and nothing
+      # of it applies. On: the workplace offers only the servers the map says may be offered
+      # for the person and the class of the conversation (POST /api/v1/candidates, with the
+      # person's token exchanged for the map's audience, so the pairing papaia-work ->
+      # mcp-knowledge-map has to be confirmed). An earlier workplace ignores these variables.
+      WORK_KNOWLEDGE_MAP_BINDING: ${WORK_KNOWLEDGE_MAP_BINDING:-false}
+      WORK_KNOWLEDGE_MAP_URL: ${WORK_KNOWLEDGE_MAP_URL:-http://knowledge-map-mcp:8200}
+      WORK_KNOWLEDGE_MAP_AUDIENCE: ${WORK_KNOWLEDGE_MAP_AUDIENCE:-mcp-knowledge-map}
+      WORK_KNOWLEDGE_MAP_TIMEOUT: ${WORK_KNOWLEDGE_MAP_TIMEOUT:-2}
+      WORK_KNOWLEDGE_MAP_CACHE_SECONDS: ${WORK_KNOWLEDGE_MAP_CACHE_SECONDS:-60}
+      WORK_KNOWLEDGE_MAP_FAILURE_SECONDS: ${WORK_KNOWLEDGE_MAP_FAILURE_SECONDS:-10}
+      WORK_KNOWLEDGE_MAP_ALLOW_UNVERIFIED: ${WORK_KNOWLEDGE_MAP_ALLOW_UNVERIFIED:-false}
+      WORK_KNOWLEDGE_MAP_REQUIRE_CLASS_CHECK: ${WORK_KNOWLEDGE_MAP_REQUIRE_CLASS_CHECK:-true}
+      WORK_KNOWLEDGE_MAP_TEXT_CHARS: ${WORK_KNOWLEDGE_MAP_TEXT_CHARS:-1600}
       WORK_MCP_CREDENTIALS_KEY: ${WORK_MCP_CREDENTIALS_KEY}
       # Internal MCP servers with a certificate of the platform PKI or of a company root.
       WORK_MCP_CA_FILE: /certs/trust/ca-bundle.pem

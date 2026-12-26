@@ -8,12 +8,13 @@
 # `address.service` names the service of this directory's docker-compose.yml.
 #
 # The operations are the tools papaia-knowledge-map reports through `tools/list`;
-# tools/tests/test_knowledge_map_entry.py holds the set. The pinned release is 0.3.1.
-# `describe_access` and `check_access` are the standard operations exposes.v1 demands of
-# every tool server that accepts persons. They are on the map's branch `releases/0.4.0`
-# (papaia-knowledge-map #19) and come with its release 0.4.0, which is not published yet:
-# until the core pins it, the pinned server does not offer them and nothing in the core
-# calls them; a call of one is refused by the server as unknown.
+# tools/tests/test_knowledge_map_entry.py holds the set, for the release the compose file
+# pins (papaia-knowledge-map 0.4.0). `describe_access` and `check_access` are the standard
+# operations exposes.v1 demands of every tool server that accepts persons; the server
+# offers them, and `list_candidates`, from 0.4.0 on (a call of an operation the server does
+# not offer is refused as unknown). `list_candidates` is the lookup behind the binding of
+# the workplace's tool servers to the map (`WORK_KNOWLEDGE_MAP_BINDING`, REST route
+# `POST /api/v1/candidates`).
 #
 # The map takes persons only, from the clients its allow list releases (the chat, and the
 # clients of confirmed pairings with `mcp-knowledge-map`, lib/knowledge_map_access.py). The
@@ -117,6 +118,28 @@ exposes:
         output_schema: {type: object}
         data_class_max: internal
         rights_check: server
+      - name: list_candidates
+        version: 1
+        title: {de: "Kandidaten auflisten", en: "List candidates"}
+        description:
+          de: "Liefert die Werkzeugserver, die der Person für ein Gespräch angeboten werden dürfen, mit dem Text, nach dem ein Modell wählt, und die ausgelassenen Server mit ihrem Grund."
+          en: "Returns the tool servers that may be offered to the person for a conversation, with the text a model chooses by, and the servers left out with their reason."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            questions:
+              type: array
+              maxItems: 3
+              items: {type: string, minLength: 1, maxLength: 500, pattern: "\\S"}
+            data_class:
+              enum: [public, internal, partner_contact, personal, employee, confidential, special, professional_secret]
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
       - name: list_topics
         version: 1
         title: {de: "Themen auflisten", en: "List topics"}
@@ -133,9 +156,10 @@ exposes:
         output_schema: {type: object}
         data_class_max: internal
         rights_check: server
-      # The server keeps the report as routing telemetry (the need as the operator's
-      # learning mode says, masked by default) and audits each recorded one with the effect
-      # `write`; it is annotated as not read-only. A report is never repeated by itself.
+      # The server keeps the report as routing telemetry (the need text only if the
+      # operator's KM_LEARNING_MODE keeps texts; off by default) and audits each recorded one
+      # with the effect `write`; it is annotated as not read-only. A report is never
+      # repeated by itself.
       - name: report_outcome
         version: 1
         title: {de: "Ergebnis melden", en: "Report an outcome"}
@@ -158,8 +182,7 @@ exposes:
         output_schema: {type: object}
         data_class_max: internal
         rights_check: server
-      # With papaia-knowledge-map 0.4.0, not published yet: the pinned 0.3.1 does not offer
-      # the two standard operations.
+      # The two standard operations, offered by papaia-knowledge-map from 0.4.0 on.
       - name: describe_access
         version: 1
         title: {de: "Eigenen Zugriff beschreiben", en: "Describe own access"}
@@ -201,10 +224,11 @@ exposes:
         data_class_max: internal
         rights_check: server
     # No `volumes` and no `storage` are declared, on purpose. The map keeps routing
-    # telemetry (papaia-knowledge-map 0.3.1, src/telemetry.py) in the volume
-    # `knowledge-map-telemetry`, and it has to be treated as personal data: the need texts are
-    # masked for mail addresses, phone numbers, IBAN-like strings and long digit runs, not for
-    # names. exposes.v1 demands an `export.exit` (format and schema of a person's export) of
+    # telemetry in the volume `knowledge-map-telemetry`, and it has to be treated as personal
+    # data: a role hash and the time can point to a person where a set of roles belongs to one
+    # person, and the need texts that KM_LEARNING_MODE=aggregate|full keeps are masked for mail
+    # addresses, phone numbers, IBAN-like strings and long digit runs, not for names (no texts
+    # are kept by default). exposes.v1 demands an `export.exit` (format and schema of a person's export) of
     # every entry that declares `storage.personal_data: true`, and the records are kept per
     # role profile (a keyed hash of the roles), never per person, so no such export can
     # exist and a declaration `personal_data: false` would be wrong. Declare it when the

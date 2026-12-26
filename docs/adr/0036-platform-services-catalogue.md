@@ -175,7 +175,7 @@ the 1.10.0 release line; the record was aligned with the catalog the core ships.
   the data class of model routes
 - Fidonis/papaia#435, the entries of Firecrawl and the knowledge map
 
-## Amendment 1 (2026-12-26): the knowledge map is listed ahead of its release
+## Amendment 1 (2026-12-26): the knowledge map is listed
 
 The text above stands unchanged except the last sentence of decision 2 and the last
 negative consequence ("not listed until its tool server offers the standard operations"),
@@ -200,11 +200,10 @@ and the records are kept per role profile, so none can exist. The operator enter
 telemetry in the record of processing by hand until the kit's contract can say so.
 
 **The standard operations.** The schema demands `describe_access` and `check_access` of a
-tool server for persons, and the entry declares them. They are on the map's branch
-`releases/0.4.0` (papaia-knowledge-map #19) and come with its release 0.4.0, which is not
-published yet. The core pins 0.3.1, so the server does not offer them until the pin moves,
-a call of one is refused as unknown, and nothing in the core calls them. The entry
-therefore names two operations ahead of the pinned image until the pin bump.
+tool server for persons, and the entry declares them. papaia-knowledge-map offers them, and
+`list_candidates`, from its release 0.4.0 (#19), the release the core pins. The entry was
+reviewed and tested before that release, while the core still pinned 0.3.1, and names its
+operations for 0.4.0.
 
 **Consequences.** The map's own reader of the catalog is a kit before 0.4.0
 (`NO_WIDGETS_PROFILES`), which the entry respects: it carries no widget and no
