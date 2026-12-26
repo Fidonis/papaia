@@ -138,9 +138,11 @@ services:
       # The module key papaia-ctl makes for the search server (papaia-rag-search, ADR
       # 0031 amendment 2); empty until the gateway serves an embedding route.
       EMBEDDING_API_KEY:      ${QDRANT_MCP_EMBEDDING_API_KEY:-}
-      # The model of the personal collections (`add_personal_document`), the gateway's local
-      # embedding alias. Read from qdrant-mcp-rbac 0.7.0 on; 0.5.3 ignores it. Its route must
-      # take the class `personal` (docs/rag.md).
+      # The model new personal collections record (`add_personal_document`), the gateway's
+      # local embedding alias. The generated override docker-compose.rag-net.override.yml
+      # names the model behind the alias instead where it is known (docs/rag.md "Personal
+      # collections"). Read from qdrant-mcp-rbac 0.7.0 on; 0.5.3 ignores it. Its route must
+      # take the class `personal`.
       PERSONAL_EMBEDDING_MODEL: papaia-embed
       # Reranking of the text searches (RERANK_MODEL) through the gateway's /v1/rerank with
       # the module key above: the generated override docker-compose.rag-net.override.yml

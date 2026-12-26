@@ -18,7 +18,9 @@ COMPOSE = Path("src") / "ai" / "rag" / "docker-compose.yml"
 SEARCH_SERVICE = "qdrant-mcp"
 INGEST_SERVICE = "qdrant-ingest"
 # The model of the search server's personal collections (PERSONAL_EMBEDDING_MODEL of
-# qdrant-mcp in the compose file): the gateway's local embedding alias.
+# qdrant-mcp in the compose file): the gateway's local embedding alias. The override of
+# lib/rag_network.py replaces it with the model behind the alias
+# (model_gateway.personal_embedding_model).
 PERSONAL_EMBEDDING_MODEL = "papaia-embed"
 # The first release of the search server with personal collections, the class header on
 # every embedding and the administrator's export and erasure of one person.
