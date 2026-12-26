@@ -459,6 +459,27 @@ Rules of the render:
   Settings" in LiteLLM's admin interface (or `/config/update`), router settings of a key
   or team and models registered there are kept in its database. Set routing in the overlay
   only.
+- A model registered in the admin interface has no route, so the gateway refuses the requests
+  of virtual keys to it (`503 route_class_unknown`). Where the overlay is no option, for example
+  because the key of a provider is to stay in LiteLLM's database, declare the class of the model
+  in the root `.env` and run `papaia-ctl start`:
+
+  ```
+  PAPAIA_MODEL_DATABASE_ROUTES=my-model=internal,other-model=public
+  ```
+
+  The entries go into the route file with every render, so they stay through `start` and an
+  upgrade; a line added to the file by hand does not. The class is `internal` at most: the
+  render checks neither the address nor the exit of such a model. It does not see a fallback
+  set in the admin interface either, so declare the lowest class among the models it can reach.
+  Fallbacks and groups of the rendered configuration count for a declared model: it receives
+  no more than a route it can end at (also a wildcard entry that matches its name), and an
+  alias that falls back to it receives no more than its class. The class the chat names to
+  the search server of `rag` counts every declared model, whether the chat offers it or not:
+  one declared `public` lowers it to `public`, so the chat then searches public collections
+  only. A name that starts with `papaia-`, or one of the rendered configuration, stops the
+  render. The platform catalog does not list these models, and `WORK_EXTRA_MODELS` cannot
+  name them.
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format
