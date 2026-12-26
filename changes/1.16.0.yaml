@@ -73,6 +73,20 @@ entries:
       --delete-roles stops before anything changes where the roles cannot be listed.
       The first realm sync after a restore reports where the
       add-on names in the realm and in the records of the core differ, and deletes nothing.
+  - id: core.model-alias-digest
+    kind: info
+    title: The file of model names carries a digest per alias
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      platform/model-names.json now holds, per alias, a digest of what answers behind it, so
+      that a module can notice another model or endpoint under the same alias. The first
+      render makes its key, $PAPAIA_CONFIG_DIR/security/model-names-hmac.key, which the
+      backup of the configuration directory carries; with another key every digest changes.
+      A key file that cannot be used stops no start: the digests are then left out, and the
+      render names the file in a warning.
+      Where the requests of an alias can reach a model the model list of the gateway does
+      not hold, the alias is left out of the file and persons read the alias.
   - id: core.person-knowledge-base
     kind: info
     title: Information and erasure requests cover the person's own documents
@@ -83,6 +97,19 @@ entries:
       search server and `person erase` removes them, with the grants that name the person.
       The erasure has no journal entry yet: after a restore of Qdrant from before an erasure,
       run the erasure again.
+  - id: core.personal-embedding-model
+    kind: info
+    title: New personal collections record the embedding model, not the alias papaia-embed
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      New personal collections of the search server record the model behind papaia-embed;
+      existing ones keep the alias. `papaia-ctl start` and `doctor model_gateway_classes` may
+      now name the route of that model as well as papaia-embed while its class is below
+      personal. Keep the model in the gateway while a collection records it. An overlay entry
+      for papaia-embed that holds only model_info, as the documentation of 1.15.0 showed,
+      replaces the generated entry and leaves the alias without a model: add its
+      litellm_params. See docs/rag.md.
   - id: core.restore-keeps-erasures
     kind: info
     title: A restore of chat or gateway data alone is refused after an erasure
@@ -283,17 +310,3 @@ entries:
       binds the passed test sets of a language model step to the route of its alias, features
       included, so releases with a step on papaia-chat report a changed model route after the
       upgrade and need their test sets run again.
-  - id: core.model-alias-digest
-    kind: info
-    title: The file of model names carries a digest per alias
-    applies_to:
-      profiles: [litellm]
-    explanation: >
-      platform/model-names.json now holds, per alias, a digest of what answers behind it, so
-      that a module can notice another model or endpoint under the same alias. The first
-      render makes its key, $PAPAIA_CONFIG_DIR/security/model-names-hmac.key, which the
-      backup of the configuration directory carries; with another key every digest changes.
-      A key file that cannot be used stops no start: the digests are then left out, and the
-      render names the file in a warning.
-      Where the requests of an alias can reach a model the model list of the gateway does
-      not hold, the alias is left out of the file and persons read the alias.

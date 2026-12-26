@@ -156,21 +156,44 @@ judging the keys by `internal` (`personal` for the personal model), the class ev
 installation sends.
 
 **Personal collections.** From qdrant-mcp-rbac 0.7.0 on the search server keeps one
-collection per person (`add_personal_document`), embedded with `PERSONAL_EMBEDDING_MODEL`, set
-to the gateway's local embedding alias `papaia-embed`, and with the class `personal` in
-`x-papaia-data-class`. From that pinned release on, the need of `papaia-rag-search` for
-`papaia-embed` declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor
-model_gateway_classes` name the route while its class is below `personal`; the gateway would
-refuse those requests with `class_exceeded`. Give the route that class only when it stays
-inside the installation:
+collection per person (`add_personal_document`) with the class `personal` in
+`x-papaia-data-class`. A new collection records the model in `PERSONAL_EMBEDDING_MODEL` and is
+filled and searched with that name from then on. `start` sets it to the **model behind
+`papaia-embed`** (for example `nomic-embed-text`), so another `PAPAIA_DEFAULT_EMBED_MODEL` later
+does not mix vectors of two models in one collection. It stays `papaia-embed` where
+
+- no single embedding route has the same `litellm_params` as the alias, or
+- the route of the model takes a lower class than the alias, up to `personal`: set
+  `papaia_max_class` for the model, not only for the alias.
+
+From that pinned release on, the need of `papaia-rag-search` for `papaia-embed` and for that
+model declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor model_gateway_classes`
+name each of the two routes while its class is below `personal`; the gateway would refuse those
+requests with `class_exceeded`. Give a route that class only when it stays inside the
+installation. The alias copies the entry of the model, with its class; an overlay entry
+replaces the generated one, so it repeats the parameters. One that holds only `model_info`
+leaves the model, or the alias it names, without parameters. Take the whole `litellm_params`
+of the model from the rendered `$PAPAIA_CONFIG_DIR/ai/litellm/config.yaml`:
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
 model_list:
-  - model_name: papaia-embed
+  - model_name: nomic-embed-text      # the model PAPAIA_DEFAULT_EMBED_MODEL names
+    litellm_params:                   # every key of the rendered entry
+      model: <model>
+      api_base: <api_base>
+      api_key: <api_key>
     model_info:
+      mode: embedding
       papaia_max_class: personal
 ```
+
+A collection that already records `papaia-embed` keeps that name. While one exists
+(`papaia-ctl doctor rag --json` lists the model of each collection), keep the alias on the
+model that filled it: a model with the same vector size is not noticed, and the search then
+compares vectors of two models. A collection that records the name of a model needs that
+route as long as it exists: keep the model in the gateway after another one became the
+default (`papaia-ctl doctor rag` fails for a recorded model without a route).
 
 `papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
 in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.
