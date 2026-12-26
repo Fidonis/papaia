@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import platform
 import stat
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import audit, common, deployment, envtree, pki, topology
@@ -40,6 +41,17 @@ def _owner_is_ignored() -> bool:
     """Docker Desktop on Linux shares files through a VM that does not enforce the owner.
     Inside WSL 2 the distribution's own files keep theirs, also with Docker Desktop."""
     return "microsoft" not in platform.release().lower() and envtree._is_docker_desktop()
+
+
+def unreadable_keys(keys: Iterable[Path], uid: int) -> list[Path]:
+    """Those of `keys` that a process of `uid` without capabilities cannot read (uid 0
+    included). None outside Linux and where the file sharing does not enforce the owner."""
+    if _euid() is None or platform.system() != "Linux":
+        return []
+    found = [key for key in keys if _cannot_read(key, uid)]
+    if found and _owner_is_ignored():
+        return []
+    return found
 
 
 def _elsewhere(config_dir: Path, repo_root: Path) -> tuple[set[str], set[str]]:

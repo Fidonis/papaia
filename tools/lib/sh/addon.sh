@@ -785,6 +785,7 @@ _addon_attach_core() {
             services+=("$service")
         fi
     done <<< "$listed"
+    _core_journal_leave_blocked
     [ "${#services[@]}" -gt 0 ] || return 0
     _add_fronts_of_services
     info "Joining ${services[*]} to the networks of $addon_name"
@@ -849,6 +850,7 @@ _core_rejoin_addon_networks() {
             services+=("$service")
         fi
     done <<< "$listed"
+    _core_journal_leave_blocked
     [ "${#services[@]}" -gt 0 ] || return 0
     _add_fronts_of_services
     info "Bringing ${services[*]} onto the networks of the add-ons and their pairings"

@@ -2155,9 +2155,9 @@ with the counts, without the address or content.
 | `--config-dir=PATH` | `../papaia-config` | Config directory location |
 
 Without `-y` the counts are shown first and the deletion waits for a `y`. **The deletion cannot
-be undone** except by restoring a backup, which brings back the data of every account. The core
-does not set up the workplace's erasure journal, so such a restore also brings back what was
-cleared. Exit status 0 on success, 1 when the address is unknown, the workplace is not running
+be undone** except by restoring a backup, which brings back the data of every account. Where the
+workplace keeps its [erasure journal](docs/lifecycle.md#the-journal-of-the-workplace), such a
+restore applies the clearing again; elsewhere it brings back what was cleared. Exit status 0 on success, 1 when the address is unknown, the workplace is not running
 or a step failed, 2 for wrong arguments (also an address or a date that is not one), 3 when
 the confirmation is declined.
 
@@ -4383,7 +4383,8 @@ deactivate the add-on first (`papaia-ctl addon stop <name> --clean-up`, then `ad
 With the bundled Keycloak, `start` also creates what the module needs in an existing realm: the
 resource-server clients `mcp-qdrant` and `mcp-qdrant-ingest` (no login flows), the audience
 mappers on the `librechat` client, and the realm roles `qdrant-admin` and `qdrant-ingest-operator`
-(both are part of `papaia-admin`). A client that already exists is left as it is; the
+(both are part of `papaia-admin`), plus the realm role `rag-user`, which is part of no
+composite. A client that already exists is left as it is; the
 `qdrant-ingest-ui` client of an older install is no longer used and can be deleted. With an
 external OIDC provider, create the same objects there yourself.
 
@@ -4398,7 +4399,10 @@ external OIDC provider, create the same objects there yourself.
    rendered LiteLLM configuration already lists the model.
 2. Give the people who run ingestion through the MCP tools the `qdrant-ingest-operator` realm
    role. Without it the ingester's MCP tools reject them. `qdrant-admin` is a break-glass role
-   for the MCP server's access rules; both are included in `papaia-admin`.
+   for the MCP server's access rules; both are included in `papaia-admin`. Give `rag-user` to
+   the people whose workplace start page shows the number of their own documents (widget
+   *My documents*, [docs/rag.md](docs/rag.md#start-page-widget)); it decides only what the start
+   page shows, the search server still checks every call.
 3. Open [papaia-manager](#papaia-manager) and its *RAG* menu (administrators only). It creates the
    connection `default` to the integrated Qdrant itself, and it is where collections and their
    access roles, the embedding of files and the ingest jobs, their runs and the credentials of

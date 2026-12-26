@@ -46,7 +46,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -338,10 +338,18 @@ def collect(
 ) -> list[ServiceRequest]:
     """Everything requested by the core modules that are on (or those of `profiles`) and by
     the active add-ons."""
+    from . import core_journal  # it imports modules that import this one
+
     root = common.parse_env_file(config_dir / ".env")
     requests = core_requests(
         repo_root, common.cluster_profiles(root) if profiles is None else profiles
     )
+    # A module with its erasure journal runs as the configuration owner, not as its
+    # image's user (lib/core_journal.py): its keys follow.
+    for index, request in enumerate(requests):
+        user = core_journal.service_user(config_dir, request.name)
+        if user is not None:
+            requests[index] = replace(request, uid=user)
     for entry in deployment.active_addons(deployment.load(config_dir)):
         name = str(entry.get("name") or "")
         path = deployment.resolve_addon_path(entry, repo_root)

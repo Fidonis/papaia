@@ -20,6 +20,10 @@ restore does), and the stack is not started again.
 
 `recover-snapshot` marks them the same way after a VM or volume snapshot came back.
 
+The core modules with an erasure journal of their own (lib/core_journal.py) are entries of
+the same file under their name, with both actions; `start` runs those against their
+database before the core comes up.
+
 Without the `lifecycle` profile there is no journal at the target; what a due
 `erasure-replay` comes to then is decided in lib/erasure_targetless.py.
 
@@ -37,6 +41,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import common, compat, deployment, erasure_targetless, images
@@ -177,9 +182,11 @@ def mark(
     trigger: str,
     restore_point: str,
     correlation_id: str,
+    core: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """Record the reserved actions every active add-on of the restore declares (all of
-    them, or the ones in `addons` for a scoped restore). Returns {add-on: actions}.
+    them, or the ones in `addons` for a scoped restore), and both actions of every core
+    module in `core`. Returns {name: actions}.
 
     Replaces an older pending file: the restore just wrote older data again, so every
     action is due once more, for every add-on of this restore. A scoped restore keeps the
@@ -222,6 +229,7 @@ def mark(
         actions = reserved_actions(manifest)
         if actions:
             modules[name] = actions
+    modules.update({name: list(RESERVED) for name in core})
     _store(config_dir, {
         "format": FORMAT,
         "trigger": trigger,
@@ -229,7 +237,22 @@ def mark(
         "restore_point": restore_point,
         "modules": dict(sorted(modules.items())),
     })
-    return {k: v for k, v in sorted(modules.items()) if wanted is None or k in wanted}
+    return {k: v for k, v in sorted(modules.items())
+            if wanted is None or k in wanted or k in core}
+
+
+def mark_module(config_dir: Path, name: str, *, correlation_id: str) -> None:
+    """Record both actions of the core module `name` due outside a restore: its data came
+    back, or ran on without its journal. What is due already keeps its trigger."""
+    doc = load(config_dir) or {
+        "format": FORMAT,
+        "trigger": "recover-snapshot",
+        "correlation_id": correlation_id,
+        "restore_point": "journal",
+        "modules": {},
+    }
+    doc["modules"][name] = list(RESERVED)
+    _store(config_dir, _check(doc))
 
 
 def pending(config_dir: Path, repo_root: Path, name: str) -> tuple[str, str, list]:

@@ -209,11 +209,24 @@ contract itself ([The module side](#the-module-side-contract-generation-15)). `p
 files (`docker compose run --rm -T --no-deps papaia-work-bff person-export|person-erase`), so
 the workplace and its database have to run. Its part of an archive is `papaia-work.json`; its
 erasure is checked and listed like the one of an add-on (module `papaia-work`, the categories
-of `src/infra/work/exposes.yaml`). One thing differs: **the workplace keeps no erasure journal
-yet.** The proof says `not journaled`, and a `note` line says so as well: restoring a restore
-point taken before the erasure, or going back to an earlier VM snapshot, brings the data back,
-so erase that person again afterwards. `person verify-erasures` does not check the workplace
-and says so in its result; `restore` warns when it brings back the workplace database.
+of `src/infra/work/exposes.yaml`).
+
+**Its erasure journal** is kept from papaia-work 0.6.0 on, with the profiles `work` and
+`lifecycle` on one host ([lifecycle.md](lifecycle.md#the-journal-of-the-workplace)). The
+proof then names the journal entries, and `restore`, `rollback` and `recover-snapshot` apply
+them again before the workplace starts. While that is due, or the journal cannot be used,
+`person export` and `person erase` do not run the workplace step and report it as failed
+(`replay_due`, `journal_unusable`): run `papaia-ctl start` first. A person erased while no
+journal was kept is in none: after restoring a point from before that erasure, erase that
+person again.
+
+Without the journal (an older pinned version, no `lifecycle` profile, a distributed
+installation) the proof says `not journaled`, and a `note` line says so as well: restoring a
+restore point taken before the erasure, or going back to an earlier VM snapshot, brings the
+data back, so erase that person again afterwards; `restore` warns when it brings back the
+workplace database.
+
+`person verify-erasures` does not check the workplace and says so in its result.
 
 **Content in the gateway.** `doctor model_gateway_content` fails when the rendered gateway
 configuration would keep request or response content (prompts in the spend logs, message
@@ -311,8 +324,8 @@ of `backup --retention-period-days` or `--keep`, or by `backup-delete`). Until t
 erased data is still in the backups. The erasure journal keeps it from coming back:
 `restore` and `rollback` run every module's `erasure-replay` before the module starts, so
 the entries the modules wrote here are applied again (see
-[Wiederherstellung](de/wiederherstellung.md)). The workplace is the exception: it writes no
-entry yet ("The workplace" above).
+[Wiederherstellung](de/wiederherstellung.md)). The workplace does so only where it keeps its
+journal ("The workplace" above).
 
 ## Erasure check after a restore
 
@@ -384,6 +397,6 @@ know it offers it as a plain action, which only reads.
 - The reconciliation over every volume, log and backup (governance GV-30 in full); the
   reconciliation after an erasure covers the core services.
 - A central deletion lock in the core; modules report their own (`legal_hold`).
-- The erasure journal of the workplace: an erasure there is not applied again after a restore
-  (see "The workplace" above).
+- A check of the workplace by `person verify-erasures`; where it keeps no erasure journal,
+  an erasure there is also not applied again after a restore (see "The workplace" above).
 - Distributed installations.
