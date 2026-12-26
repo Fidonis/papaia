@@ -75,6 +75,8 @@ services:
       KM_LEXICAL_ABSTENTION_THRESHOLD: ${KM_LEXICAL_ABSTENTION_THRESHOLD:-0.2}
       KM_AMBIGUITY_MARGIN:     ${KM_AMBIGUITY_MARGIN:-0.05}
       KM_ROUTE_UNDECLARED:     ${KM_ROUTE_UNDECLARED:-true}
+      # A generated override sets another default where one applies: 0 under
+      # PAPAIA_PROFESSIONAL_SECRECY, else this module's own .env (render_core.py).
       KM_TELEMETRY_RETENTION_DAYS: ${KM_TELEMETRY_RETENTION_DAYS:-30}
       KM_LEARNING_MODE:        ${KM_LEARNING_MODE:-aggregate}
       # Admin API for the management interface; generated during setup.
