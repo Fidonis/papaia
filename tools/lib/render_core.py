@@ -59,6 +59,7 @@ from . import (
     me_profile,
     memory_profile,
     model_gateway,
+    model_names,
     model_routes,
     name_layers,
     rag_chat,
@@ -488,6 +489,11 @@ def render(config_dir: Path, repo_root: Path) -> None:
         catalog.render(config_dir, repo_root)
     except catalog.CatalogError as exc:
         raise RenderError(f"platform catalog: {exc}") from exc
+    # The models behind the aliases, for what a module shows to persons.
+    try:
+        model_names.render(config_dir)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"platform folder: {exc}") from exc
     # The workplace presets next to it. A preset that does not pass is left out with a
     # warning and never stops a render.
     try:

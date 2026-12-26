@@ -121,8 +121,9 @@ tools/papaia-ctl start
   aller anderen Compose-Projekte des Hosts. Paperless 3.1.0 (papaia-addons 1.6.0) legt
   sieben Netze an, drei mehr als 3.0.0 (`paperless-model-net`, `paperless-bridge-net`,
   `paperless-bridge-out`). Sind die Standard-Pools aufgebraucht, scheitern `start`,
-  `addon start` oder `addon upgrade` beim Anlegen eines Netzes mit der Meldung von Docker
-  `could not find an available, non-overlapping IPv4 address pool among the defaults to
+  `addon start` oder `addon upgrade` beim Anlegen eines Netzes mit einer Meldung von Docker,
+  je nach Version der Docker Engine `all predefined address pools have been fully subnetted`
+  oder `could not find an available, non-overlapping IPv4 address pool among the defaults to
   assign to the network`. Dann einen eigenen Pool setzen, auch bei laufender Installation:
   `setup --subnet-pool=CIDR`, `stop --clean-up --addons` und `start` wie unter „Pool
   ändern“; danach liegen alle Netze der Installation, auch die der Module, im Pool. Auf
