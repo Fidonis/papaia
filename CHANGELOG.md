@@ -92,8 +92,10 @@ based on merged pull requests; this file mirrors the published releases.
 - **A workflow can read the knowledge base without a person.** The core registers Flow's
   service account `svc-flow-knowledge` and lets exactly this declared account hold the
   audience `mcp-qdrant` of the search server, which admits persons only, while it declares
-  the effect `read` and nothing else. The search server limits it to reads through its
-  client effects and returns only collections the account holds a grant on; the grant to
+  the effect `read` and no role, on the search server of the profile `rag` (the add-ons
+  `qdrant` and `qdrant-connect` leave the audience closed to it). The search server limits
+  it to reads through its client effects and returns only collections the account holds a
+  grant on; the grant to
   `user:<user id>` stays the administrator's step, and `service-account list` now shows that
   id ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
   [#1000](https://github.com/Fidonis/papaia/issues/1000)).

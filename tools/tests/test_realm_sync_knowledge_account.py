@@ -31,14 +31,17 @@ QDRANT_ADDON = rs.Module(
 
 
 def _flow(
-    account: str = ACCOUNT, audiences: tuple = (SEARCH,), effects: tuple = ("read",)
+    account: str = ACCOUNT,
+    audiences: tuple = (SEARCH,),
+    effects: tuple = ("read",),
+    roles: tuple = (),
 ) -> rs.Module:
     declared = {
         "id": account,
         "purpose": {"en": "Read documents of the knowledge base in workflows"},
         "owner_sub": "dora",
         "deputy_sub": "anna",
-        "roles": [],
+        "roles": list(roles),
         "audiences": list(audiences),
         "effects": list(effects),
         "credential": "private_key_jwt",
@@ -78,13 +81,8 @@ def test_the_account_is_registered_by_the_core_until_the_kit_lists_it():
     assert REGISTER.service_accounts[ACCOUNT].owner == "papaia-flow"
 
 
-@pytest.mark.parametrize(
-    "modules, served",
-    [((), RAG), ((QDRANT_ADDON,), None)],
-    ids=["profile rag", "add-on qdrant"],
-)
-def test_the_account_holds_the_search_audience_for_reads(modules, served):
-    plan = _plan(*modules, _flow(), served=served)
+def test_the_account_holds_the_search_audience_for_reads():
+    plan = _plan(_flow())
     spec = plan.clients[ACCOUNT]
     assert spec.optional_scopes == {SCOPE}
     # `profile`: the search server tells a service account from a person by its name.
@@ -101,11 +99,30 @@ def test_the_account_holds_the_search_audience_for_reads(modules, served):
     assert not [c for c in exchange["conditions"] if c["condition"] == "client-attributes"]
 
 
+def test_the_server_of_an_add_on_leaves_the_audience_closed_to_the_account():
+    # The add-ons' server has no effects per client: it would not limit the account.
+    plan = _plan(QDRANT_ADDON, _flow(), served=None, pairings=_paired())
+    spec = plan.clients[ACCOUNT]
+    assert spec.optional_scopes == set()
+    assert spec.default_scopes == {"basic", "roles", "service_account"}
+    assert spec.record[rs.READ_ONLY_ATTRIBUTE] == "false"
+    assert _exempted(plan) == []
+    assert any("core's profile rag serves it" in note for note in plan.notes)
+    assert addon_azp._reader(plan, SEARCH) is None
+
+
+def test_the_account_is_refused_the_audience_with_a_role():
+    # A role would bring the grants of that role along, which the search server honours.
+    with pytest.raises(rs.RealmSyncError, match=r"effects \[read\] and no role only"):
+        _plan(_flow(roles=("work-user",)))
+
+
 @pytest.mark.parametrize(
     "effects", [("write",), ("read", "write"), ("read", "delete"), ("read", "check")]
 )
 def test_the_account_is_refused_the_audience_with_any_other_effect(effects):
-    with pytest.raises(rs.RealmSyncError, match=r"persons only; .* effects \[read\] only"):
+    refused = r"persons only; .* effects \[read\] and no role only"
+    with pytest.raises(rs.RealmSyncError, match=refused):
         _plan(_flow(effects=effects))
 
 

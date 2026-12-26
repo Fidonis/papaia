@@ -515,9 +515,12 @@ MEMBERS_AUDIENCE = "papaia-people"
 MEMBERS_ATTRIBUTE = "papaia.people_members"
 # The tool server of the knowledge base admits persons only, too, with one declared account
 # per audience beside them, for reads only (Fidonis/papaia#1000): the identity of workflows
-# that read documents. It holds the audience only while its declared effects are `read`; the
-# attribute takes it, and no other client, out of the refusal of client_credentials. The
-# tool server limits it to reads again (lib/addon_azp.py) and checks its grant per collection.
+# that read documents. It holds the audience only while its declared effects are `read`, it
+# declares no role, and the server of the core profile `rag` serves the audience; the
+# attribute takes it, and no other client, out of the refusal of client_credentials. That
+# server limits it to reads again (lib/addon_azp.py) and checks its grant per collection.
+# The servers of the add-ons have no client effects and take no grant for one account, so
+# the audience of one of them stays closed to it.
 READ_ONLY_ACCOUNTS = {"mcp-qdrant": "svc-flow-knowledge"}
 READ_ONLY_ATTRIBUTE = "papaia.read_only_account"
 # `module_members.fields` of the add-on's manifest: what such a list carries per person in
@@ -2616,11 +2619,19 @@ def build_plan(
             elif (
                 account.id == READ_ONLY_ACCOUNTS.get(audience)
                 and account.effects == ("read",)
+                and not account.roles
                 and audience not in held_audiences
             ):
-                readers[audience] = account.id
-                active.append(audience)
-                exchange_scopes[register.exchange_scope(audience)] = audience
+                if audience in (profile_audiences or {}):
+                    readers[audience] = account.id
+                    active.append(audience)
+                    exchange_scopes[register.exchange_scope(audience)] = audience
+                else:
+                    notes.append(
+                        f"service account {account.id}: audience {audience} is assigned only "
+                        "while the core's profile rag serves it; the server of an add-on does "
+                        "not limit the account to reading"
+                    )
             elif "service" not in identities.get(audience, set()):
                 if audience in held_audiences:
                     notes.append(
@@ -2629,7 +2640,7 @@ def build_plan(
                     )
                     continue
                 only = (
-                    f"; {account.id} may hold it with effects [read] only"
+                    f"; {account.id} may hold it with effects [read] and no role only"
                     if account.id == READ_ONLY_ACCOUNTS.get(audience)
                     else ""
                 )

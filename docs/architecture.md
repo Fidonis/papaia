@@ -1411,13 +1411,16 @@ needs a confirmation at installation, which the core does not offer yet.
 **One account that reads the knowledge base (Fidonis/papaia#1000).** The search server
 admits persons only. Flow's account `svc-flow-knowledge`, which reads documents in
 workflows, may hold its audience `mcp-qdrant` all the same, while it declares
-`effects: [read]` and nothing else. Every other account, any other effect of this one and
-every other audience of persons are refused as above. The client policy that refuses
-`client_credentials` for `mcp-qdrant` leaves out the client with the attribute
-`papaia.read_only_account`, which the sync sets on this account alone. The server limits the
-account to reads a second time, through its list of client effects, and gives it only the
-collections it holds a grant on
-([rag.md](rag.md#workflows-that-read-the-knowledge-base)).
+`effects: [read]` and no role, and while the server of the core's profile `rag` serves the
+audience. Every other account, any other effect or a role for this one and every other
+audience of persons are refused as above. The servers of the add-ons `qdrant` and
+`qdrant-connect` have no client effects: where one of them serves the audience, the sync
+assigns the account nothing and says so. The client policy that refuses `client_credentials`
+for `mcp-qdrant` leaves out the client with the attribute `papaia.read_only_account`, which
+the sync sets on this account alone. The server limits the account to reads a second time,
+through its list of client effects, and gives it only the collections it holds a grant on
+([rag.md](rag.md#workflows-that-read-the-knowledge-base),
+[ADR 0048](adr/0048-separate-the-rag-system-by-network-key-and-route-class.md)).
 
 The realm sync creates one client per account and keeps it to the declaration:
 
