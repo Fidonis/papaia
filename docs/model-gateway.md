@@ -49,25 +49,50 @@ to `$PAPAIA_CONFIG_DIR/platform/model-names.json`:
 
 ```json
 {"format": "papaia.model-names/1",
- "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false}}}
+ "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false,
+                            "target": "<64 hex digits>"}}}
 ```
 
 `models` is what the deployments of the alias call, and those of the models its requests can
 fall back to (`fallbacks`, `model_group_alias`), without LiteLLM's provider prefix. With
-several names, which model answers is not known in advance, and persons read the alias. An
-alias that can reach a deployment whose `model` is an `os.environ/` reference, a URL or an ARN
-is left out, and persons read the alias. `vision` is true when every one of these deployments
-declares `model_info.supports_vision: true`. The file holds no address and no key. A module
-key cannot ask the gateway for this (its information routes also return the addresses of the
-model servers), and a field in the platform catalog would make readers of an older kit refuse
-it.
+several names, which model answers is not known in advance, and persons read the alias. Where
+one of these deployments calls a URL or an ARN, `models` is empty and persons read the alias.
+`vision` is true when every one of these deployments declares
+`model_info.supports_vision: true`. The file holds no address and no key. A module key cannot
+ask the gateway for this (its information routes also return the addresses of the model
+servers), and a field in the platform catalog would make readers of an older kit refuse it.
+
+An alias is missing from the file, and persons read the alias, where the configuration does
+not say what answers: its requests can reach a model that `model_list` does not hold (one of
+LiteLLM's database, or one a wildcard entry serves), or a deployment without a model, with
+a wildcard as its model, or with a model or address taken from the environment
+(`os.environ/`).
+
+`target` is a digest of what answers behind the alias, for a module that has to notice
+another model or endpoint, for example to repeat a test it passed against a model. Compare it
+for equality only. It is made of `custom_llm_provider`, `model`, `api_base` and `order` of the
+deployments above, those of the alias itself told apart from the ones it falls back to. Keys,
+all further parameters, and the user info, query and fragment of a URL stay out. It changes
+when one of these values changes, and stays through restarts, renders and a reordered model
+list. It is an HMAC-SHA256 under a key of the installation
+(`$PAPAIA_CONFIG_DIR/security/model-names-hmac.key`, mode 0600), because the address of a
+model server is easy to guess and a plain hash would confirm a guess. The key belongs to the
+configuration directory and so to its backup. With a new key every digest changes, and the
+digests of two installations cannot be compared.
+
+A key file that cannot be used (damaged, unreadable) stops neither a render nor a start: the
+names are written without `target`, so that what answers is not known to a module, and the
+render warns with the path. The file is not replaced. Restore it from the backup, which
+brings the former digests back, or delete it for a new key.
 
 From papaia-work 0.6.0 on the workplace shows these names (`WORK_MODEL_NAMES_FILE`), notices
 that another embedding model stands behind `papaia-embed`, and knows which models see
-pictures. The file follows the rendered configuration: what the Admin UI or a running gateway
-changes is not in it, and a change between two models the file leaves out, or under one name,
-is not noticed. Requests, settings and the audit go on naming the alias. Every change of the
-file is one `catalog.model_names_write` row of the audit.
+pictures. It compares the names and not `target`: a change between two models the file leaves
+out, or lists with an empty `models`, it does not notice. The file follows the rendered
+configuration. What the Admin UI or a running gateway changes is not in it, and neither is a
+model server that answers with another model under the same name, such as a LocalAI model
+whose description points to other weights. Requests, settings and the audit go on naming the
+alias. Every change of the file is one `catalog.model_names_write` row of the audit.
 
 ## Default model
 

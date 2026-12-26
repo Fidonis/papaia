@@ -237,6 +237,12 @@ based on merged pull requests; this file mirrors the published releases.
   from papaia-work 0.6.0 on instead of `papaia-chat`. It could not ask the gateway: a module key
   opens no information route. With the same file it notices another model behind `papaia-embed`
   and knows which models see pictures (`docs/model-gateway.md`, "Names persons read").
+- **Another model behind an alias can be noticed.** Every entry of `platform/model-names.json`
+  carries `target`, a digest of what answers behind the alias: provider, model, address and order
+  of its deployments and fallbacks, without keys and URL user parts. It changes with the model or
+  the endpoint and stays through restarts and renders. It is keyed with a new key of the
+  installation (`security/model-names-hmac.key`, part of the backup). An alias whose requests can
+  reach a model the model list does not hold is left out of the file, and persons read the alias.
 
 ### Changed
 
