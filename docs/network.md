@@ -246,9 +246,11 @@ add-on that declares no range takes one from Docker's default address pools, nex
 networks of every other Compose project on the host. Paperless 3.1.0 (papaia-addons 1.6.0)
 declares seven networks, three more than 3.0.0 (`paperless-model-net`,
 `paperless-bridge-net`, `paperless-bridge-out`). Once the default pools are used up,
-`start`, `addon start` or `addon upgrade` cannot create a network, and Docker answers:
+`start`, `addon start` or `addon upgrade` cannot create a network, and Docker answers with one of
+these, depending on the Docker Engine release:
 
 ```text
+all predefined address pools have been fully subnetted
 could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network
 ```
 

@@ -89,6 +89,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **A workflow can read the knowledge base without a person.** The core registers Flow's
+  service account `svc-flow-knowledge` and lets exactly this declared account hold the
+  audience `mcp-qdrant` of the search server, which admits persons only, while it declares
+  the effect `read` and no role, on the search server of the profile `rag` (the add-ons
+  `qdrant` and `qdrant-connect` leave the audience closed to it). The search server limits
+  it to reads through its client effects and returns only collections the account holds a
+  grant on; the grant to
+  `user:<user id>` stays the administrator's step, and `service-account list` now shows that
+  id ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
+  [#1000](https://github.com/Fidonis/papaia/issues/1000)).
 - **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
   removes the conversations of an account with their messages, files and tool results, with
   `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
@@ -199,6 +209,18 @@ based on merged pull requests; this file mirrors the published releases.
   leaves the entry as before, and `doctor rag` says so. A manager release that writes the
   file is needed; the contract is in `docs/knowledge-map.md`
   ([#951](https://github.com/Fidonis/papaia/issues/951)).
+- **An erasure in the workplace survives a restore, from papaia-work 0.6.0 on.** With the
+  profiles `work` and `lifecycle` on one host, the workplace keeps an erasure journal at the
+  backup target. `restore`, `rollback` and `recover-snapshot` leave its replay due, and
+  `start` applies it to the database before the workplace comes up; a replay that fails, or a
+  journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
+  then runs as the account that owns the configuration directory (on Linux without root,
+  `sudo tools/papaia-ctl pki renew` hands its keys to that account once), with the volume
+  `work-erasure` for its own copy of the journal. A person erased while no journal was kept
+  is in none: erase that person again after restoring an older point. With an older pinned
+  version nothing changes, and `doctor erasure_journal` says that a restore can undo an
+  erasure there
+  ([#521](https://github.com/Fidonis/papaia/issues/521)).
 - **An inference host of your own in a distributed installation.** A host declared in
   `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
   node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
@@ -221,6 +243,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **The quick start says how to check a download and names the address pools before the first
+  `setup`.** The release tags are not signed; the README now shows how to check the signature
+  of the bill of materials and the files against the commit it names, with `openssl` and
+  `git`. It tells to decide `--subnet-pool` before the first `setup`, names both error texts of
+  used-up address pools, and reads the first passwords with anchored `grep` commands: the
+  former ones also printed a comment line of the same file
+  ([#991](https://github.com/Fidonis/papaia/issues/991)).
 - **Persons can decide the approvals of papaia Flow.** The core ignored `decision_clients` of
   an add-on's manifest, so the scope `flow:approval.decide` never existed, every decision was
   refused, and a scope created by hand went with the next `start`. The realm sync now creates

@@ -174,6 +174,8 @@ KEY_VOLUMES: dict[str, str] = {
     "flow-delegation-key": "delegation signing key of flow (RE-05)",
     "papaia-lifecycle-key": "signing key of the revocation list (RE-05)",
     "papaia-erasure": "local copy of the erasure journal; the journal is kept at the target",
+    # The workplace (lib/core_journal.py).
+    "work-erasure": "local copy of the erasure journal; the journal is kept at the target",
 }
 # The copy of the revocation list the add-ons read: papaia-lifecycle writes it again every
 # 15 s, and it names persons, so no archive needs it.

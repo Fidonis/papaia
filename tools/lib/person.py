@@ -83,6 +83,7 @@ from . import (
     catalog,
     common,
     compat,
+    core_journal,
     deployment,
     erasure_journal,
     exposes,
@@ -120,8 +121,10 @@ JOURNAL_FOLDER = "erasure-journal"
 KEPT_REASONS = ("legal_obligation", "legal_hold")
 
 # Core services that answer the person actions of the module contract: the same receipts,
-# run with the core's compose files. The memory keeps an erasure journal of its own; the
-# workplace has none yet, so what is erased there is not applied again after a restore.
+# run with the core's compose files. The memory and the workplace each keep an erasure journal
+# of their own: the memory with the lifecycle profile, the workplace from the version
+# lib/core_journal.py names on. Without it, what is erased there is not applied again after a
+# restore.
 # profile -> (module, service that runs the actions, what it is called in a note)
 CORE_ACTIONS: dict[str, tuple[str, str, str]] = {
     "work": ("papaia-work", "papaia-work-bff", "the workplace"),
@@ -406,7 +409,8 @@ def _module(name: str, path: Path, manifest: dict, personal: list[dict]) -> Modu
     )
 
 
-def _profile_module(repo_root: Path, profile: str, journals: bool) -> Module:
+def _profile_module(config_dir: Path, repo_root: Path, profile: str,
+                    lifecycle: bool) -> Module:
     """A core service of CORE_ACTIONS as a module. Read from the profile's exposes.yaml
     itself, not from the catalog: that leaves out the page entry while the workplace has no
     public https address, and with it most categories the workplace erases."""
@@ -424,8 +428,10 @@ def _profile_module(repo_root: Path, profile: str, journals: bool) -> Module:
         "actions": {a: {"service": service, "args": [a]} for a in (EXPORT, ERASE)},
         "exposes": personal,
     }
+    journaled = core_journal.journals(config_dir, name) or (
+        lifecycle and profile in erasure_journal.CORE_MODULES)
     return replace(_module(name, repo_root, manifest, personal), core=profile,
-                   journaled=journals and profile in erasure_journal.CORE_MODULES)
+                   journaled=journaled)
 
 
 def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple]]:
@@ -465,7 +471,7 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
             raise PersonError(f"add-on {source.provider}: {problem}")
         modules.append(_module(source.provider, path, manifest, personal))
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
-    modules += [_profile_module(repo_root, p, "lifecycle" in profiles)
+    modules += [_profile_module(config_dir, repo_root, p, "lifecycle" in profiles)
                 for p in CORE_ACTIONS if p in profiles]
     was_on = (config_dir / memory_profile.SECRETS_DIR).exists()
     if was_on and memory_profile.PROFILE not in profiles:
@@ -1271,6 +1277,30 @@ def _reconcile(log: rs.AuditLog, state: dict, core) -> None:
             sub=state["sub"], error=None, detail={"count": len(findings)})
 
 
+def _refuse_core_step(config_dir: Path, repo_root: Path, state: dict, module: Module,
+                      action: str) -> bool:
+    """Whether the step of a core module does not run, because a step after a restore is due
+    or its erasure journal cannot be used (lib/core_journal.py). Recorded as failed."""
+    core = core_journal.module(module.name)
+    found = None if core is None else core_journal.blocker(config_dir, repo_root, core)
+    if found is None:
+        return False
+    code, why = found
+    erasing = action == ERASE
+    with _log(config_dir, state) as log:
+        _record(log, catalog_id=module.catalog_id,
+                operation="person.erase" if erasing else "person.export",
+                effect="delete" if erasing else "read", sub=state["sub"], error=code,
+                detail=None)
+    state["ok"] = False
+    state["modules"][module.name] = "failed"
+    if erasing:
+        state["proof"] += [{"module": module.name, "category": c, "state": "failed"}
+                           for c in module.categories]
+    state["core"]["notes"].append(f"core:{module.core}: not run: {why}")
+    return True
+
+
 def advance(config_dir: Path, repo_root: Path, work: Path | str,
             exit_code: int | None = None, *, core=None) -> Step | None:
     """Take in the answer of the step that ran (its exit code, its output in `step.out`)
@@ -1304,6 +1334,10 @@ def advance(config_dir: Path, repo_root: Path, work: Path | str,
             if core is None:
                 core = pc.DockerCore(config_dir, repo_root)
             _core_step(config_dir, repo_root, work, state, name, action[len(CORE_STEP):], core)
+            _save(work, state)
+            continue
+        if module(name).core and _refuse_core_step(config_dir, repo_root, state,
+                                                   module(name), action):
             _save(work, state)
             continue
         env = {ENV_SUB: state["sub"], ENV_OPERATION: _OPERATIONS[action],

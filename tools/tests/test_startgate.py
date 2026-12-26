@@ -25,6 +25,7 @@ import pytest
 import yaml
 from papaia_kit.authz import RevocationList
 
+from lib import core_journal, erasure_journal
 from tests.test_lifecycle import (
     MODULE_DIR,
     OTHER,
@@ -389,20 +390,28 @@ def test_a_module_behind_the_journal_is_replayed_and_a_failed_one_stays_closed(s
     assert gate.status()["status"] == "open"
 
 
-def test_the_memory_is_counted_and_never_waited_for(stack, tmp_path):
-    """papaia-memory applies its journal itself before it serves."""
+@pytest.mark.parametrize("module", ["papaia-memory", "papaia-work"])
+def test_a_core_service_with_its_own_journal_is_never_waited_for(stack, tmp_path, module):
+    """It serves nothing that is behind its journal: papaia-memory applies it itself,
+    `papaia-ctl` applies the one of the workplace."""
     _running(stack, PERSON)
     copy = _snapshot(stack, tmp_path)
-    _module_journal(stack.target, "papaia-memory", 4)
+    _module_journal(stack.target, module, 4)
     stack.clock.now += lc.GATE_CHECK_SECONDS
     stack.service.step()
-    assert _epoch(stack)["seq"]["papaia-memory"] == 4
+    assert _epoch(stack)["seq"][module] == 4
     _roll_back(stack, copy, _keycloak_copy(stack.keycloak))
     modules = FakeModules()
     gate = _gate(stack, modules=modules)
     stack.service.start()
     assert modules.calls == [] and gate.status()["status"] == "open"
-    assert _epoch(stack)["seq"]["papaia-memory"] == 4
+    assert _epoch(stack)["seq"][module] == 4
+
+
+def test_the_gate_waits_for_no_core_service_with_a_journal_of_its_own():
+    core = {m.name for m in core_journal.MODULES}
+    core |= {name for name, _ in erasure_journal.CORE_MODULES.values()}
+    assert core == {*lc.SELF_REPLAYED, *lc.SELF_GATED}
 
 
 def _module_journal(target: Path, module: str, upto: int) -> None:

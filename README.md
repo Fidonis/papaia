@@ -271,8 +271,11 @@ switch then brings up the core and every installed module.
 
 Command 2 builds the runtime environment of `papaia-ctl` (see
 [Prerequisites](#prerequisites)), so it needs the package index or the mirror; commands 3
-and 4 reuse it. Before command 4: install Docker, create the DNS entries `hostnames` lists, mount the backup
-target and, with internal TLS, plan to distribute the root certificate of the platform CA.
+and 4 reuse it. Between commands 1 and 2, [check the download](#check-the-download) inside
+`papaia/` and return with `cd ..`. Before command 4: install Docker, create the DNS entries
+`hostnames` lists, mount the backup target, with internal TLS plan to distribute the root
+certificate of the platform CA, and decide the
+[address range of the networks](#address-range-before-the-first-setup).
 With a SQL Server source for Data, building the SQL Server driver layer is one command more,
 documented by the Data module; accepting the vendor's licence there is one more input
 (typically 14, at most 16).
@@ -289,6 +292,75 @@ tools/papaia-ctl start
 The rest of the configuration directory stays with the operator. Renewing a certificate
 that was handed over needs root too, so run the renewal of [docs/pki.md](docs/pki.md) as
 root.
+
+### Check the download
+
+The release tags are not signed, and a release on GitHub carries no checksum or signature
+file. What a checkout does carry is the signed bill of materials of its release,
+`compat/suite-<VERSION>.yaml`: it names the commit of this repository the release was built
+from and the digest of every image. Check it in the checkout before the first `papaia-ctl`
+command, with `openssl` and `git` alone. This needs a fresh `git clone`: a source archive has
+no history to compare against, and 3 does not list files added beside the tracked ones.
+
+```bash
+V="$(cat VERSION)"
+sig="$(mktemp)"
+
+# 1  signature of the bill of materials: prints "Verified OK"
+openssl base64 -d -A -in "compat/suite-$V.yaml.sig" -out "$sig"
+openssl dgst -sha256 -verify compat/release-key.pub -signature "$sig" "compat/suite-$V.yaml"
+
+# 2  sha256 fingerprint of the key that signed it
+openssl pkey -pubin -in compat/release-key.pub -outform DER | openssl dgst -sha256
+
+# 3  the files against the commit the bill of materials names: prints nothing
+commit="$(grep -A4 '^  - name: "papaia"$' "compat/suite-$V.yaml" | sed -n 's/^ *commit: "\(.*\)"$/\1/p')"
+git diff --name-only "$commit" -- ':!*.md' ':!compat/suite-*'
+```
+
+Do not install from a checkout where 1 does not print `Verified OK`, or where 3 lists a file
+or fails. 3 leaves out the Markdown files and the bills of materials, which a release may
+change after that commit.
+
+1 and 3 show that the checkout agrees with itself, not who published it: the key arrives with
+the same download as the file it signed. For that, compare the fingerprint of 2 with one you
+have from elsewhere, for example from an installation you already run, and do not take it
+from the release page of the same release. This repository names no second place to get it
+from, so a first installation rests on the HTTPS connection to GitHub.
+
+The images need no step of their own: before any container of the installation starts,
+`start` checks each image it is about to run against this bill of materials, digest and
+signature ([Image pinning and signatures](#image-pinning-and-signatures)). Outside that check
+are the helper container of `backup` and `restore`, whose image is pinned by its digest in
+`tools/`, and what an explicit switch lets through: `--insecure-images` skips the check for
+that command, and `--accept-unlisted-images` accepts the images of an add-on that is not part
+of the release by their digest, without a signature.
+
+### Address range before the first `setup`
+
+Every network of the installation takes an address range. Without a setting it comes from
+Docker's default address pools, which all Compose projects of the host share and which hold
+about thirty networks. The core alone takes 12 to 16, depending on the modules, the RAG system
+four or five more, and each add-on further ones. Once the pools are used up, `start`,
+`addon start` or `addon upgrade` cannot create a network, and Docker answers with one of
+these, depending on its release:
+
+```text
+all predefined address pools have been fully subnetted
+could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network
+```
+
+With more than a few modules, or where Docker's default ranges overlap the company network,
+give the installation a range of its own already with the first `setup`, in place of
+command 4. The switch counts as one more input of the question round.
+
+```bash
+tools/papaia-ctl setup --subnet-pool=10.240.0.0/16
+```
+
+Take a private range that nothing else in the network uses. Changing it later means removing
+the containers and networks once; [Address range of the
+networks](docs/network.md#address-range-of-the-networks) has the rules and the steps.
 
 ### Question round
 
@@ -317,7 +389,7 @@ nothing else. Instead of answering on the terminal, give an answer file:
 **How inputs are counted.** One question is one input. A compound answer (a URL, a
 certificate bundle, an answer file) counts once: its format is shown here with an example,
 `setup` checks it at once and, when it does not pass, asks only that question again. Every
-switch on the command line of `setup` counts as one input too, so the guide above uses none.
+switch on the command line of `setup` counts as one input too, so the seven commands use none.
 A typical installation (all modules, internal TLS, no upstream provider, profile `small`,
 public images, generated backup keys) takes rows 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14 and 15:
 **13 inputs**; without Studio 12; the largest case (`small-no-model`, a private registry, an
@@ -428,7 +500,8 @@ cd papaia
 ```
 
 Install a release tag, not `main`: the bill of materials of a release names the images of
-that release, and `main` may already pin newer ones, which `start` then refuses.
+that release, and `main` may already pin newer ones, which `start` then refuses. Then
+[check the download](#check-the-download).
 
 Keep the directory name `papaia`: `setup` derives `PAPAIA_WORKSPACE_DIR` (the directory that
 contains the checkout) and the default backup target from it only under that name, and the
@@ -441,6 +514,8 @@ tools/papaia-ctl setup
 ```
 
 On a fresh installation, `setup` on a terminal asks the [question round](#question-round).
+Decide the [address range of the networks](#address-range-before-the-first-setup) before this
+first run.
 On an existing installation, with no flags, `setup` walks through the values it cannot derive
 on its own — the public URL
 of the server (`PAPAIA_HOST`), the public Keycloak URL (`AUTH_HOST`), whether to enable web
@@ -493,7 +568,7 @@ project `papaia` and the edge port 443:
   the console itself open a short window with
   [`papaia-ctl keycloak-console open`](#keycloak-admin-console-window) (user `admin`, setup
   generates the password; read it with
-  `grep KC_ADMIN_PASSWORD "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2`)
+  `grep '^KC_ADMIN_PASSWORD=' "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2-`)
 - papaia-manager — `https://manager.papaia.localhost`, when the `manager` profile is active
   (Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager))
 
@@ -504,7 +579,10 @@ With direct ports (`no_proxy` or `--allow-direct-port-access`) and the app host
 The realm ships one account, `admin` (roles `papaia-admin`, `user`, `localai-access`), and
 no test user. Its first password is generated by setup and must be changed at the first
 sign-in; read it with
-`grep KC_REALM_ADMIN_PASSWORD "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2`.
+`grep '^KC_REALM_ADMIN_PASSWORD=' "$PAPAIA_CONFIG_DIR/infra/keycloak/.env" | cut -d= -f2-`.
+In both commands `$PAPAIA_CONFIG_DIR` stands for the configuration directory,
+`../papaia-config` beside the checkout unless `setup` was given `--config-dir`;
+`papaia-ctl` does not set the variable in your shell.
 On an installation from an earlier release, the next `start` gives the old `admin` /
 `admin` account this password the same way and disables `testuser` / `testuser` while
 their passwords were never changed.
@@ -2078,9 +2156,9 @@ with the counts, without the address or content.
 | `--config-dir=PATH` | `../papaia-config` | Config directory location |
 
 Without `-y` the counts are shown first and the deletion waits for a `y`. **The deletion cannot
-be undone** except by restoring a backup, which brings back the data of every account. The core
-does not set up the workplace's erasure journal, so such a restore also brings back what was
-cleared. Exit status 0 on success, 1 when the address is unknown, the workplace is not running
+be undone** except by restoring a backup, which brings back the data of every account. Where the
+workplace keeps its [erasure journal](docs/lifecycle.md#the-journal-of-the-workplace), such a
+restore applies the clearing again; elsewhere it brings back what was cleared. Exit status 0 on success, 1 when the address is unknown, the workplace is not running
 or a step failed, 2 for wrong arguments (also an address or a date that is not one), 3 when
 the confirmation is declined.
 
