@@ -138,6 +138,11 @@ def _tree_digests(inst: Installation) -> dict[str, str]:
             doc = json.loads(text)
             doc["generated_at"] = "<TIME>"
             text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+        if rel == "platform/model-names.json":
+            doc = json.loads(text)
+            for entry in doc["models"].values():
+                entry["target"] = "<DIGEST>"  # under the key of this installation
+            text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
         if rel in ("audit/papaia-ctl.jsonl", "audit/outbox/papaia-ctl.jsonl"):
             rows = [json.loads(line) for line in text.splitlines() if line]
             for row in rows:

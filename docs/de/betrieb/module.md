@@ -56,7 +56,14 @@ Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
 `papaia-chat` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
 geben (`WORK_EXTRA_MODELS`). Ab papaia-work 0.6.0 zeigt er statt des Alias den Namen des
 Modells, das dahinter steht; der Core schreibt ihn in
-`$PAPAIA_CONFIG_DIR/platform/model-names.json`.
+`$PAPAIA_CONFIG_DIR/platform/model-names.json`. Kann eine Anfrage an den Alias ein Modell
+erreichen, das die Modellliste des Gateways nicht nennt (eines aus der Datenbank von LiteLLM
+oder eines, das ein Platzhaltereintrag bedient), liest die Person den Alias. Dieselbe Datei
+nennt je Alias unter `target` einen Fingerabdruck dessen, was hinter ihm antwortet: Er ändert
+sich mit dem Modell oder der Adresse und bleibt über Neustarts gleich. Gebildet wird er mit
+einem Schlüssel der Installation (`$PAPAIA_CONFIG_DIR/security/model-names-hmac.key`, Teil
+der Sicherung); Adressen und Schlüssel stehen nicht in der Datei
+([Names persons read](../../model-gateway.md#names-persons-read)).
 
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der

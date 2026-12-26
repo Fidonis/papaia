@@ -283,3 +283,15 @@ entries:
       binds the passed test sets of a language model step to the route of its alias, features
       included, so releases with a step on papaia-chat report a changed model route after the
       upgrade and need their test sets run again.
+  - id: core.model-alias-digest
+    kind: info
+    title: The file of model names carries a digest per alias
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      platform/model-names.json now holds, per alias, a digest of what answers behind it, so
+      that a module can notice another model or endpoint under the same alias. The first
+      render makes its key, $PAPAIA_CONFIG_DIR/security/model-names-hmac.key, which the
+      backup of the configuration directory carries; with another key every digest changes.
+      Where the requests of an alias can reach a model the model list of the gateway does
+      not hold, the alias is left out of the file and persons read the alias.
