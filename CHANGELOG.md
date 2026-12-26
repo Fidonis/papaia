@@ -209,6 +209,19 @@ based on merged pull requests; this file mirrors the published releases.
   `.env` gives a model registered in the admin interface a class, `internal` at most, so virtual
   keys can call it. Until now every render dropped such a route from `model-routes.json`
   (`docs/model-gateway.md`, "Data class of a route").
+- **Access facts per tool server of the chat in the knowledge map's `lints.yaml`.** The new
+  block `servers`, keyed by the id the manifests use, says for every server how it signs in,
+  whether free chat offers it and which entries it reaches, never a credential value. A model
+  in `governance.yaml` may name its `operator`
+  ([#1006](https://github.com/Fidonis/papaia/issues/1006)).
+- **No routing telemetry of the knowledge map by default under professional secrecy.**
+  `PAPAIA_PROFESSIONAL_SECRECY=true` in the root `.env` makes 0 the default of
+  `KM_TELEMETRY_RETENTION_DAYS`; a value set there or in `ai/knowledge-map/.env` wins, and
+  other installations keep 30 days. It deletes no record
+  ([#1007](https://github.com/Fidonis/papaia/issues/1007)).
+- **Declared list items an override of the knowledge map leaves out are reported.** A low
+  finding per entry names them; `accepted_omissions` in `overrides.yaml` accepts the state
+  until the declaration changes ([#1008](https://github.com/Fidonis/papaia/issues/1008)).
 
 ### Changed
 

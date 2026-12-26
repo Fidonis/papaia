@@ -255,3 +255,26 @@ entries:
       `papaia-ctl start`. Virtual keys that name no data class can use the two routes now.
       Where every other route is declared above the default, the class the chat names to the
       search server of rag rises with them, so the chat searches collections up to it.
+  - id: core.knowledge-map-professional-secrecy
+    kind: info
+    title: Under professional secrecy the knowledge map records no routing telemetry
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      With PAPAIA_PROFESSIONAL_SECRECY=true in the root .env the default of
+      KM_TELEMETRY_RETENTION_DAYS is 0 from the next `papaia-ctl start`; a value set in
+      ai/knowledge-map/.env or the root .env wins. The setting is false by default, and then
+      the 30 days stay. A retention of 0 deletes nothing: records written before stay in the
+      volume knowledge-map-telemetry, are no longer pruned and are removed by the operator
+      (docs/knowledge-map.md, "Refinement and telemetry").
+  - id: core.knowledge-map-omitted-items
+    kind: info
+    title: The knowledge map reports declared items an override leaves out
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      An override in overlay/knowledge-map/overrides.yaml replaces a list as a whole. Where
+      it lacks a declared item, lints.yaml and the management page now show the low finding
+      override_omits_declared, one per entry, also for overrides written before. Overrides
+      apply as before. Add the items to the list, or accept the state with the
+      accepted_omissions line the finding names.

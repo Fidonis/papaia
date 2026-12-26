@@ -17,6 +17,8 @@ sources:                                  # keyed by map entry id (any kind)
 
 models:                                   # keyed by LiteLLM model_name; unlisted = third_country
   qwen2.5-1.5b-instruct: {tier: local}   # local | eu_hosted | third_country_contracted | third_country
+  # optional: who runs the model (a company or a team, not a person)
+  # acme-large: {tier: eu_hosted, operator: "Acme Cloud GmbH"}
   nomic-embed-text: {tier: local, role: embedding}
 
 policy:                                   # defaults shown

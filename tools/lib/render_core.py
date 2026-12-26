@@ -481,6 +481,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
             raise RenderError(str(exc)) from exc
         for warning in warnings:
             logger.warning("%s", warning)
+    render_knowledge_map_telemetry(config_dir)
 
     # The platform catalog follows every change of the add-ons, their state and the
     # active profiles; it is written only when its content changed.
@@ -935,6 +936,32 @@ def render_memory_journal(config_dir: Path) -> None:
         body["environment"] = {
             "MEMORY_JOURNAL": f"{erasure_journal.CONTAINER_DIR}/{module}.jsonl",
             "MEMORY_JOURNAL_KEY": _MEMORY_JOURNAL_KEY}
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(override_path, _dump_override(override))
+
+
+# Under professional secrecy the map server records no routing telemetry by default
+# (lib/knowledge_map.telemetry_retention). Compose has no way to derive the 0 from the
+# setting, so the override carries it; without one the compose file's default applies.
+KNOWLEDGE_MAP_TELEMETRY_OVERRIDE = "overrides/docker-compose.knowledge-map-telemetry.override.yml"
+KNOWLEDGE_MAP_SERVICE = "knowledge-map-mcp"
+
+
+def render_knowledge_map_telemetry(config_dir: Path) -> None:
+    """Write the override that switches the map's telemetry off while the `knowledge-map`
+    profile is on and professional secrecy decides; remove it otherwise."""
+    override_path = config_dir / KNOWLEDGE_MAP_TELEMETRY_OVERRIDE
+    retention = None
+    if "knowledge-map" in _active_profiles(config_dir):
+        try:
+            retention = knowledge_map.telemetry_retention(config_dir)
+        except knowledge_map.KnowledgeMapError as exc:
+            raise RenderError(str(exc)) from exc
+    if retention is None or retention["source"] != "professional_secrecy":
+        override_path.unlink(missing_ok=True)
+        return
+    environment = {knowledge_map.RETENTION_VAR: str(retention["retention_days"])}
+    override = {"services": {KNOWLEDGE_MAP_SERVICE: {"environment": environment}}}
     override_path.parent.mkdir(parents=True, exist_ok=True)
     common.atomic_write(override_path, _dump_override(override))
 
