@@ -4217,7 +4217,7 @@ https, and the back-channel logout goes through the proxy at
 
 **Models.** The workplace calls models with a key of its own, never with the gateway's master
 key: `start` issues it for the aliases its declaration needs (`papaia-chat`,
-`papaia-structured`, `src/infra/work/exposes.yaml`) and starts `papaia-work-bff` again when it
+`src/infra/work/exposes.yaml`) and starts `papaia-work-bff` again when it
 changes, so the gateway's class guard judges every call
 ([ADR 0031](docs/adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md)).
 

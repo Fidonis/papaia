@@ -14,6 +14,19 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The workplace no longer offers `papaia-structured`.** As shipped it is the same model as
+  `papaia-chat`, so persons had one model twice in the model choice. What persons chose before
+  stays stored. From papaia-work 0.6.0 on such a choice counts as none, and the conversation
+  goes on with the default model; an older papaia-work refuses further messages in a
+  conversation held with `papaia-structured`, and a person who made it their default model
+  cannot start a conversation from the start page. Where an installation gave
+  `papaia-structured` a model of its own that persons should choose, set
+  `WORK_EXTRA_MODELS=papaia-structured` in `infra/work/.env` and run `papaia-ctl start`; a list
+  in `WORK_MODELS` must name it too. The alias stays for modules.
+- **`papaia-chat` lists more features in the platform catalog.** papaia-flow binds the passed
+  test sets of a language model step to the route of its alias, features included: releases with
+  a step on `papaia-chat` report a changed model route after the upgrade and need their test
+  sets run again.
 - **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
   services of the profile sit on an internal network, and the workplace had no route to
   `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
@@ -233,9 +246,16 @@ based on merged pull requests; this file mirrors the published releases.
   `.env` gives a model registered in the admin interface a class, `internal` at most, so virtual
   keys can call it. Until now every render dropped such a route from `model-routes.json`
   (`docs/model-gateway.md`, "Data class of a route").
+- **Persons read the name of the model that answers.** The render writes the models behind the
+  aliases to `platform/model-names.json`, without addresses or keys, and the workplace shows them
+  from papaia-work 0.6.0 on instead of `papaia-chat`. It could not ask the gateway: a module key
+  opens no information route. With the same file it notices another model behind `papaia-embed`
+  and knows which models see pictures (`docs/model-gateway.md`, "Names persons read").
 
 ### Changed
 
+- `papaia-chat` lists `json_schema` and `json_object` in the platform catalog while
+  `papaia-structured` leads to the same deployments, so a module needs one alias for both.
 - The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
   their files as before. It now runs read-only with a memory limit (`QI_TIKA_MEM_LIMIT`, default
   6 GB), and `QI_TIKA_HEAP` (default 2 GB for each of its JVMs) takes effect again, which it had not
