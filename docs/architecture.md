@@ -1421,8 +1421,9 @@ The realm sync creates one client per account and keeps it to the declaration:
 
 Before the first sync: `addon start` (also within `start`), `addon upgrade` and `addon
 rollback` create the key folder of every account the add-on declares that does not exist
-yet, empty, with the mode and owner of a folder the sync makes, and one audit row per
-folder (`realm_sync.service_account_folder.write`). A service may mount the folder, Docker
+yet, empty, with the mode and owner of a folder the sync makes (a run as root hands it to
+the owner of the folder it makes it in), and one audit row per folder
+(`realm_sync.service_account_folder.write`). A service may mount the folder, Docker
 refuses a bind source that does not exist, and the sync runs after the containers are
 started; it puts the key in on its first run, so the service has to wait for the key. An
 existing folder is left alone.

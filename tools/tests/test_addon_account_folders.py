@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import cli, cli_addon, envtree, realm_sync
+from lib import cli, cli_addon, config_owner, envtree, realm_sync
 from lib import service_account_keys as sak
 from tests.install_helpers import supply_placeholders
 from tests.test_audit_source_certs import _rows
@@ -166,25 +166,47 @@ def test_the_key_store_leaves_what_stands_there(tmp_path):
         keys.ensure_folder("../outside")
 
 
-def test_a_root_run_hands_new_folders_to_the_owner_of_the_configuration(tmp_path, monkeypatch):
-    """The realm sync runs as that account, also when papaia-ctl runs as root
-    (lib/keycloak_admin_path.py), and writes the key into the folder."""
-    me = tmp_path.stat()
-    handed: list[tuple[Path, int, int]] = []
+@pytest.fixture
+def as_root(tmp_path, monkeypatch) -> dict[int, tuple[int, int]]:
+    """A root run with simulated owners, by inode: the configuration directory `tmp_path` is
+    another account's, and what root hands over is recorded."""
+    owners = {os.stat(tmp_path).st_ino: (1000, 1000)}
     monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(config_owner, "owner_of", lambda st: owners.get(st.st_ino, (0, 0)))
     monkeypatch.setattr(
-        os, "chown", lambda path, uid, gid, **_kw: handed.append((Path(path), uid, gid))
+        os, "fchown", lambda fd, uid, gid: owners.__setitem__(os.fstat(fd).st_ino, (uid, gid))
     )
+    return owners
+
+
+def test_a_root_run_hands_a_new_folder_to_the_owner_of_the_folder_it_is_in(tmp_path, as_root):
+    """Whoever holds the keys there runs the realm sync (lib/keycloak_admin_path.py) and has
+    to be able to write into the new folder: the account that set the installation up, or
+    root after `sudo papaia-ctl setup`, also in a configuration directory of another account."""
     keys = sak.KeyStore(tmp_path / "security" / "service-accounts")
 
-    assert keys.ensure_folder(ACCOUNT) is True
+    def owner(path: Path) -> tuple[int, int]:
+        return as_root[os.stat(path).st_ino]
 
+    assert keys.ensure_folder(ACCOUNT) is True
     made = [tmp_path / "security", keys.root, keys.folder(ACCOUNT)]
-    assert handed == [(path, me.st_uid, me.st_gid) for path in made]
-    # The folders that exist by now are the account's: a further one is made, not refused.
-    handed.clear()
+    assert [owner(path) for path in made] == [(1000, 1000)] * 3
+    assert [_mode(path) for path in made] == [0o700] * 3
+
+    as_root[os.stat(keys.root).st_ino] = (0, 0)
     assert keys.ensure_folder("svc-flow-other") is True
-    assert [path for path, _, _ in handed] == [keys.folder("svc-flow-other")]
+    assert owner(keys.folder("svc-flow-other")) == (0, 0)
+
+
+def test_a_root_run_follows_no_link_below_the_configuration(tmp_path, as_root):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "security").symlink_to(elsewhere)
+
+    with pytest.raises(sak.KeyFileError, match="symbolic link"):
+        sak.KeyStore(tmp_path / "security" / "service-accounts").ensure_folder(ACCOUNT)
+
+    assert not list(elsewhere.iterdir())
 
 
 # ── through `addon start`, and the recreate of `addon upgrade` and `rollback` ──
