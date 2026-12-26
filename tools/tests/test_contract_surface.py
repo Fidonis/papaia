@@ -529,6 +529,9 @@ MANIFEST_KEYS = [
     "networks.join_addons[].optional",
     # Since addon_api 23: event deliveries between add-ons (lib/events.py).
     "events",
+    # Additive: the clients that may ask for the scope of the add-on's approvals
+    # (lib/decision_clients.py). An older core ignores the key, so no ADDON_API bump.
+    "decision_clients",
     # Since addon_api 27: the services that read the signed revocation list (ADR 0043).
     "revocations",
     # Since addon_api 28: the fields of the persons of the module it lists (docs/people.md).
@@ -643,4 +646,9 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 34, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 35, _SURFACE_CHANGED
+
+
+def test_every_manifest_key_of_the_contract_is_known_to_the_gate():
+    # A key missing there is reported to the operator as one without effect.
+    assert {key.split(".")[0] for key in MANIFEST_KEYS} <= compat.MANIFEST_KEYS, _SURFACE_CHANGED
