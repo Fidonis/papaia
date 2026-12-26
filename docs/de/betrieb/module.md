@@ -56,6 +56,18 @@ Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
 `papaia-chat` und `papaia-structured` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
 geben (`WORK_EXTRA_MODELS`).
 
+Mit dem Profil `rag` zeigt die Startseite des Arbeitsplatzes das Widget „Meine Dokumente“, die
+Zahl der eigenen Dokumente in der Wissensbasis (höchstens 1000), nur Personen mit der Rolle
+`rag-user` („Wissensbasis nutzen“). Der Realm-Abgleich legt sie an, solange das Profil an ist;
+Sie weisen sie zu wie `work-user`. Wird das Profil wieder abgeschaltet, bleibt die Rolle
+im Realm stehen (nur ohne Wirkung); löschen Sie sie dort, wenn sie nicht mehr gebraucht wird. Sie steuert nur die Anzeige, der Suchserver prüft jeden
+Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem getauschten Token
+der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
+mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Solange das Profil
+`knowledge-map` an ist oder ein Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
+Studio vor 0.3.0), lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
+[docs/rag.md](../../rag.md#start-page-widget).
+
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
 Person (Kopplung `papaia-work` -> `papaia-prefs`). Zum Lesen genügt die Wirkung `r`; die
@@ -1211,7 +1223,11 @@ Der Katalogeintrag `qdrant.collections` nennt auch die Operationen des Suchserve
 Suche über alle eigenen Sammlungen (`search_my_collections`), Stichwortsuche, Lesen eines
 Dokuments, Schreiben von Dokumenten als Text und die eigene Sammlung einer Person
 (`add_personal_document` und folgende, Datenklasse `personal`) mit Export und Löschung durch
-Sammlungsverwalter (`export_personal_data`, `erase_personal_data`).
+Sammlungsverwalter (`export_personal_data`, `erase_personal_data`). Ab qdrant-mcp-rbac 0.8.0
+kommen die Gliederung eines Dokuments (`outline_document`) und das Prüfen wörtlicher Zitate
+(`check_quotes`) hinzu, und die Suchen nehmen wahlweise `mode`, `rerank`, `max_per_document`
+und `phrase` (Version 2 dieser Operationen). `phrase` braucht einen Volltextindex für
+Wortfolgen, sonst antwortet der Suchserver mit `phrase_not_supported`.
 
 Die Datenklasse je Sammlung, diese Operationen, die Audit-Zeilen des Suchservers (Quelle
 `mcp-qdrant`) und docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten

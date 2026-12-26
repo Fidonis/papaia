@@ -146,6 +146,11 @@ based on merged pull requests; this file mirrors the published releases.
   installed or removed, and a module that bound an approval to that hash asks for it again
   ([#938](https://github.com/Fidonis/papaia/issues/938),
   [#966](https://github.com/Fidonis/papaia/issues/966)).
+- **Outlines, quotation checks and search options of the search server.** The catalog entry
+  `qdrant.collections` declares `outline_document`, `check_quotes` and the optional
+  parameters `mode`, `rerank`, `max_per_document` and `phrase` of qdrant-mcp-rbac 0.8.0; the
+  three searches that take them have version 2. The entry's `content_hash` changes, so
+  modules that approved the search server ask for a new approval (`docs/rag.md`).
 - **Roles a new version of an add-on drops can be deleted.** `papaia-ctl addon upgrade` and
   `addon rollback` list a realm role the version they switch to no longer declares, with the
   users and groups that hold it, and delete it once that version runs, only after confirmation

@@ -162,6 +162,8 @@ def print_external_oidc_checklist(
             print("     follow when the chat is switched on")
         print("   - the realm roles 'qdrant-ingest-operator' (required for the ingest MCP tools)")
         print("     and 'qdrant-admin'")
+        print("   - the realm role 'rag-user' (the workplace's start page shows the number of")
+        print("     the person's own documents)")
         print()
     if me_active:
         me = tree.get("infra/me", {})
@@ -280,7 +282,8 @@ def print_rag_next_steps(config_dir: Path, tree: envtree.EnvTree) -> None:
     steps.append(
         [
             "Give the people who run ingestion through the MCP tools the realm role",
-            "'qdrant-ingest-operator'.",
+            "'qdrant-ingest-operator', and those whose workplace start page shows the",
+            "number of their own documents the realm role 'rag-user'.",
         ]
     )
     if "manager" in _active_profiles(root):

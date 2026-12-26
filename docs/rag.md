@@ -412,22 +412,46 @@ professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator
 (catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
 (Fidonis/papaia#864).
 
+## Group rights from the workplace and Mein Bereich
+
+The search server checks a person's rights on a collection against the grants of the
+person's groups (`group:/<path>`, set in the manager) and the `acl_groups` of the documents,
+both as full paths (`/sales/purchasing`). It reads the groups from the claim `groups` of the
+token. The workplace, Mein Bereich and Flow's engine call it with a token they exchange for
+`mcp-qdrant`, and none of these clients maps groups, so the realm sync gives the scope
+`aud-mcp-qdrant` the `groups` mapper of the shared person claims, in the access token and
+the introspection answer only (`realm_sync.GROUP_AUDIENCES`, Fidonis/papaia#992). An
+installation of an earlier core gets it on the next realm sync (`mapper groups set`). Before,
+a person whose group holds a grant found nothing; a missing claim counts as no group, so
+nobody saw what was not theirs. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
+`acl_groups` must name the groups with their full paths as Keycloak does.
+
 ## Operations of the search server
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
 the search server; its `operations.json` is generated from that file. Besides the operations
-of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
+of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0 and, marked
+below, two of 0.8.0:
 
 | Operation | Effect | Highest data class | What it does |
 |---|---|---|---|
 | `search_my_collections` | read | `confidential` | one text query over every collection the person may read, or the ones named |
 | `search_collection_by_keyword` | read | `confidential` | full-text match on the stored text of one collection, paged |
 | `read_document` | read | `confidential` | the pieces of one document in order, paged |
+| `outline_document` | read | `confidential` | the headings of one document in order, from qdrant-mcp-rbac 0.8.0 on |
+| `check_quotes` | read | `confidential` | whether quotations stand in one document word for word, from qdrant-mcp-rbac 0.8.0 on |
 | `upsert_documents` | write | `confidential` | writes documents as text; the server embeds them with the collection's model |
 | `add_personal_document` | write | `personal` | stores a text in the person's own collection |
 | `list_personal_documents`, `search_personal_documents`, `export_personal_documents` | read | `personal` | lists, searches and exports the person's own documents |
 | `delete_personal_document` | delete | `personal` | deletes one of the person's own documents |
 | `export_personal_data`, `erase_personal_data` | read, delete | `personal` | the personal collection of one person, by `sub`; collection administrators only |
+
+From qdrant-mcp-rbac 0.8.0 on the searches take further, optional parameters, and their
+operations have version 2. `mode` (`hybrid` or `dense`) and `rerank` choose how
+`search_collection_by_text` searches, `max_per_document` (also `search_my_collections`)
+limits the hits of one document, and `phrase` makes `search_collection_by_keyword` find the
+words side by side in their order. `phrase` needs a full-text index made for phrases; a
+collection without one answers `phrase_not_supported`.
 
 Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
@@ -512,17 +536,47 @@ checks every token itself. The search server is unchanged.
   the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
   [distributed.md](distributed.md#add-ons)).
 
-**Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
-The kit contract allows widgets (Fidonis/papaia-kit#104) and the core's catalog carries them,
-but two parts are missing:
+## Start page widget
 
-- the workplace does not render widgets yet (Fidonis/papaia-work#34);
-- no operation of `qdrant.collections` answers in a shape a widget reads (`count`, or `items`
-  with `title`): `list_collections` answers with `collections`, and `search_my_collections`
-  answers a query and lists no collections.
+The entry `qdrant.collections` declares one widget for the start page of the workplace
+(Fidonis/papaia#869, kit contract `exposes.md`, section Widgets):
 
-The widget is declared once both are released; until then the start page shows nothing for
-the profile `rag`.
+| Field | Value |
+|---|---|
+| `id` | `my-documents` (known as `qdrant.collections/my-documents`) |
+| `title` | "Meine Dokumente" / "My documents" |
+| `operation` | `list_personal_documents`, with `input: {limit: 1000}` |
+| `content_type` | `count`: the answer's `count` |
+| `refresh` | 300 seconds (the default) |
+| `visible_for_roles` | `rag-user` |
+
+- **The number is capped.** `list_personal_documents` counts the documents of one page, and
+  1000 is the largest page the operation takes: a person with more documents sees 1000. A
+  true total needs a counting operation of the search server.
+- **The role `rag-user`** ("Use the knowledge base") is declared in `roles[]` of the same
+  entry. It decides only whether the start page shows the widget; the search server still
+  checks the person on every call against its grant list. The realm sync creates it while the
+  profile `rag` is on, as a role of `papaia-rag` (`realm_sync.CORE_PROFILE_ROLE_OWNERS`), and
+  puts it into the token scope of the module clients like the role of a module's widget. It
+  is no composite and joins neither `papaia-admin` nor the default roles: operators assign
+  it, like `work-user`. With an external identity provider, create it there (`setup` names
+  it). The profile has no module of its own: the sync plans only its roles, the clients
+  `mcp-qdrant` and `mcp-qdrant-ingest` stay the realm template's.
+  The sync creates roles and does not delete them: once the profile is off again, the role
+  stays in the realm with its assignments, out of every token scope; delete it there if it is
+  no longer wanted.
+- **The call.** The workplace calls the operation as the person who looks at the start page,
+  with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
+  `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
+- **Rendering.** The catalog carries the widget while the profile is on, except while a
+  reader of an older kit is installed that refuses a catalog with widgets: the profile
+  `knowledge-map` with its pinned image (`catalog.NO_WIDGETS_PROFILES`) or an active add-on
+  such as Flow before 0.2.0 or Studio before 0.3.0 (`catalog.OLD_READER_ADDONS`). Then the
+  core leaves every widget out. The workplace shows it once it renders widgets
+  (Fidonis/papaia-work#34).
+
+A widget listing the person's collections needs an operation that answers in a shape a widget
+reads (`items` with `title`); `list_collections` answers with `collections`.
 
 ## Documents from other modules
 
