@@ -73,6 +73,7 @@ py_cli() {
         restore-resolve) return @RESOLVE_RC@ ;;
         addon-dependents) return @DEPS_RC@ ;;
         pki-issue) return @PKI_RC@ ;;
+        addon-account-folders) return @FOLDERS_RC@ ;;
         *) ;;
     esac
 }
@@ -141,6 +142,7 @@ _DEFAULTS = {
     "POINT": "2026-10-25_10-00-00",
     "DEPS_RC": "0",
     "PKI_RC": "0",
+    "FOLDERS_RC": "0",
     "INSTALL_RC": "0",
     # The confirmed hash of source and names, for an add-on that needs one (ADR 0049).
     "NAMES": "",
@@ -531,6 +533,21 @@ def test_images_refused_after_the_switch_move_the_registration_back(tmp_path: Pa
     assert "moved back" in done.stderr
     assert "OK: addon upgrade complete" not in done.stdout
     # The containers of the old version still run: their certificates stay as they are.
+    assert "py_cli pki-issue" not in calls
+
+
+def test_a_key_folder_that_cannot_be_made_moves_the_registration_back(tmp_path: Path) -> None:
+    """No container of the new version has started then, as after refused images."""
+    done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y", FOLDERS_RC="2")
+
+    assert done.returncode == 3
+    assert not any(" up " in c for c in calls)
+    assert _verbs(calls)[-3:] == [
+        "py_cli addon-account-folders", "py_cli addon-rollback-apply",
+        "py_cli addon-upgrade-record",
+    ]
+    assert calls[-1].endswith("--outcome=rolled-back")
+    assert "moved back" in done.stderr
     assert "py_cli pki-issue" not in calls
 
 
