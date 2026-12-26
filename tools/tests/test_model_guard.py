@@ -857,6 +857,19 @@ def test_a_body_that_does_not_arrive_whole_is_refused(gw, head, status):
     assert b"x-papaia-error-code:" in answer and b"Server:" not in answer
 
 
+@pytest.mark.parametrize("tail", [b"\x85", b"\xa0", b"\x1c"])
+def test_a_byte_after_the_path_is_part_of_it(gw, tail):
+    body = b'{"model": "papaia-chat"}'
+    with socket.create_connection(gw.server.server_address, timeout=30) as conn:
+        conn.sendall(b"POST /v1/chat/completions" + tail + b" HTTP/1.1\r\nx-papaia-key-id: "
+                     + FLOW.encode() + b"\r\ncontent-length: %d\r\nconnection: close\r\n\r\n"
+                     % len(body) + body)
+        answer = b""
+        while chunk := conn.recv(4096):
+            answer += chunk
+    assert b" 200 " not in answer.split(b"\r\n")[0]
+
+
 def test_a_method_the_server_does_not_know_is_refused_in_its_own_words(gw):
     status, headers, document = gw.ask("TRACE", "/v1/models", body=None)
     assert (status, document["error"]["code"]) == (501, "invalid_request")

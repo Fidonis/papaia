@@ -460,8 +460,9 @@ class _Handler(BaseHTTPRequestHandler):
             for name in self.headers.keys():
                 values = self.headers.get_all(name)
                 headers[name.lower()] = values[0] if len(values) == 1 else values
-            # Not self.path: http.server reads a leading `//` there as `/`.
-            target = self.requestline.split()[1]
+            # Not self.path: http.server reads a leading `//` there as `/`. Not split():
+            # that drops a byte such as 0x85 from the end of the target.
+            target = self.requestline.split(" ")[1]
             try:
                 self.server.guard.check(self.command, target, headers, body)
             except HTTPException as refusal:
