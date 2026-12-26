@@ -683,8 +683,8 @@ and per reported outcome, the distilled need and the domain (masked for mail add
 numbers, IBAN-like strings and long digit runs, **not for names**), the shortlist, the outcome
 and a keyed hash of the caller's roles, with the time at day precision. Records are deleted
 after `KM_TELEMETRY_RETENTION_DAYS` (30 by default); `0` turns the telemetry off. Records are
-kept per role profile, not per person, so no one can be singled out in the store: there is no
-export and no erasure per person, only erasure by retention or by deleting the volume
+kept per role profile, not per person, so the store cannot be searched for what belongs to one
+person: there is no export and no erasure per person, only erasure by retention or by deleting the volume
 `knowledge-map-telemetry`. The catalogue entry declares no `storage` (the schema asks for a
 per-person export where personal data is declared), so the operator enters this processing in
 the record of processing by hand until the catalogue can carry it.
