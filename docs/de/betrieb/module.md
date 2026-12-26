@@ -853,7 +853,10 @@ höchste Klasse (`professional_secret`). Das Gateway lehnt ab:
 Wohin eine Anfrage geht, legt allein die Konfiguration fest. Ein Body mit `fallbacks`,
 `context_window_fallbacks`, `content_policy_fallbacks`, `context_window_fallback_dict`,
 `silent_model`, `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`,
-`custom_llm_provider` oder `specific_deployment` wird abgelehnt, unabhängig vom Wert.
+`custom_llm_provider`, `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name` oder
+`region_name` wird abgelehnt, unabhängig vom Wert. Die Groß- und Kleinschreibung zählt dabei
+nicht; das Modell steht nur im Feld `model`, und `extra_body` muss ein Objekt sein, das weder ein
+Modell noch eines dieser Felder nennt.
 Router-Einstellungen, die an einem Schlüssel oder Team gespeichert sind, gehören nicht zum
 Body und führen nicht zur Ablehnung.
 

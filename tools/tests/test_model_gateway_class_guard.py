@@ -875,6 +875,10 @@ def test_a_key_with_the_route_list_is_kept(config_dir, tmp_path):
         ("custom_llm_provider", "hosted_vllm"),
         ("specific_deployment", False),
         ("silent_model", "another-model"),
+        ("deployment_id", "another-model"),
+        ("model_id", "another-model"),
+        ("aws_region_name", "us-east-1"),
+        ("region_name", "us-east-1"),
     ],
 )
 def test_a_body_that_names_a_routing_field_is_refused(gw, field, value):
@@ -882,6 +886,43 @@ def test_a_body_that_names_a_routing_field_is_refused(gw, field, value):
         "x-papaia-data-class": "internal", "x-papaia-correlation-id": CORRELATION,
     })
     _assert_refusal(gw, exc, 400, "routing_field_refused", "internal", CORRELATION)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"Model": "another-model"},
+        {"MODEL": "another-model"},
+        {"Deployment_ID": "another-model"},
+        {"Fallbacks": ["another-model"]},
+        {"extra_body": {"model": "another-model"}},
+        {"extra_body": {"Model": "another-model"}},
+        {"extra_body": {"api_base": "http://elsewhere"}},
+        {"extra_body": {"extra_body": {"model": "another-model"}}},
+        {"extra_body": "{}"},
+    ],
+)
+def test_a_second_spelling_or_place_of_a_route_is_refused(gw, body):
+    exc = gw.refused_body(body, _module_key(), headers={
+        "x-papaia-data-class": "internal", "x-papaia-correlation-id": CORRELATION,
+    })
+    _assert_refusal(gw, exc, 400, "routing_field_refused", "internal", CORRELATION)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"extra_body": None},
+        {"extra_body": {"top_k": 5}},
+        {"chat_template_kwargs": {"enable_thinking": False}},
+        {"tools": [{"type": "function", "function": {
+            "name": "lookup", "parameters": {"properties": {"Model": {"type": "string"}}}}}]},
+    ],
+)
+def test_fields_that_name_no_route_pass(gw, body):
+    gw.call(_module_key(), body=body)
+    assert len(gw.backend) == 1
+    assert gw.rows() == []
 
 
 def test_every_routing_field_has_a_case(hooks):

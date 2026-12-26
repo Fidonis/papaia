@@ -726,6 +726,10 @@ def test_the_class_guard_refuses_a_request_that_names_its_own_routing(gateway):
             {"custom_llm_provider": "hosted_vllm"},
             {"specific_deployment": True},
             {"silent_model": "papaia-structured"},
+            {"deployment_id": "papaia-structured"},
+            {"model_id": "papaia-structured"},
+            {"Model": "papaia-structured"},
+            {"extra_body": {"Model": "papaia-structured"}},
         )
     ]
     refused.append(("/v1/embeddings", {"model": "papaia-embed", "input": "x",
@@ -768,6 +772,13 @@ def test_the_workplace_dictates_and_has_an_answer_read_aloud(gateway):
     def transcribe(headers: dict) -> dict:
         return _call(key, "POST", "/v1/audio/transcriptions", {"model": hear}, headers,
                      upload=recorded)
+
+    for extra in ({"Model": "another-model"}, {"deployment_id": "another-model"}):
+        refused = _call(key, "POST", "/v1/audio/transcriptions", {"model": hear, **extra}, top,
+                        upload=recorded)
+        assert refused["status"] == 400, (extra, refused)
+        assert refused["headers"].get("x-papaia-error-code") == "routing_field_refused"
+    assert _recording("speech") == [], "a refused request reached an engine"
 
     heard = transcribe(top)
     assert heard["status"] == 200, heard

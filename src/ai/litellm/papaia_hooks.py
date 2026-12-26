@@ -31,8 +31,8 @@
 # invalid_data_class), and every module call while the route data is missing or does not
 # name the alias (503 route_class_unknown). The route is the one the configuration gives
 # the alias: a request whose body names a routing field (ROUTING_FIELDS: fallbacks, router
-# settings, another endpoint or provider) is refused, whatever the value (400
-# routing_field_refused). The pinned LiteLLM hands the request headers to the hook as
+# settings, another endpoint, provider or deployment) or the model a second time is
+# refused (400 routing_field_refused). The pinned LiteLLM hands the request headers to the hook as
 # data["proxy_server_request"]["headers"], a dict with lower-case names that it builds
 # from the HTTP request itself (fields of the body cannot set it), and the body as the
 # caller sent it as data["proxy_server_request"]["body"], taken before it adds the router
@@ -222,8 +222,8 @@ CORRELATION_HEADER = "x-papaia-correlation-id"
 ERROR_HEADER = "x-papaia-error-code"
 NEED_CLASSES_KEY = "papaia_need_classes"
 # Body fields that name where a request goes: LiteLLM's fallback lists in every form, its
-# per-request router settings, a mirror model, another endpoint or provider, a single
-# deployment or a router of the caller's own. The route of a request is the one the
+# per-request router settings, a mirror model, another endpoint, provider or region, a
+# deployment, a model id or a router of the caller's own. The route of a request is the one the
 # configuration gives its model name, so a virtual key names none of them. The pinned
 # LiteLLM refuses some of them itself by default; a setting of a layer may lift that.
 ROUTING_FIELDS = (
@@ -239,7 +239,13 @@ ROUTING_FIELDS = (
     "base_url",
     "custom_llm_provider",
     "specific_deployment",
+    "deployment_id",
+    "model_id",
+    "aws_region_name",
+    "region_name",
 )
+# A body field whose entries a provider may add to what it sends.
+_NESTED_FIELDS = "extra_body"
 _CLASS_MAX = 32
 _ROUTE_FIELDS = {"format", "generated_at", "routes"}
 # A model name of the gateway, the pattern of tools/lib/model_routes.py (ALIAS_RE): the
@@ -351,7 +357,21 @@ def _routing_fields(request):
     router settings of a key or a team itself; without that snapshot the request counts as
     naming one."""
     body = request.get("body") if isinstance(request, dict) else None
-    return not isinstance(body, dict) or any(name in body for name in ROUTING_FIELDS)
+    return not isinstance(body, dict) or _names_route(body)
+
+
+def _names_route(fields, nested=False):
+    """Names are compared without case, as a backend may read them. The model has one
+    place, the field `model` of the body itself; `extra_body` names neither it nor a
+    routing field, and is an object."""
+    for name, value in fields.items():
+        folded = name.casefold() if isinstance(name, str) else ""
+        if folded in ROUTING_FIELDS or (folded == "model" and (nested or name != "model")):
+            return True
+        if folded == _NESTED_FIELDS and value is not None:
+            if not isinstance(value, dict) or _names_route(value, nested=True):
+                return True
+    return False
 
 
 def _is_master(user_api_key_dict):
@@ -1141,7 +1161,8 @@ class _PersonMemory(CustomLogger):
             return data
         try:
             # A request that names a way of its own may end at a model nobody judged here.
-            own_way = any(data.get(name) for name in ROUTING_FIELDS)
+            own_way = any(data.get(name) for name in ROUTING_FIELDS) or _routing_fields(
+                data.get("proxy_server_request"))
             route_class = None if own_way else self.lowest_class(data.get("model"))
             block = await self._ask(token, route_class) if route_class else ""
             told, classes = await self._told(

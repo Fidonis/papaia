@@ -601,8 +601,10 @@ routes it, so a refused request reaches no model and leaves no content in the ga
 - **Routing fields.** A request goes where the configuration routes its model name; the
   caller does not choose. A body that names `fallbacks`, `context_window_fallbacks`,
   `content_policy_fallbacks`, `context_window_fallback_dict`, `silent_model`,
-  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider` or
-  `specific_deployment` is refused, whatever the value. Router settings stored with a key
+  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider`,
+  `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name` or `region_name` is refused,
+  whatever the value. Names are compared without case, `model` has to be spelled exactly so, and
+  `extra_body` has to be an object that names neither a model nor one of these fields. Router settings stored with a key
   or team are not part of the body and refuse nothing.
 - **Refusals**, before any backend call:
 
