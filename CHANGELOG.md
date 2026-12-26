@@ -53,9 +53,21 @@ based on merged pull requests; this file mirrors the published releases.
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
 - **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
-  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
-  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
-  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
+  so that Studio or the search server of `rag` sees the person's groups: the exchange scopes
+  carry them now (below). The sync leaves such a mapper, Keycloak joins both in one claim, and
+  one without full paths puts short names beside the paths
+  ([#965](https://github.com/Fidonis/papaia/issues/965),
+  [#992](https://github.com/Fidonis/papaia/issues/992)).
+- **Check the group grants on collections before the upgrade.** With the profile `rag`, the
+  tokens that the workplace, Mein Bereich, the manager and Flow's engine use for the search
+  server now name the person's groups. Grants for `group:/<path>` and the `acl_groups` of
+  documents, which had no effect there, apply after the next `papaia-ctl realm sync`, write and
+  manage grants included. The chat gets no groups
+  ([#992](https://github.com/Fidonis/papaia/issues/992)).
+- **The search server of `rag` has to be approved again in the workplace.** Its catalog entry
+  `qdrant.collections` gets a role and a start page widget and with that a new content hash. A
+  module that bound an approval to that hash asks for it again
+  ([#869](https://github.com/Fidonis/papaia/issues/869)).
 - **Entries below a data class ceiling get a new content hash.** With the field
   `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
   changes, at this upgrade and again when a reader that holds the field back is installed or
@@ -115,6 +127,10 @@ based on merged pull requests; this file mirrors the published releases.
   realm, and a mapped role would open every grant to that role
   ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
   [#1000](https://github.com/Fidonis/papaia/issues/1000)).
+- **The person's own documents on the workplace's start page.** With the profile `rag` the
+  catalog declares the widget "Meine Dokumente" and the role `rag-user` ("Use the knowledge
+  base"), which decides who sees it. The number shows once the workplace sends the data class
+  with the call (`docs/rag.md`, [#869](https://github.com/Fidonis/papaia/issues/869)).
 - **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
   removes the conversations of an account with their messages, files and tool results, with
   `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
@@ -286,6 +302,13 @@ based on merged pull requests; this file mirrors the published releases.
   used-up address pools, and reads the first passwords with anchored `grep` commands: the
   former ones also printed a comment line of the same file
   ([#991](https://github.com/Fidonis/papaia/issues/991)).
+- **Group rights on collections reach a person who searches from the workplace or Mein
+  Bereich.** Tokens exchanged for `mcp-qdrant` name the person's groups with full paths; before,
+  a group's grant had no effect there, and nothing was shown to the wrong person
+  ([#992](https://github.com/Fidonis/papaia/issues/992)).
+- **The entry slug of an event provider matches Flow's link name** for an id with `_`. No entry
+  of the core or of an add-on with events has one
+  ([#975](https://github.com/Fidonis/papaia/issues/975)).
 - **Persons can decide the approvals of papaia Flow.** The core ignored `decision_clients` of
   an add-on's manifest, so the scope `flow:approval.decide` never existed, every decision was
   refused, and a scope created by hand went with the next `start`. The realm sync now creates
