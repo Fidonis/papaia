@@ -32,6 +32,9 @@ services:
       # litellm, over mutual TLS with the client certificate mounted at /run/papaia/audit
       # (docs/audit.md). Without the certificate the rows wait in the outbox.
       PAPAIA_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      # The memory of the person (docs/adr/0052), asked only while its key is there: render
+      # writes the key into the folder mounted below with the profile `memory`.
+      PAPAIA_MEMORY_URL: http://papaia-memory:8080
       # The public address of the gateway (root .env, derived by setup). LiteLLM builds the
       # callback of its UI sign-in from it; without it from the request, which behind the
       # edge arrives as plain http, and the identity provider refuses that callback
@@ -87,6 +90,14 @@ services:
       - type: bind
         source: ${PAPAIA_CONFIG_DIR}/state
         target: /run/papaia-halt
+        read_only: true
+        bind:
+          create_host_path: false
+      # The folder, not the file: the key comes and goes with the profile `memory`. `render`
+      # makes the folder; Compose must not.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/infra/memory/gateway
+        target: /run/papaia-memory
         read_only: true
         bind:
           create_host_path: false

@@ -88,6 +88,7 @@ ADMIN_CLIENT_ROLES = "papaia.admin-composite-client-roles"
 PROFILE_CLIENTS: dict[str, tuple[str, ...]] = {
     "rag": ("mcp-qdrant", "mcp-qdrant-ingest"),
     "knowledge-map": ("mcp-knowledge-map",),
+    "memory": ("papaia-memory",),
 }
 
 

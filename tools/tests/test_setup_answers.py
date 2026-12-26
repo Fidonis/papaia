@@ -7,6 +7,7 @@ check is asked again on its own, nothing else.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import shutil
@@ -17,7 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import age, cli_setup_round, ingress, module_offer, setup_answers, smtp
+from lib import age, cli_setup_round, ingress, module_offer, settings, setup_answers, smtp
 from lib.setup_answers import AnswerError, Context
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -64,6 +65,7 @@ def typical(target: Path, **overrides) -> dict:
         "modules": ",".join(ALL_MODULES),
         "size_profile": "small",
         "mail": "none",
+        "memory": "manual",
         "backup_target": str(target),
         "backup_key": "generate",
     }
@@ -127,11 +129,11 @@ def test_the_readme_shows_the_table_and_an_example_answer_file():
 # ── counting ─────────────────────────────────────────────────────────────────
 
 
-def test_the_typical_installation_counts_twelve_inputs(target):
+def test_the_typical_installation_counts_thirteen_inputs(target):
     found, prompter = run(typical(target))
 
-    assert found.rows == [1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 14, 15]
-    assert found.total == 12
+    assert found.rows == [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15]
+    assert found.total == 13
     assert prompter.asked == []
 
 
@@ -139,7 +141,7 @@ def test_without_studio_the_app_domain_is_not_asked_and_not_counted(target):
     modules = ",".join(m for m in ALL_MODULES if m != "studio")
     found, _ = run(typical(target, modules=modules, apps_domain=None))
     assert 2 not in found.rows
-    assert found.total == 11
+    assert found.total == 12
 
 
 def test_without_studio_an_app_domain_in_the_file_is_refused(target):
@@ -148,7 +150,7 @@ def test_without_studio_an_app_domain_in_the_file_is_refused(target):
         run(typical(target, modules=modules), interactive=False)
 
 
-def test_the_largest_case_counts_fourteen_and_every_switch_counts(target):
+def test_the_largest_case_counts_fifteen_and_every_switch_counts(target):
     found, _ = run(
         typical(
             target,
@@ -157,11 +159,11 @@ def test_the_largest_case_counts_fourteen_and_every_switch_counts(target):
             registry="registry.example.com/papaia/",
         )
     )
-    assert found.rows == [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15]
-    assert found.total == 14
+    assert found.rows == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    assert found.total == 15
 
     flagged, _ = run(typical(target), flags=["--voice", "--config-dir"])
-    assert flagged.total == 14
+    assert flagged.total == 15
     assert "switches --voice, --config-dir" in setup_answers.count_line(flagged)
 
 
@@ -171,7 +173,7 @@ def test_an_answer_file_counts_the_same_inputs_as_the_terminal(target):
     replies = {key: [value] for key, value in answers.items()}
     asked, prompter = run(None, replies=replies)
 
-    assert asked.total == from_file.total == 12
+    assert asked.total == from_file.total == 13
     assert asked.answers == from_file.answers
     # Rows 13 to 15 are no questions of the round: registry only from a file, pairings and
     # the key check after setup.
@@ -190,7 +192,7 @@ def test_an_invalid_url_in_the_answer_file_re_asks_that_question_only(target):
     assert any("model_source" in line and "only this question" in line.lower()
                for line in prompter.said)
     # The repeated question is still one input.
-    assert found.total == 13
+    assert found.total == 14
 
 
 def test_a_wrong_answer_on_the_terminal_repeats_that_question_only(target):
@@ -200,7 +202,7 @@ def test_a_wrong_answer_on_the_terminal_repeats_that_question_only(target):
 
     assert prompter.asked == ["admin_mail", "admin_mail"]
     assert found.answers["admin_mail"] == "it@example.org"
-    assert found.total == 12
+    assert found.total == 13
 
 
 def test_without_a_terminal_every_failed_key_is_named_and_nothing_is_asked(target):
@@ -262,7 +264,7 @@ def test_the_model_source_is_asked_only_without_a_local_model(target):
 def test_every_profile_without_a_local_model_asks_for_the_model_source(profile, target):
     found, _ = run(typical(target, size_profile=profile,
                            model_source="https://models.example.org/v1"))
-    assert 8 in found.rows and found.total == 13
+    assert 8 in found.rows and found.total == 14
     assert setup_answers.shell_values(found)["ROUND_LOCAL_AI"] == "false"
     with pytest.raises(AnswerError, match="model_source: missing"):
         run(typical(target, size_profile=profile, backup_key=f"betrieb:{RECIPIENT}"),
@@ -602,17 +604,17 @@ def test_install_from_an_answer_file_counts_its_inputs(tmp_path, target):
                 "--flags=-y")
 
     assert done.returncode == 0, done.stderr
-    assert "Inputs: 12 of at most 15" in done.stderr
+    assert "Inputs: 13 of at most 15" in done.stderr
     assert "switches -y" in done.stderr
     assert (record.stat().st_mode & 0o077) == 0
     stored = setup_answers.load_record(record)
-    assert stored["inputs"]["total"] == 12
+    assert stored["inputs"]["total"] == 13
     values = _cli("setup-round-values", f"--record={record}")
     assert values.returncode == 0, values.stderr
     lines = dict(line.split("=", 1) for line in values.stdout.splitlines())
     assert lines["ROUND_APP_HOST"] == "https://example.org"
     assert lines["ROUND_LOCAL_AI"] == "true"
-    assert lines["ROUND_INPUTS"] == "12"
+    assert lines["ROUND_INPUTS"] == "13"
 
 
 def test_the_cli_re_asks_only_the_invalid_url_on_a_terminal(tmp_path, target):
@@ -656,6 +658,7 @@ def test_the_record_decides_host_profile_mail_and_backup(tmp_path, target):
         reverse_proxy_provider = None
         enable_local_ai = None
         enable_smtp = None
+        enable_memory = None
 
     values = cli_setup_round.setup_overrides(found.record(), Args())
     assert values["app_host"] == "https://example.org"
@@ -670,6 +673,7 @@ def test_the_record_decides_host_profile_mail_and_backup(tmp_path, target):
         reverse_proxy_provider = "internal_nginx"
         enable_local_ai = True
         enable_smtp = True
+        enable_memory = None
 
     same = cli_setup_round.setup_overrides(found.record(), Same())
     assert "app_host" not in same and same["smtp_password"] == "pw-test-1"
@@ -678,13 +682,13 @@ def test_the_record_decides_host_profile_mail_and_backup(tmp_path, target):
 @pytest.mark.parametrize(
     "switch",
     [{"app_host": "https://other.example.org"}, {"reverse_proxy_provider": "no_proxy"},
-     {"enable_local_ai": False}, {"enable_smtp": False}],
+     {"enable_local_ai": False}, {"enable_smtp": False}, {"enable_memory": False}],
 )
 def test_a_switch_that_contradicts_the_record_is_refused(switch, tmp_path, target):
     path = _mail(tmp_path, "SMTP_URL=smtps://relay@mail.example.org\nSMTP_PASSWORD=pw-test-1\n")
     found, _ = run(typical(target, mail=str(path)))
     args = {"app_host": None, "reverse_proxy_provider": None, "enable_local_ai": None,
-            "enable_smtp": None, **switch}
+            "enable_smtp": None, "enable_memory": None, **switch}
 
     with pytest.raises(AnswerError, match="question round"):
         cli_setup_round.setup_overrides(found.record(), type("Args", (), args)())
@@ -828,3 +832,53 @@ def test_the_answer_file_is_read_only_up_to_its_limit(tmp_path):
     if Path("/dev/zero").exists():
         with pytest.raises(AnswerError, match="not a regular file"):
             setup_answers.load_file(Path("/dev/zero"))
+
+
+# ── the memory (row 10) ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("answer", "expected"), [
+    ("", "none"), ("none", "none"), ("Manual ", "manual"), ("learning", "learning"),
+])
+def test_the_memory_is_off_until_somebody_answers_otherwise(target, answer, expected):
+    found, _ = run(typical(target, memory=answer))
+    assert found.answers["memory"] == expected
+    # An answer file from before the row stays valid, and nobody learns by it.
+    old, _ = run(typical(target, memory=None, backup_key=f"betrieb:{RECIPIENT}"),
+                 interactive=False)
+    assert old.answers["memory"] == "none"
+
+
+def test_a_wrong_answer_about_the_memory_asks_again(target):
+    answers = typical(target, memory="yes")
+    found, prompter = run(answers, replies={"memory": ["on", "learning"]})
+    assert prompter.asked == ["memory", "memory"] and found.answers["memory"] == "learning"
+
+
+def test_the_example_in_the_readme_reads_as_text(tmp_path):
+    """YAML reads `on` and `off` as true and false."""
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    block = readme.split(f"```yaml\nformat: {setup_answers.FORMAT}")[1].split("```")[0]
+    path = tmp_path / "answers.yaml"
+    path.write_text(f"format: {setup_answers.FORMAT}{block}", encoding="utf-8")
+    assert setup_answers.load_file(path)["memory"] in setup_answers.MEMORY_CHOICES
+
+
+@pytest.mark.parametrize(("answer", "profile", "learning"), [
+    ("none", False, "off"), ("manual", True, "off"), ("learning", True, "on"),
+])
+def test_the_answer_decides_the_profile_and_learning(tmp_path, target, answer, profile, learning):
+    found, _ = run(typical(target, memory=answer))
+    fields = argparse.Namespace(app_host=None, reverse_proxy_provider=None, enable_local_ai=None,
+                                enable_smtp=None, enable_memory=None)
+    values = cli_setup_round.setup_overrides(found.record(), fields)
+    assert values["enable_memory"] is profile
+    fields.enable_memory = "false" if profile else "true"
+    with pytest.raises(AnswerError, match="enable_memory"):
+        cli_setup_round.setup_overrides(found.record(), fields)
+
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / ".env").write_text("COMPOSE_PROFILES=memory\n", encoding="utf-8")
+    cli_setup_round.finish_setup(config, REPO, found.record())
+    assert settings.show(config)["memory"]["learning"] == learning

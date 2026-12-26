@@ -10,6 +10,8 @@ SETUP_TOPOLOGY_ARGS=()
 SETUP_LOCALAI_ARGS=()
 # The knowledge map switch of the setup run in progress, same lifetime.
 SETUP_KNOWLEDGE_MAP_ARGS=()
+# The memory switch of the setup run in progress, same lifetime.
+SETUP_MEMORY_ARGS=()
 # The switch of the layout extractor of the RAG system, same lifetime.
 SETUP_RAG_DOCLING_ARGS=()
 # The Mein Bereich switch of the setup run in progress, same lifetime.
@@ -64,14 +66,14 @@ cmd_setup() {
     # The switches of this call, by name: each one counts as an input (BE-03). The
     # answer file is the question round itself, not one more input.
     # The switches that set what the round decides (host names, proxy, LocalAI, backup
-    # target, mail) cannot stand beside it: the record and the configuration would part.
+    # target, mail, memory) cannot stand beside it: the record and the configuration would part.
     local round_flags="" round_decided="" arg
     for arg in "$@"; do
         case "$arg" in
             --answers=*) ;;
             --app-host=*|--auth-host=*|--npm-admin-host=*|--librechat-host=*|--manager-host=*\
             |--litellm-host=*|--localai-host=*|--qdrant-host=*|--reverse-proxy-provider=*\
-            |--local-ai|--no-local-ai|--backup-dir=*|--smtp|--no-smtp|--smtp-*)
+            |--local-ai|--no-local-ai|--memory|--no-memory|--backup-dir=*|--smtp|--no-smtp|--smtp-*)
                 round_flags="${round_flags:+$round_flags,}${arg%%=*}"
                 round_decided="${round_decided:+$round_decided, }${arg%%=*}" ;;
             -*) round_flags="${round_flags:+$round_flags,}${arg%%=*}" ;;
@@ -84,7 +86,7 @@ cmd_setup() {
     local auth_provider="" oidc_issuer=""
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
-    local knowledge_map="" me="" me_account_url="" connect="" librechat="" ca_bundle=""
+    local knowledge_map="" memory="" me="" me_account_url="" connect="" librechat="" ca_bundle=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
     local force=0 non_interactive=0 env_only=0 approve_pairings=""
@@ -96,6 +98,7 @@ cmd_setup() {
     SETUP_TOPOLOGY_ARGS=()
     SETUP_LOCALAI_ARGS=()
     SETUP_KNOWLEDGE_MAP_ARGS=()
+    SETUP_MEMORY_ARGS=()
     SETUP_RAG_DOCLING_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
@@ -186,6 +189,8 @@ cmd_setup() {
             --knowledge-map) knowledge_map="true" ;;
             --ca-bundle=*) ca_bundle="${1#*=}" ;;
             --no-knowledge-map) knowledge_map="false" ;;
+            --memory) memory="true" ;;
+            --no-memory) memory="false" ;;
             --me) me="true" ;;
             --no-me) me="false" ;;
             --me-account-url=*) me_account_url="${1#*=}" ;;
@@ -696,7 +701,7 @@ cmd_setup() {
             local voice_default="2"
             [ "${VOICE_STICKY:-}" = "true" ] && voice_default="1"
             printf '\n%sInstall Voice (speech-to-text and text-to-speech)%s\n' "$CYAN" "$NC" >&2
-            printf '  1) Yes  — run local STT and TTS engines, wired into LibreChat and LiteLLM\n' >&2
+            printf '  1) Yes  — run local STT and TTS engines for LiteLLM, the workplace and LibreChat\n' >&2
             printf '  2) No   — skip the voice engines (default)\n' >&2
             local voice_choice
             voice_choice="$(prompt_with_default "  Choose" "$voice_default")"
@@ -835,6 +840,7 @@ cmd_setup() {
     [ -n "$smtp_from_name" ] && SETUP_SMTP_ARGS+=(--smtp-from-name="$smtp_from_name")
     SETUP_SMTP_PASSWORD="$smtp_password"
     [ -n "$localai_runtime" ] && SETUP_LOCALAI_ARGS+=(--localai-runtime="$localai_runtime")
+    [ -n "$memory" ] && SETUP_MEMORY_ARGS+=(--enable-memory="$memory")
     [ -n "$knowledge_map" ] && SETUP_KNOWLEDGE_MAP_ARGS+=(--enable-knowledge-map="$knowledge_map")
     [ -n "$me" ] && SETUP_ME_ARGS+=(--enable-me="$me")
     [ -n "$me_account_url" ] && SETUP_ME_ARGS+=(--me-account-url="$me_account_url")
@@ -1552,6 +1558,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_KNOWLEDGE_MAP_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_KNOWLEDGE_MAP_ARGS[@]+"${SETUP_KNOWLEDGE_MAP_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_MEMORY_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_MEMORY_ARGS[@]+"${SETUP_MEMORY_ARGS[@]}"})
     fi
     if [ "${#SETUP_RAG_DOCLING_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_RAG_DOCLING_ARGS[@]+"${SETUP_RAG_DOCLING_ARGS[@]}"})

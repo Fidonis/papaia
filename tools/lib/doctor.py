@@ -3189,8 +3189,12 @@ def check_startgate(ctx: Context) -> CheckResult:
     name = "startgate"
     if not ctx.configured:
         return _not_set_up(name)
-    if LIFECYCLE_PROFILE not in ctx.active_profiles:
-        return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    # In a distributed installation the service may run on another node; a restore that has
+    # not set it back shows on the controller all the same.
+    here = LIFECYCLE_PROFILE in ctx.active_profiles
+    off = CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    if not here and LIFECYCLE_PROFILE not in ctx.installation_profiles:
+        return off
     if (ctx.config_dir / startgate.REWIND_PLAN_FILE).exists():
         return CheckResult(
             name, FAIL,
@@ -3198,6 +3202,8 @@ def check_startgate(ctx: Context) -> CheckResult:
             "point is not applied again. Run 'papaia-ctl stop', then 'papaia-ctl start'",
             {"status": "rewind_pending"},
         )  # fmt: skip
+    if not here:
+        return off
     found = _lifecycle_container(ctx)
     if found is None:
         return CheckResult(name, SKIP, "papaia-lifecycle does not run on this host")
@@ -3601,6 +3607,11 @@ def _off_the_probe_network(
     return verdict, f"{origin} not probed: {why}; {state}", why
 
 
+# A core entry behind a TLS bridge names the bridge, which answers only while it runs: the
+# health that counts is the one of the server behind it.
+BRIDGED_SERVERS = {"manager-tls": "papaia-manager"}
+
+
 def _without_kit_endpoints(
     ctx: Context, provider: str, probe: module_health.Probe
 ) -> tuple[str, str] | None:
@@ -3618,6 +3629,9 @@ def _without_kit_endpoints(
     container = _core_service_container(ctx, probe.origin)
     if container is None:
         return None
+    behind = BRIDGED_SERVERS.get(container.service)
+    if behind is not None:
+        container = _core_service_container(ctx, f"http://{behind}") or container
     verdict, state = _container_verdict(container)
     return verdict, f"{probe.origin} serves no kit health endpoint; {state}"
 
@@ -4281,7 +4295,7 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     except erasure_journal.ErasureJournalError as exc:
         writers = []
         findings.append(erasure_journal.Finding("add-ons", WARN, str(exc)))
-    for module in writers:
+    for module in [*writers, *erasure_journal.core_modules(ctx.config_dir)]:
         problem = erasure_journal.missing_journal(folder, module)
         if problem:
             findings.append(erasure_journal.Finding(f"{module}.jsonl", FAIL, problem))
@@ -4304,6 +4318,8 @@ def _journal_mounts(
     """The bind mounts of every container of the core and the add-ons, from one
     `docker inspect`, judged by `erasure_journal.inspect_mounts`."""
     roles: dict[str, tuple[str, str | None]] = {}
+    core_owned = {service: name for name, services in erasure_journal.core_modules(
+        ctx.config_dir).items() for service in services}
     for module in report.core:
         for container in module.containers:
             if container.name:
@@ -4311,7 +4327,8 @@ def _journal_mounts(
                     "lifecycle" if container.service == erasure_journal.LIFECYCLE_SERVICE
                     else "core"
                 )
-                roles[container.name] = (role, None)
+                own = core_owned.get(container.service)
+                roles[container.name] = (role, own and f"{own}.jsonl")
     projects = {a.project: a.name for a in module_health.active_addons(
         ctx.config_dir, ctx.repo_root)}
     for module in report.addons:
@@ -4714,7 +4731,9 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     are the active add-ons and the core modules of a profile that is on (the workplace,
     judged by the class its settings make a request name, a setting off the scale is a
     `fail`); `warn` for a module need above the class of its route, an alias a module needs
-    without a route and a need without a declared class (module, alias, both classes)."""
+    without a route and a need without a declared class (module, alias, both classes). A
+    route below a module's optional need (model_gateway.OPTIONAL_EMBEDDING_NEEDS) is named
+    without a warning."""
     from . import model_routes
 
     name = "model_gateway_classes"
@@ -4773,14 +4792,21 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
             invalid.append(f"{module}: {exc}")
             continue
         needs.append((module, aliases, classes))
+    idle: list[dict[str, str]] = []
     for module, aliases, classes in needs:
         found_above, found_missing, found_undeclared = model_routes.above_route(
             classes, aliases, routes
         )
+        # A route below an optional need is named and is no fault: the module does without it.
+        optional = model_gateway.optional_alias(module)
+        idle += [{"module": module, **i} for i in found_above if i["alias"] == optional]
+        found_above = [i for i in found_above if i["alias"] != optional]
         above += [{"module": module, **item} for item in found_above]
         missing += [{"module": module, "alias": alias} for alias in found_missing]
         undeclared += [{"module": module, "alias": alias} for alias in found_undeclared]
     details.update(above_route=above, without_route=missing, undeclared=undeclared)
+    if idle:
+        details["optional_below_route"] = idle
     if invalid:
         details["invalid"] = invalid
         return CheckResult(name, FAIL, "; ".join(invalid), details)
@@ -4818,10 +4844,13 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     notes += further
     if notes:
         return CheckResult(name, WARN, "; ".join(notes), details)
-    return CheckResult(
-        name, PASS,
-        f"{len(routes)} model route(s) with a data class; the route file matches", details,
-    )
+    summary = f"{len(routes)} model route(s) with a data class; the route file matches"
+    for i in idle:
+        summary += (
+            f"; {i['module']} sends nothing to {i['alias']}, whose route takes "
+            f"{i['route_class']}, and searches files by words"
+        )
+    return CheckResult(name, PASS, summary, details)
 
 
 def check_model_gateway_classes(ctx: Context) -> CheckResult:

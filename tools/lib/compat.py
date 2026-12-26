@@ -29,7 +29,9 @@ From generation 7 on, a manifest key of a generation is never silently
 ignored by an older core: `manifest_generation_features` lists the keys a
 manifest uses, and a core whose window ends below one of them reports the
 addon INCOMPATIBLE with the missing generation named, whatever
-`requires.addon_api` lists.
+`requires.addon_api` lists. The exception is `work.presets` (generation 31):
+an add-on runs the same without it, so a core below 31 ignores it and the
+add-on stays installable there.
 """
 
 from __future__ import annotations
@@ -171,6 +173,12 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " declaring one declares this generation; `addon install` and `addon upgrade` show its"
         " source and names and register them only once the operator confirmed them"
         " (`--accept-names`), and it starts only unchanged (docs/addon-names.md)"
+    ),
+    31: (
+        "`work.presets`: presets for the workplace, one file each, which the core checks at"
+        " `addon install` and `addon upgrade` and renders into `platform/presets.json`; a"
+        " core below 31 ignores the block, so an add-on does not require 31 for it"
+        " (docs/architecture.md)"
     ),
 }
 
@@ -337,6 +345,9 @@ NEVER_ATTACHABLE = frozenset(
         "papaia-audit-schema",
         "papaia-docker-gate",
         "prefs-db",
+        # The memory of persons and the step holding its owner login (ADR 0052).
+        "papaia-memory-db",
+        "papaia-memory-schema",
         # The workplace's database: papaia-work-bff alone uses it.
         "work-db",
         # The registry's database and the container holding its owner login (ADR 0021).

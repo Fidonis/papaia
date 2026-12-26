@@ -3,10 +3,10 @@
 Kit 0.4.0 adds `widgets` (entries) and `data_class_declared` (operations and events) to
 `papaia.platform-services/1`, and a reader of an older kit refuses the whole catalog when it
 meets a field it does not know. Widgets are written, except while a profile is on whose
-pinned server is such a reader (catalog.NO_WIDGETS_PROFILES, test_catalog_widgets.py), and a
-catalog without a declared widget does not change. `data_class_declared` is written for what
-an operator's ceiling lowered, except while such a profile or add-on
-(catalog.OLD_READER_ADDONS) is installed. The lowered class applies either way.
+pinned server is such a reader (catalog.NO_WIDGETS_PROFILES, test_catalog_widgets.py) or an
+active add-on is one (catalog.OLD_READER_ADDONS), and a catalog without a declared widget
+does not change. `data_class_declared` is written for what an operator's ceiling lowered,
+except while such a profile or add-on is installed. The lowered class applies either way.
 """
 
 from __future__ import annotations
@@ -129,3 +129,76 @@ def test_the_check_before_an_addon_install_sees_the_new_reader(tmp_path):
     entry = _lowered(config_dir, deployed=about_to_be_saved)
 
     assert set(_marks(entry).values()) == {None}
+    assert "widgets" not in entry
+
+
+def _rendered(config_dir: Path) -> dict:
+    assert catalog.render(config_dir, REPO, now=NOW) is True
+    (entry,) = [e for e in _services(config_dir)["services"] if e["id"] == "probe.echo"]
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "shown"),
+    [
+        ("papaia-assist", "0.1.0", False),
+        ("papaia-data", "0.1.0", False),
+        ("papaia-studio", "0.2.0", False),
+        ("papaia-studio", "0.3.0", True),
+        ("papaia-flow", "0.1.0", False),
+        ("papaia-flow", "0.2.0", True),
+        ("papaia-flow", "main", False),
+        ("some-addon", "0.1.0", True),
+    ],
+)
+def test_an_installed_addon_with_an_old_reader_holds_the_widgets_back(
+    tmp_path, caplog, name, version, shown
+):
+    plain = _rendered(_with_widgets(tmp_path / "plain", None))
+    config_dir = _with_widgets(tmp_path / "widgets", [WIDGET])
+    _install(tmp_path, config_dir, name, version)
+
+    entry = _rendered(config_dir)
+
+    if shown:
+        assert [widget["id"] for widget in entry["widgets"]] == ["latest"]
+        assert "widgets left out" not in caplog.text
+    else:
+        assert entry == plain  # the same content, and so the same hash, as without a widget
+        assert (
+            f"widgets left out of the catalog (probe.echo): add-on {name} {version} refuses"
+            in caplog.text
+        )
+
+
+def test_an_old_reader_that_is_not_active_takes_no_widget_away(tmp_path):
+    config_dir = _with_widgets(tmp_path, [WIDGET])
+    _install(tmp_path, config_dir, "papaia-data", "0.1.0")
+    assert "widgets" not in _rendered(config_dir)
+    deployed = deployment.load(config_dir)
+    for addon in deployed["addons"]:
+        if addon["name"] == "papaia-data":
+            addon["active"] = False
+    deployment.save(config_dir, deployed)
+
+    assert "widgets" in _rendered(config_dir)
+
+
+def test_every_old_reader_is_named_once(tmp_path, caplog):
+    config_dir = _with_widgets(tmp_path, [WIDGET])
+    env = config_dir / ".env"
+    env.write_text(
+        env.read_text(encoding="utf-8").replace(
+            "COMPOSE_PROFILES=", "COMPOSE_PROFILES=knowledge-map"
+        ),
+        encoding="utf-8",
+    )
+    _install(tmp_path, config_dir, "papaia-data", "0.1.0")
+
+    assert "widgets" not in _rendered(config_dir)
+
+    assert (
+        "widgets left out of the catalog (probe.echo): papaia-knowledge-map 0.3.1 "
+        "(profile knowledge-map), add-on papaia-data 0.1.0 refuses" in caplog.text
+    )
+    assert caplog.text.count("widgets left out of the catalog") == 1

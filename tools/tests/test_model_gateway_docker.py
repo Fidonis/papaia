@@ -27,7 +27,11 @@ Then:
   `routing_field_refused` before the stand-in model, while a key with router settings of
   its own, which LiteLLM adds to the request itself, is served;
 * revoking the key writes `key_revoke` into the erasure journal `model-gateway`, and
-  the key stops working.
+  the key stops working;
+* with the profiles work and voice and without LibreChat, the workplace key has a
+  recording transcribed and a text turned into speech by stand-ins of the two engines; a
+  request above the class of a voice route is refused before the engine, and neither the
+  audio nor the text is found in the gateway's database and log.
 
 Needs Docker; skipped without it. The Compose project and the address range can be set
 with PAPAIA_MODEL_GATEWAY_TEST_PROJECT and PAPAIA_MODEL_GATEWAY_TEST_SUBNET so the test
@@ -50,6 +54,7 @@ import yaml
 
 from lib import common, envtree, halt, model_gateway, render_core, resolve
 from lib import secrets as core_secrets
+from tests.test_render_core import _install_voice_module
 
 REPO = Path(__file__).resolve().parents[2]
 LITELLM_COMPOSE = REPO / "src" / "ai" / "litellm" / "docker-compose.yml"
@@ -104,6 +109,32 @@ _LOCALAI = (
     "http.server.ThreadingHTTPServer(('',8080),H).serve_forever()\n"
 )
 
+# Stands in for speaches (port 8000) and chatterbox (port 8004): transcribes every upload
+# to a fixed text and answers every speech request with fixed bytes, both built from the
+# SPOKEN_MARKER of the test, and records every request like the stand-in above.
+_SPEECH = (
+    "import http.server,json,os,threading\n"
+    "M=os.environ['SPOKEN_MARKER']\n"
+    "class H(http.server.BaseHTTPRequestHandler):\n"
+    "    def do_POST(self):\n"
+    "        raw=self.rfile.read(int(self.headers.get('Content-Length','0')))\n"
+    "        with open('/tmp/recording.jsonl','a') as f:\n"
+    "            f.write(json.dumps({'path':self.path,\n"
+    "                'body':raw.decode('utf-8','replace')})+'\\n')\n"
+    "        if self.path.endswith('/audio/speech'):\n"
+    "            kind,body='audio/mpeg',('SPOKEN-'+M).encode()\n"
+    "        else:\n"
+    "            kind,body='application/json',json.dumps({'text':'HEARD-'+M}).encode()\n"
+    "        self.send_response(200);self.send_header('Content-Type',kind)\n"
+    "        self.send_header('Content-Length',str(len(body)));self.end_headers()\n"
+    "        self.wfile.write(body)\n"
+    "    def log_message(self,*a):pass\n"
+    "for port in (8000,8004):\n"
+    "    s=http.server.ThreadingHTTPServer(('',port),H)\n"
+    "    threading.Thread(target=s.serve_forever,daemon=True).start()\n"
+    "threading.Event().wait()\n"
+)
+
 # Runs inside the LiteLLM container as a module would call it: the module key comes in on
 # stdin with the request; prints {"status", "body"}.
 _MODULE_CALL = (
@@ -111,6 +142,14 @@ _MODULE_CALL = (
     "r=json.load(sys.stdin)\n"
     "data=None if r['body'] is None else json.dumps(r['body']).encode()\n"
     "h={'Authorization':'Bearer '+r['key'],'Content-Type':'application/json'}\n"
+    "if r.get('upload') is not None:\n"
+    "  b='papaia-test-boundary'\n"
+    "  h['Content-Type']='multipart/form-data; boundary='+b\n"
+    "  data=''.join('--%s\\r\\nContent-Disposition: form-data; name=\"%s\"\\r\\n\\r\\n%s\\r\\n'\n"
+    "    %(b,k,v) for k,v in r['body'].items()).encode()\n"
+    "  data+=('--%s\\r\\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.webm\"'\n"
+    "    '\\r\\nContent-Type: audio/webm\\r\\n\\r\\n%s\\r\\n--%s--\\r\\n'\n"
+    "    %(b,r['upload'],b)).encode()\n"
     "h.update(r.get('headers') or {})\n"
     "q=urllib.request.Request('http://127.0.0.1:4000'+r['path'],data=data,method=r['method'],\n"
     "  headers=h)\n"
@@ -143,9 +182,9 @@ def _install_localai(repo_root: Path) -> None:
 
 
 def _set_up_with_local_ai(repo_root: Path, config_dir: Path, backup: Path,
-                          further: tuple[dict, ...] = ()) -> None:
-    """`papaia-ctl setup --local-ai` as far as the gateway is concerned, then the render;
-    `further` are models of the operator's overlay."""
+                          *profiles: str, further: tuple[dict, ...] = ()) -> None:
+    """`papaia-ctl setup --local-ai` as far as the gateway is concerned, with the further
+    `profiles`, then the render; `further` are models of the operator's overlay."""
     envtree.init(config_dir, repo_root, env_name="papaia")
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     tree = core_secrets.generate_missing_secrets(tree, envtree.load_seed_tree(repo_root))
@@ -165,7 +204,7 @@ def _set_up_with_local_ai(repo_root: Path, config_dir: Path, backup: Path,
     root["COMPOSE_PROJECT_NAME"] = PROJECT
     # papaia-embed onto the same stand-in, so the class guard is seen on /v1/embeddings.
     root["PAPAIA_DEFAULT_EMBED_MODEL"] = model_gateway.CPU_DEFAULT
-    root["COMPOSE_PROFILES"] = root["COMPOSE_PROFILES"] + ",lifecycle"
+    root["COMPOSE_PROFILES"] = ",".join([root["COMPOSE_PROFILES"], "lifecycle", *profiles])
     root["PAPAIA_BACKUP_DIR"] = str(backup)
     envtree.persist_tree(tree, config_dir, repo_root)
     if further:
@@ -201,7 +240,9 @@ def _mounts(real: dict, config_dir: Path, *targets: str) -> list[dict]:
     return found
 
 
-def _compose_file(tmp_path: Path, config_dir: Path, master_key: str, local_key: str) -> Path:
+def _compose_file(
+    tmp_path: Path, config_dir: Path, master_key: str, local_key: str, *, speech: bool = False
+) -> Path:
     real = yaml.safe_load(LITELLM_COMPOSE.read_text(encoding="utf-8"))["services"]
     environment = {
         k: v for k, v in real["litellm"]["environment"].items() if k != "SSL_CERT_FILE"
@@ -256,6 +297,16 @@ def _compose_file(tmp_path: Path, config_dir: Path, master_key: str, local_key: 
         },
         "volumes": {"litellm-postgresql": {"name": f"{PROJECT}-litellm-postgresql"}},
     }
+    if speech:
+        environment["VOICE_API_KEY"] = "test-voice-key"
+        (tmp_path / "speech.py").write_text(_SPEECH, encoding="utf-8")
+        doc["services"]["speech"] = {
+            "image": doc["services"]["localai"]["image"],
+            "environment": {"SPOKEN_MARKER": MARKER},
+            "volumes": [f"{tmp_path / 'speech.py'}:/speech.py:ro"],
+            "command": ["python", "-I", "/speech.py"],
+            "networks": {"default": {"aliases": ["speaches", "chatterbox"]}},
+        }
     path = tmp_path / "compose.yml"
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     return path
@@ -263,17 +314,28 @@ def _compose_file(tmp_path: Path, config_dir: Path, master_key: str, local_key: 
 
 @pytest.fixture
 def gateway(request, tmp_path, repo_root, config_dir):
+    """The gateway of an installation with the local engines. Parametrized with True also
+    with the profiles work and voice, and without LibreChat; parametrized with a tuple of
+    entries, with these models of the operator's overlay."""
+    param = getattr(request, "param", ())
+    speech = param is True
     backup = tmp_path / "backup"
     backup.mkdir()
     _install_localai(repo_root)
-    _set_up_with_local_ai(repo_root, config_dir, backup, getattr(request, "param", ()))
+    if speech:
+        _install_voice_module(repo_root)
+    _set_up_with_local_ai(
+        repo_root, config_dir, backup, *(("work", "voice") if speech else ()),
+        further=() if speech else param,
+    )
     (config_dir / "addons" / MODULE).mkdir(parents=True)
     (config_dir / "addons" / MODULE / ".env").write_text("PROBE=1\n", encoding="utf-8")
     master = "sk-" + secrets.token_hex(16)
-    compose = _compose_file(tmp_path, config_dir, master, secrets.token_hex(16))
+    compose = _compose_file(tmp_path, config_dir, master, secrets.token_hex(16), speech=speech)
     base = ["docker", "compose", "-p", PROJECT, "-f", str(compose)]
     try:
-        _run(*base, "up", "-d", "--wait", "litellm-db", "localai")
+        _run(*base, "up", "-d", "--wait", "litellm-db", "localai",
+             *(("speech",) if speech else ()))
         _run(*base, "up", "-d", "litellm")
         yield {"config_dir": config_dir, "repo_root": repo_root, "backup": backup,
                "compose": base, "master": master}
@@ -292,9 +354,9 @@ def _container(service: str) -> str:
 
 
 def _call(key: str, method: str, path: str, body: object = None,
-          headers: dict | None = None) -> dict:
+          headers: dict | None = None, upload: str | None = None) -> dict:
     request = json.dumps({"key": key, "method": method, "path": path, "body": body,
-                          "headers": headers or {}})
+                          "headers": headers or {}, "upload": upload})
     result = _run("docker", "exec", "-i", _container("litellm"), "python", "-I", "-c",
                   _MODULE_CALL, stdin=request)
     return json.loads(result.stdout.strip().splitlines()[-1])
@@ -305,8 +367,8 @@ def _as_module(key: str, method: str, path: str, body: object = None) -> tuple[i
     return doc["status"], doc["body"]
 
 
-def _recording() -> list[dict]:
-    result = _run("docker", "exec", _container("localai"), "cat", "/tmp/recording.jsonl",
+def _recording(service: str = "localai") -> list[dict]:
+    result = _run("docker", "exec", _container(service), "cat", "/tmp/recording.jsonl",
                   check=False)
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
@@ -605,7 +667,7 @@ def test_the_workplace_reaches_the_models_the_operator_names_and_no_other(gatewa
     status, body = _as_module(key, "GET", "/v1/models")
     assert status == 200, body
     assert sorted(m["id"] for m in json.loads(body)["data"]) == [
-        "papaia-big", "papaia-chat", "papaia-structured"
+        "papaia-big", "papaia-chat", "papaia-embed", "papaia-structured"
     ]
 
     def chat(model: str, data_class: str | None = None) -> dict:
@@ -683,3 +745,70 @@ def test_the_class_guard_refuses_a_request_that_names_its_own_routing(gateway):
     doc = _call(gateway["master"], "POST", "/v1/chat/completions",
                 {**chat, "fallbacks": ["papaia-structured"]})
     assert doc["status"] == 200, doc
+
+
+@pytest.mark.parametrize("gateway", [True], indirect=True, ids=["work-and-voice"])
+def test_the_workplace_dictates_and_has_an_answer_read_aloud(gateway):
+    """Fidonis/papaia#956 with the pinned image: without LibreChat, the key of the workplace
+    reaches the two speech routes while the profile voice is on."""
+    config_dir = gateway["config_dir"]
+    admin = model_gateway.connect(config_dir)
+    model_gateway.wait_ready(admin, timeout=240)
+    (config_dir / "infra" / "work").mkdir(parents=True, exist_ok=True)
+    env = config_dir / "infra" / "work" / ".env"
+    env.write_text("WORK_LITELLM_API_KEY=\n", encoding="utf-8")
+    assert model_gateway.sync(config_dir, REPO, admin)[1] == []
+    values = common.parse_env_file(env)
+    key = values["WORK_LITELLM_API_KEY"]
+    hear, say = values["WORK_VOICE_STT_MODEL"], values["WORK_VOICE_TTS_MODEL"]
+    recorded, typed = "AUDIO-" + MARKER, "TYPED-" + MARKER
+    voice = {"model": say, "input": typed, "voice": "Karlsson.wav", "response_format": "mp3"}
+    top = {"x-papaia-data-class": "professional_secret"}
+
+    def transcribe(headers: dict) -> dict:
+        return _call(key, "POST", "/v1/audio/transcriptions", {"model": hear}, headers,
+                     upload=recorded)
+
+    heard = transcribe(top)
+    assert heard["status"] == 200, heard
+    assert json.loads(heard["body"])["text"] == "HEARD-" + MARKER
+    spoken = _call(key, "POST", "/v1/audio/speech", voice, top)
+    assert (spoken["status"], spoken["body"]) == (200, "SPOKEN-" + MARKER), spoken
+    paths = [(r["path"], recorded in r["body"], typed in r["body"]) for r in _recording("speech")]
+    assert paths == [("/v1/audio/transcriptions", True, False),
+                     ("/v1/audio/speech", False, True)]
+
+    # Above the class of a route: refused at the gateway, nothing reaches the engine. The
+    # route file is written in place, because the test binds the single file.
+    route_file = config_dir / "ai/litellm/model-routes.json"
+    doc = json.loads(route_file.read_text("utf-8"))
+    doc["routes"][hear] = doc["routes"][say] = "internal"
+    route_file.write_text(json.dumps(doc), encoding="utf-8")
+    deadline = time.monotonic() + 30
+    while True:
+        refused = transcribe(top)
+        if refused["status"] == 403 or time.monotonic() > deadline:
+            break
+        time.sleep(1)
+    before = _recording("speech")
+    for refused in (transcribe(top), _call(key, "POST", "/v1/audio/speech", voice, top)):
+        assert refused["status"] == 403, refused
+        assert refused["headers"]["x-papaia-error-code"] == "class_exceeded"
+    assert _recording("speech") == before, "a refused request reached an engine"
+
+    # The gateway writes its spend rows in batches: wait for those of the answered calls,
+    # so the dump below holds them.
+    deadline = time.monotonic() + 120
+    while True:
+        counted = _psql('select count(*) from "LiteLLM_SpendLogs" '
+                        "where model_group in ('voice-stt', 'voice-tts')")
+        if int(counted) >= 2 or time.monotonic() > deadline:
+            break
+        time.sleep(3)
+    assert int(counted) >= 2, counted
+    logs = _run("docker", "logs", _container("litellm"))
+    dump = _run("docker", "exec", _container("litellm-db"), "pg_dump", "-U", "llmproxy",
+                "-d", "litellm", "--column-inserts").stdout
+    for text in (recorded, typed, "HEARD-" + MARKER, "SPOKEN-" + MARKER):
+        assert text not in logs.stdout + logs.stderr, text
+        assert text not in dump, text

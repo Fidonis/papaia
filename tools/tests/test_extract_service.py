@@ -171,10 +171,20 @@ def archive(members: dict[str, bytes]) -> bytes:
 # ── the text of a file ───────────────────────────────────────────────────────
 
 
+def xhtml(*pages: str, title: str = "", after: str = "") -> str:
+    """The XHTML of Tika for a PDF with these pages, and what it puts after the last one."""
+    body = "".join(f'<div class="page">{page}</div>\n' for page in pages) + after
+    return ('<html xmlns="http://www.w3.org/1999/xhtml">\n<head>\n'
+            f'<meta name="dc:title" content="{title}" />\n<title>{title}</title>\n</head>\n'
+            f"<body>{body}</body></html>")
+
+
 def test_a_pdf_is_looked_at_and_then_read_with_ocr(service, tika):
     tika.probe = pdf_pages(2, ocr=1)
     tika.full = {"Content-Type": PDF, "dc:title": "(anonymous)", "pdf:ocr-page-count": "1",
-                 "tk:content": "(anonymous)\n\n\nJahresbericht\nÄnderungen an der Schließanlage\n"}
+                 "tk:content": xhtml('<div class="ocr" />\n<p>Jahresbericht\n</p>\n',
+                                     "<p>Änderungen an der Schließanlage &amp; mehr\n</p>\n",
+                                     title="(anonymous)")}
 
     status, body, headers = service.post(b"%PDF")
 
@@ -182,13 +192,76 @@ def test_a_pdf_is_looked_at_and_then_read_with_ocr(service, tika):
     assert body == {
         "media_type": PDF,
         "format": "plain",
-        "text": "Jahresbericht\nÄnderungen an der Schließanlage",
+        "text": "Jahresbericht\n\n\nÄnderungen an der Schließanlage & mehr",
         "pages": 2,
+        "page_offsets": [0, 16, 54],
         "ocr_pages": 1,
         "truncated": False,
     }
     assert headers["Cache-Control"] == "no-store"
-    assert tika.calls == [("workplace-probe", "ignore"), ("workplace", "text")]
+    assert tika.calls == [("workplace-probe", "ignore"), ("workplace", "xml")]
+
+
+def test_page_offsets_enclose_each_page_of_a_pdf(service, tika):
+    tika.probe = pdf_pages(3, ocr=1)
+    # As Tika writes an outline, an attached file and the values of a form.
+    after = ('<ul>\t<li>Gliederung</li>\n</ul>\n'
+             '<div source="attachment" class="embedded" id="a.txt" />\n<p>Anhang</p>\n\n'
+             '<div class="acroform"><ol>\t<li>Feld: Wert</li>\n</ol>\n</div>\n')
+    tika.full = {"Content-Type": PDF, "tk:content": xhtml(
+        "<p>Eins\n</p>\n", '<div class="ocr" />\n\n<p />\n', "<div><p>Drei</p></div>\n",
+        after=after)}
+
+    _, body, _ = service.post(b"%PDF")
+
+    text, offsets = body["text"], body["page_offsets"]
+    assert len(offsets) == 4 and offsets == sorted(offsets) and offsets[0] == 0
+    assert [text[a:b].strip() for a, b in zip(offsets, offsets[1:], strict=False)] == [
+        "Eins", "", "Drei"]
+    rest = text[offsets[-1]:]
+    assert "Gliederung" in rest and "Anhang" in rest and "Feld: Wert" in rest
+
+
+def test_the_pages_of_an_attached_pdf_are_no_pages_of_the_document(service, tika):
+    tika.probe = pdf_pages(2)
+    # As Tika writes a PDF with a PDF attached to it: the pages of the attachment are
+    # divided like those of the document and stand beside them.
+    after = ('<div source="attachment" class="embedded" id="b.pdf" />\n'
+             '<div class="page"><p>Anhang eins</p></div>\n\n'
+             '<div class="page"><p>Anhang zwei</p></div>\n')
+    tika.full = {"Content-Type": PDF, "tk:content": xhtml(
+        "<p>Eins\n</p>\n", "<p>Zwei\n</p>\n", after=after)}
+
+    _, body, _ = service.post(b"%PDF")
+
+    text, offsets = body["text"], body["page_offsets"]
+    assert [text[a:b].strip() for a, b in zip(offsets, offsets[1:], strict=False)] == [
+        "Eins", "Zwei"]
+    assert "Anhang zwei" in text[offsets[-1]:]
+
+
+@pytest.mark.parametrize("content", [
+    xhtml("<p>Eins</p>"),  # one page marked, the file has two
+    "Eins\nZwei",  # no XHTML at all
+])
+def test_pages_the_engine_does_not_mark_give_no_page_offsets(service, tika, content):
+    tika.probe = pdf_pages(2)
+    tika.full = {"Content-Type": PDF, "tk:content": content}
+
+    status, body, _ = service.post(b"%PDF")
+
+    assert (status, body["page_offsets"]) == (200, None)
+    assert body["text"].startswith("Eins") and "<" not in body["text"]
+
+
+def test_page_offsets_stay_within_a_cut_text(service, tika, monkeypatch):
+    monkeypatch.setattr(ex, "MAX_CHARS", 6)
+    tika.probe = pdf_pages(2)
+    tika.full = {"Content-Type": PDF, "tk:content": xhtml("<p>abcdefgh</p>", "<p>ij</p>")}
+
+    _, body, _ = service.post(b"%PDF")
+
+    assert (body["text"], body["page_offsets"], body["truncated"]) == ("abcdef", [0, 6, 6], True)
 
 
 def test_an_office_file_is_answered_as_markdown(service, tika):
@@ -199,6 +272,7 @@ def test_an_office_file_is_answered_as_markdown(service, tika):
 
     assert (status, body["format"], body["text"]) == (200, "markdown", "# Titel\n\n|a|b|")
     assert body["pages"] is None and body["ocr_pages"] == 0
+    assert body["page_offsets"] is None
     assert tika.calls[-1] == ("workplace", "md")
 
 

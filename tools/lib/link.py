@@ -124,6 +124,8 @@ EDGES: tuple[Edge, ...] = (
     ),
     Edge("knowledge-map", "litellm", "litellm", 4000, "routing embeddings"),
     Edge("knowledge-map", "keycloak", "keycloak", 8443, "JWKS fetch", required=False),
+    Edge("memory", "keycloak", "keycloak", 8443, "JWKS fetch"),
+    Edge("litellm", "memory", "papaia-memory", 8080, "memory of the person", required=False),
     Edge("keycloak", "smtp", "smtp-relay", 587, "password reset mail", required=False),
     Edge("me", "smtp", "smtp-relay", 587, "test message by mail", required=False),
     Edge("manager", "keycloak", "keycloak", 8443, "Users & Roles"),
@@ -134,7 +136,8 @@ EDGES: tuple[Edge, ...] = (
 # container (LibreChat fetches the issuer's discovery document). Where the proxy runs on
 # another node, the gateway carries the public auth host name as well and passes the TCP
 # stream to the proxy's port 443 there: the real certificate, no split DNS.
-PUBLIC_AUTH_CALLERS = ("librechat", "localai", "rag", "manager", "litellm", "knowledge-map")
+PUBLIC_AUTH_CALLERS = ("librechat", "localai", "rag", "manager", "litellm", "knowledge-map",
+                       "memory")
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,77 @@
+"""What counts as the text of an entry: one line that a person sees in full. A character a
+page does not show but a model reads would let somebody hide an instruction in a sentence
+that a second person approves."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+# Joiners and variation selectors belong to many emoji and change only how they look.
+_DROPPED = dict.fromkeys((0x200C, 0x200D, 0xFE0E, 0xFE0F))
+_REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
+# Shown as nothing, though their category does not say so.
+_BLANK = re.compile(
+    "[͏ᅟᅠ឴឵᠋-᠏⁥⠀ㅤ︀-️ﾠ"
+    "￰-￸\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
+# Brackets that name a source the way our own lines do: "(organisation, binding)". A line may
+# not hold one anywhere, nor start with the name of a team in brackets.
+_SOURCE = re.compile(
+    r"\(\s*(?:organi[sz]ation|person|company|unternehmen|firma)\s*[,)]|"
+    r"\(\s*team\b[^)]*,\s*(?:binding|verbindlich)|^\W*\(\s*team\b", re.IGNORECASE)
+# Opening marks by their category, but quotation marks.
+_QUOTES = "\u201a\u201e"
+# The person asks for it herself: her short message starts with the request. Anything else is
+# at most a proposal, so that no pasted text writes or deletes by itself.
+MAX_ASKED = 300
+_ASKED_RE = re.compile(
+    r"\s*(?:(?:hallo|hi|hey|moin|guten (?:morgen|tag|abend)|ach|übrigens|und|and|also|ok|okay|"
+    r"bitte|please|hello)\b[ ,.!]*){0,4}"
+    r"(?:(?:kannst|könntest|können|könnten) (?:du|sie) (?:dir|sich) (?:\w+ ){0,2}"
+    r"(?:merken|notieren)|(?:(?:could|can) you (?:please )?)?"
+    r"(?:merke? (?:dir|es dir)|merken sie sich|notiere? dir|notieren sie sich|"
+    r"speicher\w* (?:dir|bitte|das|dass)|vergiss|vergessen sie|"
+    r"remember|memorize|keep in mind|forget))\b", re.IGNORECASE)
+_FENCE_RE = re.compile(r"^(```|~~~).*?(^\1|\Z)", re.MULTILINE | re.DOTALL)
+
+
+def clean(text: str) -> str:
+    """The text as it is stored: composed, trimmed, without the marks of emoji."""
+    return unicodedata.normalize("NFC", text.translate(_DROPPED)).strip()
+
+
+def visible(text: str) -> bool:
+    return not _BLANK.search(text) and not any(
+        unicodedata.category(c) in _REFUSED_CATEGORIES for c in text)
+
+
+def acceptable(text: str) -> bool:
+    return visible(text) and not _SOURCE.search(_round(unicodedata.normalize("NFKC", text)))
+
+
+def _round(text: str) -> str:
+    """Every bracket of any form as a round one."""
+    kinds = {"Ps": "(", "Pe": ")"}
+    return "".join(c if c in _QUOTES else kinds.get(unicodedata.category(c), c) for c in text)
+
+
+def plain(text: str) -> str:
+    """One line for the block. Brackets of any width become round ones, so that no line
+    closes the block or looks like its marks."""
+    shown = "".join(c for c in text if c.isspace() or visible(c))
+    return _round(" ".join(shown.split()))
+
+
+def own_words(message: str) -> str:
+    """The message without what the person only shows: quoted lines (the chat puts excerpts
+    of a conversation in front like that) and blocks of code."""
+    text = _FENCE_RE.sub("", message)
+    # Only at line feeds, as the chat puts its marks: another separator inside a quoted line
+    # must not free the rest of it.
+    return "\n".join(x for x in text.split("\n")
+                     if x.strip() and not x.lstrip().startswith(">")).strip()
+
+
+def asks_to_keep(own: str) -> bool:
+    """Whether the person asks in her own words to keep or to forget something."""
+    return len(own) <= MAX_ASKED and bool(_ASKED_RE.match(own))
