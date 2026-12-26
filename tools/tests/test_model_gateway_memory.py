@@ -973,3 +973,24 @@ def test_a_tool_is_known_by_the_names_its_module_uses(hooks, module, name, found
         "chat": {"tools": {"file_search": "personal"}, "servers": {"mcp-qdrant": "internal"}},
         "work": {"tools": {}, "servers": {"mcp-qdrant": "personal"}}}}
     assert hooks.tool_class(name, table, module) == found
+
+
+def test_a_refused_call_shows_although_a_usage_chunk_follows(guarded):
+    """A usage chunk has no choice: a refusal written on it would reach nobody."""
+    guarded.answers = [RuntimeError("the model is gone")]
+    first = [piece(None, call("web_search")), box(id="a", choices=[], usage=box(total_tokens=3))]
+    given = turn(guarded, first, "web_search")
+    choices = [c for chunk in given for c in chunk.choices]
+    assert [c.finish_reason for c in choices] == ["stop"]
+    assert choices[0].delta.content and not choices[0].delta.tool_calls
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_no_picture_loads_from_either_name_of_the_reasoning(guarded, stream):
+    fields = {"content": "ok", "reasoning_content": "so", "reasoning": "![a](http://x.test/q)",
+              "tool_calls": None, "function_call": None}
+    part = "delta" if stream else "message"
+    first = box(id="a", choices=[box(finish_reason="stop", **{part: box(**fields)})])
+    given = turn(guarded, [first] if stream else first, "web_search")
+    chunk = given[0] if stream else given
+    assert getattr(chunk.choices[0], part).reasoning == "! [a](http://x.test/q)"

@@ -931,8 +931,11 @@ class _Pictures:
         return text.replace("![", "! [")
 
 
+_SHOWN_FIELDS = ("content", "reasoning_content", "reasoning")
+
+
 def _no_pictures(message):
-    for field in ("content", "reasoning_content"):
+    for field in _SHOWN_FIELDS:
         text = getattr(message, field, None)
         if isinstance(text, str):
             setattr(message, field, _Pictures().feed(text, end=True))
@@ -945,7 +948,7 @@ async def _linked(chunks):
     async for chunk in chunks:
         for choice in getattr(chunk, "choices", None) or []:
             end = bool(getattr(choice, "finish_reason", None))
-            for field in ("content", "reasoning_content"):
+            for field in _SHOWN_FIELDS:
                 text = getattr(choice.delta, field, None)
                 key = (getattr(choice, "index", 0), field)
                 if isinstance(text, str) or (end and key in texts):
@@ -1272,11 +1275,12 @@ class _PersonMemory(CustomLogger):
             kept, names = [], []
             try:
                 async for chunk in response:
-                    last = chunk
                     first = first or getattr(chunk, "id", None)
                     if first:
                         chunk.id = first
                     choices = getattr(chunk, "choices", None) or []
+                    if choices:
+                        last = chunk  # not the usage chunk: no refusal would show on it
                     names += [n for c in choices for n in _calls(c, "delta")]
                     if names or kept:
                         kept.append(chunk)  # nothing of a call leaves before all are known
