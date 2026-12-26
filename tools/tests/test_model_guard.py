@@ -531,6 +531,26 @@ def test_the_body_of_a_refused_key_or_route_is_not_read(gw, monkeypatch, kwargs,
     assert (status, document["error"]["code"]) == (403, code)
 
 
+@pytest.mark.parametrize(
+    "headers, repeated",
+    [
+        ({"content-encoding": "gzip"}, ()),
+        ({"content-encoding": "br"}, ()),
+        ({"content-encoding": "identity, gzip"}, ()),
+        ({}, (("content-encoding", "identity"), ("content-encoding", "gzip"))),
+    ],
+)
+@pytest.mark.parametrize("key, actor", [(FLOW, "module-flow"), (CHAT, "module-librechat")])
+def test_a_compressed_body_is_refused_for_every_key(gw, headers, repeated, key, actor):
+    """The gateway unpacks it after the check, so the check would see other bytes."""
+    answer = gw.ask(key=key, headers=headers, repeated=repeated)
+    _refused(gw, answer, 400, "invalid_request", None, alias=NO_ALIAS, actor=actor)
+
+
+def test_an_identity_encoding_passes(gw):
+    gw.passes(headers={"content-encoding": "Identity"})
+
+
 # ── transcriptions ─────────────────────────────────────────────────────────
 
 BOUNDARY = "papaia-test-boundary"

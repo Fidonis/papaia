@@ -18,6 +18,8 @@
 # /v1 form, see below):
 #   x-papaia-key-id          SHA-256 of the key in hex, set by the gateway itself
 #   content-type             carries the boundary of a multipart body
+#   content-encoding         as the client sent it: the gateway unpacks a compressed body
+#                            only after the check, so any but `identity` is refused
 #   x-papaia-data-class      as the client sent it
 #   x-papaia-correlation-id  as the client sent it
 #
@@ -361,6 +363,9 @@ class Guard:
                 self._refuse(403, "route_refused", key, headers)
             if (method, path) in LISTING_ROUTES and not body:
                 return
+            encoding = headers.get("content-encoding", "identity")
+            if not isinstance(encoding, str) or encoding.lower() != "identity":
+                self._refuse(400, "invalid_request", key, headers)
             # Read only for a key that may ask, and one body at a time: what reading one
             # takes beside its bytes is then held once.
             names, model, repeated = read_body(path, headers.get("content-type"), body)
