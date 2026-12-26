@@ -382,3 +382,18 @@ entries:
       `restore` now recreate the affected service once both run, and `papaia-ctl doctor
       addon_compat` names an add-on that is still outside such a network. Nothing has to be
       done.
+  - id: core.memory
+    kind: info
+    title: A memory of the platform for the company, teams and persons (core profile memory)
+    explanation: >
+      New and off until `papaia-ctl setup --memory` switches the profile on. The model
+      gateway then adds rules and facts of the company, of teams and of the person to a
+      request, as far as the data class of the route allows. Persons keep their entries in
+      Mein Bereich, holders of the new role memory-editor keep the shared ones in the
+      manager; both pages need the releases of papaia-me and papaia-manager this core pins.
+      Learning from conversations stays off until
+      `papaia-ctl settings set memory.learning on`. Settle the legal basis,
+      the information of the persons and the co-determination of a works council before
+      (docs/memory.md). A model route that names no size in model_info.papaia_context gets
+      at most 18,000 characters of it. A test installation that ran the profile before this
+      release needs a new memory database.
