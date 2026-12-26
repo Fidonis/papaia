@@ -467,11 +467,15 @@ else: neither by the caller of a request nor by the parameters of a model.
    `context_window_fallbacks`, `content_policy_fallbacks`, `context_window_fallback_dict`,
    `silent_model`, `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`,
    `custom_llm_provider`, `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name`,
-   `region_name`. Names are compared without case, a second spelling of `model` counts as well, as
-   does a model or one of these fields inside `extra_body`. The value does not matter. The guard reads
-   the names of the fields of the body as the caller sent it (`proxy_server_request.body`),
-   not the request LiteLLM has completed with the router settings of a key or team; a
-   judged call without that body is refused.
+   `region_name`, `watsonx_region_name`, `watsonx_region`, `azure`, `use_litellm_proxy`, `text_completion`,
+   `prompt_id`, `litellm_credential_name`, `backend`, `extra_headers`, `organization`,
+   `api_key`, `headers`, `provider_specific_header`. Names are compared without case, a second
+   spelling of `model` counts as well, as does a model or one of these fields inside
+   `extra_body`, and `model` or one of these fields in the query string. The value does not
+   matter. The guard reads the names of the fields of the body as the caller sent it
+   (`proxy_server_request.body` and `credential_fields`) and the query of the request
+   (`proxy_server_request.url`), not the request LiteLLM has completed with the router
+   settings of a key or team; a judged call without that body or URL is refused.
 2. The render refuses `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`,
    `context_window_fallback_dict` and `silent_model` in the `litellm_params` of a model, a
    `model` starting with `auto_router/` and `router_settings.default_litellm_params`, from

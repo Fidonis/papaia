@@ -730,8 +730,21 @@ def test_the_class_guard_refuses_a_request_that_names_its_own_routing(gateway):
             {"model_id": "papaia-structured"},
             {"Model": "papaia-structured"},
             {"extra_body": {"Model": "papaia-structured"}},
+            {"azure": True},
+            {"prompt_id": "a-stored-prompt"},
+            {"litellm_credential_name": "a-stored-credential"},
+            {"backend": "another-engine"},
+            {"api_key": "a-key-of-the-caller"},
+            {"headers": {"Host": "elsewhere"}},
+            {"extra_headers": {"Host": "elsewhere"}},
+            {"provider_specific_header": {"custom_llm_provider": "openai", "extra_headers": {}}},
         )
     ]
+    # The query of a request names neither the model nor a routing field.
+    refused += [(f"{path}?model=papaia-structured", chat)
+                for path in ("/v1/chat/completions", "/chat/completions")]
+    refused.append(("/v1/embeddings?model=papaia-structured",
+                    {"model": "papaia-embed", "input": "x"}))
     refused.append(("/v1/embeddings", {"model": "papaia-embed", "input": "x",
                                        "fallbacks": ["papaia-chat"]}))
     for caller in (key, with_settings):

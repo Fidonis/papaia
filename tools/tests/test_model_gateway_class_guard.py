@@ -141,7 +141,7 @@ class Gateway:
 
     def call(self, key: Key, alias="papaia-chat", headers: dict | None = None,
              call_type="acompletion", *, body: dict | None = None, added: dict | None = None,
-             snapshot: object = ...) -> dict:
+             snapshot: object = ..., query: str = "", sent_apart: tuple = ()) -> dict:
         """`body` are further fields of the caller's body, which LiteLLM holds in the request
         and in its snapshot; `added` are fields the gateway puts into the request itself;
         `snapshot` replaces the snapshot."""
@@ -150,7 +150,8 @@ class Gateway:
             "messages": [{"role": "user", "content": f"confidential note {MARKER}"}],
             "metadata": {"headers": dict(headers or {})},
             "proxy_server_request": {
-                "url": "http://litellm:4000/v1/chat/completions",
+                "url": "http://litellm:4000/v1/chat/completions" + query,
+                "credential_fields": sent_apart,
                 "method": "POST",
                 "headers": {"content-type": "application/json", **(headers or {})},
                 "body": {"model": alias, **(body or {})} if snapshot is ... else snapshot,
@@ -387,6 +388,7 @@ def test_the_class_is_never_taken_from_the_body(gw):
                      "papaia_data_class": "public"},
         "user": "public",
         "proxy_server_request": {
+            "url": "http://litellm:4000/v1/chat/completions",
             "headers": {},
             "body": {"model": "papaia-chat", "user": "public",
                      "metadata": {"papaia_data_class": "public"}},
@@ -879,6 +881,16 @@ def test_a_key_with_the_route_list_is_kept(config_dir, tmp_path):
         ("model_id", "another-model"),
         ("aws_region_name", "us-east-1"),
         ("region_name", "us-east-1"),
+        ("watsonx_region_name", "us-south"),
+        ("watsonx_region", "us-south"),
+        ("azure", True),
+        ("use_litellm_proxy", True),
+        ("text_completion", True),
+        ("prompt_id", "a-stored-prompt"),
+        ("litellm_credential_name", "a-stored-credential"),
+        ("backend", "another-engine"),
+        ("extra_headers", {"Host": "elsewhere"}),
+        ("organization", "another-account"),
     ],
 )
 def test_a_body_that_names_a_routing_field_is_refused(gw, field, value):
@@ -923,6 +935,42 @@ def test_fields_that_name_no_route_pass(gw, body):
     gw.call(_module_key(), body=body)
     assert len(gw.backend) == 1
     assert gw.rows() == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "?model=another-model",
+        "?Model=another-model",
+        "?mode%6C=another-model",
+        "?api-version=2025-01-01&model=another-model",
+        "?model=another-model&model=papaia-chat",
+        "?deployment_id=another-model",
+        "?x=?&model=another-model",
+        "?model=",
+    ],
+)
+def test_a_query_that_names_a_route_is_refused(gw, query):
+    """The model and the route of a request are not named in its address."""
+    with pytest.raises(gw.hooks.HTTPException) as caught:
+        gw.call(_module_key(), query=query, headers={
+            "x-papaia-data-class": "internal", "x-papaia-correlation-id": CORRELATION,
+        })
+    _assert_refusal(gw, caught.value, 400, "routing_field_refused", "internal", CORRELATION)
+
+
+def test_a_query_that_names_no_route_passes(gw):
+    gw.call(_module_key(), query="?api-version=2025-01-01")
+    assert gw.rows() == []
+
+
+@pytest.mark.parametrize("field", ["api_key", "headers", "provider_specific_header"])
+def test_a_field_left_out_of_the_body_snapshot_is_refused(gw, field):
+    with pytest.raises(gw.hooks.HTTPException) as caught:
+        gw.call(_module_key(), sent_apart=(field,), headers={
+            "x-papaia-data-class": "internal", "x-papaia-correlation-id": CORRELATION,
+        })
+    _assert_refusal(gw, caught.value, 400, "routing_field_refused", "internal", CORRELATION)
 
 
 def test_every_routing_field_has_a_case(hooks):

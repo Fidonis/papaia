@@ -31,8 +31,9 @@
 # invalid_data_class), and every module call while the route data is missing or does not
 # name the alias (503 route_class_unknown). The route is the one the configuration gives
 # the alias: a request whose body names a routing field (ROUTING_FIELDS: fallbacks, router
-# settings, another endpoint, provider or deployment) or the model a second time is
-# refused (400 routing_field_refused). The pinned LiteLLM hands the request headers to the hook as
+# settings, another endpoint, provider or deployment) or the model a second time, or whose
+# query string names the model or such a field, is refused (400 routing_field_refused).
+# The pinned LiteLLM hands the request headers to the hook as
 # data["proxy_server_request"]["headers"], a dict with lower-case names that it builds
 # from the HTTP request itself (fields of the body cannot set it), and the body as the
 # caller sent it as data["proxy_server_request"]["body"], taken before it adds the router
@@ -93,7 +94,7 @@ import sys
 import threading
 import time
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from litellm.integrations.custom_logger import CustomLogger
 
@@ -243,7 +244,20 @@ ROUTING_FIELDS = (
     "model_id",
     "aws_region_name",
     "region_name",
+    "watsonx_region_name",
+    "watsonx_region",
+    "azure",
+    "use_litellm_proxy",
+    "text_completion",
+    "prompt_id",
+    "litellm_credential_name",
+    "backend",
+    "extra_headers",
+    "organization",
 )
+# Fields of a caller's body the pinned LiteLLM leaves out of the snapshot of the body: a
+# credential and HTTP headers of the caller's own. It lists the ones the body named.
+SENT_APART_FIELDS = ("api_key", "headers", "provider_specific_header")
 # A body field whose entries a provider may add to what it sends.
 _NESTED_FIELDS = "extra_body"
 _CLASS_MAX = 32
@@ -357,7 +371,21 @@ def _routing_fields(request):
     router settings of a key or a team itself; without that snapshot the request counts as
     naming one."""
     body = request.get("body") if isinstance(request, dict) else None
-    return not isinstance(body, dict) or _names_route(body)
+    if not isinstance(body, dict) or _query_names_route(request.get("url")):
+        return True
+    return bool(request.get("credential_fields")) or _names_route(body)
+
+
+def _query_names_route(url):
+    """Whether the query of the request names the model or a routing field. The whole address
+    is split at every `?`, `&` and `#`, whatever stands before the path."""
+    if not isinstance(url, str):
+        return True
+    for part in re.split(r"[?&#]", url)[1:]:
+        name = unquote_plus(part.partition("=")[0]).casefold()
+        if name == "model" or name in ROUTING_FIELDS or name in SENT_APART_FIELDS:
+            return True
+    return False
 
 
 def _names_route(fields, nested=False):
@@ -366,10 +394,12 @@ def _names_route(fields, nested=False):
     routing field, and is an object."""
     for name, value in fields.items():
         folded = name.casefold() if isinstance(name, str) else ""
-        if folded in ROUTING_FIELDS or (folded == "model" and (nested or name != "model")):
+        if folded in ROUTING_FIELDS or folded in SENT_APART_FIELDS:
+            return True
+        if folded == "model" and (nested or name != "model"):
             return True
         if folded == _NESTED_FIELDS and value is not None:
-            if not isinstance(value, dict) or _names_route(value, nested=True):
+            if nested or not isinstance(value, dict) or _names_route(value, nested=True):
                 return True
     return False
 
