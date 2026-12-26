@@ -53,7 +53,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, direct_ports, egress, me_connect
+from . import common, direct_ports, egress, me_connect, rag_images
 
 PROFILE = "rag"
 NETWORK = "papaia-rag-net"
@@ -386,11 +386,18 @@ def override(config_dir: Path, *, connect: bool | None = None) -> dict | None:
         ingester["networks"]["papaia-net"] = {}
     from . import model_gateway  # it renders the routes this override reads
 
+    # The search server reranks only through a route its module key holds (ADR 0048
+    # decision 21); the render of the gateway has written the routes before this.
+    search_env = {}
     reranker = model_gateway.search_reranker(config_dir)
     if reranker:
-        # The search server reranks only through a route its module key holds (ADR 0048
-        # decision 21); the render of the gateway has written the routes before this.
-        services.setdefault(SEARCH, {})["environment"] = {"RERANK_MODEL": reranker}
+        search_env["RERANK_MODEL"] = reranker
+    # New personal collections record the model that makes their vectors, not the alias.
+    personal = model_gateway.personal_embedding_model(config_dir)
+    if personal != rag_images.PERSONAL_EMBEDDING_MODEL:
+        search_env["PERSONAL_EMBEDDING_MODEL"] = personal
+    if search_env:
+        services.setdefault(SEARCH, {})["environment"] = search_env
     if WORKPLACE_PROFILE in host:
         work_net = workplace_network(env)
         networks[work_net] = {"name": work_net, "internal": True}

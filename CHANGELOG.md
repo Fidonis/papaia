@@ -238,6 +238,18 @@ based on merged pull requests; this file mirrors the published releases.
   leaves the entry as before, and `doctor rag` says so. A manager release that writes the
   file is needed; the contract is in `docs/knowledge-map.md`
   ([#951](https://github.com/Fidonis/papaia/issues/951)).
+- **An erasure in the workplace survives a restore, from papaia-work 0.6.0 on.** With the
+  profiles `work` and `lifecycle` on one host, the workplace keeps an erasure journal at the
+  backup target. `restore`, `rollback` and `recover-snapshot` leave its replay due, and
+  `start` applies it to the database before the workplace comes up; a replay that fails, or a
+  journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
+  then runs as the account that owns the configuration directory (on Linux without root,
+  `sudo tools/papaia-ctl pki renew` hands its keys to that account once), with the volume
+  `work-erasure` for its own copy of the journal. A person erased while no journal was kept
+  is in none: erase that person again after restoring an older point. With an older pinned
+  version nothing changes, and `doctor erasure_journal` says that a restore can undo an
+  erasure there
+  ([#521](https://github.com/Fidonis/papaia/issues/521)).
 - **An inference host of your own in a distributed installation.** A host declared in
   `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
   node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
@@ -335,11 +347,25 @@ based on merged pull requests; this file mirrors the published releases.
   appearance a person chose in the frame of the console were never stored. It is a write pairing
   and is approved like any other; the bill of materials of a suite does not list it yet
   ([#933](https://github.com/Fidonis/papaia/issues/933)).
+- **New personal collections record the model that made their vectors.** They recorded the alias
+  `papaia-embed`; after a change of `PAPAIA_DEFAULT_EMBED_MODEL` to a model with the same vector
+  size, vectors of two models would have ended up in one collection unnoticed. The search server
+  now gets the name of the model behind the alias. Collections that record `papaia-embed` keep
+  it, and so does an installation that raised only the route of `papaia-embed` to `personal`.
+  A recorded model has to stay in the gateway. An overlay entry for `papaia-embed` with only
+  `model_info`, as the documentation of 1.15.0 showed, needs its `litellm_params`
+  ([#984](https://github.com/Fidonis/papaia/issues/984)).
 - **Input checks for role lists and model names.** `required_roles` of a knowledge map entry is
   a list of role names: one name written as text counts as that role, and the render reports
   every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
   cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
   reserves; an add-on with such a need does not start and holds no module key.
+- **The first `addon start` of an add-on with service accounts succeeds.** The key folder of
+  each declared account, which a service may mount, was made by the realm sync, which runs
+  after the containers are started, so the first start failed and a second one succeeded.
+  `addon start`, `addon upgrade`, `addon rollback` and a restore that starts add-ons now
+  create a missing folder, empty, before the containers; the sync puts the key in
+  ([#995](https://github.com/Fidonis/papaia/issues/995)).
 
 ## [1.15.0] - 2026-12-24
 

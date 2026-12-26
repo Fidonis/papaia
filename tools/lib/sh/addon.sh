@@ -785,6 +785,7 @@ _addon_attach_core() {
             services+=("$service")
         fi
     done <<< "$listed"
+    _core_journal_leave_blocked
     [ "${#services[@]}" -gt 0 ] || return 0
     _add_fronts_of_services
     info "Joining ${services[*]} to the networks of $addon_name"
@@ -849,6 +850,7 @@ _core_rejoin_addon_networks() {
             services+=("$service")
         fi
     done <<< "$listed"
+    _core_journal_leave_blocked
     [ "${#services[@]}" -gt 0 ] || return 0
     _add_fronts_of_services
     info "Bringing ${services[*]} onto the networks of the add-ons and their pairings"
@@ -1147,6 +1149,9 @@ _addon_recreate() {
     # is a failed recreate, reported with the way back like any other.
     ADDON_RECREATE_STEP=images
     ( _verify_addon_images "$command" "$insecure" "$addon_name" "$addon_path" ) || return 2
+    # A version that adds a service account mounts a key folder no realm sync has made yet.
+    # Still the step `images`: no container has started when a folder cannot be made.
+    py_cli addon-account-folders --name="$addon_name" || return 2
     ADDON_RECREATE_STEP=up
     _addon_switch_certificates "$addon_name"
     info "Recreating addon $addon_name from $addon_path..."
