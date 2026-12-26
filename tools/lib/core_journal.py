@@ -234,9 +234,9 @@ def problem(config_dir: Path, core: CoreModule) -> str | None:
         return f"the installation key {key} {found}"
     if journals(config_dir, core.name) and not _mounts_journal(config_dir, core):
         return (
-            f"the erasure journal {path} was not there at the last start (the backup target "
-            "was not mounted), so the configuration does not mount it and the module would "
-            "write its journal lines where they are lost; run 'papaia-ctl start'"
+            f"the erasure journal {path} was not there when the configuration was last "
+            "rendered, so the configuration does not mount it and the module would write "
+            "its journal lines where they are lost; run 'papaia-ctl start'"
         )
     return _foreign_key(config_dir, core, owner)
 

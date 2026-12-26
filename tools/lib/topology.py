@@ -348,6 +348,7 @@ CORE_OVERRIDES = (
     "docker-compose.web-search.override.yml",
     # The networks of the profile rag (lib/rag_network.py).
     "docker-compose.rag-net.override.yml",
+    "docker-compose.knowledge-map-telemetry.override.yml",
 )
 
 # Root keys that point at the controller's own directories. On another node they are

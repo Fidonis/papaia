@@ -297,6 +297,11 @@ papaia-ctl start
   und meldet das; ihre Teile sind dann einzeln zu nennen.
 - Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
   alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Solange das Dienstkonto `svc-flow-knowledge` die Zielgruppe `mcp-qdrant` hält, ordnet der
+  Abgleich ihrem Scope keine Rolle aus einer Kopplung zu, auch für keinen anderen Client. Das
+  Beispiel oben wirkt dann nicht; Personen brauchen eine Freigabe, die sie selbst nennt
+  (`user:<Benutzer-ID>`), oder eine Rolle, die die Tokens des Arbeitsplatzes ohnehin tragen
+  ([rag.md](../../rag.md#workflows-that-read-the-knowledge-base)).
 - Eine Rolle, die es im Realm noch nicht gibt, ordnet der Abgleich zu, sobald sie angelegt
   ist.
 - Jede Freigabe schreibt je Rolle eine Audit-Zeile (`pairing_role`), der Abgleich je
@@ -1156,6 +1161,19 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   und der Eintrag oder Zugriffsweg bleibt beschränkt (`docs/knowledge-map.md`). Das gilt auch
   für ein `required_roles:` ohne Wert; nur an einem Eintrag in `overrides.yaml` ändert es die
   Rollen nicht.
+- **Routing-Telemetrie bei Berufsgeheimnis.** Die Wissenskarte hält ihre Routing-Telemetrie
+  30 Tage (`KM_TELEMETRY_RETENTION_DAYS`). Steht in der Wurzel-`.env`
+  `PAPAIA_PROFESSIONAL_SECRECY=true`, ist die Vorgabe ab dem nächsten `papaia-ctl start` 0:
+  keine Telemetrie, damit auch keine Vorschläge und keine Liste unbeantworteter Fragen. Ein
+  gesetztes `KM_TELEMETRY_RETENTION_DAYS` gilt immer. Die 0 löscht nichts: ältere
+  Aufzeichnungen bleiben im Volume `knowledge-map-telemetry`, bis der Betreiber sie löscht
+  (`docs/knowledge-map.md`). `knowledge-map/lints.yaml` nennt unter `telemetry` den Wert und
+  seinen Grund.
+- **Ausgelassene Listenpunkte.** Ein Eintrag in `overrides.yaml` ersetzt Listen ganz. Fehlt
+  darin ein Punkt der Deklaration, meldet der Render das je Eintrag als Befund mit niedriger
+  Stufe (`override_omits_declared`). Der Befund nennt die Punkte sowie Kennung und
+  Fingerabdruck, mit denen der Betreiber den Stand unter `accepted_omissions` annimmt; er
+  kehrt wieder, wenn sich die Deklaration der Liste ändert.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
