@@ -27,6 +27,7 @@ from lib import (
     deployment,
     doctor,
     erasure_journal,
+    erasure_mirror,
     gen_override,
     halt,
     host_restore,
@@ -1140,11 +1141,17 @@ BACKUP_SH = REPO / "tools" / "lib" / "sh" / "backup.sh"
     ({"RUNNING": "0"}, ["union"]),
     ({"JOURNAL": "0"}, ["union"]),
     ({"RUNNING": "x"}, ["failed"]),  # not known whether it runs: nothing is written
+    # A stop that fails may have stopped one of the two: both are started again.
+    ({"STOP_RC": "1"}, ["stop", "start", "failed"]),
 ])  # fmt: skip
 def test_the_workplace_is_stopped_while_the_union_writes_its_journal(tmp_path, env, steps):
     values = {"UNION_RC": "0", "BLOCKED": "", "AHEAD": NAME, "RUNNING": "1", "JOURNAL": "1",
-              **env}  # fmt: skip
+              "STOP_RC": "0", **env}  # fmt: skip
     log = tmp_path / "log"
+    (tmp_path / ".env").write_text("COMPOSE_PROJECT_NAME=other\n", encoding="utf-8")
+    # Whether it runs is asked by the labels of this installation's project, without Compose.
+    asked = ("ps -q --filter label=com.docker.compose.project=other "
+             "--filter label=com.docker.compose.service=papaia-work-bff")  # fmt: skip
     if values["JOURNAL"] == "1":
         (tmp_path / "overrides").mkdir()
         (tmp_path / core_journal.OVERRIDE).write_text("services: {}\n", encoding="utf-8")
@@ -1155,10 +1162,14 @@ def test_the_workplace_is_stopped_while_the_union_writes_its_journal(tmp_path, e
         "info() { :; }", "warn() { :; }", "error() { :; }",
         "_core_compose_args() { CORE_COMPOSE_ARGS=(); }",
         "docker() {",
-        '    case "$2" in',
-        '        ps) [ "$RUNNING" != x ] || return 1; [ "$RUNNING" != 1 ] || echo cid ;;',
-        f'        stop|start) [ "$*" = "compose $2 papaia-work-bff work-web" ] && '
-        f'echo "$2" >> "{log.as_posix()}" ;;',
+        f'    if [ "$*" = "{asked}" ]; then',
+        '        [ "$RUNNING" != x ] || return 1; [ "$RUNNING" != 1 ] || echo cid; return 0',
+        "    fi",
+        '    case "$*" in',
+        f'        "compose stop papaia-work-bff work-web") echo stop >> "{log.as_posix()}"; '
+        'return "$STOP_RC" ;;',
+        f'        "compose start papaia-work-bff work-web") echo start >> "{log.as_posix()}" ;;',
+        f'        *) echo "unexpected: $*" >> "{log.as_posix()}" ;;',
         "    esac",
         "}",
         "py_cli() {",
@@ -1169,7 +1180,7 @@ def test_the_workplace_is_stopped_while_the_union_writes_its_journal(tmp_path, e
         "    esac",
         "}",
         f'source "{BACKUP_SH.as_posix()}"',
-        host._real_functions("_core_journal_leave_blocked"),
+        host._real_functions("_core_journal_leave_blocked", "_env_file_value"),
         f'_erasure_mirror_union "{tmp_path.as_posix()}" 0 || echo failed >> "{log.as_posix()}"',
     ))  # fmt: skip
 
@@ -1177,6 +1188,59 @@ def test_the_workplace_is_stopped_while_the_union_writes_its_journal(tmp_path, e
 
     assert done.returncode == 0, done.stderr
     assert log.read_text(encoding="utf-8").splitlines() == steps
+
+
+# Compose does nothing with an env file that is not there.
+_COMPOSE_NEEDS_ITS_ENV_FILE = r"""
+eval "$(declare -f docker | sed '1s/docker/_harness_docker/')"
+docker() {
+    [ "$1" = compose ] || { _harness_docker "$@"; return; }
+    local previous="" argument
+    for argument in "$@"; do
+        if [ "$previous" = --env-file ] && [ ! -f "$argument" ]; then
+            echo "couldn't find env file: $argument" >&2; return 1
+        fi
+        previous="$argument"
+    done
+}
+_core_compose_args() { CORE_COMPOSE_ARGS=(--env-file "$REPO_ROOT/src/.env"); }
+"""
+
+
+@needs_posix
+@needs_bash
+def test_a_restore_after_the_loss_of_the_host_merges_the_journal_of_the_workplace(
+        tmp_path, installation):
+    """A new host has no env file for Compose when the mirror is merged."""
+    _with_a_workplace(installation, "0.6.0")
+    config, target = installation["config"], installation["target"]
+    (config / "overrides").mkdir(exist_ok=True)
+    (config / core_journal.OVERRIDE).write_text("services: {}\n", encoding="utf-8")
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    erasure_mirror.configure(config, mirror=str(mirror), offsite=None)
+    host._journal(installation, NAME, "conv-1", seq=1)
+    at_target = target / "erasure-journal" / f"{NAME}.jsonl"
+    host._backup(tmp_path, installation)
+    later = at_target.read_text(encoding="utf-8").replace("conv-1", "conv-2").replace(
+        "000000000001", "000000000002").replace('"seq": 1', '"seq": 2')
+    (mirror / f"{NAME}.jsonl").write_text(
+        at_target.read_text(encoding="utf-8") + later, encoding="utf-8")
+    shutil.rmtree(installation["volumes"])
+    installation["volumes"].mkdir()
+    shutil.rmtree(config)
+    assert not (installation["repo"] / "src" / ".env").exists()
+
+    done, _calls = harness._run(
+        tmp_path, installation,
+        host._SETUP_GATE + host._start_stub(tmp_path, installation)
+        + _COMPOSE_NEEDS_ITS_ENV_FILE + host._real_functions("_env_file_value")
+        + f'cmd_restore -y --from="{target}" --identity="{installation["key"]}"')
+
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert [json.loads(line)["object_ref"] for line in
+            at_target.read_text(encoding="utf-8").splitlines()] == ["conv-1", "conv-2"]
+    assert module_actions.load(config)["modules"][NAME] == ["erasure-replay", "post-restore"]
 
 
 # ── doctor where this installation keeps no journal ──────────────────────────

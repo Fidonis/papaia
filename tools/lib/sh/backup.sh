@@ -1369,23 +1369,29 @@ WORKPLACE_STOPPED=0
 _workplace_stop_for_union() {
     WORKPLACE_STOPPED=0
     [ -f "$CONFIG_DIR/overrides/core-erasure-journal.compose.yml" ] || return 0
-    local ahead="" running=""
+    local ahead="" running="" project=""
     # A union that cannot be planned writes nothing: it fails below and says why.
     ahead="$(py_cli erasure-mirror union --dry-run --backup-dir="$1" 2>/dev/null | tr -d '\r')" \
         || return 0
     grep -q "^ADDED"$'\t'"papaia-work"$'\t' <<< "$ahead" || return 0
-    _core_compose_args 0
-    if ! running="$(docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} ps -q --status running papaia-work-bff)"; then
+    # Asked of Docker by its labels, not through Compose: after the loss of the host the
+    # checkout has no env file yet, without which Compose does nothing, and nothing runs.
+    project="$(_env_file_value "$CONFIG_DIR/.env" COMPOSE_PROJECT_NAME)"
+    if ! running="$(docker ps -q --filter "label=com.docker.compose.project=${project:-papaia}" \
+            --filter "label=com.docker.compose.service=papaia-work-bff")"; then
         error "Whether the workplace runs cannot be told; the mirror was not merged."
         return 1
     fi
     [ -n "$running" ] || return 0
     info "Stopping the workplace while its erasure journal is merged with the mirror..."
+    _core_compose_args 0
+    # Set before the stop: a failed one may have stopped one of the two services.
+    WORKPLACE_STOPPED=1
     if ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} stop papaia-work-bff work-web; then
+        _workplace_start_after_union
         error "The workplace could not be stopped; the mirror was not merged."
         return 1
     fi
-    WORKPLACE_STOPPED=1
 }
 
 # Starts what _workplace_stop_for_union stopped, unless only `start` may (a step is due).
