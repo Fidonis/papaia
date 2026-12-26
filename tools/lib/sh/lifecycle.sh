@@ -891,7 +891,8 @@ _addon_join_late_networks() {
         [ "${#services[@]}" -gt 0 ] || continue
         info "  addon $addon_name: joining the networks offered since it started: ${services[*]}"
         if addon_path="$(_addon_path "$addon_name")" \
-                && _addon_compose up "$addon_name" "$addon_path" -d --no-deps "${services[@]}"; then
+                && _addon_compose up "$addon_name" "$addon_path" -d --no-deps \
+                    ${services[@]+"${services[@]}"}; then
             continue
         fi
         warn "Add-on $addon_name stays off a network another add-on offers; run 'papaia-ctl addon start $addon_name'."
