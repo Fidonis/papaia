@@ -418,6 +418,58 @@ When its journal is gone although `epoch` counts entries, `render` stops with
 `journal_missing`: restore the file, or accept the loss as above (`--module=papaia-memory`,
 with `papaia-ctl stop --profiles=lifecycle,memory` first).
 
+### The journal of the workplace
+
+The workplace (profile `work`) keeps its own journal, `erasure-journal/papaia-work.jsonl`,
+written by `papaia-work-bff` like an add-on writes its own. It is kept when all of this holds:
+
+- the profiles `work` and `lifecycle` are on,
+- `PAPAIA_BACKUP_DIR` is set and the installation runs on one host,
+- the pinned papaia-work is 0.6.0 or newer.
+
+Otherwise an erasure or a deletion in the workplace is not applied again after a restore, and
+`doctor erasure_journal` warns about an older pinned version. An erasure of a person run while
+no journal was kept is in none, also after the journal is switched on: after restoring a point
+from before that erasure, erase the person again.
+
+`render` then writes `overrides/core-erasure-journal.compose.yml`, which only a release with
+the journal loads. In it,
+`papaia-work-bff` runs as the account that owns the configuration directory (its image names
+another user), reads the installation key and sees its own journal file, nothing else of the
+backup target. Its TLS key and its audit key are handed to that account with it. Its own copy
+of the journal lives in the volume `work-erasure`, which no backup holds; the one-shot service
+`papaia-work-erasure-init` hands that volume to the account at each `start`.
+
+On Linux without root, `start` had the TLS and audit keys of `papaia-work-bff` handed to the
+user of its image before. The first `start` with the journal therefore holds the workplace
+until `sudo tools/papaia-ctl pki renew` handed them to the owner of the configuration
+directory; the rest of the core starts. After an upgrade that stopped there, go on with
+`papaia-ctl upgrade --resume`. Switching the profile `lifecycle` off later moves the keys
+back: `start` then asks for the same command before anything starts.
+
+`restore`, `rollback` and `recover-snapshot` leave `erasure-replay` and `post-restore` of
+`papaia-work` due, like those of an add-on: every restore that writes `work-pgdata`, whole or
+with `--only`, and `recover-snapshot` always. `start` stops the workplace, brings up its
+database alone, runs both commands and only then starts the workplace. The first `start` with
+the journal also marks them due when the journal at the target already has entries, for
+example after an older release ran in between.
+
+While a step is due, or the journal cannot be used, `start` does not create
+`papaia-work-bff` and `work-web`, reports the workplace as not started and exits 3; the rest
+of the core starts. Causes: a replay that failed, a backup target that is not mounted, a
+journal file that is gone although `epoch` records entries (restore it from the mirror or
+the local copy, or record the loss with `papaia-ctl stop --profiles=lifecycle,work` and then
+`papaia-ctl erasure-journal accept-loss --module=papaia-work --confirm`), and a `lifecycle`
+profile switched off while a step is due. `person export` and `person erase` report the
+workplace as failed in that state.
+
+The core start gate counts the entries of this journal in `epoch` and never waits for them.
+After a returned VM or volume snapshot the workplace answers 503 while its database is behind
+the journal; `papaia-ctl recover-snapshot` applies it.
+
+A `rollback` to a release without this journal brings back what was deleted or erased there
+since the restore point; `rollback` says so before it asks for the confirmation.
+
 ## Core start gate
 
 A VM or volume snapshot rolls back the service's own volume (state, local copy of the
