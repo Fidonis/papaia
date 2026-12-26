@@ -1848,7 +1848,7 @@ class _Delivery:
         """Up to MAX_BATCH complete rows after the acknowledged ones, each as (source_seq,
         line, offset after it), and `corrupt_row` when a line that is no row stops them.
         A last line without its newline is still being written and waits. A row must be
-        numbered above every acknowledged one: papaia-audit would take it for a repeat.
+        numbered above every acknowledged one: papaia-audit holds that number already.
         A quarantined row is given as its marker (`markers`, source_seq -> line)."""
         markers = markers or {}
         size = os.fstat(self._fd).st_size
@@ -1883,7 +1883,7 @@ class _Delivery:
         """Empty the outbox in place when every row in it is acknowledged. Under the
         writer's lock, so no row is appended meanwhile; the counter is raised to the last
         acknowledged row first, so the writer never numbers a row with a source_seq that
-        papaia-audit already holds (it would take it for a repeat)."""
+        papaia-audit already holds (it would refuse the row)."""
         fd = os.open(self.seq_path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)

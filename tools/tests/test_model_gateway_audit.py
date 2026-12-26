@@ -431,10 +431,12 @@ def test_rows_under_numbers_that_are_taken_are_held_and_never_quarantined(hooks,
     delivery = _delivery(hooks, gw, ingest)
     _refuse(gw, 2)
     delivery.deliver_once()
+    delivery.close()
     gw.outbox.with_name("litellm.seq").write_text("", encoding="ascii")  # as set up anew
     _refuse(gw, 2)
     held = gw.outbox.read_bytes()
     assert [row["source_seq"] for row in gw.rows()] == [1, 2]
+    delivery = _delivery(hooks, gw, ingest)  # a restarted gateway
 
     assert delivery.deliver_once() == (2, 0, f"rejected (status 422 {core.CONFLICT})")
     assert gw.outbox.read_bytes() == held
