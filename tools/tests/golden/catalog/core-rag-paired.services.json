@@ -1388,7 +1388,20 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:5c8d7a7ec46348449be2b1ef53b24952a022f2e3b19963133c1159b329a69a3d"
+      "roles": [
+        {
+          "name": "rag-user",
+          "title": {
+            "de": "Wissensbasis nutzen",
+            "en": "Use the knowledge base"
+          },
+          "description": {
+            "de": "Sieht auf der Startseite des Arbeitsplatzes die Zahl der eigenen Dokumente in der Wissensbasis.",
+            "en": "Sees the number of their own documents in the knowledge base on the start page of the workplace."
+          }
+        }
+      ],
+      "content_hash": "sha256:c8b2bc06383740213dda90cc659bfb0cf7da5c4cfbeacd842555eaa5bdd1682c"
     },
     {
       "id": "qdrant.ingest",

@@ -14,6 +14,19 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The workplace no longer offers `papaia-structured`.** As shipped it is the same model as
+  `papaia-chat`, so persons had one model twice in the model choice. What persons chose before
+  stays stored. From papaia-work 0.6.0 on such a choice counts as none, and the conversation
+  goes on with the default model; an older papaia-work refuses further messages in a
+  conversation held with `papaia-structured`, and a person who made it their default model
+  cannot start a conversation from the start page. Where an installation gave
+  `papaia-structured` a model of its own that persons should choose, set
+  `WORK_EXTRA_MODELS=papaia-structured` in `infra/work/.env` and run `papaia-ctl start`; a list
+  in `WORK_MODELS` must name it too. The alias stays for modules.
+- **`papaia-chat` lists more features in the platform catalog.** papaia-flow binds the passed
+  test sets of a language model step to the route of its alias, features included: releases with
+  a step on `papaia-chat` report a changed model route after the upgrade and need their test
+  sets run again.
 - **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
   services of the profile sit on an internal network, and the workplace had no route to
   `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
@@ -40,9 +53,21 @@ based on merged pull requests; this file mirrors the published releases.
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
 - **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
-  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
-  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
-  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
+  so that Studio or the search server of `rag` sees the person's groups: the exchange scopes
+  carry them now (below). The sync leaves such a mapper, Keycloak joins both in one claim, and
+  one without full paths puts short names beside the paths
+  ([#965](https://github.com/Fidonis/papaia/issues/965),
+  [#992](https://github.com/Fidonis/papaia/issues/992)).
+- **Check the group grants on collections before the upgrade.** With the profile `rag`, the
+  tokens that the workplace, Mein Bereich, the manager and Flow's engine use for the search
+  server now name the person's groups. Grants for `group:/<path>` and the `acl_groups` of
+  documents, which had no effect there, apply after the next `papaia-ctl realm sync`, write and
+  manage grants included. The chat gets no groups
+  ([#992](https://github.com/Fidonis/papaia/issues/992)).
+- **The search server of `rag` has to be approved again in the workplace.** Its catalog entry
+  `qdrant.collections` gets a role and a start page widget and with that a new content hash. A
+  module that bound an approval to that hash asks for it again
+  ([#869](https://github.com/Fidonis/papaia/issues/869)).
 - **Entries below a data class ceiling get a new content hash.** With the field
   `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
   changes, at this upgrade and again when a reader that holds the field back is installed or
@@ -99,6 +124,10 @@ based on merged pull requests; this file mirrors the published releases.
   `user:<user id>` stays the administrator's step, and `service-account list` now shows that
   id ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
   [#1000](https://github.com/Fidonis/papaia/issues/1000)).
+- **The person's own documents on the workplace's start page.** With the profile `rag` the
+  catalog declares the widget "Meine Dokumente" and the role `rag-user` ("Use the knowledge
+  base"), which decides who sees it. The number shows once the workplace sends the data class
+  with the call (`docs/rag.md`, [#869](https://github.com/Fidonis/papaia/issues/869)).
 - **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
   removes the conversations of an account with their messages, files and tool results, with
   `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
@@ -231,9 +260,16 @@ based on merged pull requests; this file mirrors the published releases.
   `.env` gives a model registered in the admin interface a class, `internal` at most, so virtual
   keys can call it. Until now every render dropped such a route from `model-routes.json`
   (`docs/model-gateway.md`, "Data class of a route").
+- **Persons read the name of the model that answers.** The render writes the models behind the
+  aliases to `platform/model-names.json`, without addresses or keys, and the workplace shows them
+  from papaia-work 0.6.0 on instead of `papaia-chat`. It could not ask the gateway: a module key
+  opens no information route. With the same file it notices another model behind `papaia-embed`
+  and knows which models see pictures (`docs/model-gateway.md`, "Names persons read").
 
 ### Changed
 
+- `papaia-chat` lists `json_schema` and `json_object` in the platform catalog while
+  `papaia-structured` leads to the same deployments, so a module needs one alias for both.
 - The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
   their files as before. It now runs read-only with a memory limit (`QI_TIKA_MEM_LIMIT`, default
   6 GB), and `QI_TIKA_HEAP` (default 2 GB for each of its JVMs) takes effect again, which it had not
@@ -250,6 +286,13 @@ based on merged pull requests; this file mirrors the published releases.
   used-up address pools, and reads the first passwords with anchored `grep` commands: the
   former ones also printed a comment line of the same file
   ([#991](https://github.com/Fidonis/papaia/issues/991)).
+- **Group rights on collections reach a person who searches from the workplace or Mein
+  Bereich.** Tokens exchanged for `mcp-qdrant` name the person's groups with full paths; before,
+  a group's grant had no effect there, and nothing was shown to the wrong person
+  ([#992](https://github.com/Fidonis/papaia/issues/992)).
+- **The entry slug of an event provider matches Flow's link name** for an id with `_`. No entry
+  of the core or of an add-on with events has one
+  ([#975](https://github.com/Fidonis/papaia/issues/975)).
 - **Persons can decide the approvals of papaia Flow.** The core ignored `decision_clients` of
   an add-on's manifest, so the scope `flow:approval.decide` never existed, every decision was
   refused, and a scope created by hand went with the next `start`. The realm sync now creates
@@ -259,6 +302,13 @@ based on merged pull requests; this file mirrors the published releases.
 - **`addon check` and `addon install` name manifest keys the core does not read.** It is a
   warning; until now such a key was ignored without a word
   ([#989](https://github.com/Fidonis/papaia/issues/989)).
+- **An add-on that starts before the one whose network it joins gets that network.** Two
+  add-ons that dock onto each other, such as papaia Studio and Flow, have no order that serves
+  both, so after `restore` or a start that created the networks anew one ran without the
+  other's network. `start` and a scoped `restore` now recreate the services that lack an
+  offered network once it exists, and only those, and `doctor addon_compat` names a running
+  service that still lacks one, with the command that repairs it (`docs/offered-networks.md`,
+  [#990](https://github.com/Fidonis/papaia/issues/990)).
 - **`restore` does not replace chat or model gateway data over a later erasure.** The core start
   gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
   database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is

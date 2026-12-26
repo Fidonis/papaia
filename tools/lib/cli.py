@@ -84,6 +84,7 @@ from . import (
     librechat_history,
     localai_native,
     migrations,
+    model_names,
     model_routes,
     module_actions,
     module_offer,
@@ -1105,10 +1106,12 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
     """`papaia-ctl catalog render`: write platform/services.json from the declarations
     of the installed add-ons and the active core profiles (groups.json is written by
     `realm sync`, which reads the groups from the identity provider) and
-    platform/presets.json from the workplace presets (lib/work_presets.py)."""
+    platform/presets.json from the workplace presets (lib/work_presets.py), and
+    platform/model-names.json with the models behind the aliases (lib/model_names.py)."""
     config_dir = Path(args.config_dir)
     try:
         written = catalog.render(config_dir, Path(args.repo_root))
+        model_names.render(config_dir)
         left_out = work_presets.render(config_dir, Path(args.repo_root))
     except catalog.CatalogError as exc:
         print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
@@ -5837,6 +5840,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
+
+    p_late_joins = sub.add_parser("addon-late-joins")
+    p_late_joins.add_argument("--name", required=True)
+    p_late_joins.set_defaults(func=cli_addon.cmd_addon_late_joins)
 
     p_addon_override_files = sub.add_parser("addon-override-files")
     p_addon_override_files.add_argument("--name", required=True)

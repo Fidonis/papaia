@@ -1802,6 +1802,7 @@ _restore_teardown_scoped() {
 _restore_restart_scoped() {
     local profiles="$1" addons="$2" insecure_images="${3:-0}"
     local addon_name addon_path
+    local -a restarted=()
 
     # Before the first add-on: Keycloak, then the pending post-restore step (BE-17).
     _post_restore_before_modules "$insecure_images" || return $?
@@ -1822,7 +1823,10 @@ _restore_restart_scoped() {
         info "Starting addon $addon_name from $addon_path"
         _addon_compose_up "$addon_name" "$addon_path"
         _restore_step restart "addon:$addon_name" ok
+        restarted+=("$addon_name")
     done < <(_split_list "$addons")
+    # One of them may have come up before the one whose network it joins.
+    _addon_join_late_networks ${restarted[@]+"${restarted[@]}"}
 
     if [ -n "$profiles" ]; then
         info "Starting core profiles again: $profiles"
