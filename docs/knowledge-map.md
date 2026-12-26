@@ -446,3 +446,259 @@ there gets it preselected for models whose route takes `internal`, not only for 
 take everything. The map has no TLS listener, unlike the other tool servers for persons,
 which sit behind TLS bridges: the workplace reaches it by its service name inside the
 stack's network over plain http.
+
+## Upgrading from papaia-knowledge-map 0.2.0
+
+The core pins papaia-knowledge-map 0.3.1. An installation that ran 0.2.0
+(core `1.10.0-rc.1` and older with the profile on) needs no step of its own:
+`papaia-ctl upgrade` runs `setup`, which
+
+- drops `KM_EXTRA_AUDIENCES` and `KM_ALLOWED_AZP` from `ai/knowledge-map/.env`
+  and names each one that held a value: 0.3.0 accepts one audience, and its
+  callers come from the allow list. A caller that forwarded a token of
+  another audience exchanges it for `mcp-knowledge-map` instead;
+- warns while the profile is on and `OIDC_ISSUER` is not https, or
+  `KM_OIDC_JWKS_CACHE_TTL` lies outside 30 to 3600 seconds: the server does
+  not start with either;
+- writes the chat client's allow list and creates the folder of the platform
+  catalog, which the server now mounts read-only next to the rendered map.
+
+Operator declarations (`overlay/knowledge-map/sources.yaml`) may keep naming
+chat servers; name a catalog id (`papaia-ctl catalog render` writes
+`platform/services.json`) where `lints.yaml` reports `target_not_in_catalog`.
+Overrides of rendered server entries (`mcp.<name>`) no longer reach the
+server.
+
+## Governance metadata
+
+The map is where three facts meet that no single system sees together: how
+sensitive a source is, how widely it is visible, and which model tier an
+agent or the vector index sends its content to. The operator documents the
+first and the model tiers in
+`$PAPAIA_CONFIG_DIR/overlay/knowledge-map/governance.yaml` (optional; an
+annotated example ships as `src/ai/knowledge-map/governance.yaml.example`);
+each render checks the wiring against it. Design and rationale:
+[ADR 0016](adr/0016-knowledge-map-governance-metadata.md).
+
+**The map does not enforce.** The findings point at configuration to change;
+the map blocks no request, protects no data and changes nothing on its own.
+Enforcement lives elsewhere:
+
+- **Data access** — in the target systems. Connect MCP servers with the
+  user's token (`{{LIBRECHAT_OPENID_ACCESS_TOKEN}}`), not a shared key, so the
+  target system still decides per user.
+- **Model use** — in LiteLLM: give each agent its own team or key and restrict
+  it to the models (model access groups) its data allows.
+- **Free chat** — set `chatMenu: false` on every MCP server that reaches
+  confidential data, so it is only usable through agents with a vetted model
+  instead of in free chat with any model.
+
+### The file
+
+| Block | Content |
+|---|---|
+| `sources` | Per entry id (any kind): `owner` (a role, not a person), `classification` (`public` < `internal` < `confidential` < `strictly_confidential`), `personal_data` (`none`, `ordinary`, `special`, `criminal`, `unknown`), optional `data_subjects`, optional `ropa_ref` |
+| `models` | Per LiteLLM model name: `tier` (`local`, `eu_hosted`, `third_country_contracted`, `third_country`), optional `role` |
+| `policy` | `allowed_tiers` per classification, `personal_data_tiers` for special and criminal data, `broad_roles` (roles that mean "practically everyone", default `[user]`), `embedding_model` (default `nomic-embed-text`) |
+| `exceptions` | Accepted risk: `finding`, `subject`, `expires` (required), optional `reason`, `accepted_by_role` and `risk_ref` (a pointer into your risk register or wiki) |
+
+Purposes, retention, review dates and similar records belong in the tools
+that already keep them (records of processing, risk register, wiki);
+`ropa_ref` and `risk_ref` link there. Unknown keys are ignored with a low
+finding; a malformed value refuses the render.
+
+Evaluation is fail-closed. For the checks, an entry the operator has not
+classified counts as its add-on's proposal, but never below `internal` (an
+add-on cannot declare itself public); without a proposal it counts as
+`confidential`. Personal data defaults to `unknown`; a model not listed under
+`models` counts as `third_country`.
+
+Governance values belong to this file only. `overrides.yaml` with a
+`governance` key, or a declaration/override that sets `classification`,
+`personal_data`, `data_subjects`, `handling` or `governance` directly, refuses
+the render. An add-on (or an operator declaration) may *suggest* values,
+which the operator confirms:
+
+```yaml
+knowledge:
+  sources:
+    - id: wiki.main
+      governance_proposal: {classification: internal, personal_data: ordinary, data_subjects: [employees]}
+```
+
+### What reaches the map
+
+Each manifest carries only `handling: {classification, personal_data}` with
+the values the operator confirmed (`unclassified` / `unknown` otherwise) — an
+informational label for answers, not an instruction and not a protection.
+Owners, references, proposals and the policy never reach a manifest or the
+index. For its checks the inventory also notes an agent's model and, per
+server, whether it is selectable in free chat and whether a header named
+`Authorization` or containing `api-key`/`token`, or an admin `apiKey`, holds a
+credential that is the same for every user (no `{{LIBRECHAT_...}}` placeholder
+and no `customUserVars` variable). These facts stay in the renderer and
+`lints.yaml`; the credential value itself is never read.
+
+### Policy findings
+
+Each render adds governance findings to `lints.yaml`, next to the quality
+findings, each with an action level and a concrete `fix`:
+
+| code | level | when |
+|---|---|---|
+| `classification_open` | medium | one bundled finding: N entries not yet classified (listed in `subjects`) |
+| `classification_downgraded` | high | operator classification below the add-on's proposal |
+| `personal_data_unknown` | medium; high with a rag path | personal data not documented |
+| `personal_data_without_ropa` | high if set by the operator, medium if only proposed | personal data without `ropa_ref` — only once any entry uses `ropa_ref` |
+| `open_confidential` | high | a confidential (or effectively confidential) entry is visible without roles or to a broad role |
+| `special_data_broad_access` | high | special/criminal data visible without roles or to a broad role |
+| `rag_copy_sensitive` | high (strictly confidential, special, criminal), medium (confidential) | a vector-index copy bypasses the source's rights and deletions |
+| `embedding_model_policy` | high | the embedding model's tier is not allowed for a rag source's data |
+| `agent_model_policy` | high | an agent's model tier is not allowed for an entry it reaches over its servers |
+| `unclassified_model_in_use` | high | an agent or embedding model without a tier (subject: the model name; one finding per model) |
+| `confidential_in_free_chat` | medium | a server reaching confidential or special data is selectable in free chat |
+| `mcp_static_credentials` | high | a server with a shared credential reaches internal or personal data — the target system no longer sees the user |
+| `a2a_external` | medium | an Agent2Agent target outside the installation's network (not a private address, bare service name or internal suffix) and no record for that entry |
+| `governance_unknown_key` / `governance_unknown_entry` | low | an ignored key, or a record for an id not on the map |
+| `exception_expired` | medium | an exception passed its `expires` date |
+
+Undeclared servers are part of this: they count in `classification_open`
+and get `personal_data_unknown` (medium) until the operator records them,
+and for the checks they stand for themselves, fail-closed. A declared
+server's reach is the declared entries whose access paths target it, plus
+its own entry once the operator has a record for it.
+
+An exception is active through its `expires` day and keeps its finding in
+the list, marked with the `exception` it falls under; from the day after, the
+finding returns unmarked together with `exception_expired`. The management
+interface adds its own live checks against the model gateway
+(`origin: manager`); exceptions may name those too.
+
+### lints.yaml for the management view
+
+The renderer computes, the management view displays; no governance rule is
+implemented twice. Besides `generated_at`, `findings` and `warnings`,
+`lints.yaml` carries:
+
+| key | content |
+|---|---|
+| `proposals` | `{<entry id>: <governance_proposal>}` of the declarations |
+| `policy` | the effective policy, defaults filled in |
+| `exceptable` | the finding codes an exception may name (renderer and manager codes) |
+| `agents` | per agent `{model: {provider, name} or null, tier, tier_declared, result, reached}`; `result` is `ok`, `attention` (a reached entry the tier does not allow, or a model without a declared tier) or `not_assessable` (no model, e.g. an Agent2Agent agent — never `ok`); `reached` lists `{entry, classification, personal_data, via, allowed}` with the effective values the checks used (`allowed` is null without a model) |
+
+Each finding has `severity`, `code`, `target`, `message`, `origin: render`
+and `category` (`quality` or `governance`). Governance findings add a `fix`
+and `params` — the structured values of `message` and `fix`, so the
+management view can phrase them in its own language — and, under an active
+exception, `exception: {expires, reason?, accepted_by_role?, risk_ref?}`.
+`classification_open` has no target and lists its entries in `subjects`.
+
+| code | `target` | `params` keys |
+|---|---|---|
+| `classification_open` | null | `count`, `proposed_count`, `entries` |
+| `classification_downgraded` | entry id | `entry`, `classification`, `proposed` |
+| `personal_data_unknown` | entry id | `entry`, `rag` |
+| `personal_data_without_ropa` | entry id | `entry`, `personal_data`, `proposed` |
+| `open_confidential` | entry id | `entry`, `classification`, `classified` |
+| `special_data_broad_access` | entry id | `entry`, `personal_data` |
+| `rag_copy_sensitive` | entry id | `entry`, `classification`, `personal_data` |
+| `embedding_model_policy` | entry id | `entry`, `classification`, `personal_data`, `model`, `tier`, `allowed_tiers` |
+| `agent_model_policy` | agent id | `agent`, `model`, `tier`, `entries`, `allowed_tiers` |
+| `unclassified_model_in_use` | model name | `model`, `agents`, `embedding_for` |
+| `confidential_in_free_chat` | server entry id | `entry`, `server`, `entries` |
+| `mcp_static_credentials` | server entry id | `entry`, `server`, `entries` |
+| `a2a_external` | entry id | `entry`, `host` |
+| `governance_unknown_key` | key path | `key` |
+| `governance_unknown_entry` | entry id | `entry` |
+| `exception_expired` | the exception's subject | `finding`, `subject`, `expires` |
+
+### Wording
+
+Findings support documentation duties such as the record of processing
+activities or an asset inventory; they are no legal assessment. Speak of
+"policy findings" and "action needed (high/medium/low)"; never describe an
+installation as compliant, a rule as enforced, or a finding as a violation,
+and call aggregated telemetry "pseudonymised, aggregated", not anonymised.
+
+## Routing behaviour and calibration
+
+Routing scores one embedding centroid per source (via LiteLLM, so local-first
+installations stay local; without an embedding model a lexical fallback keeps
+the server functional). Declared non-coverage demotes a source and boosts its
+`instead` target; near-ties between sources sharing a topic go to the declared
+`source_of_truth_for`; results carry match grades and reasons.
+
+Two honesty mechanisms need deployment-specific calibration in
+`ai/knowledge-map/.env`:
+
+- `KM_ABSTENTION_THRESHOLD` — below this relevance the server abstains
+  ("not available in the mapped sources") instead of ranking noise.
+- `KM_AMBIGUITY_MARGIN` — top-2 results closer than this are reported as
+  ambiguous instead of silently resolved.
+
+During an embedding outage the server keeps answering with a lexical fallback
+(responses carry `degraded: true` and their own floor,
+`KM_LEXICAL_ABSTENTION_THRESHOLD`) instead of erroring out or abstaining on
+everything.
+
+Calibrate both against a gold set of real questions with expected sources:
+
+```yaml
+questions:
+  - q: "How does the on-call escalation work?"
+    kind: single          # exactly one correct source (scored as hit@k)
+    expect: [wiki.main]
+  - q: "Summarise customer Y: open tickets and unpaid invoices"
+    kind: multi           # all listed sources are needed
+    expect: [crm.main, erp.main]
+  - q: "What is the depreciation period for a heat pump?"
+    kind: abstention      # nothing mapped can answer; the map must abstain
+    expect: []
+```
+
+An item may also name the `roles` of the asking user. Keep the gold set in
+`overlay/knowledge-map/goldset.yaml`; the service reads it for evaluation
+runs, which the management page starts through the admin API
+(`KM_ADMIN_TOKEN`), and to counter-check refinement suggestions. It is the
+only operator file the service mounts — declarations, overrides and
+governance metadata stay on the host. The render creates an empty gold set
+(`questions: []`) when there is none.
+
+## Refinement and telemetry
+
+Routing telemetry (JSONL) accumulates in the `knowledge-map-telemetry` volume.
+From it and from `report_outcome` feedback the service derives refinement
+**suggestions** (example questions, delimitations, source-of-truth decisions,
+declarations for undeclared servers, gold questions). Nothing is applied
+automatically: an administrator accepts a suggestion on the management page,
+which writes it as an override. Suggestions need support from several
+distinct role profiles, are masked and screened, capped per source and
+checked against the gold set. It carries no caller identifiers (the role
+set is stored only as a hash). What happens to the distilled need texts,
+which routinely derive from user questions, follows `KM_LEARNING_MODE`:
+
+- `off` — no need texts are kept, only counts;
+- `aggregate` (default) — need texts are masked when they are written and
+  shown only aggregated (pseudonymised, aggregated — not anonymised);
+- `full` — need texts are kept verbatim.
+
+Treat the volume as personal data in every mode but `off`:
+`KM_TELEMETRY_RETENTION_DAYS` (default 30) deletes older records, and the
+volume belongs in the record of processing activities. For professions bound
+by professional secrecy (in Germany § 203 StGB: tax advisers, lawyers,
+doctors) `off` is recommended.
+
+Where employee representation applies (in Germany the works council), the
+telemetry is a technical facility that can observe how people work; settle
+these points before enabling it:
+
+- **Purpose limitation** — the data improves routing and nothing else; no
+  evaluation of individual users or teams.
+- **Access** — name who may open the management page's usage view (the
+  `papaia-admin` holders), and keep that list short.
+- **Minimum group size** — suggestions and unmatched needs appear only once
+  several distinct role profiles share them (the server's minimum, default
+  3), so no single person's questions surface.
+- **Retention** — at most 30 days.
+- **`full`** — only with the works council's consent, e.g. a works agreement.

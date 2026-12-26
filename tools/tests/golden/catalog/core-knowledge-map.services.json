@@ -108,8 +108,8 @@
           "name": "find_agent",
           "version": 1,
           "title": {
-            "de": "Agent finden",
-            "en": "Find an agent"
+            "de": "Übergabeziel finden",
+            "en": "Find a delegation target"
           },
           "via": "tools",
           "effect": "read",
@@ -332,7 +332,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:1cebd7b477a26fc980ea35ba8f35fd733e741d9c77079e2423dbd29768b56875"
+      "content_hash": "sha256:81a5c83f7f64f7cf3b9ba131dee2d2812b93def982f3e04b07ac9100f0406599"
     }
   ],
   "models": [],

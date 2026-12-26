@@ -82,10 +82,10 @@ exposes:
         rights_check: server
       - name: find_agent
         version: 1
-        title: {de: "Agent finden", en: "Find an agent"}
+        title: {de: "Übergabeziel finden", en: "Find a delegation target"}
         description:
-          de: "Findet einen Agenten, an den sich eine ganze Aufgabe übergeben lässt."
-          en: "Finds an agent to which a whole task can be delegated."
+          de: "Findet ein Ziel, an das sich eine ganze Aufgabe übergeben lässt."
+          en: "Finds a target to which a whole task can be delegated."
         via: tools
         effect: read
         retry: safe
@@ -121,8 +121,8 @@ exposes:
         version: 1
         title: {de: "Themen auflisten", en: "List topics"}
         description:
-          de: "Liefert das knappe Verzeichnis aller Quellen und Agenten, die die Person nutzen darf."
-          en: "Returns the compact index of all sources and agents the person may use."
+          de: "Liefert das knappe Verzeichnis aller Quellen und Übergabeziele, die die Person nutzen darf."
+          en: "Returns the compact index of all sources and delegation targets the person may use."
         via: tools
         effect: read
         retry: safe
