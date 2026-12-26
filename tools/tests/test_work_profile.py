@@ -467,6 +467,19 @@ def test_a_named_model_is_on_the_key_and_no_other(tmp_path):
     assert row["models"] == ["papaia-chat"]
 
 
+def test_the_structured_alias_is_back_on_the_key_when_it_is_named(tmp_path):
+    # The way an upgraded installation keeps what persons chose before 1.16.0.
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-structured")
+    rendered = yaml.safe_load((config_dir / model_routes.LITELLM_CONFIG).read_text("utf-8"))
+    assert model_gateway.extra_model_problems(config_dir, rendered) == []
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat", "papaia-structured"]
+
+
 @pytest.mark.parametrize("name", ["all-proxy-models", "papaia-gone"])
 def test_a_value_changed_since_the_render_does_not_reach_the_key(tmp_path, caplog, name):
     # `start` refuses such a name before it renders; the key is made minutes later.

@@ -791,7 +791,12 @@ Skala lässt die Prüfung fehlschlagen.
 
 ### Weitere Modelle für den Arbeitsplatz
 
-Ohne weitere Einstellung bietet der Arbeitsplatz das Modell hinter `papaia-chat` an. Ein weiteres Modell tragen Sie im Overlay
+Ohne weitere Einstellung bietet der Arbeitsplatz das Modell hinter `papaia-chat` an. Bis
+Release 1.15.0 gehörte auch `papaia-structured` dazu. papaia-work behält die Wahl einer Person
+und lehnt ein Modell ab, das sein Schlüssel nicht mehr nennt: Eine damit geführte Unterhaltung
+nimmt keine Nachricht mehr an, und wer es als Standardmodell gewählt hat, kann auf der
+Startseite keine Unterhaltung mehr beginnen. Konnten Personen es wählen, nennen Sie
+`papaia-structured` hier. Ein weiteres Modell tragen Sie im Overlay
 `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` unter einem Namen ein, der mit `papaia-`
 beginnt, nennen den Namen in `$PAPAIA_CONFIG_DIR/infra/work/.env` und führen `papaia-ctl start`
 aus:

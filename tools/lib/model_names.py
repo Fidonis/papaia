@@ -30,17 +30,27 @@ FORMAT = "papaia.model-names/1"
 
 
 def _called(entry: dict) -> str | None:
-    """`<provider>/<name>` of a deployment without the provider; a name alone as it is."""
+    """`<provider>/<name>` of a deployment without the provider; a name alone as it is. None
+    for no model and for a value that is no model name: an `os.environ/` reference names a
+    variable, and a URL or an ARN is an address (with a host or an account)."""
     params = entry.get("litellm_params")
     model = params.get("model") if isinstance(params, dict) else None
-    if not isinstance(model, str) or not model.strip():
+    if not isinstance(model, str):
         return None
-    return model.strip().split("/", 1)[-1] or None
+    model = model.strip()
+    # Judged on the whole value: the provider prefix of `https://host/x` is `https:`.
+    if (
+        model.startswith("os.environ/")
+        or "://" in model
+        or any(part.startswith("arn:") for part in model.split("/"))
+    ):
+        return None
+    return model.split("/", 1)[-1] or None
 
 
 def collect(config: object) -> dict[str, dict]:
     """Alias -> its models and whether they see pictures, from a rendered configuration. An
-    alias with a deployment that names no model is left out."""
+    alias with a deployment that names no model (_called) is left out."""
     models = config.get("model_list") if isinstance(config, dict) else None
     grouped: dict[str, list[dict]] = {}
     for entry in models if isinstance(models, list) else []:

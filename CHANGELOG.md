@@ -15,10 +15,18 @@ based on merged pull requests; this file mirrors the published releases.
 ### Upgrade notes
 
 - **The workplace no longer offers `papaia-structured`.** As shipped it is the same model as
-  `papaia-chat`, so persons had one model twice in the model choice. Conversations and settings
-  that name it go on with the default model of the workplace. An installation that gave
-  `papaia-structured` a model of its own and wants persons to choose it sets
-  `WORK_EXTRA_MODELS=papaia-structured` in `infra/work/.env`. The alias stays for modules.
+  `papaia-chat`, so persons had one model twice in the model choice. What persons chose before
+  stays stored, and papaia-work then refuses it as not allowed: further messages in a
+  conversation held with `papaia-structured` fail, and a person who made it their default model
+  cannot start a conversation from the start page. With one model left the workplace shows no
+  model choice to change either. Where persons may have chosen it, and where an installation
+  gave `papaia-structured` a model of its own that persons should choose, set
+  `WORK_EXTRA_MODELS=papaia-structured` in `infra/work/.env` and run `papaia-ctl start`; a list
+  in `WORK_MODELS` must name it too. The alias stays for modules.
+- **`papaia-chat` lists more features in the platform catalog.** papaia-flow binds the passed
+  test sets of a language model step to the route of its alias, features included: releases with
+  a step on `papaia-chat` report a changed model route after the upgrade and need their test
+  sets run again.
 - **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
   services of the profile sit on an internal network, and the workplace had no route to
   `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and

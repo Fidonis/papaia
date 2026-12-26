@@ -31,10 +31,24 @@ def _written(config_dir: Path) -> dict:
     ("hosted_vllm/qwen2.5-7b", "qwen2.5-7b"),
     ("hosted_vllm/org/large-model", "org/large-model"),
     ("large-model", "large-model"),
+    ("ollama_chat/yarn:7b", "yarn:7b"),
 ])
 def test_the_provider_prefix_is_left_out(model, name):
     found = model_names.collect({"model_list": [_entry("papaia-chat", model)]})
     assert found == {"papaia-chat": {"models": [name], "vision": False}}
+
+
+@pytest.mark.parametrize("model", [
+    "os.environ/CHAT_MODEL",
+    "huggingface/https://inference.example.org/models/one",
+    "openai/http://10.0.0.5:8080/one",
+    "https://inference.example.org/models/one",
+    "bedrock/arn:aws:bedrock:eu-central-1:123456789012:inference-profile/one",
+    "bedrock/converse/arn:aws:bedrock:eu-central-1:123456789012:inference-profile/one",
+    "hosted_vllm/",
+])
+def test_an_address_or_a_reference_is_no_model_name(model):
+    assert model_names.collect({"model_list": [_entry("papaia-chat", model)]}) == {}
 
 
 def test_every_deployment_counts():
