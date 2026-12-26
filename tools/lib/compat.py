@@ -1341,9 +1341,12 @@ def evaluate_addon(
     warnings: list[str] = []
     unread = sorted(str(key) for key in set(manifest) - MANIFEST_KEYS)
     if unread:
+        # A key is text of the add-on: one with control characters is printed escaped.
+        named = ", ".join(
+            f"`{key[:64]}`" if key[:64].isprintable() else repr(key[:64]) for key in unread
+        )
         warnings.append(
-            f"this core does not read {', '.join(f'`{key[:64]}`' for key in unread)}: what the"
-            " add-on declares there has no effect"
+            f"this core does not read {named}: what the add-on declares there has no effect"
         )
     if manifest.get("exposes") is not None:
         # Not an error: an installed add-on keeps running without the widget.

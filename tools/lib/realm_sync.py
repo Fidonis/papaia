@@ -110,7 +110,8 @@ What it manages:
   `security/paperless-gate-users.yaml` instead (lib/paperless_gate_users.py).
 - the scope `<module>:approval.decide` of an add-on that names `decision_clients[]`
   (lib/decision_clients.py), without mapper or role, as an optional scope of these clients
-  and of no other; it goes with the declaration;
+  and of no other; it goes with the declaration. A scope of that form that no add-on declares
+  and the sync never managed is left as it is;
 - the public keys of module clients (`client_keys[]` of a manifest, lib/client_keys.py):
   for each client the module owns and declares, `client-jwt` and exactly the public JWK
   set of the file the module wrote to its add-on configuration folder; a changed file is
@@ -3700,7 +3701,8 @@ def _same_mapper(mapper: dict, wanted: dict) -> bool:
 
 
 def _assigned_per_client(scope_name: str) -> bool:
-    """A scope that carries a right: only the clients the plan names have it."""
+    """A scope that carries a right, by the form of its name (`_Reconciler._taken_back`
+    says which of them the sync removes)."""
     return (
         scope_name == OFFLINE or is_exchange_scope(scope_name) or dc.is_decision_scope(scope_name)
     )
@@ -4339,6 +4341,15 @@ class _Reconciler(_Actions):
                 )
 
     # decision scopes ------------------------------------------------------
+    def _taken_back(self, name: str, scopes: dict[str, dict]) -> bool:
+        """Whether the sync takes the scope from whoever the plan does not give it to:
+        `offline_access`, an exchange scope, and a decision scope an add-on declares or the
+        sync manages. Any other scope of that form is the operator's own."""
+        if not dc.is_decision_scope(name):
+            return _assigned_per_client(name)
+        attributes = (scopes.get(name) or {}).get("attributes") or {}
+        return name in self.plan.decision_scopes or attributes.get(MANAGED) == "true"
+
     def decision_scopes(self) -> None:
         """The scopes of `decision_clients`: a name in the token and nothing else. Every
         mapper and every role mapping is removed, also from a scope that was created by
@@ -4589,10 +4600,11 @@ class _Reconciler(_Actions):
     def realm_defaults(self) -> None:
         """Neither `offline_access` nor an exchange or decision scope is a default or
         optional scope of new clients: they are assigned per client only."""
+        scopes = self._scopes()
         for kind in ("default", "optional"):
             for scope in self.call("GET", f"/default-{kind}-client-scopes") or []:
                 name = scope["name"]
-                if _assigned_per_client(name):
+                if self._taken_back(name, scopes):
                     self.do(
                         Change(
                             "realm",
@@ -5108,7 +5120,7 @@ class _Reconciler(_Actions):
             kept = self.plan.template_scopes.get(client_id, set())
             for kind in ("default", "optional"):
                 for name in sorted(client.get(f"{kind}ClientScopes") or []):
-                    if not _assigned_per_client(name):
+                    if not self._taken_back(name, scopes):
                         continue
                     if kind == "optional" and name in kept:
                         continue
@@ -5172,10 +5184,11 @@ class _Reconciler(_Actions):
     def never_audience(self) -> None:
         """No client that exchanges tokens is an audience, the chain holder aside: no
         scope `aud-<client>` and no audience mapper naming it, on any client scope or any
-        client. Managed clients, Keycloak's shared scopes and the exchange scopes are
-        already checked above (they carry no foreign audience at all)."""
+        client. Managed clients, Keycloak's shared scopes, the exchange scopes and the
+        decision scopes are already checked above (they carry no foreign audience at all)."""
         never = self.plan.never_audiences
         checked = DEFAULT_SCOPES | {OFFLINE} | set(self.plan.exchange_scopes)
+        checked |= self.plan.decision_scopes
         if self.plan.person_scope:
             checked |= {PERSON_SCOPE}
         for name, scope in sorted(self._scopes().items()):

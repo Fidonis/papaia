@@ -16,7 +16,8 @@ The scope names the act, not the person: whether a person may decide stays the a
 check. The add-on names clients only, never the scope, so it can ask for no other one.
 
 An older core ignores the key. This module checks the declaration; a client has to be a
-confidential sign-in client the add-on owns in the names register.
+confidential sign-in client the add-on owns in the names register, and not one that holds
+delegations: that one acts while the person is away.
 """
 
 from __future__ import annotations
@@ -61,9 +62,13 @@ def parse(value: object) -> list[str]:
 def check_owner(clients: list[str], owner: str, register=None) -> None:
     """Every client is a registered confidential sign-in client the module `owner` may
     declare: not one of the core or of another module, not a public, bearer-only or
-    exchange-only one."""
+    exchange-only one and not a delegation holder."""
+    from . import realm_sync as rs  # it imports this module
+
     for index, client in enumerate(clients):
         problem = ca.sign_in_client_problem(client, owner, register)
+        if not problem and client in rs.HOLDER_CLIENTS:
+            problem = f"{client} holds delegations and acts without the person; it decides nothing"
         if problem:
             raise DecisionClientError(f"{KEY}[{index}] ({client}): {problem}")
 
