@@ -1333,7 +1333,8 @@ def _chat_route_class(
     class of the gateway configuration this render writes, `public` when it has none or
     cannot be rendered (its own render then reports why)."""
     return rag_chat.chat_route_class(
-        librechat, _gateway_config(repo_root, config_dir, active_addons)
+        librechat, _gateway_config(repo_root, config_dir, active_addons),
+        common.parse_env_file(config_dir / ".env"),
     )
 
 
