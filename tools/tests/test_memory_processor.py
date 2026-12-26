@@ -767,6 +767,61 @@ def test_a_key_the_gateway_does_not_name_is_no_module(guarded, tmp_path, key_id)
     assert json.loads(out) == json.loads(body)
 
 
+@pytest.mark.parametrize("name", [cases.HEADER, cases.HEADER.upper()])
+def test_a_person_token_that_comes_twice_never_becomes_one_of_the_company(of_a_module, name):
+    """A request that names a person is hers or nobody's."""
+    headers = [*COMPANY_HEADERS, (cases.HEADER, cases.TOKEN), (name, cases.TOKEN),
+               (cases.CHAT, cases.CHAT_KEY)]
+    body = chat_body()
+    asked = []
+
+    async def ask(token, route_class, room=None):
+        asked.append(token)
+        return "[MEMORY]\n- (organisation) X\n[/MEMORY]"
+
+    of_a_module.hook._ask = ask
+    gateway = exchange_of(of_a_module.hook)
+    assert asyncio.run(gateway.request(headers, body, key_id=cases.FLOW_KEY)) == body
+    assert asked == []
+    assert "x-papaia-memory" in gateway.removed("request")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_request_no_longer_held_makes_no_call(guarded, stream):
+    """What a full table does to the oldest request: nobody knows any more what its answer
+    came from."""
+    calling = called("web_search", "Linz")
+    first = [delta(**calling)] if stream else message(**calling)
+    gateway = exchange_of(guarded)
+    body = chat_body(tools=[cases.tool("web_search")], stream=stream)
+
+    async def go():
+        assert b"[MEMORY]" in await gateway.request(chat_headers(), body)
+        assert len(guarded._held) == 1
+        guarded._held.clear()
+        raw = events(*first) if stream else json.dumps(first).encode()
+        try:
+            return await gateway.response(
+                raw, "text/event-stream" if stream else "application/json")
+        finally:
+            await gateway.exchange.close()
+
+    given = asyncio.run(go())
+    assert b"web_search" not in given and b"not called" in given
+    assert guarded.again == []
+
+
+@pytest.mark.parametrize("more", [
+    {"extra_body": {"model": "other"}}, {"extra_body": {"api_base": "x"}},
+    {"extra_body": "x"}, {"Model": "other"}, {"API_Base": "x"}, {"api_key": "x"},
+    {"headers": {"a": "b"}}, {"deployment_id": "x"},
+])
+def test_a_body_that_names_a_way_in_another_form_gets_no_memory(memory, more):
+    body = chat_body(**more)
+    assert asyncio.run(exchange_of(memory).request(chat_headers(), body)) == body
+    assert memory.asked == []
+
+
 @pytest.mark.parametrize(("content", "size"), [
     ('{"format": "papaia.model-context/1", "context": {"local": 8192}}', 6144),
     (None, None), ('{"format": "x", "context": {"local": 8192}}', None),

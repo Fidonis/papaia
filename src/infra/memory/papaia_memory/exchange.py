@@ -64,6 +64,7 @@ class Exchange:
                          hooks.CONVERSATION_HEADER, hooks.MEMORY_HEADER)
         self._request_headers: dict[str, str] = {}
         self._key_id = None  # of the key the gateway checked, never anything a caller sent
+        self._person_twice = False  # the token of a person came more than once
         self._request = bytearray()
         self._read_request = False
         self._data = None  # what the hook saw of the request, once its answer is held
@@ -85,6 +86,8 @@ class Exchange:
         # the first answer of the service.
         await self._send(("headers", "request", [*self._private, "content-length"]))
         self._request_headers = _headers(pairs)
+        self._person_twice = sum(
+            name.lower() == self._hooks.PERSON_TOKEN_HEADER for name, _ in pairs) > 1
         path = self._request_headers.get(":path", "").split("?", 1)[0]
         self._read_request = (not end and path in CHAT_PATHS
                               and self._request_headers.get(":method") == "POST")
@@ -132,6 +135,9 @@ class Exchange:
         before = json.loads(raw) if named else None
         headers = {name: value for name, value in self._request_headers.items()
                    if not name.startswith(":")}
+        if self._person_twice:
+            # A request that names a person is hers or nobody's, never one of the company.
+            headers.pop(self._hooks.MEMORY_HEADER, None)
         call = {name: headers.get(header) for name, header in (
             ("data_class", self._hooks.CLASS_HEADER),
             ("correlation", self._hooks.CORRELATION_HEADER))}
