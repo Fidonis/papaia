@@ -490,17 +490,17 @@ def test_the_rendered_map_is_the_same_with_and_without_the_entry(tmp_path, monke
     assert with_entry == without_entry
 
 
-def test_the_declaration_carries_the_routing_telemetry_as_storage():
+def test_the_declaration_names_no_storage_because_the_schema_cannot_say_it_truthfully():
+    """The routing telemetry has to be treated as personal data (need texts are not masked
+    for names), and exposes.v1 asks for a per-person export wherever personal data is
+    declared, which records kept per role profile cannot give. A `personal_data: false` would
+    be wrong, so nothing is declared until the kit's contract can say it; the operator
+    enters it in the record of processing (docs/knowledge-map.md)."""
     (entry,) = _section()
-    storage = entry["storage"]
-    # exposes.v1 demands a person export where personal data is declared; see exposes.yaml.
-    assert storage["personal_data"] is False
-    assert storage["retention"]["days"] == 30
-    (category,) = storage["categories"]
-    assert category["erasure"] == "retention" and category["data_class"] == "personal"
-    assert [v["name"] for v in entry["volumes"]] == ["knowledge-map-telemetry"]
+    assert "storage" not in entry and "volumes" not in entry and "export" not in entry
     compose = yaml.safe_load((SRC / "docker-compose.yml").read_text(encoding="utf-8"))
     assert "knowledge-map-telemetry" in compose["volumes"]
     env = compose["services"]["knowledge-map-mcp"]["environment"]
-    assert "KM_TELEMETRY_RETENTION_DAYS" in env
-    assert "${KM_TELEMETRY_RETENTION_DAYS:-30}" == env["KM_TELEMETRY_RETENTION_DAYS"]
+    assert env["KM_TELEMETRY_RETENTION_DAYS"] == "${KM_TELEMETRY_RETENTION_DAYS:-30}"
+    text = (REPO / "docs" / "knowledge-map.md").read_text(encoding="utf-8")
+    assert "not for names" in text and "record of processing by hand" in text

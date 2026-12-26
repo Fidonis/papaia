@@ -194,8 +194,10 @@ keeps its direct path and the core generates no second server or audience mapper
 audience is served by the profile, so the realm sync counts it as installed and a confirmed
 pairing of the workplace (`papaia-work` -> `mcp-knowledge-map`, approved with `papaia-ctl
 pairing approve`) is assigned; the map's allow list releases the client with the pairing's
-effects (`docs/knowledge-map.md`). The entry declares the routing telemetry the map keeps
-(`storage`).
+effects (`docs/knowledge-map.md`). The entry declares no `storage`: the routing telemetry the
+map keeps has to be treated as personal data, exposes.v1 then demands a per-person export,
+and the records are kept per role profile, so none can exist. The operator enters the
+telemetry in the record of processing by hand until the kit's contract can say so.
 
 **The standard operations.** The schema demands `describe_access` and `check_access` of a
 tool server for persons, and the entry declares them. They are on the map's branch

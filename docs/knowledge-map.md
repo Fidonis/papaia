@@ -407,9 +407,9 @@ evaluation of the map and is declared with the effect `write`. The entry also
 declares `describe_access` and `check_access`, the standard operations of every tool
 server for persons. They are on the map's branch `releases/0.4.0` and come with its
 release 0.4.0, which is not published yet: until the core pins it, the server does not
-offer them and nothing in the core calls them. The routing telemetry the map keeps
-(pseudonymised, `KM_TELEMETRY_RETENTION_DAYS`, 30 days by default) is declared as the
-entry's `storage` and appears in the records of processing.
+offer them and nothing in the core calls them. The entry declares no `storage`, so the
+routing telemetry the map keeps does not appear in the generated records of processing; see
+[Refinement and telemetry](#refinement-and-telemetry).
 
 The workplace reaches the map with the person's token, exchanged for the audience, only
 after an administrator released it. Three steps, each by a different role:
@@ -677,6 +677,17 @@ distinct role profiles, are masked and screened, capped per source and
 checked against the gold set. It carries no caller identifiers (the role
 set is stored only as a hash). What happens to the distilled need texts,
 which routinely derive from user questions, follows `KM_LEARNING_MODE`:
+
+**Records of processing.** Treat the telemetry as personal data. It holds, per routing decision
+and per reported outcome, the distilled need and the domain (masked for mail addresses, phone
+numbers, IBAN-like strings and long digit runs, **not for names**), the shortlist, the outcome
+and a keyed hash of the caller's roles, with the time at day precision. Records are deleted
+after `KM_TELEMETRY_RETENTION_DAYS` (30 by default); `0` turns the telemetry off. Records are
+kept per role profile, not per person, so no one can be singled out in the store: there is no
+export and no erasure per person, only erasure by retention or by deleting the volume
+`knowledge-map-telemetry`. The catalogue entry declares no `storage` (the schema asks for a
+per-person export where personal data is declared), so the operator enters this processing in
+the record of processing by hand until the catalogue can carry it.
 
 - `off` — no need texts are kept, only counts;
 - `aggregate` (default) — need texts are masked when they are written and

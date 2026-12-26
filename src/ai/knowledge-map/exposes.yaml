@@ -200,57 +200,14 @@ exposes:
         output_schema: {type: object}
         data_class_max: internal
         rights_check: server
-    # What the map keeps (papaia-knowledge-map 0.3.1, src/telemetry.py): one JSONL line per
-    # routing decision and per reported outcome, in the volume `knowledge-map-telemetry`.
-    # The caller is recorded only as a keyed hash over the role set (HMAC-SHA256, shortened
-    # to 16 characters, key kept next to the records), never per person. The need and the
-    # domain are masked at write time in the default learning mode (mail addresses, phone
-    # numbers, IBAN-like strings, long digit runs) and the time is kept at day precision;
-    # `KM_LEARNING_MODE=full` keeps them verbatim, `off` keeps no text. Records older than
-    # `KM_TELEMETRY_RETENTION_DAYS` (30 by default; 0 turns the telemetry off) are deleted
-    # on the next write. The map itself (the rendered manifests) holds no personal data.
-# `personal_data` is false although the map's own README calls need texts personal data as
-# soon as they derive from a question: exposes.v1 demands an `export.exit` (format and
-# schema of a person's export) of every entry that declares personal data, and these
-# records are kept per role profile, never per person, so there is nothing to export for
-# one person. The category below says what is kept and for how long.
-    volumes:
-      - name: knowledge-map-telemetry
-        backup: exclude
-        reason:
-          de: "Kurzlebiges Auswertungsmaterial (standardmäßig 30 Tage); für eine Wiederherstellung der Installation nicht nötig."
-          en: "Short-lived analysis material (30 days by default); not needed to restore the installation."
-    storage:
-      personal_data: false
-      retention:
-        days: 30
-        note:
-          de: "Standard 30 Tage (KM_TELEMETRY_RETENTION_DAYS); 0 schaltet die Aufzeichnung ab. Ältere Zeilen werden beim nächsten Schreiben gelöscht."
-          en: "30 days by default (KM_TELEMETRY_RETENTION_DAYS); 0 turns the recording off. Older lines are deleted on the next write."
-      categories:
-        - id: routing_telemetry
-          title: {de: "Routing-Telemetrie", en: "Routing telemetry"}
-          purpose:
-            de: >-
-              Auswertung und Verbesserung der Zuordnung von Informationsbedarf zu Quellen:
-              der kurz gefasste Bedarf (maskiert), die Rangliste, das Ergebnis und die
-              gemeldeten Ergebnisse, je Rollenprofil statt je Person (verkürzter Hash der
-              Rollen).
-            en: >-
-              Evaluation and improvement of how needs are routed to sources: the distilled
-              need (masked), the shortlist, the outcome and the reported outcomes, per role
-              profile instead of per person (shortened hash of the roles).
-          legal_basis:
-            de: >-
-              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er
-              dokumentiert die Interessenabwägung, prüft bei Beschäftigtendaten § 26 BDSG und
-              die Mitbestimmung nach § 87 Abs. 1 Nr. 6 BetrVG und führt die Verarbeitung im
-              Verzeichnis nach Art. 30 DSGVO.
-            en: >-
-              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the
-              balancing of interests, checks § 26 BDSG and the co-determination under §
-              87(1) no. 6 BetrVG for employee data and keeps the processing in the record of
-              Art. 30 GDPR.
-          retention: {days: 30}
-          data_class: personal
-          erasure: retention
+    # No `volumes` and no `storage` are declared, on purpose. The map keeps routing
+    # telemetry (papaia-knowledge-map 0.3.1, src/telemetry.py) in the volume
+    # `knowledge-map-telemetry`, and it has to be treated as personal data: the need texts are
+    # masked for mail addresses, phone numbers, IBAN-like strings and long digit runs, not for
+    # names. exposes.v1 demands an `export.exit` (format and schema of a person's export) of
+    # every entry that declares `storage.personal_data: true`, and the records are kept per
+    # role profile (a keyed hash of the roles), never per person, so no such export can
+    # exist and a declaration `personal_data: false` would be wrong. Declare it when the
+    # kit's contract offers a truthful way to say so. Until then the operator enters the
+    # telemetry in the record of processing by hand (docs/knowledge-map.md, "Refinement and
+    # telemetry").
