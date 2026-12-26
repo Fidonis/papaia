@@ -647,6 +647,29 @@ def test_a_form_on_a_json_route_is_refused(gw):
     assert status == 400
 
 
+@pytest.mark.parametrize("boundary", ["a\\b", '"a\\;b"', "a{b}", '"a "b'])
+def test_a_boundary_outside_rfc_2046_is_refused(gw, boundary):
+    bare = boundary.strip('"')
+    body = (f'--{bare}\r\nContent-Disposition: form-data; name="model"\r\n\r\nvoice-stt\r\n'
+            f"--{bare}--\r\n").encode()
+    status, _, document = gw.ask(
+        path="/v1/audio/transcriptions", key=WORK, body=body,
+        headers={"content-type": f"multipart/form-data; boundary={boundary}"})
+    assert (status, document["error"]["code"]) == (400, "routing_field_refused")
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    ["----WebKitFormBoundary7MA4YWxk", '"a b:c/d=e?f(g)+h,i.j_k\'l"', "0f1e2d"],
+)
+def test_the_boundaries_of_clients_are_taken(gw, boundary):
+    bare = boundary.strip('"')
+    body = (f'--{bare}\r\nContent-Disposition: form-data; name="model"\r\n\r\nvoice-stt\r\n'
+            f"--{bare}--\r\n").encode()
+    gw.passes(path="/v1/audio/transcriptions", key=WORK, body=body,
+              headers={"content-type": f"multipart/form-data; boundary={boundary}"})
+
+
 # ── keys ───────────────────────────────────────────────────────────────────
 
 

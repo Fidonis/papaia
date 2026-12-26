@@ -146,8 +146,11 @@ _KEY_FIELDS = {"module", "need_classes", "judged"}
 # A module name, the pattern of tools/lib/model_gateway.py (_MODULE_RE).
 _MODULE_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 _MODULE_MAX = 64
+# A boundary holds the characters of RFC 2046 only: a backslash, above all, is an escape
+# to some parsers and part of the boundary to others.
 _BOUNDARY_RE = re.compile(
-    r'multipart/form-data[ \t]*;[ \t]*boundary=(?:"([^"\r\n]{1,70})"|([^\s;"]{1,70}))[ \t]*',
+    r"multipart/form-data[ \t]*;[ \t]*boundary="
+    r"""(?:"([0-9A-Za-z'()+_,./:=? -]{1,70})"|([0-9A-Za-z'()+_,./:=?-]{1,70}))[ \t]*""",
     re.IGNORECASE,
 )
 # The only two header lines of a form part. The name comes first and holds no quote or
