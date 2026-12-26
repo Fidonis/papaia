@@ -201,6 +201,13 @@ def test_the_manifests_name_the_catalog_ids_of_add_on_servers(install):
     assert flow_server["access"][0]["target"] == "flow"
     assert flow_server["undeclared"] is False
     assert flow_server["required_roles"] == ["papaia-flow-member"]
+    # The access facts are keyed as the manifests name the servers.
+    servers = _lints(config)["servers"]
+    assert sorted(servers) == ["QdrantIngest", "flow.use", "qdrant.collections", "studio.builder"]
+    assert servers["flow.use"]["chat_servers"] == ["flow"]
+    assert servers["flow.use"]["server_entries"] == ["mcp.flow"]
+    assert servers["flow.use"]["entries"] == ["papaia-flow.things"]
+    assert servers["studio.builder"]["entries"] == ["papaia-studio.things"]
 
 
 def test_a_declaration_may_name_the_catalog_id_itself(install):
