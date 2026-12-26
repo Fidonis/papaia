@@ -171,6 +171,9 @@ services:
       # The presets of add-ons and the operator, rendered next to the catalogue
       # (docs/architecture.md, "Workplace presets"); no file: no presets.
       WORK_PRESETS_FILE: /etc/papaia-work/platform/presets.json
+      # The models behind the aliases, so that persons read the name of the model that
+      # answers (docs/model-gateway.md, "Names persons read"); read from papaia-work 0.6.0 on.
+      WORK_MODEL_NAMES_FILE: /etc/papaia-work/platform/model-names.json
       WORK_MCP_INTERNAL_HOSTS: ${WORK_MCP_INTERNAL_HOSTS:-}
       WORK_MCP_ALLOW_EXTERNAL: ${WORK_MCP_ALLOW_EXTERNAL:-false}
       WORK_MCP_CREDENTIALS_KEY: ${WORK_MCP_CREDENTIALS_KEY}

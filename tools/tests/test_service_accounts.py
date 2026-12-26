@@ -792,6 +792,9 @@ def test_the_list_names_owner_rotation_and_last_use(tmp_path):
     assert set(rows) == {"svc-flow-events", "svc-flow-notify"}
     events = rows["svc-flow-events"]
     assert events["module"] == "flow"
+    client = realm.by_client_id("svc-flow-events")
+    user = realm.call("GET", f"/clients/{client['id']}/service-account-user")
+    assert events["user_id"] == user["id"]
     assert events["owner_sub"] == "dora"
     assert events["deputy_sub"] == "anna"
     assert events["purpose"] == {"de": "Rechnungseingang", "en": "Incoming invoices"}
