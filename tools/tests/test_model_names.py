@@ -71,6 +71,23 @@ def test_an_alias_without_a_readable_model_is_left_out():
     assert model_names.collect({}) == {}
 
 
+@pytest.mark.parametrize("routing", [
+    {"router_settings": {"fallbacks": [{"papaia-chat": ["spare"]}]}},
+    {"litellm_settings": {"context_window_fallbacks": [{"papaia-chat": ["spare"]}]}},
+    {"router_settings": {"default_fallbacks": ["spare"]}},
+    {"router_settings": {"model_group_alias": {"papaia-chat": "spare"}}},
+])
+def test_a_model_the_requests_can_fall_back_to_counts(routing):
+    # Which model answers is not known in advance, so persons read the alias.
+    config = {"model_list": [
+        _entry("papaia-chat", "hosted_vllm/a", supports_vision=True),
+        _entry("spare", "hosted_vllm/b"),
+    ], **routing}
+    assert model_names.collect(config) == {
+        "papaia-chat": {"models": ["a", "b"], "vision": False}
+    }
+
+
 def test_the_file_holds_names_only(tmp_path):
     config_dir = _gateway_install(tmp_path, config={"model_list": [
         _entry("papaia-chat", "hosted_vllm/a"), _entry("operator-model", "hosted_vllm/a"),

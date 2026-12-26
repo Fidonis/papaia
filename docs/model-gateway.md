@@ -52,17 +52,22 @@ to `$PAPAIA_CONFIG_DIR/platform/model-names.json`:
  "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false}}}
 ```
 
-`models` is what the deployments of the alias call, without LiteLLM's provider prefix; with
-several names the gateway chooses among them. An alias with a deployment whose `model` is an
-`os.environ/` reference, a URL or an ARN is left out, and persons read the alias. `vision` is true when every deployment declares
-`model_info.supports_vision: true`. The file holds no address and no key. A module key cannot
-ask the gateway for this (its information routes also return the addresses of the model
-servers), and a field in the platform catalog would make readers of an older kit refuse it.
+`models` is what the deployments of the alias call, and those of the models its requests can
+fall back to (`fallbacks`, `model_group_alias`), without LiteLLM's provider prefix. With
+several names, which model answers is not known in advance, and persons read the alias. An
+alias that can reach a deployment whose `model` is an `os.environ/` reference, a URL or an ARN
+is left out, and persons read the alias. `vision` is true when every one of these deployments
+declares `model_info.supports_vision: true`. The file holds no address and no key. A module
+key cannot ask the gateway for this (its information routes also return the addresses of the
+model servers), and a field in the platform catalog would make readers of an older kit refuse
+it.
 
 From papaia-work 0.6.0 on the workplace shows these names (`WORK_MODEL_NAMES_FILE`), notices
 that another embedding model stands behind `papaia-embed`, and knows which models see
-pictures. Requests, settings and the audit go on naming the alias. Every change of the file
-is one `catalog.model_names_write` row of the audit.
+pictures. The file follows the rendered configuration: what the Admin UI or a running gateway
+changes is not in it, and a change between two models the file leaves out, or under one name,
+is not noticed. Requests, settings and the audit go on naming the alias. Every change of the
+file is one `catalog.model_names_write` row of the audit.
 
 ## Default model
 
@@ -223,11 +228,12 @@ model that is not named is not on the key: the workplace does not list it and th
 refuses it (`403`). The setting is part of the configuration directory and stays through an
 upgrade. Without it the workplace has `papaia-chat` only.
 
-`papaia-structured` can be named here as well. An installation upgraded from a release
-before 1.16.0 needs that where persons may have chosen it: papaia-work keeps the choice and
-refuses a model that is no longer on its key, so a conversation held with it takes no further
-message, and a person whose default model it was cannot start a conversation from the start
-page.
+`papaia-structured` can be named here as well, for an operator who wants persons to choose it
+beside `papaia-chat`. Installations before release 1.16.0 had it on the key, and persons may
+have chosen it: from papaia-work 0.6.0 on such a choice counts as none, and the conversation
+goes on with the default model. An older papaia-work refuses it: a conversation held with it
+takes no further message, and a person whose default model it was cannot start a conversation
+from the start page.
 
 - **Names.** `papaia-` followed by 1 to 40 lowercase letters, digits or hyphens: the
   platform catalog lists these names only, and the workplace reads the class of a model

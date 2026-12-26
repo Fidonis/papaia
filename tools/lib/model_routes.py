@@ -260,7 +260,7 @@ def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
     return edges
 
 
-def _reach(config: dict, names: set[str]) -> dict[str, set[str]]:
+def reach(config: dict, names: set[str]) -> dict[str, set[str]]:
     """Every model name of `names` a request to each name of `names` can end at."""
     edges = _edges(config, names)
     found: dict[str, set[str]] = {}
@@ -340,9 +340,9 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         return config, reports
     if not isinstance(config, dict):
         raise ModelRoutesError("the configuration must be a mapping")
-    reach = _reach(config, set(own))
+    reached = reach(config, set(own))
     final = {
-        name: lowest(c for target in reach[name] for c in own[target]) for name in own
+        name: lowest(c for target in reached[name] for c in own[target]) for name in own
     }
     for entry in entries:
         info = entry.get("model_info")

@@ -10,9 +10,10 @@ it into a file of its own beside the catalog:
     {"format": "papaia.model-names/1",
      "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false}}}
 
-`models` names what the deployments of the alias call, without LiteLLM's provider prefix,
-sorted; more than one name: the gateway chooses among them. `vision` is true when every
-deployment declares `model_info.supports_vision`. The file holds the names the catalog lists
+`models` names what the deployments of the alias call, and those of the models its requests
+can fall back to (model_routes.reach), without LiteLLM's provider prefix, sorted; more than
+one name: which of them answers is not known in advance. `vision` is true when every one of
+these deployments declares `model_info.supports_vision`. The file holds the names the catalog lists
 (model_routes.CATALOG_ALIAS_RE) and neither addresses nor keys. It is for display and for
 noticing that another model stands behind an alias; requests go on naming the alias, and the
 class of a route comes from the catalog alone.
@@ -49,20 +50,23 @@ def _called(entry: dict) -> str | None:
 
 
 def collect(config: object) -> dict[str, dict]:
-    """Alias -> its models and whether they see pictures, from a rendered configuration. An
-    alias with a deployment that names no model (_called) is left out."""
+    """Alias -> the models that can answer it and whether they all see pictures, from a
+    rendered configuration. An alias that can reach a deployment naming no model (_called) is
+    left out. ModelRoutesError for routing settings that cannot be read."""
     models = config.get("model_list") if isinstance(config, dict) else None
     grouped: dict[str, list[dict]] = {}
     for entry in models if isinstance(models, list) else []:
         name = entry.get("model_name") if isinstance(entry, dict) else None
-        if isinstance(name, str) and model_routes.CATALOG_ALIAS_RE.fullmatch(name):
+        if isinstance(name, str):
             grouped.setdefault(name, []).append(entry)
+    reached = model_routes.reach(config, set(grouped)) if grouped else {}
     found = {}
-    for alias in sorted(grouped):
-        called = [_called(entry) for entry in grouped[alias]]
+    for alias in sorted(n for n in grouped if model_routes.CATALOG_ALIAS_RE.fullmatch(n)):
+        entries = [entry for target in reached[alias] for entry in grouped[target]]
+        called = [_called(entry) for entry in entries]
         if None in called:
             continue
-        infos = [entry.get("model_info") for entry in grouped[alias]]
+        infos = [entry.get("model_info") for entry in entries]
         found[alias] = {
             "models": sorted(set(called)),
             "vision": all(

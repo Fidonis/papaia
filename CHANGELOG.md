@@ -16,11 +16,11 @@ based on merged pull requests; this file mirrors the published releases.
 
 - **The workplace no longer offers `papaia-structured`.** As shipped it is the same model as
   `papaia-chat`, so persons had one model twice in the model choice. What persons chose before
-  stays stored, and papaia-work then refuses it as not allowed: further messages in a
-  conversation held with `papaia-structured` fail, and a person who made it their default model
-  cannot start a conversation from the start page. With one model left the workplace shows no
-  model choice to change either. Where persons may have chosen it, and where an installation
-  gave `papaia-structured` a model of its own that persons should choose, set
+  stays stored. From papaia-work 0.6.0 on such a choice counts as none, and the conversation
+  goes on with the default model; an older papaia-work refuses further messages in a
+  conversation held with `papaia-structured`, and a person who made it their default model
+  cannot start a conversation from the start page. Where an installation gave
+  `papaia-structured` a model of its own that persons should choose, set
   `WORK_EXTRA_MODELS=papaia-structured` in `infra/work/.env` and run `papaia-ctl start`; a list
   in `WORK_MODELS` must name it too. The alias stays for modules.
 - **`papaia-chat` lists more features in the platform catalog.** papaia-flow binds the passed
