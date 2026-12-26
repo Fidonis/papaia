@@ -606,7 +606,7 @@ MEMORY_MAX_BYTES = 1024 * 1024
 # a token. The size is `model_info.papaia_context` of the route (docs/model-gateway.md); while
 # a route on the way names none, the service sends what every model takes.
 MEMORY_CHARS_PER_TOKEN = 0.75
-MEMORY_MOST_ROOM = 200_000
+MEMORY_MOST_ROOM = 50_000
 # Chat completions only; every other call has no messages the block belongs to.
 MEMORY_CALLS = ("completion", "acompletion")
 # Learning: the longest message handed on, how many hand-overs may be under way, and how

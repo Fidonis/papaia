@@ -116,7 +116,7 @@ CREATE TABLE memory.person_setting (
 );
 
 -- Limits per person, checked in the database so that parallel writes cannot pass them:
--- 200 active entries with 20000 characters together, 50 open proposals (context.py, LIMITS).
+-- 100 active entries with 10000 characters together, 50 open proposals (context.py, LIMITS).
 CREATE FUNCTION memory.entry_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -138,7 +138,7 @@ BEGIN
     SELECT count(*), coalesce(sum(char_length(e.text)), 0) INTO v_count, v_chars
       FROM memory.entry e
      WHERE e.sub = NEW.sub AND e.state = NEW.state AND e.id <> NEW.id;
-    IF NEW.state = 'active' AND (v_count >= 200 OR v_chars + char_length(NEW.text) > 20000) THEN
+    IF NEW.state = 'active' AND (v_count >= 100 OR v_chars + char_length(NEW.text) > 10000) THEN
         RAISE EXCEPTION 'memory is full' USING ERRCODE = 'PM001';
     END IF;
     IF NEW.state = 'proposed' AND v_count >= 50 THEN
@@ -380,9 +380,9 @@ BEGIN
                   FROM memory.shared_version s WHERE s.team IS NOT DISTINCT FROM NEW.team
                  ORDER BY s.entry_id, s.version DESC) c
          WHERE NOT c.withdrawn AND c.entry_id <> NEW.entry_id;
-        IF v_count >= (CASE WHEN NEW.team IS NULL THEN 500 ELSE 200 END)
+        IF v_count >= (CASE WHEN NEW.team IS NULL THEN 300 ELSE 100 END)
            OR v_chars + char_length(NEW.text) >
-              (CASE WHEN NEW.team IS NULL THEN 50000 ELSE 20000 END) THEN
+              (CASE WHEN NEW.team IS NULL THEN 30000 ELSE 10000 END) THEN
             RAISE EXCEPTION 'memory is full' USING ERRCODE = 'PM001';
         END IF;
     END IF;

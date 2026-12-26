@@ -1133,7 +1133,7 @@ def _sizes(**named):
 @pytest.mark.parametrize("sizes,room", [
     ({"cloud": [32000]}, 24000),
     ({"cloud": [32000, 8192]}, 6144),  # the smallest deployment decides
-    ({"cloud": [2_000_000]}, 200_000),
+    ({"cloud": [2_000_000]}, 50_000),
     ({"cloud": [32000, None]}, None), ({"cloud": [None]}, None), ({"cloud": [True]}, None),
     ({}, None),
 ])

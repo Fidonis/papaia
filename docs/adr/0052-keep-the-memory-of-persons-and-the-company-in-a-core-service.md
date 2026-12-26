@@ -104,11 +104,12 @@ Constraints:
    can ask the same endpoint: the paths of a person's groups are no secret from it.
    With the profile off the chat's client carries neither of the two mappers.
 
-11. **No search.** 500 entries with 50,000 characters for the company, 200 with 20,000 per team
+11. **No search.** 300 entries with 30,000 characters for the company, 100 with 10,000 per team
    and per person, checked in the database under a lock. All permitted entries are part of
    every request, as far as the model has room for them (docs/memory.md, "Size"). Measured
-   before this was raised from 100: beside 1000 other entries a model (qwen4 35B) kept a rule
-   nobody mentioned in 51 of 52 answers, beside 2 others in 50. A search among 1063 entries
+   before this was raised from 6000 characters: after 20 turns of other work and beside 500
+   other entries a model (qwen4 35B) kept a rule nobody mentioned in 78 of 78 answers, beside
+   1000 in 49 of 52, which was below the bound set before. A search among 1063 entries
    found the right rule among the first 20 in 83 of 100 requests at best: a rule such as "no
    exclamation marks" is like no request. Larger knowledge belongs to the knowledge base.
 

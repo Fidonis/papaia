@@ -9,9 +9,9 @@ may carry; persons keep theirs in Mein Bereich, editors keep the shared ones in 
 
 | Level | Who writes | Who reads | Limit |
 |---|---|---|---|
-| Company | role `memory-editor`, in the Manager | everyone | 500 entries, 50,000 characters |
-| Team | `memory-editor`, and the named editors of the team in Mein Bereich | members of the group and of the groups below it | 200 entries, 20,000 characters; all teams of a person together 30,000 per request |
-| Person | the person; learned entries after her confirmation | the person alone | 200 entries, 20,000 characters |
+| Company | role `memory-editor`, in the Manager | everyone | 300 entries, 30,000 characters |
+| Team | `memory-editor`, and the named editors of the team in Mein Bereich | members of the group and of the groups below it | 100 entries, 10,000 characters; all teams of a person together 10,000 per request |
+| Person | the person; learned entries after her confirmation | the person alone | 100 entries, 10,000 characters |
 
 A team is a group of the identity provider listed in `platform/groups.json` and not marked
 technical. A new group becomes a team with the next `papaia-ctl realm sync` (part of `start`). Entries hang on the id of the group.
@@ -22,7 +22,7 @@ outwards, the company. Rules before facts on each level. Every line names its so
 
 **Size.** All permitted entries go with a request as long as the model has room for them: a
 quarter of `model_info.papaia_context` of its route (docs/model-gateway.md), counted as three
-characters a token; the smallest model the gateway may fall back to counts. While a route on
+characters a token, at most 50,000; the smallest model the gateway may fall back to counts. While a route on
 the way names no size, 18,000 characters go. What does not fit is left out: facts first, then
 rules, binding rules last. To let a large model read more, name its size in the overlay of
 `ai/litellm/config.yaml`.

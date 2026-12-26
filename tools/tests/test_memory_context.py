@@ -80,14 +80,14 @@ def test_binding_counts_from_the_outside_in_and_the_rest_from_the_inside_out():
 
 
 def test_all_teams_together_have_one_limit_and_nothing_vanishes_silently():
-    far = [_team("Far", 1, "f" * 500) for _ in range(45)]
-    near = [_team("Near", 3, "n" * 500) for _ in range(20)]
+    far = [_team("Far", 1, "f" * 500) for _ in range(15)]
+    near = [_team("Near", 3, "n" * 500) for _ in range(10)]
     must = _team("Far", 1, "m" * 500, binding=True)
     kept, left_out = choose([*far, must, *near, PERSON], "personal")
     assert must in kept and PERSON in kept
-    assert sum(e.team == "Near" for e in kept) == 20
+    assert sum(e.team == "Near" for e in kept) == 10
     assert sum(len(e.text) for e in kept if e.level == "team") == MAX_TEAM_CHARS
-    assert len(kept) + len(left_out) == 67 and {e.team for e in left_out} == {"Far"}
+    assert len(kept) + len(left_out) == 27 and {e.team for e in left_out} == {"Far"}
 
 
 def test_a_small_model_loses_facts_before_rules_and_binding_rules_last():

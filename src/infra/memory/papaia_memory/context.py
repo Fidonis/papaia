@@ -31,11 +31,12 @@ _RANK = {name: rank for rank, name in enumerate(DATA_CLASSES)}
 PERSON_CLASS = "personal"
 SHARED_LEVELS = ("company", "team")
 # All teams of a person together; the groups closest to her come first.
-MAX_TEAM_CHARS = 30000
+MAX_TEAM_CHARS = 10000
 # What a request holds when nobody says how much its model reads, and the most a scope keeps:
-# entries and characters of the company, of one team, of one person.
+# entries and characters of the company, of one team, of one person. Together with the limit of
+# all teams they are what a large model was measured with (50,000 characters, ADR 0052 no. 11).
 DEFAULT_ROOM = 18000
-LIMITS = {"company": (500, 50000), "team": (200, 20000), "person": (200, 20000)}
+LIMITS = {"company": (300, 30000), "team": (100, 10000), "person": (100, 10000)}
 
 HEAD = (
     "[MEMORY]\n"
