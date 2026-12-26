@@ -290,6 +290,13 @@ based on merged pull requests; this file mirrors the published releases.
 - **`addon check` and `addon install` name manifest keys the core does not read.** It is a
   warning; until now such a key was ignored without a word
   ([#989](https://github.com/Fidonis/papaia/issues/989)).
+- **An add-on that starts before the one whose network it joins gets that network.** Two
+  add-ons that dock onto each other, such as papaia Studio and Flow, have no order that serves
+  both, so after `restore` or a start that created the networks anew one ran without the
+  other's network. `start` and a scoped `restore` now recreate the services that lack an
+  offered network once it exists, and only those, and `doctor addon_compat` names a running
+  service that still lacks one, with the command that repairs it (`docs/offered-networks.md`,
+  [#990](https://github.com/Fidonis/papaia/issues/990)).
 - **`restore` does not replace chat or model gateway data over a later erasure.** The core start
   gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
   database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is

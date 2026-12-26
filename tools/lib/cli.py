@@ -5761,6 +5761,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_project.add_argument("--name", required=True)
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
 
+    p_late_joins = sub.add_parser("addon-late-joins")
+    p_late_joins.add_argument("--name", required=True)
+    p_late_joins.set_defaults(func=cli_addon.cmd_addon_late_joins)
+
     p_addon_override_files = sub.add_parser("addon-override-files")
     p_addon_override_files.add_argument("--name", required=True)
     # For a verb that starts containers: leave out the join of a network an add-on offers
