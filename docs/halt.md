@@ -66,6 +66,16 @@ The web search server of the workplace (`mcp-websearch`, profile `web-search-mcp
 folder the same way. While the halt is active it refuses every search (`PK-HALT-001`) and
 sends nothing to the search engine.
 
+While the workplace keeps an erasure journal
+([lifecycle](./lifecycle.md#the-journal-of-the-workplace)), it runs as the account that owns the
+configuration directory and mounts `state/signals/` at `/run/papaia-halt` instead of the folder.
+That folder holds nothing but copies of `halt.json` and
+`write-lock.json`, written by `halt set` and `halt clear`, by the write lock of `upgrade` and by
+every `start`; a change made to `halt.json` by hand reaches the copy with the next of these. A
+`halt` command that cannot write the copy says so and exits with status 1: the services that read
+`state/` follow the command, the workplace still sees the state before. Remove the cause and run
+the command again.
+
 ### In the modules
 
 Each module (add-on) mounts `${PAPAIA_CONFIG_DIR}/state` read-only and applies the rules

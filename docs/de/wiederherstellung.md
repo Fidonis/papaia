@@ -203,7 +203,10 @@ höchstens 60 Minuten.
 - **Arbeitsplatz.** Ab papaia-work 0.6.0 führt der Arbeitsplatz (Profil `work`) mit dem
   Profil `lifecycle` auf einem Host das Löschjournal `papaia-work.jsonl`. `restore` mit
   seiner Datenbank, `rollback` und `recover-snapshot` setzen `erasure-replay` und
-  `post-restore` auf fällig. `start` führt beide gegen die Datenbank aus, solange der
+  `post-restore` auf fällig; `restore` und `rollback` vermerken das, bevor sie die Datenbank
+  schreiben, sodass auch ein abgebrochener Lauf beide fällig lässt. Während `restore` oder
+  `recover-snapshot` Einträge aus dem Spiegel in das Journal übernehmen, ist ein laufender
+  Arbeitsplatz angehalten. `start` führt beide gegen die Datenbank aus, solange der
   Arbeitsplatz steht, und startet ihn erst danach. Scheitert ein Schritt, ist das
   Sicherungsziel nicht eingehängt oder fehlt das Journal, legt `start` `papaia-work-bff` und
   `work-web` nicht an, nennt den Arbeitsplatz als nicht gestartet und endet mit Ausgang 3;
@@ -216,9 +219,16 @@ höchstens 60 Minuten.
   ein. Die Startsperre wartet nicht auf ihn.
   Unter Linux ohne Root gehören die Schlüssel von `papaia-work-bff` bis dahin dem Nutzer
   seines Images: Einmalig `sudo tools/papaia-ctl pki renew` übergibt sie dem Eigentümer des
-  Konfigurationsverzeichnisses; bis dahin startet der Arbeitsplatz nicht.
-  Ohne Journal (ältere Version, Profil `lifecycle` aus, verteilte Installation) kommen
-  Gelöschtes und Widerrufenes aus dem Arbeitsplatz mit der Datenbank zurück. Auch mit
+  Konfigurationsverzeichnisses; bis dahin startet der Arbeitsplatz nicht. Das Upgrade, das
+  papaia-work 0.6.0 erstmals bringt, hält deshalb am Start des Arbeitsplatzes an (Ausgang 3,
+  die Schreibsperre bleibt): erst dann den Befehl ausführen und mit
+  `papaia-ctl upgrade --resume` fortsetzen; vorher ausgeführt hilft er nicht. Vom
+  Verzeichnis `state/` sieht der Arbeitsplatz mit Journal nur `state/signals/` mit Kopien von
+  Not-Halt und Schreibsperre ([Not-Halt](../halt.md#in-the-core)).
+  Ohne Journal (ältere Version, Profil `lifecycle` aus, kein `PAPAIA_BACKUP_DIR`, verteilte
+  Installation) kommen Gelöschtes und Widerrufenes aus dem Arbeitsplatz mit der Datenbank
+  zurück; ab papaia-work 0.6.0 warnt `papaia-ctl doctor erasure_journal` dann und nennt den
+  Grund. Auch mit
   Journal steht eine Person nicht darin, die gelöscht wurde, solange keins geführt wurde:
   Liegt die Löschung nach dem Stand des Punktes, diese Person erneut löschen. `person
   verify-erasures` prüft den Arbeitsplatz nicht.

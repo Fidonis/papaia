@@ -148,6 +148,20 @@ entries:
       deleted accounts, removed groups and every change since the day before the restore point
       are applied again. Accounts whose password or directly assigned role changed in that time
       are deactivated, administrators included; restore says so before the confirmation.
+  - id: core.workplace-journal-keys
+    kind: info
+    title: Without root, the upgrade to papaia-work 0.6.0 stops once at the workplace
+    applies_to:
+      profiles: [work]
+    explanation: >
+      Concerns Linux without root, with the profiles work and lifecycle on one host and
+      PAPAIA_BACKUP_DIR set. The upgrade that first brings papaia-work 0.6.0 or newer stops
+      at the start of the workplace: its erasure journal runs it as the account that owns
+      the configuration directory, while its TLS and audit keys still belong to the user of
+      its image, and only root can hand them over. The rest of the core starts, the write
+      lock stays and the upgrade ends with exit 3. Then run `sudo tools/papaia-ctl pki renew`
+      and `papaia-ctl upgrade --resume`. Running `pki renew` before the upgrade does not help.
+      With an older papaia-work there is nothing to do.
   - id: core.work-document-extraction
     kind: info
     title: The workplace reads documents; the address pool needs one more block

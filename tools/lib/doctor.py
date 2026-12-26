@@ -4270,7 +4270,8 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     own, for a file that is a link, has a second name, belongs to another account or can
     be written by others, and for a journal holding a line of another module (planted;
     the kit does not replay it); `warn` for a module that can read journals not its own,
-    and for the workplace while its pinned version keeps no journal."""
+    and for the workplace while its pinned version keeps no journal, or while this
+    installation keeps none although the version does."""
     name = "erasure_journal"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4279,6 +4280,14 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     except erasure_journal.ErasureJournalError as exc:
         return CheckResult(name, FAIL, str(exc))
     if folder is None:
+        # The workplace says what that means for it, whatever else has no journal.
+        unkept = _core_journal_findings(ctx)
+        if unkept:
+            return CheckResult(
+                name, WARN, "; ".join(f"{f.subject}: {f.text}" for f in unkept),
+                {"findings": [{"subject": f.subject, "status": f.status, "text": f.text}
+                              for f in unkept]},
+            )
         return CheckResult(name, SKIP, "the lifecycle profile is off: no erasure journal")
     if not folder.is_dir():
         return CheckResult(
@@ -4381,24 +4390,32 @@ def _journal_mounts(
 
 def _core_journal_findings(ctx: Context) -> list[erasure_journal.Finding]:
     """The core modules with personal data whose journal is not kept by the pinned
-    version, cannot be used, or did not reach the running configuration."""
+    version, or by this installation although the version keeps one, cannot be used, or
+    did not reach the running configuration."""
     findings: list[erasure_journal.Finding] = []
-    if topology.is_distributed(ctx.config_dir):
-        return findings
     for core in core_journal.MODULES:
         if not core_journal.profile_on(ctx.config_dir, core):
             continue
         since = ".".join(map(str, core.since))
         problem = None
         status_of = FAIL
+        lost = ("restoring a restore point taken before an erasure or a deletion there "
+                "brings the data back")
+        unkept = core_journal.unkept(ctx.config_dir)
         if not core_journal.supported(ctx.repo_root, core):
+            if unkept is not None:
+                # An installation without the profile lifecycle, the default, would carry
+                # a warning that no setting clears.
+                continue
             status_of = WARN
             pinned = core_journal.pinned_version(ctx.repo_root, core)
             problem = (
                 f"the {core.title} keeps no erasure journal with {core.name} {pinned}: "
-                "restoring a restore point taken before an erasure or a deletion there "
-                f"brings the data back. It keeps one from {core.name} {since} on"
+                f"{lost}. It keeps one from {core.name} {since} on"
             )
+        elif unkept is not None:
+            status_of = WARN
+            problem = f"the {core.title} keeps no erasure journal {unkept}: {lost}"
         elif not core_journal.journals(ctx.config_dir, core.name):
             problem = (f"the {core.title} is not configured with its erasure journal yet; "
                        "run 'papaia-ctl start'")

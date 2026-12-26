@@ -15,6 +15,9 @@ Keeping it takes a generated override of the core (OVERRIDE):
   TLS and audit keys are handed to that account too (lib/pki.py, lib/audit.py).
 * It reads the installation key `security/erasure-hmac` and sees its journal file, and
   nothing else of the backup target.
+* In place of the folder `state/` it mounts `state/signals/`, which holds copies of the halt
+  file and the write lock alone (lib/halt.py): the owner of the configuration directory could
+  read what else lies in `state/`.
 * Its own copy of the journal lives in a volume that no backup holds. A one-shot service,
   run by `start` alone, hands that volume to the account.
 
@@ -26,6 +29,7 @@ services while a step is due or its journal cannot be used (`plan`).
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -91,6 +95,8 @@ INIT_IMAGE_COMPOSE = Path("src") / "infra" / "lifecycle" / "docker-compose.yml"
 INIT_IMAGE_SERVICE = "papaia-lifecycle-init"
 KEY_FILE = Path("security") / "erasure-hmac"
 KEY_TARGET = "/run/papaia/erasure/erasure-hmac"
+# Where the compose file of the module mounts the folder of the platform halt.
+HALT_TARGET = "/run/papaia-halt"
 
 
 class CoreJournalError(Exception):
@@ -167,12 +173,22 @@ def _distributed(config_dir: Path) -> bool:
     return topology.is_distributed(Path(config_dir))
 
 
+def unkept(config_dir: Path) -> str | None:
+    """Why this installation keeps no journal of a core module, whatever the release pins,
+    in words for the operator; None when it can."""
+    env = _env(config_dir)
+    if _distributed(config_dir):
+        return "in a distributed installation"
+    if "lifecycle" not in _profiles(env):
+        return "while the profile lifecycle is off"
+    if not env.get("PAPAIA_BACKUP_DIR"):
+        return "without PAPAIA_BACKUP_DIR"
+    return None
+
+
 def kept(config_dir: Path, repo_root: Path, core: CoreModule) -> bool:
     """Whether the core keeps the journal of `core` for this installation."""
-    env = _env(config_dir)
-    profiles = _profiles(env)
-    return (core.profile in profiles and "lifecycle" in profiles
-            and bool(env.get("PAPAIA_BACKUP_DIR")) and not _distributed(config_dir)
+    return (profile_on(config_dir, core) and unkept(config_dir) is None
             and supported(repo_root, core))  # fmt: skip
 
 
@@ -323,12 +339,20 @@ def _hand_over_script(core: CoreModule, user: str) -> str:
 
 def _services(config_dir: Path, folder: Path, core: CoreModule, user: str, init_image: str,
               *, bind_journal: bool) -> dict:  # fmt: skip
+    from . import halt  # it imports the realm sync, which reaches this module
+
     def bind(source: Path, target: str, read_only: bool) -> dict:
         return {"type": "bind", "source": str(source), "target": target,
                 "read_only": read_only, "bind": {"create_host_path": False}}  # fmt: skip
 
     target = f"{erasure_journal.CONTAINER_DIR}/{core.name}.jsonl"
-    volumes: list = [bind(config_dir / KEY_FILE, KEY_TARGET, True)]
+    volumes: list = [
+        bind(config_dir / KEY_FILE, KEY_TARGET, True),
+        # In place of the whole folder state/ (Compose replaces a mount by its target): as
+        # the owner of the configuration directory the service would read what else lies
+        # there.
+        bind(halt.signals_dir(config_dir), HALT_TARGET, True),
+    ]
     if bind_journal:
         volumes.append(bind(folder / f"{core.name}.jsonl", target, False))
     volumes.append(f"{core.volume}:{core.local_dir}")
@@ -376,16 +400,10 @@ def _init_image(config_dir: Path, repo_root: Path) -> str:
 def _journal_file(config_dir: Path, folder: Path, core: CoreModule, owner: int) -> None:
     """The module's empty journal, the configuration owner's also after a run as root. A
     file that cannot be made or trusted is left to `problem`, which holds the module."""
-    path = folder / f"{core.name}.jsonl"
-    existed = os.path.lexists(path)
-    try:
+    with contextlib.suppress(erasure_journal.ErasureJournalError, OSError):
         erasure_journal.ensure_journal_file(
-            folder, core.name, owner, create=erasure_journal.lifecycle_creator(config_dir))
-    except (erasure_journal.ErasureJournalError, OSError):
-        return
-    if (not existed and os.path.lexists(path) and hasattr(os, "geteuid")
-            and os.geteuid() == 0 and os.lstat(path).st_uid != owner):  # fmt: skip
-        os.chown(path, owner, -1, follow_symlinks=False)
+            folder, core.name, owner, create=erasure_journal.lifecycle_creator(config_dir),
+            hand_over=True)
 
 
 def generate_override(config_dir: Path, repo_root: Path) -> Path | None:
@@ -424,10 +442,56 @@ def generate_override(config_dir: Path, repo_root: Path) -> Path | None:
         services.update(_services(config_dir, folder, core, user, init_image,
                                   bind_journal=bind_journal))  # fmt: skip
         volumes[core.volume] = None
+    from . import halt  # it imports the realm sync, which reaches this module
+
+    try:
+        halt.publish_signals(config_dir, create=True)
+    except OSError as exc:
+        raise CoreJournalError(str(exc)) from None
     out.parent.mkdir(parents=True, exist_ok=True)
     common.atomic_write(
         out, common.generated_override_text({"services": services, "volumes": volumes}))
     return out
+
+
+def mark_before_restore(config_dir: Path, repo_root: Path, volume: str, *, trigger: str,
+                        restore_point: str, correlation_id: str) -> None:  # fmt: skip
+    """Before a restore writes `volume`: where it is the database of a module whose replay
+    the restore leaves due, record that now, so a run cut off from here on leaves it due.
+    What is due already stays."""
+    names = [name for name in by_restored_volumes([volume])
+             if restore_due(config_dir, repo_root, module(name))]
+    if not names:
+        return
+    try:
+        module_actions.load(config_dir)
+    except module_actions.ModuleActionError:
+        return  # holds every such module as it is; a whole restore replaces the file
+    module_actions.mark(
+        config_dir, repo_root, addons=[], trigger=trigger, restore_point=restore_point,
+        correlation_id=correlation_id, core=names)
+
+
+def upgrade_warning(config_dir: Path, target_root: Path) -> str | None:
+    """What an upgrade to the release at `target_root` will stop at, said before anything is
+    stopped: with its journal `core` runs as the owner of the configuration directory, while
+    its keys still belong to the user of its image. Only root hands them on (a run as root
+    does so itself), and only once the new release is checked out. None otherwise."""
+    config_dir, core = Path(config_dir), WORKPLACE
+    if journals(config_dir, core.name) or not kept(config_dir, target_root, core):
+        return None
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
+        return None
+    if _foreign_key(config_dir, core, os.stat(config_dir).st_uid) is None:
+        return None
+    return (
+        f"the target release keeps an erasure journal for the {core.title}, which then runs "
+        "as the account that owns the configuration directory, while its keys still belong "
+        f"to the user of its image. The upgrade will stop at the start of the {core.title} "
+        "(exit status 3, the write lock stays, the rest of the core starts). Then run "
+        "'sudo tools/papaia-ctl pki renew' and 'papaia-ctl upgrade --resume'. Running 'pki "
+        "renew' before the upgrade does not help"
+    )
 
 
 # ── what `start` does ────────────────────────────────────────────────────────

@@ -3570,6 +3570,20 @@ def cmd_core_journal_replays(args: argparse.Namespace) -> int:
     return 0 if due else 1
 
 
+def cmd_core_journal_restore_mark(args: argparse.Namespace) -> int:
+    """Before a restore writes the database volume of a core module: record its replay due
+    (lib/core_journal.py). Exit 3 when it cannot be recorded."""
+    try:
+        core_journal.mark_before_restore(
+            Path(args.config_dir), Path(args.repo_root), args.volume, trigger=args.trigger,
+            restore_point=args.restore_point,
+            correlation_id=module_actions.env_correlation())
+    except (module_actions.ModuleActionError, images.ImageError, OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_core_journal_rollback_check(args: argparse.Namespace) -> int:
     """What a rollback loses of the core journals; standard input holds the target
     release's compose fragment of the workplace."""
@@ -3724,7 +3738,8 @@ def cmd_erasure_mirror(args: argparse.Namespace) -> int:
 
     show       `MIRROR\t<path|none>` and `OFFSITE_RETENTION_DAYS\t<n>`
     configure  set --erasure-mirror (none removes it) and/or --offsite-retention
-    union      before a replay: `NONE` without a mirror, else `ADDED\t<module>\t<n>`
+    union      before a replay: `NONE` without a mirror, else `ADDED\t<module>\t<n>`;
+               with --dry-run the same lines, nothing written
     sync       after a backup: copy to the mirror, then its retention run;
                `NONE`, or `COPIED`/`REMOVED\t<module>\t<n>` lines
     Exit 3 when a place cannot be read or written (the message names it)."""
@@ -3752,7 +3767,7 @@ def cmd_erasure_mirror(args: argparse.Namespace) -> int:
         target = _journal_target(config_dir, args.backup_dir)
         if args.action == "union":
             for module, added in erasure_mirror.union_into_target(
-                config_dir, target, settings.mirror
+                config_dir, target, settings.mirror, dry_run=args.dry_run
             ).items():
                 print(f"ADDED\t{module}\t{added}")
             return 0
@@ -4119,6 +4134,11 @@ def upgrade_preflight_findings(
             findings.append(str(exc))
     # Names installed add-ons hold that the target registers or reserves (ADR 0049).
     name_findings, name_warnings = addon_names.preflight_findings(config_dir, repo_root)
+    # What the target's erasure journal of the workplace needs from root (Fidonis/papaia#1015);
+    # like the checks above, this is the installed code reading the target tree.
+    held = core_journal.upgrade_warning(config_dir, repo_root)
+    if held:
+        warnings.append(held)
     findings.extend(name_findings)
     warnings.extend(name_warnings)
     return findings, warnings
@@ -6039,6 +6059,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("core-journal-unsupported").set_defaults(
         func=cmd_core_journal_unsupported)
     sub.add_parser("core-journal-images").set_defaults(func=cmd_core_journal_images)
+    p_cj_mark = sub.add_parser("core-journal-restore-mark")
+    p_cj_mark.add_argument("--volume", required=True)
+    p_cj_mark.add_argument("--trigger", choices=module_actions.TRIGGERS, required=True)
+    p_cj_mark.add_argument("--restore-point", required=True)
+    p_cj_mark.set_defaults(func=cmd_core_journal_restore_mark)
     p_cj_rollback = sub.add_parser("core-journal-rollback-check")
     p_cj_rollback.add_argument("--replays", type=int, choices=[0, 1], required=True)
     p_cj_rollback.set_defaults(func=cmd_core_journal_rollback_check)
@@ -6066,6 +6091,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mirror.add_argument("--backup-dir", default=None)
     p_mirror.add_argument("--erasure-mirror", default=None)
     p_mirror.add_argument("--offsite-retention", default=None)
+    p_mirror.add_argument("--dry-run", action="store_true")
     p_mirror.set_defaults(func=cmd_erasure_mirror)
 
     p_epoch_confirm = sub.add_parser("state-epoch-confirm")
