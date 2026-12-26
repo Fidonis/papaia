@@ -20,6 +20,8 @@ from collections.abc import Callable
 from typing import Any
 
 from papaia_memory.auth import MANAGER_CLIENT, Person
+from papaia_memory.context import LIMITS
+from papaia_memory.gather import modes
 from papaia_memory.journal import Journal, note
 from papaia_memory.judge import WAITING_SECONDS, Judge, Unavailable
 from papaia_memory.service import (
@@ -55,7 +57,10 @@ def _etag(row: dict[str, Any]) -> str:
 def _entry(row: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(row["entry_id"]), "etag": _etag(row), "version": row["version"],
             "text": row["text"], "kind": row["kind"], "binding": row["binding"],
-            "data_class": row["data_class"], "changed_at": _time(row["created_at"])}
+            "data_class": row["data_class"], "changed_at": _time(row["created_at"]),
+            # Came about by itself; ends on that day unless an editor saves it.
+            "gathered": row["source"] == "gathered",
+            "expires": row["valid_until"].strftime("%Y-%m-%d") if row["valid_until"] else None}
 
 
 def _suggestion(row: dict[str, Any], me: str) -> dict[str, Any]:
@@ -63,6 +68,8 @@ def _suggestion(row: dict[str, Any], me: str) -> dict[str, Any]:
             "mine": row["sub"] == me, "text": row["text"], "kind": row["kind"],
             "binding": row["binding"], "data_class": row["data_class"],
             "entry_id": str(row["entry_id"]) if row["entry_id"] else None,
+            # Somebody said otherwise, or an entry does.
+            "contested": row["contested"],
             "withdraws": row["withdrawn"], "created_at": _time(row["created_at"])}
 
 
@@ -158,7 +165,8 @@ class Shared:
 
         return {
             # So that the page can say what the installation has switched off.
-            "installation": {"personal": now.personal, "learning": now.learning},
+            "installation": {"personal": now.personal, "learning": now.learning,
+                             "gather": modes(now)},
             "company": {"on": now.company, "entries": entries(None) if now.company else []},
             "teams": [{"id": t.id, "name": t.name, "path": t.path, "depth": t.depth,
                        "can_edit": t.id in editable, "entries": entries(t.id)} for t in teams],
@@ -250,10 +258,11 @@ class Shared:
                         "stale": r["entry_id"] is not None
                         and versions.get(str(r["entry_id"])) != r["base_version"]}
                        for r in cur.fetchall()]
+        most, characters = LIMITS["company" if team is None else "team"]
         return {"scope": scope, "four_eyes": self._settings().four_eyes, "entries": entries,
                 "suggestions": waiting,
                 "characters": sum(len(e["text"]) for e in entries),
-                "limits": {"entries": 100, "characters": 6000 if team is None else 3000}}
+                "limits": {"entries": most, "characters": characters}}
 
     def history(self, call: Call, scope: str, entry: str) -> dict[str, Any]:
         team = self._scope(call.person, scope)
@@ -388,7 +397,7 @@ class Shared:
             if first:
                 return self._again(first)
             row = self._waiting(cur, team, suggestion)
-            if row["source"] == "member":
+            if row["source"] in ("member", "gathered"):
                 values = {**row, **changed}
                 self._consistent(values)
                 return self._write(cur, call, operation, "shared_accept", team, values, None)

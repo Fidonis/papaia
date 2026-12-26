@@ -33,6 +33,7 @@ import pytest
 import yaml
 
 from lib import keycloak_role_sync as kcs
+from lib import memory_profile
 from lib import realm_sync as rs
 from tests.test_realm_sync import _flow
 from tests.test_realm_sync import _plan as module_plan
@@ -171,9 +172,11 @@ class Installation:
             TEMPLATE.read_text(encoding="utf-8"),
         )
         self.realm = json.loads(raw)
+        # As lib/render_core.py leaves it with the profile `memory` off.
+        memory_profile.without_chat_mappers(self.realm)
         rendered = config / "infra" / "keycloak" / "realm-import" / "papaia-realm.json"
         rendered.parent.mkdir(parents=True)
-        rendered.write_text(raw, encoding="utf-8")
+        rendered.write_text(json.dumps(self.realm), encoding="utf-8")
 
         api = kcs._api
 
@@ -312,3 +315,27 @@ def test_the_realm_sync_keeps_the_recorded_client_roles(installation):
     rs.reconcile(api.call, plan, apply=True)
     assert "manage-realm" not in keycloak.members()[1]
     assert installation.sync() == []
+
+
+def test_a_memory_switched_off_leaves_no_mapper_and_the_two_syncs_agree(installation):
+    keycloak = installation.keycloak
+    installation.sync()
+    [chat] = keycloak.call("GET", "/papaia/clients?clientId=librechat")
+    mappers = f"/papaia/clients/{chat['id']}/protocol-mappers/models"
+
+    def held() -> set[str]:
+        return {m["name"] for m in keycloak.call("GET", mappers)} & set(
+            memory_profile.CHAT_MAPPERS)
+
+    template = json.loads(re.sub(r"\$\{env\.[^}]+\}", "x", TEMPLATE.read_text(encoding="utf-8")))
+    [client] = [c for c in template["clients"] if c["clientId"] == "librechat"]
+    for mapper in client["protocolMappers"]:
+        if mapper["name"] in memory_profile.CHAT_MAPPERS:
+            keycloak.call("POST", mappers, mapper)
+    assert held() == set(memory_profile.CHAT_MAPPERS)
+
+    token = rs.sync_token(keycloak.url, None, keycloak.password, secrets.token_hex(24))
+    api = rs.AdminApi(keycloak.url, None, token)
+    rs.reconcile(api.call, module_plan([_flow()]), apply=True)
+    assert held() == set()
+    assert installation.sync() == [] and held() == set()

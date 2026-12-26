@@ -134,9 +134,11 @@ def test_the_sync_creates_the_exchange_scope_and_its_audience_mapper():
     rs.reconcile(realm.call, _plan({"mcp-qdrant": frozenset({"person"})}), apply=True)
     assert SCOPE in realm.scope_names("papaia-work", "optional")
     scope = next(s for s in realm.scopes.values() if s["name"] == SCOPE)
-    mapper, roles = scope["protocolMappers"]
-    assert mapper["config"]["included.client.audience"] == "mcp-qdrant"
-    assert rs._same_mapper(roles, rs._exchange_roles_mapper())
+    mappers = {m["name"]: m for m in scope["protocolMappers"]}
+    assert set(mappers) == {"audience", "roles", "groups"}  # groups: Fidonis/papaia#992
+    assert mappers["audience"]["config"]["included.client.audience"] == "mcp-qdrant"
+    assert rs._same_mapper(mappers["roles"], rs._exchange_roles_mapper())
+    assert rs._same_mapper(mappers["groups"], rs._exchange_groups_mapper())
     assert SCOPE not in realm.scope_names("papaia-work", "default")
 
 

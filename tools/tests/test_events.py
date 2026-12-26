@@ -285,6 +285,19 @@ def test_entry_keys_and_the_receiver_address():
     )
 
 
+def test_the_slug_replaces_dots_and_underscores_like_the_receiver():
+    # Flow's link name (platform_catalog.link_name) has `-` for `.` and `_`; its receiver
+    # refuses an event whose source is not that name (Fidonis/papaia#975).
+    assert events.entry_slug("qdrant.ingest") == "qdrant-ingest"
+    assert events.entry_slug("demo_doc.events") == "demo-doc-events"
+    assert events.event_source("demo_doc.events") == "urn:papaia:addon:demo-doc-events"
+    receive = events.Receive("flow", "flow.links", "/links/{entry_slug}/events", "F_")
+    assert (
+        events._receiver_url("https://flow-in:8443/api", receive, "demo", "demo_doc.events")
+        == "https://flow-in:8443/links/demo-doc-events/events"
+    )
+
+
 # ── render ────────────────────────────────────────────────────────────────────
 
 

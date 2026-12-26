@@ -9,6 +9,7 @@
     "entries": {"type": "array", "items": {"type": "object"}},
     "settings": {"type": ["object", "null"]},
     "suggestions": {"type": "array", "items": {"type": "object"}},
+    "contributions": {"type": "array", "items": {"type": "object"}},
     "editor_of": {"type": "array", "items": {"type": "string"}},
     "written": {"type": "array", "items": {"type": "object"}}
   }

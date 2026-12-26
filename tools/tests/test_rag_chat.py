@@ -277,3 +277,14 @@ def test_doctor_accepts_web_tools_beside_a_public_header(tmp_path, monkeypatch):
     config = _doctor_config(tmp_path, "litellm,librechat,librechat-websearch,rag", chat,
                             _routes(local="internal", hosted="public"))
     assert _check(config, monkeypatch).status == doctor.PASS
+
+
+def test_a_declared_database_model_lowers_the_class_of_the_chat():
+    gateway = {"model_list": [
+        {"model_name": "papaia-chat", "model_info": {"papaia_max_class": "confidential"}}
+    ]}
+    env = {"PAPAIA_MODEL_DATABASE_ROUTES": "db-model=internal"}
+    assert rag_chat.chat_route_class(_chat(GATEWAY), gateway) == "confidential"
+    assert rag_chat.chat_route_class(_chat(GATEWAY), gateway, env) == "internal"
+    env = {"PAPAIA_MODEL_DATABASE_ROUTES": "db-model"}
+    assert rag_chat.chat_route_class(_chat(GATEWAY), gateway, env) == "public"

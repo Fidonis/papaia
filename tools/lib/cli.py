@@ -59,6 +59,7 @@ from . import (
     cluster_data,
     common,
     compat,
+    core_journal,
     ctl_runtime,
     defaults,
     delegation_lifetime,
@@ -83,6 +84,7 @@ from . import (
     librechat_history,
     localai_native,
     migrations,
+    model_names,
     model_routes,
     module_actions,
     module_offer,
@@ -1075,6 +1077,13 @@ def cmd_render(args: argparse.Namespace) -> int:
     gen_override.generate_ssl_cert_override(config_dir, auth_provider)
     gen_override.generate_addon_ssl_cert_overrides(config_dir, auth_provider, repo_root)
     gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    # The core's own erasure journal, of the workplace (lib/core_journal.py). Written here
+    # only: `start` renders with this command and then prepares what the override needs
+    # before the core's `up`; no other command may change how the workplace runs.
+    try:
+        core_journal.generate_override(config_dir, repo_root)
+    except core_journal.CoreJournalError as exc:
+        raise render_core.RenderError(str(exc)) from None
     # Event signing secrets between add-ons (addon_api 23): provisioned before `up`.
     events.render(config_dir, repo_root, operation="start")
     # Also regenerated here, not just in cmd_setup: `papaia-ctl start` renders
@@ -1097,10 +1106,12 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
     """`papaia-ctl catalog render`: write platform/services.json from the declarations
     of the installed add-ons and the active core profiles (groups.json is written by
     `realm sync`, which reads the groups from the identity provider) and
-    platform/presets.json from the workplace presets (lib/work_presets.py)."""
+    platform/presets.json from the workplace presets (lib/work_presets.py), and
+    platform/model-names.json with the models behind the aliases (lib/model_names.py)."""
     config_dir = Path(args.config_dir)
     try:
         written = catalog.render(config_dir, Path(args.repo_root))
+        model_names.render(config_dir)
         left_out = work_presets.render(config_dir, Path(args.repo_root))
     except catalog.CatalogError as exc:
         print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
@@ -2578,9 +2589,12 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         return 2
     project = status.compose_project(config_dir)
     addon_project = deployment.addon_project_of(config_dir, repo_root, module) or module
-    # A core service with a journal of its own runs in the core project.
-    core = next(((profile, services) for profile, (name, services)
-                 in erasure_journal.CORE_MODULES.items() if name == module), None)
+    # A core service with a journal of its own runs in the core project: the workplace
+    # (lib/core_journal.py) and those that apply theirs (erasure_journal.CORE_MODULES).
+    workplace = core_journal.module(module)
+    core = (workplace.profile, (workplace.backend,)) if workplace else next(
+        ((profile, services) for profile, (name, services)
+         in erasure_journal.CORE_MODULES.items() if name == module), None)
     # papaia-lifecycle and the add-on may run on other nodes: those are asked.
     local: tuple = ()
     if not topology.is_distributed(config_dir):
@@ -2589,7 +2603,7 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
                    f"papaia-ctl addon stop {module}")
         else:
             found = [_running_containers(project, service) for service in core[1]]
-            own = (f"'{module}'",
+            own = (f"the {workplace.title}" if workplace else f"'{module}'",
                    None if None in found else [c for ids in found for c in ids],
                    f"papaia-ctl stop --profiles={core[0]}")
         local = (("papaia-lifecycle", _running_containers(project, "papaia-lifecycle"),
@@ -2627,10 +2641,13 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         print(f"ERROR: the decision is recorded, the empty journal not created: {exc}",
               file=sys.stderr)  # fmt: skip
         return 1
+    if workplace:
+        again = f"the {workplace.title} ('papaia-ctl start')"
+    else:
+        again = f"{'the add-on' if core is None else 'the service'} again ('{module}' opens)"
     print(f"The loss of {recorded} journal entr{'y' if recorded == 1 else 'ies'} of "
           f"'{module}' is recorded and an empty journal created. Start papaia-lifecycle and "
-          f"{'the add-on' if core is None else 'the service'} again ('{module}' opens), then "
-          "re-run the erasures above that came after the restored backup "
+          f"{again}, then re-run the erasures above that came after the restored backup "
           "(docs/lifecycle.md).")  # fmt: skip
     if other_cases:
         print(f"This did not confirm the other case of '{module}' above: run accept-loss "
@@ -3484,19 +3501,81 @@ def _addon_list(raw: str | None) -> list[str] | None:
 
 def cmd_module_actions_mark(args: argparse.Namespace) -> int:
     """After a restore wrote something: record the reserved actions due before each add-on
-    of the restore starts (lib/module_actions.py). Prints `<add-on>\t<actions>` per add-on."""
+    of the restore starts (lib/module_actions.py), and those of the core modules with an
+    erasure journal of their own (lib/core_journal.py): all of them, or in a scoped restore
+    those whose database volume is among --restored-volumes. Prints
+    `<name>\t<actions>\t<kind>` per entry."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    addons = _addon_list(args.addons)
     try:
+        names = [m.name for m in core_journal.MODULES] if addons is None else \
+            core_journal.by_restored_volumes(_addon_list(args.restored_volumes) or [])
+        core = [name for name in names
+                if core_journal.restore_due(config_dir, repo_root, core_journal.module(name))]
         marked = module_actions.mark(
-            Path(args.config_dir), Path(args.repo_root),
-            addons=_addon_list(args.addons), trigger=args.trigger,
+            config_dir, repo_root,
+            addons=addons, trigger=args.trigger,
             restore_point=args.restore_point,
             correlation_id=module_actions.env_correlation(),
+            core=core,
         )
     except (module_actions.ModuleActionError, images.ImageError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
     for name, actions in marked.items():
-        print(f"{name}\t{','.join(actions)}")
+        kind = "add-on" if core_journal.module(name) is None else "core module"
+        print(f"{name}\t{','.join(actions)}\t{kind}")
+    return 0
+
+
+def cmd_core_journal_plan(args: argparse.Namespace) -> int:
+    """What `start` does for the core modules with an erasure journal before the core comes
+    up (lib/core_journal.py `plan`)."""
+    try:
+        lines = core_journal.plan(Path(args.config_dir), Path(args.repo_root),
+                                  _addon_list(args.profiles))
+    except (erasure_journal.ErasureJournalError, images.ImageError, OSError,
+            ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    for line in lines:
+        print(line)
+    return 0
+
+
+def cmd_core_journal_blocked_services(args: argparse.Namespace) -> int:
+    """The core services only `start` may create again (a step is due, or the journal
+    cannot be used), one line."""
+    print(" ".join(core_journal.blocked_services(Path(args.config_dir), Path(args.repo_root))))
+    return 0
+
+
+def cmd_core_journal_images(args: argparse.Namespace) -> int:
+    """The images of the one-shot services of the core journals, one per line."""
+    for image in core_journal.one_shot_images(Path(args.config_dir)):
+        print(image)
+    return 0
+
+
+def cmd_core_journal_unsupported(args: argparse.Namespace) -> int:
+    """Exit 0 when the pinned papaia-work of this checkout keeps no erasure journal."""
+    return int(core_journal.supported(Path(args.repo_root), core_journal.WORKPLACE))
+
+
+def cmd_core_journal_replays(args: argparse.Namespace) -> int:
+    """Exit 0 when a restore that writes the database of the workplace leaves its erasure
+    journal to be applied, 1 when nothing applies it."""
+    due = core_journal.restore_due(Path(args.config_dir), Path(args.repo_root),
+                                   core_journal.WORKPLACE)  # fmt: skip
+    return 0 if due else 1
+
+
+def cmd_core_journal_rollback_check(args: argparse.Namespace) -> int:
+    """What a rollback loses of the core journals; standard input holds the target
+    release's compose fragment of the workplace."""
+    for line in core_journal.rollback_warnings(
+            Path(args.config_dir), sys.stdin.read(), replays=args.replays == 1):
+        print(line)
     return 0
 
 
@@ -3936,6 +4015,10 @@ def _due_module_step_warnings(config_dir: Path) -> list[str]:
         f"{due['trigger']}). Settle it first with 'papaia-ctl addon start {name}', or "
         f"upgrade {name} to a version that knows the trigger {due['trigger']}; otherwise "
         f"{name} stays down after the upgrade"
+        if core_journal.module(name) is None else
+        f"the {core_journal.module(name).title} has a step due before it starts "
+        f"({', '.join(actions)}, trigger {due['trigger']}). Settle it first with "
+        "'papaia-ctl start'; otherwise it stays down after the upgrade"
         for name, actions in sorted(due["modules"].items())
     ]
 
@@ -5768,6 +5851,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_project.add_argument("--name", required=True)
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
 
+    p_late_joins = sub.add_parser("addon-late-joins")
+    p_late_joins.add_argument("--name", required=True)
+    p_late_joins.set_defaults(func=cli_addon.cmd_addon_late_joins)
+
     p_addon_override_files = sub.add_parser("addon-override-files")
     p_addon_override_files.add_argument("--name", required=True)
     # For a verb that starts containers: leave out the join of a network an add-on offers
@@ -5950,7 +6037,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_ma_mark.add_argument("--trigger", required=True)
     p_ma_mark.add_argument("--restore-point", required=True)
     p_ma_mark.add_argument("--addons", default=None)
+    p_ma_mark.add_argument("--restored-volumes", default=None)
     p_ma_mark.set_defaults(func=cmd_module_actions_mark)
+
+    p_cj_plan = sub.add_parser("core-journal-plan")
+    p_cj_plan.add_argument("--profiles", default=None)
+    p_cj_plan.set_defaults(func=cmd_core_journal_plan)
+    sub.add_parser("core-journal-blocked-services").set_defaults(
+        func=cmd_core_journal_blocked_services)
+    sub.add_parser("core-journal-replays").set_defaults(func=cmd_core_journal_replays)
+    sub.add_parser("core-journal-unsupported").set_defaults(
+        func=cmd_core_journal_unsupported)
+    sub.add_parser("core-journal-images").set_defaults(func=cmd_core_journal_images)
+    p_cj_rollback = sub.add_parser("core-journal-rollback-check")
+    p_cj_rollback.add_argument("--replays", type=int, choices=[0, 1], required=True)
+    p_cj_rollback.set_defaults(func=cmd_core_journal_rollback_check)
 
     p_ma_pending = sub.add_parser("module-actions-pending")
     p_ma_pending.add_argument("--name", required=True)

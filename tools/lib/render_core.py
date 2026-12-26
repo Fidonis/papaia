@@ -59,6 +59,7 @@ from . import (
     me_profile,
     memory_profile,
     model_gateway,
+    model_names,
     model_routes,
     name_layers,
     rag_chat,
@@ -488,6 +489,11 @@ def render(config_dir: Path, repo_root: Path) -> None:
         catalog.render(config_dir, repo_root)
     except catalog.CatalogError as exc:
         raise RenderError(f"platform catalog: {exc}") from exc
+    # The models behind the aliases, for what a module shows to persons.
+    try:
+        model_names.render(config_dir)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"platform folder: {exc}") from exc
     # The workplace presets next to it. A preset that does not pass is left out with a
     # warning and never stops a render.
     try:
@@ -1333,7 +1339,8 @@ def _chat_route_class(
     class of the gateway configuration this render writes, `public` when it has none or
     cannot be rendered (its own render then reports why)."""
     return rag_chat.chat_route_class(
-        librechat, _gateway_config(repo_root, config_dir, active_addons)
+        librechat, _gateway_config(repo_root, config_dir, active_addons),
+        common.parse_env_file(config_dir / ".env"),
     )
 
 
@@ -1750,6 +1757,8 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     # The audience of every tool server the chat reaches from the catalog: the core is
     # the one writer of these mappers (V-10 step 13), the add-ons ship none.
     chat_servers.add_audience_mappers(realm, _chat_servers(config_dir, repo_root))
+    if memory_profile.PROFILE not in _active_profiles(config_dir):
+        memory_profile.without_chat_mappers(realm)
 
     # Realm settings of the security profile and the redirect URIs of the template's
     # sign-in clients from the configured hosts (realm_hardening); `realm sync` applies
