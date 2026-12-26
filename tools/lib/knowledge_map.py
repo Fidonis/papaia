@@ -59,6 +59,8 @@ GOVERNANCE_REL_PATH = "overlay/knowledge-map/governance.yaml"
 # The gold set of evaluation questions — the only operator file the map
 # service mounts (governance.yaml and the overrides stay on the host).
 GOLDSET_REL_PATH = "overlay/knowledge-map/goldset.yaml"
+# The module's own settings, as `setup` writes them.
+MODULE_ENV_REL_PATH = "ai/knowledge-map/.env"
 LIBRECHAT_CONFIG_REL_PATH = "ai/librechat/librechat.yaml"
 LIBRECHAT_ENV_REL_PATH = "ai/librechat/.env"
 # Where relative LIBRECHAT_AGENTS_DIR values point: Compose resolves the bind
@@ -71,6 +73,19 @@ LINTS_FILE = "lints.yaml"
 
 # The map's own server is not a knowledge source.
 SELF_SERVER = "KnowledgeMap"
+
+# Routing telemetry (papaia-knowledge-map): records are kept this long, 0 records nothing.
+# The root `.env` states once whether the installation works under professional secrecy;
+# then the default is 0. A value the operator set for the module always counts.
+SECRECY_VAR = "PAPAIA_PROFESSIONAL_SECRECY"
+RETENTION_VAR = "KM_TELEMETRY_RETENTION_DAYS"
+DEFAULT_RETENTION_DAYS = 30
+
+# A top-level key of overrides.yaml, beside `sources`: entry id -> the fingerprint of the
+# declared lists the operator has seen and keeps as overridden.
+ACCEPTED_OMISSIONS_KEY = "accepted_omissions"
+# Narrowing who may see an entry is what such an override is for: not reported.
+_UNREPORTED_OVERRIDE_FIELDS = ("required_roles",)
 
 _VALID_KINDS = ("source", "reference", "mcp", "agent")
 _VALID_VIAS = ("mcp", "rag", "a2a", "none")
@@ -485,6 +500,53 @@ def _merge_override(entry: dict, override: dict) -> dict:
     return merged
 
 
+def _item_name(item: object) -> str:
+    """What makes two items of a list the same one, readable in a finding. The entry editor of
+    papaia-manager rewrites what it saves (a topic becomes `{id, label}`, a key it does not
+    show is dropped), so the items are compared by what names them, not as a whole."""
+    if isinstance(item, dict):
+        for key in ("id", "what"):
+            if isinstance(item.get(key), str):
+                return _item_name(item[key])
+        if item.get("target") or item.get("location"):
+            where = item.get("target") or item.get("location")
+            collection = f"/{item['collection']}" if item.get("collection") else ""
+            return f"{item.get('via', 'mcp')} {where}{collection}"
+    if isinstance(item, str):
+        return " ".join(item.split())
+    return json.dumps(item, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _omitted_items(declared: dict, override: dict, merged: dict) -> tuple[dict[str, list], str]:
+    """The declared list items `override` leaves out, by field, and their fingerprint: one
+    digest per declared list that has such an item. A digest changes with the declaration of
+    its list, not with the operator's own items."""
+    left_out: dict[str, list] = {}
+    digests: list[str] = []
+    for field in sorted(override, key=str):
+        items = declared.get(field)
+        if field in _UNREPORTED_OVERRIDE_FIELDS or not isinstance(items, list):
+            continue
+        kept = merged.get(field)
+        kept_names = {_item_name(item) for item in kept} if isinstance(kept, list) else set()
+        missing = [item for item in items if _item_name(item) not in kept_names]
+        if missing:
+            left_out[field] = missing
+            names = sorted(_item_name(item) for item in items)
+            canonical = json.dumps([field, names], ensure_ascii=False)
+            digests.append(hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16])
+    return left_out, "sha256:" + "+".join(digests)
+
+
+def _accepts(accepted: object, fingerprint: str) -> bool:
+    """Whether the accepted value covers every list of `fingerprint`: completing one of the
+    accepted lists must not bring the others back."""
+    def digests(value: str) -> set[str]:
+        return set(value.removeprefix("sha256:").split("+"))
+
+    return isinstance(accepted, str) and digests(fingerprint) <= digests(accepted)
+
+
 def _check_key_tools(knowledge: dict, exposes_path: Path, where: str) -> None:
     """A core module that declares `exposes.yaml` names only its own operations as
     `key_tools` (V-10 step 3); a module without one keeps free names."""
@@ -508,6 +570,7 @@ def collect_sources(
     chat_names: dict[str, str] | None = None,
     now: datetime | None = None,
     managed: rag_collections_file.Reading | None = None,
+    omissions: list[dict] | None = None,
 ) -> tuple[dict[str, dict], list[str]]:
     """All declared sources by id, plus soft warnings.
 
@@ -518,6 +581,10 @@ def collect_sources(
     A declaration or override whose text matches an injection pattern is left
     out with a warning, and appended to `rejected` (id, origin, message) for
     the lints, instead of stopping the render.
+
+    An override that leaves out declared list items is appended to `omissions`
+    (id, fields, fingerprint), unless the operator has accepted that state under
+    ACCEPTED_OMISSIONS_KEY. The override applies either way.
 
     Every `required_roles` of the result is a list of role names; a value that was
     written as something else is read as `_read_roles` says, with a warning.
@@ -673,6 +740,13 @@ def collect_sources(
                 f"{OVERRIDES_REL_PATH}: governance fields live in "
                 f"{GOVERNANCE_REL_PATH}, not in the overrides"
             )
+        accepted = overrides.get(ACCEPTED_OMISSIONS_KEY) or {}
+        if not isinstance(accepted, dict):
+            override_warnings.append(
+                f"{OVERRIDES_REL_PATH}: {ACCEPTED_OMISSIONS_KEY} is not a mapping of entry "
+                f"ids to fingerprints; ignored"
+            )
+            accepted = {}
         for source_id, override in (overrides.get("sources") or {}).items():
             if source_id not in entries:
                 # A warning, not an error: a typo or a left-behind override
@@ -721,6 +795,13 @@ def collect_sources(
                 _reject(source_id, where, f"{exc}; the override is ignored")
                 continue
             override_warnings.extend(found + read)
+            declared = entries[source_id]
+            if omissions is not None and not _is_inventoried(declared):
+                left_out, fingerprint = _omitted_items(declared, override, merged)
+                if left_out and not _accepts(accepted.get(source_id), fingerprint):
+                    omissions.append(
+                        {"id": source_id, "fields": left_out, "fingerprint": fingerprint}
+                    )
             merged.setdefault("provenance", {})["overridden"] = True
             entries[source_id] = merged
             overridden_fields[source_id] = set(override)
@@ -1303,6 +1384,29 @@ def _has_static_credentials(cfg: dict) -> bool:
     return False
 
 
+def _credential(cfg: dict) -> str:
+    """How the chat signs in at a server: `shared` (one credential for every caller), `person`
+    (one of the person who asks: their token, their own key or their own OAuth sign-in), or
+    `not_determined` where the configuration names neither in a place read here."""
+    if _has_static_credentials(cfg):
+        return "shared"
+    headers = cfg.get("headers")
+    if isinstance(headers, dict) and any(
+        _CREDENTIAL_HEADER_RE.search(str(key)) and str(value or "").strip()
+        for key, value in headers.items()
+    ):
+        return "person"
+    api_key = cfg.get("apiKey")
+    if isinstance(api_key, dict):
+        if api_key.get("source") == "user" or str(api_key.get("key") or "").strip():
+            return "person"
+    elif isinstance(api_key, str) and api_key.strip():
+        return "person"
+    if cfg.get("requiresOAuth") is True or isinstance(cfg.get("oauth"), dict):
+        return "person"
+    return "not_determined"
+
+
 def _add_inventory(config_dir: Path, repo_root: Path, entries: dict[str, dict]) -> list[str]:
     """Every connected MCP server and every provisioned chat agent (from
     LIBRECHAT_AGENTS_DIR and from add-ons) becomes an entry, so the map knows
@@ -1503,7 +1607,8 @@ _SOURCE_FIELDS = {
     "data_subjects": ("enum_list", DATA_SUBJECTS),
     "ropa_ref": "str",
 }
-_MODEL_FIELDS = {"tier": ("enum", MODEL_TIERS), "role": "str"}
+# `operator`: who runs the model (a company or a team, not a person).
+_MODEL_FIELDS = {"tier": ("enum", MODEL_TIERS), "role": "str", "operator": "str"}
 _EXCEPTION_FIELDS = {
     "finding": ("enum", _EXCEPTABLE_FINDINGS),
     "subject": "str",
@@ -1841,10 +1946,12 @@ class _GovernanceView:
                 result = "attention"
             else:
                 result = "ok"
+            declared = self.gov["models"].get(model["name"], {}) if model else {}
             table[entry_id] = {
                 "model": model,
                 "tier": tier,
                 "tier_declared": bool(model and model["name"] in self.gov["models"]),
+                **({"operator": declared["operator"]} if declared.get("operator") else {}),
                 "result": result,
                 "reached": rows,
             }
@@ -2153,6 +2260,71 @@ def _apply_exceptions(findings: list[dict], exceptions: list[dict], today: date)
     return result
 
 
+def server_facts(
+    servers: dict[str, dict],
+    aliases: dict[str, str],
+    entries: dict[str, dict],
+    governance: dict,
+) -> dict[str, dict]:
+    """Per tool server of the chat, for lints.yaml: how it signs in, whether free chat offers
+    it and which entries it reaches, keyed by the name the manifests give the server (its
+    catalog id where it has one). Two chat servers of one catalog entry share a record that
+    states the weaker facts. Never a credential value, a header or an address."""
+    view = _GovernanceView(entries, governance)
+    server_entries: dict[str, list[str]] = {}
+    for entry_id, entry in entries.items():
+        if entry.get("kind") == "mcp" and _is_inventoried(entry):
+            for path in _entry_paths(entry):
+                server_entries.setdefault(str(path.get("target")), []).append(entry_id)
+    grouped: dict[str, list[str]] = {}
+    for name in sorted(servers):
+        if name != SELF_SERVER:
+            grouped.setdefault(aliases.get(name, name), []).append(name)
+    facts: dict[str, dict] = {}
+    for key, names in sorted(grouped.items()):
+        credentials = {_credential(servers[name]) for name in names}
+        if len(credentials) > 1:
+            credentials = {"shared" if "shared" in credentials else "not_determined"}
+        reached = {e for name in [key, *names] for e in view.entries_behind(name)}
+        facts[key] = {
+            "chat_servers": names,
+            "server_entries": sorted({e for name in names for e in server_entries.get(name, [])}),
+            "credential": credentials.pop(),
+            "free_chat": any(servers[name].get("chatMenu", True) is not False for name in names),
+            "entries": sorted(reached),
+        }
+    return facts
+
+
+def _env_value(env: dict[str, str], key: str) -> str:
+    """A value as Compose reads it: `export` may stand before the key, and a comment behind
+    the value, or in its place, is none of it."""
+    value = env.get(key, env.get(f"export {key}", ""))
+    if value.startswith("#"):
+        return ""
+    return value.split(" #", 1)[0].strip().strip("'\"")
+
+
+def telemetry_retention(config_dir: Path) -> dict:
+    """How long the map server keeps routing telemetry and why: `retention_days` (None where
+    the operator's value is no number of days) and `source`: `explicit` (the variable is set),
+    `professional_secrecy` (the installation declares it, so 0) or `default`."""
+    root = common.parse_env_file(config_dir / ".env")
+    secrecy = _env_value(root, SECRECY_VAR).lower()
+    if secrecy not in ("", "true", "false"):
+        # A typing error must not read as "not bound by secrecy".
+        raise KnowledgeMapError(f"{SECRECY_VAR}={secrecy!r}: must be true or false")
+    module = common.parse_env_file(config_dir / MODULE_ENV_REL_PATH)
+    # The root `.env` wins over the module's, as in the Compose call.
+    explicit = _env_value(root, RETENTION_VAR) or _env_value(module, RETENTION_VAR)
+    if explicit:
+        days = int(explicit) if explicit.isdecimal() else None
+        return {"retention_days": days, "source": "explicit"}
+    if secrecy == "true":
+        return {"retention_days": 0, "source": "professional_secrecy"}
+    return {"retention_days": DEFAULT_RETENTION_DAYS, "source": "default"}
+
+
 def render(
     config_dir: Path,
     repo_root: Path,
@@ -2175,6 +2347,9 @@ def render(
     catalog_doc, catalog_warnings = load_catalog(config_dir, repo_root)
     aliases, alias_warnings = catalog_aliases(catalog_doc, servers, repo_root, active_addons)
     rejected: list[dict] = []
+    omissions: list[dict] = []
+    # Read before anything is written: a setting it refuses leaves the map as it was.
+    telemetry = telemetry_retention(config_dir)
     # Read once: what lints.yaml records below is what the entries were made of.
     managed = (
         rag_collections_file.read(config_dir, now) if RAG_PROFILE in active_profiles else None
@@ -2182,6 +2357,7 @@ def render(
     entries, warnings = collect_sources(
         repo_root, config_dir, active_profiles, active_addons, rejected=rejected,
         chat_names=chat_server_names(aliases, servers), now=now, managed=managed,
+        omissions=omissions,
     )
     warnings = catalog_warnings + alias_warnings + warnings
     governance = load_governance(config_dir)
@@ -2261,6 +2437,7 @@ def render(
                 "generated_at": generated_at,
                 "findings": lint(entries, servers, frozenset(aliases.values()))
                 + catalog_lint(entries, catalog_doc, aliases)
+                + _omission_findings(omissions)
                 + _rejection_findings(rejected)
                 + governance_lint(entries, governance, today),
                 "warnings": warnings,
@@ -2278,6 +2455,13 @@ def render(
                 "policy": governance["policy"],
                 "exceptable": list(_EXCEPTABLE_FINDINGS),
                 "agents": _GovernanceView(entries, governance).agents(),
+                # Left out while the chat configuration cannot be read: no servers and
+                # unknown servers are different answers.
+                **(
+                    {"servers": server_facts(servers, aliases, entries, governance)}
+                    if servers is not None else {}
+                ),
+                "telemetry": telemetry,
                 # What this render took from the manager's collections file: the manager
                 # compares it with the file to tell whether the map is due for a render.
                 **(
@@ -2330,6 +2514,34 @@ def _read_manifest(path: Path) -> dict | None:
     except (OSError, yaml.YAMLError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _omission_findings(omissions: list[dict]) -> list[dict]:
+    """One finding per entry whose override leaves out declared list items. The message says
+    how to accept the state: the management view shows no fix for quality findings."""
+    findings: list[dict] = []
+    for item in sorted(omissions, key=lambda item: item["id"]):
+        listed = "; ".join(
+            f"{field}: " + ", ".join(f"'{_item_name(value)}'" for value in values)
+            for field, values in sorted(item["fields"].items())
+        )
+        # YAML the operator can paste as it stands.
+        pair = f"{item['id']}: {item['fingerprint']}"
+        accept = f"`{ACCEPTED_OMISSIONS_KEY}: {{{pair}}}`"
+        finding = _finding(
+            "low", "override_omits_declared", item["id"],
+            f"{item['id']}: the override leaves out declared items ({listed}). Add them to "
+            f"the list in {OVERRIDES_REL_PATH}, or keep it as it is: add {accept} to that file, "
+            f"or the pair to its {ACCEPTED_OMISSIONS_KEY} mapping.",
+            "quality",
+        )
+        finding["params"] = {
+            "entry": item["id"],
+            "left_out": item["fields"],
+            "fingerprint": item["fingerprint"],
+        }
+        findings.append(finding)
+    return findings
 
 
 def _rejection_findings(rejected: list[dict]) -> list[dict]:

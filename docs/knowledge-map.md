@@ -171,6 +171,38 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   entries; an override for an entry that no longer exists is ignored with a
   render warning.
 
+  A replaced list hides what a later release of a module or add-on adds to
+  the declared one. So where an override's list lacks a declared item, the
+  render reports it once per entry, as the low finding
+  `override_omits_declared`, which names the items. Add them to the
+  override's list, or keep the list as it is: the finding names the entry and
+  a fingerprint for the mapping `accepted_omissions`, beside `sources` (one
+  mapping for all entries):
+
+  ```yaml
+  accepted_omissions:
+    wiki.main: sha256:1a2b3c4d5e6f7a8b   # taken from the finding
+  sources:
+    wiki.main:
+      not_covered:
+        - { what: "customer contacts", instead: crm.main }
+  ```
+
+  The fingerprint holds one digest per list that lacks an item. The finding
+  returns once the declared items of one of these lists change, or the
+  override leaves items out of a further list; completing one of the lists
+  does not bring the others back. Items are compared by what names them (a
+  topic's `id`, the `what` of a "not covered" note, the kind and target of a
+  path), so an item edited in place is not reported. `required_roles` is not
+  reported, since narrowing it is what such an override is for, and entries of
+  the inventory are not checked.
+
+  For the entries of RAG collections (`rag.<collection>`), an own entry in
+  `sources.yaml` keeps its texts, while every render sets `access`,
+  `required_roles` and the class proposal anew from the ingest catalog and the
+  [collections file](#the-collections-file). To open such an entry for more
+  roles, name them in `overrides.yaml`.
+
 ### The collections file
 
 `$PAPAIA_CONFIG_DIR/platform/rag-collections.json` is the contract between papaia-manager,
@@ -259,8 +291,9 @@ a key tool the entry does not declare as `key_tools_not_in_catalog` in
 Each render writes `knowledge-map/lints.yaml` with what weakens the map —
 undeclared servers, paths to servers that are not connected, paths and key
 tools the catalog does not know, dangling references, sources without
-negative knowledge or examples, undelimited shared topics — plus the
-governance findings described below, all shown on the management page.
+negative knowledge or examples, undelimited shared topics, declared items an
+override leaves out — plus the governance findings described below, all shown
+on the management page.
 
 Map entries are model-facing text, so every string of a declaration or
 override is scanned for instruction-injection patterns. The scan is a
@@ -444,7 +477,7 @@ Enforcement lives elsewhere:
 | Block | Content |
 |---|---|
 | `sources` | Per entry id (any kind): `owner` (a role, not a person), `classification` (`public` < `internal` < `confidential` < `strictly_confidential`), `personal_data` (`none`, `ordinary`, `special`, `criminal`, `unknown`), optional `data_subjects`, optional `ropa_ref` |
-| `models` | Per LiteLLM model name: `tier` (`local`, `eu_hosted`, `third_country_contracted`, `third_country`), optional `role` |
+| `models` | Per LiteLLM model name: `tier` (`local`, `eu_hosted`, `third_country_contracted`, `third_country`), optional `role`, optional `operator` (who runs the model: a company or a team, not a person; a record only, no check reads it, and `lints.yaml` repeats it next to `tier`) |
 | `policy` | `allowed_tiers` per classification, `personal_data_tiers` for special and criminal data, `broad_roles` (roles that mean "practically everyone", default `[user]`), `embedding_model` (default `nomic-embed-text`) |
 | `exceptions` | Accepted risk: `finding`, `subject`, `expires` (required), optional `reason`, `accepted_by_role` and `risk_ref` (a pointer into your risk register or wiki) |
 
@@ -483,7 +516,8 @@ server, whether it is selectable in free chat and whether a header named
 `Authorization` or containing `api-key`/`token`, or an admin `apiKey`, holds a
 credential that is the same for every user (no `{{LIBRECHAT_...}}` placeholder
 and no `customUserVars` variable). These facts stay in the renderer and
-`lints.yaml`; the credential value itself is never read.
+`lints.yaml`, per server in its `servers` block; the credential value itself
+is never written there.
 
 ### Policy findings
 
@@ -532,6 +566,8 @@ implemented twice. Besides `generated_at`, `findings` and `warnings`,
 | `policy` | the effective policy, defaults filled in |
 | `exceptable` | the finding codes an exception may name (renderer and manager codes) |
 | `agents` | per agent `{model: {provider, name} or null, tier, tier_declared, result, reached}`; `result` is `ok`, `attention` (a reached entry the tier does not allow, or a model without a declared tier) or `not_assessable` (no model, e.g. an Agent2Agent agent — never `ok`); `reached` lists `{entry, classification, personal_data, via, allowed}` with the effective values the checks used (`allowed` is null without a model) |
+| `servers` | per tool server of the chat, keyed by the id the manifests name it with (its catalog id, else its name in the chat), also without a finding: `{chat_servers, server_entries, credential, free_chat, entries}`. `credential` is `shared` (one credential for every caller), `person` (the person's token, own key or own OAuth sign-in) or `not_determined` (the render finds neither where it looks: headers named `Authorization` or containing `api-key`/`token`, `apiKey`, OAuth). `free_chat` says whether free chat offers the server; `entries` what it reaches, as for the findings. Two chat servers of one catalog entry share a record with the weaker facts. The map's own server is not listed, and the block is left out while the chat configuration cannot be read |
+| `telemetry` | `{retention_days, source}`: how long the map server keeps routing telemetry, and why (`explicit`, `professional_secrecy`, `default`; see [Refinement and telemetry](#refinement-and-telemetry)). `retention_days` is null where the set value is no number |
 
 Each finding has `severity`, `code`, `target`, `message`, `origin: render`
 and `category` (`quality` or `governance`). Governance findings add a `fix`
@@ -539,6 +575,8 @@ and `params` — the structured values of `message` and `fix`, so the
 management view can phrase them in its own language — and, under an active
 exception, `exception: {expires, reason?, accepted_by_role?, risk_ref?}`.
 `classification_open` has no target and lists its entries in `subjects`.
+The quality finding `override_omits_declared` carries `params` too: `entry`,
+`left_out` (field to items) and `fingerprint`.
 
 | code | `target` | `params` keys |
 |---|---|---|
@@ -631,9 +669,23 @@ which routinely derive from user questions, follows `KM_LEARNING_MODE`:
 
 Treat the volume as personal data in every mode but `off`:
 `KM_TELEMETRY_RETENTION_DAYS` (default 30) deletes older records, and the
-volume belongs in the record of processing activities. For professions bound
-by professional secrecy (in Germany § 203 StGB: tax advisers, lawyers,
-doctors) `off` is recommended.
+volume belongs in the record of processing activities.
+
+**Professional secrecy.** An installation that works under professional
+secrecy (in Germany § 203 StGB: tax advisers, lawyers, doctors) states it once
+with `PAPAIA_PROFESSIONAL_SECRECY=true` in the root `.env`. From the next
+`papaia-ctl start` the retention then defaults to 0: no routing telemetry, and
+with it no suggestions and no list of unmatched questions; decisions on
+suggestions and the history of evaluation runs are not kept either. A
+`KM_TELEMETRY_RETENTION_DAYS` set in `ai/knowledge-map/.env` (or the root
+`.env`) always wins, and where telemetry is switched on there,
+`KM_LEARNING_MODE=off` is recommended. `lints.yaml` names the value in effect
+and why (`telemetry`).
+
+A retention of 0 deletes nothing: records written before stay in the volume
+`knowledge-map-telemetry` and are no longer pruned. To remove them, run
+`docker compose -p <COMPOSE_PROJECT_NAME> exec knowledge-map-mcp sh -c 'rm -f /telemetry/routing-*.jsonl'`,
+or switch the module off and delete its data ([Switching off](#switching-off)).
 
 Where employee representation applies (in Germany the works council), the
 telemetry is a technical facility that can observe how people work; settle
