@@ -103,7 +103,8 @@ ROUTE_NEEDS: dict[str, tuple[str, str]] = {
 # the gateway (lib/model_routes.py rerank_aliases), with the same class as their embeddings.
 RERANK_NEEDS = frozenset({"papaia-rag-search"})
 # The search server keeps a personal collection per person from qdrant-mcp-rbac 0.7.0 on,
-# embedded with one model (PERSONAL_EMBEDDING_MODEL) and with the class `personal` in
+# embedded with the model it records (`papaia-embed` or the model behind it,
+# personal_embedding_model) and with the class `personal` in
 # `x-papaia-data-class`. From that pinned release on its need of that model declares at
 # least `personal`, so `start` and `doctor model_gateway_classes` name a route below it,
 # which would refuse those requests with `class_exceeded`. Before it the need stays at
@@ -1455,8 +1456,10 @@ def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
                   if alias not in aliases]
     personal = PERSONAL_NEEDS.get(module)
     if personal is not None and rag_images.at_least(Path(repo_root), personal[2], personal[3]):
+        # New personal collections record the model behind the alias, earlier ones the alias.
+        names = {personal[0], personal_embedding_model(Path(config_dir))}
         for need in needs:
-            if need["alias"] == personal[0]:
+            if need["alias"] in names:
                 need["max_class"] = model_routes.highest((need["max_class"], personal[1]))
     if not judged and names_request_class(Path(repo_root), module):
         top = model_routes.scale()[-1]
@@ -1474,6 +1477,45 @@ def search_reranker(config_dir: Path) -> str:
     except model_routes.ModelRoutesError:
         return ""
     return RERANK_ALIAS if RERANK_ALIAS in aliases else ""
+
+
+def _deployments(config: object, name: str) -> list[str]:
+    """What LiteLLM calls for a model name: the parameters of its entries, comparable."""
+    models = config.get("model_list") if isinstance(config, dict) else None
+    return sorted(
+        json.dumps(entry.get("litellm_params"), sort_keys=True, default=str)
+        for entry in (models if isinstance(models, list) else [])
+        if isinstance(entry, dict) and entry.get("model_name") == name
+    )
+
+
+def personal_embedding_model(config_dir: Path) -> str:
+    """The model name new personal collections of the search server record: the model behind
+    `papaia-embed`, so that another default model later does not mix vectors of two models in
+    one collection (Fidonis/papaia#984); the override of lib/rag_network.py sets it as
+    `PERSONAL_EMBEDDING_MODEL`. A model is the one behind the alias when it is an embedding
+    route with the same deployments; of several, the one `PAPAIA_DEFAULT_EMBED_MODEL` names.
+
+    The alias itself stays where no single model is known to be behind it, and where the
+    route of the model takes a lower class than that of the alias, up to `personal`: an
+    operator who raised the alias alone would else have personal documents refused."""
+    alias = rag_images.PERSONAL_EMBEDDING_MODEL
+    try:
+        config = model_routes.load_rendered(Path(config_dir))
+        names = model_routes.embedding_aliases(config)
+        classes = model_routes.routes_of(config)
+    except model_routes.ModelRoutesError:
+        return alias
+    if alias not in names:
+        return alias
+    behind = _deployments(config, alias)
+    same = [name for name in names if name != alias and _deployments(config, name) == behind]
+    default = common.parse_env_file(Path(config_dir) / ".env").get(DEFAULT_EMBED_VAR, "").strip()
+    model = default if default in same else same[0] if len(same) == 1 else alias
+    needed = model_routes.lowest((classes[alias], "personal"))
+    if model_routes.rank(classes[model]) < model_routes.rank(needed):
+        return alias
+    return model
 
 
 def master_key(config_dir: Path) -> str | None:
