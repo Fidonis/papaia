@@ -12,11 +12,13 @@ import time
 import uuid
 
 import pytest
+from audit_row_check import refused_rows
 from test_memory_service_docker import (  # noqa: F401 - the fixtures
     ANNA,
     BEN,
     CARLA,
     DORA,
+    GROUPS,
     OFFICE,
     OTHER,
     PROJECT,
@@ -68,6 +70,16 @@ def tell(service, message, sub, night=True):  # noqa: F811
 def hand_on():
     """The run of the night. Most tests look at what comes out, so it follows each message."""
     _docker("exec", f"{PROJECT}-service", "python3", "-I", "-m", "papaia_memory", "hand-on")
+
+
+def night(day):
+    """The run of this day as the service makes it: whether there was one."""
+    code = ("from datetime import date\n"
+            "from papaia_memory import __main__ as m\n"
+            "people = m.Pool(lambda: m.connect('memory_person'), 1)\n"
+            "gather = m.gatherer(people, m.settings_file(), m.model())\n"
+            f"print(gather.night(date.fromisoformat('{day}')))")
+    return _docker("exec", f"{PROJECT}-service", "python3", "-I", "-c", code).strip()
 
 
 def audited(service, action):  # noqa: F811
@@ -704,3 +716,101 @@ def test_the_night_comes_once_a_day(service):  # noqa: F811
     assert service.sql(ask.format("2031-05-01"))[-1] == "f"
     assert service.sql(ask.format("2031-05-02"))[-1] == "t"
     service.sql("DELETE FROM memory.gather_night")
+
+
+def test_the_audit_rows_of_what_came_about_are_ones_the_audit_takes(world, tmp_path):
+    service = world()  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    audited(service, "gather_suggest")
+    rows = [{**json.loads(row), "source_seq": number} for number, row in enumerate(
+        service.sql("SELECT row FROM memory.audit_outbox ORDER BY id"), 1)]
+    (tmp_path / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert refused_rows(tmp_path) == []
+
+
+@pytest.mark.parametrize("unknown", ["realm", "groups"])
+def test_whose_teams_nobody_can_tell_adds_nothing(world, unknown):
+    service = world()  # noqa: F811
+    service.members(anna_0001=["/Sales"], ben_0002=["/Sales"],
+                    carla_0003="down" if unknown == "realm" else ["/Sales"])
+    tell(service, FIRST, ANNA)
+    tell(service, SECOND, BEN)
+    if unknown == "groups":
+        service.write("platform/groups.json", "not the file")
+    tell(service, THIRD, CARLA)
+    service.groups(GROUPS)
+    assert mine(service, CARLA) == []
+    assert scope(service)["suggestions"] == []
+
+
+def test_a_group_the_list_does_not_know_yet_adds_nothing(world):
+    service = world()  # noqa: F811
+    service.members(anna_0001=["/Neu"], ben_0002=["/Neu"], carla_0003=["/Neu"])
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub)
+    assert [mine(service, sub) for sub in (ANNA, BEN, CARLA)] == [[], [], []]
+    assert scope(service)["suggestions"] == []
+
+
+def test_one_candidate_the_model_fails_on_holds_up_no_other(world):
+    other = "Urlaub wird im Portal beantragt."
+    second = ["Urlaub beantragen wir immer im Portal, wo finde ich den Knopf?",
+              "Unsere freien Tage trägt man ja im Portal ein. Schreib eine Anleitung.",
+              "Kurze Frage: wer genehmigt einen Antrag, den jemand über das Portal stellt?"]
+    says = {**SAYS, second[0]: {"text": other},
+            **{m: {"text": other, "relation": "same", "like": other} for m in second[1:]}}
+    service = world(says, common=None)  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA, ANNA, BEN, CARLA), says, strict=True):
+        tell(service, message, sub, night=False)
+    for broken, left in (("DATEV", other), ("Portal", None)):
+        rows = {m: [i] for m, i in says.items()}
+        service.model(about_us=rows, broken=broken)
+        hand_on()
+        if left:
+            assert [s["text"] for s in scope(service)["suggestions"]] == [left]
+    assert len(scope(service)["suggestions"]) == 2
+
+
+def test_the_night_hands_on_what_was_said_before_it_and_counts_as_done(world):
+    service = world()  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub, night=False)
+    service.sql("UPDATE memory.observation SET created_at = '2099-06-01'")
+    assert night("2098-01-01") == "True"  # its night is before them: nothing goes on
+    assert scope(service)["suggestions"] == [] and night("2098-01-01") == "False"
+    assert night("2099-12-31") == "True"
+    assert [s["text"] for s in scope(service)["suggestions"]] == [TOLD]
+
+
+def test_a_model_that_is_away_leaves_the_night_undone(world):
+    service = world()  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub, night=False)
+    service.model(down=True)
+    with pytest.raises(AssertionError, match="Unavailable: status 503"):
+        night("2098-01-01")
+    assert service.sql("SET ROLE memory_gather; SELECT memory.gather_due('2098-01-01')") == ["t"]
+
+
+def test_a_single_candidate_the_model_fails_on_ends_the_run(world):
+    service = world(common=None)  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub, night=False)
+    service.model(about_us={m: [i] for m, i in SAYS.items()}, broken="DATEV")
+    # The run ends and the day counts as done: it is not tried again every minute.
+    assert night("2098-01-01") == "True" and night("2098-01-01") == "False"
+    assert scope(service)["suggestions"] == []
+
+
+def test_the_night_takes_only_what_was_said_before_it(world):
+    service = world()  # noqa: F811
+    for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):
+        tell(service, message, sub, night=False)
+    [candidate] = service.sql("SET ROLE memory_gather; SELECT memory.gather_waiting()")
+    ready = ("SET ROLE memory_gather; SELECT memory.gather_ready("
+             f"'{candidate}', 3, 3, true, {{0}}) IS NOT NULL")
+    last = service.sql("SELECT max(created_at) FROM memory.observation")[0]
+    assert service.sql(ready.format("NULL"))[-1] == "t"
+    assert service.sql(ready.format("'2099-01-01'"))[-1] == "t"
+    assert service.sql(ready.format(f"'{last}'"))[-1] == "f"

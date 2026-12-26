@@ -25,14 +25,22 @@ _QUOTES = "\u201a\u201e"
 # The person asks for it herself: her short message starts with the request. Anything else is
 # at most a proposal, so that no pasted text writes or deletes by itself.
 MAX_ASKED = 300
+_OPENING = (r"\s*(?:(?:hallo|hi|hey|moin|guten (?:morgen|tag|abend)|ach|übrigens|und|and|also|ok|"
+            r"okay|bitte|please|hello)\b[ ,.!]*){0,4}")
 _ASKED_RE = re.compile(
-    r"\s*(?:(?:hallo|hi|hey|moin|guten (?:morgen|tag|abend)|ach|übrigens|und|and|also|ok|okay|"
-    r"bitte|please|hello)\b[ ,.!]*){0,4}"
+    _OPENING +
     r"(?:(?:kannst|könntest|können|könnten) (?:du|sie) (?:dir|sich) (?:\w+ ){0,2}"
     r"(?:merken|notieren)|(?:(?:could|can) you (?:please )?)?"
     r"(?:merke? (?:dir|es dir)|merken sie sich|notiere? dir|notieren sie sich|"
     r"speicher\w* (?:dir|bitte|das|dass)|vergiss|vergessen sie|"
     r"remember|memorize|keep in mind|forget))\b", re.IGNORECASE)
+# The requests to forget among them. "Vergiss nicht", "Vergiss auf keinen Fall" and "forget
+# not" ask for the opposite: no negation up to the end of the first clause. Where this errs,
+# an end is proposed instead of applied.
+_FORGET_RE = re.compile(
+    _OPENING + r"(?:(?:could|can) you (?:please )?)?(?:vergiss|vergessen sie|forget)\b"
+    r"(?![^,:;.!?\n]{0,80}\b(?:nicht|nie|niemals|kein\w*|keinesfalls|not|never)\b)",
+    re.IGNORECASE)
 # Words of others in a message: a line of a conversation or the head of a mail ("Miriam: ...",
 # "Von: ...", "Am ... schrieb ...:"), and a quotation of some length.
 _SPEAKER_RE = re.compile(r"\s*(?:[-*•]\s*)?(?:\[[^\]]{1,30}\]\s*)?[^\W\d_][\w .'-]{0,38}"
@@ -133,3 +141,8 @@ def tells_to_know(own: str) -> bool:
 def asks_to_keep(own: str) -> bool:
     """Whether the person asks in her own words to keep or to forget something."""
     return len(own) <= MAX_ASKED and bool(_ASKED_RE.match(own))
+
+
+def asks_to_forget(own: str) -> bool:
+    """Whether she asks to forget something: only such a request deletes without asking back."""
+    return asks_to_keep(own) and bool(_FORGET_RE.match(own))

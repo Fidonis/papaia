@@ -47,10 +47,13 @@ a second, separate question sorts each candidate into the topics that are never 
 (health, belief, union, origin, sexual life, offences, secrets, statements about others,
 claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
 asks, in a short message that starts with it ("Merk dir: ...", "Vergiss, dass ..."), it counts at
-once; one message forgets at most three entries, with their history. Quoted lines and blocks of code are not her
+once; one message forgets at most three entries, with their history. Only a request to forget
+deletes without asking back: a request to remember, "Vergiss nicht ..." included, drops no entry
+on that ground. Quoted lines and blocks of code are not her
 words and teach nothing. A question of its own asks which entries no longer hold after a message. A second one asks for
 whom it ends, so that a colleague who stops something takes no entry of hers along. An end that is only
-mentioned becomes a proposal, and saving it leaves nothing behind. In the mode `silent` an
+mentioned becomes a proposal, and saving it leaves nothing behind; rewriting the entry withdraws the
+proposal. In the mode `silent` an
 entry that nobody confirmed goes at once, but only on a short message of one line. The model
 sees no pasted conversation, mail or long quotation for this question, and an end counts only
 with the words of the person that say so. In the mode `silent` a learned entry
@@ -76,7 +79,12 @@ learning, and no conversation is stored for it.
    waits as a candidate, with what each person said. No page shows it to anybody but her.
 3. Once enough different persons said the same, a model writes one sentence with only what
    all of them said; with more than enough, one odd statement may be left out. This happens
-   once a night for all that is due, not at the message that made it enough. The sentence goes
+   once a night for all that is due, not at the message that made it enough. The night takes
+   what was said before it: where it runs late, or again because the model did not answer,
+   whoever spoke since waits for the next one. A candidate the model gives no usable answer
+   for waits too and holds up no other. A message counts only while the groups of its writer
+   can be told: not when the identity provider does not answer, nor when it names a group that
+   `platform/groups.json` does not list yet (`papaia-ctl realm sync` writes it). The sentence goes
    to the company when one of them said it of the company and they do not all share a group;
    else to the innermost group that enough of them share. What one team says is never the
    company's, also with the teams switched off. Who passes on the same text as

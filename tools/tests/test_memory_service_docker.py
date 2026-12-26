@@ -87,6 +87,8 @@ class H(http.server.BaseHTTPRequestHandler):
             given = user.split("NACHRICHT (JSON)\n", 1)[1]
             message = json.loads(given.split("\n\nWrite the text")[0])
             answer = {"items": script["about_us"].get(message, [])}
+        elif name == "common" and script.get("broken") and script["broken"] in user:
+            return self.send(200, {"choices": [{"message": {"content": "{"}}]})
         elif name == "compare":
             listed, text = user.split("\n\nAUSSAGE (JSON)\n")
             known = [row["satz"] for row in json.loads(listed.split("\n", 1)[1])]
@@ -174,7 +176,7 @@ class Service:
               common: str | dict[str, str] | None = None, careful: bool = False,
               like: dict[str, list[str]] | None = None,
               ended: dict[int, Any] | None = None,
-              ends_for: str = "writer", **topics: str) -> None:
+              ends_for: str = "writer", broken: str = "", **topics: str) -> None:
         said = {m: [{"level": "company", "kind": "fact", "person": False, "risky": False,
                       "heard": False,
                      **{k: v for k, v in i.items() if k not in ("relation", "like")}}
@@ -186,6 +188,7 @@ class Service:
                 for i in items or []]
         self._put("stub/model", {"items": full, "topics": topics, "down": down, "delay": delay,
                                   "about_us": said, "common": common, "like": like,
+                                  "broken": broken,
                                   "careful": careful, "ends_for": ends_for, "ended": [
                                       {"entry": n, **(e if isinstance(e, dict) else {"text": e})}
                                       for n, e in (ended or {}).items()]})
@@ -363,7 +366,7 @@ def service(stack) -> Service:
     stack.sql("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('memory.gather', 0)); "
               "TRUNCATE memory.entry, memory.person_setting, memory.shared_version, "
               "memory.suggestion, memory.team_editor, memory.candidate, memory.observation, "
-              "memory.request, memory.erasure, "
+              "memory.request, memory.erasure, memory.gather_night, "
               "memory.audit_outbox, memory.journal_outbox; COMMIT")
     stack.switch()
     stack.groups(GROUPS)
@@ -1403,6 +1406,48 @@ def test_what_ends_for_somebody_else_ends_nothing_of_hers(service):
     assert "proposed=0 removed=0" in service.learn("Mein Kollege gibt die Planung heute ab.")
     # A request of her own to forget needs no such question.
     assert "removed=1" in service.learn("Vergiss die Schichtplanung.")
+
+
+@pytest.mark.parametrize("message", [
+    "Merk dir: Die Schichtplanung mache ich nicht mehr.",
+    "Vergiss bitte nicht, dass ich die Schichtplanung nicht mehr mache.",
+    "Remember that the shift plan is no longer mine.",
+])
+def test_a_request_to_remember_drops_nothing_by_itself(service, message):
+    service.add("Macht die Schichtplanung")
+    service.model(ended={1: "Macht die Schichtplanung nicht mehr"})
+    assert service.learn(message) == "kept=0 proposed=1 removed=0 refused=0"
+    assert service.sql("SELECT text FROM memory.entry WHERE state = 'active'") == [
+        "Macht die Schichtplanung"]
+
+
+def test_a_request_to_remember_still_asks_whom_an_end_is_about(service):
+    service.add("Macht die Schichtplanung")
+    service.model(ended={1: "Macht die Schichtplanung nicht mehr"}, ends_for="other")
+    assert service.learn("Merk dir: Paula macht die Schichtplanung nicht mehr.") == (
+        "kept=0 proposed=0 removed=0 refused=0")
+
+
+def test_too_many_open_proposals_do_not_lose_the_rest_of_the_message(service):
+    group = service.me("GET").json["groups"]["learning"]
+    service.me("PUT", "/learning", {**group["values"], "learning": "silent"}, etag=group["etag"])
+    service.add("Macht die Schichtplanung")  # hers: its end has to be proposed
+    for number in range(50):
+        service.propose(f"Vorschlag {number}")
+    service.model([{"text": "Arbeitet im Lager"}],
+                  ended={1: "Macht die Schichtplanung nicht mehr"})
+    assert service.learn("Die Schichtplanung ist vorbei, ich bin jetzt im Lager.") == (
+        "kept=1 proposed=0 removed=0 refused=1")
+
+
+def test_an_entry_she_rewrote_is_not_offered_to_be_dropped(service):
+    item = service.add("Leitet das Projekt Nordlicht")
+    service.model(ended={1: "Leitet das Projekt Nordlicht nicht mehr"})
+    service.learn("Projekt Nordlicht wurde eingestellt.")
+    changed = service.me("POST", f"/memory/items/{item['id']}/update",
+                         {"text": "Leitet das Projekt Südlicht"}, etag=item["etag"])
+    assert changed.status == 200
+    assert service.me("GET", "/proposals/items").json["items"] == []
 
 
 def test_an_open_proposal_that_ended_is_gone_and_a_new_value_is_no_end(service):

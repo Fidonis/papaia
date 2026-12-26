@@ -323,8 +323,10 @@ def http_model(url: str, key: Callable[[], str], alias: str,
                 raw = answer.read(MAX_ANSWER_BYTES + 1)
             finally:
                 connection.close()
-            if answer.status != 200 or len(raw) > MAX_ANSWER_BYTES:
+            if answer.status != 200:
                 raise Unavailable(f"status {answer.status}")
+            if len(raw) > MAX_ANSWER_BYTES:
+                raise Unreadable("too long")
             return json.loads(json.loads(raw)["choices"][0]["message"]["content"])
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise Unreadable(type(error).__name__) from None
@@ -366,7 +368,7 @@ class Judge:
                            **({} if data_class is None else {"data_class": data_class}))
         found = answer.get("category") if isinstance(answer, dict) else None
         if found not in CATEGORIES:
-            raise Unavailable("no category")
+            raise Unreadable("no category")
         return str(found)
 
     def ended(self, message: str, kept: list[str]) -> list[End]:
@@ -378,7 +380,7 @@ class Judge:
         answer = self._ask(_ENDED, _question(message, kept), _ENDED_FORMAT)
         rows = answer.get("ended") if isinstance(answer, dict) else None
         if not isinstance(rows, list):
-            raise Unavailable("no items")
+            raise Unreadable("no items")
         found: dict[int, End] = {}
         for row in rows[:MAX_ITEMS]:
             number = row.get("entry") if isinstance(row, dict) else None
@@ -398,7 +400,7 @@ class Judge:
             {"nachricht": message, "stelle": words}, ensure_ascii=False), _ABOUT_HER_FORMAT)
         found = answer.get("ends_for") if isinstance(answer, dict) else None
         if found not in ("writer", "other"):
-            raise Unavailable("no answer")
+            raise Unreadable("no answer")
         return found == "writer"
 
     def extract(self, message: str, kept: list[str]) -> list[Item]:
@@ -407,17 +409,17 @@ class Judge:
         answer = self._ask(_EXTRACT, _question(message, kept), _EXTRACT_FORMAT)
         rows = answer.get("items") if isinstance(answer, dict) else None
         if not isinstance(rows, list):
-            raise Unavailable("no items")
+            raise Unreadable("no items")
         items = []
         for row in rows[:MAX_ITEMS]:
             try:
                 item = Item(row["action"], row["replaces"], row["kind"],
                             " ".join(str(row["text"]).split()), row["explicit"] is True)
             except (KeyError, TypeError):
-                raise Unavailable("bad item") from None
+                raise Unreadable("bad item") from None
             known = type(item.replaces) is int and 1 <= item.replaces <= len(kept)
             if item.action not in ("add", "replace") or item.kind not in ("fact", "rule"):
-                raise Unavailable("bad item")
+                raise Unreadable("bad item")
             if (item.action == "add") == known or not item.text:
                 continue  # names an entry that is not there, or none: nothing to do
             items.append(item)
@@ -432,7 +434,7 @@ class Judge:
                            + json.dumps(message, ensure_ascii=False) + _LANGUAGE, _ABOUT_US_FORMAT)
         rows = answer.get("items") if isinstance(answer, dict) else None
         if not isinstance(rows, list):
-            raise Unavailable("no items")
+            raise Unreadable("no items")
         found = []
         for row in rows[:MAX_ITEMS]:
             try:
@@ -440,9 +442,9 @@ class Judge:
                             row["person"] is not False, row["risky"] is not False,
                             row["heard"] is not False)
             except (KeyError, TypeError):
-                raise Unavailable("bad item") from None
+                raise Unreadable("bad item") from None
             if said.level not in ("company", "team") or said.kind not in ("fact", "rule"):
-                raise Unavailable("bad item")
+                raise Unreadable("bad item")
             if said.text:
                 found.append(said)
         return found
@@ -462,7 +464,7 @@ class Judge:
         relation, number = (answer.get("relation"), answer.get("number")) \
             if isinstance(answer, dict) else (None, None)
         if relation not in ("same", "contradicts", "new"):
-            raise Unavailable("no relation")
+            raise Unreadable("no relation")
         if relation == "new" or type(number) is not int or not 1 <= number <= len(known):
             return "new", None
         return relation, number - 1
@@ -476,7 +478,7 @@ class Judge:
                            _COMMON_FORMAT, data_class=SHARED_CLASS)
         text = answer.get("text") if isinstance(answer, dict) else None
         if not isinstance(text, str):
-            raise Unavailable("no text")
+            raise Unreadable("no text")
         if answer.get("person") is not False or answer.get("risky") is not False:
             return "", True
         return " ".join(text.split()), answer.get("careful") is not False

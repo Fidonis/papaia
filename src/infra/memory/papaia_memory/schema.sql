@@ -678,15 +678,19 @@ $$;
 -- Whether enough persons said it: whom it is for (`team` NULL: the company) and what each of
 -- them said, with the id of the statement. The innermost team that enough of them share
 -- takes it. `p_company` or `p_team` NULL: that level is switched off.
-CREATE FUNCTION memory.gather_ready(p_candidate uuid, p_company integer,
-                                    p_team integer, p_default boolean) RETURNS jsonb
+-- NULL as well when somebody spoke at `p_before` or later: the night takes what was said
+-- before it, also when it runs late or again.
+CREATE FUNCTION memory.gather_ready(p_candidate uuid, p_company integer, p_team integer,
+                                    p_default boolean, p_before timestamptz) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_team text;
     v_need integer := greatest(2, p_company);
     v_said jsonb;
 BEGIN
-    PERFORM 1 FROM memory.candidate c WHERE c.id = p_candidate AND c.handed_on IS NULL;
+    PERFORM 1 FROM memory.candidate c WHERE c.id = p_candidate AND c.handed_on IS NULL
+        AND NOT EXISTS (SELECT 1 FROM memory.observation o
+                         WHERE o.candidate = c.id AND o.created_at >= p_before);
     IF NOT FOUND THEN
         RETURN NULL;
     END IF;
@@ -909,7 +913,7 @@ GRANT EXECUTE ON FUNCTION memory.current_sub(), memory.current_list(text),
 GRANT EXECUTE ON FUNCTION
     memory.gather_open(text[]), memory.gather_unaudited(),
     memory.gather_waiting(), memory.gather_entries(text), memory.gather_due(date),
-    memory.gather_done(date), memory.gather_ready(uuid, integer, integer, boolean),
+    memory.gather_done(date), memory.gather_ready(uuid, integer, integer, boolean, timestamptz),
     memory.gather_hand_on(uuid, uuid[], text, integer, integer, boolean, text, boolean,
                           boolean),
     memory.gather_forget(boolean, boolean, boolean)

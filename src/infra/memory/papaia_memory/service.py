@@ -23,6 +23,7 @@ from papaia_memory.store import Pool, Rejected
 from papaia_memory.teams import Groups, Membership, Team
 from papaia_memory.text import (
     acceptable,
+    asks_to_forget,
     asks_to_keep,
     clean,
     own_words,
@@ -234,11 +235,24 @@ class Memory:
         return self._belongs(request) if self._settings_now().teams else []
 
     def _belongs(self, request: Request) -> list[Team]:
-        """Her teams, also where teams have no memory."""
+        """Her teams for what she reads: what cannot be told is no membership."""
         if request.module == "work":  # its token is made for this service and names the groups
             return [] if request.expired else self._groups.of(request.person.groups)
         return self._groups.of(self._membership.paths(
             request.person.sub, request.digest, request.token, expired=request.expired))
+
+    def gather_teams(self, request: Request, message: str) -> list[Team] | None:
+        """Her teams, asked before the models are: a token may run out while they answer. None
+        when nothing of the message is to be taken up, or her teams cannot be told for certain:
+        with none she would count as somebody who shares no team with the others."""
+        if not self.may_learn(message) or not self._gather.wanted(own_words(message)):
+            return None
+        if request.module == "work":
+            paths = None if request.expired else request.person.groups
+        else:
+            paths = self._membership.known_paths(
+                request.person.sub, request.digest, request.token, expired=request.expired)
+        return None if paths is None else self._groups.known_of(paths)
 
     def my_teams(self, person: Person) -> list[Team]:
         return self._groups.of(person.groups) if self._settings_now().teams else []
@@ -333,25 +347,29 @@ class Memory:
         # The models are asked outside of any transaction.
         texts = [row["text"] for row in known]
         items = self._judge.extract(message, texts)
-        asked = asks_to_keep(message)
+        asked, forget = asks_to_keep(message), asks_to_forget(message)
         # A new value replaces an entry; unless she asked to forget it, that is all it needs.
-        changed = set() if asked else {item.replaces for item in items}
+        changed = set() if forget else {item.replaces for item in items}
         hers, plainly = without_others(message), said_plainly(message)
         ends = [end for end in (self._judge.ended(hers, texts) if hers else [])
                 if end.entry not in changed]
         # Asked on its own: next to the entries a model takes a colleague for the person.
-        hold = {words: asked or self._judge.about_her(hers, words)
+        hold = {words: forget or self._judge.about_her(hers, words)
                 for words in {end.words for end in ends}}
         ends = [end for end in ends if hold[end.words]]
         if len(ends) > MAX_ENDS:
             ends = []  # "forget everything" is done in Mein Bereich
-        gone = {end.entry for end in ends} if asked else set()
+        gone = {end.entry for end in ends} if forget else set()
         for end in ends:
             entry, text = known[end.entry - 1], clean(end.text)
-            if not asked and not (acceptable(text) and self._judge.category(text) == "ok"):
+            if not forget and not (acceptable(text) and self._judge.category(text) == "ok"):
                 text = entry["text"]  # the sentence of the model says more than it should
-            done = self._end_entry(sub, module, since, entry, text, asked,
-                                   plainly, source, request.person, correlation_id, now)
+            try:
+                done = self._end_entry(sub, module, since, entry, text, forget,
+                                       plainly, source, request.person, correlation_id, now)
+            except Rejected:  # too many proposals wait already; the rest is still taken up
+                counts["refused"] += 1
+                continue
             if done:
                 counts[done] += 1
         for item in items:
@@ -378,9 +396,9 @@ class Memory:
         return counts
 
     def _end_entry(self, sub: str, module: str, since: datetime, entry: dict[str, Any],
-                   text: str, asked: bool, plainly: bool, source: str | None, person: Person,
+                   text: str, forget: bool, plainly: bool, source: str | None, person: Person,
                    correlation_id: str, now: float) -> str | None:
-        """An entry that no longer holds: gone with its history when the person asked for it,
+        """An entry that no longer holds: gone with its history when she asked to forget it,
         or when nobody but the assistant ever stood for it and she said so plainly; else a
         proposal to drop it."""
         with self._pool.person(sub) as cur:
@@ -391,12 +409,12 @@ class Memory:
                     or old["text"] != entry["text"]:
                 return None  # changed while the model was thinking
             own = old["origin"] != "learned" or old["confirmed"]
-            if old["state"] == "proposed" and not asked and not plainly:
+            if old["state"] == "proposed" and not forget and not plainly:
                 return None
-            if asked or old["state"] == "proposed" or (mode == "silent" and plainly and not own):
+            if forget or old["state"] == "proposed" or (mode == "silent" and plainly and not own):
                 cur.execute(_WITH_HISTORY, (old["id"],))
                 note(cur, self._journal, sub, [r["name"] for r in cur.fetchall()],
-                     "person_forgot" if asked else "ended")
+                     "person_forgot" if forget else "ended")
                 record(cur, person, correlation_id, now, "forget", "delete", str(old["id"]))
                 return "removed"
             cur.execute("SELECT 1 FROM memory.entry WHERE replaces = %s AND ends", (old["id"],))
@@ -409,19 +427,20 @@ class Memory:
                    str(cur.fetchone()["id"]))
             return "proposed"
 
-    def gather(self, request: Request, message: str, handed_in: float) -> None:
+    def gather(self, request: Request, message: str, handed_in: float,
+               teams: list[Team] | None) -> None:
         """Takes up what the message says about the company or a team of the person. Says
         nothing about it: a count in the log would lead from a new entry to who spoke."""
-        own = own_words(message)
-        if not self.may_learn(message) or not self._gather.wanted(own):
+        if teams is None:
             return
+        own = own_words(message)
         sub, since = request.person.sub, datetime.fromtimestamp(handed_in, timezone.utc)
 
         def allowed(cur: Any) -> bool:
             return self._learns(cur, request.module, since) is not None \
                 and bool(self._settings(cur)["contribute"])
 
-        self._gather.take_up(sub, [t.id for t in self._belongs(request)], own, allowed)
+        self._gather.take_up(sub, [t.id for t in teams], own, allowed)
 
     def _learns(self, cur: Any, module: str, since: datetime) -> str | None:
         """How the person lets it learn now, or None. Holds back an erasure until the end of
@@ -640,6 +659,11 @@ class Memory:
                         self._note(cur, call)
                 self._end(cur, call, operation, "confirm", "delete", entry)
                 return {"operation_id": operation, "item": shown}
+            if state != "proposed" and new["text"] != old["text"]:
+                # What was to end is the sentence she has just replaced.
+                cur.execute("DELETE FROM memory.entry WHERE replaces = %s AND ends "
+                            "RETURNING 'entry:' || id AS name", (entry,))
+                self._note(cur, call)
             if state == "proposed" and old["replaces"]:
                 cur.execute("UPDATE memory.entry SET state = 'replaced', replaced_by = %s "
                             "WHERE id = %s AND state = 'active'", (entry, old["replaces"]))

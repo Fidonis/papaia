@@ -17,15 +17,16 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
 from papaia_memory.audit import audit_row
-from papaia_memory.judge import SHARED_CLASS, Judge
+from papaia_memory.judge import SHARED_CLASS, Judge, Unreadable
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
 from papaia_memory.text import acceptable, clean, marks, tells_to_know
 
+NIGHT = 2  # the hour (UTC) from which the run of the day may start
 # So many words a statement about the organisation takes at least.
 MIN_WORDS = 4
 _WORD_RE = re.compile(r"\w{4,}")
@@ -154,33 +155,37 @@ class Gather:
 
     def night(self, day: date) -> bool:
         """The run of this day: whether there was one. A model that does not answer leaves it
-        undone, and the next round tries again."""
+        undone, and the next round tries again, with what was said before the night."""
         with self._gatherers.nobody() as cur:
             cur.execute("SELECT memory.gather_due(%s) AS due", (day,))
             if not cur.fetchone()["due"]:
                 return False
-        self.hand_on()
+        self.hand_on(datetime(day.year, day.month, day.day, NIGHT, tzinfo=timezone.utc))
         with self._gatherers.nobody() as cur:
             cur.execute("SELECT memory.gather_done(%s)", (day,))
         return True
 
-    def hand_on(self) -> None:
-        """Hands on everything enough persons said."""
+    def hand_on(self, before: datetime | None = None) -> None:
+        """Hands on everything enough persons said. `before`: whoever spoke since then waits
+        for the next run, so that nothing follows on the last one who spoke."""
         with self._gatherers.nobody() as cur:
             cur.execute("SELECT memory.gather_waiting() AS id")
             waiting = [r["id"] for r in cur.fetchall()]
         for candidate in waiting:
-            self._hand_on(candidate)
+            try:
+                self._hand_on(candidate, before)
+            except Unreadable:
+                continue  # what the model cannot do for this one holds up no other
 
-    def _hand_on(self, candidate: Any) -> None:
+    def _hand_on(self, candidate: Any, before: datetime | None) -> None:
         settings = self._settings()
         on = modes(settings)
         rules = (settings.gather_min_company if on["company"] != "off" else None,
                  settings.gather_min_team if on["team"] != "off" else None,
                  settings.gather_consent == "opt_out")
         with self._gatherers.nobody() as cur:
-            cur.execute("SELECT memory.gather_ready(%s, %s, %s, %s) AS found",
-                        (candidate, *rules))
+            cur.execute("SELECT memory.gather_ready(%s, %s, %s, %s, %s) AS found",
+                        (candidate, *rules, before))
             ready = cur.fetchone()["found"]
         if ready is None:
             return

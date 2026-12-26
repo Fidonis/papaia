@@ -103,6 +103,25 @@ def test_what_is_shown_or_told_is_no_request(message):
     assert not text.asks_to_keep(text.own_words(message))
 
 
+@pytest.mark.parametrize("message", [
+    "Vergiss bitte, dass ich Windows nutze", "Vergiss das mit dem Kurs.", "Forget my old address",
+    "Hallo, vergiss den Kunden Huber.", "Can you please forget that I use a Mac?",
+    "Vergessen Sie, dass ich nicht mehr in Passau wohne.",
+])
+def test_a_request_to_forget_is_recognised(message):
+    assert text.asks_to_forget(message)
+
+
+@pytest.mark.parametrize("message", [
+    "Merk dir, dass Paula die Kasse nicht mehr macht.", "Remember that I left the team",
+    "Vergiss nicht, dass ich Vegetarier bin", "Vergiss bitte nie meinen Namen",
+    "Vergiss das bitte nicht.", "Forget not that I use a Mac", "Don't forget my address",
+    "Die Kasse mache ich nicht mehr, vergiss es nicht", "Ich habe den Termin vergessen",
+])
+def test_what_asks_to_remember_is_no_request_to_forget(message):
+    assert not text.asks_to_forget(message)
+
+
 def test_quotes_and_code_are_not_the_words_of_the_person():
     message = "> Ich bin Arzt\n  > und du?\nIch bin im Einkauf.\n~~~\nroot\n~~~\nDanke"
     assert text.own_words(message) == "Ich bin im Einkauf.\nDanke"

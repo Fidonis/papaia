@@ -44,7 +44,7 @@ from psycopg import sql
 from papaia_memory import delivery
 from papaia_memory.auth import Forbidden, KeySet, Request, Tokens, Unauthenticated
 from papaia_memory.context import DEFAULT_ROOM
-from papaia_memory.gather import Gather
+from papaia_memory.gather import NIGHT, Gather
 from papaia_memory.journal import Journal, JournalError, Keeper
 from papaia_memory.judge import Judge, Unavailable, http_model
 from papaia_memory.service import Call, Memory, Problem, Rejected
@@ -154,9 +154,10 @@ class Learner:
         while True:
             request, message, source, correlation, handed_in = self._queue.get()
             try:
+                teams = self._memory.gather_teams(request, message)
                 counts = self._memory.learn(request, message, source, correlation, time.time(),
                                             handed_in)
-                self._memory.gather(request, message, handed_in)
+                self._memory.gather(request, message, handed_in, teams)
                 log("learn " + " ".join(f"{k}={v}" for k, v in counts.items()) + f" {correlation}")
             except Unavailable as error:
                 log(f"learn no answer of the model ({error}) {correlation}")
@@ -421,9 +422,6 @@ def sweep(people: Pool, pause: float = 3600) -> None:
         except Exception as error:  # noqa: BLE001 - the next round tries again
             log(f"sweep fault {type(error).__name__}")
         time.sleep(pause)
-
-
-NIGHT = 2  # the hour (UTC) from which the run of the day may start
 
 
 def tidy(gather: Gather, pause: float = 60, hour: int = 60) -> None:

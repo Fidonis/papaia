@@ -21,7 +21,7 @@ def audit_row(person: Person | None, correlation_id: str, now: float, action: st
         "correlation_id": correlation_id,
         "writer": "papaia-memory/service",
         "role": "server",
-        "sub": person.sub if person else None,
+        "sub": person.sub if person else SERVICE,
         "identity_kind": "person" if person else "service",
         "service_account": None if person else SERVICE,
         "azp": person.azp if person else SERVICE,
