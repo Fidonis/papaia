@@ -141,6 +141,20 @@ def test_the_union_restores_an_entry_missing_at_the_target(places):
     assert "doc-9" not in json.dumps(rows) and "ab" * 32 not in json.dumps(rows)
 
 
+def test_a_dry_run_of_the_union_says_what_it_would_add_and_writes_nothing(places):
+    first, second = _entry(1, "doc-7"), _entry(2, "doc-9")
+    _write(places["target"], "flow", [first])
+    _write(places["mirror"], "flow", [first, second])
+    before = (places["target"] / "flow.jsonl").read_bytes()
+
+    added = em.union_into_target(
+        places["config"], places["target"], places["mirror"], dry_run=True)
+
+    assert added == {"flow": 1}
+    assert (places["target"] / "flow.jsonl").read_bytes() == before
+    assert _audit(places["config"]) == []
+
+
 def test_the_union_fills_a_gap_inside_the_target_journal(places):
     one, two, three = _entry(1, "doc-1"), _entry(2, "doc-2"), _entry(3, "doc-3")
     _write(places["target"], "flow", [one, three])
