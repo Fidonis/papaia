@@ -82,6 +82,14 @@ based on merged pull requests; this file mirrors the published releases.
   enlarges the pool **before** the upgrade: `papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl
   stop --clean-up --addons`, `papaia-ctl start` (`docs/network.md`); otherwise `start` refuses
   after the upgrade ([#924](https://github.com/Fidonis/papaia/issues/924)).
+- **Without root, the upgrade that first brings papaia-work 0.6.0 stops once at the
+  workplace.** With the profiles `work` and `lifecycle` on one host and `PAPAIA_BACKUP_DIR` set,
+  on Linux without root, the TLS and audit keys of the workplace still belong to the user of its
+  image, and only root can hand them to the account the workplace then runs as. The upgrade ends
+  with exit 3 and keeps its write lock: run `sudo tools/papaia-ctl pki renew`, then `papaia-ctl
+  upgrade --resume`; running `pki renew` before the upgrade does not help. An upgrade started
+  from this release on says so before it stops anything
+  ([#1015](https://github.com/Fidonis/papaia/issues/1015)).
 - **Web search is the profile `web-search` and runs without the chat.** An installation with
   web search gets the profile at the upgrade. `librechat-websearch` now holds only the chat's
   Firecrawl tool server and the reranker; a Compose override or script of your own that
@@ -229,11 +237,14 @@ based on merged pull requests; this file mirrors the published releases.
   journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
   then runs as the account that owns the configuration directory (on Linux without root,
   `sudo tools/papaia-ctl pki renew` hands its keys to that account once), with the volume
-  `work-erasure` for its own copy of the journal. A person erased while no journal was kept
-  is in none: erase that person again after restoring an older point. With an older pinned
-  version nothing changes, and `doctor erasure_journal` says that a restore can undo an
-  erasure there
-  ([#521](https://github.com/Fidonis/papaia/issues/521)).
+  `work-erasure` for its own copy of the journal; of `state/` it reads only copies of the halt
+  file and the write lock (`state/signals/`). A person erased while no journal was kept is in
+  none: erase that person again after restoring an older point. With an older pinned version
+  nothing changes; with the profile `lifecycle` on in an installation on one host, `doctor
+  erasure_journal` says that a restore can undo an erasure there. From 0.6.0 on it also says
+  so with the profile off, without `PAPAIA_BACKUP_DIR` and in a distributed installation
+  ([#521](https://github.com/Fidonis/papaia/issues/521),
+  [#1015](https://github.com/Fidonis/papaia/issues/1015)).
 - **An inference host of your own in a distributed installation.** A host declared in
   `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
   node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`

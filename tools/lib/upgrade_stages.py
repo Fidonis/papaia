@@ -35,6 +35,7 @@ import json
 import os
 import re
 import stat
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -43,7 +44,7 @@ from pathlib import Path
 from . import age, backup_crypt, common, deployment, halt, rollback_key, semver
 
 STATE_FILE = "upgrade.json"
-LOCK_FILE = "write-lock.json"
+LOCK_FILE = halt.WRITE_LOCK_FILE
 STATE_SCHEMA = "papaia.upgrade-state/1"
 LOCK_SCHEMA = "papaia.write-lock/1"
 MAX_FILE_BYTES = 64 * 1024
@@ -396,6 +397,7 @@ def _set_lock(config_dir: Path, state: dict) -> None:
         "upgrade_id": state["id"], "from": state["from"], "to": state["to"],
         "message": LOCK_MESSAGE,
     }, 0o644)
+    halt.publish_signals(config_dir)
 
 
 def _clear_lock(config_dir: Path) -> None:
@@ -403,6 +405,12 @@ def _clear_lock(config_dir: Path) -> None:
         lock_path(config_dir).unlink()
     except FileNotFoundError:
         pass
+    try:
+        halt.publish_signals(config_dir)
+    except OSError as exc:
+        # The lock is off; only the workplace still reads its copy. The run goes on to its
+        # audit row, and the next `start` brings the copy up to date.
+        print(f"WARNING: {exc}; run 'papaia-ctl start'", file=sys.stderr)
 
 
 # ─────────────────────────────────────────────────────────────────────────

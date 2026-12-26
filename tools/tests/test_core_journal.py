@@ -28,6 +28,7 @@ from lib import (
     doctor,
     erasure_journal,
     gen_override,
+    halt,
     host_restore,
     images,
     module_actions,
@@ -36,6 +37,8 @@ from lib import (
     service_files,
     work_history,
 )
+from tests import test_host_loss_restore as host
+from tests import test_restore_journal_cli as harness
 from tests.test_audit_read import signer as signer  # noqa: F401 - the shared fixture
 from tests.test_audit_source_certs import _Owners
 from tests.test_person import (
@@ -51,6 +54,7 @@ from tests.test_person import (
     make_install,
 )
 from tests.test_person_workplace import WORK_CATEGORIES, _receipt
+from tests.test_startgate_seed import installation as installation  # noqa: F401 - a fixture
 
 NAME = "papaia-work"
 LIFECYCLE_SH = REPO / "tools" / "lib" / "sh" / "lifecycle.sh"
@@ -187,6 +191,7 @@ def test_with_papaia_work_0_5_0_nothing_changes(install, tmp_path):
     _entry(install)  # as a newer version would have left it
     assert core_journal.generate_override(config, tree) is None
     assert not (config / core_journal.OVERRIDE).exists()
+    assert not halt.signals_dir(config).exists()
     assert module_actions.load(config) is None
     assert not core_journal.restore_due(config, tree, core_journal.WORKPLACE)
     assert core_journal.plan(config, tree) == []
@@ -250,8 +255,9 @@ def test_the_workplace_gets_its_journal_and_runs_as_the_owner(install, journalin
         "WORK_ERASURE_TARGET_DIR": "/var/lib/papaia-backup/erasure-journal",
         "WORK_ERASURE_LOCAL_DIR": "/var/lib/papaia-work-erasure",
     }
-    key, journal, volume = bff["volumes"]
+    key, signals, journal, volume = bff["volumes"]
     assert key["read_only"] is True and key["source"].endswith("security/erasure-hmac")
+    assert signals["target"] == "/run/papaia-halt" and signals["read_only"] is True
     assert journal["source"] == str(_journal(install))
     assert journal["target"] == "/var/lib/papaia-backup/erasure-journal/papaia-work.jsonl"
     assert journal["read_only"] is False and journal["bind"] == {"create_host_path": False}
@@ -356,7 +362,7 @@ def test_a_lost_journal_holds_the_workplace_and_is_not_replaced(install, journal
     assert not _journal(install).exists()
     targets = [v["target"] for v in document["services"]["papaia-work-bff"]["volumes"]
                if isinstance(v, dict)]  # fmt: skip
-    assert targets == ["/run/papaia/erasure/erasure-hmac"]
+    assert targets == ["/run/papaia/erasure/erasure-hmac", "/run/papaia-halt"]
     module, hold, end = _plan(install)
     assert module[:2] == ["MODULE", NAME] and end == ["END"]
     assert hold[0] == "HOLD" and "journal_missing" in hold[1]
@@ -949,3 +955,309 @@ def test_no_history_is_cleared_while_a_replay_is_due(install, journaling):
                                    runner=runner, lookup=lambda *_: "sub-1")
 
     assert not [argv for argv in calls if "exec" in argv]
+
+
+# ── what lies beside the halt file (Fidonis/papaia#1015) ─────────────────────
+
+
+@needs_posix
+def test_the_workplace_sees_only_the_halt_file_and_the_write_lock(install, journaling):
+    config = install["config"]
+    state = halt.ensure_dir(config)
+    (state / "rollback").mkdir()
+    (state / "rollback" / "run.key").write_text("canary", encoding="ascii")
+    (state / "upgrade.json").write_text("{}", encoding="utf-8")
+    halt.set_halt(config, "incident")
+
+    volumes = _render(install)["services"]["papaia-work-bff"]["volumes"]
+
+    (mount,) = [v for v in volumes
+                if isinstance(v, dict) and v["target"] == core_journal.HALT_TARGET]
+    assert mount == {
+        "type": "bind", "source": str(halt.signals_dir(config)), "target": "/run/papaia-halt",
+        "read_only": True, "bind": {"create_host_path": False},
+    }
+    assert sorted(p.name for p in halt.signals_dir(config).iterdir()) == ["halt.json"]
+    assert halt.read(halt.signals_dir(config) / "halt.json").active
+    # The mount it replaces: Compose merges the volumes of a service by their target.
+    base = yaml.safe_load((REPO / core_journal.WORKPLACE.compose).read_text(encoding="utf-8"))
+    (replaced,) = [v for v in base["services"]["papaia-work-bff"]["volumes"]
+                   if isinstance(v, dict) and v["target"] == core_journal.HALT_TARGET]
+    assert replaced["source"] == "${PAPAIA_CONFIG_DIR}/state"
+
+
+# ── a restore that is cut off ────────────────────────────────────────────────
+
+WORK_VOLUME = "papaia_work-pgdata"
+
+
+def _with_a_workplace(stack: dict, tag: str) -> Path:
+    """The stack of test_startgate_seed with the profile `work`, its database volume and a
+    release that pins papaia-work-bff at `tag`; returns the data file of the database."""
+    env = stack["config"] / ".env"
+    env.write_text(env.read_text(encoding="utf-8").replace(
+        "COMPOSE_PROFILES=keycloak,lifecycle", "COMPOSE_PROFILES=keycloak,lifecycle,work"),
+        encoding="utf-8")
+    compose = stack["repo"] / "src" / "infra" / "docker-compose.yml"
+    compose.write_text(compose.read_text(encoding="utf-8").replace(
+        "volumes:\n  keycloak-postgresql:\n",
+        "  work-db:\n    image: stub\n    profiles: [work]\n"
+        "    volumes: [work-pgdata:/data]\n"
+        "volumes:\n  work-pgdata:\n  keycloak-postgresql:\n",
+    ), encoding="utf-8")
+    pin = stack["repo"] / core_journal.WORKPLACE.compose
+    pin.parent.mkdir(parents=True)
+    pin.write_text(f"services:\n  papaia-work-bff:\n    image: x/papaia-work-bff:{tag}\n",
+                   encoding="utf-8")
+    volume = stack["volumes"] / WORK_VOLUME
+    volume.mkdir()
+    (volume / "data").write_text("at-the-point", encoding="utf-8")
+    with open(stack["list"], "a", encoding="utf-8") as fh:
+        fh.write(f"papaia\t{WORK_VOLUME}\n")
+    return volume / "data"
+
+
+def _restore_work(tmp_path: Path, stack: dict, extra: str,
+                  only: str = f"--only=volume:{WORK_VOLUME}"):
+    stub = (host._start_stub(tmp_path, stack) + "_require_profiles_resolve() { :; }\n"
+            + extra + "\n")  # fmt: skip
+    done, _calls = harness._run(
+        tmp_path, stack,
+        stub + f'cmd_restore -y --backup-dir="{stack["target"]}" '
+        f'--identity="{stack["key"]}" {only}',
+    )
+    return done
+
+
+@needs_posix
+@needs_bash
+@pytest.mark.parametrize("cut", [
+    "_restore_artifact() { return 1; }",  # every artifact failed: no mark after them
+    "_restore_artifact() { exit 137; }",  # the run is gone in the middle of the volume
+])  # fmt: skip
+def test_a_restore_cut_off_after_the_database_leaves_the_replay_due(tmp_path, installation,
+                                                                    cut):  # fmt: skip
+    _with_a_workplace(installation, "0.6.0")
+    point = host._backup(tmp_path, installation)
+
+    done = _restore_work(tmp_path, installation, cut)
+
+    assert done.returncode != 0 or "failed" in done.stderr, done.stderr + done.stdout
+    pending = module_actions.load(installation["config"])
+    assert pending["modules"] == {NAME: ["erasure-replay", "post-restore"]}
+    assert (pending["trigger"], pending["restore_point"]) == ("restore", point)
+
+
+@needs_posix
+@needs_bash
+def test_the_record_of_a_whole_restore_comes_after_the_configuration(tmp_path, installation):
+    """The archive of the configuration directory brings the record of the point along."""
+    _with_a_workplace(installation, "0.6.0")
+    point = host._backup(tmp_path, installation)
+    gone_at_the_database = (
+        'eval "$(declare -f _restore_artifact | sed \'1s/_restore_artifact/_real_artifact/\')"\n'
+        f'_restore_artifact() {{ case "$4" in {WORK_VOLUME}) exit 137 ;; esac; '
+        '_real_artifact "$@"; }'
+    )
+
+    done = _restore_work(tmp_path, installation, gone_at_the_database, only="")
+
+    assert done.returncode == 137, done.stderr + done.stdout
+    pending = module_actions.load(installation["config"])
+    assert pending["modules"][NAME] == ["erasure-replay", "post-restore"]
+    assert pending["restore_point"] == point
+
+
+@needs_posix
+@needs_bash
+def test_a_restore_of_an_older_pin_records_nothing_before_the_database(tmp_path, installation):
+    _with_a_workplace(installation, "0.5.0")
+    host._backup(tmp_path, installation)
+
+    _restore_work(tmp_path, installation, "_restore_artifact() { exit 137; }")
+
+    assert module_actions.load(installation["config"]) is None
+
+
+@needs_posix
+@needs_bash
+def test_the_database_is_not_written_when_the_replay_cannot_be_recorded(tmp_path,
+                                                                        installation):  # fmt: skip
+    data = _with_a_workplace(installation, "0.6.0")
+    host._backup(tmp_path, installation)
+    data.write_text("after-the-point", encoding="utf-8")
+    broken = (
+        'eval "$(declare -f py_cli | sed \'1s/py_cli/_real_py_cli/\')"\n'
+        'py_cli() { [ "$1" != core-journal-restore-mark ] || return 3; _real_py_cli "$@"; }'
+    )
+
+    done = _restore_work(tmp_path, installation, broken)
+
+    assert f"skipped {WORK_VOLUME}: could not record" in done.stderr
+    assert data.read_text(encoding="utf-8") == "after-the-point"
+
+
+@needs_posix
+def test_a_pending_file_that_cannot_be_read_holds_the_workplace_and_stays(install, journaling):
+    pending = install["config"] / "module-actions.pending"
+    pending.write_text("{broken", encoding="utf-8")
+
+    core_journal.mark_before_restore(
+        install["config"], REPO, "papaia_work-pgdata", trigger="restore",
+        restore_point="2026-12-01T00-00-00Z", correlation_id=str(uuid.uuid4()))
+
+    assert pending.read_text(encoding="utf-8") == "{broken"
+    assert core_journal.blocker(install["config"], REPO, core_journal.MODULES[0])[0] == \
+        "replay_due"
+
+
+def test_marking_before_a_restore_keeps_what_is_due(install, journaling):
+    module_actions.mark_module(install["config"], "other", correlation_id=str(uuid.uuid4()))
+
+    core_journal.mark_before_restore(
+        install["config"], REPO, "papaia_work-pgdata", trigger="rollback",
+        restore_point="2026-12-01T00-00-00Z", correlation_id=str(uuid.uuid4()))
+    core_journal.mark_before_restore(
+        install["config"], REPO, "papaia_keycloak-postgresql", trigger="restore",
+        restore_point="2026-12-02T00-00-00Z", correlation_id=str(uuid.uuid4()))
+
+    assert set(_due(install)) == {"other", NAME}
+    assert module_actions.load(install["config"])["trigger"] == "rollback"
+
+
+# ── the mirror union ─────────────────────────────────────────────────────────
+
+BACKUP_SH = REPO / "tools" / "lib" / "sh" / "backup.sh"
+
+
+@needs_bash
+@pytest.mark.parametrize(("env", "steps"), [
+    ({}, ["stop", "union", "start"]),
+    ({"UNION_RC": "3"}, ["stop", "union", "start", "failed"]),
+    # A step is due: only `start` brings the workplace up again.
+    ({"BLOCKED": "papaia-work-bff work-web"}, ["stop", "union"]),
+    ({"AHEAD": "flow"}, ["union"]),
+    ({"RUNNING": "0"}, ["union"]),
+    ({"JOURNAL": "0"}, ["union"]),
+    ({"RUNNING": "x"}, ["failed"]),  # not known whether it runs: nothing is written
+])  # fmt: skip
+def test_the_workplace_is_stopped_while_the_union_writes_its_journal(tmp_path, env, steps):
+    values = {"UNION_RC": "0", "BLOCKED": "", "AHEAD": NAME, "RUNNING": "1", "JOURNAL": "1",
+              **env}  # fmt: skip
+    log = tmp_path / "log"
+    if values["JOURNAL"] == "1":
+        (tmp_path / "overrides").mkdir()
+        (tmp_path / core_journal.OVERRIDE).write_text("services: {}\n", encoding="utf-8")
+    script = "\n".join((
+        "set -euo pipefail",
+        *(f'{key}="{value}"' for key, value in values.items()),
+        f'CONFIG_DIR="{tmp_path.as_posix()}"',
+        "info() { :; }", "warn() { :; }", "error() { :; }",
+        "_core_compose_args() { CORE_COMPOSE_ARGS=(); }",
+        "docker() {",
+        '    case "$2" in',
+        '        ps) [ "$RUNNING" != x ] || return 1; [ "$RUNNING" != 1 ] || echo cid ;;',
+        f'        stop|start) [ "$*" = "compose $2 papaia-work-bff work-web" ] && '
+        f'echo "$2" >> "{log.as_posix()}" ;;',
+        "    esac",
+        "}",
+        "py_cli() {",
+        '    case "$*" in',
+        '        core-journal-blocked-services) echo "$BLOCKED" ;;',
+        r'        *--dry-run*) printf "ADDED\t%s\t1\n" "$AHEAD" ;;',
+        f'        *) echo union >> "{log.as_posix()}"; return "$UNION_RC" ;;',
+        "    esac",
+        "}",
+        f'source "{BACKUP_SH.as_posix()}"',
+        host._real_functions("_core_journal_leave_blocked"),
+        f'_erasure_mirror_union "{tmp_path.as_posix()}" 0 || echo failed >> "{log.as_posix()}"',
+    ))  # fmt: skip
+
+    done = subprocess.run([BASH, "-c", script], capture_output=True, text=True, check=False)
+
+    assert done.returncode == 0, done.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == steps
+
+
+# ── doctor where this installation keeps no journal ──────────────────────────
+
+
+def test_doctor_says_so_while_the_profile_lifecycle_is_off(install, journaling):
+    _profiles(install, "work")
+    ctx = SimpleNamespace(configured=True, config_dir=install["config"], repo_root=REPO)
+
+    result = doctor.check_erasure_journal(ctx)
+
+    assert result.status == doctor.WARN
+    assert "keeps no erasure journal while the profile lifecycle is off" in result.summary
+    assert "brings the data back" in result.summary
+    _profiles(install, "")
+    assert doctor.check_erasure_journal(ctx).status == doctor.SKIP
+
+
+@pytest.mark.parametrize(("profiles", "distributed"), [("work", False), ("lifecycle,work", True)])
+def test_doctor_says_nothing_new_with_the_version_pinned_today(
+        install, monkeypatch, profiles, distributed):
+    """Without `journaling`: no setting of this installation would bring the journal."""
+    _profiles(install, profiles)
+    monkeypatch.setattr(core_journal, "_distributed", lambda _config: distributed)
+
+    assert _doctor(install) == []
+
+
+def test_doctor_says_so_in_a_distributed_installation(install, journaling, monkeypatch):
+    monkeypatch.setattr(core_journal, "_distributed", lambda _config: True)
+
+    ((status, message),) = _doctor(install)
+
+    assert status == doctor.WARN
+    assert "keeps no erasure journal in a distributed installation" in message
+
+
+# ── before an upgrade stops anything ─────────────────────────────────────────
+
+
+@needs_posix
+def test_an_upgrade_says_before_it_stops_that_root_has_to_hand_the_keys_over(
+        install, tmp_path, monkeypatch):
+    config = install["config"]
+    target, older = _tree(tmp_path, "0.6.0"), _tree(tmp_path, "0.5.0")
+    key = config / "pki" / "core" / "papaia-work-bff" / "tls.key"
+    key.parent.mkdir(parents=True)
+    key.write_text("key", encoding="ascii")
+    monkeypatch.setattr(core_journal.os, "geteuid", lambda: 1000)
+    assert core_journal.upgrade_warning(config, target) is None  # the key is the owner's
+    _handed_to_the_image(monkeypatch, key)
+
+    message = core_journal.upgrade_warning(config, target)
+
+    assert "sudo tools/papaia-ctl pki renew" in message and "upgrade --resume" in message
+    assert core_journal.upgrade_warning(config, older) is None
+    _findings, warnings = cli.upgrade_preflight_findings(
+        config, target, kept_restore_point=True, migrations_due=False)
+    assert message in warnings
+    core_journal.generate_override(config, target)  # the journal is on: `doctor` reports it
+    assert core_journal.upgrade_warning(config, target) is None
+    (config / core_journal.OVERRIDE).unlink()
+    monkeypatch.setattr(core_journal.os, "geteuid", lambda: 0)  # a run as root hands over
+    assert core_journal.upgrade_warning(config, target) is None
+
+
+# ── the journal file of a run as root ────────────────────────────────────────
+
+
+@needs_posix
+def test_a_new_journal_file_is_handed_over_by_its_descriptor(install, monkeypatch):
+    folder = _journal(install).parent
+    handed = []
+    monkeypatch.setattr(erasure_journal.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(erasure_journal.os, "fchown",
+                        lambda fd, uid, gid: handed.append((os.fstat(fd).st_ino, uid, gid)))
+    monkeypatch.setattr(erasure_journal.os, "chown",
+                        lambda *_a, **_k: pytest.fail("handed over by its path"))
+
+    core_journal._journal_file(install["config"], folder, core_journal.WORKPLACE, 4321)
+
+    assert handed == [(_journal(install).stat().st_ino, 4321, -1)]
+    erasure_journal.ensure_journal_file(folder, "flow", 4321)  # an add-on's stays as it was
+    assert len(handed) == 1

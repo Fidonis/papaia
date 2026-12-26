@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import halt, render_core
+from lib import halt, render_core, upgrade_stages
 from lib import realm_sync as rs
 from tests.test_hosted_model import _setup
 
@@ -585,3 +585,92 @@ def test_a_restore_keeps_the_halt_of_the_host(tmp_path):
     assert (root / "state" / "halt.json").read_text() == "current"
     assert (root / ".env").read_text() == "RESTORED=1\n"
     assert not (root / "stale").exists() and not (root / ".hidden").exists()
+
+
+# --- the copies for the workplace (Fidonis/papaia#1015) --------------------------------
+
+
+def _copy(config_dir: Path, name: str = halt.STATE_FILE) -> Path:
+    return halt.signals_dir(config_dir) / name
+
+
+def test_without_the_folder_no_copy_is_made(tmp_path):
+    config_dir = _seeded(tmp_path / "config")
+
+    halt.set_halt(config_dir, "incident")
+
+    assert not halt.signals_dir(config_dir).exists()
+
+
+def test_the_copies_follow_the_halt_and_the_write_lock(tmp_path):
+    config_dir = _seeded(tmp_path / "config")
+    (halt.state_dir(config_dir) / "upgrade.json").write_text("{}", encoding="utf-8")
+    previous = os.umask(0o077)
+    try:
+        halt.publish_signals(config_dir, create=True)
+        assert list(halt.signals_dir(config_dir).iterdir()) == []  # nothing else of state/
+        halt.set_halt(config_dir, "incident")
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(os.stat(halt.signals_dir(config_dir)).st_mode) == 0o755
+    assert stat.S_IMODE(os.stat(_copy(config_dir)).st_mode) == 0o644
+    assert _copy(config_dir).read_bytes() == halt.state_path(config_dir).read_bytes()
+    halt.clear_halt(config_dir, "over")
+    assert halt.read(_copy(config_dir)) == halt.read(halt.state_path(config_dir))
+    assert not halt.read(_copy(config_dir)).active
+
+    upgrade_stages._set_lock(config_dir, {"id": "run", "from": "1.0.0", "to": "1.1.0"})
+    lock = halt.state_dir(config_dir) / halt.WRITE_LOCK_FILE
+    assert _copy(config_dir, halt.WRITE_LOCK_FILE).read_bytes() == lock.read_bytes()
+    upgrade_stages._clear_lock(config_dir)
+    assert not _copy(config_dir, halt.WRITE_LOCK_FILE).exists()
+    assert sorted(p.name for p in halt.signals_dir(config_dir).iterdir()) == ["halt.json"]
+
+
+def test_a_damaged_file_stays_an_active_halt_in_the_copy(tmp_path):
+    config_dir = _seeded(tmp_path / "config")
+    halt.state_path(config_dir).write_text("{broken", encoding="utf-8")
+
+    halt.publish_signals(config_dir, create=True)
+
+    assert _copy(config_dir).read_bytes() == b"{broken"
+    assert halt.read(_copy(config_dir)).active
+
+
+@pytest.mark.parametrize("action", ["set", "clear"])
+def test_a_command_that_changes_nothing_repairs_the_copy(tmp_path, action):
+    config_dir = _seeded(tmp_path / "config")
+    halt.publish_signals(config_dir, create=True)
+    if action == "set":
+        halt.set_halt(config_dir, "incident")
+    stale = b'{"active": "stale"}'
+    _copy(config_dir).write_bytes(stale)
+
+    if action == "set":
+        changed, _state = halt.set_halt(config_dir, "again")
+    else:
+        changed, _state = halt.clear_halt(config_dir, "again")
+
+    assert not changed
+    if action == "set":
+        assert _copy(config_dir).read_bytes() == halt.state_path(config_dir).read_bytes()
+    else:
+        assert not _copy(config_dir).exists()
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 0)() == 0, reason="root writes anyway")
+def test_a_copy_that_cannot_be_written_fails_the_command_with_the_halt_in_force(
+        tmp_path, capsys):
+    config_dir = _seeded(tmp_path / "config")
+    halt.publish_signals(config_dir, create=True)
+    halt.signals_dir(config_dir).chmod(0o500)
+    try:
+        assert halt.main(config_dir, "set", "incident") == 1
+    finally:
+        halt.signals_dir(config_dir).chmod(0o755)
+
+    err = capsys.readouterr().err
+    assert "it does not see the change" in err and "The platform halt is active" in err
+    assert halt.read(halt.state_path(config_dir)).active
+    assert [r["operation"] for r in _rows(config_dir)] == ["halt.set"]

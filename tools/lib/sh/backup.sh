@@ -1041,6 +1041,19 @@ cmd_restore() {
                         || warn "The next realm sync will not compare the add-on names; see above."
                 fi
                 ;;
+            # The same for the workplace: from here on its database is no longer the one its
+            # erasure journal was applied to, and the mark below comes only after all
+            # archives (lib/core_journal.py).
+            volume:*_work-pgdata)
+                if [ -f "$snapshot/${archives[$i]}" ] \
+                    && ! py_cli core-journal-restore-mark --volume="${targets[$i]}" \
+                        --trigger="$RESTORE_TRIGGER" --restore-point="$restore_id"; then
+                    warn "  skipped ${targets[$i]}: could not record that the workplace has to apply its erasure journal"
+                    _restore_step artifact "${targets[$i]}" failed
+                    failed=$((failed + 1))
+                    continue
+                fi
+                ;;
         esac
         # A volume written or failed on the way: a core module whose database is among
         # them applies its erasure journal again (lib/core_journal.py).
@@ -1325,7 +1338,9 @@ MIRROR_ADDED=0
 _erasure_mirror_union() {
     local backup_dir="$1" sentence="${2:-0}" out="" rc=0 kind module count
     MIRROR_ADDED=0
+    _workplace_stop_for_union "$backup_dir" || return 1
     out="$(py_cli erasure-mirror union --backup-dir="$backup_dir" | tr -d '\r')" || rc=$?
+    _workplace_start_after_union
     [ "$rc" -eq 0 ] || return "$rc"
     while IFS=$'\t' read -r kind module count; do
         case "$kind" in
@@ -1344,6 +1359,45 @@ _erasure_mirror_union() {
         esac
     done <<< "$out"
     info "mirror: $MIRROR_ADDED entr(ies) the backup target lacked"
+}
+
+# The union writes the journal of the workplace without the writer's lock, which is in the
+# volume of the service, and may put another file in its place, which a running container
+# would not see. Where it is about to, the workplace is stopped first. $1 backup dir.
+# Sets WORKPLACE_STOPPED; returns non-zero when it cannot be stopped.
+WORKPLACE_STOPPED=0
+_workplace_stop_for_union() {
+    WORKPLACE_STOPPED=0
+    [ -f "$CONFIG_DIR/overrides/core-erasure-journal.compose.yml" ] || return 0
+    local ahead="" running=""
+    # A union that cannot be planned writes nothing: it fails below and says why.
+    ahead="$(py_cli erasure-mirror union --dry-run --backup-dir="$1" 2>/dev/null | tr -d '\r')" \
+        || return 0
+    grep -q "^ADDED"$'\t'"papaia-work"$'\t' <<< "$ahead" || return 0
+    _core_compose_args 0
+    if ! running="$(docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} ps -q --status running papaia-work-bff)"; then
+        error "Whether the workplace runs cannot be told; the mirror was not merged."
+        return 1
+    fi
+    [ -n "$running" ] || return 0
+    info "Stopping the workplace while its erasure journal is merged with the mirror..."
+    if ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} stop papaia-work-bff work-web; then
+        error "The workplace could not be stopped; the mirror was not merged."
+        return 1
+    fi
+    WORKPLACE_STOPPED=1
+}
+
+# Starts what _workplace_stop_for_union stopped, unless only `start` may (a step is due).
+_workplace_start_after_union() {
+    [ "$WORKPLACE_STOPPED" -eq 1 ] || return 0
+    WORKPLACE_STOPPED=0
+    local -a services=(papaia-work-bff work-web)
+    _core_journal_leave_blocked
+    [ "${#services[@]}" -gt 0 ] || return 0
+    _core_compose_args 0
+    docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} start ${services[@]+"${services[@]}"} \
+        || warn "The workplace was not started again; run 'papaia-ctl start'."
 }
 
 # papaia-memory mounts its journal as one file and applies it when that file changed. The
