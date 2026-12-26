@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 import yaml
 
-from lib import audit, egress, gen_override
+from lib import audit, cli, egress, gen_override
 
 REPO = Path(__file__).resolve().parents[2]
 SERVICE_DIR = REPO / "src" / "infra" / "audit"
@@ -214,6 +214,20 @@ def test_the_continue_request_travels_on_stdin_and_is_checked_again_in_the_servi
         retention.parse_continue({**request, "extra": 1})
     with pytest.raises(ValueError):
         retention.parse_continue({**request, "source": "Papaia Connect"})
+
+
+def test_audit_continue_runs_the_request_in_the_service(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(audit, "run_in_service",
+                        lambda config, argv, stdin: calls.append((config, argv, stdin)) or 0)
+    base = ["--config-dir", str(tmp_path), "audit-continue", "--source", "papaia-connect"]
+
+    assert cli.main([*base, "--reason", CONTINUE_REASON]) == 0
+    assert calls == [(tmp_path, ["source-continue"],
+                      json.dumps({"source": "papaia-connect", "reason": CONTINUE_REASON}))]
+    # Without a reason nothing is asked of the service.
+    assert cli.main(base) == 2
+    assert "needs --reason" in capsys.readouterr().err and len(calls) == 1
 
 
 @pytest.mark.parametrize("reason", ["", "   ", "zu kurz", "x" * 1001, "y" * 30 + "\x07"])
