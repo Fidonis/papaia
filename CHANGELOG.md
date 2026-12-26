@@ -316,13 +316,6 @@ based on merged pull requests; this file mirrors the published releases.
   offered network once it exists, and only those, and `doctor addon_compat` names a running
   service that still lacks one, with the command that repairs it (`docs/offered-networks.md`,
   [#990](https://github.com/Fidonis/papaia/issues/990)).
-- **Audit rows of a source that started over are no longer lost.** `papaia-audit`
-  acknowledged every `source_seq` it already held without comparing the event. A repeat is
-  now the same event only; another event under a taken number is refused with
-  `audit.source_seq_conflict`, stays in the sender's outbox and is reported by `doctor siem`.
-  `papaia-ctl audit continue` starts a new numbering of the source in the store. A removed
-  event cannot be compared: a repeat of one is told by its age
-  ([#988](https://github.com/Fidonis/papaia/issues/988)).
 - **`restore` does not replace chat or model gateway data over a later erasure.** The core start
   gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
   database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is
@@ -344,6 +337,13 @@ based on merged pull requests; this file mirrors the published releases.
   of this release. A distributed restore still opens unencrypted restore points only, while a
   distributed `backup` encrypts what it writes: this takes effect for points without
   encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **Audit rows of a source that started over are no longer lost.** `papaia-audit`
+  acknowledged every `source_seq` it already held without comparing the event. A repeat is
+  now the same event only; another event under a taken number is refused with
+  `audit.source_seq_conflict`, stays in the sender's outbox and is reported by `doctor siem`.
+  `papaia-ctl audit continue` starts a new numbering of the source in the store. A removed
+  event cannot be compared: a repeat of one is told by its age
+  ([#988](https://github.com/Fidonis/papaia/issues/988)).
 - **A Keycloak node other than the controller gets what `papaia-lifecycle` mounts.** Its
   erasure journal folder is created on that node, and the certificates of `papaia-lifecycle` and
   `papaia-replay` travel with the node's bundle. Known limit: the files belong to the account
