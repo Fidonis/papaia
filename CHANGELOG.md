@@ -239,6 +239,15 @@ based on merged pull requests; this file mirrors the published releases.
 - **The entry slug of an event provider matches Flow's link name** for an id with `_`. No entry
   of the core or of an add-on with events has one
   ([#975](https://github.com/Fidonis/papaia/issues/975)).
+- **Persons can decide the approvals of papaia Flow.** The core ignored `decision_clients` of
+  an add-on's manifest, so the scope `flow:approval.decide` never existed, every decision was
+  refused, and a scope created by hand went with the next `start`. The realm sync now creates
+  `<module>:approval.decide` and gives it to the clients the add-on names, and to no other
+  client. An add-on may name only confidential sign-in clients of its own. A scope created by
+  hand is adopted ([#989](https://github.com/Fidonis/papaia/issues/989)).
+- **`addon check` and `addon install` name manifest keys the core does not read.** It is a
+  warning; until now such a key was ignored without a word
+  ([#989](https://github.com/Fidonis/papaia/issues/989)).
 - **`restore` does not replace chat or model gateway data over a later erasure.** The core start
   gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
   database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is
