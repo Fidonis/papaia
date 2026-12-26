@@ -110,7 +110,9 @@ based on merged pull requests; this file mirrors the published releases.
   it to reads through its client effects and returns only collections the account holds a
   grant on; the grant to
   `user:<user id>` stays the administrator's step, and `service-account list` now shows that
-  id ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
+  id. While the account holds the audience, its scope maps no role of a pairing: the
+  account's user keeps the default roles of the realm, and a mapped role would open every
+  grant to that role ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
   [#1000](https://github.com/Fidonis/papaia/issues/1000)).
 - **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
   removes the conversations of an account with their messages, files and tool results, with

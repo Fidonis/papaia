@@ -99,6 +99,28 @@ def test_the_account_holds_the_search_audience_for_reads():
     assert not [c for c in exchange["conditions"] if c["condition"] == "client-attributes"]
 
 
+def test_the_scope_the_account_holds_maps_no_role():
+    """The account's user keeps the default roles of the realm, `user` among them: a role
+    mapped by the scope would open every grant to that role without a grant to the account."""
+    doc = {
+        "format": rs.PAIRINGS_FORMAT,
+        "pairings": [
+            {"client": "flow-engine", "audience": SEARCH, "effects": ["r"],
+             "state": "confirmed", "roles": ["user"]}
+        ],
+    }  # fmt: skip
+    pairings = rs.parse_pairings(doc, REGISTER)
+
+    plan = _plan(_flow(), pairings=pairings)
+
+    assert plan.clients[ACCOUNT].optional_scopes == {SCOPE}
+    assert SCOPE not in plan.scope_roles
+    assert any(f"audience {SEARCH}: the roles user" in note for note in plan.notes)
+    # While the account does not hold the audience, the pairing's role is mapped as before.
+    open_to_persons = _plan(_flow(audiences=()), pairings=pairings)
+    assert open_to_persons.scope_roles.get(SCOPE) == frozenset({"user"})
+
+
 def test_the_server_of_an_add_on_leaves_the_audience_closed_to_the_account():
     # The add-ons' server has no effects per client: it would not limit the account.
     plan = _plan(QDRANT_ADDON, _flow(), served=None, pairings=_paired())
