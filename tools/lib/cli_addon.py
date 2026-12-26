@@ -2963,6 +2963,20 @@ def cmd_addon_project(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_addon_late_joins(args: argparse.Namespace) -> int:
+    """Print the services of an add-on, one per line, whose running containers lack a network
+    another add-on offers and that exists by now (gen_override.late_joins): `start` and
+    `restore` recreate exactly those."""
+    config_dir = Path(args.config_dir)
+    project = deployment.addon_project_of(config_dir, Path(args.repo_root), args.name)
+    if project is None:
+        return 0
+    joins = gen_override.late_joins(config_dir, args.name, project)
+    for service in sorted({join["service"] for join in joins}):
+        print(service)
+    return 0
+
+
 def cmd_addon_override_files(args: argparse.Namespace) -> int:
     """Print the overrides/addons/ compose files that belong to one addon,
     one absolute path per line (deployment.addon_override_files): starting

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from lib import cli, common, defaults, envtree, resolve
+from lib import cli, common, defaults, envtree, render_core, resolve
 
 REAL_REPO = Path(__file__).resolve().parents[2]
 
@@ -214,3 +214,23 @@ def test_setup_drops_the_settings_of_an_earlier_release_and_says_so(
     assert (config_dir / "platform").is_dir()
     assert _setup(real_repo, config_dir) == 0
     assert "KM_EXTRA_AUDIENCES" not in capsys.readouterr().err
+
+
+def test_professional_secrecy_stated_once_switches_the_map_telemetry_off(
+    real_repo, config_dir
+):
+    assert _setup(real_repo, config_dir, "--enable-knowledge-map=true") == 0
+    override = config_dir / render_core.KNOWLEDGE_MAP_TELEMETRY_OVERRIDE
+    env = config_dir / ".env"
+    stated = env.read_text(encoding="utf-8")
+    assert "\nPAPAIA_PROFESSIONAL_SECRECY=false\n" in stated
+    assert not override.exists()
+
+    env.write_text(
+        stated.replace("PAPAIA_PROFESSIONAL_SECRECY=false", "PAPAIA_PROFESSIONAL_SECRECY=true"),
+        encoding="utf-8",
+    )
+    # A re-run keeps the statement and renders the override.
+    assert _setup(real_repo, config_dir) == 0
+    assert _stored(config_dir)["PAPAIA_PROFESSIONAL_SECRECY"] == "true"
+    assert override.is_file()

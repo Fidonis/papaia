@@ -324,7 +324,6 @@ def test_a_journal_with_entries_is_replayed_when_it_is_switched_on(install, jour
 
 
 @needs_posix
-@needs_posix
 def test_a_render_without_the_journal_file_holds_the_workplace(install, journaling):
     """The backup target was not mounted at the last start and is there again: nothing is
     erased for a person before `start` has rendered the mount of the journal file."""
@@ -348,6 +347,7 @@ def test_a_render_without_the_journal_file_holds_the_workplace(install, journali
     assert "HOLD" not in [line[0] for line in _plan(install)]
 
 
+@needs_posix
 def test_a_lost_journal_holds_the_workplace_and_is_not_replaced(install, journaling):
     _epoch(install, {NAME: 2})
 
