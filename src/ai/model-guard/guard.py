@@ -14,7 +14,8 @@
 # set. The memory of a person is not part of this service: it changes requests and
 # answers, which an authorization cannot.
 #
-# What the gateway has to send, next to method, path and the whole body:
+# What the gateway has to send, next to method, path and the whole body (the path in its
+# /v1 form, see below):
 #   x-papaia-key-id          SHA-256 of the key in hex, set by the gateway itself
 #   content-type             carries the boundary of a multipart body
 #   x-papaia-data-class      as the client sent it
@@ -31,11 +32,20 @@
 #
 # `judged: false` is a key that is not judged by class, as the master key today. Every
 # request is checked in this order: the halt (503 platform_halt), the key (503
-# key_file_unavailable, 403 unknown_key), then, for a judged key, the class guard. A
-# body that names `model` or a routing field twice is refused for every key; a body a
-# judged key sends that cannot be read is refused too (both 400 routing_field_refused).
-# The model is the one the body names; the listing has none and passes. Every error
-# inside this service refuses. No message content is logged or stored.
+# key_file_unavailable, 403 unknown_key), the route (403 route_refused), then, for a
+# judged key, the class guard. A body that names `model` or a routing field twice is
+# refused for every key; a body a judged key sends that cannot be read is refused too
+# (both 400 routing_field_refused). The model is the one the body names; the listing has
+# none and passes. Every error inside this service refuses. No message content is logged
+# or stored.
+#
+# Only the routes below pass, by method and exact path without the query; nothing is
+# decoded or normalized. agentgateway (v1.8.1) reads a request as a model request only on
+# the /v1 form of its path: /chat/completions and the other unversioned forms it sends on
+# without counting their usage, a JSON body with the model name as the client wrote it,
+# so they are refused here. For the callers that use them the gateway has to rewrite them
+# to /v1 before it asks: a transformation of `:path` on the gateway itself, which runs
+# before the policies of the LLM routes.
 #
 # There is no health route: the path is the client's own, so any path that answers 200
 # without the checks would let a request through them.
@@ -88,9 +98,21 @@ KEY_ID_HEADER = "x-papaia-key-id"
 PARTIAL_HEADER = "x-envoy-auth-partial-body"
 # Has to be at least the gateway's own limit for the body it sends along.
 MAX_BODY_BYTES = 64 * 1024 * 1024
-LISTING_PATHS = ("/v1/models", "/models")
+# The routes of MODULE_ROUTES and AUDIO_ROUTES in tools/lib/model_gateway.py, each in the
+# one form the gateway serves; /models is a listing for it too.
+LISTING_ROUTES = frozenset({("GET", "/v1/models"), ("GET", "/models")})
+MODEL_ROUTES = frozenset(
+    ("POST", path) for path in ("/v1/chat/completions", "/v1/embeddings", "/v1/rerank")
+)
+AUDIO_ROUTES = frozenset(
+    ("POST", path) for path in ("/v1/audio/transcriptions", "/v1/audio/speech")
+)
+# Of the judged keys only the one of this module with a speech route takes AUDIO_ROUTES,
+# as module_routes() there gives them.
+VOICE_MODULE = "papaia-work"
+VOICE_ALIASES = frozenset({"voice-stt", "voice-tts"})
 # The routes whose body is multipart form data; every other body is JSON.
-FORM_PATHS = ("/v1/audio/transcriptions", "/audio/transcriptions")
+FORM_PATHS = ("/v1/audio/transcriptions",)
 ONCE_FIELDS = frozenset({"model", *hooks.ROUTING_FIELDS})
 MESSAGES = {
     "unknown_key": (
@@ -102,6 +124,10 @@ MESSAGES = {
     ),
     "invalid_request": "Die Anfrage kann nicht geprüft werden. The request cannot be checked.",
     "request_too_large": "Die Anfrage ist zu groß. The request is too large.",
+    "route_refused": (
+        "Dieser Weg ist am Modell-Zugang nicht freigegeben. "
+        "The model gateway does not serve this route."
+    ),
     "guard_unavailable": (
         "Die Prüfung der Anfrage ist nicht möglich. The request cannot be checked at the moment."
     ),
@@ -211,6 +237,10 @@ class _Key:
         self.api_key = key_id
         self.metadata = {hooks.NEED_CLASSES_KEY: need_classes}
         self.judged = judged
+        routes = LISTING_ROUTES | MODEL_ROUTES
+        if not judged or (module == VOICE_MODULE and VOICE_ALIASES & set(need_classes)):
+            routes |= AUDIO_ROUTES
+        self.routes = routes
 
 
 def parse_keys(data):
@@ -291,7 +321,8 @@ class Guard:
 
     def check(self, method, path, headers, body):
         """Returns when the request passes, else raises HTTPException with the answer.
-        `headers` have lower-case names; a repeated one has a list as its value."""
+        `path` is the request target as it was sent; `headers` have lower-case names, a
+        repeated one has a list as its value."""
         path = path.partition("?")[0]
         names, model, repeated = read_body(path, headers.get("content-type"), body)
         with self._lock:
@@ -300,11 +331,13 @@ class Guard:
             key_id = key_id if isinstance(key_id, str) else None
             keys = self.keys()
             if keys is None:
-                self._refuse_key(503, "key_file_unavailable", key_id, headers)
+                self._refuse(503, "key_file_unavailable", _Key(None, key_id, {}), headers)
             key = keys.get(key_id)
             if key is None:
-                self._refuse_key(403, "unknown_key", key_id, headers)
-            if method == "GET" and path in LISTING_PATHS and not body:
+                self._refuse(403, "unknown_key", _Key(None, key_id, {}), headers)
+            if (method, path) not in key.routes:
+                self._refuse(403, "route_refused", key, headers)
+            if (method, path) in LISTING_ROUTES and not body:
                 return
             if not key.judged and not repeated:
                 return
@@ -317,10 +350,10 @@ class Guard:
             }
             asyncio.run(self._classes.async_pre_call_hook(key, None, data, None))
 
-    def _refuse_key(self, status, code, key_id, headers):
+    def _refuse(self, status, code, key, headers):
         """A refusal before the class guard: one audit row like those of the guard."""
         correlation = hooks._correlation(headers)
-        row = self._classes._row(_Key(None, key_id, {}), None, None, code, correlation)
+        row = self._classes._row(key, None, None, code, correlation)
         try:
             hooks._Outbox(self._outbox).append(row)
         except (OSError, ValueError, KeyError, TypeError):
@@ -394,8 +427,10 @@ class _Handler(BaseHTTPRequestHandler):
             for name in self.headers.keys():
                 values = self.headers.get_all(name)
                 headers[name.lower()] = values[0] if len(values) == 1 else values
+            # Not self.path: http.server reads a leading `//` there as `/`.
+            target = self.requestline.split()[1]
             try:
-                self.server.guard.check(self.command, self.path, headers, body)
+                self.server.guard.check(self.command, target, headers, body)
             except HTTPException as refusal:
                 self._answer(refusal.status_code, refusal.detail["error"], refusal.headers)
             else:

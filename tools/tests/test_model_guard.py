@@ -6,8 +6,9 @@ the class guard, the audit outbox and the delivery of `papaia_hooks`:
 * the key is named by the header `x-papaia-key-id` (SHA-256 of the key) and looked up in
   the key file, which holds the module, the declared class per alias and whether the key
   is judged;
-* the halt refuses every request, then the key, then the class guard judges the model the
-  body names (JSON, or multipart form data for a transcription);
+* the halt refuses every request, then the key, then every method and path the gateway
+  does not serve to this key, then the class guard judges the model the body names (JSON,
+  or multipart form data for a transcription);
 * 200 passes, every other answer is the one the client gets; every error refuses.
 
 The requests run against the real server on a loopback port.
@@ -38,6 +39,8 @@ AUDIT_SCHEMA = json.loads(
 )
 MARKER = "MARK-9d41-guard"
 CORRELATION = "0f0e0d0c-0b0a-4909-8807-060504030201"
+# The model alias of a row about a request whose body was not judged.
+NO_ALIAS = "unknown"
 
 
 def _key_id(name: str) -> str:
@@ -46,13 +49,17 @@ def _key_id(name: str) -> str:
 
 FLOW = _key_id("flow")
 CHAT = _key_id("librechat")
+WORK = _key_id("papaia-work")
 ROUTES = {"papaia-chat": "personal", "papaia-structured": "internal", "voice-stt": "special",
-          "local-model": "internal"}
+          "voice-tts": "special", "local-model": "internal"}
 KEYS = {
     FLOW: {"module": "flow", "judged": True,
            "need_classes": {"papaia-chat": "personal", "papaia-structured": "confidential",
                             "voice-stt": "special"}},
     CHAT: {"module": "librechat", "judged": False, "need_classes": {}},
+    WORK: {"module": "papaia-work", "judged": True,
+           "need_classes": {"papaia-chat": "personal", "voice-stt": "special",
+                            "voice-tts": "special"}},
 }
 
 
@@ -212,12 +219,20 @@ def test_a_request_at_or_below_both_classes_passes(gw, header):
     gw.passes(headers={"x-papaia-data-class": header} if header else {})
 
 
-@pytest.mark.parametrize("path", ["/v1/embeddings", "/v1/rerank", "/v1/audio/speech"])
-def test_every_json_route_is_judged_by_the_model_of_its_body(gw, path):
-    gw.passes(path=path, body={"model": "papaia-chat", "input": MARKER})
-    status, _, _ = gw.ask(path=path, body={"model": "local-model", "input": MARKER},
-                          headers={"x-papaia-data-class": "personal"})
-    assert status == 403
+@pytest.mark.parametrize(
+    "path, key, alias",
+    [
+        ("/v1/embeddings", FLOW, "papaia-chat"),
+        ("/v1/rerank", FLOW, "papaia-chat"),
+        ("/v1/audio/speech", WORK, "voice-tts"),
+    ],
+)
+def test_every_json_route_is_judged_by_the_model_of_its_body(gw, path, key, alias):
+    gw.passes(path=path, key=key, body={"model": alias, "input": MARKER})
+    status, _, document = gw.ask(path=path, key=key,
+                                 body={"model": "local-model", "input": MARKER},
+                                 headers={"x-papaia-data-class": "personal"})
+    assert (status, document["error"]["code"]) == (403, "class_exceeded")
 
 
 @pytest.mark.parametrize("path", ["/v1/models", "/models", "/v1/models?x=1"])
@@ -225,19 +240,143 @@ def test_the_listing_without_a_body_passes(gw, path):
     gw.passes("GET", path, body=None)
 
 
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/embeddings"])
+def test_only_the_listing_passes_without_a_body(gw, path):
+    status, _, document = gw.ask(path=path, body=b"")
+    assert (status, document["error"]["code"]) == (400, "routing_field_refused")
+
+
+# ── the routes ─────────────────────────────────────────────────────────────
+
+
+MODEL_PATHS = ["/v1/chat/completions", "/v1/embeddings", "/v1/rerank"]
+AUDIO_PATHS = ["/v1/audio/transcriptions", "/v1/audio/speech"]
+
+
+def _ask_route(gw, method, path, key):
+    """A request with a body every route and key accepts; a form for a transcription."""
+    if path.partition("?")[0] == "/v1/audio/transcriptions":
+        return _transcribe(gw, _form(("model", "voice-stt")), key=key)
+    body = None if method in ("GET", "HEAD") else {"model": "papaia-chat"}
+    return gw.ask(method, path, body=body, key=key)
+
+
+@pytest.mark.parametrize("key", [FLOW, CHAT, WORK])
+@pytest.mark.parametrize("path", MODEL_PATHS)
+def test_the_model_routes_pass(gw, path, key):
+    assert _ask_route(gw, "POST", path, key)[0] == 200
+    assert gw.rows() == []
+
+
+@pytest.mark.parametrize("key", [CHAT, WORK])
+@pytest.mark.parametrize("path", AUDIO_PATHS)
+def test_the_audio_routes_pass_for_the_workplace_and_an_unjudged_key(gw, path, key):
+    assert _ask_route(gw, "POST", path, key)[0] == 200
+    assert gw.rows() == []
+
+
+@pytest.mark.parametrize("path", AUDIO_PATHS)
+def test_a_judged_key_of_another_module_has_no_audio_route(gw, path):
+    """It declares voice-stt, and LiteLLM gives the audio routes to the workplace only."""
+    answer = _ask_route(gw, "POST", path, FLOW)
+    _refused(gw, answer, 403, "route_refused", None, alias=NO_ALIAS)
+
+
+@pytest.mark.parametrize("path", AUDIO_PATHS)
+def test_the_workplace_without_a_speech_route_has_no_audio_route(gw, path):
+    gw.write_keys({WORK: {**KEYS[WORK], "need_classes": {"papaia-chat": "personal"}}})
+    answer = _ask_route(gw, "POST", path, WORK)
+    _refused(gw, answer, 403, "route_refused", None, alias=NO_ALIAS,
+             actor="module-papaia-work")
+
+
+@pytest.mark.parametrize("key, actor", [(FLOW, "module-flow"), (CHAT, "module-librechat")])
 @pytest.mark.parametrize(
-    "method, path, body",
+    "path",
     [
-        ("POST", "/v1/models", None),
-        ("GET", "/v1/chat/completions", None),
-        ("GET", "/v1/files", None),
-        ("POST", "/v1/chat/completions", b""),
-        ("DELETE", "/v1/models", None),
+        # The unversioned forms: the gateway sends them on without reading the model.
+        "/chat/completions", "/embeddings", "/rerank", "/audio/transcriptions",
+        "/audio/speech",
+        # Other routes, of the gateway or of a provider behind it.
+        "/", "/v1", "/v1/completions", "/completions", "/v1/responses", "/v1/messages",
+        "/v1/images/generations", "/v1/audio/translations", "/v2/rerank", "/v1/files",
+        "/v1/models/papaia-chat", "/v1/model/info", "/model/info", "/key/generate",
+        "/health/readiness", "/v1beta/models/papaia-chat:generateContent",
+        "/model/papaia-chat/invoke", "/passthrough",
+        # Another spelling of a route that passes.
+        "//v1/chat/completions", "///v1/models", "/v1//chat/completions",
+        "/v1/chat/completions/", "/v1/models/", "/v1/./chat/completions",
+        "/./v1/chat/completions", "/v1/chat/../chat/completions",
+        "/v1/embeddings/../chat/completions", "/v1/chat%2Fcompletions",
+        "/%76%31/chat/completions", "/v1/%63hat/completions", "/v1/chat/completions%3Fx",
+        "/v1/chat/completions%20", "/V1/chat/completions", "/v1/chat/completions#x",
+        "/v1/chat/completions;x", "http://gateway:4000/v1/chat/completions",
     ],
 )
-def test_only_the_listing_passes_without_a_body(gw, method, path, body):
-    status, _, document = gw.ask(method, path, body=body)
-    assert (status, document["error"]["code"]) == (400, "routing_field_refused")
+def test_any_other_path_is_refused(gw, path, key, actor):
+    answer = gw.ask(path=path, key=key)
+    _refused(gw, answer, 403, "route_refused", None, alias=NO_ALIAS, actor=actor)
+    assert path == "/" or path not in json.dumps(gw.rows())
+
+
+@pytest.mark.parametrize("key, actor", [(FLOW, "module-flow"), (CHAT, "module-librechat")])
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("GET", "/v1/chat/completions"),
+        ("PUT", "/v1/chat/completions"),
+        ("PATCH", "/v1/chat/completions"),
+        ("DELETE", "/v1/chat/completions"),
+        ("OPTIONS", "/v1/chat/completions"),
+        ("GET", "/v1/embeddings"),
+        ("POST", "/v1/models"),
+        ("POST", "/models"),
+        ("DELETE", "/v1/models"),
+    ],
+)
+def test_another_method_on_a_route_is_refused(gw, method, path, key, actor):
+    answer = gw.ask(method, path, key=key, body=None)
+    _refused(gw, answer, 403, "route_refused", None, alias=NO_ALIAS, actor=actor)
+
+
+def test_a_head_request_is_refused(gw):
+    conn = http.client.HTTPConnection(*gw.server.server_address, timeout=30)
+    try:
+        conn.request("HEAD", "/v1/models", headers={"x-papaia-key-id": CHAT})
+        response = conn.getresponse()
+        assert (response.status, response.read()) == (403, b"")
+        assert response.getheader("x-papaia-error-code") == "route_refused"
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions?x=1", "/v1/chat/completions?a=/../%2F"])
+def test_the_query_is_not_part_of_the_route(gw, path):
+    gw.passes(path=path)
+
+
+def test_the_halt_and_the_key_come_before_the_route(gw):
+    status, _, document = gw.ask(path="/passthrough", key=_key_id("other"))
+    assert (status, document["error"]["code"]) == (403, "unknown_key")
+    halt.set_halt(gw.config, None)
+    _halted(gw.ask(path="/passthrough"))
+
+
+def test_the_routes_are_those_of_the_module_keys(guard):
+    """The /v1 form of every route of a LiteLLM module key, and /models."""
+    unversioned = {"/chat/completions", "/embeddings", "/rerank",
+                   "/audio/transcriptions", "/audio/speech"}
+    paths = {path for _, path in guard.MODEL_ROUTES | guard.LISTING_ROUTES}
+    assert paths == set(model_gateway.MODULE_ROUTES) - unversioned
+    assert {path for _, path in guard.AUDIO_ROUTES} == (
+        set(model_gateway.AUDIO_ROUTES) - unversioned)
+    assert guard.VOICE_MODULE == model_gateway.VOICE_MODULE
+    assert guard.VOICE_ALIASES == set(model_gateway.VOICE_MODELS.values())
+    for module in ("flow", model_gateway.VOICE_MODULE):
+        for aliases in ([], ["papaia-chat"], ["voice-stt"], ["papaia-chat", "voice-tts"]):
+            key = guard._Key(module, "0" * 64, dict.fromkeys(aliases, "public"))
+            assert {path for _, path in key.routes} == (
+                set(model_gateway.module_routes(module, aliases)) - unversioned)
 
 
 # ── the classes ────────────────────────────────────────────────────────────
@@ -369,6 +508,7 @@ def _form(*parts: tuple[str, str], file: bytes = b"RIFF\x00\r\n\r\n--x\xff" + MA
 
 
 def _transcribe(gw, body, **kwargs):
+    kwargs.setdefault("key", WORK)
     return gw.ask(path="/v1/audio/transcriptions", body=body, headers=FORM, **kwargs)
 
 
@@ -376,7 +516,8 @@ def test_a_transcription_is_judged_by_the_model_field_of_its_form(gw):
     assert _transcribe(gw, _form(("model", "voice-stt"), ("language", "de")))[0] == 200
     assert gw.rows() == []
     answer = _transcribe(gw, _form(("model", "local-model")))
-    _refused(gw, answer, 403, "class_exceeded", "professional_secret", alias="local-model")
+    _refused(gw, answer, 403, "class_exceeded", "professional_secret", alias="local-model",
+             actor="module-papaia-work")
 
 
 def test_a_repeated_field_name_that_is_no_routing_field_passes(gw):
@@ -385,7 +526,7 @@ def test_a_repeated_field_name_that_is_no_routing_field_passes(gw):
     assert _transcribe(gw, _form(*parts))[0] == 200
 
 
-@pytest.mark.parametrize("key", [FLOW, CHAT])
+@pytest.mark.parametrize("key", [WORK, CHAT])
 def test_a_repeated_model_part_is_refused(gw, key):
     status, _, document = _transcribe(
         gw, _form(("model", "voice-stt"), ("model", "local-model")), key=key)
@@ -435,7 +576,7 @@ def test_a_long_header_line_of_a_form_is_refused_at_once(gw, value):
 
 
 def test_a_transcription_without_its_content_type_is_refused(gw):
-    status, _, document = gw.ask(path="/v1/audio/transcriptions",
+    status, _, document = gw.ask(path="/v1/audio/transcriptions", key=WORK,
                                  body=_form(("model", "voice-stt")))
     assert (status, document["error"]["code"]) == (400, "routing_field_refused")
 
