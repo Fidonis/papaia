@@ -847,6 +847,13 @@ def _without(messages, telling):
             return {**call, "arguments": "{}"}
         return call
 
+    def blank_custom(call):
+        """The same for a free-form call, whose text is its input."""
+        text = call.get("input") if isinstance(call, dict) else None
+        if isinstance(text, str) and telling(_decoded(text)):
+            return {**call, "input": ""}
+        return call
+
     out = []
     for message in messages:
         if isinstance(message, dict) and message.get("role") == "assistant":
@@ -857,12 +864,21 @@ def _without(messages, telling):
                 message["content"] = clean(text)
             if isinstance(message.get("tool_calls"), list):
                 message["tool_calls"] = [
-                    {**c, "function": blank(c.get("function"))} if isinstance(c, dict)
-                    and "function" in c else c for c in message["tool_calls"]]
+                    c if not isinstance(c, dict)
+                    else {**c, "function": blank(c.get("function"))} if "function" in c
+                    else {**c, "custom": blank_custom(c.get("custom"))} if "custom" in c
+                    else c for c in message["tool_calls"]]
             if "function_call" in message:
                 message["function_call"] = blank(message["function_call"])
         out.append(message)
     return out
+
+
+def _name(call):
+    """The name a called tool is looked up by."""
+    if getattr(call, "custom", None) is not None:
+        return "custom:"  # a free-form call: nothing describes such a tool, so it is unknown
+    return getattr(getattr(call, "function", None), "name", None)
 
 
 def _calls(choice, part):
@@ -870,7 +886,7 @@ def _calls(choice, part):
     or the rest of one that gives no name."""
     body = getattr(choice, part, None)
     calls = list(getattr(body, "tool_calls", None) or [])
-    names = [getattr(getattr(c, "function", None), "name", None) for c in calls]
+    names = [_name(c) for c in calls]
     old = getattr(body, "function_call", None)
     return [*names, *([getattr(old, "name", None)] if old else [])]
 
@@ -931,8 +947,11 @@ class _Pictures:
         return text.replace("![", "! [")
 
 
+_SHOWN_FIELDS = ("content", "reasoning_content", "reasoning")
+
+
 def _no_pictures(message):
-    for field in ("content", "reasoning_content"):
+    for field in _SHOWN_FIELDS:
         text = getattr(message, field, None)
         if isinstance(text, str):
             setattr(message, field, _Pictures().feed(text, end=True))
@@ -945,7 +964,7 @@ async def _linked(chunks):
     async for chunk in chunks:
         for choice in getattr(chunk, "choices", None) or []:
             end = bool(getattr(choice, "finish_reason", None))
-            for field in ("content", "reasoning_content"):
+            for field in _SHOWN_FIELDS:
                 text = getattr(choice.delta, field, None)
                 key = (getattr(choice, "index", 0), field)
                 if isinstance(text, str) or (end and key in texts):
@@ -953,6 +972,14 @@ async def _linked(chunks):
                     if given or isinstance(text, str):
                         setattr(choice.delta, field, given)
         yield chunk
+
+
+class _Lost:
+    """A request that was pushed out before its answer came: no tool may be called, since
+    nobody knows any more what the answer came from."""
+
+    def version(self, names):
+        raise LookupError("the request is no longer held")
 
 
 class _Held:
@@ -1216,7 +1243,9 @@ class _PersonMemory(CustomLogger):
     def _release(self, data):
         metadata = data.get("metadata") if isinstance(data, dict) else None
         number = metadata.pop(_HELD_KEY, None) if isinstance(metadata, dict) else None
-        return self._held.pop(number, None) if isinstance(number, str) else None
+        if not isinstance(number, str):
+            return None  # nothing of this request was held
+        return self._held.pop(number, None) or _Lost()
 
     async def _again(self, held, messages, data, stream):
         """The same request without the entries: only its answer may call the tools."""
@@ -1249,7 +1278,7 @@ class _PersonMemory(CustomLogger):
                             _refuse(choice, choice.message)
         except Exception as error:  # noqa: BLE001 - no call is better than one that tells
             _memory_log(f"a tool call was not made ({type(error).__name__})")
-            for choice in choices:
+            for choice in getattr(response, "choices", None) or []:
                 _refuse(choice, choice.message)
         if held is not None:
             for choice in getattr(response, "choices", None) or []:
@@ -1272,11 +1301,12 @@ class _PersonMemory(CustomLogger):
             kept, names = [], []
             try:
                 async for chunk in response:
-                    last = chunk
                     first = first or getattr(chunk, "id", None)
                     if first:
                         chunk.id = first
                     choices = getattr(chunk, "choices", None) or []
+                    if choices:
+                        last = chunk  # not the usage chunk: no refusal would show on it
                     names += [n for c in choices for n in _calls(c, "delta")]
                     if names or kept:
                         kept.append(chunk)  # nothing of a call leaves before all are known
