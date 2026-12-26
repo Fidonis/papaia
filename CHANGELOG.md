@@ -53,9 +53,21 @@ based on merged pull requests; this file mirrors the published releases.
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
 - **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
-  so that Studio sees the person's groups: the exchange scopes carry them now (below). The
-  sync leaves such a mapper, Keycloak joins both in one claim, and one without full paths puts
-  short names beside the paths ([#965](https://github.com/Fidonis/papaia/issues/965)).
+  so that Studio or the search server of `rag` sees the person's groups: the exchange scopes
+  carry them now (below). The sync leaves such a mapper, Keycloak joins both in one claim, and
+  one without full paths puts short names beside the paths
+  ([#965](https://github.com/Fidonis/papaia/issues/965),
+  [#992](https://github.com/Fidonis/papaia/issues/992)).
+- **Check the group grants on collections before the upgrade.** With the profile `rag`, the
+  tokens that the workplace, Mein Bereich, the manager and Flow's engine use for the search
+  server now name the person's groups. Grants for `group:/<path>` and the `acl_groups` of
+  documents, which had no effect there, apply after the next `papaia-ctl realm sync`, write and
+  manage grants included. The chat gets no groups
+  ([#992](https://github.com/Fidonis/papaia/issues/992)).
+- **The search server of `rag` has to be approved again in the workplace.** Its catalog entry
+  `qdrant.collections` gets a role and a start page widget and with that a new content hash. A
+  module that bound an approval to that hash asks for it again
+  ([#869](https://github.com/Fidonis/papaia/issues/869)).
 - **Entries below a data class ceiling get a new content hash.** With the field
   `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
   changes, at this upgrade and again when a reader that holds the field back is installed or
@@ -110,8 +122,15 @@ based on merged pull requests; this file mirrors the published releases.
   it to reads through its client effects and returns only collections the account holds a
   grant on; the grant to
   `user:<user id>` stays the administrator's step, and `service-account list` now shows that
-  id ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
+  id. While the account holds the audience, its scope maps no role of a pairing, for the
+  other clients of the audience as well: the account's user keeps the default roles of the
+  realm, and a mapped role would open every grant to that role
+  ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
   [#1000](https://github.com/Fidonis/papaia/issues/1000)).
+- **The person's own documents on the workplace's start page.** With the profile `rag` the
+  catalog declares the widget "Meine Dokumente" and the role `rag-user` ("Use the knowledge
+  base"), which decides who sees it. The number shows once the workplace sends the data class
+  with the call (`docs/rag.md`, [#869](https://github.com/Fidonis/papaia/issues/869)).
 - **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
   removes the conversations of an account with their messages, files and tool results, with
   `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
@@ -222,6 +241,18 @@ based on merged pull requests; this file mirrors the published releases.
   leaves the entry as before, and `doctor rag` says so. A manager release that writes the
   file is needed; the contract is in `docs/knowledge-map.md`
   ([#951](https://github.com/Fidonis/papaia/issues/951)).
+- **An erasure in the workplace survives a restore, from papaia-work 0.6.0 on.** With the
+  profiles `work` and `lifecycle` on one host, the workplace keeps an erasure journal at the
+  backup target. `restore`, `rollback` and `recover-snapshot` leave its replay due, and
+  `start` applies it to the database before the workplace comes up; a replay that fails, or a
+  journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
+  then runs as the account that owns the configuration directory (on Linux without root,
+  `sudo tools/papaia-ctl pki renew` hands its keys to that account once), with the volume
+  `work-erasure` for its own copy of the journal. A person erased while no journal was kept
+  is in none: erase that person again after restoring an older point. With an older pinned
+  version nothing changes, and `doctor erasure_journal` says that a restore can undo an
+  erasure there
+  ([#521](https://github.com/Fidonis/papaia/issues/521)).
 - **An inference host of your own in a distributed installation.** A host declared in
   `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
   node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
@@ -237,6 +268,19 @@ based on merged pull requests; this file mirrors the published releases.
   from papaia-work 0.6.0 on instead of `papaia-chat`. It could not ask the gateway: a module key
   opens no information route. With the same file it notices another model behind `papaia-embed`
   and knows which models see pictures (`docs/model-gateway.md`, "Names persons read").
+- **Access facts per tool server of the chat in the knowledge map's `lints.yaml`.** The new
+  block `servers`, keyed by the id the manifests use, says for every server how it signs in,
+  whether free chat offers it and which entries it reaches, never a credential value. A model
+  in `governance.yaml` may name its `operator`
+  ([#1006](https://github.com/Fidonis/papaia/issues/1006)).
+- **No routing telemetry of the knowledge map by default under professional secrecy.**
+  `PAPAIA_PROFESSIONAL_SECRECY=true` in the root `.env` makes 0 the default of
+  `KM_TELEMETRY_RETENTION_DAYS`; a value set there or in `ai/knowledge-map/.env` wins, and
+  other installations keep 30 days. It deletes no record
+  ([#1007](https://github.com/Fidonis/papaia/issues/1007)).
+- **Declared list items an override of the knowledge map leaves out are reported.** A low
+  finding per entry names them; `accepted_omissions` in `overrides.yaml` accepts the state
+  until the declaration changes ([#1008](https://github.com/Fidonis/papaia/issues/1008)).
 
 ### Changed
 
@@ -258,6 +302,13 @@ based on merged pull requests; this file mirrors the published releases.
   used-up address pools, and reads the first passwords with anchored `grep` commands: the
   former ones also printed a comment line of the same file
   ([#991](https://github.com/Fidonis/papaia/issues/991)).
+- **Group rights on collections reach a person who searches from the workplace or Mein
+  Bereich.** Tokens exchanged for `mcp-qdrant` name the person's groups with full paths; before,
+  a group's grant had no effect there, and nothing was shown to the wrong person
+  ([#992](https://github.com/Fidonis/papaia/issues/992)).
+- **The entry slug of an event provider matches Flow's link name** for an id with `_`. No entry
+  of the core or of an add-on with events has one
+  ([#975](https://github.com/Fidonis/papaia/issues/975)).
 - **Persons can decide the approvals of papaia Flow.** The core ignored `decision_clients` of
   an add-on's manifest, so the scope `flow:approval.decide` never existed, every decision was
   refused, and a scope created by hand went with the next `start`. The realm sync now creates
@@ -267,6 +318,13 @@ based on merged pull requests; this file mirrors the published releases.
 - **`addon check` and `addon install` name manifest keys the core does not read.** It is a
   warning; until now such a key was ignored without a word
   ([#989](https://github.com/Fidonis/papaia/issues/989)).
+- **An add-on that starts before the one whose network it joins gets that network.** Two
+  add-ons that dock onto each other, such as papaia Studio and Flow, have no order that serves
+  both, so after `restore` or a start that created the networks anew one ran without the
+  other's network. `start` and a scoped `restore` now recreate the services that lack an
+  offered network once it exists, and only those, and `doctor addon_compat` names a running
+  service that still lacks one, with the command that repairs it (`docs/offered-networks.md`,
+  [#990](https://github.com/Fidonis/papaia/issues/990)).
 - **`restore` does not replace chat or model gateway data over a later erasure.** The core start
   gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
   database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is
@@ -318,6 +376,12 @@ based on merged pull requests; this file mirrors the published releases.
   every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
   cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
   reserves; an add-on with such a need does not start and holds no module key.
+- **The first `addon start` of an add-on with service accounts succeeds.** The key folder of
+  each declared account, which a service may mount, was made by the realm sync, which runs
+  after the containers are started, so the first start failed and a second one succeeded.
+  `addon start`, `addon upgrade`, `addon rollback` and a restore that starts add-ons now
+  create a missing folder, empty, before the containers; the sync puts the key in
+  ([#995](https://github.com/Fidonis/papaia/issues/995)).
 
 ## [1.15.0] - 2026-12-24
 

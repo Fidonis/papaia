@@ -733,7 +733,7 @@ def test_the_class_guard_refuses_a_request_that_names_its_own_routing(gateway):
             {"api_key": "a-key-of-the-caller"},
             {"headers": {"Host": "elsewhere"}},
             {"extra_headers": {"Host": "elsewhere"}},
-            {"provider_specific_header": {"custom_llm_provider": "openai", "extra_headers": {}}},
+            {"provider_specific_header": {"custom_llm_provider": "vllm", "extra_headers": {}}},
         )
     ]
     # The query of a request names neither the model nor a routing field.

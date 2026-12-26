@@ -2851,6 +2851,10 @@ CORE_SOURCES = ("identity", "core-chat", "model-gateway")
 # Core services that apply their own journal before they serve and whenever it changed
 # (papaia-memory): compared and counted in `epoch`, never a backlog of the gate.
 SELF_REPLAYED = ("papaia-memory",)
+# The same for the workplace, which `papaia-ctl` applies the journal to before it starts it:
+# it serves nothing while its database is behind, and the gate has neither an endpoint to
+# replay it nor a host of its name to hold back.
+SELF_GATED = ("papaia-work",)
 # The key the edge names a public host by: `identity`, `core-chat`, `model-gateway`, a
 # module's name, `core` for every other public host, and `admin` for the proxy's own
 # administration host, which the gate never closes.
@@ -3586,7 +3590,7 @@ class StartGate:
         )
         modules = sorted(
             m for m, v in epoch["seq"].items()
-            if m not in (*CORE_SOURCES, *SELF_REPLAYED) and v > applied.get(m, 0)
+            if m not in (*CORE_SOURCES, *SELF_REPLAYED, *SELF_GATED) and v > applied.get(m, 0)
         )
         due = core_behind or st["pending_core"] or not st["chat_built"] or bool(st["chat_jobs"])
         if not due and not modules:
