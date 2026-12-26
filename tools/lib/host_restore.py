@@ -32,6 +32,7 @@ from . import (
     backup,
     backup_crypt,
     common,
+    core_journal,
     deployment,
     envtree,
     erasure_journal,
@@ -39,6 +40,7 @@ from . import (
     images,
     module_actions,
     suite,
+    topology,
 )
 
 RELEASE_NAME = "RELEASE"
@@ -456,7 +458,8 @@ def erasure_probe(
     addons: list[str] | None = None,
 ) -> ProbeResult:
     """Check every journal at the target after a restore of `restore_point` (taken at
-    `created_at`). `addons` narrows it to the add-ons of a scoped restore."""
+    `created_at`). `addons` narrows it to the add-ons of a scoped restore, and to the core
+    modules that restore left due (lib/core_journal.py)."""
     if not _POINT_RE.match(restore_point or ""):
         raise backup.BackupError("restore point id is not valid")
     if not _UUID_RE.match(correlation_id or ""):
@@ -493,7 +496,10 @@ def erasure_probe(
 
     result = ProbeResult()
     for module in sorted(modules):
-        if wanted is not None and module not in wanted:
+        core = core_journal.module(module)
+        if wanted is not None and module not in wanted and not (
+                core is not None
+                and (module in replays or module in (pending or {}).get("modules", {}))):
             continue
         if not _MODULE_RE.match(module):
             result.modules.append(ModuleProbe(module[:64], 0, "fail", "journal_unreadable"))
@@ -513,8 +519,9 @@ def erasure_probe(
         if count == 0:
             result.modules.append(ModuleProbe(module, 0, "pass", "nothing_journaled"))
             continue
-        result.modules.append(ModuleProbe(module, count, *_module_state(
-            module, installed, repo_root, pending, replays)))
+        state = _module_state(module, installed, repo_root, pending, replays) if core is None \
+            else _core_state(core, Path(config_dir), Path(repo_root), pending, replays)
+        result.modules.append(ModuleProbe(module, count, *state))
     return result
 
 
@@ -532,6 +539,22 @@ def _module_state(module: str, installed: dict, repo_root: Path, pending: dict |
         declared = []
     if "erasure-replay" not in declared:
         return "fail", "no_replay_action"
+    return _replay_state(module, pending, replays)
+
+
+def _core_state(core: core_journal.CoreModule, config_dir: Path, repo_root: Path,
+                pending: dict | None, replays: dict[str, str]) -> tuple[str, str]:
+    if not core_journal.profile_on(config_dir, core):
+        # Nothing of it runs. The render that brings it back with its journal marks the
+        # replay due (core_journal.generate_override).
+        return "pass", "applied_when_enabled"
+    if not core_journal.supported(repo_root, core) or topology.is_distributed(config_dir):
+        return "fail", "no_replay_action"
+    return _replay_state(core.name, pending, replays)
+
+
+def _replay_state(module: str, pending: dict | None,
+                  replays: dict[str, str]) -> tuple[str, str]:
     if replays.get(module) == "error":
         return "fail", "replay_failed"
     if replays.get(module) != "allowed":
