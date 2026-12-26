@@ -445,7 +445,23 @@ def test_a_body_without_a_model_name_is_refused(gw, model):
 # ── the body ───────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("field", ["fallbacks", "api_base", "router_settings_override"])
+# The names are those of the hook's lists; the list here is checked against them.
+_REFUSED_FIELDS = (
+    "fallbacks", "context_window_fallbacks", "content_policy_fallbacks",
+    "context_window_fallback_dict", "silent_model", "router_settings_override", "user_config",
+    "model_list", "api_base", "base_url", "custom_llm_provider", "specific_deployment",
+    "deployment_id", "model_id", "aws_region_name", "region_name", "watsonx_region_name",
+    "watsonx_region", "azure", "use_litellm_proxy", "text_completion", "prompt_id",
+    "litellm_credential_name", "backend", "extra_headers", "organization", "api_key",
+    "headers", "provider_specific_header",
+)
+
+
+def test_every_refused_field_has_a_case(guard):
+    assert set(_REFUSED_FIELDS) == {*guard.hooks.ROUTING_FIELDS, *guard.hooks.SENT_APART_FIELDS}
+
+
+@pytest.mark.parametrize("field", _REFUSED_FIELDS)
 def test_a_routing_field_is_refused(gw, field):
     answer = gw.ask(body={"model": "papaia-chat", field: None, "messages": []})
     _refused(gw, answer, 400, "routing_field_refused", "personal")
@@ -457,6 +473,8 @@ def test_a_routing_field_is_refused(gw, field):
         b'{"model": "local-model", "model": "papaia-chat"}',
         b'{"model": "papaia-chat", "mod\\u0065l": "local-model"}',
         b'{"model": "papaia-chat", "fallbacks": [], "fallbacks": []}',
+        b'{"model": "papaia-chat", "Model": "local-model"}',
+        b'{"model": "papaia-chat", "extra_body": {}, "Extra_Body": {}}',
     ],
 )
 @pytest.mark.parametrize("key, actor", [(FLOW, "module-flow"), (CHAT, "module-librechat")])
@@ -466,6 +484,35 @@ def test_a_repeated_field_is_refused_for_every_key(gw, body, key, actor):
     (row,) = gw.rows()
     _valid_audit(row)
     assert (row["sub"], row["object_ref"]["id"]) == (actor, "unknown")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/v1/chat/completions?model=papaia-structured", "/v1/chat/completions?a=1&Model=x",
+     "/v1/chat/completions?mode%6C=x", "/v1/chat/completions?deployment_id=x"],
+)
+def test_a_query_that_names_a_route_is_refused(gw, path):
+    _refused(gw, gw.ask(path=path), 400, "routing_field_refused", "personal")
+
+
+def test_a_query_that_names_no_route_passes(gw):
+    gw.passes(path="/v1/chat/completions?api-version=2025-01-01")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"model": "x"}, {"Model": "x"}, {"api_base": "http://elsewhere"}, {"extra_body": {}}, "{}",
+     [1]],
+)
+@pytest.mark.parametrize("name", ["extra_body", "Extra_Body"])
+def test_an_extra_body_that_names_a_route_is_refused(gw, name, extra):
+    answer = gw.ask(body={"model": "papaia-chat", name: extra, "messages": []})
+    _refused(gw, answer, 400, "routing_field_refused", "personal")
+
+
+@pytest.mark.parametrize("extra", [None, {}, {"top_k": 5}, {"options": {"model": "x"}}])
+def test_an_extra_body_that_names_no_route_passes(gw, extra):
+    gw.passes(body={"model": "papaia-chat", "extra_body": extra, "messages": []})
 
 
 def test_a_name_repeated_below_the_top_level_passes(gw):
@@ -511,7 +558,7 @@ def test_many_small_objects_are_not_kept_while_a_body_is_read(guard):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert read == (frozenset({"model", "messages"}), "papaia-chat", False)
+    assert read == ({"model": None, "messages": None}, "papaia-chat", False)
     assert peak < 10 * len(body)
 
 

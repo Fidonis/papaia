@@ -39,8 +39,9 @@
 # `judged: false` is a key that is not judged by class, as the master key today. Every
 # request is checked in this order: the halt (503 platform_halt), the key (503
 # key_file_unavailable, 403 unknown_key), the route (403 route_refused), then, for a
-# judged key, the class guard. A body that names `model` or a routing field twice is
-# refused for every key, and so is a JSON body that cannot be read; a form that cannot be
+# judged key, the class guard, which reads the body's field names and the query. A body
+# that names `model` or a routing field twice, in any spelling, is refused for every key,
+# and so is a JSON body that cannot be read; a form that cannot be
 # read is refused for a judged key (all 400 routing_field_refused). The model is the one
 # the body names; the listing has none and passes. Every error inside this service refuses.
 # No message content is logged or stored.
@@ -123,7 +124,11 @@ VOICE_MODULE = "papaia-work"
 VOICE_ALIASES = frozenset({"voice-stt", "voice-tts"})
 # The routes whose body is multipart form data; every other body is JSON.
 FORM_PATHS = ("/v1/audio/transcriptions",)
-ONCE_FIELDS = frozenset({"model", *hooks.ROUTING_FIELDS})
+# The fields of which a body may hold one, in any spelling.
+ONCE_FIELDS = frozenset({"model", "extra_body", *hooks.ROUTING_FIELDS, *hooks.SENT_APART_FIELDS})
+# What stands for an object below the top level: whether it names a route, and no more.
+_NAMES_NO_ROUTE: dict = {}
+_NAMES_ROUTE: dict = {"model": None}
 MESSAGES = {
     "unknown_key": (
         "Der Schlüssel ist dem Modell-Zugang nicht bekannt. "
@@ -185,14 +190,16 @@ class _Object(dict):
 
 def _top_object(text):
     """The object a JSON text holds, as an _Object; None when it holds something else or
-    more arrays than MAX_ARRAYS. The objects below it are dropped while they are read: kept,
-    a body of many small ones takes some two hundred times its own size."""
+    more arrays than MAX_ARRAYS. The objects below it are replaced while they are read by one
+    of two markers: kept, a body of many small ones takes some two hundred times its own
+    size."""
     if not _OBJECT_START_RE.match(text) or text.count("[") > MAX_ARRAYS:
         return None
     last = []
 
     def keep(pairs):
         last[:] = [pairs]
+        return _NAMES_ROUTE if hooks._names_route(dict(pairs), nested=True) else _NAMES_NO_ROUTE
 
     # The outermost object is the last one to end.
     json.loads(text, object_pairs_hook=keep)
@@ -228,9 +235,10 @@ def _form_fields(content_type, body):
 
 
 def read_body(path, content_type, body):
-    """(field names, model, repeated) of a request body. The names are None when the body
-    cannot be read or names one of ONCE_FIELDS twice (`repeated`); the model is None
-    without one. Nothing else of the body leaves this function."""
+    """(fields, model, repeated) of a request body. The fields are its names, each with None
+    but `extra_body` with a marker of what it names; they are None when the body cannot be
+    read or names one of ONCE_FIELDS twice (`repeated`). The model is None without one.
+    Nothing else of the body leaves this function."""
     try:
         if path in FORM_PATHS:
             fields = _form_fields(content_type, body)
@@ -247,9 +255,16 @@ def read_body(path, content_type, body):
             model = document.get("model")
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None, None, False
-    if document.repeated & ONCE_FIELDS:
+    spellings = Counter(name.casefold() for name in document)
+    twice = {name.casefold() for name in document.repeated}
+    twice.update(name for name, count in spellings.items() if count > 1)
+    if twice & ONCE_FIELDS:
         return None, None, True
-    return frozenset(document), model if isinstance(model, str) else None, False
+    fields = dict.fromkeys(document)
+    for name, value in document.items():
+        if name.casefold() == "extra_body" and value is not None:
+            fields[name] = value if isinstance(value, dict) else _NAMES_ROUTE
+    return fields, model if isinstance(model, str) else None, False
 
 
 # ── the key file ────────────────────────────────────────────────────────────
@@ -352,7 +367,7 @@ class Guard:
         """Returns when the request passes, else raises HTTPException with the answer.
         `path` is the request target as it was sent; `headers` have lower-case names, a
         repeated one has a list as its value."""
-        path = path.partition("?")[0]
+        target, path = path, path.partition("?")[0]
         with self._lock:
             asyncio.run(self._halt.async_pre_call_hook(None, None, {}, None))
             key_id = headers.get(KEY_ID_HEADER)
@@ -372,17 +387,18 @@ class Guard:
                 self._refuse(400, "invalid_request", key, headers)
             # Read only for a key that may ask, and one body at a time: what reading one
             # takes beside its bytes is then held once.
-            names, model, repeated = read_body(path, headers.get("content-type"), body)
+            fields, model, repeated = read_body(path, headers.get("content-type"), body)
             # For a key that is not judged, a JSON body must be readable as well: in one
             # that is not, a field named twice would go unseen. A form is read strictly
             # and only the gateway has to take it.
-            if not key.judged and not repeated and (names is not None or path in FORM_PATHS):
+            if not key.judged and not repeated and (fields is not None or path in FORM_PATHS):
                 return
             data = {
                 "model": model,
                 "proxy_server_request": {
+                    "url": target,
                     "headers": headers,
-                    "body": None if names is None else dict.fromkeys(names),
+                    "body": fields,
                 },
             }
             asyncio.run(self._classes.async_pre_call_hook(key, None, data, None))
