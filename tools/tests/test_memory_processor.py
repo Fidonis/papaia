@@ -13,6 +13,7 @@ import http.server
 import importlib.util
 import inspect
 import json
+import subprocess
 import sys
 import threading
 import types
@@ -728,6 +729,34 @@ def test_the_processor_delivers_no_audit_rows(monkeypatch):
         monkeypatch.delitem(sys.modules, name, raising=False)
     adapter.load_hooks(cases.HOOKS)
     assert not [t for t in threading.enumerate() if t.name == "papaia-audit-delivery"]
+
+
+WITHOUT_CERTIFI = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from papaia_memory import extproc, hook_adapter
+# The stand-in has to be there before anything asks for certifi.
+assert not {"certifi", "httpcore", "httpx"} & set(sys.modules)
+hook_adapter.load_hooks(sys.argv[2])
+import certifi, httpx
+assert not hasattr(certifi, "__file__")
+assert certifi.where() == "/etc/ssl/certs/ca-certificates.crt"
+assert os.path.isfile(certifi.where())
+httpx.AsyncClient(trust_env=False)
+print("ready")
+"""
+
+
+def test_without_certifi_httpx_takes_the_certificates_of_the_image():
+    """The image has no certifi: the gateway command answers for it. In a process of its
+    own, so that the stand-in stays out of this one."""
+    pytest.importorskip("grpc")
+    pytest.importorskip("envoy.service.ext_proc.v3.external_processor_pb2_grpc")
+    done = subprocess.run(
+        [sys.executable, "-c", WITHOUT_CERTIFI, str(REPO / "src" / "infra" / "memory"),
+         str(cases.HOOKS)],
+        capture_output=True, text=True, timeout=60, check=False)
+    assert done.stdout.split() == ["ready"], done.stderr
 
 
 def test_a_copy_of_the_messages_is_not_a_change(changing):

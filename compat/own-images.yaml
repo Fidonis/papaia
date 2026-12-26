@@ -135,6 +135,17 @@ images:
       - src/infra/memory/papaia_memory/extproc.py
       - src/ai/litellm/papaia_hooks.py
       - src/infra/memory/THIRD_PARTY_LICENSES.md
+      - src/infra/memory/texts/grpc-abseil.txt
+      - src/infra/memory/texts/grpc-address_sorting.txt
+      - src/infra/memory/texts/grpc-boringssl-fiat.txt
+      - src/infra/memory/texts/grpc-boringssl.txt
+      - src/infra/memory/texts/grpc-c-ares.txt
+      - src/infra/memory/texts/grpc-gcc-runtime-exception.txt
+      - src/infra/memory/texts/grpc-protobuf-upb.txt
+      - src/infra/memory/texts/grpc-re2.txt
+      - src/infra/memory/texts/grpc-utf8_range.txt
+      - src/infra/memory/texts/grpc-xxhash.txt
+      - src/infra/memory/texts/grpc-zlib.txt
     services: [papaia-memory, papaia-memory-schema]
     license: MIT
     license_class: P

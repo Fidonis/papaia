@@ -311,6 +311,29 @@ def test_the_inventory_documents_the_own_images():
         assert f"`{image.name}`" in inventory
 
 
+def test_the_memory_image_ships_the_texts_of_what_grpcio_is_built_from():
+    """The grpcio wheel carries no license text of the libraries in it, and its root
+    certificates and certifi (both MPL-2.0) are not part of the image."""
+    folder = REPO / "src" / "infra" / "memory"
+    image = next(i for i in own_images.load(REPO) if i.name.endswith("/papaia-memory"))
+    dockerfile = (folder / "Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    notice = (folder / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
+    texts = sorted(p.name for p in (folder / "texts").iterdir())
+    assert {"grpc-boringssl.txt", "grpc-abseil.txt", "grpc-re2.txt", "grpc-c-ares.txt",
+            "grpc-zlib.txt"} <= set(texts)
+    copy = next(line for line in dockerfile.splitlines()
+                if line.startswith("COPY src/infra/memory/texts/"))
+    assert copy.split()[-1] == "/usr/share/licenses/papaia-memory/texts/"
+    assert copy.split()[1:-1] == [f"src/infra/memory/texts/{name}" for name in texts]
+    for name in texts:
+        assert f"src/infra/memory/texts/{name}" in image.inputs
+        assert f"/usr/share/licenses/papaia-memory/texts/{name}`" in notice
+    assert "rm /opt/wheels/grpc/_cython/_credentials/roots.pem" in dockerfile
+    requirements = (folder / "requirements.txt").read_text(encoding="utf-8")
+    assert not re.search(r"^certifi\b", requirements, re.MULTILINE)
+    assert "| certifi" not in notice
+
+
 # ── a synthetic tree ─────────────────────────────────────────────────────────
 
 

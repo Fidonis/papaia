@@ -24,6 +24,8 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 HOOKS_FILE = Path(__file__).with_name("papaia_hooks.py")
+# The root certificates of the base image (its package ca-certificates-bundle).
+CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 # Failover targets of the model gateway, rendered next to the keys.
 FAILOVER_FILE = "failover.json"
 FAILOVER_FORMAT = "papaia.model-failover/1"
@@ -51,6 +53,10 @@ _OTHER_FIELDS = (b"", b"event", b"id", b"retry")
 def load_hooks(path: Path | str = HOOKS_FILE) -> types.ModuleType:
     """papaia_hooks.py as a module of its own. It starts no delivery of audit rows: that is
     the job of the model gateway it was written for."""
+    # httpx asks certifi where the root certificates are. The image has no certifi.
+    certifi = sys.modules.setdefault("certifi", types.ModuleType("certifi"))
+    if not hasattr(certifi, "where"):
+        certifi.where = lambda: CA_BUNDLE
     base = None
     for name in ("litellm", "litellm.integrations", "litellm.integrations.custom_logger"):
         base = sys.modules.setdefault(name, types.ModuleType(name))

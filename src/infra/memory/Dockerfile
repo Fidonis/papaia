@@ -11,7 +11,9 @@
 # The Python packages are wheels pinned by hash (requirements.txt). The first stage runs
 # on the build platform and only unpacks the wheels of the target platform, without
 # compiling or running them, so the amd64 and the arm64 variant are built the same way
-# on any host and without emulation. The final stage only copies files.
+# on any host and without emulation. It drops the root certificates grpcio carries: the
+# program opens no TLS channel through gRPC, and the base image has its own. The final
+# stage only copies files.
 #
 # The final stage starts from scratch and copies the whole file system of the alpine-fixes
 # stage: the base with the fixed packages in it. apk removes the files of the version it
@@ -74,7 +76,8 @@ RUN set -eu; \
         --require-hashes --only-binary=:all: --no-deps --no-compile \
         --platform "musllinux_1_2_${arch}" --implementation cp --python-version 3.12 \
         --target /opt/wheels -r /tmp/requirements.txt; \
-    rm -rf /opt/wheels/bin
+    rm -rf /opt/wheels/bin; \
+    rm /opt/wheels/grpc/_cython/_credentials/roots.pem
 
 FROM scratch
 
@@ -95,6 +98,8 @@ COPY --from=alpine-fixes /target/ /
 COPY LICENSE /usr/share/licenses/papaia-memory/LICENSE
 COPY src/infra/memory/THIRD_PARTY_LICENSES.md /usr/share/licenses/papaia-memory/THIRD_PARTY_LICENSES.md
 COPY --from=python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 /usr/local/lib/python3.12/LICENSE.txt /usr/share/licenses/papaia-memory/texts/Python-2.0.txt
+# What the grpcio wheel is built from carries no license text in the wheel.
+COPY src/infra/memory/texts/grpc-abseil.txt src/infra/memory/texts/grpc-address_sorting.txt src/infra/memory/texts/grpc-boringssl-fiat.txt src/infra/memory/texts/grpc-boringssl.txt src/infra/memory/texts/grpc-c-ares.txt src/infra/memory/texts/grpc-gcc-runtime-exception.txt src/infra/memory/texts/grpc-protobuf-upb.txt src/infra/memory/texts/grpc-re2.txt src/infra/memory/texts/grpc-utf8_range.txt src/infra/memory/texts/grpc-xxhash.txt src/infra/memory/texts/grpc-zlib.txt /usr/share/licenses/papaia-memory/texts/
 
 # The packages keep their license files in their *.dist-info folders.
 COPY --from=wheels /opt/wheels/ /usr/local/lib/python3.12/site-packages/
