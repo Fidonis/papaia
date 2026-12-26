@@ -41,7 +41,7 @@ def test_the_provider_prefix_is_left_out(model, name):
 @pytest.mark.parametrize("model", [
     "os.environ/CHAT_MODEL",
     "huggingface/https://inference.example.org/models/one",
-    "openai/http://10.0.0.5:8080/one",
+    "hosted_vllm/http://10.0.0.5:8080/one",
     "https://inference.example.org/models/one",
     "bedrock/arn:aws:bedrock:eu-central-1:123456789012:inference-profile/one",
     "bedrock/converse/arn:aws:bedrock:eu-central-1:123456789012:inference-profile/one",
