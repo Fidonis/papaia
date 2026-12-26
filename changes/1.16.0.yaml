@@ -99,6 +99,19 @@ entries:
       search server and `person erase` removes them, with the grants that name the person.
       The erasure has no journal entry yet: after a restore of Qdrant from before an erasure,
       run the erasure again.
+  - id: core.personal-embedding-model
+    kind: info
+    title: New personal collections record the embedding model, not the alias papaia-embed
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      New personal collections of the search server record the model behind papaia-embed;
+      existing ones keep the alias. `papaia-ctl start` and `doctor model_gateway_classes` may
+      now name the route of that model as well as papaia-embed while its class is below
+      personal. Keep the model in the gateway while a collection records it. An overlay entry
+      for papaia-embed that holds only model_info, as the documentation of 1.15.0 showed,
+      replaces the generated entry and leaves the alias without a model: add its
+      litellm_params. See docs/rag.md.
   - id: core.restore-keeps-erasures
     kind: info
     title: A restore of chat or gateway data alone is refused after an erasure
