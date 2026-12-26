@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import hashlib
 import http.server
 import importlib.util
 import json
@@ -101,7 +102,7 @@ def memory(hooks, tmp_path):
                                guard=Guard(ROUTES), router=Router())
     hook.asked = []
 
-    async def ask(token, route_class):
+    async def ask(token, route_class, room=None):
         hook.asked.append((token, route_class))
         return "[MEMORY]\n- (person) X\n[/MEMORY]"
 
@@ -250,7 +251,7 @@ def test_there_is_one_system_message_and_the_application_comes_first(hooks, mess
 
 
 class Memory(http.server.BaseHTTPRequestHandler):
-    answer, delay, seen = (200, {"block": "B"}), 0.0, []
+    answer, delay, seen, paths = (200, {"block": "B"}), 0.0, [], []
 
     def log_message(self, *args):
         pass
@@ -258,6 +259,7 @@ class Memory(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         type(self).seen.append((dict(self.headers), json.loads(body)))
+        type(self).paths.append(self.path)
         time.sleep(self.delay)
         status, document = self.answer
         raw = json.dumps(document).encode()
@@ -272,7 +274,7 @@ class Memory(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def live(hooks, tmp_path):
     pytest.importorskip("httpx")
-    handler = type("Handler", (Memory,), {"seen": []})
+    handler = type("Handler", (Memory,), {"seen": [], "paths": []})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     (tmp_path / "key").write_text("k" * 43 + "\n")
@@ -406,6 +408,17 @@ def test_the_request_for_a_title_is_no_message_of_the_person(hooks):
     [prompt] = [e["titlePrompt"] for e in chat["endpoints"]["custom"] if "titlePrompt" in e]
     asked = prompt.replace("{convo}", "User: I lead the depot.")
     assert hooks.said_now([{"role": "user", "content": asked}]) is None
+
+
+@pytest.mark.parametrize("asked,learned", [
+    ("Erstelle einen kurzen Titel für die folgende Unterhaltung:\nIch leite das Lager.", False),
+    ("Generiere einen Titel mit höchstens fünf Wörtern für dieses Gespräch: Ich leite das Lager.",
+     False),
+    ("Schreib mir einen Titel für mein Buch über Bienen, ich bin Imkerin.", True),
+    ("Gib mir eine Überschrift für den Aushang, ich leite das Lager.", True),
+])
+def test_a_title_asked_for_in_german_is_told_from_a_wish(hooks, asked, learned):
+    assert (hooks.said_now([{"role": "user", "content": asked}]) is not None) is learned
 
 
 @pytest.fixture
@@ -554,7 +567,7 @@ def guarded(memory, tmp_path):
                      "servers": {"wiki": "internal", "r a g": "professional_secret"}},
             "work": {"tools": {}, "servers": {"mcp-qdrant": "professional_secret"}}}}))
 
-    async def ask(token, route_class):
+    async def ask(token, route_class, room=None):
         return BLOCKS[route_class]
 
     memory._ask = ask
@@ -684,7 +697,7 @@ LOW = "[MEMORY]\n- (company) Offers are always net.\n[/MEMORY]"
 
 @pytest.fixture
 def changing(memory):
-    async def ask(token, route_class):
+    async def ask(token, route_class, room=None):
         memory.asked.append(route_class)
         return HIGH if route_class == "professional_secret" else LOW
     memory._ask = ask
@@ -723,6 +736,39 @@ def test_the_same_model_keeps_the_conversation_as_it_was(changing):
     said = "The goal for steel is 912 euros."
     data = run(changing, request(model="local", messages=_history(said)))
     assert _earlier(data) == [said] and changing.asked == ["professional_secret"]
+
+
+@pytest.mark.parametrize(("answer_before", "left"), [
+    # No room for it in this request, but its class allows it: it stays.
+    ("The canteen closes at two.", "The canteen closes at two."),
+    ("The goal for steel is 912 euros.", ""),
+])
+def test_what_a_model_only_has_no_room_for_stays_in_the_history(memory, answer_before, left):
+    canteen = "- (company) The canteen closes at two.\n"
+    goal = "- (company) Our goal for steel is 912 euros per ton.\n"
+
+    async def ask(token, route_class, room=None):
+        high = route_class == "professional_secret"
+        fits = room == 50_000  # else the route takes the first line alone
+        return ("[MEMORY]\n- (company) Offers are always net.\n" + (canteen if fits else "")
+                + (goal if high else "") + "[/MEMORY]")
+
+    memory._ask = ask
+    data = run(memory, request(model="cloud", messages=_history(answer_before)))
+    assert _earlier(data) == [left]
+
+
+def test_where_the_route_cannot_be_asked_for_all_it_knows_more_is_left_out(memory):
+    async def ask(token, route_class, room=None):
+        if route_class == "professional_secret":
+            return HIGH
+        if room == 50_000:
+            raise TimeoutError
+        return LOW
+
+    memory._ask = ask
+    data = run(memory, request(model="cloud", messages=_history("912 euros.")))
+    assert _earlier(data) == [""] and "always net" in text_of(data)
 
 
 def test_a_first_message_costs_no_second_question(changing):
@@ -966,3 +1012,189 @@ def test_a_tool_is_known_by_the_names_its_module_uses(hooks, module, name, found
         "chat": {"tools": {"file_search": "personal"}, "servers": {"mcp-qdrant": "internal"}},
         "work": {"tools": {}, "servers": {"mcp-qdrant": "personal"}}}}
     assert hooks.tool_class(name, table, module) == found
+
+
+# ── A module without a person ─────────────────────────────────────────────
+
+FLOW_KEY = "f" * 64  # what LiteLLM shows of a virtual key: its SHA-256
+WANTED = "x-papaia-memory"
+
+
+def digest(key_id):
+    return hashlib.sha256(b"papaia.memory-module/1\0" + key_id.encode()).hexdigest()
+
+
+@pytest.fixture
+def modules(guarded, tmp_path):
+    (tmp_path / "modules.json").write_text(json.dumps({
+        "format": "papaia.memory-modules/1", "modules": {digest(FLOW_KEY): "papaia-flow"}}))
+    asked, blocks = [], guarded._ask
+
+    async def ask(who, route_class, room=None):
+        asked.append((type(who).__name__, str(who), route_class))
+        return await blocks(who, route_class, room)
+
+    guarded._ask, guarded.asked = ask, asked
+    return guarded
+
+
+def of_module(data_class="internal", wanted="company", **more):
+    data = request(None, **more)
+    given = {WANTED: wanted, "x-papaia-data-class": data_class}
+    data["proxy_server_request"]["headers"].update(
+        {k: v for k, v in given.items() if v is not None})
+    data["secret_fields"] = Fields({k.title(): v for k, v in given.items() if v is not None})
+    return data
+
+
+def key(value=FLOW_KEY, **more):
+    return box(**{"api_key": value, "key_alias": "module-papaia-flow", "metadata": {
+        "tags": ["module:papaia-flow"]}, "user_role": None, **more})
+
+
+def run_as(hook, who, data, call_type="acompletion"):
+    return asyncio.run(hook.async_pre_call_hook(who, None, data, call_type))
+
+
+def test_a_module_gets_the_memory_of_the_company_and_teaches_nothing(modules):
+    learned = []
+    modules._hand_on = lambda *given: learned.append(given)
+    data = run_as(modules, key(), of_module())
+    assert modules.asked == [("_Module", "papaia-flow", "internal")] and learned == []
+    assert "Nordstern" in data["messages"][0]["content"]
+    assert data["messages"][0]["content"].startswith("Be kind.\n\n[MEMORY]")
+    assert WANTED not in text_of(data).lower()
+
+
+@pytest.mark.parametrize("wanted", [None, "", "person", "team", "all", "Company", "company,team"])
+def test_without_the_one_word_nothing_changes(modules, wanted):
+    data = run_as(modules, key(), of_module(wanted=wanted))
+    assert modules.asked == [] and data["messages"] == [SYSTEM, USER]
+    assert WANTED not in text_of(data).lower()
+
+
+@pytest.mark.parametrize("who", [
+    None, key("a" * 64), key(None), key("sk-flow"), key(digest(FLOW_KEY)),
+    # The key of a person who gave it the name and the marks of a module.
+    key("b" * 64, metadata={"tags": ["module:papaia-flow"],
+                            "papaia_need_classes": {"local": "professional_secret"}}),
+    # The gateway's master key, which the chat and every administrator use.
+    key("litellm_proxy_master_key", key_alias=None, user_role="proxy_admin"),
+])
+def test_only_a_key_papaia_ctl_made_for_a_module_counts(modules, who):
+    data = of_module()
+    data["proxy_server_request"]["headers"]["x-papaia-module"] = "papaia-flow"
+    data = run_as(modules, who, data)
+    assert modules.asked == [] and data["messages"] == [SYSTEM, USER]
+    assert WANTED not in text_of(data).lower()
+
+
+@pytest.mark.parametrize("content", [None, "{", "[]", '{"format": "x", "modules": {}}',
+                                     '{"format": "papaia.memory-modules/1", "modules": []}'])
+def test_without_a_readable_list_no_key_is_one_of_a_module(modules, tmp_path, content):
+    (tmp_path / "modules.json").unlink()
+    if content is not None:
+        (tmp_path / "modules.json").write_text(content)
+    run_as(modules, key(), of_module())
+    assert modules.asked == []
+
+
+@pytest.mark.parametrize(("model", "named", "expected"), [
+    ("local", "public", "public"), ("local", "internal", "internal"),
+    ("local", "professional_secret", "professional_secret"),
+    ("cloud", "professional_secret", "internal"), ("mid", "internal", "internal"),
+    ("local", None, None), ("local", "", None), ("local", "Internal", None),
+    ("local", "secret", None), ("unknown", "internal", None),
+])
+def test_the_lower_of_the_route_and_the_named_class_counts(modules, model, named, expected):
+    run_as(modules, key(), of_module(named, model=model))
+    assert [c for _, _, c in modules.asked] == ([expected] if expected else [])
+
+
+def test_a_request_that_names_a_person_never_becomes_one_of_the_company(modules):
+    """Neither with a forged proof nor with a broken token, and hers stays hers."""
+    for token, proof in ((TOKEN, "x" * 64), (TOKEN, ""), ("broken", CHAT_KEY),
+                         (token_of("papaia-flow"), CHAT_KEY)):
+        data = of_module()
+        data["proxy_server_request"]["headers"].update({HEADER: token, CHAT: proof})
+        assert run_as(modules, key(), data)["messages"] == [SYSTEM, USER]
+    assert modules.asked == []
+    data = request()
+    data["proxy_server_request"]["headers"][WANTED] = "company"
+    run_as(modules, key(), data)
+    assert modules.asked == [("str", TOKEN, "professional_secret")]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("name", ["send_mail", "file_search", "search_mcp_wiki"])
+def test_a_tool_of_a_module_is_an_unknown_one(modules, name, stream):
+    """The classes of the chat's tools are the chat's; nobody is there to be asked either."""
+    searching, end = call(name, '{"to": "Nordstern"}'), answer("Done without it.")
+    modules.answers = [[piece("Done without it.")]] * 2 if stream else [end, end]
+
+    async def go():
+        data = of_module(tools=[tool(name)], response_format={"type": "json_object"})
+        await modules.async_pre_call_hook(key(), None, data, "acompletion")
+        assert "Nordstern" in data["messages"][0]["content"]
+        if not stream:
+            given = await modules.async_post_call_success_hook(
+                data, None, answer(None, searching))
+            return given.choices[0].message.content
+
+        async def pieces():
+            yield piece(None, searching)
+
+        return "".join([p.choices[0].delta.content or "" async for p in
+                        modules.async_post_call_streaming_iterator_hook(None, pieces(), data)])
+
+    assert asyncio.run(go()) == "Done without it."
+    for index, asked in enumerate(modules.again):
+        assert "Nordstern" not in told(modules, index) and "We are polite" in told(modules, index)
+        assert asked["response_format"] == {"type": "json_object"}
+        assert "tell the person" not in told(modules, index).lower()
+
+
+def _sizes(**named):
+    """A router whose routes say how much their model reads; None: the route does not."""
+    router = Router(fallbacks=[{"local": ["mid"]}])
+    router.get_model_list = lambda model_name: [
+        {"model_name": model_name, "model_info": {} if size is None else {"papaia_context": size}}
+        for size in named.get(model_name, ())]
+    return router
+
+
+@pytest.mark.parametrize("sizes,room", [
+    ({"cloud": [32000]}, 24000),
+    ({"cloud": [32000, 8192]}, 6144),  # the smallest deployment decides
+    ({"cloud": [2_000_000]}, 50_000),
+    ({"cloud": [32000, None]}, None), ({"cloud": [None]}, None), ({"cloud": [True]}, None),
+    ({}, None),
+])
+def test_a_request_carries_as_much_memory_as_its_model_takes(live, sizes, room):
+    hook = live.make()
+    hook._router = _sizes(**sizes)
+    run(hook, request(model="cloud"))
+    assert live.handler.seen[0][1] == {
+        "route_class": "internal", **({} if room is None else {"room": room})}
+
+
+def test_the_model_a_request_may_fall_back_to_counts_too(live):
+    hook = live.make()
+    hook._router = _sizes(local=[200_000], mid=[8192])
+    assert hook.room("local") == 6144 and hook.room("mid") == 6144
+    hook._router = _sizes(local=[200_000])
+    assert hook.room("local") is None  # nobody knows how much the second one reads
+
+
+def test_the_service_gets_the_module_and_no_token(live, tmp_path):
+    (tmp_path / "modules.json").write_text(json.dumps({
+        "format": "papaia.memory-modules/1", "modules": {digest(FLOW_KEY): "papaia-flow"}}))
+    hook = live.make()
+    data = run_as(hook, key(), of_module())
+    headers, body = live.handler.seen[0]
+    assert live.handler.paths == ["/v1/company"] and "Authorization" not in headers
+    assert headers["X-Papaia-Gateway-Key"] == "k" * 43
+    assert body == {"module": "papaia-flow", "route_class": "internal"}
+    assert data["messages"][0]["content"] == "Be kind.\n\nB"
+    live.handler.answer = (500, {})
+    assert run_as(hook, key(), of_module())["messages"] == [SYSTEM, USER]

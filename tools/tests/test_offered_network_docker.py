@@ -284,6 +284,109 @@ def test_the_consumer_reaches_the_relay_and_nothing_else(stack):
     assert not any("assist" in c["Name"] for c in app[0]["Containers"].values())
 
 
+def _docks_onto(target: str, service: str) -> dict:
+    """A `join_addons` entry of an add-on that docks onto the network `target` offers."""
+    network = "${PAPAIA_PROJECT:-papaia}-" + f"{target}-modules"
+    return {"addon": target, "services": [service], "network": network, "optional": True}
+
+
+def _attached_to(compose: list[str], service: str, env: dict) -> set[str]:
+    container = _run(*compose, "ps", "-q", service, env=env).stdout.strip()
+    out = _run(
+        "docker", "inspect", "--format",
+        "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}", container,
+    ).stdout  # fmt: skip
+    return set(out.split())
+
+
+def test_two_add_ons_that_dock_onto_each_other_are_both_joined_afterwards(
+    tmp_path: Path, repo_root: Path
+):
+    """The first one comes up without the network of the second, which does not exist yet:
+    `late_joins` names its service, and recreating that one alone (`--no-deps`, as `start`
+    does) connects it."""
+    nets = SUBNET.subnets(new_prefix=SUBNET.prefixlen + 2)
+    config_dir = tmp_path / "papaia-config"
+    envtree.init(config_dir, repo_root, env_name="papaia")
+    env_path = config_dir / ".env"
+    env_path.write_text(
+        env_path.read_text(encoding="utf-8") + f"PAPAIA_PROJECT={PROJECT}\n", encoding="utf-8"
+    )
+
+    def addon(name: str, other: str, service: str) -> Path:
+        offered = "${PAPAIA_PROJECT:-papaia}-" + f"{name}-modules"
+        app = "${PAPAIA_PROJECT:-papaia}-" + f"{name}-net"
+        exposes = _exposes()
+        exposes[0].update(id=f"{name}.runs", audience=f"mcp-{name}")
+        return _write(
+            tmp_path / "addons" / name,
+            {
+                "name": name, "version": "1.0.0", "requires": {"addon_api": [22]},
+                "networks": {"app_network": app, "join_addons": [_docks_onto(other, service)]},
+                "exposes": exposes,
+            },
+            {
+                "services": {
+                    "relay": _server("relay", ["offer"]),
+                    service: _server(service, ["app"]),
+                },
+                "networks": {
+                    "app": {"name": app, "ipam": {"config": [{"subnet": str(next(nets))}]}},
+                    "offer": {"name": offered, "internal": True,
+                              "ipam": {"config": [{"subnet": str(next(nets))}]}},
+                },
+            },
+        )
+
+    paths = {"assist": addon("assist", "flow", "gate"), "flow": addon("flow", "assist", "api")}
+    deployed = deployment.load(config_dir)
+    deployed["addons"] = [
+        {"name": name, "path": str(path), "active": True} for name, path in paths.items()
+    ]
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed), encoding="utf-8")
+    env = {**os.environ, "PAPAIA_PROJECT": PROJECT}
+
+    def compose(name: str) -> list[str]:
+        files = ["-f", str(paths[name] / "docker-compose.yml")]
+        for path in gen_override.usable_addon_override_files(config_dir, name):
+            files += ["-f", str(path)]
+        return ["docker", "compose", "-p", f"{PROJECT}-{name}", *files]
+
+    def late(name: str) -> list[str]:
+        joins = gen_override.late_joins(config_dir, name, f"{PROJECT}-{name}")
+        return [join["service"] for join in joins]
+
+    try:
+        gen_override.generate_addon_join_overrides(config_dir, repo_root)
+        for name in ("assist", "flow"):
+            up = _run(*compose(name), "up", "-d", env=env, check=False)
+            assert up.returncode == 0, up.stderr
+        assert (late("assist"), late("flow")) == (["gate"], [])
+        relay = _run(*compose("assist"), "ps", "-q", "relay", env=env).stdout
+
+        up = _run(*compose("assist"), "up", "-d", "--no-deps", "gate", env=env, check=False)
+        assert up.returncode == 0, up.stderr
+
+        assert (late("assist"), late("flow")) == ([], [])
+        assert f"{PROJECT}-flow-modules" in _attached_to(compose("assist"), "gate", env)
+        assert f"{PROJECT}-assist-modules" in _attached_to(compose("flow"), "api", env)
+        # The other service was not touched.
+        assert _run(*compose("assist"), "ps", "-q", "relay", env=env).stdout == relay
+        # A further start finds the containers as the files describe them.
+        ids = {name: _run(*compose(name), "ps", "-q", env=env).stdout for name in paths}
+        for name in ("assist", "flow"):
+            _run(*compose(name), "up", "-d", env=env)
+        assert {name: _run(*compose(name), "ps", "-q", env=env).stdout for name in paths} == ids
+        assert (late("assist"), late("flow")) == ([], [])
+    finally:
+        for name in ("assist", "flow"):
+            # The join of the other one's network first goes with the containers.
+            _run("docker", "compose", "-p", f"{PROJECT}-{name}", "down", "-v",
+                 "--remove-orphans", env=env, check=False)  # fmt: skip
+        for name in ("assist", "flow"):
+            _run("docker", "network", "rm", f"{PROJECT}-{name}-modules", check=False)
+
+
 def test_the_consumer_starts_without_its_target(stack):
     env, projects = stack["env"], stack["projects"]
     _run("docker", "compose", "-p", f"{PROJECT}-assist", "down", "-v", env=env, check=False)

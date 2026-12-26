@@ -1757,6 +1757,8 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     # The audience of every tool server the chat reaches from the catalog: the core is
     # the one writer of these mappers (V-10 step 13), the add-ons ship none.
     chat_servers.add_audience_mappers(realm, _chat_servers(config_dir, repo_root))
+    if memory_profile.PROFILE not in _active_profiles(config_dir):
+        memory_profile.without_chat_mappers(realm)
 
     # Realm settings of the security profile and the redirect URIs of the template's
     # sign-in clients from the configured hosts (realm_hardening); `realm sync` applies

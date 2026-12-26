@@ -13,6 +13,7 @@ Two folders below `infra/memory/`, mounted as folders so that a new file counts 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -37,7 +38,24 @@ OVERLAY = "overlay/platform/memory.yaml"
 # The switches of the installation: name -> what a new installation has. Learning reads what
 # persons write in their conversations, so an operator switches it on deliberately
 # (docs/memory.md, "Before you switch learning on").
-SWITCHES = {"company": True, "teams": True, "personal": True, "learning": False}
+SWITCHES = {"company": True, "teams": True, "personal": True, "learning": False,
+            "modules": True}
+# Modules get the entries of the company for requests without a person, only when they ask for
+# them; `modules_off` names the ones that never do (docs/memory.md, "Requests without a person").
+MODULES_OFF = "modules_off"
+_MODULE_RE = re.compile(r"(?=.{1,64}\Z)[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+# Knowledge of the company and of teams that comes about from what several persons say
+# (docs/memory.md): name -> (what a new installation has, what it takes). It counts only
+# while learning is on.
+GATHER: dict[str, tuple[str | int, tuple[str, ...] | range]] = {
+    "gather_company": ("review", ("off", "review", "auto")),
+    "gather_teams": ("review", ("off", "review", "auto")),
+    "gather_min_company": (3, range(2, 101)),
+    "gather_min_team": (3, range(2, 101)),
+    "gather_consent": ("opt_out", ("opt_out", "opt_in")),
+}
+DEFAULTS: dict[str, bool | str | int | list[str]] = {
+    **SWITCHES, MODULES_OFF: [], **{name: default for name, (default, _) in GATHER.items()}}
 GROUPS_CLAIM = "memory_groups"
 SECRETS_DIR = Path(MODULE_DIR) / "secrets"
 GATEWAY_DIR = Path(MODULE_DIR) / "gateway"
@@ -53,6 +71,11 @@ WORK_DIR = Path(MODULE_DIR) / "work"
 WORK_KEY_COPY = WORK_DIR / "key"
 TOOLS_FILE = GATEWAY_DIR / "tools.json"
 TOOLS_FORMAT = "papaia.memory-tools/1"
+# Which model keys belong to a module: digest of the key's id -> module. The id itself may act
+# as a credential in LiteLLM, so it is not written here.
+MODULE_KEYS_FILE = GATEWAY_DIR / "modules.json"
+MODULE_KEYS_FORMAT = "papaia.memory-modules/1"
+_MODULE_KEY_DOMAIN = b"papaia.memory-module/1\x00"
 # Tools of the chat itself that run inside the installation: the search in attached files
 # asks librechat-ragapi, which embeds on the gateway.
 INSIDE_TOOLS = {"file_search": "professional_secret"}
@@ -64,10 +87,10 @@ OUTSIDE_AUDIENCES = frozenset({"mcp-firecrawl", "mcp-websearch"})
 # LibreChat writes its whole configuration to its log when it starts, so the file names a
 # variable and the override of the service (render_core) carries the value.
 CHAT_KEY_VAR = "PAPAIA_MEMORY_CHAT_KEY"
-# The passwords of the database owner and of the four service roles, and the gateway's key.
+# The passwords of the database owner and of the five service roles, and the gateway's key.
 FILE_SECRETS = (
     *(SECRETS_DIR / f"memory_{role}_password"
-      for role in ("owner", "person", "editor", "lifecycle", "audit")),
+      for role in ("owner", "person", "editor", "gather", "lifecycle", "audit")),
     GATEWAY_KEY,
     CHAT_KEY,
     WORK_KEY,
@@ -107,21 +130,73 @@ def groups_mapper(*, access: bool) -> dict:
     }
 
 
-def stored_switches(config_dir: Path) -> dict[str, bool]:
+def fits(name: str, value: object) -> bool:
+    if name in SWITCHES:
+        return isinstance(value, bool)
+    if name == MODULES_OFF:
+        return isinstance(value, list) and len(value) <= 64 and all(
+            isinstance(module, str) and _MODULE_RE.fullmatch(module) for module in value)
+    if name not in GATHER or isinstance(value, bool):
+        return False
+    return value in GATHER[name][1]
+
+
+CHAT_CLIENT = "librechat"
+# Its mappers that serve the memory: the audience of its token, and the groups in the answer of
+# the userinfo endpoint, which every tool server that gets the token could ask.
+CHAT_MAPPERS = ("papaia-memory-audience", "papaia-memory-groups")
+
+
+def without_chat_mappers(realm: dict) -> None:
+    """Takes both out of a rendered realm: with the profile off nobody needs them."""
+    for client in realm.get("clients") or []:
+        if client.get("clientId") == CHAT_CLIENT:
+            client["protocolMappers"] = [m for m in client.get("protocolMappers") or []
+                                         if m.get("name") not in CHAT_MAPPERS]
+
+
+def parse(name: str, text: str) -> bool | str | int | list[str]:
+    """The value an operator typed; ValueError names what the setting takes."""
+    if name in SWITCHES:
+        if text not in ("on", "off"):
+            raise ValueError("the value must be on or off")
+        return text == "on"
+    if name == MODULES_OFF:
+        modules = [] if text == "none" else sorted(set(text.split(",")))
+        if not fits(name, modules):
+            raise ValueError("the value must be names of modules separated by commas, or none")
+        return modules
+    takes = GATHER[name][1]
+    value: str | int = int(text) if isinstance(takes, range) and text.isascii() \
+        and text.isdigit() else text
+    if not fits(name, value):
+        raise ValueError(f"the value must be a number from {takes[0]} to {takes[-1]}"
+                         if isinstance(takes, range) else f"the value must be {', '.join(takes)}")
+    return value
+
+
+def shown(value: object) -> str:
+    if isinstance(value, list):
+        return ",".join(value) or "none"
+    return ("on" if value else "off") if isinstance(value, bool) else str(value)
+
+
+def stored_switches(config_dir: Path) -> dict[str, bool | str | int | list[str]]:
     """The switches in effect. A file that cannot be read is an error, never a default: a
     memory the operator switched off must not come back by a typo."""
     path = config_dir / OVERLAY
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return dict(SWITCHES)
+        return dict(DEFAULTS)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise MemoryProfileError(f"{OVERLAY}: cannot be read ({type(exc).__name__})") from None
-    if not isinstance(data, dict) or not set(data) <= set(SWITCHES) or not all(
-        isinstance(value, bool) for value in data.values()
+    if not isinstance(data, dict) or not set(data) <= set(DEFAULTS) or not all(
+        fits(name, value) for name, value in data.items()
     ):
-        raise MemoryProfileError(f"{OVERLAY}: takes only {', '.join(SWITCHES)}, each true or false")
-    return {**SWITCHES, **data}
+        raise MemoryProfileError(
+            f"{OVERLAY}: a key or value is not known; the keys are {', '.join(DEFAULTS)}")
+    return {**DEFAULTS, **data}
 
 
 def write_settings(config_dir: Path, *, four_eyes: bool) -> None:
@@ -154,6 +229,7 @@ def ensure_files(config_dir: Path, profiles: set[str] | frozenset[str] | list[st
         (config_dir / WORK_KEY).unlink(missing_ok=True)
         (config_dir / WORK_KEY_COPY).unlink(missing_ok=True)
         (config_dir / TOOLS_FILE).unlink(missing_ok=True)
+        (config_dir / MODULE_KEYS_FILE).unlink(missing_ok=True)
         return
     common.ensure_dir(config_dir / SECRETS_DIR)
     os.chmod(config_dir / SECRETS_DIR, 0o700)
@@ -215,6 +291,24 @@ def write_tools(config_dir: Path, servers: Mapping[str, str],
         "work": {"tools": {}, "servers": dict(sorted((work or {}).items()))},
     }}, indent=1) + "\n"
     common.write_if_changed(config_dir / TOOLS_FILE, text, mode=0o644)
+
+
+def note_module_key(config_dir: Path, module: str, key_id: str | None) -> None:
+    """gateway/modules.json: the one key of the module, or none any more. Called for every
+    module at each `start`, so the list is complete after the profile was switched on."""
+    if not (config_dir / GATEWAY_KEY).is_file():
+        return
+    path = config_dir / MODULE_KEYS_FILE
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))["modules"]
+        modules = {k: v for k, v in found.items() if v != module}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        modules = {}  # an unlisted key only gets no memory; the next start lists it again
+    if key_id is not None:
+        modules[hashlib.sha256(_MODULE_KEY_DOMAIN + key_id.encode()).hexdigest()] = module
+    common.write_if_changed(path, json.dumps(
+        {"format": MODULE_KEYS_FORMAT, "modules": modules}, indent=1, sort_keys=True) + "\n",
+        mode=0o644)
 
 
 def chat_environment(config_dir: Path) -> dict[str, str]:
