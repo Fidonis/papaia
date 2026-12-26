@@ -224,6 +224,15 @@ def test_the_repeats_before_another_event_are_acknowledged_and_it_is_not():
     assert result.refused.code == core.CONFLICT
 
 
+def test_the_audit_writer_of_the_kit_holds_a_taken_number_and_never_quarantines_it():
+    # What the writers of the modules and of the Manager do with the answer (both kit
+    # writers decide with this function).
+    from papaia_kit.audit.outbox import refusal_action
+
+    assert refusal_action(422, core.CONFLICT) == "hold"
+    assert refusal_action(422, core.INVALID) == "quarantine"
+
+
 def test_a_gap_in_source_seq_is_refused_and_never_closed():
     store = FakeStore()
     _ingest(store, _event(1))

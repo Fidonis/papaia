@@ -519,6 +519,14 @@ def test_a_source_that_started_over_is_refused_until_an_operator_continues_it(st
     (stored,) = stack.deliver(("studio", _batch(_studio(1, "third-1"))))
     assert _seqs(stored) == [(1, 6)]
 
+    # The first installation is back with what follows its own numbering: no gap, so that
+    # it can be continued as well.
+    (back,) = stack.deliver(("studio", _batch(_studio(4))))
+    assert back == CONFLICT
+    assert _continue(stack, "papaia-studio").returncode == 0
+    (stored,) = stack.deliver(("studio", _batch(_studio(4))))
+    assert _seqs(stored) == [(4, 7)]
+
     verified = stack.service("verify", "--source", "papaia-studio")
     assert verified.returncode == 0, verified.stdout + verified.stderr
     recorded = stack.psql("read", (

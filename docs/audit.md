@@ -105,12 +105,16 @@ characters) is required and kept in `audit.numbering`; in the same transaction
 `papaia-audit` writes one `config_changed` event of its own (writer `papaia-audit/config`,
 operation `audit_source.continue`, `object_ref` `audit_source` `<source>@<source_seq>`,
 without the reason). The source delivers at its next attempt. `seq` and the hash chain
-continue, and the earlier events stay as they are. The command works only while a refusal of
-the source is recorded, so it never closes a gap.
+continue, and the earlier events stay as they are; `(source, seq)` names an event, while
+`source_seq` can repeat after a continuation. The command works only while such a refusal
+is recorded, and a gap is not one, so it never closes a gap.
 
 A source has one writer. Two installations of an add-on that deliver to the same store share
 its numbering and one of them is refused: remove one of them before continuing the source,
-otherwise the other one is refused next.
+otherwise the other one is refused next. A row that follows on the last number of an earlier
+numbering is refused the same way, not as a gap, so a source that was continued away from
+(the wrong installation was kept, or the right backup restored afterwards) can be continued
+back.
 
 No sender of the core and no release of the platform kit's audit writer needs a change for
 this: they hold their rows on every refusal other than `audit.invalid_submission`.
