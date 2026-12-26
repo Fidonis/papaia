@@ -1433,6 +1433,15 @@ The realm sync creates one client per account and keeps it to the declaration:
 | Record | Attributes `papaia.owner_sub`, `papaia.deputy_sub`, `papaia.purpose`, `papaia.effects`, `papaia.rotation_days` (90) and `papaia.key_rotated_at`. |
 | Last use | Keycloak stores `CLIENT_LOGIN` events while any account is declared (added to the event types an operator chose; kept 180 days when the realm stored no events before). |
 
+Before the first sync: `addon start` (also within `start`), `addon upgrade`, `addon
+rollback` and a restore that starts add-ons create the key folder of every account the add-on declares that does not exist
+yet, empty, with the mode and owner of a folder the sync makes (a run as root hands it to
+the owner of the folder it makes it in), and one audit row per folder
+(`realm_sync.service_account_folder.write`). A service may mount the folder, Docker
+refuses a bind source that does not exist, and the sync runs after the containers are
+started; it puts the key in on its first run, so the service has to wait for the key. An
+existing folder is left alone.
+
 Clients with an active service account are exactly the declared ones and the sync
 account. A managed account that no installed module declares any more (its module is
 removed or deactivated, or the declaration is gone) is reported by `--check` and deleted
