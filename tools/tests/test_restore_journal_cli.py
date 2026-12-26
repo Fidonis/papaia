@@ -128,6 +128,8 @@ _post_restore_before_modules() {
 }
 _post_restore() { echo "post-restore core now" >> "@LOG@"; }
 _post_restore_hint() { :; }
+# lifecycle.sh: the networks a restarted add-on lacks (test_start_late_docking.py covers it).
+_addon_join_late_networks() { :; }
 # lifecycle.sh: the erasure check after the start (test_erasure_verify.py covers it).
 _erasure_verify_after() { echo "erasure-verify $*" >> "@LOG@"; }
 # The add-on's compose project: `run` starts the module's migration image (the stub).

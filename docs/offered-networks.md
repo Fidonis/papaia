@@ -104,7 +104,8 @@ current core cannot close this path for an older one.
 - **Active but stopped**: when the network does not exist at `addon start` (also within
   `papaia-ctl start` and `restore`), the offer override is left out with a warning, and
   the add-on starts without the join. `doctor addon_compat` reports the missing network.
-  Start the target, then `papaia-ctl addon start <name>` again.
+  Start the target, then `papaia-ctl addon start <name>` again (see "An add-on that started
+  first" for what `start` and `restore` do themselves).
 - **The target stops offering the network** (after an upgrade): the render drops the join
   with a warning naming the entry; the services join nothing instead.
 
@@ -131,7 +132,8 @@ networks:
 - The compatibility gate does not ask for the module. An add-on with only optional
   dockings installs, starts and passes `addon check` without it, without a warning.
 - The add-on starts after the modules it docks onto, so the offered network exists when
-  both start together (`papaia-ctl start --addons`).
+  both start together (`papaia-ctl start --addons`). Two add-ons that dock onto each other
+  have no such order; `start` connects the first one afterwards (below).
 - **Module not installed or not active:** the docking is left out without a word. When
   the module goes away (`addon remove`, `addon uninstall`), the next render prints a
   note that the add-on leaves the network at its next `addon start`.
@@ -141,7 +143,7 @@ networks:
   services then reach the module's service on that network by its name or alias.
 - **Module stopped** (the network does not exist at `addon start`): the override is
   left out with a note, and the add-on starts without it. `doctor addon_compat` does not
-  report it; a stopped module shows up in `container_health`.
+  report a module that is still stopped; it shows up in `container_health`.
 - **Module does not offer the network** (an older module, or one that stopped offering
   it): the docking is ignored with a note at every render; the services join nothing.
 
@@ -150,4 +152,25 @@ a network that is not scoped to the module, a core network or a `requires.addon_
 below 17 is a malformed manifest. A core below generation 22 refuses the add-on
 (`INCOMPATIBLE` naming `networks.join_addons[<i>].optional`, or the unknown field).
 
-Single host only: a network cannot span two nodes of a distributed installation.
+## An add-on that started first
+
+An add-on that comes up while the offered network is missing runs without it, although the
+network may exist a moment later: the target comes up after it in the same command, or the
+two dock onto each other (papaia Studio and Flow), where no order serves both.
+
+- `papaia-ctl start` (also after `restore`, `recover-snapshot` and `upgrade`) and a scoped
+  `restore --only` check the add-ons they have started. A running service that lacks an
+  offered network which exists by now is recreated with `docker compose up -d --no-deps
+  <service>`: only that service, nothing that is stopped, no core service. A failure only
+  warns and names `papaia-ctl addon start <name>`.
+- `addon start`, `addon upgrade` and `addon rollback` act on the named add-on alone. An
+  add-on already running without the network this one offers is not recreated.
+- `doctor addon_compat` warns about every running service of an active add-on that lacks an
+  offered network which exists, optional dockings included, and names
+  `papaia-ctl addon start <name>`.
+
+Single host only: a network cannot span two nodes of a distributed installation. `start`
+connects nothing there, and `doctor` sees the containers of the controller alone. A node
+starts an add-on with every offer override of its bundle, also one whose network is missing
+on that node, and `up` of the add-on then fails: for a module on another node, and for two
+add-ons that dock onto each other while neither network exists yet.

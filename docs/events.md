@@ -45,7 +45,8 @@ events:
 ```
 
 `{provider}` is the provider's add-on name, `{entry}` the entry id (`paperless.documents`),
-`{entry_slug}` the id with `-` for `.` (`paperless-documents`).
+`{entry_slug}` the id with `-` for `.` and `_` (`paperless-documents`), the link name Flow
+derives from the entry.
 
 A receiver whose listener is no `exposes` entry names its service instead of `entry`
 (exactly one of the two). That is needed when the listener is no API of the catalog: papaia
@@ -101,7 +102,7 @@ sorted by entry, the entries separated by `;`:
 FLOW_EVENT_SECRETS=paperless-documents:<secret>;other-entry:<secret>:<previous>:<not after>
 ```
 
-Each entry is the entry slug (the id with `-` for `.`, the `{entry_slug}` of the path),
+Each entry is the entry slug (the id with `-` for `.` and `_`, the `{entry_slug}` of the path),
 the secret and, while a rotation window is open, the old secret and the end of the
 window in Unix seconds. Without a delivery the key is empty. There is no escaping: none
 of the parts can contain `;` or `:` (slugs are `[a-z0-9-]`, secrets standard base64 of 32
