@@ -40,8 +40,8 @@
 # request is checked in this order: the halt (503 platform_halt), the key (503
 # key_file_unavailable, 403 unknown_key), the route (403 route_refused), then, for a
 # judged key, the class guard. A body that names `model` or a routing field twice is
-# refused for every key; a body a judged key sends that cannot be read is refused too
-# (both 400 routing_field_refused). The model is the one the body names; the listing has
+# refused for every key, and so is a JSON body that cannot be read; a form that cannot be
+# read is refused for a judged key (all 400 routing_field_refused). The model is the one the body names; the listing has
 # none and passes. Every error inside this service refuses. No message content is logged
 # or stored.
 #
@@ -104,7 +104,8 @@ KEY_ID_HEADER = "x-papaia-key-id"
 PARTIAL_HEADER = "x-envoy-auth-partial-body"
 # Has to be at least the gateway's own limit for the body it sends along.
 MAX_BODY_BYTES = 64 * 1024 * 1024
-# The most `[` a JSON body may hold: every array costs memory beside its bytes.
+# The most `[` a JSON body may hold: every array costs memory beside its bytes. The other
+# values are not bounded: reading a body of short strings takes some twelve times its size.
 MAX_ARRAYS = 1_000_000
 _OBJECT_START_RE = re.compile(r"[ \t\n\r]*\{")
 # The routes of MODULE_ROUTES and AUDIO_ROUTES in tools/lib/model_gateway.py, each in the
@@ -372,7 +373,10 @@ class Guard:
             # Read only for a key that may ask, and one body at a time: what reading one
             # takes beside its bytes is then held once.
             names, model, repeated = read_body(path, headers.get("content-type"), body)
-            if not key.judged and not repeated:
+            # For a key that is not judged, a JSON body must be readable as well: in one
+            # that is not, a field named twice would go unseen. A form is read strictly
+            # and only the gateway has to take it.
+            if not key.judged and not repeated and (names is not None or path in FORM_PATHS):
                 return
             data = {
                 "model": model,

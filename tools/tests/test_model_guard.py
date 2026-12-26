@@ -16,6 +16,7 @@ The requests run against the real server on a loopback port.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import http.client
 import importlib.util
@@ -551,6 +552,33 @@ def test_an_identity_encoding_passes(gw):
     gw.passes(headers={"content-encoding": "Identity"})
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"{",
+        b"[]",
+        b"",
+        gzip.compress(b'{"model": "papaia-chat"}'),
+        b'{"model": "a", "model": "b", "x": [[], [], []]}',
+    ],
+)
+def test_an_unreadable_json_body_is_refused_for_an_unjudged_key(gw, monkeypatch, body):
+    """Else a field named twice goes unseen, also in a compressed body whose encoding the
+    gateway does not forward."""
+    monkeypatch.setattr(gw.module, "MAX_ARRAYS", 3)
+    status, _, document = gw.ask(key=CHAT, body=body)
+    assert (status, document["error"]["code"]) == (400, "routing_field_refused")
+    (row,) = gw.rows()
+    _valid_audit(row)
+    assert row["sub"] == "module-librechat"
+
+
+def test_a_form_the_guard_cannot_read_passes_for_an_unjudged_key(gw):
+    body = b"preamble\r\n" + _form(("model", "voice-stt"))
+    assert _transcribe(gw, body, key=CHAT)[0] == 200
+    assert gw.rows() == []
+
+
 # ── transcriptions ─────────────────────────────────────────────────────────
 
 BOUNDARY = "papaia-test-boundary"
@@ -695,7 +723,6 @@ def test_a_key_that_is_not_judged_reaches_every_model(gw):
     gw.passes(key=CHAT, headers={"x-papaia-data-class": "professional_secret"})
     gw.passes(key=CHAT, model="papaia-unknown")
     gw.passes(key=CHAT, body={"model": "papaia-chat", "fallbacks": []})
-    gw.passes(key=CHAT, body=b"not json")
 
 
 def test_a_changed_key_file_counts_at_the_next_request(gw):
