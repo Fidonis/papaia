@@ -781,17 +781,20 @@ cmd_start() {
 
     # Before the core: an add-on's network has to exist before the core's overrides can
     # attach to it. One that fails is recorded and the next one starts.
+    local -a started_addons=()
     if [ "$addons" -eq 1 ]; then
         info "Starting active addons..."
         for addon_name in ${ready_addons[@]+"${ready_addons[@]}"}; do
             info "  addon $addon_name: starting"
             if addon_path="$(_addon_path "$addon_name")" \
                     && _addon_compose_up "$addon_name" "$addon_path"; then
+                started_addons+=("$addon_name")
                 continue
             fi
             error "Add-on $addon_name did not start; the core starts without it."
             failed_addons+=("$addon_name")
         done
+        _addon_join_late_networks ${started_addons[@]+"${started_addons[@]}"}
     fi
     # The list above counted the network of every active add-on as present. One that could
     # not be prepared or did not start has created none, and an override joining it would
@@ -874,6 +877,11 @@ cmd_start() {
     # The model keys of the modules, and the deletion of the revoked ones. Its outcome is
     # in the two variables below, not in errexit: it runs on the left of `||`.
     _model_keys_sync "$addons" || true
+    # An add-on started again just now may offer a network that was missing before.
+    if [ -n "$MODEL_KEYS_RESTARTED" ]; then
+        # shellcheck disable=SC2086  # the add-on names are single words
+        _addon_join_late_networks ${started_addons[@]+"${started_addons[@]}"} $MODEL_KEYS_RESTARTED
+    fi
     if [ "$MODEL_KEYS_UNCHECKED" -ne 0 ]; then
         failed_steps+=("Not every module key of LiteLLM could be checked; a revoked key may still be valid. Once LiteLLM is healthy and the add-on manifests are fixed, run 'papaia-ctl start --addons' again.")
     fi
@@ -1058,6 +1066,40 @@ _model_keys_sync() {
         done <<< "$changed"
     fi
     [ "$MODEL_KEYS_UNCHECKED" -eq 0 ] && [ -z "$MODEL_KEYS_NOT_RESTARTED" ]
+}
+
+# addon_api 17: an add-on that came up before the one whose offered network it joins runs
+# without that network (the join is left out while the network is missing), and two add-ons
+# that dock onto each other have no order that avoids it. Once the add-ons of a command are
+# up, the running services that lack one are recreated, and only they (`--no-deps`):
+# nothing stopped is started and no core service is touched. A failure only warns; the
+# add-on runs as before. One host only: a network does not span nodes.
+# $@ = the add-ons the command started
+_addon_join_late_networks() {
+    [ "$#" -gt 0 ] || return 0
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    local addon_name addon_path service
+    local -a services
+    for addon_name in "$@"; do
+        services=()
+        while IFS= read -r service; do
+            service="${service%$'\r'}"
+            # A service name, never an option of `docker compose up`.
+            case "$service" in ""|-*|*[!a-zA-Z0-9_.-]*) continue ;; esac
+            services+=("$service")
+        done < <(py_cli addon-late-joins --name="$addon_name")
+        [ "${#services[@]}" -gt 0 ] || continue
+        info "  addon $addon_name: joining the networks offered since it started: ${services[*]}"
+        if addon_path="$(_addon_path "$addon_name")" \
+                && _addon_compose up "$addon_name" "$addon_path" -d --no-deps \
+                    ${services[@]+"${services[@]}"}; then
+            continue
+        fi
+        warn "Add-on $addon_name stays off a network another add-on offers; run 'papaia-ctl addon start $addon_name'."
+    done
+    return 0
 }
 
 # What the native LocalAI step of `start` did (LOCALAI_NATIVE = off | skipped | installed |
