@@ -136,29 +136,57 @@ class KeyStore:
     def key_path(self, account_id: str) -> Path:
         return self.folder(account_id) / KEY_FILE
 
-    def _safe_dir(self, path: Path, *, create: bool) -> None:
+    def _safe_dir(
+        self, path: Path, *, create: bool, owner: tuple[int, int] | None = None
+    ) -> None:
+        """`owner`: in a root run for another account's configuration (`_other_owner`), a
+        folder made here is handed to that account and one of that account is accepted."""
         if create:
             try:
                 path.mkdir(mode=0o700)
             except FileExistsError:
                 pass
+            else:
+                if owner is not None:
+                    os.chown(path, *owner, follow_symlinks=False)
         try:
             st = os.lstat(path)
         except FileNotFoundError:
             raise KeyFileError(f"{path} does not exist") from None
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
             raise KeyFileError(f"{path} is not a folder (a symbolic link is refused)")
-        if st.st_uid not in (os.geteuid(), 0):
+        if st.st_uid not in (os.geteuid(), 0) and (owner is None or st.st_uid != owner[0]):
             raise KeyFileError(f"{path} does not belong to the user running papaia-ctl")
         if stat.S_IMODE(st.st_mode) != 0o700:
             os.chmod(path, 0o700)
 
-    def _prepare(self, account_id: str) -> Path:
+    def _prepare(self, account_id: str, owner: tuple[int, int] | None = None) -> Path:
         folder = self.folder(account_id)
         self.root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._safe_dir(self.root, create=True)
-        self._safe_dir(folder, create=True)
+        self._safe_dir(self.root, create=True, owner=owner)
+        self._safe_dir(folder, create=True, owner=owner)
         return folder
+
+    def _other_owner(self) -> tuple[int, int] | None:
+        """For a root run in the configuration directory of another account: that account,
+        which the realm sync runs as (lib/keycloak_admin_path.py) and which therefore has
+        to be able to write the key into a folder made here."""
+        if os.name == "nt" or os.geteuid() != 0:
+            return None
+        st = os.stat(self.root.parent.parent)
+        return (st.st_uid, st.st_gid) if st.st_uid != 0 else None
+
+    def ensure_folder(self, account_id: str) -> bool:
+        """The account's folder, empty, as `generate` makes it, for a container that mounts
+        it before the first key exists. Whatever already stands there is left alone.
+        Returns whether it was made."""
+        if os.path.lexists(self.folder(account_id)):
+            return False
+        owner = self._other_owner()
+        if owner is not None:
+            self._safe_dir(self.root.parent, create=True, owner=owner)
+        self._prepare(account_id, owner)
+        return True
 
     def _read(self, path: Path) -> bytes | None:
         try:

@@ -1148,6 +1148,8 @@ _addon_recreate() {
     ADDON_RECREATE_STEP=images
     ( _verify_addon_images "$command" "$insecure" "$addon_name" "$addon_path" ) || return 2
     ADDON_RECREATE_STEP=up
+    # A version that adds a service account mounts a key folder no realm sync has made yet.
+    py_cli addon-account-folders --name="$addon_name" || return 2
     _addon_switch_certificates "$addon_name"
     info "Recreating addon $addon_name from $addon_path..."
     local up_flags=(-d --remove-orphans)

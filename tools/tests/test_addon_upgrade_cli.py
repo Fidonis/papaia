@@ -339,6 +339,7 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
         "py_cli addon-upgrade-apply",
         "py_cli addon-path",
         *_IMAGE_CHECK,  # again, with the .env the switch wrote
+        "py_cli addon-account-folders",  # key folders of service accounts the version adds
         "py_cli pki-issue",  # the certificates of the new version, after its check
         "py_cli addon-project",
         "py_cli addon-image-mirror",
@@ -752,6 +753,7 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
         "py_cli addon-image-mirror",
         "docker compose",  # config --images
         "image-verify addon-rollback",
+        "py_cli addon-account-folders",
         "py_cli pki-issue",  # the certificates of the old version, after its check
         "py_cli addon-project",
         "py_cli addon-image-mirror",
