@@ -1393,10 +1393,21 @@ service_accounts:
 Every field is checked before the first write; an unknown field, a credential other
 than `private_key_jwt`, a platform role (`papaia-*`) or an admin role (`*-admin`), an
 audience that exchanges tokens, an audience whose module accepts only persons
-(`identity` without `service`), an account declared twice or owner and deputy being the
-same person refuse the sync (exit 2, nothing changed). `realm_management_roles` must be
-empty: a module's account with `realm-management` rights needs a confirmation at
-installation, which the core does not offer yet.
+(`identity` without `service`; one exception below), an account declared twice or owner and
+deputy being the same person refuse the sync (exit 2, nothing changed).
+`realm_management_roles` must be empty: a module's account with `realm-management` rights
+needs a confirmation at installation, which the core does not offer yet.
+
+**One account that reads the knowledge base (Fidonis/papaia#1000).** The search server
+admits persons only. Flow's account `svc-flow-knowledge`, which reads documents in
+workflows, may hold its audience `mcp-qdrant` all the same, while it declares
+`effects: [read]` and nothing else. Every other account, any other effect of this one and
+every other audience of persons are refused as above. The client policy that refuses
+`client_credentials` for `mcp-qdrant` leaves out the client with the attribute
+`papaia.read_only_account`, which the sync sets on this account alone. The server limits the
+account to reads a second time, through its list of client effects, and gives it only the
+collections it holds a grant on
+([rag.md](rag.md#workflows-that-read-the-knowledge-base)).
 
 The realm sync creates one client per account and keeps it to the declaration:
 
@@ -1404,7 +1415,7 @@ The realm sync creates one client per account and keeps it to the declaration:
 |---|---|
 | Flows | service account (`client_credentials`) only: no code flow, no implicit flow, no password grant, no token exchange, `fullScopeAllowed: false` |
 | Client authentication | `private_key_jwt` (`client-jwt`, ES256). Keycloak holds the public key as a JWK set in the client (`jwks.string`); the private key is in `$PAPAIA_CONFIG_DIR/security/service-accounts/<id>/private-key.pem` (mode 0600, folder 0700) and nowhere else. A missing key file gets a new key pair; any other registered key is removed. |
-| Audiences | One optional scope `aud-<audience>` per declared audience whose module is installed. The account asks for it with `client_credentials` and `scope=aud-<audience>`; an audience it does not declare is not assigned, and Keycloak refuses it (`invalid_scope`). Default scopes: `basic`, `roles` and Keycloak's own `service_account`; an account with the installed audience `mcp-paperless` also `profile`, for `preferred_username` (see "Service accounts at the Paperless gate"). |
+| Audiences | One optional scope `aud-<audience>` per declared audience whose module is installed. The account asks for it with `client_credentials` and `scope=aud-<audience>`; an audience it does not declare is not assigned, and Keycloak refuses it (`invalid_scope`). Default scopes: `basic`, `roles` and Keycloak's own `service_account`; an account with the installed audience `mcp-paperless` or `mcp-qdrant` also `profile`, for `preferred_username` (the name the Paperless gate admits, see "Service accounts at the Paperless gate", and by which the search server tells a service account from a person). |
 | Roles | The declared realm roles that exist, in the client's token scope and in the service-account user's role mappings, and nothing else: no client role (so no `realm-management` role), no group, no role whose composite reaches further. |
 | Record | Attributes `papaia.owner_sub`, `papaia.deputy_sub`, `papaia.purpose`, `papaia.effects`, `papaia.rotation_days` (90) and `papaia.key_rotated_at`. |
 | Last use | Keycloak stores `CLIENT_LOGIN` events while any account is declared (added to the event types an operator chose; kept 180 days when the realm stored no events before). |
@@ -1420,11 +1431,11 @@ settings are changed with the master admin: the sync account cannot (HTTP 403 in
 26.7.0), and it gets no `manage-users`.
 
 `papaia-ctl service-account list [--json]` shows each account with module, owner,
-deputy, audiences, roles, effects, the last key rotation (marked due after 90 days) and
-the last use. `papaia-ctl service-account rotate <id> [--grace=SECONDS]` replaces the
-key pair: the new public key is registered (with `--grace`, at most 60 s, the old one
-stays registered as well), the new key file replaces the old one, then only the new key
-remains registered. The command checks with Keycloak that the new key signs in and that
+deputy, the user id of the account (the `sub` of its tokens), audiences, roles, effects, the
+last key rotation (marked due after 90 days) and the last use.
+`papaia-ctl service-account rotate <id> [--grace=SECONDS]` replaces the key pair: the new
+public key is registered (with `--grace`, at most 60 s, the old one stays registered as
+well), the new key file replaces the old one, then only the new key remains registered. The command checks with Keycloak that the new key signs in and that
 the old key is refused, at the latest 60 s after the rotation began; otherwise it exits 1.
 Measured against Keycloak 26.7.0: the old key is refused as soon as it is no longer
 registered. Every change is one `papaia.audit/1` row (`service_account_rotated` for key
@@ -1802,7 +1813,7 @@ No Core changes required.
 | `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves them as the confirming account (ADR 0042, ADR 0047) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
 | `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Fewer effects than recorded narrow the pairing. Exit 2 when refused (same person, effects the pairing does not hold, other roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
 | `papaia-ctl pairing revoke --client=NAME --audience=NAME` | Remove a pairing; the next realm sync removes its scope |
-| `papaia-ctl service-account list [--json]` | Read-only. The declared service accounts with module, owner, deputy, audiences, roles, effects, last key rotation (due after 90 days) and last use (see "Declared service accounts") |
+| `papaia-ctl service-account list [--json]` | Read-only. The declared service accounts with module, owner, deputy, user id, audiences, roles, effects, last key rotation (due after 90 days) and last use (see "Declared service accounts") |
 | `papaia-ctl service-account rotate <id> [--grace=SECONDS]` | Replace an account's key pair; the old key is refused at the latest 60 s after the rotation began (checked against Keycloak, exit 1 otherwise). `--grace` (0 to 60, default 30) keeps the old key registered that long. Exit 2 for an account that is not declared |
 | `papaia-ctl status [--json] [--profiles=LIST] [--addons]` | Read-only. Match the services the Compose files declare for the active profiles against the containers Docker reports, per `de.fidonis.module` and per profile. A declared service without a container is `missing` ("not deployed"); an unreachable Docker daemon is reported as such, not as an outage. |
 | `papaia-ctl doctor [--json] [--skip=CHECK[,CHECK]]` | Read-only preflight and diagnostics: Docker/Compose version, disk space, what Docker's data takes (`docker_usage`, a report that never `warn`s or `fail`s), memory, CPU load, GPU (for a LocalAI GPU variant), the native LocalAI of a Mac (`localai_native`), published ports, DNS, clock synchronization, certificate expiry, the mail relay and its mail server (`smtp`, only while the `smtp` profile is on), add-on compatibility and container health, each `pass`, `warn`, `fail` or `skip`. Exit 2 if any check fails. Works before `setup`. |

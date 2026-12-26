@@ -508,6 +508,13 @@ MAX_ACCOUNT_ROLES = 20
 # refusal of client_credentials for the audience.
 MEMBERS_AUDIENCE = "papaia-people"
 MEMBERS_ATTRIBUTE = "papaia.people_members"
+# The tool server of the knowledge base admits persons only, too, with one declared account
+# per audience beside them, for reads only (Fidonis/papaia#1000): the identity of workflows
+# that read documents. It holds the audience only while its declared effects are `read`; the
+# attribute takes it, and no other client, out of the refusal of client_credentials. The
+# tool server limits it to reads again (lib/addon_azp.py) and checks its grant per collection.
+READ_ONLY_ACCOUNTS = {"mcp-qdrant": "svc-flow-knowledge"}
+READ_ONLY_ATTRIBUTE = "papaia.read_only_account"
 # `module_members.fields` of the add-on's manifest: what such a list carries per person in
 # addition to `sub`, `active` and `roles`, which every list carries.
 MEMBERS_KEY = "module_members"
@@ -521,9 +528,11 @@ ROTATED_AT = "papaia.key_rotated_at"
 ACCOUNT_DEFAULT_SCOPES = frozenset({"basic", "roles", "service_account"})
 # The Paperless MCP server names the caller by preferred_username, which only the
 # `profile` scope carries; for a service account Keycloak sets it to
-# service-account-<client id>, the name the Paperless gate admits (#619). Only an
-# account with an installed mcp-paperless audience gets it.
+# service-account-<client id>, the name the Paperless gate admits (#619). The search server
+# tells a service account from a person in its audit rows by the same prefix. Only an
+# account with an installed audience of these two gets it.
 ACCOUNT_NAME_SCOPE = "profile"
+ACCOUNT_NAME_AUDIENCES = frozenset({PAPERLESS_AUDIENCE, *READ_ONLY_ACCOUNTS})
 # Last use of an account is Keycloak's CLIENT_LOGIN event (a client_credentials grant).
 # Kept 180 days, two rotation intervals, when the realm stores no events yet.
 # The audit event of a client key change. The kit's papaia.audit/1 schema (1.1.0) has no
@@ -724,17 +733,20 @@ class Register:
         return name
 
 
-# Names a core profile declares that the kit's register does not list yet. The kit's
-# naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
-# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py and
-# tests/test_websearch_profiles.py check that). The web search server of the workplace: its
-# audience and the bearer-only client of the same name. The names of the profile `memory`.
+# Names a core profile declares, or the core admits, that the kit's register does not list
+# yet. The kit's naming rule admits them (`<module>-<role>`); they are merged into the
+# snapshot when it is loaded. An entry goes once the kit lists the name
+# (tests/test_connect_profile.py and tests/test_websearch_profiles.py check that). The web
+# search server of the workplace: its audience and the bearer-only client of the same name.
+# The names of the profile `memory`. The account of Flow that reads the knowledge base
+# (READ_ONLY_ACCOUNTS; Fidonis/papaia-kit#135).
 PROFILE_ENTRIES: tuple[dict, ...] = (
     {"name": "mcp-websearch", "kind": "audience", "owner": "papaia-websearch"},
     {"name": "mcp-websearch", "kind": "client", "owner": "papaia-websearch"},
     {"name": "papaia-memory", "kind": "audience", "owner": "papaia-memory"},
     {"name": "papaia-memory", "kind": "client", "owner": "papaia-memory"},
     {"name": "memory-editor", "kind": "role", "owner": "papaia-memory"},
+    {"name": "svc-flow-knowledge", "kind": "service-account", "owner": "papaia-flow"},
 )
 # The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
 # (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
@@ -1973,7 +1985,7 @@ def _account_spec(
     account: Account, audiences: list[str], scope_of: Callable[[str], str]
 ) -> ClientSpec:
     default_scopes = set(ACCOUNT_DEFAULT_SCOPES)
-    if PAPERLESS_AUDIENCE in audiences:
+    if ACCOUNT_NAME_AUDIENCES & set(audiences):
         default_scopes.add(ACCOUNT_NAME_SCOPE)
     return ClientSpec(
         account.id,
@@ -2128,10 +2140,12 @@ def _client_policies(
     origins: tuple[str, ...],
     chat_clients: tuple[str, ...] = (),
     members: bool = False,
+    readers: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     """The client policies and profiles the identity provider enforces (security 1.4,
     1.5, 1.9). A `client-scopes` condition may only name a scope that exists, so every
-    policy here names planned exchange scopes only."""
+    policy here names planned exchange scopes only. `readers` are the audiences whose
+    account of READ_ONLY_ACCOUNTS is planned with them."""
     policies: dict[str, dict] = {}
     scope_of = {audience: scope for scope, audience in exchange_scopes.items()}
 
@@ -2173,6 +2187,9 @@ def _client_policies(
         if audience == MEMBERS_AUDIENCE and members:
             refused.append(_attribute_condition(MEMBERS_ATTRIBUTE, "true", negative=True))
             purpose += ", except the accounts confirmed to list their module's persons"
+        if audience in readers:
+            refused.append(_attribute_condition(READ_ONLY_ATTRIBUTE, "true", negative=True))
+            purpose += f", except {READ_ONLY_ACCOUNTS[audience]}, which reads it"
         policies[name] = _policy(
             name,
             purpose,
@@ -2561,6 +2578,7 @@ def build_plan(
     # Service accounts: one client each, with the scopes of its installed audiences only.
     # It obtains an audience with client_credentials and scope=aud-<a>; no exchange.
     members: dict[str, Account] = {}
+    readers: dict[str, str] = {}  # audience of READ_ONLY_ACCOUNTS -> the account holding it
     for account in accounts:
         if account.id in clients:
             raise RealmSyncError(f"service account {account.id} is declared twice")
@@ -2583,6 +2601,14 @@ def build_plan(
                         "needs the operator's confirmation "
                         f"('papaia-ctl addon members allow {account.module}')"
                     )
+            elif (
+                account.id == READ_ONLY_ACCOUNTS.get(audience)
+                and account.effects == ("read",)
+                and audience not in held_audiences
+            ):
+                readers[audience] = account.id
+                active.append(audience)
+                exchange_scopes[register.exchange_scope(audience)] = audience
             elif "service" not in identities.get(audience, set()):
                 if audience in held_audiences:
                     notes.append(
@@ -2590,8 +2616,13 @@ def build_plan(
                         "while its add-on differs from its confirmed names"
                     )
                     continue
+                only = (
+                    f"; {account.id} may hold it with effects [read] only"
+                    if account.id == READ_ONLY_ACCOUNTS.get(audience)
+                    else ""
+                )
                 raise RealmSyncError(
-                    f"service account {account.id}: audience {audience} accepts persons only"
+                    f"service account {account.id}: audience {audience} accepts persons only{only}"
                 )
             else:
                 active.append(audience)
@@ -2600,6 +2631,10 @@ def build_plan(
         if MEMBERS_AUDIENCE in account.audiences:
             clients[account.id].record[MEMBERS_ATTRIBUTE] = (
                 "true" if account.id in members else "false"
+            )
+        if account.id in READ_ONLY_ACCOUNTS.values():
+            clients[account.id].record[READ_ONLY_ATTRIBUTE] = (
+                "true" if account.id in readers.values() else "false"
             )
 
     roles = {name: "papaia" for name in PLATFORM_ROLES}
@@ -2651,7 +2686,7 @@ def build_plan(
     relay_chats = chat_clients if chat_relay.RELAY in clients else ()
     policies, profiles = _client_policies(
         clients, exchange_scopes, person_audiences, origins or CHAIN_ORIGINS, relay_chats,
-        members=bool(members),
+        members=bool(members), readers=frozenset(readers),
     )
     never = register.exchange_clients() - {CHAIN_HOLDER}
     return Plan(

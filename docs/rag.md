@@ -374,6 +374,34 @@ the realm sync sets that exchange right itself: the platform pairing
 manager's client (`lib/rag_manager_access.py`). Without it Keycloak refuses the exchange and
 those pages report that the manager could not sign in at the search server.
 
+## Workflows that read the knowledge base
+
+A workflow that starts without a person, for example on a changed document, reads the
+knowledge base as Flow's service account `svc-flow-knowledge`. It is the one account that
+may hold the audience `mcp-qdrant`, for reads only (Fidonis/papaia#1000;
+[architecture.md](architecture.md#declared-service-accounts)). The realm sync creates it
+once the installed Flow release declares it, and lists it with the effect `read` in the
+client effects of the search server.
+
+Two steps stay with the administrator:
+
+1. **Pair Flow with the search server**, as for workflows that act as a person:
+   `papaia-ctl pairing approve --client=flow-engine --audience=mcp-qdrant --effects=r`.
+   Flow asks for a token of this audience only while the pairing stands.
+2. **Grant the account read access per collection.** The account holds no role, so the grant
+   names the account itself: `user:<user id>`, with access `r`. The user id is shown by
+   `papaia-ctl service-account list`. In papaia-manager, add a holder of the type *person*
+   with that id to the access rights of the collection; through the tools, a collection
+   administrator calls `grant_access` with `role: user:<user id>`. The name
+   `service-account-svc-flow-knowledge` as a holder is read as a role and grants nothing.
+
+The grant names the id, not the name: after the account was removed and created again, for
+example by uninstalling and installing Flow, grant it again. On a collection filtered by
+identity, the account sees only the documents whose persons name
+`service-account-svc-flow-knowledge`. A caller that names no route class gets the default
+of the search server (`internal`), so a collection above that class is refused to the
+account.
+
 ## Web search beside the RAG system
 
 Web search gives the chat a search and a scraper (`FirecrawlMCP`, profile `librechat-websearch`),
