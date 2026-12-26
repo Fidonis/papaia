@@ -91,9 +91,9 @@ taken:
 `papaia-audit` refuses such a row with `422` `audit.source_seq_conflict`. Nothing is
 quarantined and nothing is removed: the rows wait in the outbox of the source. `doctor siem`
 fails and names the source and the refused number until an event of the source is stored
-again, or until 7 days after its last attempt. When the same number is refused again after
-such an event, two senders write under one name, and it stays named for as long as the held
-one keeps trying. Rows the source sends again that are already stored are still
+again, or until 7 days after its last attempt. A number that is refused again after such an
+event (two senders write under one name) stays named until 7 days after its last attempt,
+also while the source goes on. Rows the source sends again that are already stored are still
 acknowledged.
 
 To store the waiting rows:
@@ -111,8 +111,8 @@ operation `audit_source.continue`, `object_ref` `audit_source` `<source>@<source
 without the reason). The source delivers at its next attempt. `seq` and the hash chain
 continue, and the earlier events stay as they are; `(source, seq)` names an event, while
 `source_seq` can repeat after a continuation. The command takes only the number
-`doctor siem` names at that moment: with any other number, with a refusal the source has
-moved on from and with one older than 7 days it fails and changes nothing.
+`doctor siem` names at that moment: with any other number, also one of a refusal that is no
+longer reported, it fails and changes nothing.
 
 Every refusal also stays in `audit.source_refusal`: one row per source, numbering and
 number, with the first and the last attempt and the time the source went on or was
@@ -644,8 +644,8 @@ role can never remove a younger, locked or undelivered event. The last removed e
 kept as the source's anchor (`audit.anchor`); a source whose events were all removed
 continues its chain from there, and a repeated delivery of a removed event is acknowledged
 with its old `seq`. A removed event cannot be compared any more: a row with a number of the
-numbering in force at or below the anchor counts as its repeat only when its `time` lies more than 6 months before
-the removal (retention never removes a younger event), otherwise it is refused like every
+numbering in force at or below the anchor counts as its repeat only when its `time` lies more
+than 6 months before the removal (retention never removes a younger event), otherwise it is refused like every
 taken number.
 
 Each run writes one `retention_run` event per source that has an anchor or was held back
@@ -773,7 +773,7 @@ level of the volume of `papaia-audit-db` (mounted read-only into the service, on
 | volume of `papaia-audit-db` 80 % full or more | `warn` |
 | volume 95 % full or more | `fail` and one warning mail |
 | a chain that does not verify (at the last hourly verification) | `fail` |
-| a source refused for a taken number (`audit.source_seq_conflict`) that it has not moved on from, up to 7 days after its last attempt | `fail` in `doctor siem`, no mail ([`audit continue`](#a-source-that-started-over-audit-continue)) |
+| a source refused for a taken number (`audit.source_seq_conflict`), up to 7 days after its last attempt | `fail` in `doctor siem`, no mail ([`audit continue`](#a-source-that-started-over-audit-continue)) |
 | no hourly verification yet, or the last one older than 2 h | `warn` |
 | `PAPAIA_OPERATIONS_MAIL` set without an active mail relay | `warn` |
 
