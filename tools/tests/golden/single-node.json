@@ -18,7 +18,7 @@
     "tree": {
       ".env": "5317324bc8c58d0d3186de688af3b71ef46f4a18e416affa3c6ae2a478ef7c3d",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
-      "ai/knowledge-map/.env": "d9fc107f9595a190bc2aa70df35aee9378a47413b3498ca941df61d03f92345f",
+      "ai/knowledge-map/.env": "cc56e05b6b4c060f099e1cda00e665eff36badd9a3237fbff4e606254fb11dbc",
       "ai/librechat/.env": "02b9d8fb85052869ca22ae6ebb1116fe9f2213ad53159df4070e9a9d9f2a5ed1",
       "ai/librechat/librechat.yaml": "02b1eb0f0e6ae8473bb62525a4996ab569a396f175f7b11d2bbd26926559562c",
       "ai/litellm/.env": "56825c72493be226cb144d299d587c4ba2cc2175a721134e3899445e8aaa163a",
@@ -113,7 +113,7 @@
     "tree": {
       ".env": "0907674fa7559da2bb8e8b437d7cd99cf09c865b0b220b8953d812e215fdd0ae",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
-      "ai/knowledge-map/.env": "d9fc107f9595a190bc2aa70df35aee9378a47413b3498ca941df61d03f92345f",
+      "ai/knowledge-map/.env": "cc56e05b6b4c060f099e1cda00e665eff36badd9a3237fbff4e606254fb11dbc",
       "ai/librechat/.env": "02b9d8fb85052869ca22ae6ebb1116fe9f2213ad53159df4070e9a9d9f2a5ed1",
       "ai/librechat/librechat.yaml": "02b1eb0f0e6ae8473bb62525a4996ab569a396f175f7b11d2bbd26926559562c",
       "ai/litellm/.env": "56825c72493be226cb144d299d587c4ba2cc2175a721134e3899445e8aaa163a",
@@ -207,7 +207,7 @@
     "tree": {
       ".env": "48b8a5316c08445823e56f260154845a3053296c61df58eefec258b3c796a2ca",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
-      "ai/knowledge-map/.env": "d9fc107f9595a190bc2aa70df35aee9378a47413b3498ca941df61d03f92345f",
+      "ai/knowledge-map/.env": "cc56e05b6b4c060f099e1cda00e665eff36badd9a3237fbff4e606254fb11dbc",
       "ai/librechat/.env": "a6705474a1bf248ac89a443a1f423b2ea651427d5b97c68c3890ced7fcaed985",
       "ai/librechat/librechat.yaml": "02b1eb0f0e6ae8473bb62525a4996ab569a396f175f7b11d2bbd26926559562c",
       "ai/litellm/.env": "86876d7a06a70e93fc9996f90e0b454287cd91842e0ff4e4e41bf19651aa6c5a",
@@ -303,7 +303,7 @@
     "tree": {
       ".env": "79da93b91be1ff5d1acb78760e981068fd994a66a52efffbfea7bb070c96d4fc",
       "ai/jinaai/.env": "5e82ae043e0ed46cb6fa75332f82898a2add44edc309a935cfa7ff71d7afdfc3",
-      "ai/knowledge-map/.env": "d9fc107f9595a190bc2aa70df35aee9378a47413b3498ca941df61d03f92345f",
+      "ai/knowledge-map/.env": "cc56e05b6b4c060f099e1cda00e665eff36badd9a3237fbff4e606254fb11dbc",
       "ai/librechat/.env": "968f52db559dddec40212edf8eafe1c681fd5c1da62797d0a2d5091b052f7231",
       "ai/librechat/librechat.yaml": "48f96be2ebc8a9b3a1b2421098a94ef9b74a62e89a980263bf5003aa66acd603",
       "ai/litellm/.env": "a0629575c589693db0e1c03c1a3193d427e25e2898a7d35d179b898accff3bdd",
