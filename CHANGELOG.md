@@ -14,6 +14,18 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The knowledge map records no question texts by default.** `KM_LEARNING_MODE` now defaults
+  to `off` instead of `aggregate`, because masking does not catch names. Where the variable is
+  set neither in `ai/knowledge-map/.env` nor in the root `.env`, the update changes the mode.
+  Counts, abstention rates, the feedback of `report_outcome` and the suggestions that need no
+  text (source of truth, declarations for undeclared servers) keep working. No new question
+  texts reach the other suggestions (example questions, delimitations, gold questions) or the
+  list of unanswered questions on the management page. New records keep the full time stamp
+  instead of the day and remain personal data. Texts recorded before stay, and are still
+  shown, until `KM_TELEMETRY_RETENTION_DAYS` (30) ends; delete them at once as described in
+  `docs/knowledge-map.md` ("Refinement and telemetry"). Backups taken before still hold them.
+  To record texts again, set `KM_LEARNING_MODE=aggregate` and run `papaia-ctl start`; names in
+  questions can then be stored.
 - **The workplace no longer offers `papaia-structured`.** As shipped it is the same model as
   `papaia-chat`, so persons had one model twice in the model choice. What persons chose before
   stays stored. From papaia-work 0.6.0 on such a choice counts as none, and the conversation
@@ -299,6 +311,12 @@ based on merged pull requests; this file mirrors the published releases.
 - **Declared list items an override of the knowledge map leaves out are reported.** A low
   finding per entry names them; `accepted_omissions` in `overrides.yaml` accepts the state
   until the declaration changes ([#1008](https://github.com/Fidonis/papaia/issues/1008)).
+- **Another model behind an alias can be noticed.** Every entry of `platform/model-names.json`
+  carries `target`, a digest of what answers behind the alias: provider, model, address and order
+  of its deployments and fallbacks, without keys and URL user parts. It changes with the model or
+  the endpoint and stays through restarts and renders. It is keyed with a new key of the
+  installation (`security/model-names-hmac.key`, part of the backup). An alias whose requests can
+  reach a model the model list does not hold is left out of the file, and persons read the alias.
 
 ### Changed
 

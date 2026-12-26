@@ -49,25 +49,50 @@ to `$PAPAIA_CONFIG_DIR/platform/model-names.json`:
 
 ```json
 {"format": "papaia.model-names/1",
- "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false}}}
+ "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false,
+                            "target": "<64 hex digits>"}}}
 ```
 
 `models` is what the deployments of the alias call, and those of the models its requests can
 fall back to (`fallbacks`, `model_group_alias`), without LiteLLM's provider prefix. With
-several names, which model answers is not known in advance, and persons read the alias. An
-alias that can reach a deployment whose `model` is an `os.environ/` reference, a URL or an ARN
-is left out, and persons read the alias. `vision` is true when every one of these deployments
-declares `model_info.supports_vision: true`. The file holds no address and no key. A module
-key cannot ask the gateway for this (its information routes also return the addresses of the
-model servers), and a field in the platform catalog would make readers of an older kit refuse
-it.
+several names, which model answers is not known in advance, and persons read the alias. Where
+one of these deployments calls a URL or an ARN, `models` is empty and persons read the alias.
+`vision` is true when every one of these deployments declares
+`model_info.supports_vision: true`. The file holds no address and no key. A module key cannot
+ask the gateway for this (its information routes also return the addresses of the model
+servers), and a field in the platform catalog would make readers of an older kit refuse it.
+
+An alias is missing from the file, and persons read the alias, where the configuration does
+not say what answers: its requests can reach a model that `model_list` does not hold (one of
+LiteLLM's database, or one a wildcard entry serves), or a deployment without a model, with
+a wildcard as its model, or with a model or address taken from the environment
+(`os.environ/`).
+
+`target` is a digest of what answers behind the alias, for a module that has to notice
+another model or endpoint, for example to repeat a test it passed against a model. Compare it
+for equality only. It is made of `custom_llm_provider`, `model`, `api_base` and `order` of the
+deployments above, those of the alias itself told apart from the ones it falls back to. Keys,
+all further parameters, and the user info, query and fragment of a URL stay out. It changes
+when one of these values changes, and stays through restarts, renders and a reordered model
+list. It is an HMAC-SHA256 under a key of the installation
+(`$PAPAIA_CONFIG_DIR/security/model-names-hmac.key`, mode 0600), because the address of a
+model server is easy to guess and a plain hash would confirm a guess. The key belongs to the
+configuration directory and so to its backup. With a new key every digest changes, and the
+digests of two installations cannot be compared.
+
+A key file that cannot be used (damaged, unreadable) stops neither a render nor a start: the
+names are written without `target`, so that what answers is not known to a module, and the
+render warns with the path. The file is not replaced. Restore it from the backup, which
+brings the former digests back, or delete it for a new key.
 
 From papaia-work 0.6.0 on the workplace shows these names (`WORK_MODEL_NAMES_FILE`), notices
 that another embedding model stands behind `papaia-embed`, and knows which models see
-pictures. The file follows the rendered configuration: what the Admin UI or a running gateway
-changes is not in it, and a change between two models the file leaves out, or under one name,
-is not noticed. Requests, settings and the audit go on naming the alias. Every change of the
-file is one `catalog.model_names_write` row of the audit.
+pictures. It compares the names and not `target`: a change between two models the file leaves
+out, or lists with an empty `models`, it does not notice. The file follows the rendered
+configuration. What the Admin UI or a running gateway changes is not in it, and neither is a
+model server that answers with another model under the same name, such as a LocalAI model
+whose description points to other weights. Requests, settings and the audit go on naming the
+alias. Every change of the file is one `catalog.model_names_write` row of the audit.
 
 ## Default model
 
@@ -639,9 +664,14 @@ routes it, so a refused request reaches no model and leaves no content in the ga
 - **Routing fields.** A request goes where the configuration routes its model name; the
   caller does not choose. A body that names `fallbacks`, `context_window_fallbacks`,
   `content_policy_fallbacks`, `context_window_fallback_dict`, `silent_model`,
-  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider` or
-  `specific_deployment` is refused, whatever the value. Router settings stored with a key
-  or team are not part of the body and refuse nothing.
+  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider`,
+  `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name`, `region_name`,
+  `watsonx_region_name`, `watsonx_region`, `azure`, `use_litellm_proxy`, `text_completion`, `prompt_id`,
+  `litellm_credential_name`, `backend`, `extra_headers`, `organization`, `api_key`, `headers` or
+  `provider_specific_header` is refused, whatever the value. Names are compared without case,
+  `model` has to be spelled exactly so, and `extra_body` has to be an object that names neither a
+  model nor one of these fields. The query string names neither `model` nor one of these fields.
+  Router settings stored with a key or team are not part of the body and refuse nothing.
 - **Refusals**, before any backend call:
 
   | Case | Status | Code |
@@ -650,7 +680,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   | header above the module's declared class for the alias | 403 | `class_exceeded` |
   | header empty, a list, too long, not ASCII, with control characters or off the scale | 400 | `invalid_data_class` |
   | route file missing, unreadable or malformed; model name not in it | 503 | `route_class_unknown` |
-  | the body names a routing field (below) | 400 | `routing_field_refused` |
+  | the body or the query names a routing field (below) | 400 | `routing_field_refused` |
 
   While the platform halt is active, `503 platform_halt` comes first and the class is not
   judged. A request at or below both classes passes unchanged.

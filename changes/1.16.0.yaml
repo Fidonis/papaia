@@ -113,6 +113,20 @@ entries:
       --delete-roles stops before anything changes where the roles cannot be listed.
       The first realm sync after a restore reports where the
       add-on names in the realm and in the records of the core differ, and deletes nothing.
+  - id: core.model-alias-digest
+    kind: info
+    title: The file of model names carries a digest per alias
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      platform/model-names.json now holds, per alias, a digest of what answers behind it, so
+      that a module can notice another model or endpoint under the same alias. The first
+      render makes its key, $PAPAIA_CONFIG_DIR/security/model-names-hmac.key, which the
+      backup of the configuration directory carries; with another key every digest changes.
+      A key file that cannot be used stops no start: the digests are then left out, and the
+      render names the file in a warning.
+      Where the requests of an alias can reach a model the model list of the gateway does
+      not hold, the alias is left out of the file and persons read the alias.
   - id: core.person-knowledge-base
     kind: info
     title: Information and erasure requests cover the person's own documents
@@ -386,6 +400,18 @@ entries:
       binds the passed test sets of a language model step to the route of its alias, features
       included, so releases with a step on papaia-chat report a changed model route after the
       upgrade and need their test sets run again.
+  - id: core.gateway-request-fields
+    kind: info
+    title: The model gateway refuses further request fields of virtual keys
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      A request of a virtual key gets 400 routing_field_refused where its body or its query
+      string names something the configuration of the model decides, among them a model, a
+      deployment, an endpoint, a credential or HTTP headers of the caller's own. A client that
+      sends api_key, headers or organization in the body, or model in the query, has to leave
+      them out. docs/model-gateway.md lists the fields.
+
   - id: core.addon-late-network-join
     kind: info
     title: An add-on that started first is connected to the network it joins
@@ -395,3 +421,21 @@ entries:
       `restore` now recreate the affected service once both run, and `papaia-ctl doctor
       addon_compat` names an add-on that is still outside such a network. Nothing has to be
       done.
+  - id: core.knowledge-map-learning-off
+    kind: info
+    title: The knowledge map records no question texts by default
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      KM_LEARNING_MODE now defaults to off instead of aggregate, because the masking of need
+      texts does not cover names. An installation that set it neither in
+      ai/knowledge-map/.env nor in the root .env changes with the update. Counts, abstention
+      rates, report_outcome feedback and the suggestions that need no text (source of truth,
+      declarations for undeclared servers) keep working; no new question texts reach the
+      other suggestions (example questions, delimitations, gold questions) or the list of
+      unanswered questions. New records keep the full time stamp instead of the day and
+      remain personal data. Texts already recorded stay, and are still shown, until
+      KM_TELEMETRY_RETENTION_DAYS (30) ends; to delete them at once see docs/knowledge-map.md,
+      "Refinement and telemetry" (backups taken before still hold them). To record texts
+      again set KM_LEARNING_MODE=aggregate in ai/knowledge-map/.env and run
+      `papaia-ctl start`; names can then be stored.
