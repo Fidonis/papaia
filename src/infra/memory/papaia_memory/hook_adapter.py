@@ -24,7 +24,7 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 HOOKS_FILE = Path(__file__).with_name("papaia_hooks.py")
-# Failover targets of the model gateway, rendered next to the keys; optional.
+# Failover targets of the model gateway, rendered next to the keys.
 FAILOVER_FILE = "failover.json"
 FAILOVER_FORMAT = "papaia.model-failover/1"
 # The key a module's second call is made with: `again-<name of the module's key file>`.
@@ -138,8 +138,9 @@ class Answer(Box):
         return unbox(self) == self._document
 
     def body(self) -> bytes:
-        """The answer as JSON."""
-        if self.unchanged():
+        """The answer as JSON. These three are called on the class: every field of the
+        answer is an attribute of the object and would hide a method of the same name."""
+        if Answer.unchanged(self):
             return self._raw
         document = unbox(self)
         if self._renamed:
@@ -148,9 +149,9 @@ class Answer(Box):
 
     def event(self) -> bytes:
         """The piece as an event of a stream."""
-        if self.unchanged():
+        if Answer.unchanged(self):
             return self._raw
-        return self._prefix + b"data: " + self.body() + b"\n\n"
+        return self._prefix + b"data: " + Answer.body(self) + b"\n\n"
 
 
 def dumps(document) -> bytes:
@@ -251,12 +252,11 @@ class Router:
 
     @property
     def fallbacks(self) -> list:
-        """The failover targets of the gateway. Without the file there are none; a file
-        that cannot be read gives what the hook cannot follow either: no memory."""
+        """The failover targets of the gateway. The file is always there, with an empty
+        list without any; a missing or unreadable one gives what the hook cannot follow:
+        no memory."""
         try:
             raw = (self._folder / FAILOVER_FILE).read_bytes()
-        except FileNotFoundError:
-            return []
         except OSError:
             return [None]
         try:

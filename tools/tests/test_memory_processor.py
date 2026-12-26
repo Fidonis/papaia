@@ -162,12 +162,18 @@ def documents(raw: bytes) -> list:
     return [json.loads(line[6:]) for line in lines[:-1]]
 
 
+def no_failover(folder: Path) -> None:
+    (folder / "failover.json").write_text(
+        '{"format": "papaia.model-failover/1", "fallbacks": []}')
+
+
 class Standin(adapter.Router):
     """The router of the processor, with the stand-in of a case where it would call."""
 
     def __init__(self, hook, fake):
         super().__init__("http://unused", hook._key_file, {})
         self.fake = fake
+        no_failover(Path(hook._key_file).parent)
 
     async def _ask(self, call, body):
         found = await self.fake(**body)
@@ -325,6 +331,22 @@ def test_the_hook_is_shown_the_body_the_caller_sent(memory):
     body = chat_body(metadata={"tags": ["a"]}, extra_body={"top_k": 3}, temperature=0.5)
     out = asyncio.run(exchange_of(memory).request(chat_headers(), body))
     assert seen == [json.loads(body)] and b"[MEMORY]" in out
+
+
+@pytest.mark.parametrize("path", [
+    "/v1/chat/completions", "/chat/completions", "/v1/chat/completions?api-version=1&x=%20",
+])
+def test_the_hook_is_shown_the_address_of_the_request(memory, path):
+    seen = []
+    given = memory.async_pre_call_hook
+
+    async def look(user, cache, data, call_type):
+        seen.append(data["proxy_server_request"]["url"])
+        return await given(user, cache, data, call_type)
+
+    memory.async_pre_call_hook = look
+    out = asyncio.run(exchange_of(memory).request(chat_headers(), chat_body(), path))
+    assert seen == [path] and b"[MEMORY]" in out
 
 
 @pytest.mark.parametrize("field", ["api_base", "fallbacks"])
@@ -577,6 +599,7 @@ class Model(http.server.BaseHTTPRequestHandler):
 def routed(guarded, tmp_path):
     """`guarded` with the router of the processor and a model gateway behind it."""
     pytest.importorskip("httpx")
+    no_failover(tmp_path)
     handler = type("Handler", (Model,), {"answers": [], "seen": []})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -683,7 +706,7 @@ def test_a_second_stream_that_is_no_answer_makes_no_call(routed, second):
 
 
 @pytest.mark.parametrize(("content", "expected"), [
-    (None, "professional_secret"),
+    (None, None),
     ('{"format": "papaia.model-failover/1", "fallbacks": [{"local": ["cloud"]}]}', "internal"),
     ('{"format": "papaia.model-failover/1", "fallbacks": []}', "professional_secret"),
     ('{"format": "x", "fallbacks": []}', None), ('{"fallbacks": []}', None),
@@ -718,3 +741,42 @@ def test_a_copy_of_the_messages_is_not_a_change(changing):
     changing._ask = ask
     body = json.dumps({"model": "cloud", "messages": copy.deepcopy(history)}).encode()
     assert asyncio.run(gateway.request(chat_headers(), body)) == body
+
+
+@pytest.mark.parametrize("key", ["body", "event", "unchanged"])
+def test_a_field_of_the_answer_named_like_a_method_passes(guarded, key):
+    message = {"role": "assistant", "content": "![x](http://example.test/a)"}
+    whole = {"id": "a", key: "x", "choices": [{"index": 0, "finish_reason": "stop",
+                                              "message": message}]}
+    stream = {"id": "a", key: "x", "choices": [{"index": 0, "finish_reason": "stop",
+                                               "delta": message}]}
+
+    async def answered(raw, kind):
+        data = cases.request(tools=[cases.tool("web_search")])
+        body = {k: v for k, v in data.items() if k not in LITELLM}
+        gateway = Gateway(guarded, hooks_of(guarded))
+        await gateway.request(sent_headers(data), json.dumps(body).encode())
+        out = await gateway.response(raw, kind)
+        await gateway.exchange.close()
+        return out
+
+    for raw, kind in ((json.dumps(whole).encode(), "application/json"),
+                      (events(stream), "text/event-stream")):
+        assert b"! [x]" in asyncio.run(answered(raw, kind))
+
+
+def test_an_escaped_header_name_in_the_body_goes_no_further(memory):
+    async def nothing(token, route_class):
+        return ""
+
+    memory._ask = nothing
+    raw = (b'{"model":"local","messages":[{"role":"user","content":"Hi"}],'
+           b'"x\\u002dpapaia-person-token":"a.b.c"}')
+
+    async def sent():
+        gateway = Gateway(memory, hooks_of(memory))
+        out = await gateway.request(sent_headers(cases.request()), raw)
+        await gateway.exchange.close()
+        return json.loads(out)
+
+    assert set(asyncio.run(sent())) == {"model", "messages"}

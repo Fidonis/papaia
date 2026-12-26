@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 
 from papaia_memory.hook_adapter import CALL, DONE, MAX_ANSWER, Answer, Events, dumps, read_event
@@ -24,6 +25,8 @@ CHAT_PATHS = ("/v1/chat/completions", "/chat/completions")
 # The largest request the memory reads; a larger one passes without it. The authorization
 # of the gateway refuses above 32 MiB.
 MAX_REQUEST = 48 * 1024 * 1024
+# A JSON escape of an ASCII character, which can spell the name of a header without it.
+_ASCII_ESCAPE = re.compile(rb"\\u00[2-7]")
 # The largest piece of a body sent back at once.
 PIECE = 64 * 1024
 
@@ -119,7 +122,9 @@ class Exchange:
             return {}, raw
         # The hook takes headers of the memory out of the body too, wherever a client put
         # them; only then is it worth remembering what the body was.
-        before = json.loads(raw) if b"x-papaia-" in raw.lower() else None
+        low = raw.lower()
+        named = b"x-papaia-" in low or _ASCII_ESCAPE.search(low)
+        before = json.loads(raw) if named else None
         headers = {name: value for name, value in self._request_headers.items()
                    if not name.startswith(":")}
         call = {name: headers.get(header) for name, header in (
@@ -130,7 +135,8 @@ class Exchange:
         if token and proof:
             call["module"] = self._hook._module(proof, token)
         data = {**request,
-                "proxy_server_request": {"headers": headers, "body": request},
+                "proxy_server_request": {"url": self._request_headers.get(":path", ""),
+                                         "headers": headers, "body": request},
                 "metadata": {CALL: call}}
         messages = request.get("messages")
         data = await self._hook.async_pre_call_hook(None, None, data, "acompletion")
@@ -209,7 +215,7 @@ class Exchange:
             answer = await self._hook.async_post_call_success_hook(data, None, answer)
             if call.get("failed"):
                 self._no_calls(answer)
-            body = answer.body()
+            body = Answer.body(answer)
         except Exception as error:
             raise Abort(f"answer not judged ({type(error).__name__})") from error
         self._data = None
@@ -263,7 +269,7 @@ class Exchange:
                 # The hook ends an unreadable answer with a piece of its own, without the
                 # calls. That is not the whole answer, so nothing ends it here.
                 if unread is None:
-                    await self._body("response", piece.event(), False)
+                    await self._body("response", Answer.event(piece), False)
             if unread is not None:
                 raise unread
             if done:

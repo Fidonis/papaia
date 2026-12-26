@@ -6,7 +6,7 @@
     PAPAIA_MODEL_GATEWAY_URL   the model gateway, for the second call of a held answer
 
 Read like the hook in LiteLLM: /run/papaia-memory (gateway-key, chat-key, work-key,
-tools.json, again-chat-key, again-work-key, optionally failover.json) and
+tools.json, again-chat-key, again-work-key, failover.json) and
 /app/model-routes.json.
 
 The one rule of this file: a stream is closed cleanly only after the whole answer has been
