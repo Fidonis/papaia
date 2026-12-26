@@ -518,12 +518,12 @@ def _item_name(item: object) -> str:
 
 
 def _omitted_items(declared: dict, override: dict, merged: dict) -> tuple[dict[str, list], str]:
-    """The declared list items `override` leaves out, by field, and the fingerprint of the
-    declared lists that have such an item. The fingerprint changes when the declaration of one
-    of these lists does, not with the operator's own items."""
+    """The declared list items `override` leaves out, by field, and their fingerprint: one
+    digest per declared list that has such an item. A digest changes with the declaration of
+    its list, not with the operator's own items."""
     left_out: dict[str, list] = {}
-    incomplete: dict[str, list[str]] = {}
-    for field in override:
+    digests: list[str] = []
+    for field in sorted(override, key=str):
         items = declared.get(field)
         if field in _UNREPORTED_OVERRIDE_FIELDS or not isinstance(items, list):
             continue
@@ -532,9 +532,19 @@ def _omitted_items(declared: dict, override: dict, merged: dict) -> tuple[dict[s
         missing = [item for item in items if _item_name(item) not in kept_names]
         if missing:
             left_out[field] = missing
-            incomplete[field] = sorted(_item_name(item) for item in items)
-    canonical = json.dumps(incomplete, sort_keys=True, ensure_ascii=False)
-    return left_out, "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+            names = sorted(_item_name(item) for item in items)
+            canonical = json.dumps([field, names], ensure_ascii=False)
+            digests.append(hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16])
+    return left_out, "sha256:" + "+".join(digests)
+
+
+def _accepts(accepted: object, fingerprint: str) -> bool:
+    """Whether the accepted value covers every list of `fingerprint`: completing one of the
+    accepted lists must not bring the others back."""
+    def digests(value: str) -> set[str]:
+        return set(value.removeprefix("sha256:").split("+"))
+
+    return isinstance(accepted, str) and digests(fingerprint) <= digests(accepted)
 
 
 def _check_key_tools(knowledge: dict, exposes_path: Path, where: str) -> None:
@@ -788,7 +798,7 @@ def collect_sources(
             declared = entries[source_id]
             if omissions is not None and not _is_inventoried(declared):
                 left_out, fingerprint = _omitted_items(declared, override, merged)
-                if left_out and accepted.get(source_id) != fingerprint:
+                if left_out and not _accepts(accepted.get(source_id), fingerprint):
                     omissions.append(
                         {"id": source_id, "fields": left_out, "fingerprint": fingerprint}
                     )
@@ -2287,8 +2297,9 @@ def server_facts(
 
 
 def _env_value(env: dict[str, str], key: str) -> str:
-    """A value as Compose reads it: a comment behind it, or in its place, is none of it."""
-    value = env.get(key, "")
+    """A value as Compose reads it: `export` may stand before the key, and a comment behind
+    the value, or in its place, is none of it."""
+    value = env.get(key, env.get(f"export {key}", ""))
     if value.startswith("#"):
         return ""
     return value.split(" #", 1)[0].strip().strip("'\"")
@@ -2307,7 +2318,7 @@ def telemetry_retention(config_dir: Path) -> dict:
     # The root `.env` wins over the module's, as in the Compose call.
     explicit = _env_value(root, RETENTION_VAR) or _env_value(module, RETENTION_VAR)
     if explicit:
-        days = int(explicit) if explicit.isdigit() else None
+        days = int(explicit) if explicit.isdecimal() else None
         return {"retention_days": days, "source": "explicit"}
     if secrecy == "true":
         return {"retention_days": 0, "source": "professional_secrecy"}

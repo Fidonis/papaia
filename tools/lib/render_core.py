@@ -946,27 +946,31 @@ def render_memory_journal(config_dir: Path) -> None:
     common.atomic_write(override_path, _dump_override(override))
 
 
-# Under professional secrecy the map server records no routing telemetry by default
-# (lib/knowledge_map.telemetry_retention). Compose has no way to derive the 0 from the
-# setting, so the override carries it; without one the compose file's default applies.
+# How long the map server keeps routing telemetry is resolved by
+# lib/knowledge_map.telemetry_retention: 0 by default under professional secrecy, which
+# Compose cannot derive from the setting. Where the result is not the compose file's own
+# default, an override carries it. It wins over the compose file, so it only sets a default:
+# a value of the shell or the root `.env` still counts, and the module's `.env`, which an
+# override does not read, is taken into that default.
 KNOWLEDGE_MAP_TELEMETRY_OVERRIDE = "overrides/docker-compose.knowledge-map-telemetry.override.yml"
 KNOWLEDGE_MAP_SERVICE = "knowledge-map-mcp"
 
 
 def render_knowledge_map_telemetry(config_dir: Path) -> None:
-    """Write the override that switches the map's telemetry off while the `knowledge-map`
-    profile is on and professional secrecy decides; remove it otherwise."""
+    """Write the override of the map's retention while the `knowledge-map` profile is on
+    and the retention is not the compose file's default; remove it otherwise."""
     override_path = config_dir / KNOWLEDGE_MAP_TELEMETRY_OVERRIDE
-    retention = None
+    days = None
     if "knowledge-map" in _active_profiles(config_dir):
         try:
-            retention = knowledge_map.telemetry_retention(config_dir)
+            # None for a value that is no number: the map server refuses that one.
+            days = knowledge_map.telemetry_retention(config_dir)["retention_days"]
         except knowledge_map.KnowledgeMapError as exc:
             raise RenderError(str(exc)) from exc
-    if retention is None or retention["source"] != "professional_secrecy":
+    if days in (None, knowledge_map.DEFAULT_RETENTION_DAYS):
         override_path.unlink(missing_ok=True)
         return
-    environment = {knowledge_map.RETENTION_VAR: str(retention["retention_days"])}
+    environment = {knowledge_map.RETENTION_VAR: f"${{{knowledge_map.RETENTION_VAR}:-{days}}}"}
     override = {"services": {KNOWLEDGE_MAP_SERVICE: {"environment": environment}}}
     override_path.parent.mkdir(parents=True, exist_ok=True)
     common.atomic_write(override_path, _dump_override(override))

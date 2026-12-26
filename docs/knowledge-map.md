@@ -188,11 +188,14 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
         - { what: "customer contacts", instead: crm.main }
   ```
 
-  The finding returns once the declared items of a replaced list change.
-  Items are compared by what names them (a topic's `id`, the `what` of a "not
-  covered" note, the kind and target of a path), so an item edited in place is
-  not reported. `required_roles` is not reported, since narrowing it is what
-  such an override is for, and entries of the inventory are not checked.
+  The fingerprint holds one digest per list that lacks an item. The finding
+  returns once the declared items of one of these lists change, or the
+  override leaves items out of a further list; completing one of the lists
+  does not bring the others back. Items are compared by what names them (a
+  topic's `id`, the `what` of a "not covered" note, the kind and target of a
+  path), so an item edited in place is not reported. `required_roles` is not
+  reported, since narrowing it is what such an override is for, and entries of
+  the inventory are not checked.
 
   For the entries of RAG collections (`rag.<collection>`), an own entry in
   `sources.yaml` keeps its texts, while every render sets `access`,
@@ -474,7 +477,7 @@ Enforcement lives elsewhere:
 | Block | Content |
 |---|---|
 | `sources` | Per entry id (any kind): `owner` (a role, not a person), `classification` (`public` < `internal` < `confidential` < `strictly_confidential`), `personal_data` (`none`, `ordinary`, `special`, `criminal`, `unknown`), optional `data_subjects`, optional `ropa_ref` |
-| `models` | Per LiteLLM model name: `tier` (`local`, `eu_hosted`, `third_country_contracted`, `third_country`), optional `role`, optional `operator` (who runs the model: a company or a team, not a person; a record only, no check reads it) |
+| `models` | Per LiteLLM model name: `tier` (`local`, `eu_hosted`, `third_country_contracted`, `third_country`), optional `role`, optional `operator` (who runs the model: a company or a team, not a person; a record only, no check reads it, and `lints.yaml` repeats it next to `tier`) |
 | `policy` | `allowed_tiers` per classification, `personal_data_tiers` for special and criminal data, `broad_roles` (roles that mean "practically everyone", default `[user]`), `embedding_model` (default `nomic-embed-text`) |
 | `exceptions` | Accepted risk: `finding`, `subject`, `expires` (required), optional `reason`, `accepted_by_role` and `risk_ref` (a pointer into your risk register or wiki) |
 
@@ -562,7 +565,7 @@ implemented twice. Besides `generated_at`, `findings` and `warnings`,
 | `proposals` | `{<entry id>: <governance_proposal>}` of the declarations |
 | `policy` | the effective policy, defaults filled in |
 | `exceptable` | the finding codes an exception may name (renderer and manager codes) |
-| `agents` | per agent `{model: {provider, name} or null, tier, tier_declared, operator?, result, reached}`; `result` is `ok`, `attention` (a reached entry the tier does not allow, or a model without a declared tier) or `not_assessable` (no model, e.g. an Agent2Agent agent — never `ok`); `reached` lists `{entry, classification, personal_data, via, allowed}` with the effective values the checks used (`allowed` is null without a model) |
+| `agents` | per agent `{model: {provider, name} or null, tier, tier_declared, result, reached}`; `result` is `ok`, `attention` (a reached entry the tier does not allow, or a model without a declared tier) or `not_assessable` (no model, e.g. an Agent2Agent agent — never `ok`); `reached` lists `{entry, classification, personal_data, via, allowed}` with the effective values the checks used (`allowed` is null without a model) |
 | `servers` | per tool server of the chat, keyed by the id the manifests name it with (its catalog id, else its name in the chat), also without a finding: `{chat_servers, server_entries, credential, free_chat, entries}`. `credential` is `shared` (one credential for every caller), `person` (the person's token, own key or own OAuth sign-in) or `not_determined` (the render finds neither where it looks: headers named `Authorization` or containing `api-key`/`token`, `apiKey`, OAuth). `free_chat` says whether free chat offers the server; `entries` what it reaches, as for the findings. Two chat servers of one catalog entry share a record with the weaker facts. The map's own server is not listed, and the block is left out while the chat configuration cannot be read |
 | `telemetry` | `{retention_days, source}`: how long the map server keeps routing telemetry, and why (`explicit`, `professional_secrecy`, `default`; see [Refinement and telemetry](#refinement-and-telemetry)). `retention_days` is null where the set value is no number |
 

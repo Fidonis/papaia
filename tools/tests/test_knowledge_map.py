@@ -1878,7 +1878,9 @@ def test_the_operator_of_a_model_is_a_known_key(workspace):
     repo, _, config = workspace
     _agent_setup(config, "m", {})
     knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
-    assert _rendered_lints(config)["agents"]["agent.angebot"]["operator"] == "Acme"
+    # The row of the model's user in lints.yaml carries it next to the tier.
+    written = (config / knowledge_map.MAP_DIR / knowledge_map.LINTS_FILE).read_text("utf-8")
+    assert "operator: Acme" in written
 
 
 # ---- declared list items an override leaves out ----
@@ -1958,6 +1960,36 @@ def test_an_accepted_omission_returns_only_when_the_declaration_changes(workspac
     (again,) = found()
     assert again["params"]["left_out"] == {"example_queries": ["old", "new", "newer"]}
     assert again["params"]["fingerprint"] != first["params"]["fingerprint"]
+
+
+def test_completing_one_accepted_list_does_not_bring_back_the_others(workspace):
+    repo, addon, config = workspace
+    layer = _addon_layer(repo, addon)
+
+    def found() -> list[dict]:
+        return [
+            f for f in _render_lints(workspace, addons=layer)
+            if f["code"] == "override_omits_declared"
+        ]
+
+    contracts = [{"what": "contracts"}]
+    _declare(addon, example_queries=["old", "new"], not_covered=contracts)
+    short = {"example_queries": ["mine"], "not_covered": []}
+    _write_overrides(config, {"wiki.main": short})
+    (first,) = found()
+    accepted = {"wiki.main": first["params"]["fingerprint"]}
+
+    completed = {**short, "example_queries": ["old", "new", "mine"]}
+    _write_overrides(config, {"wiki.main": completed}, accepted)
+    assert found() == []
+    # Left out again while the declaration is the same: still the accepted state.
+    _write_overrides(config, {"wiki.main": short}, accepted)
+    assert found() == []
+
+    _declare(addon, example_queries=["old", "new"], not_covered=[*contracts, {"what": "bids"}])
+    _write_overrides(config, {"wiki.main": completed}, accepted)
+    (again,) = found()
+    assert list(again["params"]["left_out"]) == ["not_covered"]
 
 
 def test_the_line_a_finding_names_accepts_the_state_as_it_is_pasted(workspace):
@@ -2050,6 +2082,9 @@ _SECRECY = "PAPAIA_PROFESSIONAL_SECRECY=true\n"
         (_SECRECY + "KM_TELEMETRY_RETENTION_DAYS=7\n", "", 7, "explicit"),
         ("", "KM_TELEMETRY_RETENTION_DAYS=0 # off\n", 0, "explicit"),
         ("", "KM_TELEMETRY_RETENTION_DAYS=soon\n", None, "explicit"),
+        # `export` before the key, as Compose reads it.
+        (_SECRECY, "export KM_TELEMETRY_RETENTION_DAYS=14\n", 14, "explicit"),
+        ("export " + _SECRECY, "", 0, "professional_secrecy"),
     ],
 )
 def test_the_telemetry_retention_and_why(workspace, root, module, days, source):
@@ -2064,10 +2099,16 @@ def test_professional_secrecy_switches_the_telemetry_off_by_an_override(workspac
     repo, _, config = workspace
     override = config / render_core.KNOWLEDGE_MAP_TELEMETRY_OVERRIDE
     _write_envs(config, _SECRECY)
-    render_core.render_knowledge_map_telemetry(config)
-    assert yaml.safe_load(override.read_text(encoding="utf-8")) == {"services": {
-        "knowledge-map-mcp": {"environment": {"KM_TELEMETRY_RETENTION_DAYS": "0"}},
-    }}
+    def written() -> str:
+        render_core.render_knowledge_map_telemetry(config)
+        document = yaml.safe_load(override.read_text(encoding="utf-8"))
+        assert list(document["services"]) == ["knowledge-map-mcp"]
+        return document["services"]["knowledge-map-mcp"]["environment"][
+            "KM_TELEMETRY_RETENTION_DAYS"
+        ]
+
+    # A default only: Compose puts a value of the shell or the root `.env` before it.
+    assert written() == "${KM_TELEMETRY_RETENTION_DAYS:-0}"
     knowledge_map.render(config, repo, set(), [], now=NOW, today=TODAY)
     assert _rendered_lints(config)["telemetry"] == {
         "retention_days": 0, "source": "professional_secrecy",
@@ -2076,12 +2117,33 @@ def test_professional_secrecy_switches_the_telemetry_off_by_an_override(workspac
     assert override in (config / "overrides").glob("docker-compose.*.override.yml")
     assert override.name in topology.CORE_OVERRIDES
 
-    # A value of the operator's own wins: the override goes.
+    # A value of the operator's own wins. The override does not read the module's `.env`,
+    # so it carries what that file says.
     _write_envs(config, _SECRECY, "KM_TELEMETRY_RETENTION_DAYS=14\n")
-    render_core.render_knowledge_map_telemetry(config)
-    assert not override.exists()
+    assert written() == "${KM_TELEMETRY_RETENTION_DAYS:-14}"
+    # An empty key in the root `.env` must not put the compose file's 30 back.
+    _write_envs(config, _SECRECY + "KM_TELEMETRY_RETENTION_DAYS=\n",
+                "KM_TELEMETRY_RETENTION_DAYS=0\n")
+    assert written() == "${KM_TELEMETRY_RETENTION_DAYS:-0}"
 
-    # As it does with the module switched off.
+    # Also without the statement: the module's value counts over an empty root key.
+    _write_envs(config, "KM_TELEMETRY_RETENTION_DAYS=\n", "KM_TELEMETRY_RETENTION_DAYS=0\n")
+    assert written() == "${KM_TELEMETRY_RETENTION_DAYS:-0}"
+
+    # Where the compose file's own default applies, and for a value the server refuses
+    # anyway, there is none.
+    for root, module in (
+        ("", ""),
+        ("", "KM_TELEMETRY_RETENTION_DAYS=30\n"),
+        (_SECRECY, "KM_TELEMETRY_RETENTION_DAYS=soon\n"),
+    ):
+        _write_envs(config, _SECRECY)
+        written()
+        _write_envs(config, root, module)
+        render_core.render_knowledge_map_telemetry(config)
+        assert not override.exists()
+
+    # As it goes with the module switched off.
     _write_envs(config, _SECRECY)
     render_core.render_knowledge_map_telemetry(config)
     (config / ".env").write_text("COMPOSE_PROFILES=rag\n" + _SECRECY, encoding="utf-8")
