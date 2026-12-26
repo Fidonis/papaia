@@ -13,7 +13,7 @@ general_settings:
   allow_user_auth: true          # users can log in via SSO and get personal keys
   # The gateway stores no contents (docs/model-gateway.md): spend logs keep usage
   # counts per key, never the prompt or the answer. The render refuses a layer that
-  # changes this or the two settings below, any callback but the three registered
+  # changes this or the two settings below, any callback but the four registered
   # under litellm_settings.callbacks, response caching outside the process and alerting.
   store_prompts_in_spend_logs: false
   # Every request on the spend ledger in the database, as before LiteLLM 1.114: with the
@@ -36,9 +36,12 @@ litellm_settings:
   # every request of every key while the platform halt is active (docs/halt.md).
   # papaia_class_guard refuses a module request whose data class is above the
   # class of its route, before any backend call (docs/model-gateway.md).
+  # papaia_person_memory runs before both: it removes the person's token from the
+  # request and adds what papaia-memory keeps for the person (docs/adr/0052).
   callbacks:
     - "prometheus"
     - "papaia_hooks.papaia_listing_filter"
+    - "papaia_hooks.papaia_person_memory"
     - "papaia_hooks.papaia_platform_halt"
     - "papaia_hooks.papaia_class_guard"
 

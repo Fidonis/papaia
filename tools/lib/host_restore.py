@@ -35,6 +35,7 @@ from . import (
     core_journal,
     deployment,
     envtree,
+    erasure_journal,
     erasure_targetless,
     images,
     module_actions,
@@ -47,6 +48,8 @@ LATEST_DIR = "latest"
 POINT_NAME = "POINT"
 JOURNAL_FOLDER = "erasure-journal"
 CORE_SOURCES = ("identity", "core-chat", "model-gateway")
+# Core services that apply their own journal before they serve.
+SELF_REPLAYED = frozenset(name for name, _ in erasure_journal.CORE_MODULES.values())
 
 MAX_RELEASE_BYTES = 2048
 MAX_JOURNAL_BYTES = 64 * 1024 * 1024
@@ -510,7 +513,7 @@ def erasure_probe(
         except ValueError:
             result.modules.append(ModuleProbe(module, 0, "fail", "journal_unreadable"))
             continue
-        if module in CORE_SOURCES:
+        if module in CORE_SOURCES or module in SELF_REPLAYED:
             result.modules.append(ModuleProbe(module, count, "core", "core_source"))
             continue
         if count == 0:

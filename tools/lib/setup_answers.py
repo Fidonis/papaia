@@ -59,6 +59,11 @@ _DIGEST_RE = re.compile(r"^(sha256:)?[0-9a-f]{64}$")
 _URL_MAX = 2048
 
 
+# Row 10: without the memory; with it; with it and learning from conversations.
+# No `on` and `off`: YAML reads those of an answer file as true and false.
+MEMORY_CHOICES = ("none", "manual", "learning")
+
+
 class AnswerError(ValueError):
     """An answer that cannot be used; the message says what to change."""
 
@@ -441,6 +446,13 @@ def mail_file_notice(path: Path, exists: bool | None) -> str | None:
     )
 
 
+def check_memory(value: str, answers: dict, ctx: Context) -> str:
+    text = _clean(value).lower() or MEMORY_CHOICES[0]
+    if text not in MEMORY_CHOICES:
+        raise AnswerError(f"The memory is one of {', '.join(MEMORY_CHOICES)}")
+    return text
+
+
 def check_backup_target(value: str, answers: dict, ctx: Context) -> str:
     text = _clean(value)
     path = Path(text).expanduser()
@@ -552,6 +564,13 @@ QUESTIONS: tuple[Question, ...] = (
     Question(9, "mail", "Mail answer file",
              "Absolute path of smtp.env (SMTP_URL, SMTP_PASSWORD, mode 0600), or none.",
              "/root/papaia-answers/smtp.env", check_mail),
+    Question(10, "memory", "Memory of the models",
+             "What the models know in every conversation about the company, teams and each"
+             " person. none (also empty); manual: people and editors write the entries; learning: a"
+             " model also reads what people write in the chat and suggests entries, each person"
+             " confirms her own. Settle works council and data protection before learning;"
+             " it can be switched on later.",
+             "manual", check_memory, default=MEMORY_CHOICES[0]),
     Question(11, "backup_target", "Backup target",
              "A directory on another disk or a mounted share; there is no default.",
              "/mnt/papaia-backup", check_backup_target),
@@ -573,7 +592,7 @@ QUESTIONS: tuple[Question, ...] = (
 )
 
 # Row 6 decides whether row 2 applies, so it is asked first.
-ASK_ORDER = (1, 6, 2, 3, 4, 5, 7, 8, 9, 11, 12, 13, 14, 15)
+ASK_ORDER = (1, 6, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15)
 BY_KEY = {q.key: q for q in QUESTIONS}
 BY_NUMBER = {q.number: q for q in QUESTIONS}
 FILE_KEYS = {q.key for q in QUESTIONS if q.check is not _never}

@@ -9,6 +9,10 @@ schema `platform-services.v1`, `$defs.DataClass`; this module keeps no list of i
 * otherwise `PAPAIA_MODEL_MAX_CLASS` of the root `.env`, for every alias;
 * otherwise `internal`, so a route the operator decided nothing about stays low.
 
+A route to one of the speech engines of the profile voice (LOCAL_SPEECH_ENGINES) is the
+exception: they run inside the stack, so without a value of its own it takes the highest
+class, whatever `PAPAIA_MODEL_MAX_CLASS` says.
+
 A value outside the scale (another spelling, empty, surrounding text) stops the render with
 the model and the value; it never falls back to the default. A value written by a layer
 below the overlay (repo base, profile or add-on fragment) is dropped and reported, so an
@@ -59,6 +63,11 @@ TEST_BACKEND_CEILING = "internal"
 # A route over plain http carries its requests unencrypted through the LAN (ADR 0031,
 # amendment 3).
 PLAIN_HTTP_CEILING = "internal"
+# The speech engines of the profile voice (src/ai/voice), which run inside the stack: a route
+# to one of them takes every class unless its entry names one, whatever
+# PAPAIA_MODEL_MAX_CLASS says for the other routes, so dictated text and answers of the
+# workplace reach them (ADR 0031, amendment 5).
+LOCAL_SPEECH_ENGINES = frozenset({"http://speaches:8000/v1", "http://chatterbox:8004/v1"})
 # The smallest context of a shipped model, for a route that names none.
 DEFAULT_CONTEXT = 4096
 MAX_CONTEXT = 16_777_216
@@ -304,8 +313,11 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         name = entry["model_name"]
         info = _info(entry)
         where = f"model '{name}': model_info"
+        params = entry.get("litellm_params")
         if CLASS_KEY in info:
             value = check_class(info[CLASS_KEY], f"{where}.{CLASS_KEY}")
+        elif isinstance(params, dict) and params.get("api_base") in LOCAL_SPEECH_ENGINES:
+            value = scale()[-1]
         else:
             value = default
         if FEATURES_KEY in info:

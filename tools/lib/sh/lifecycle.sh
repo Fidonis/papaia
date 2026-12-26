@@ -1251,8 +1251,9 @@ cmd_realm_keys() {
 }
 
 # papaia-ctl catalog render: platform/services.json from the exposes declarations of the
-# installed add-ons and the active core profiles. setup, start and every addon command
-# render it as well; this renders it alone, without touching anything else.
+# installed add-ons and the active core profiles, and platform/presets.json from the
+# workplace presets. setup, start and every addon command render them as well; this renders
+# them alone, without touching anything else.
 cmd_catalog_render() {
     local config_dir="$DEFAULT_CONFIG_DIR"
     while [ $# -gt 0 ]; do
@@ -1265,7 +1266,7 @@ cmd_catalog_render() {
     done
     CONFIG_DIR="$config_dir"
     _require_setup_done
-    py_cli catalog-render
+    py_cli catalog-render --require-presets
 }
 
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
@@ -1448,10 +1449,10 @@ _person_run() {
         IFS=$'\t' read -r -a parts <<< "$line"
         addon_name="${parts[0]}"
         status=0
-        if [ "$addon_name" = "core:work" ]; then
-            # The workplace is a core service (lib/person.py): the core's compose files, and
-            # nothing that runs is started or recreated for it.
-            info "  workplace: ${parts[$((${#parts[@]} - 1))]}"
+        if [ "$addon_name" = "core:work" ] || [ "$addon_name" = "core:memory" ]; then
+            # Core services (lib/person.py, CORE_ACTIONS): the core's compose files, and
+            # nothing that runs is started or recreated for them.
+            info "  ${addon_name#core:}: ${parts[$((${#parts[@]} - 1))]}"
             _core_compose_args 0
             (umask 077 && docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
                 run --rm -T --no-deps "${parts[@]:1}" < /dev/null > "$work/step.out") \
@@ -1769,7 +1770,7 @@ _provisioning_step() {
 # Bereich) and the manager keep theirs. The same set as the profiles of lib/modules.py's
 # MODULES that are not mandatory, and the profiles that follow from web search
 # (tests/test_stop_volumes.py).
-_VOLUME_DELETE_PROFILES="librechat localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect"
+_VOLUME_DELETE_PROFILES="librechat localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect memory"
 
 _require_deletable_profiles() {
     local profiles="$1" profile allowed

@@ -372,7 +372,9 @@ that attaches to the proxy and LibreChat is placeable on LibreChat's node when a
 there, and one that attaches to the proxy alone goes to the controller when the controller
 runs a proxy. An add-on on a remote node travels
 in that node's bundle, and `start --addons`, `addon start` and `addon stop` run it there.
-`ADDON_API` and the manifest contract are unchanged.
+`ADDON_API` and the manifest contract are unchanged. The workplace presets of an add-on
+reach the workplace from any node: the controller renders them
+([architecture, "Workplace presets"](architecture.md#workplace-presets-platformpresetsjson)).
 
 A pairing can bring a core server onto an add-on's network as well: the TLS bridges
 `qdrant-mcp-tls` and `qdrant-ingest-tls` of the profile `rag` for `flow-engine -> mcp-qdrant`

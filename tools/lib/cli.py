@@ -121,6 +121,8 @@ from . import (
     topology,
     upgrade,
     upgrade_stages,
+    work_history,
+    work_presets,
 )
 
 
@@ -482,6 +484,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         enable_rag_docling=common.tristate(args.enable_rag_docling),
         enable_voice=common.tristate(args.enable_voice),
         enable_knowledge_map=common.tristate(args.enable_knowledge_map),
+        enable_memory=common.tristate(args.enable_memory),
         enable_me=common.tristate(args.enable_me),
         me_account_url=args.me_account_url,
         enable_connect=common.tristate(args.enable_connect),
@@ -538,6 +541,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_voice(tree, setup_args)
         tree = resolve.resolve_voice_variant(tree, setup_args)
         tree = resolve.resolve_knowledge_map(tree, setup_args)
+        tree = resolve.resolve_memory(tree, setup_args)
         tree = resolve.resolve_connect(tree, setup_args)
         tree = resolve.resolve_smtp(tree, setup_args)
         tree = resolve.resolve_reranker_model(tree, setup_args)
@@ -1100,12 +1104,23 @@ def cmd_render(args: argparse.Namespace) -> int:
 def cmd_catalog_render(args: argparse.Namespace) -> int:
     """`papaia-ctl catalog render`: write platform/services.json from the declarations
     of the installed add-ons and the active core profiles (groups.json is written by
-    `realm sync`, which reads the groups from the identity provider)."""
+    `realm sync`, which reads the groups from the identity provider) and
+    platform/presets.json from the workplace presets (lib/work_presets.py)."""
     config_dir = Path(args.config_dir)
     try:
         written = catalog.render(config_dir, Path(args.repo_root))
+        left_out = work_presets.render(config_dir, Path(args.repo_root))
     except catalog.CatalogError as exc:
         print(f"ERROR: platform catalog: {exc}", file=sys.stderr)
+        return 3
+    # `papaia-ctl catalog render` is how the operator applies a preset of their own, so
+    # one that was left out fails that command; a render on behalf of another command
+    # (`delegations lifetime`) only warns.
+    if args.require_presets and any(fault.operator for fault in left_out):
+        print(
+            f"ERROR: a preset of {work_presets.OPERATOR_DIR} was left out (see above).",
+            file=sys.stderr,
+        )
         return 3
     path = config_dir / catalog.CATALOG_DIR / catalog.SERVICES_FILE
     reason = catalog.skip_reason(config_dir, Path(args.repo_root))
@@ -1168,6 +1183,8 @@ def _settings_change(args: argparse.Namespace, change) -> int:
         print(f"{args.key} unchanged.")
     elif outcome.at_start:
         print(f"{args.key} stored; new chats start with it after the next 'papaia-ctl start'.")
+    elif outcome.at_once:
+        print(f"{args.key} stored; it counts from the next request on.")
     elif outcome.catalog_written is None:
         print(f"{args.key} stored; no platform catalog yet "
               f"({catalog.skip_reason(Path(args.config_dir), Path(args.repo_root))}).")
@@ -2359,7 +2376,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
         if services:
             # A core module: its services are started again by `start`, not as an add-on.
             print(f"MODEL_KEY_CHANGED_CORE={' '.join(services)}")
-        else:
+        elif name not in model_gateway.KEY_FILES:  # such a key counts without a new start
             print(f"MODEL_KEY_CHANGED={name}")
     for name in failed:
         print(f"ERROR: module keys: addon '{name}': its model key could not be checked "
@@ -2433,10 +2450,12 @@ def _running_containers(project: str, service: str | None = None) -> list[str] |
 
 
 def _running_on_nodes(config_dir: Path, repo_root: Path, module: str,
-                     addon_project: str) -> str | None:
+                     addon_project: str,
+                     core: tuple[str, tuple[str, ...]] | None = None) -> str | None:
     """In a distributed installation: why accept-loss may not go ahead, None when
     papaia-lifecycle and the add-on are stopped on the nodes the topology places them on.
-    A node that cannot be asked counts as running."""
+    A node that cannot be asked counts as running. `core`: (profile, services) when the
+    module is a core service of the controller."""
     try:
         cl = cluster.load(config_dir, repo_root)
     except cluster.ClusterError as exc:
@@ -2445,14 +2464,19 @@ def _running_on_nodes(config_dir: Path, repo_root: Path, module: str,
     for entry in deployment.active_addons(deployment.load(config_dir)):
         if entry.get("name") == module:
             addon_node = topology.addon_node(cl.topology, entry)
+    own = (f"add-on '{module}'", addon_node,
+           lambda m: m.get("kind") == "addon" and (m.get("name") == module
+                                                   or m.get("compose_project") == addon_project),
+           None, f"papaia-ctl addon stop {module}")  # fmt: skip
+    if core is not None:
+        profile, services = core
+        own = (f"'{module}'", cl.topology.controller, lambda m: m.get("kind") == "core",
+               set(services), f"papaia-ctl stop --profiles={profile}")
     checks = (
         ("papaia-lifecycle", cl.topology.node_of("lifecycle"),
          lambda m: m.get("kind") == "core", {"papaia-lifecycle"},
          "papaia-ctl stop --profiles=lifecycle"),
-        (f"add-on '{module}'", addon_node,
-         lambda m: m.get("kind") == "addon" and (m.get("name") == module
-                                                 or m.get("compose_project") == addon_project),
-         None, f"papaia-ctl addon stop {module}"),
+        own,
     )  # fmt: skip
     reports: dict[str, dict | None] = {}
     for what, node, is_module, services, stop in checks:
@@ -2562,19 +2586,27 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         return 2
     project = status.compose_project(config_dir)
     addon_project = deployment.addon_project_of(config_dir, repo_root, module) or module
-    # The journal of a core module (lib/core_journal.py): its writer is a core service.
-    core = core_journal.module(module)
+    # A core service with a journal of its own runs in the core project: the workplace
+    # (lib/core_journal.py) and those that apply theirs (erasure_journal.CORE_MODULES).
+    workplace = core_journal.module(module)
+    core = (workplace.profile, (workplace.backend,)) if workplace else next(
+        ((profile, services) for profile, (name, services)
+         in erasure_journal.CORE_MODULES.items() if name == module), None)
     # papaia-lifecycle and the add-on may run on other nodes: those are asked.
-    local = () if topology.is_distributed(config_dir) else (
-        ("papaia-lifecycle", _running_containers(project, "papaia-lifecycle"),
-         "papaia-ctl stop --profiles=lifecycle"),
-        (f"add-on '{module}'", _running_containers(addon_project),
-         f"papaia-ctl addon stop {module}") if core is None else
-        (f"the {core.title}", _running_containers(project, core.backend),
-         f"papaia-ctl stop --profiles={core.profile}"),
-    )  # fmt: skip
+    local: tuple = ()
+    if not topology.is_distributed(config_dir):
+        if core is None:
+            own = (f"add-on '{module}'", _running_containers(addon_project),
+                   f"papaia-ctl addon stop {module}")
+        else:
+            found = [_running_containers(project, service) for service in core[1]]
+            own = (f"the {workplace.title}" if workplace else f"'{module}'",
+                   None if None in found else [c for ids in found for c in ids],
+                   f"papaia-ctl stop --profiles={core[0]}")
+        local = (("papaia-lifecycle", _running_containers(project, "papaia-lifecycle"),
+                  "papaia-ctl stop --profiles=lifecycle"), own)
     if not local:
-        refused = _running_on_nodes(config_dir, repo_root, module, addon_project)
+        refused = _running_on_nodes(config_dir, repo_root, module, addon_project, core)
         if refused is not None:
             print(f"ERROR: {refused}", file=sys.stderr)
             return 2
@@ -2606,8 +2638,10 @@ def cmd_erasure_journal_accept_loss(args: argparse.Namespace) -> int:
         print(f"ERROR: the decision is recorded, the empty journal not created: {exc}",
               file=sys.stderr)  # fmt: skip
         return 1
-    again = (f"the add-on again ('{module}' opens)" if core is None
-             else f"the {core.title} ('papaia-ctl start')")
+    if workplace:
+        again = f"the {workplace.title} ('papaia-ctl start')"
+    else:
+        again = f"{'the add-on' if core is None else 'the service'} again ('{module}' opens)"
     print(f"The loss of {recorded} journal entr{'y' if recorded == 1 else 'ies'} of "
           f"'{module}' is recorded and an empty journal created. Start papaia-lifecycle and "
           f"{again}, then re-run the erasures above that came after the restored backup "
@@ -4364,6 +4398,37 @@ def cmd_librechat_clear_history(args: argparse.Namespace) -> int:
     return 1 if result.get("files_failed") else 0
 
 
+def cmd_work_clear_history(args: argparse.Namespace) -> int:
+    """Count (`--dry-run`) or remove one person's conversations in the workplace. Exit 2 for
+    an address or date that is not one, 1 on every other failure."""
+    try:
+        librechat_history.validate_email(args.email)
+        if args.before is not None:
+            librechat_history.validate_before(args.before)
+    except librechat_history.ClearHistoryError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = work_history.clear_history(
+            Path(args.repo_root),
+            Path(args.config_dir),
+            args.email,
+            before=args.before,
+            dry_run=args.dry_run,
+        )
+    except librechat_history.ClearHistoryError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(work_history.format_result(result, before=args.before))
+    return 0
+
+
+def cmd_work_account_step(args: argparse.Namespace) -> int:
+    """`work-account-step`: the request on standard input, the answer as the last line."""
+    print(work_history.cmd_step(Path(args.repo_root), Path(args.config_dir), sys.stdin.read()))
+    return 0
+
+
 def cmd_audit_prepare(args: argparse.Namespace) -> int:
     """Create the missing keys, certificates and passwords of papaia-audit."""
     try:
@@ -5100,6 +5165,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--enable-voice", choices=["true", "false"], default=None)
     p_setup.add_argument("--voice-variant", choices=["cpu", "nvidia", "hipblas"], default=None)
     p_setup.add_argument("--enable-knowledge-map", choices=["true", "false"], default=None)
+    p_setup.add_argument("--enable-memory", choices=["true", "false"], default=None)
     # Omitted: on for a first setup, sticky afterwards (resolve.resolve_me).
     p_setup.add_argument("--enable-me", choices=["true", "false"], default=None)
     p_setup.add_argument("--me-account-url", default=None)
@@ -5435,6 +5501,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_state.set_defaults(func=cli_addon.cmd_addon_state)
 
     p_catalog_render = sub.add_parser("catalog-render")
+    p_catalog_render.add_argument("--require-presets", action="store_true")
     p_catalog_render.set_defaults(func=cmd_catalog_render)
 
     p_rag_egress = sub.add_parser("rag-egress")
@@ -6063,6 +6130,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_clear.add_argument("--before", default=None)
     p_clear.add_argument("--dry-run", action="store_true")
     p_clear.set_defaults(func=cmd_librechat_clear_history)
+
+    p_work_clear = sub.add_parser("work-clear-history")
+    p_work_clear.add_argument("--email", required=True)
+    p_work_clear.add_argument("--before", default=None)
+    p_work_clear.add_argument("--dry-run", action="store_true")
+    p_work_clear.set_defaults(func=cmd_work_clear_history)
+
+    p_work_account = sub.add_parser("work-account-step")
+    p_work_account.set_defaults(func=cmd_work_account_step)
 
     p_audit_prepare = sub.add_parser("audit-prepare")
     p_audit_prepare.set_defaults(func=cmd_audit_prepare)

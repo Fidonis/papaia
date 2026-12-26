@@ -73,6 +73,10 @@ TMPFS = f"{CONTAINER_DIR}:size=1m,mode=1777"
 EPOCH_FILE = "epoch"
 CORE_SOURCES = ("identity", "core-chat", "model-gateway")
 LIFECYCLE_SERVICE = "papaia-lifecycle"
+# Core services with a journal of their own, written like that of a module: profile ->
+# (journal, services that write it). They apply it themselves before they serve, so nothing
+# else replays it (lifecycle.py SELF_REPLAYED, lib/host_restore.py).
+CORE_MODULES = {"memory": ("papaia-memory", ("papaia-memory", "papaia-memory-schema"))}
 WRITER_ACTIONS = ("erasure-replay", "person-erase")
 OVERRIDE_TAG = "erasure-journal"
 
@@ -239,6 +243,13 @@ def missing_journal(folder: Path, module: str) -> str | None:
         "the module's local copy; when neither has it, 'papaia-ctl erasure-journal "
         f"accept-loss --module={module} --confirm' records the loss (docs/lifecycle.md)."
     )
+
+
+def core_modules(config_dir: Path) -> dict[str, tuple[str, ...]]:
+    """The journals of the core services whose profile is on: name -> writer services."""
+    env = common.parse_env_file(Path(config_dir) / ".env")
+    profiles = {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",")}
+    return dict(entry for profile, entry in CORE_MODULES.items() if profile in profiles)
 
 
 Creator = Callable[[str], "str | None"]
@@ -507,7 +518,8 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
             out.unlink(missing_ok=True)
             continue
         check_module_name(name)
-        if core_journal.module(name) is not None:
+        if core_journal.module(name) is not None or any(
+                name == journal for journal, _services in CORE_MODULES.values()):
             raise ErasureJournalError(
                 f"add-on '{name}': the erasure journal '{name}' belongs to the core"
             )

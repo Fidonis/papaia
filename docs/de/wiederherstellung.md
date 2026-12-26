@@ -195,6 +195,8 @@ höchstens 60 Minuten.
   `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie. Das gilt
   auch für den Arbeitsplatz, solange er kein Löschjournal führt (siehe unten): Seine
   gelöschten Daten kommen dann mit der Datenbank zurück.
+  Das Gedächtnis (Profil `memory`) wendet sein Löschjournal mit dem Profil `lifecycle` vor
+  jedem Start selbst an; dafür ist nichts zu wiederholen.
 - **Arbeitsplatz.** Ab papaia-work 0.6.0 führt der Arbeitsplatz (Profil `work`) mit dem
   Profil `lifecycle` auf einem Host das Löschjournal `papaia-work.jsonl`. `restore` mit
   seiner Datenbank, `rollback` und `recover-snapshot` setzen `erasure-replay` und

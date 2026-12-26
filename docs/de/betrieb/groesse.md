@@ -70,6 +70,7 @@ Image und Volume einmal gezählt.
 | `localai` | 2 | 2 | 2 | 0 | lokales Modell (Profil `small`; nativ auf einem Mac ohne Container) |
 | `manager` | 3 | 3 | 0 | 0 | Manager, `papaia-docker-gate` und die TLS-Brücke `manager-tls` |
 | `me` | 3 | 2 | 1 | 0 | Mein Bereich und Einstellungsdienst |
+| `memory` | 3 | 2 | 1 | 0 | Gedächtnis von Personen, Teams und Unternehmen mit Datenbank |
 | `nginx` | 2 | 2 | 0 | 3 | Rand (443, 80; Verwaltungs-API nur auf 127.0.0.1) |
 | `oauth2-proxy` | 1 | 1 | 0 | 0 | Anmeldung vor Diensten ohne eigene Anmeldung |
 | `people` | 1 | 1 | 0 | 0 | Personensuche für Module |
@@ -80,7 +81,7 @@ Image und Volume einmal gezählt.
 | `web-search` | 6 | 6 | 2 | 0 | Websuche: SearXNG und Firecrawl |
 | `web-search-mcp` | 1 | 1 | 1 | 0 | Websuche für Personen des Arbeitsplatzes (mit `web-search` und `work`) |
 | `work` | 5 | 5 | 1 | 0 | Arbeitsplatz mit Datenbank und Textextraktion (`papaia-extract`, Apache Tika) |
-| `gesamt` | 60 | 48 | 30 | 3 | alle Kern-Profile |
+| `gesamt` | 64 | 49 | 31 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 

@@ -1108,6 +1108,9 @@ cmd_restore() {
             error "stack was not started again. Mount the mirror, then run the restore again."
             exit 3
         fi
+        if [ "$MIRROR_ADDED" -gt 0 ]; then
+            _memory_restart_for_journal
+        fi
         # The erasure journal of every add-on of this restore, and the holders' own step,
         # before that add-on starts (lib/module_actions.py); _addon_compose_up runs them.
         local -a mark_flags=(--trigger="$RESTORE_TRIGGER" --restore-point="$restore_id")
@@ -1343,6 +1346,29 @@ _erasure_mirror_union() {
     info "mirror: $MIRROR_ADDED entr(ies) the backup target lacked"
 }
 
+# papaia-memory mounts its journal as one file and applies it when that file changed. The
+# union may have put another file in its place, and its database may be back from the
+# snapshot: stopped, so that the start mounts the file of now and applies it before it
+# serves. Nothing to do without its journal.
+_memory_stop_for_journal() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.memory-erasure-journal.override.yml" ] || return 0
+    _core_compose_args 0
+    info "Stopping papaia-memory until its erasure journal is applied again..."
+    docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} stop papaia-memory
+}
+
+# After the union under a memory that runs on, as with a restore that leaves it out: it
+# keeps the file it mounted, so it is restarted to mount the one that is there now.
+_memory_restart_for_journal() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.memory-erasure-journal.override.yml" ] || return 0
+    _core_compose_args 0
+    [ -n "$(docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} ps -q --status running papaia-memory)" ] \
+        || return 0
+    info "Restarting papaia-memory: its erasure journal was merged with the mirror."
+    docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} restart papaia-memory \
+        || warn "papaia-memory was not restarted; restart it, or new erasures may wait."
+}
+
 # After a backup: what the target holds goes to the mirror, then the mirror's retention run.
 # A mirror that cannot be written is reported and makes the backup partial. $1 backup dir.
 _erasure_mirror_sync() {
@@ -1484,6 +1510,10 @@ cmd_recover_snapshot() {
     _addon_compose_all stop
     if grep -q 'core module' <<< "$marked"; then
         _core_journal_stop_due || true  # `start` stops it again, or fails
+    fi
+    if ! _memory_stop_for_journal; then
+        error "papaia-memory could not be stopped (see above)."
+        exit 3
     fi
     local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
     [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
@@ -2101,9 +2131,10 @@ _restore_artifact() {
             fi
             info "  volume $target ($owner)"
             docker volume inspect "$target" >/dev/null 2>&1 || docker volume create "$target" >/dev/null
-            # Without its erasure journal (lib/core_journal.py) nothing applies the
-            # erasures of the workplace again; with it, those made while none was kept are
-            # in no journal.
+            # lib/person.py: what was erased of a person is applied again from a journal:
+            # that of the workplace (lib/core_journal.py), and that of the memory with the
+            # lifecycle profile (papaia-memory applies it before it starts). What was
+            # erased while none was kept is in no journal.
             case "$owner:$target" in
                 addon:*) ;;
                 *_work-pgdata)
@@ -2114,6 +2145,11 @@ _restore_artifact() {
                     else
                         warn "  $target: the workplace keeps no erasure journal. What was erased of a"
                         warn "  person after this restore point is back in it: erase those persons again."
+                    fi ;;
+                *_memory-pgdata)
+                    if [ ! -f "${CONFIG_DIR:-}/overrides/docker-compose.memory-erasure-journal.override.yml" ]; then
+                        warn "  $target: without the lifecycle profile the memory keeps no erasure journal. What"
+                        warn "  was erased of a person after this restore point is back in it: erase it again."
                     fi ;;
             esac
             if [ "$encrypted" -eq 1 ]; then

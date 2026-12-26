@@ -38,7 +38,7 @@ from pathlib import Path
 
 import yaml
 
-from . import catalog, common, model_routes, rag_chat, security_profile
+from . import catalog, common, memory_profile, model_routes, rag_chat, security_profile
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +208,7 @@ class Server:
     title: str
     data_class: str
     described: bool  # False: the catalog does not describe it (counts as UNKNOWN_CLASS)
+    outside: bool = False  # carries what it is told out of the installation
 
 
 def _entry_class(entry: dict) -> str | None:
@@ -251,6 +252,8 @@ def _classes(doc: dict | None) -> tuple[dict[str, str], dict[str, str]]:
 
 def _servers_of(merged: dict, doc: dict | None) -> list[Server]:
     by_audience, by_address = _classes(doc)
+    outside = {_norm(e.get("address")) for e in (doc or {}).get("services") or []
+               if isinstance(e, dict) and e.get("audience") in memory_profile.OUTSIDE_AUDIENCES}
     servers = merged.get("mcpServers")
     if not isinstance(servers, dict):
         return []
@@ -259,7 +262,9 @@ def _servers_of(merged: dict, doc: dict | None) -> list[Server]:
         body = body if isinstance(body, dict) else {}
         cls = by_audience.get(str(name)) or by_address.get(_norm(body.get("url")))
         title = body.get("title") if isinstance(body.get("title"), str) else str(name)
-        found.append(Server(str(name), title, cls or UNKNOWN_CLASS, cls is not None))
+        found.append(Server(
+            str(name), title, cls or UNKNOWN_CLASS, cls is not None,
+            str(name) in memory_profile.OUTSIDE_AUDIENCES or _norm(body.get("url")) in outside))
     return found
 
 
@@ -269,6 +274,25 @@ def _catalog(config_dir: Path, repo_root: Path) -> dict | None:
     except catalog.CatalogError as exc:
         logger.warning("chat tool servers: no data classes from the platform catalog (%s)", exc)
         return None
+
+
+def catalog_servers(config_dir: Path, repo_root: Path) -> dict[str, str]:
+    """Every tool server of the platform catalog with its data class, by the id of its entry,
+    without those that carry what they are told out of the installation (the web search).
+    Two entries that lead to one name of the workplace are left out: which is which is
+    known there alone."""
+    found: dict[str, str] = {}
+    twice: set[str] = set()
+    for entry in (_catalog(config_dir, repo_root) or {}).get("services") or []:
+        if not isinstance(entry, dict) or entry.get("kind") != "mcp":
+            continue
+        name, cls = memory_profile.work_slug(str(entry.get("id") or "")), _entry_class(entry)
+        if name in found:
+            twice.add(name)
+        found[name] = cls or UNKNOWN_CLASS
+        if cls is None or entry.get("audience") in memory_profile.OUTSIDE_AUDIENCES:
+            twice.add(name)
+    return {name: cls for name, cls in found.items() if name not in twice}
 
 
 def available_servers(config_dir: Path, repo_root: Path) -> list[Server] | None:

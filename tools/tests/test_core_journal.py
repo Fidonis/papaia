@@ -24,13 +24,17 @@ from lib import (
     backup,
     cli,
     core_journal,
+    deployment,
     doctor,
+    erasure_journal,
     gen_override,
     host_restore,
     images,
     module_actions,
+    person,
     pki,
     service_files,
+    work_history,
 )
 from tests.test_audit_read import signer as signer  # noqa: F401 - the shared fixture
 from tests.test_audit_source_certs import _Owners
@@ -879,3 +883,45 @@ def test_start_leaves_a_held_workplace_out_of_every_up_and_fails(tmp_path):
     assert result.returncode == 3, result.stdout + result.stderr
     assert "not level with their erasure journal: papaia-work" in result.stderr
     assert "SUCCESS: start complete." not in result.stdout
+
+
+# ── beside the journal of the memory ─────────────────────────────────────────
+
+
+def test_both_core_journals_are_kept_side_by_side(install, journaling, capsys):
+    """The memory applies its journal itself; only that of the workplace is due for `start`."""
+    _profiles(install, f"{CORE_PROFILES},work,memory")
+    _render(install)
+
+    modules, _rows_of_core = person.collect(install["config"], REPO)
+
+    assert {m.name: m.journaled for m in modules if m.core} == {
+        "papaia-work": True, "papaia-memory": True}
+    _mark(install, capsys=capsys)
+    assert NAME in _due(install)
+    assert "papaia-memory" not in _due(install)
+
+
+@pytest.mark.parametrize("name", ["papaia-work", "papaia-memory"])
+def test_no_add_on_writes_a_journal_of_the_core(install, monkeypatch, name):
+    monkeypatch.setattr(deployment, "load", lambda config_dir: {"addons": [{"name": name}]})
+    monkeypatch.setattr(erasure_journal, "_active_writers", lambda *_: ["writer"])
+
+    with pytest.raises(erasure_journal.ErasureJournalError, match="belongs to the core"):
+        erasure_journal.generate_overrides(install["config"], REPO)
+
+
+def test_no_history_is_cleared_while_a_replay_is_due(install, journaling):
+    _render(install)
+    module_actions.mark_module(install["config"], NAME, correlation_id=str(uuid.uuid4()))
+    calls = []
+
+    def runner(argv, stdin, timeout):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout="papaia-work-bff-1\n", stderr="")
+
+    with pytest.raises(work_history.ClearHistoryError, match="Nothing was deleted"):
+        work_history.clear_history(REPO, install["config"], "anna@example.org",
+                                   runner=runner, lookup=lambda *_: "sub-1")
+
+    assert not [argv for argv in calls if "exec" in argv]
