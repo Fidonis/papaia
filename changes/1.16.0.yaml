@@ -312,3 +312,14 @@ entries:
       binds the passed test sets of a language model step to the route of its alias, features
       included, so releases with a step on papaia-chat report a changed model route after the
       upgrade and need their test sets run again.
+  - id: core.gateway-request-fields
+    kind: info
+    title: The model gateway refuses further request fields of virtual keys
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      A request of a virtual key gets 400 routing_field_refused where its body or its query
+      string names something the configuration of the model decides, among them a model, a
+      deployment, an endpoint, a credential or HTTP headers of the caller's own. A client that
+      sends api_key, headers or organization in the body, or model in the query, has to leave
+      them out. docs/model-gateway.md lists the fields.
