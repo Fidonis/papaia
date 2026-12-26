@@ -327,3 +327,30 @@ with `papaia-extract` and the workplace's backend; the generated override
 `docker-compose.rag-net.override.yml` joins it to `papaia-rag-extract-net` while `rag` runs on
 the host. Of decision 1, the network stays internal and keeps the ingester and the search
 server as callers; the extractor is no longer on that network alone.
+
+## Amendment 2 (2026-12-26): one account without a pairing reads the knowledge base
+
+The text above stands unchanged; this amendment adds a caller of the search server beside the
+pairings and the chat (decision 11).
+
+**Context.** A workflow that starts without a person, for example on a changed document, reads
+the knowledge base. The search server admits persons only, and no pairing can express a
+service account that acts for none (Fidonis/papaia#1000).
+
+**Decision.**
+
+1. The declared service account `svc-flow-knowledge` of the module `papaia-flow` may hold the
+   audience `mcp-qdrant` with `client_credentials`. No other account or client, and no other
+   audience of persons, gets such an exception.
+2. It applies only while the account declares `effects: [read]` and no role, and while the
+   search server of the core's profile `rag` serves the audience. The servers of the add-ons
+   `qdrant` and `qdrant-connect` have no client effects; their audience stays closed to it.
+3. The client effects of the search server list the account with the effect `read`, without a
+   pairing. The catalog's `azp` still names the clients of pairings only.
+4. A grant per collection is the administrator's decision and names the account by its user
+   id (`user:<sub>`).
+
+**Consequences.** The client policy that refuses `client_credentials` for `mcp-qdrant` leaves
+out the client with the attribute `papaia.read_only_account`, which the realm sync sets on
+this account. A realm administrator could set it on another client; the next sync turns off
+the service account of every client no module declares.
