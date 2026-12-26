@@ -18,7 +18,7 @@ from tests import test_hosted_model as hosted
 from tests.test_model_gateway import REAL_REPO, FakeLiteLLM
 from tests.test_render_core import _install_voice_module
 
-CHAT = ["papaia-chat", "papaia-structured"]
+CHAT = ["papaia-chat"]
 SPEECH = ["voice-stt", "voice-tts"]
 TOP = "professional_secret"
 WORK_ENV = (

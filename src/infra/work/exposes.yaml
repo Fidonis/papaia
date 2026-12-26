@@ -33,10 +33,6 @@ exposes:
           features: [chat, tools, stream]
           min_context: 16384
           max_class: professional_secret
-        - alias: papaia-structured
-          features: [chat, json_schema]
-          min_context: 16384
-          max_class: professional_secret
         # The search by meaning in attached files. The workplace searches them by words
         # where there is no embedding model, so this need counts only where the gateway
         # configuration has the route (tools/lib/model_gateway.py).

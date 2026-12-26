@@ -255,6 +255,34 @@ entries:
       `papaia-ctl start`. Virtual keys that name no data class can use the two routes now.
       Where every other route is declared above the default, the class the chat names to the
       search server of rag rises with them, so the chat searches collections up to it.
+  - id: core.work-one-default-model
+    kind: info
+    title: The workplace shows the real model name and no longer offers papaia-structured
+    applies_to:
+      profiles: [work]
+    explanation: >
+      papaia-structured leads to the same model as papaia-chat unless the overlay names
+      another, so persons saw one model twice. The key of the workplace no longer holds it.
+      What persons chose before stays stored. From papaia-work 0.6.0 on such a choice counts
+      as none and the conversation goes on with the default model; an older papaia-work
+      refuses further messages in a conversation held with papaia-structured, and a person
+      who made it their default model cannot start a conversation from the start page. If
+      the overlay gives papaia-structured a model of its own that persons should choose, set
+      WORK_EXTRA_MODELS=papaia-structured in $PAPAIA_CONFIG_DIR/infra/work/.env (and name it
+      in WORK_MODELS where that list is set) and run `papaia-ctl start`. From papaia-work
+      0.6.0 on persons read the name of the model behind papaia-chat, from
+      platform/model-names.json.
+  - id: core.chat-alias-features
+    kind: info
+    title: papaia-chat lists structured output in the platform catalog
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      While papaia-chat and papaia-structured have the same deployments and the overlay names
+      features for neither, papaia-chat also lists json_schema and json_object. papaia-flow
+      binds the passed test sets of a language model step to the route of its alias, features
+      included, so releases with a step on papaia-chat report a changed model route after the
+      upgrade and need their test sets run again.
   - id: core.addon-late-network-join
     kind: info
     title: An add-on that started first is connected to the network it joins
