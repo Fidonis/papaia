@@ -324,6 +324,30 @@ def test_a_journal_with_entries_is_replayed_when_it_is_switched_on(install, jour
 
 
 @needs_posix
+@needs_posix
+def test_a_render_without_the_journal_file_holds_the_workplace(install, journaling):
+    """The backup target was not mounted at the last start and is there again: nothing is
+    erased for a person before `start` has rendered the mount of the journal file."""
+    folder = install["backup"] / "erasure-journal"
+    away = folder.with_name("erasure-journal.away")
+    folder.rename(away)
+    document = _render(install)
+    away.rename(folder)
+    _journal(install).touch(mode=0o600)
+    volumes = document["services"]["papaia-work-bff"]["volumes"]
+    assert not [v for v in volumes if isinstance(v, dict) and v["target"].endswith(".jsonl")]
+    code, why = core_journal.blocker(install["config"], REPO, core_journal.WORKPLACE)
+    assert code == "journal_unusable" and "does not mount it" in why
+    assert "papaia-ctl start" in why
+    assert "HOLD" in [line[0] for line in _plan(install)]
+    assert any(status == doctor.FAIL and "does not mount it" in message
+               for status, message in _doctor(install))
+    # The next start renders the mount.
+    _render(install)
+    assert core_journal.blocker(install["config"], REPO, core_journal.WORKPLACE) is None
+    assert "HOLD" not in [line[0] for line in _plan(install)]
+
+
 def test_a_lost_journal_holds_the_workplace_and_is_not_replaced(install, journaling):
     _epoch(install, {NAME: 2})
 

@@ -232,6 +232,12 @@ def problem(config_dir: Path, core: CoreModule) -> str | None:
     found = erasure_journal.file_problem(key, owner)
     if found is not None:
         return f"the installation key {key} {found}"
+    if journals(config_dir, core.name) and not _mounts_journal(config_dir, core):
+        return (
+            f"the erasure journal {path} was not there at the last start (the backup target "
+            "was not mounted), so the configuration does not mount it and the module would "
+            "write its journal lines where they are lost; run 'papaia-ctl start'"
+        )
     return _foreign_key(config_dir, core, owner)
 
 
@@ -287,6 +293,16 @@ def journals(config_dir: Path, name: str) -> bool:
     """Whether the module `name` runs with its erasure journal, by the last render."""
     core = module(name)
     return core is not None and service_user(config_dir, core.backend) is not None
+
+
+def _mounts_journal(config_dir: Path, core: CoreModule) -> bool:
+    """Whether the last render mounts the journal file of `core` into its backend. A
+    render while the file is missing leaves the mount out (`generate_override`)."""
+    body = _override(config_dir).get(core.backend)
+    volumes = body.get("volumes") if isinstance(body, dict) else None
+    target = f"{erasure_journal.CONTAINER_DIR}/{core.name}.jsonl"
+    return any(isinstance(volume, dict) and volume.get("target") == target
+               for volume in volumes or [])  # fmt: skip
 
 
 def _hand_over_script(core: CoreModule, user: str) -> str:
