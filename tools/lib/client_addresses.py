@@ -168,37 +168,37 @@ def _register():
     return realm_sync.load_register()
 
 
-def check_owner(declarations: list[Declaration], owner: str, register=None) -> None:
-    """Every client is a registered confidential sign-in client the module `owner` may
-    declare (its register owner, or a module the entry names): not a client of the core,
-    of another module, a public, bearer-only or exchange-only client."""
+def sign_in_client_problem(client: str, owner: str, register=None) -> str | None:
+    """Why `client` is not a registered confidential sign-in client the module `owner` may
+    declare (its register owner, or a module the entry names), or None: a client of the
+    core or of another module, a public, bearer-only or exchange-only client."""
     from . import realm_hardening as rh
     from . import realm_sync as rs
 
     register = register or _register()
+    entry = register.clients.get(client)
+    if entry is None or entry.test_profile_only:
+        return f"{client!r} is not a registered client"
+    if entry.owner in rs.CORE_OWNERS or client in rh.CORE_CLIENTS:
+        return f"{client} is a client of the core; its settings come from the core"
+    if not entry.declared_by(owner):
+        return f"{client} {entry.refusal()}, not {owner}"
+    kind = rs.client_kind(register, client)
+    if kind == "public":
+        return f"{client} is a public client; only a confidential client can be named"
+    if kind == "bearer":
+        return f"{client} is bearer-only and never signs in"
+    if kind != "confidential":
+        return f"{client} signs nobody in"
+    return None
+
+
+def check_owner(declarations: list[Declaration], owner: str, register=None) -> None:
+    """Every client is a confidential sign-in client of the module `owner`."""
     for decl in declarations:
-        entry = register.clients.get(decl.client)
-        if entry is None or entry.test_profile_only:
-            raise ClientAddressError(f"{decl.label}: {decl.client!r} is not a registered client")
-        if entry.owner in rs.CORE_OWNERS or decl.client in rh.CORE_CLIENTS:
-            raise ClientAddressError(
-                f"{decl.label}: {decl.client} is a client of the core; its addresses come from"
-                " the core's own settings"
-            )
-        if not entry.declared_by(owner):
-            raise ClientAddressError(f"{decl.label}: {decl.client} {entry.refusal()}, not {owner}")
-        kind = rs.client_kind(register, decl.client)
-        if kind == "public":
-            raise ClientAddressError(
-                f"{decl.label}: {decl.client} is a public client; only confidential clients"
-                " get sign-in addresses"
-            )
-        if kind == "bearer":
-            raise ClientAddressError(
-                f"{decl.label}: {decl.client} is bearer-only and never signs in"
-            )
-        if kind != "confidential":
-            raise ClientAddressError(f"{decl.label}: {decl.client} signs nobody in")
+        problem = sign_in_client_problem(decl.client, owner, register)
+        if problem:
+            raise ClientAddressError(f"{decl.label}: {problem}")
 
 
 def check_manifest(manifest: dict, name: str) -> list[Declaration]:

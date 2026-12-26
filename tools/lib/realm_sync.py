@@ -108,6 +108,10 @@ What it manages:
   (the sync account holds no `view-users`); the list is the only thing that reads them.
   With an external identity provider the list follows the names the operator keeps in
   `security/paperless-gate-users.yaml` instead (lib/paperless_gate_users.py).
+- the scope `<module>:approval.decide` of an add-on that names `decision_clients[]`
+  (lib/decision_clients.py), without mapper or role, as an optional scope of these clients
+  and of no other; it goes with the declaration. A scope of that form that no add-on declares
+  and the sync never managed is left as it is;
 - the public keys of module clients (`client_keys[]` of a manifest, lib/client_keys.py):
   for each client the module owns and declares, `client-jwt` and exactly the public JWK
   set of the file the module wrote to its add-on configuration folder; a changed file is
@@ -225,6 +229,7 @@ from . import (
 )
 from . import client_addresses as ca
 from . import client_keys as ck
+from . import decision_clients as dc
 from . import keycloak_role_sync as kcs
 from . import realm_hardening as rh
 from . import service_account_keys as sak
@@ -1341,6 +1346,8 @@ class Module:
     client_addresses: object = None
     host_keys: frozenset[str] = frozenset()
     hosts: dict[str, str] = field(default_factory=dict)
+    # `decision_clients:` of the manifest as declared (None: not declared).
+    decision_clients: object = None
     # `module_members:` of the manifest as declared (None: not declared).
     module_members: object = None
     # Set where the add-on is not what was confirmed (ADR 0049): why. Its manifest is not
@@ -1358,13 +1365,14 @@ def load_modules(
     root: dict[str, str] | None = None,
     keep: frozenset[str] = frozenset(),
 ) -> list[Module]:
-    """The active add-ons that declare `exposes:`, `client_keys:` or `client_addresses:`
-    and that `start` starts (an add-on whose `.env` still holds CHANGE_ME is left out with
-    a warning naming the keys), with their install input (the add-on's `.env` in the
-    configuration directory), and the core profiles of CORE_PROFILE_MODULES that are on.
+    """The active add-ons that declare `exposes:`, `client_keys:`, `client_addresses:` or
+    `decision_clients:` and that `start` starts (an add-on whose `.env` still holds
+    CHANGE_ME is left out with a warning naming the keys), with their install input (the
+    add-on's `.env` in the configuration directory), and the core profiles of
+    CORE_PROFILE_MODULES that are on.
     `root` is the root `.env` (read from the configuration directory when not given): it
     names the host of each interface of an add-on that declares `client_addresses`.
-    `keep`: add-ons that are loaded also when their manifest declares none of the three
+    `keep`: add-ons that are loaded also when their manifest declares none of the four
     (those the installation register holds names of, `Register.installed_modules`).
 
     The module identity decides which clients a module owns, whether it may hold a
@@ -1404,7 +1412,7 @@ def load_modules(
         manifest, reason = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             raise RealmSyncError(f"add-on {name}: {reason}")
-        if not {"exposes", "client_keys", ca.KEY} & set(manifest) and name not in keep:
+        if not {"exposes", "client_keys", ca.KEY, dc.KEY} & set(manifest) and name not in keep:
             continue
         unset = _unset_values(config_dir, name, manifest)
         if unset:
@@ -1422,8 +1430,8 @@ def load_modules(
         declared = manifest.get("name")
         if not isinstance(declared, str) or not declared:
             raise RealmSyncError(
-                f"add-on {name}: the manifest declares exposes, client_keys or "
-                "client_addresses but no name"
+                f"add-on {name}: the manifest declares exposes, client_keys, "
+                "client_addresses or decision_clients but no name"
             )
         if len(declared) > 64 or not _NAME_RE.match(declared):
             raise RealmSyncError(
@@ -1457,6 +1465,7 @@ def load_modules(
                 client_addresses=manifest.get(ca.KEY),
                 host_keys=ca.host_keys_of(manifest),
                 hosts=hosts,
+                decision_clients=manifest.get(dc.KEY),
                 module_members=manifest.get(MEMBERS_KEY),
             )
         )
@@ -1750,6 +1759,8 @@ class Plan:
     # The sign-in addresses add-ons declare for their clients (`client_addresses`),
     # applied as the clients' configured hosts by the hardening step.
     client_addresses: dict[str, rh.ClientUris] = field(default_factory=dict)
+    # The scopes for deciding the approvals of an add-on (`decision_clients`).
+    decision_scopes: frozenset[str] = frozenset()
     # Clients of the core that exist only while something needs them and are deleted
     # otherwise: the chat relay without a confirmed opt-in or a chat (ADR 0029).
     retired: frozenset[str] = frozenset()
@@ -2574,6 +2585,7 @@ def build_plan(
 
     _plan_client_keys(register, modules, clients, notes)
     client_addresses = _plan_client_addresses(register, modules, clients, notes)
+    decision_scopes = _plan_decision_scopes(register, modules, clients)
 
     # Service accounts: one client each, with the scopes of its installed audiences only.
     # It obtains an audience with client_credentials and scope=aud-<a>; no exchange.
@@ -2711,6 +2723,7 @@ def build_plan(
         person_scope=any(PERSON_SCOPE in s.default_scopes for s in clients.values()),
         template_scopes=template_scopes,
         client_addresses=client_addresses,
+        decision_scopes=decision_scopes,
         retired=frozenset() if chat_relay.RELAY in clients else frozenset({chat_relay.RELAY}),
         chat_clients=relay_chats,
         scope_roles=scope_roles,
@@ -2915,6 +2928,33 @@ def _plan_client_addresses(
                 declared=True,
             )
     return planned
+
+
+def _plan_decision_scopes(
+    register: Register, modules: list[Module], clients: dict[str, ClientSpec]
+) -> frozenset[str]:
+    """`decision_clients[]`: the scope of the module's approvals as an optional scope of the
+    confidential clients it names and owns. Checked here, before any write."""
+    planned: set[str] = set()
+    for module in modules:
+        if module.decision_clients is None:
+            continue
+        label = f"module {module.name}"
+        try:
+            names = dc.parse(module.decision_clients)
+            dc.check_owner(names, module.name, register)
+        except dc.DecisionClientError as exc:
+            raise RealmSyncError(f"{label}: {exc}") from None
+        for name in names:
+            spec = clients.get(name)
+            if spec is None or spec.kind != "confidential":
+                raise RealmSyncError(
+                    f"{label}: {dc.KEY}: {name} is not a sign-in client the sync manages"
+                )
+            scope = dc.scope_name(module.name)
+            planned.add(scope)
+            spec.optional_scopes.add(scope)
+    return frozenset(planned)
 
 
 def _plan_client_keys(
@@ -3695,10 +3735,18 @@ def _same_mapper(mapper: dict, wanted: dict) -> bool:
     )
 
 
+def _assigned_per_client(scope_name: str) -> bool:
+    """A scope that carries a right, by the form of its name (`_Reconciler._taken_back`
+    says which of them the sync removes)."""
+    return (
+        scope_name == OFFLINE or is_exchange_scope(scope_name) or dc.is_decision_scope(scope_name)
+    )
+
+
 def _exchange_event(scope_name: str) -> str:
     return (
         "exchange_right_changed"
-        if is_exchange_scope(scope_name) or scope_name == OFFLINE
+        if _assigned_per_client(scope_name)
         else "config_changed"
     )
 
@@ -3868,6 +3916,7 @@ class _Reconciler(_Actions):
         self.roles()
         self.exchange_scopes()
         self.exchange_scope_roles()
+        self.decision_scopes()
         self.realm_defaults()
         self.shared_scopes()
         self.person_scope()
@@ -3886,6 +3935,7 @@ class _Reconciler(_Actions):
         # Policies before stale scopes: a policy may only name a scope that exists.
         self.client_policies()
         self.stale_exchange_scopes()
+        self.stale_decision_scopes()
         # Fresh: an update names all attributes, and `client` may just have changed some.
         self.harden_clients(self._clients() if self.apply else clients)
         # Last: the policy refuses an update of a managed client without PKCE S256, which
@@ -4325,6 +4375,72 @@ class _Reconciler(_Actions):
                     f"/client-scopes/{scope['id']}",
                 )
 
+    # decision scopes ------------------------------------------------------
+    def _taken_back(self, name: str, scopes: dict[str, dict]) -> bool:
+        """Whether the sync takes the scope from whoever the plan does not give it to:
+        `offline_access`, an exchange scope, and a decision scope an add-on declares or the
+        sync manages. Any other scope of that form is the operator's own."""
+        if not dc.is_decision_scope(name):
+            return _assigned_per_client(name)
+        attributes = (scopes.get(name) or {}).get("attributes") or {}
+        return name in self.plan.decision_scopes or attributes.get(MANAGED) == "true"
+
+    def decision_scopes(self) -> None:
+        """The scopes of `decision_clients`: a name in the token and nothing else. Every
+        mapper and every role mapping is removed, also from a scope that was created by
+        hand and is adopted here."""
+        scopes = self._scopes()
+        for name in sorted(self.plan.decision_scopes):
+            scope = scopes.get(name)
+            if scope is None:
+                self.do(
+                    Change(
+                        "client-scope", name, "created", "create_scope", "exchange_right_changed"
+                    ),
+                    "POST",
+                    "/client-scopes",
+                    {
+                        "name": name,
+                        "protocol": "openid-connect",
+                        "attributes": dict(_SCOPE_ATTRIBUTES),
+                        "protocolMappers": [],
+                    },
+                )
+                continue
+            self.scope_settings(name, scope)
+            self.scope_roles(name, scope["id"], set(), "exchange_right_changed")
+            for mapper in scope.get("protocolMappers") or []:
+                self.do(
+                    Change(
+                        "client-scope",
+                        name,
+                        f"mapper {mapper.get('name')} removed",
+                        "remove_mapper",
+                        "exchange_right_changed",
+                        "delete",
+                    ),
+                    "DELETE",
+                    f"/client-scopes/{scope['id']}/protocol-mappers/models/{mapper['id']}",
+                )
+
+    def stale_decision_scopes(self) -> None:
+        """A managed decision scope no installed add-on declares is removed."""
+        for name, scope in sorted(self._scopes().items()):
+            managed = (scope.get("attributes") or {}).get(MANAGED) == "true"
+            if managed and dc.is_decision_scope(name) and name not in self.plan.decision_scopes:
+                self.do(
+                    Change(
+                        "client-scope",
+                        name,
+                        "removed, no installed add-on declares it",
+                        "delete_scope",
+                        "exchange_right_changed",
+                        "delete",
+                    ),
+                    "DELETE",
+                    f"/client-scopes/{scope['id']}",
+                )
+
     def person_scope(self) -> None:
         """The shared person scope, while a planned client has it as a default scope:
         exactly the mappers of PERSON_MAPPERS, no role mapping. Any other mapper is
@@ -4517,12 +4633,13 @@ class _Reconciler(_Actions):
         return self.client_names.get(uid or "", "client")
 
     def realm_defaults(self) -> None:
-        """Neither `offline_access` nor an exchange scope is a default or optional scope
-        of new clients: both are assigned per client only."""
+        """Neither `offline_access` nor an exchange or decision scope is a default or
+        optional scope of new clients: they are assigned per client only."""
+        scopes = self._scopes()
         for kind in ("default", "optional"):
             for scope in self.call("GET", f"/default-{kind}-client-scopes") or []:
                 name = scope["name"]
-                if name == OFFLINE or is_exchange_scope(name):
+                if self._taken_back(name, scopes):
                     self.do(
                         Change(
                             "realm",
@@ -5020,6 +5137,7 @@ class _Reconciler(_Actions):
         `aud-*` scope (managed clients get exactly their planned scopes in `client`;
         pairings name only register clients, which are managed once installed). A holder
         or register client without an installed module is treated like any other client.
+        A decision scope has only the clients its add-on names (`decision_clients`).
         Bearer-only clients never obtain a token, so a scope there has no effect, unless
         the client has token exchange switched on: no client with token exchange keeps an
         `aud-*` scope. Keycloak's own `realm-management` is bearer-only without exchange
@@ -5037,7 +5155,7 @@ class _Reconciler(_Actions):
             kept = self.plan.template_scopes.get(client_id, set())
             for kind in ("default", "optional"):
                 for name in sorted(client.get(f"{kind}ClientScopes") or []):
-                    if name != OFFLINE and not is_exchange_scope(name):
+                    if not self._taken_back(name, scopes):
                         continue
                     if kind == "optional" and name in kept:
                         continue
@@ -5101,10 +5219,11 @@ class _Reconciler(_Actions):
     def never_audience(self) -> None:
         """No client that exchanges tokens is an audience, the chain holder aside: no
         scope `aud-<client>` and no audience mapper naming it, on any client scope or any
-        client. Managed clients, Keycloak's shared scopes and the exchange scopes are
-        already checked above (they carry no foreign audience at all)."""
+        client. Managed clients, Keycloak's shared scopes, the exchange scopes and the
+        decision scopes are already checked above (they carry no foreign audience at all)."""
         never = self.plan.never_audiences
         checked = DEFAULT_SCOPES | {OFFLINE} | set(self.plan.exchange_scopes)
+        checked |= self.plan.decision_scopes
         if self.plan.person_scope:
             checked |= {PERSON_SCOPE}
         for name, scope in sorted(self._scopes().items()):
