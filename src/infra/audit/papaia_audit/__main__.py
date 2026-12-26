@@ -10,6 +10,7 @@ chain heads.
     python -I -m papaia_audit person < request.json
     python -I -m papaia_audit siem-status
     python -I -m papaia_audit siem-skip      (request as JSON on stdin)
+    python -I -m papaia_audit source-continue (request as JSON on stdin)
     python -I -m papaia_audit idmap          (token and request as JSON on stdin)
 
 `serve` accepts `POST /v1/ingest` on port 8443. The source of a request is the client
@@ -86,10 +87,14 @@ SCHEMA_ACCESS_SQL = Path(__file__).with_name("schema_access.sql")
 SCHEMA_SIEM_SQL = Path(__file__).with_name("schema_siem.sql")
 SCHEMA_PERSON_SQL = Path(__file__).with_name("schema_person.sql")
 SCHEMA_SELF_APPROVAL_SQL = Path(__file__).with_name("schema_self_approval.sql")
+SCHEMA_NUMBERING_SQL = Path(__file__).with_name("schema_numbering.sql")
 SERVICE_ROLES = ("ingest", "read", "retention", "hold")
 HEADS_DIR = Path(os.environ.get("PAPAIA_AUDIT_HEADS_DIR", "/var/lib/papaia-audit/heads"))
 EXPORT_INTERVAL_SECONDS = 5
 CONFIG_WRITER = "papaia-audit/config"
+# How long after its last refusal a source is still reported: a source that retries refreshes
+# it every minute, one that was removed for good drops out.
+REFUSAL_REPORT_DAYS = 7
 
 
 def log(message: str) -> None:
@@ -126,10 +131,24 @@ class PgStore:
         except psycopg.Error as error:
             if error.sqlstate == "PA001":
                 raise core.Refused(core.GAP) from None
+            if error.sqlstate == "PA004":
+                self._record_refusal(source, canonical)
+                raise core.Refused(core.CONFLICT) from None
             log(f"store failed ({type(error).__name__})")
             raise core.Refused(core.STORAGE, 503) from None
         assert row is not None
         return int(row[0])
+
+    def _record_refusal(self, source: str, canonical: str) -> None:
+        """For `doctor siem` and `audit continue`; the sender is refused either way."""
+        try:
+            with self.conn.transaction():
+                self.conn.execute(
+                    "SELECT audit.source_refusal_record(%s, %s)",
+                    (source, json.loads(canonical)["source_seq"]),
+                )
+        except psycopg.Error as error:
+            log(f"refusal not recorded source={source} ({type(error).__name__})")
 
 
 class Sources:
@@ -833,6 +852,11 @@ def schema() -> int:
         if not (self_approval and self_approval[0]):
             conn.execute(SCHEMA_SELF_APPROVAL_SQL.read_text(encoding="utf-8"))
             log("self-approval while the four-eyes setting is off added")
+        numbering = conn.execute("SELECT to_regclass('audit.numbering') IS NOT NULL").fetchone()
+        if not (numbering and numbering[0]):
+            # Last: it replaces audit.append of the files above.
+            conn.execute(SCHEMA_NUMBERING_SQL.read_text(encoding="utf-8"))
+            log("refusal of a taken source_seq and continuation of a source added")
         for role, password in passwords.items():
             # ALTER ROLE takes no parameters; the literal is quoted by the driver and the
             # statement is never logged.
@@ -1400,10 +1424,15 @@ def siem_status() -> int:
         states = conn.execute(
             "SELECT source, valid, verified_at FROM audit.verify_state"
         ).fetchall()
+        refused = conn.execute(
+            "SELECT source, source_seq, refused_at FROM audit.source_refusal"
+            " WHERE refused_at > now() - make_interval(days => %s) ORDER BY source",
+            (REFUSAL_REPORT_DAYS,),
+        ).fetchall()
     verified = {source: bool(valid) for source, valid, _ in states}
     verified_at = min((at for _, _, at in states), default=None)
     print(json.dumps(watch.report(healths, row[0] if row else None, verified, now,
-                                  verified_at),
+                                  verified_at, refused),
                      separators=(",", ":")))
     return 0
 
@@ -1449,6 +1478,45 @@ def siem_skip(stdin: str) -> int:
     return 0
 
 
+def source_continue(stdin: str) -> int:
+    """`source-continue`: start a new numbering of a source at the row papaia-audit
+    refused, with a reason; a `config_changed` event in the same transaction."""
+    try:
+        source, reason = retention.parse_continue(json.loads(stdin))
+    except (ValueError, json.JSONDecodeError) as error:
+        print(f"papaia-audit: {error}", file=sys.stderr)
+        return 2
+    check = core.SubmissionCheck()
+    correlation_id = "continue-" + os.urandom(12).hex()
+    try:
+        with connect("retention") as conn, conn.transaction():
+            row = conn.execute(
+                "SELECT audit.source_continue(%s, %s, %s)", (source, reason, correlation_id)
+            ).fetchone()
+            seq_row = conn.execute(
+                "SELECT audit.next_seq(%s)", (retention.OWN_SOURCE,)
+            ).fetchone()
+            assert row is not None and seq_row is not None
+            first = int(row[0])
+            conn.execute("SELECT audit.append_own(%s)", (retention.own_event(
+                check, event="config_changed", moment=datetime.now(timezone.utc),
+                source_seq=int(seq_row[0]), correlation_id=correlation_id,
+                writer=CONFIG_WRITER, effect="write",
+                object_ref={"type": "audit_source", "id": f"{source}@{first}"},
+                operation="audit_source.continue",
+            ),))
+    except psycopg.Error as error:
+        if error.sqlstate == "PA005":
+            print(f"papaia-audit: {source} has no refused row to continue from",
+                  file=sys.stderr)
+            return 2
+        raise
+    log(f"source continued source={source} source_seq={first} correlation_id={correlation_id}")
+    print(json.dumps({"source": source, "continued_at_source_seq": first,
+                      "correlation_id": correlation_id}))
+    return 0
+
+
 def idmap(stdin: str) -> int:
     """`idmap`: the read API's `POST /v1/idmap` for `papaia-ctl audit idmap`, with the same
     checks (token of an auditor, ticket of that auditor for that person)."""
@@ -1487,6 +1555,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("person")
     commands.add_parser("siem-status")
     commands.add_parser("siem-skip")
+    commands.add_parser("source-continue")
     commands.add_parser("idmap")
     args = parser.parse_args(argv)
     if args.command == "serve":
@@ -1506,6 +1575,8 @@ def main(argv: list[str] | None = None) -> int:
             return siem_status()
         if args.command == "siem-skip":
             return siem_skip(sys.stdin.read(64 * 1024))
+        if args.command == "source-continue":
+            return source_continue(sys.stdin.read(64 * 1024))
         if args.command == "idmap":
             return idmap(sys.stdin.read(64 * 1024))
         return heads()

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # papaia-ctl — audit store: audit cert | verify | heads | token-keys | retention | siem |
-# idmap | deliver | quarantine (docs/audit.md).
+# continue | idmap | deliver | quarantine (docs/audit.md).
 # Sourced by tools/papaia-ctl; not executable on its own.
 # shellcheck disable=SC2154  # globals (colors, CONFIG_DIR, ...) come from the entrypoint
 
@@ -89,6 +89,14 @@ cmd_audit() {
                 *) error "Unknown 'audit siem' action: '${action:-<none>}'. Valid: status, skip."; exit 2 ;;
             esac
             ;;
+        continue)
+            [ "${#positional[@]}" -eq 0 ] || { error "audit continue takes only options."; exit 2; }
+            if [ -z "$source" ]; then
+                error "Usage: papaia-ctl audit continue --source=NAME --reason=TEXT"
+                exit 2
+            fi
+            py_cli audit-continue --source="$source" --reason="$reason"
+            ;;
         idmap)
             [ "${#positional[@]}" -eq 0 ] || { error "audit idmap takes only options."; exit 2; }
             if [ -z "$ticket" ]; then
@@ -113,6 +121,6 @@ cmd_audit() {
             [ "$resume" -eq 1 ] && quarantine_args+=(--resume)
             py_cli audit-quarantine ${quarantine_args[@]+"${quarantine_args[@]}"}
             ;;
-        *) error "Unknown 'audit' subcommand: '${sub:-<none>}'. Valid: cert, verify, heads, token-keys, retention, siem, idmap, deliver, quarantine."; exit 2 ;;
+        *) error "Unknown 'audit' subcommand: '${sub:-<none>}'. Valid: cert, verify, heads, token-keys, retention, siem, continue, idmap, deliver, quarantine."; exit 2 ;;
     esac
 }

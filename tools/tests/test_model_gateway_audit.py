@@ -424,6 +424,24 @@ def test_a_gap_is_never_quarantined(hooks, gw):
     assert _quarantine(gw).read_bytes() == b""
 
 
+def test_rows_under_numbers_that_are_taken_are_held_and_never_quarantined(hooks, gw):
+    # papaia-audit holds the rows of an earlier installation of this source: the numbers of
+    # the new outbox start over.
+    ingest = Ingest(hooks)
+    _refuse(gw, 2)
+    _delivery(hooks, gw, ingest).deliver_once()
+    gw.outbox.with_name("litellm.seq").unlink()
+    _refuse(gw, 2)
+    held = gw.outbox.read_bytes()
+
+    delivery = _delivery(hooks, gw, ingest)
+
+    assert delivery.deliver_once() == (2, 0, f"rejected (status 422 {core.CONFLICT})")
+    assert gw.outbox.read_bytes() == held
+    assert _quarantine(gw).read_bytes() == b""
+    assert len(ingest.stored()) == 2
+
+
 def test_a_format_papaia_audit_does_not_know_holds_the_rows_and_quarantines_nothing(
     hooks, gw
 ):

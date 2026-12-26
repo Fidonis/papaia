@@ -1253,6 +1253,21 @@ def siem_skip_command(source: str, until: str, reason: str,
     return ["siem-skip"], json.dumps(request)
 
 
+def continue_command(source: str, reason: str) -> tuple[list[str], str]:
+    """`source-continue` and its request on stdin; the service checks everything again."""
+    text = (reason or "").strip()
+    if not SKIP_REASON_MIN <= len(text) <= SKIP_REASON_MAX or any(
+        (ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in text
+    ):
+        raise AuditError(
+            "audit continue needs --reason, 20 to 1000 characters: why the numbering of this "
+            "source started over."
+        )
+    if not _SOURCE_RE.fullmatch(source or ""):
+        raise AuditError(f"'{source}' is not a source name.")
+    return ["source-continue"], json.dumps({"source": source, "reason": text})
+
+
 def idmap_command(ticket: str, token: str, *, pseud: str | None = None,
                   tid: str | None = None, oid: str | None = None) -> tuple[list[str], str]:
     """`idmap` and its token and request on stdin: the token never shows in a process

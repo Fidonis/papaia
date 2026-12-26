@@ -53,6 +53,7 @@ ZERO_HASH = bytes(32)
 INVALID = "audit.invalid_submission"
 UNSUPPORTED = "audit.unsupported_format"
 GAP = "audit.source_seq_gap"
+CONFLICT = "audit.source_seq_conflict"
 INVALID_REQUEST = "audit.invalid_request"
 UNKNOWN_SOURCE = "audit.unknown_source"
 STORAGE = "audit.storage_unavailable"
@@ -264,8 +265,9 @@ class Store(Protocol):
     def append(self, source: str, canonical: str) -> int:
         """Store one event (or find the repeat) and return its `seq`.
 
-        Raises Refused(GAP) when `source_seq` is not the next one of the source and
-        Refused(STORAGE, 503) when the store fails.
+        A repeat is the same event under the same `source_seq`. Raises Refused(CONFLICT)
+        when the number holds another event, Refused(GAP) when it is past the next one of
+        the source and Refused(STORAGE, 503) when the store fails.
         """
         ...
 

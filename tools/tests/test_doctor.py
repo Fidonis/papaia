@@ -3044,6 +3044,29 @@ def test_siem_warns_when_the_operations_address_has_no_mail_relay(stack):
     assert "PAPAIA_OPERATIONS_MAIL" in found.summary and "smtp" in found.summary
 
 
+def test_siem_fails_and_names_a_source_refused_for_a_taken_number(stack):
+    refused = [{"source": "papaia-connect", "source_seq": 1, "age_seconds": 40}]
+    report = dict(siem_report(siem_target()), refused_sources=refused)
+
+    found = siem_result(stack, siem_docker(report),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+
+    assert found.status == FAIL
+    assert "refuses the rows of papaia-connect: source_seq 1" in found.summary
+    assert "papaia-ctl audit continue --source=papaia-connect" in found.summary
+    assert found.details["refused_sources"] == refused
+
+
+@pytest.mark.parametrize("value", ["papaia-connect", [{"source": "papaia-connect"}]])
+def test_siem_does_not_pass_on_a_malformed_list_of_refused_sources(stack, value):
+    report = dict(siem_report(siem_target()), refused_sources=value)
+
+    found = siem_result(stack, siem_docker(report),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+
+    assert found.status == FAIL and "cannot be read" in found.summary
+
+
 def test_siem_fails_when_its_report_cannot_be_read(stack):
     found = siem_result(stack, siem_docker("not json", code=1),
                         PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
