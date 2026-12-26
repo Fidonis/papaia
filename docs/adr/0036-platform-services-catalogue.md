@@ -174,3 +174,38 @@ the 1.10.0 release line; the record was aligned with the catalog the core ships.
 - [ADR 0031](0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md),
   the data class of model routes
 - Fidonis/papaia#435, the entries of Firecrawl and the knowledge map
+
+## Amendment 1 (2026-12-26): the knowledge map is listed ahead of its release
+
+The text above stands unchanged except the last sentence of decision 2 and the last
+negative consequence ("not listed until its tool server offers the standard operations"),
+which this amendment lifts (Fidonis/papaia#927).
+
+**Why.** The catalog entry and the pairing of the workplace with the map can be reviewed and
+tested ahead of the map's release, and the pin bump follows in the same milestone. Holding
+both back until then would leave the pairing and the data protection declaration untested
+until the day of the bump.
+
+**Decision.** While the profile `knowledge-map` is on, the catalog lists the map's tool
+server as the entry `knowledge-map` (`src/ai/knowledge-map/exposes.yaml`, `knowledge-map` in
+`CORE_PROFILES`): kind `mcp`, audience `mcp-knowledge-map`, identity `person`, address
+`http://knowledge-map-mcp:8200/mcp`, the address of the chat's own fragment, so the chat
+keeps its direct path and the core generates no second server or audience mapper for it. The
+audience is served by the profile, so the realm sync counts it as installed and a confirmed
+pairing of the workplace (`papaia-work` -> `mcp-knowledge-map`, approved with `papaia-ctl
+pairing approve`) is assigned; the map's allow list releases the client with the pairing's
+effects (`docs/knowledge-map.md`). The entry declares the routing telemetry the map keeps
+(`storage`).
+
+**The standard operations.** The schema demands `describe_access` and `check_access` of a
+tool server for persons, and the entry declares them. They are on the map's branch
+`releases/0.4.0` (papaia-knowledge-map #19) and come with its release 0.4.0, which is not
+published yet. The core pins 0.3.1, so the server does not offer them until the pin moves,
+a call of one is refused as unknown, and nothing in the core calls them. The entry
+therefore names two operations ahead of the pinned image until the pin bump.
+
+**Consequences.** The map's own reader of the catalog is a kit before 0.4.0
+(`NO_WIDGETS_PROFILES`), which the entry respects: it carries no widget and no
+`data_class_declared`. The map does not inventory its own entry. The chat now sees the
+server `KnowledgeMap` as described by the catalog (data class `internal`), like every other
+core server whose address the catalog knows (`lib/chat_tools.py`).

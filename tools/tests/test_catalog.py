@@ -428,6 +428,7 @@ def test_canonical_json_refuses_values_without_a_canonical_form():
     ("case", "profiles", "addons"),
     [
         ("core-rag", "rag", []),
+        ("core-knowledge-map", "knowledge-map", []),
         (
             "rag-probe-flow",
             "rag,knowledge-map",

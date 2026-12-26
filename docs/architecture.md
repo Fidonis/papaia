@@ -1570,6 +1570,7 @@ read-only; the core is their only writer.
   `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
   `src/ai/mcp-firecrawl/exposes.yaml` while the profile `librechat-websearch` is active,
   `src/ai/websearch/exposes.yaml` while `web-search-mcp` is,
+  `src/ai/knowledge-map/exposes.yaml` while `knowledge-map` is,
   `src/infra/connect/exposes.yaml`, `src/infra/work/exposes.yaml`). A core profile with
   settings or data of a person in Mein Bereich ships its `personal_settings:` section as
   `personal-settings.yaml` beside it (`src/infra/work/`), which names its entry of kind
