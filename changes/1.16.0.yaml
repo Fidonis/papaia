@@ -243,3 +243,15 @@ entries:
       `papaia-ctl start`. Virtual keys that name no data class can use the two routes now.
       Where every other route is declared above the default, the class the chat names to the
       search server of rag rises with them, so the chat searches collections up to it.
+  - id: core.audit-source-numbering
+    kind: info
+    title: A taken audit number that holds another event is refused
+    applies_to:
+      profiles: [audit]
+    explanation: >
+      papaia-audit no longer acknowledges a source_seq it holds with another event. A source
+      whose numbering started over (an add-on installed again with an empty database, or only
+      its database restored) keeps its rows in its outbox, and `papaia-ctl doctor siem`
+      names it. Run `papaia-ctl audit continue --source=<source> --reason=<text>` to store
+      them. This can show up right after the upgrade for a source that lost rows before;
+      those rows are not recovered.

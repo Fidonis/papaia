@@ -57,17 +57,63 @@ and the certificate counts only while its SHA-256 fingerprint is listed for that
 - passes the `papaia.audit/1` submission schema (unknown fields, token-shaped values,
   impossible dates and the fields `source`, `seq`, `prev_hash` and `hash` are refused),
 - names its own source in `writer` (`<source>` or `<source>/<component>`), and
-- carries the next `source_seq` of the source (the highest stored plus 1, or 1).
+- carries the next `source_seq` of the source (the highest stored plus 1, or 1; after
+  [`audit continue`](#a-source-that-started-over-audit-continue) the number the source was
+  continued at).
 
-A `source_seq` that is already stored is a repeated delivery: it is acknowledged with the
-`seq` it already has and not stored again. At the first line that is not stored the request
-ends; the lines before it are acknowledged (`200`, `{"acknowledged": [{"source_seq": …,
-"seq": …}]}`). When already the first line is refused, the answer is `422` with
-`{"error_code": "audit.invalid_submission" | "audit.unsupported_format" |
-"audit.source_seq_gap"}`; with the database unreachable it is `503`. A gap in `source_seq`
-is never closed by `papaia-audit`: it means that rows were removed from a source's outbox.
+A line whose `source_seq` is already stored with the same event is a repeated delivery: it
+is acknowledged with the `seq` it already has and not stored again. The same event means the
+same JSON value: every member with the same value; the order of the members, white space and
+escaping do not matter. A `source_seq` that holds another event is refused
+([A source that started over](#a-source-that-started-over-audit-continue)). At the first
+line that is not stored the request ends; the lines before it are acknowledged (`200`,
+`{"acknowledged": [{"source_seq": …, "seq": …}]}`). When already the first line is refused,
+the answer is `422` with `{"error_code": "audit.invalid_submission" |
+"audit.unsupported_format" | "audit.source_seq_gap" | "audit.source_seq_conflict"}`; with
+the database unreachable it is `503`. A gap in `source_seq` is never closed by
+`papaia-audit`: it means that rows were removed from a source's outbox.
 
 The service logs reason codes, sources and line counts only, never an event.
+
+### A source that started over: `audit continue`
+
+A source numbers its rows itself, with a counter it keeps next to its outbox. When that
+counter goes back while `papaia-audit` keeps the rows, the next rows carry numbers that are
+taken:
+
+* an add-on removed with its volumes and installed again under the same name,
+* only the database of an add-on restored from a backup,
+* after a full restore of an installation that was running during the backup, rarely: rows
+  delivered between the copy of the configuration directory and the copy of the audit
+  database, for `litellm` or `papaia-ctl`.
+
+`papaia-audit` refuses such a row with `422` `audit.source_seq_conflict`. Nothing is
+quarantined and nothing is removed: the rows wait in the outbox of the source. `doctor siem`
+fails and names the source and the refused number for as long as the source keeps trying
+(until 7 days after its last attempt). Rows the source sends again that are already stored
+are still acknowledged.
+
+To store the waiting rows:
+
+```sh
+papaia-ctl audit continue --source=papaia-connect \
+    --reason="Add-on neu installiert, die Datenbank begann leer"
+```
+
+This starts a new numbering of the source at the refused number. The reason (20 to 1000
+characters) is required and kept in `audit.numbering`; in the same transaction
+`papaia-audit` writes one `config_changed` event of its own (writer `papaia-audit/config`,
+operation `audit_source.continue`, `object_ref` `audit_source` `<source>@<source_seq>`,
+without the reason). The source delivers at its next attempt. `seq` and the hash chain
+continue, and the earlier events stay as they are. The command works only while a refusal of
+the source is recorded, so it never closes a gap.
+
+A source has one writer. Two installations of an add-on that deliver to the same store share
+its numbering and one of them is refused: remove one of them before continuing the source,
+otherwise the other one is refused next.
+
+No sender of the core and no release of the platform kit's audit writer needs a change for
+this: they hold their rows on every refusal other than `audit.invalid_submission`.
 
 ### Rows papaia-audit refuses
 
@@ -109,6 +155,8 @@ other answer holds the rows where they are, and the delivery tries again with ba
   know yet. That is version skew (a `papaia-audit` older than its sources, for example in
   the middle of an upgrade), not a bad row; the rows go once `papaia-audit` is current.
 * A gap (`audit.source_seq_gap`), `403` and `503`.
+* A taken number (`audit.source_seq_conflict`): the rows are intact, the numbering of the
+  source started over ([`audit continue`](#a-source-that-started-over-audit-continue)).
 * A row refused while an upgrade is underway (the write lock of a staged upgrade,
   `$PAPAIA_CONFIG_DIR/state/write-lock.json`, which the gateway sees in its read-only
   state folder; for `papaia-ctl` also the version-skew lock `upgrade.lock` of a
@@ -265,17 +313,20 @@ chain of a source (an advisory lock per source).
 
 Table `audit.event`: `source`, `seq`, `source_seq`, `time`, `received_at`, `prev_hash`,
 `hash`, `sub`, `event`, `correlation_id`, `catalog_id`, `result`, `body`; key
-`(source, seq)`, unique `(source, source_seq)`, indexes on `correlation_id`,
+`(source, seq)`, indexes on `(source, source_seq)`, `correlation_id`,
 `(event, time)` and `(catalog_id, time)`. The columns besides the chain fields repeat values
-of `body` for searching; verification compares them with the body.
+of `body` for searching; verification compares them with the body. `source_seq` is unique
+within one numbering of a source: `audit.numbering` keeps one row per
+[continuation](#a-source-that-started-over-audit-continue) (append-only, with the reason),
+`audit.source_refusal` the last refusal of a taken number per source.
 
 Roles in `papaia-audit-db`:
 
 | Role | May |
 |---|---|
-| `audit_ingest` | execute `audit.append(source, event)` (security definer) — nothing else, no `SELECT`, no `INSERT` |
-| `audit_read` | `SELECT` on `audit.event` and on the tables of retention and export; on `audit.person_request` without the column `archive_key` |
-| `audit_retention` | execute `audit.prune`, and write the retention run's own events (`audit.next_seq`, `audit.append_own`, `audit.setting_put`) — nothing else |
+| `audit_ingest` | execute `audit.append(source, event)` and `audit.source_refusal_record` (security definer) and the functions named below — no `SELECT`, no `INSERT` |
+| `audit_read` | `SELECT` on `audit.event`, on the tables of retention and export and on `audit.numbering` and `audit.source_refusal`; on `audit.person_request` without the column `archive_key` |
+| `audit_retention` | execute `audit.prune` and the operator's `audit.source_continue`, and write the retention run's own events (`audit.next_seq`, `audit.append_own`, `audit.setting_put`) — no `SELECT`, no `INSERT` |
 | `audit_hold` | the two-person deletion lock of the read API: `audit.legal_hold_request_add`, `audit.legal_hold_request_reject`, `audit.legal_hold_confirm` (which appends the lock event itself), and the request events only (`audit.append_hold`: `approval_changed`, writer `papaia-audit/hold`); the requests for information and erasure (`audit.person_request_add`, `_decide`, `_advance`, `_take_key`, each appending its own event, writer `papaia-audit/person`) — nothing else |
 | `audit_owner` | owns the database; its password is a secret of the database container and of `papaia-audit-schema` only |
 
@@ -574,7 +625,10 @@ older than the limit, and stops
 role can never remove a younger, locked or undelivered event. The last removed event is
 kept as the source's anchor (`audit.anchor`); a source whose events were all removed
 continues its chain from there, and a repeated delivery of a removed event is acknowledged
-with its old `seq`.
+with its old `seq`. A removed event cannot be compared any more: a row with a number at or
+below the anchor counts as its repeat only when its `time` lies more than 6 months before
+the removal (retention never removes a younger event), otherwise it is refused like every
+taken number.
 
 Each run writes one `retention_run` event per source that has an anchor or was held back
 into the chain of `papaia-audit` (writer `papaia-audit/retention`, `effect` `delete`,
@@ -701,6 +755,7 @@ level of the volume of `papaia-audit-db` (mounted read-only into the service, on
 | volume of `papaia-audit-db` 80 % full or more | `warn` |
 | volume 95 % full or more | `fail` and one warning mail |
 | a chain that does not verify (at the last hourly verification) | `fail` |
+| a source refused for a taken number (`audit.source_seq_conflict`), up to 7 days after its last attempt | `fail` in `doctor siem`, no mail ([`audit continue`](#a-source-that-started-over-audit-continue)) |
 | no hourly verification yet, or the last one older than 2 h | `warn` |
 | `PAPAIA_OPERATIONS_MAIL` set without an active mail relay | `warn` |
 
@@ -792,8 +847,10 @@ add-on ([egress.md](egress.md)). A private CA of the target goes to
 paused while its volume is archived); `audit-heads/` lives at the backup target itself. After
 a restore the chains are at the state of the restore point: `verify --against` with heads
 signed later names the events that are missing, and sources deliver again what they still
-hold. SIEM read positions return to the restore point too, so a target may receive events
-again.
+hold. A source whose counter lies behind the restored store, for example because only the
+database of an add-on was restored, is refused from the first new row on:
+[`audit continue`](#a-source-that-started-over-audit-continue). SIEM read positions return
+to the restore point too, so a target may receive events again.
 
 ## Certificates of the sources
 
@@ -880,10 +937,9 @@ so they reach papaia-audit as rows of the source `papaia-ctl`:
 `papaia-ctl audit deliver` (exit 1 while rows wait or a node does not answer); the delivery
 at the end of other commands does not. A row leaves the node only after papaia-audit
 acknowledged its copy, so an unreachable node or store keeps it. The numbering is the
-controller's, not one per node: papaia-audit counts `source_seq` per source and takes a
-number it already holds for a repeat, which it acknowledges without storing the row, so a
-node that is set up again under the same name would lose its first rows silently under a
-source of its own.
+controller's, not one per node: papaia-audit counts `source_seq` per source and refuses a
+number that holds another event, so a node that is set up again under the same name would
+have its rows refused under a source of its own until an operator continued it.
 
 The controller keeps what it has taken per node in `audit/outbox/nodes/<node>.json` (the
 SHA-256 of each line still on the node, the `source_seq` it got, and the last `source_seq`
@@ -1138,6 +1194,8 @@ queries of the read API in the same way when `audit.person_query` does not exist
 `schema_retention.sql` adds retention, deletion lock and export positions when
 `audit.anchor` does not exist yet, and `schema_access.sql` adds the role `audit_hold`, the
 lock requests and the report confirmations when `audit.legal_hold_request` does not exist
-yet (each also on a store of an earlier release). On every start it sets the passwords of
+yet, and `schema_numbering.sql` adds the refusal of a taken `source_seq` and the
+continuation of a source when `audit.numbering` does not exist yet (each also on a store of
+an earlier release). On every start it sets the passwords of
 `audit_ingest`, `audit_read`, `audit_retention` and `audit_hold` from their secrets, so a
 replaced password takes effect with the next start.

@@ -357,6 +357,18 @@ def test_the_realm_is_not_compared_while_keycloak_is_down(stack):
     assert check(report, "realm").status == "skip"
 
 
+def test_a_refused_audit_source_is_named_with_the_guide_section():
+    causes = diagnosis._siem({"refused_sources": [
+        {"source": "papaia-connect", "source_seq": 1, "age_seconds": 40},
+    ]})
+    assert [c.line() for c in causes] == [
+        "papaia-audit lehnt die Zeilen von papaia-connect ab: Die Nummer 1 ist bereits "
+        "vergeben. (siehe Handbuch §S-11)"
+    ]
+    # Another failure of the check keeps the general sentence.
+    assert diagnosis._siem({"targets": []}) == []
+
+
 def test_sentences_show_no_control_characters():
     cause = diagnosis._realm({"deviations": [
         "fail: client evil\x1b[31m: optional scope aud-flow added",

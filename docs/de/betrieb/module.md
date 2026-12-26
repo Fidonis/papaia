@@ -864,7 +864,8 @@ Docker darf sie nicht anlegen. Das Gateway liefert die Zeilen als Audit-Quelle `
 in die Quarantäne; eine Markerzeile übernimmt ihre `source_seq`, und
 `papaia-ctl doctor audit_outbox` warnt. Ein Format, das `papaia-audit` noch nicht kennt, ein
 laufendes Upgrade, drei Quarantänen innerhalb einer Stunde und eine volle Quarantäne halten
-die Zeilen stattdessen an. Bis 1.11 schrieb das Gateway für einen Schlüssel ohne Alias Zeilen
+die Zeilen stattdessen an. Sie warten auch, wenn `papaia-audit` unter ihrer Nummer schon ein
+anderes Ereignis gespeichert hat ([§S-11](stoerungen.md#s-11-audit-zeilen-einer-quelle-werden-abgelehnt)). Bis 1.11 schrieb das Gateway für einen Schlüssel ohne Alias Zeilen
 ohne Akteur, die `papaia-audit` ablehnt; nach dem Upgrade auf 1.12.0 kommen sie alle in die
 Quarantäne, als Altzeilen markiert und ohne für die drei je Stunde zu zählen, und die
 Zeilen dahinter folgen. `papaia-ctl audit quarantine --source=litellm` zeigt die Einträge;

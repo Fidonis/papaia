@@ -14,6 +14,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **`doctor siem` may name an audit source after the upgrade.** A source whose numbering
+  started over earlier (an add-on installed again, or only its database restored) has had its
+  rows acknowledged and dropped. From now on they are refused and wait in its outbox:
+  `papaia-ctl audit continue --source=<source> --reason=<text>` stores them from there on.
+  Rows dropped before are not recovered (`docs/audit.md`,
+  [#988](https://github.com/Fidonis/papaia/issues/988)).
 - **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
   services of the profile sit on an internal network, and the workplace had no route to
   `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
@@ -216,6 +222,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **Audit rows of a source that started over are no longer lost.** `papaia-audit`
+  acknowledged every `source_seq` it already held without comparing the event. A repeat is
+  now the same event only; another event under a taken number is refused with
+  `audit.source_seq_conflict`, stays in the sender's outbox and is reported by `doctor siem`.
+  `papaia-ctl audit continue` starts a new numbering of the source in the store. A removed
+  event cannot be compared: a repeat of one is told by its age
+  ([#988](https://github.com/Fidonis/papaia/issues/988)).
 - **`restore` does not replace chat or model gateway data over a later erasure.** The core start
   gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
   database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is
