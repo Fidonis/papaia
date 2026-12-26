@@ -98,8 +98,7 @@ def chat_route_class(librechat: object, gateway_config: object | None,
     if outside_endpoints(librechat) or gateway_config is None:
         return "public"
     try:
-        routes = model_routes.routes_of(gateway_config)
-        routes |= model_routes.database_routes(env or {}, routes)
+        routes = model_routes.all_routes(gateway_config, env or {})
     except model_routes.ModelRoutesError:
         return "public"
     if not routes:

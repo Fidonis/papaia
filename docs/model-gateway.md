@@ -472,8 +472,14 @@ Rules of the render:
   upgrade; a line added to the file by hand does not. The class is `internal` at most: the
   render checks neither the address nor the exit of such a model. It does not see a fallback
   set in the admin interface either, so declare the lowest class among the models it can reach.
-  A name that starts with `papaia-`, or one of the rendered configuration, stops the render. The
-  platform catalog does not list these models, and `WORK_EXTRA_MODELS` cannot name them.
+  Fallbacks and groups of the rendered configuration count for a declared model: it receives
+  no more than a route it can end at (also a wildcard entry that matches its name), and an
+  alias that falls back to it receives no more than its class. The class the chat names to
+  the search server of `rag` counts every declared model, whether the chat offers it or not:
+  one declared `public` lowers it to `public`, so the chat then searches public collections
+  only. A name that starts with `papaia-`, or one of the rendered configuration, stops the
+  render. The platform catalog does not list these models, and `WORK_EXTRA_MODELS` cannot
+  name them.
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format

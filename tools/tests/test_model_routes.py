@@ -419,6 +419,46 @@ def test_a_declared_database_model_keeps_its_route_through_every_render(repo_roo
     assert catalog_names == {"papaia-chat", "papaia-structured"}
 
 
+@pytest.mark.parametrize("router", [
+    {"default_fallbacks": ["low"]},
+    {"fallbacks": [{"*": ["low"]}]},
+    {"fallbacks": [{"db-model": ["low"]}]},
+    {"context_window_fallbacks": [{"db-model": ["second-db"]}],
+     "fallbacks": [{"second-db": ["low"]}]},
+    {"model_group_alias": {"db-model": "low"}},
+])
+def test_a_database_model_takes_no_more_than_a_route_it_can_end_at(
+    repo_root, config_dir, router
+):
+    _install(repo_root, config_dir, _model("low", papaia_max_class="public"),
+             extra={"router_settings": router},
+             PAPAIA_MODEL_DATABASE_ROUTES="db-model=internal,second-db=internal")
+    render_core.render(config_dir, repo_root)
+    assert _route_file(config_dir)["routes"]["db-model"] == "public"
+    assert _doctor(config_dir, repo_root).status == doctor.PASS
+
+
+def test_a_fallback_to_a_database_model_lowers_the_configured_alias(repo_root, config_dir):
+    _install(repo_root, config_dir, _model("high", papaia_max_class="confidential"),
+             _model("other", papaia_max_class="confidential"),
+             extra={"router_settings": {"fallbacks": [{"high": ["db-model"]}]}},
+             PAPAIA_MODEL_DATABASE_ROUTES="db-model=public")
+    render_core.render(config_dir, repo_root)
+    routes = _route_file(config_dir)["routes"]
+    assert (routes["high"], routes["other"]) == ("public", "confidential")
+    assert _classes(config_dir)["high"] == {"public"}
+
+
+def test_a_database_name_a_wildcard_serves_takes_no_more_than_the_wildcard(
+    repo_root, config_dir
+):
+    _install(repo_root, config_dir, _model("vendor/*", papaia_max_class="public"),
+             PAPAIA_MODEL_DATABASE_ROUTES="vendor/one=internal,elsewhere/one=internal")
+    render_core.render(config_dir, repo_root)
+    routes = _route_file(config_dir)["routes"]
+    assert (routes["vendor/one"], routes["elsewhere/one"]) == ("public", "internal")
+
+
 @pytest.mark.parametrize(("value", "message"), [
     ("db-model", "is not '<model name>=<class>'"),
     ("*=internal", "is not '<model name>=<class>'"),

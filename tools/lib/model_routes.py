@@ -227,9 +227,20 @@ def _matched(key: str, names: set[str]) -> set[str]:
     return {key} | {n for n in names if n.endswith(f"/{key}") or key.endswith(f"/{n}")}
 
 
-def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
-    """Model name -> the model names a request to it may end at besides itself."""
+def _serves(pattern: str, name: str) -> bool:
+    """Whether the wildcard route `pattern` matches the model name `name`."""
+    return "*" in pattern and re.fullmatch(
+        ".*".join(map(re.escape, pattern.split("*"))), name
+    ) is not None
+
+
+def _edges(config: dict, names: set[str], declared: Iterable[str] = ()) -> dict[str, set[str]]:
+    """Model name -> the model names a request to it may end at besides itself. A model of
+    `declared` (DATABASE_VAR) that LiteLLM does not hold is served by a wildcard entry that
+    matches its name."""
     edges: dict[str, set[str]] = {name: set() for name in names}
+    for name in declared:
+        edges[name].update(p for p in names if _serves(p, name))
     for section in _FALLBACK_SECTIONS:
         part = config.get(section)
         if part is None:
@@ -265,9 +276,11 @@ def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
     return edges
 
 
-def _reach(config: dict, names: set[str]) -> dict[str, set[str]]:
+def _reach(
+    config: dict, names: set[str], declared: Iterable[str] = ()
+) -> dict[str, set[str]]:
     """Every model name of `names` a request to each name of `names` can end at."""
-    edges = _edges(config, names)
+    edges = _edges(config, names, declared)
     found: dict[str, set[str]] = {}
     for start in names:
         seen = {start}
@@ -279,6 +292,19 @@ def _reach(config: dict, names: set[str]) -> dict[str, set[str]]:
                     todo.append(nxt)
         found[start] = seen & names
     return found
+
+
+def _effective(
+    config: dict, own: dict[str, list[str]], declared: dict[str, str]
+) -> dict[str, str]:
+    """Model name -> the lowest class of every model a request to it can end at, for the
+    models of the configuration (`own`: their classes) and the `declared` ones of LiteLLM's
+    database. A fallback or group counts both ways between the two."""
+    classes = {**own, **{name: [value] for name, value in declared.items()}}
+    reach = _reach(config, set(classes), declared)
+    return {
+        name: lowest(c for target in reach[name] for c in classes[target]) for name in classes
+    }
 
 
 def _check_features(value: object, where: str) -> list[str]:
@@ -341,15 +367,12 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
             reports.append(plain_http_warning(name, value))
             value = lowest((value, PLAIN_HTTP_CEILING))
         own.setdefault(name, []).append(value)
-    database_routes(env, own)  # refused before anything is written
+    declared = database_routes(env, own)  # refused before anything is written
     if not own:
         return config, reports
     if not isinstance(config, dict):
         raise ModelRoutesError("the configuration must be a mapping")
-    reach = _reach(config, set(own))
-    final = {
-        name: lowest(c for target in reach[name] for c in own[target]) for name in own
-    }
+    final = _effective(config, own, declared)
     for entry in entries:
         info = entry.get("model_info")
         entry["model_info"] = {**(info or {}), CLASS_KEY: final[entry["model_name"]]}
@@ -388,12 +411,27 @@ def database_routes(env: dict[str, str], rendered: Iterable[str]) -> dict[str, s
     return found
 
 
-def gateway_routes(config_dir: Path, config: object) -> dict[str, str]:
-    """Every route of the route file: the rendered configuration and the declared models of
-    LiteLLM's database."""
+def all_routes(config: object, env: dict[str, str]) -> dict[str, str]:
+    """Model name -> class of a rendered configuration and of the models of LiteLLM's database
+    the root `env` declares, sorted. A declared model receives no more than the routes of the
+    configuration it can end at (fallbacks, groups, a wildcard entry matching its name)."""
     routes = routes_of(config)
-    env = common.parse_env_file(Path(config_dir) / ".env")
-    return dict(sorted({**routes, **database_routes(env, routes)}.items()))
+    declared = database_routes(env, routes)
+    if not declared:
+        return routes
+    own: dict[str, list[str]] = {}
+    for entry in _entries(config):
+        name = entry["model_name"]
+        own.setdefault(name, []).append(
+            check_class(_info(entry).get(CLASS_KEY), f"model '{name}': model_info.{CLASS_KEY}")
+        )
+    final = _effective(config, own, declared)
+    return dict(sorted({**routes, **{name: final[name] for name in declared}}.items()))
+
+
+def gateway_routes(config_dir: Path, config: object) -> dict[str, str]:
+    """Every route of the route file (all_routes with the root `.env` of the installation)."""
+    return all_routes(config, common.parse_env_file(Path(config_dir) / ".env"))
 
 
 def plain_http_warning(name: str, value: str | None = None) -> str:

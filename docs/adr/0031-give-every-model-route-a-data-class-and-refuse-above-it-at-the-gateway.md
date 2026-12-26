@@ -534,7 +534,10 @@ file as wrong in between.
 **Decision.** `PAPAIA_MODEL_DATABASE_ROUTES` in the root `.env` names such models with their
 class. The render adds them to the route file, one `model_route.class` row each, and the class
 the chat names to the search server counts them. The class is `internal` at most. The shipped
-names (`papaia-`) and the names of the rendered configuration are refused there.
+names (`papaia-`) and the names of the rendered configuration are refused there. The fallback
+and grouping rule of the text above holds between both: a declared model receives no more than
+a route of the rendered configuration it can end at, a wildcard entry matching its name
+included, and an alias that falls back to a declared model receives no more than its class.
 
 **Consequences.** The declaration says nothing about where the model runs: the rules for hosts
 outside the stack and `papaia-egress` still do not see it, which is why the ceiling is that of
