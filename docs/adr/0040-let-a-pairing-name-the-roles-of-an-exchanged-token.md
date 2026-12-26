@@ -106,3 +106,22 @@ an `aud-*` scope is one per audience, shared by every client paired with that au
   pairing by a second host account
 - `tools/lib/realm_sync.py` (`_plan_scope_roles`, `exchange_scope_roles`),
   `tools/lib/pairing_approval.py`
+
+## Amendment 1 (2026-12-26): no role on a scope that the knowledge account holds
+
+The text above stands unchanged; this amendment changes decision 3 where one account holds a
+scope.
+
+**Context.** `svc-flow-knowledge` holds the scope `aud-mcp-qdrant` with `client_credentials`
+([ADR 0048](0048-separate-the-rag-system-by-network-key-and-route-class.md), amendment 2). Its
+user keeps the default roles of the realm. Keycloak adds a scope's mapped role to the token
+of whoever holds it, and leaves a scope that maps roles out of the token of a user who holds
+none of them, its audience included.
+
+**Decision.** While the account holds the audience, its scope maps no role of a pairing. A
+role the account holds would open the grants of that role to it, and any other role would
+take the audience from it. The sync names the roles it leaves out.
+
+**Consequences.** The scope is shared, so the other clients of the audience get no role
+through it either while the account holds it. Keeping their roles needs a scope of the
+account's own.
