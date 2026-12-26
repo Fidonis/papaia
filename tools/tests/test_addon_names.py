@@ -954,6 +954,7 @@ def test_a_restore_does_not_start_a_changed_add_on(tmp_path):
         f'_addon_path() {{ echo "{tmp_path.as_posix()}"; }}\n'
         '_split_list() { printf "%s\\n" ${1//,/ }; }\n'
         "_post_restore_before_modules() { :; }\n"
+        "_addon_join_late_networks() { :; }\n"
         '_verify_addon_images() { echo "verify $3"; }\n'
         '_addon_compose_up() { echo "up $1"; }\n'
         'py_cli() { [ "$*" != "addon-names-check --name=acme" ]; }\n'
