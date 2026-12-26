@@ -1,0 +1,351 @@
+{
+  "format": "papaia.platform-services/1",
+  "generated_at": "2026-11-21T09:30:00Z",
+  "addon_api": 31,
+  "security_profile": "standard",
+  "identity": {
+    "issuer": "https://auth.papaia.example/realms/papaia",
+    "token_endpoint_internal": "https://keycloak:8443/realms/papaia/protocol/openid-connect/token",
+    "jwks_uri_internal": "https://keycloak:8443/realms/papaia/protocol/openid-connect/certs"
+  },
+  "services": [
+    {
+      "id": "knowledge-map",
+      "provider": "core:knowledge-map",
+      "version": "1.15.0",
+      "kind": "mcp",
+      "state": "running",
+      "trust": "platform",
+      "title": {
+        "de": "Wissenslandkarte",
+        "en": "Knowledge map"
+      },
+      "description": {
+        "de": "Verzeichnis der Wissensquellen dieser Installation: sagt, wo eine Information liegt und mit welchen Werkzeugen man sie erreicht, beschränkt auf die Rollen der Person. Liefert Verweise, nie Inhalte.",
+        "en": "Directory of the knowledge sources of this installation: says where information lives and which tools reach it, trimmed to the roles of the person. Returns references, never content."
+      },
+      "address": "http://knowledge-map-mcp:8200/mcp",
+      "audience": "mcp-knowledge-map",
+      "identity": [
+        "person"
+      ],
+      "operations": [
+        {
+          "name": "find_knowledge_source",
+          "version": 1,
+          "title": {
+            "de": "Wissensquelle finden",
+            "en": "Find a knowledge source"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "need"
+            ],
+            "properties": {
+              "need": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "pattern": "\\S"
+              },
+              "domain": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "k": {
+                "type": "integer"
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "plan_lookup",
+          "version": 1,
+          "title": {
+            "de": "Abfrage planen",
+            "en": "Plan a lookup"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "needs"
+            ],
+            "properties": {
+              "needs": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 20,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "\\S"
+                }
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "find_agent",
+          "version": 1,
+          "title": {
+            "de": "Übergabeziel finden",
+            "en": "Find a delegation target"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "task"
+            ],
+            "properties": {
+              "task": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "pattern": "\\S"
+              },
+              "k": {
+                "type": "integer"
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "describe_source",
+          "version": 1,
+          "title": {
+            "de": "Quelle beschreiben",
+            "en": "Describe a source"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source_id"
+            ],
+            "properties": {
+              "source_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "\\S"
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "list_topics",
+          "version": 1,
+          "title": {
+            "de": "Themen auflisten",
+            "en": "List topics"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "report_outcome",
+          "version": 1,
+          "title": {
+            "de": "Ergebnis melden",
+            "en": "Report an outcome"
+          },
+          "via": "tools",
+          "effect": "write",
+          "retry": "at_most_once",
+          "resource": {
+            "type": "outcome_report"
+          },
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "need",
+              "source_id",
+              "outcome"
+            ],
+            "properties": {
+              "need": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "pattern": "\\S"
+              },
+              "source_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "\\S"
+              },
+              "outcome": {
+                "enum": [
+                  "answered",
+                  "partial",
+                  "empty",
+                  "wrong_source"
+                ]
+              },
+              "better_source_id": {
+                "type": "string",
+                "maxLength": 200
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "describe_access",
+          "version": 1,
+          "title": {
+            "de": "Eigenen Zugriff beschreiben",
+            "en": "Describe own access"
+          },
+          "via": "tools",
+          "effect": "read",
+          "retry": "safe",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        },
+        {
+          "name": "check_access",
+          "version": 1,
+          "title": {
+            "de": "Zugriff prüfen",
+            "en": "Check access"
+          },
+          "via": "tools",
+          "effect": "check",
+          "retry": "safe",
+          "resource": {
+            "type": "source",
+            "id_field": "resources"
+          },
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "resources",
+              "right"
+            ],
+            "properties": {
+              "resources": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "id"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "source"
+                      ]
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    }
+                  }
+                }
+              },
+              "right": {
+                "enum": [
+                  "read",
+                  "write",
+                  "delete"
+                ]
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "data_class_max": "internal",
+          "rights_check": "server"
+        }
+      ],
+      "standard_operations": [
+        "describe_access",
+        "check_access"
+      ],
+      "content_hash": "sha256:81a5c83f7f64f7cf3b9ba131dee2d2812b93def982f3e04b07ac9100f0406599"
+    }
+  ],
+  "models": [],
+  "branding": {
+    "name": "papAIa",
+    "suffix": "by Fidonis GmbH"
+  },
+  "approvals": {
+    "four_eyes": "off"
+  },
+  "platform_notices": [],
+  "delegations": {
+    "idle_days": 90,
+    "max_days": 180
+  }
+}

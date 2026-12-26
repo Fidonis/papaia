@@ -41,14 +41,18 @@ def _config(tmp_path: Path, profiles: str, **extra: str) -> Path:
     return config_dir
 
 
-def _map_module() -> rs.Module:
-    """The knowledge map declaring its audience, as it will once it has an `exposes` entry
-    (until then no pairing with it is assigned)."""
-    return rs.Module(
-        "papaia-knowledge-map",
-        [{"id": "knowledge-map.sources", "kind": "mcp", "audience": AUDIENCE,
-          "identity": ["person"]}],
-        {},
+def _plan_with_map(modules, pairings) -> rs.Plan:
+    """The plan of an installation whose profile `knowledge-map` is on: the audience
+    `mcp-knowledge-map` is served by the profile's own entry (`exposes.yaml`), as
+    `rs.core_profile_audiences` reads it, and not by a module."""
+    doc = yaml.safe_load((REPO / "src/ai/knowledge-map/exposes.yaml").read_text())
+    served = {
+        entry["audience"]: frozenset(entry["identity"])
+        for entry in doc["exposes"]
+        if entry.get("audience") == AUDIENCE
+    }
+    return rs.build_plan(
+        rs.load_register(), list(modules), list(pairings), profile_audiences=served
     )
 
 
@@ -90,7 +94,7 @@ def test_without_the_chat_the_list_releases_nobody():
 
 def test_an_assigned_pairing_is_released_with_its_effects():
     pairings = _pairings(("papaia-studio-gateway", AUDIENCE, ["r"], "confirmed"))
-    plan = _plan([_studio(), _map_module()], pairings)
+    plan = _plan_with_map([_studio()], pairings)
     assert rs.exchange_scope(AUDIENCE) in plan.clients["papaia-studio-gateway"].optional_scopes
     doc = knowledge_map_access.allowlist(_root(CHAT_ON), plan, pairings)
     assert doc["audiences"][AUDIENCE] == {
@@ -102,11 +106,11 @@ def test_an_assigned_pairing_is_released_with_its_effects():
 
 def test_a_pairing_is_released_only_once_the_realm_sync_assigns_it():
     waiting = _pairings(("papaia-studio-gateway", AUDIENCE, ["r"], "pending"))
-    plan = _plan([_studio(), _map_module()], waiting)
+    plan = _plan_with_map([_studio()], waiting)
     assert knowledge_map_access.released(_root(CHAT_ON), plan, waiting)[0] == {
         "librechat": ["read"]
     }
-    # Core 1.10.0: the knowledge map declares no audience yet, so no pairing with it is
+    # While the profile is off nothing serves the audience, so no pairing with it is
     # assigned and only the chat reaches it.
     confirmed = _pairings(("papaia-studio-gateway", AUDIENCE, ["r"], "confirmed"))
     plan = _plan([_studio()], confirmed)
@@ -117,7 +121,7 @@ def test_a_pairing_is_released_only_once_the_realm_sync_assigns_it():
 
 def test_the_chain_holder_is_left_out_so_the_server_keeps_its_list(capsys):
     pairings = _pairings(("papaia-data", AUDIENCE, ["r"], "confirmed"))
-    plan = _plan([_data(), _map_module()], pairings)
+    plan = _plan_with_map([_data()], pairings)
     assert rs.exchange_scope(AUDIENCE) in plan.clients["papaia-data"].optional_scopes
     clients, notes = knowledge_map_access.released(_root(CHAT_ON), plan, pairings)
     assert clients == {"librechat": ["read"]}
@@ -217,7 +221,7 @@ def test_the_sync_writes_the_assigned_pairings_and_reports_a_deviation(tmp_path,
     path = _path(config_dir)
     before = path.stat().st_ino
     pairings = _pairings(("papaia-studio-gateway", AUDIENCE, ["r"], "confirmed"))
-    plan = _plan([_studio(), _map_module()], pairings)
+    plan = _plan_with_map([_studio()], pairings)
     root = _root(CHAT_ON)
 
     changes = knowledge_map_access.sync_allowlist(

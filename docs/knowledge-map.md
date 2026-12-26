@@ -372,10 +372,11 @@ invalid):
 - `librechat` with `read`, while the profile `librechat` is on;
 - every client of a confirmed pairing with `mcp-knowledge-map` that the realm
   sync assigned, with the pairing's effects (the same rule as for `prefs` of
-  Mein Bereich). A pairing becomes assignable once the map declares its
-  audience in the platform catalog, which follows with its catalog entry
-  (#435); until then only the chat reaches the map. The chain holder
-  `papaia-data` is never released: the map configures no upstream origin.
+  Mein Bereich). A pairing becomes assignable once the map's audience is
+  served, which it is while the profile is on: the map has an entry in the
+  platform catalog (see [In the workplace](#in-the-workplace)). The chain
+  holder `papaia-data` is never released: the map configures no upstream
+  origin.
 
 `setup` and `start` create the folder and, while there is no list yet, write
 the chat client's list before the server starts; the realm sync rewrites it
@@ -392,6 +393,59 @@ person's token for the audience `mcp-knowledge-map` (OAuth 2.0 Token Exchange,
 a confirmed pairing of its client with `mcp-knowledge-map`). Forwarding a
 token of another audience no longer works (see [Upgrading from
 papaia-knowledge-map 0.2.0](#upgrading-from-papaia-knowledge-map-020)).
+
+## In the workplace
+
+While the profile is on, the platform catalog (`platform/services.json`) lists the
+map as the entry `knowledge-map` (kind `mcp`, audience `mcp-knowledge-map`, identity
+`person`, address `http://knowledge-map-mcp:8200/mcp`), declared in
+`src/ai/knowledge-map/exposes.yaml`; with the profile off it is not listed. The entry
+names each operation of the server with its effect and its highest data class
+(`internal`: a lookup receives a need or an id and returns descriptions of sources,
+never their content). All lookups are reads; `report_outcome` keeps a report for the
+evaluation of the map and is declared with the effect `write`. The entry also
+declares `describe_access` and `check_access`, the standard operations of every tool
+server for persons. They are on the map's branch `releases/0.4.0` and come with its
+release 0.4.0, which is not published yet: until the core pins it, the server does not
+offer them and nothing in the core calls them. The entry declares no `storage`, so the
+routing telemetry the map keeps does not appear in the generated records of processing; see
+[Refinement and telemetry](#refinement-and-telemetry).
+
+The workplace reaches the map with the person's token, exchanged for the audience, only
+after an administrator released it. Three steps, each by a different role:
+
+1. The operator confirms the pairing of the workplace with the map and starts, so the
+   realm follows:
+
+       papaia-ctl pairing approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx
+       papaia-ctl start
+
+   The effects are read and check; neither needs a second person. What the server
+   enforces today: papaia-knowledge-map 0.3.1 checks every call with the effect `read`
+   only (the allow list must release `read` for the client), so any pairing that
+   releases `read` also lets the workplace call `report_outcome`, although the entry
+   declares it as a write, and `check` is not enforced separately. The effects of the
+   pairing decide only what the allow list names and whether a second person is needed
+   (`w` and `d` need one).
+   `start` renders the exchange scope `aud-mcp-knowledge-map` for the workplace, the
+   allow list of the map (see [Who may call the map](#who-may-call-the-map)) and the
+   catalog, which then names `papaia-work` as an approved caller of the entry.
+2. A workplace administrator approves the server `knowledge-map` and its tools
+   (`/admin/integrations`).
+3. A person with the realm role `work-user` asks `find_knowledge_source`. The map answers
+   with what the person's realm roles allow, exactly as it does in the chat: the roles
+   come from the person's own token, which the exchange keeps.
+
+LibreChat keeps its access: the entry's address is the one of the chat fragment, so the
+core generates no second server entry and no second audience mapper for the chat, and the
+allow list keeps `librechat` with `read`. One thing changes for the chat's defaults: the
+catalog now describes the server `KnowledgeMap`, so `chat.default_mcp_servers` treats it as
+data class `internal` instead of the class for servers the catalog does not describe
+(`professional_secret`), as for every other core server. An operator who names `KnowledgeMap`
+there gets it preselected for models whose route takes `internal`, not only for those that
+take everything. The map has no TLS listener, unlike the other tool servers for persons,
+which sit behind TLS bridges: the workplace reaches it by its service name inside the
+stack's network over plain http.
 
 ## Upgrading from papaia-knowledge-map 0.2.0
 
@@ -623,6 +677,17 @@ distinct role profiles, are masked and screened, capped per source and
 checked against the gold set. It carries no caller identifiers (the role
 set is stored only as a hash). What happens to the distilled need texts,
 which routinely derive from user questions, follows `KM_LEARNING_MODE`:
+
+**Records of processing.** Treat the telemetry as personal data. It holds, per routing decision
+and per reported outcome, the distilled need and the domain (masked for mail addresses, phone
+numbers, IBAN-like strings and long digit runs, **not for names**), the shortlist, the outcome
+and a keyed hash of the caller's roles, with the time at day precision. Records are deleted
+after `KM_TELEMETRY_RETENTION_DAYS` (30 by default); `0` turns the telemetry off. Records are
+kept per role profile, not per person, so the store cannot be searched for what belongs to one
+person: there is no export and no erasure per person, only erasure by retention or by deleting the volume
+`knowledge-map-telemetry`. The catalogue entry declares no `storage` (the schema asks for a
+per-person export where personal data is declared), so the operator enters this processing in
+the record of processing by hand until the catalogue can carry it.
 
 - `off` — no need texts are kept, only counts;
 - `aggregate` (default) — need texts are masked when they are written and

@@ -1,0 +1,213 @@
+# Catalog declaration of the core profile `knowledge-map` (contract generation 7, schema
+# exposes.v1; docs/knowledge-map.md, ADR 0013 and ADR 0036). The profile is on while the
+# operator switched the map on.
+#
+# The profile has no add-on manifest, so its surface is declared here under the same key as
+# an add-on's `exposes:`. `papaia-ctl catalog render` reads this file while the profile is
+# active and renders the entry into $PAPAIA_CONFIG_DIR/platform/services.json.
+# `address.service` names the service of this directory's docker-compose.yml.
+#
+# The operations are the tools papaia-knowledge-map reports through `tools/list`;
+# tools/tests/test_knowledge_map_entry.py holds the set. The pinned release is 0.3.1.
+# `describe_access` and `check_access` are the standard operations exposes.v1 demands of
+# every tool server that accepts persons. They are on the map's branch `releases/0.4.0`
+# (papaia-knowledge-map #19) and come with its release 0.4.0, which is not published yet:
+# until the core pins it, the pinned server does not offer them and nothing in the core
+# calls them; a call of one is refused by the server as unknown.
+#
+# The map takes persons only, from the clients its allow list releases (the chat, and the
+# clients of confirmed pairings with `mcp-knowledge-map`, lib/knowledge_map_access.py). The
+# workplace reaches it once an administrator confirmed the pairing `papaia-work` ->
+# `mcp-knowledge-map`; the chat keeps its direct path through its own fragment
+# (integration/ai/librechat/librechat.yaml), which names the address below.
+#
+# `data_class_max` is `internal` throughout: a lookup receives a need a model distilled from
+# a question, or an id, and returns descriptions of sources (what a system covers, who may
+# see it, which tools reach it), never the content of a source. The need can still carry a
+# name or a topic of the person, so `public` would be wrong, and the descriptions come from
+# the operator's own declarations, trimmed to the roles of the caller by the server.
+exposes:
+  - id: knowledge-map
+    kind: mcp
+    title: {de: "Wissenslandkarte", en: "Knowledge map"}
+    description:
+      de: "Verzeichnis der Wissensquellen dieser Installation: sagt, wo eine Information liegt und mit welchen Werkzeugen man sie erreicht, beschränkt auf die Rollen der Person. Liefert Verweise, nie Inhalte."
+      en: "Directory of the knowledge sources of this installation: says where information lives and which tools reach it, trimmed to the roles of the person. Returns references, never content."
+    address: {service: knowledge-map-mcp, port: 8200, scheme: http, path: /mcp}
+    audience: mcp-knowledge-map
+    identity: [person]
+    standard_operations: [describe_access, check_access]
+    operations:
+      - name: find_knowledge_source
+        version: 1
+        title: {de: "Wissensquelle finden", en: "Find a knowledge source"}
+        description:
+          de: "Ordnet einen kurz gefassten Informationsbedarf den passenden Quellen zu, mit Zugriffswegen, oder enthält sich begründet."
+          en: "Ranks the sources for a distilled information need, with their access paths, or abstains with a reason."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [need]
+          properties:
+            need: {type: string, minLength: 1, maxLength: 500, pattern: "\\S"}
+            domain: {type: string, maxLength: 500}
+            k: {type: integer}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: plan_lookup
+        version: 1
+        title: {de: "Abfrage planen", en: "Plan a lookup"}
+        description:
+          de: "Ordnet die Teile einer Frage über mehrere Themen in einem Aufruf zu und fasst die nötigen Zugriffswege zusammen."
+          en: "Routes the parts of a question that spans several subjects in one call and combines the access paths the answer needs."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [needs]
+          properties:
+            needs:
+              type: array
+              minItems: 1
+              maxItems: 20
+              items: {type: string, minLength: 1, maxLength: 500, pattern: "\\S"}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: find_agent
+        version: 1
+        title: {de: "Übergabeziel finden", en: "Find a delegation target"}
+        description:
+          de: "Findet ein Ziel, an das sich eine ganze Aufgabe übergeben lässt."
+          en: "Finds a target to which a whole task can be delegated."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [task]
+          properties:
+            task: {type: string, minLength: 1, maxLength: 500, pattern: "\\S"}
+            k: {type: integer}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: describe_source
+        version: 1
+        title: {de: "Quelle beschreiben", en: "Describe a source"}
+        description:
+          de: "Liefert die vollständige Beschreibung eines Eintrags der Karte, mit Abdeckung, Nichtabdeckung und Zugriffswegen."
+          en: "Returns the full description of one entry of the map: coverage, non-coverage and access paths."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [source_id]
+          properties:
+            source_id: {type: string, minLength: 1, maxLength: 200, pattern: "\\S"}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: list_topics
+        version: 1
+        title: {de: "Themen auflisten", en: "List topics"}
+        description:
+          de: "Liefert das knappe Verzeichnis aller Quellen und Übergabeziele, die die Person nutzen darf."
+          en: "Returns the compact index of all sources and delegation targets the person may use."
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      # The server keeps the report as routing telemetry (the need as the operator's
+      # learning mode says, masked by default) and audits each recorded one with the effect
+      # `write`; it is annotated as not read-only. A report is never repeated by itself.
+      - name: report_outcome
+        version: 1
+        title: {de: "Ergebnis melden", en: "Report an outcome"}
+        description:
+          de: "Meldet, wie eine vorgeschlagene Quelle geholfen hat. Das Ergebnis fließt in die Auswertung der Karte, nie Inhalte."
+          en: "Reports how a suggested source helped. The report feeds the evaluation of the map; it never holds content."
+        via: tools
+        effect: write
+        retry: at_most_once
+        resource: {type: outcome_report}
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [need, source_id, outcome]
+          properties:
+            need: {type: string, minLength: 1, maxLength: 500, pattern: "\\S"}
+            source_id: {type: string, minLength: 1, maxLength: 200, pattern: "\\S"}
+            outcome: {enum: [answered, partial, empty, wrong_source]}
+            better_source_id: {type: string, maxLength: 200}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      # With papaia-knowledge-map 0.4.0, not published yet: the pinned 0.3.1 does not offer
+      # the two standard operations.
+      - name: describe_access
+        version: 1
+        title: {de: "Eigenen Zugriff beschreiben", en: "Describe own access"}
+        via: tools
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties: {}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+      - name: check_access
+        version: 1
+        title: {de: "Zugriff prüfen", en: "Check access"}
+        via: tools
+        effect: check
+        retry: safe
+        resource: {type: source, id_field: resources}
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [resources, right]
+          properties:
+            resources:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, id]
+                properties:
+                  type: {enum: [source]}
+                  id: {type: string, minLength: 1, maxLength: 255}
+            right: {enum: [read, write, delete]}
+        output_schema: {type: object}
+        data_class_max: internal
+        rights_check: server
+    # No `volumes` and no `storage` are declared, on purpose. The map keeps routing
+    # telemetry (papaia-knowledge-map 0.3.1, src/telemetry.py) in the volume
+    # `knowledge-map-telemetry`, and it has to be treated as personal data: the need texts are
+    # masked for mail addresses, phone numbers, IBAN-like strings and long digit runs, not for
+    # names. exposes.v1 demands an `export.exit` (format and schema of a person's export) of
+    # every entry that declares `storage.personal_data: true`, and the records are kept per
+    # role profile (a keyed hash of the roles), never per person, so no such export can
+    # exist and a declaration `personal_data: false` would be wrong. Declare it when the
+    # kit's contract offers a truthful way to say so. Until then the operator enters the
+    # telemetry in the record of processing by hand (docs/knowledge-map.md, "Refinement and
+    # telemetry").

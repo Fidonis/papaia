@@ -284,6 +284,23 @@ entries:
       `papaia-ctl start`. Virtual keys that name no data class can use the two routes now.
       Where every other route is declared above the default, the class the chat names to the
       search server of rag rises with them, so the chat searches collections up to it.
+  - id: core.knowledge-map-catalog-entry
+    kind: info
+    title: The knowledge map is listed in the platform catalog and can be released for the workplace
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      platform/services.json now lists the entry knowledge-map while the profile
+      knowledge-map is on. The chat keeps its server entry, its audience mapper and its
+      allow-list entry. One default changes: the catalog now describes the chat server
+      KnowledgeMap, so chat.default_mcp_servers treats it as data class internal instead of
+      professional_secret, and a model whose route takes internal gets it preselected where
+      the setting names it. To offer the map in the workplace, run `papaia-ctl pairing
+      approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx` and
+      `papaia-ctl start`; a workplace administrator then approves the server. Until the
+      pairing is confirmed the workplace cannot exchange a person's token for the map. The
+      entry declares describe_access and check_access, which come with papaia-knowledge-map
+      0.4.0 (not published yet); the pinned 0.3.1 does not offer them.
   - id: core.work-one-default-model
     kind: info
     title: The workplace shows the real model name and no longer offers papaia-structured

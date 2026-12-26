@@ -94,6 +94,8 @@ CORE_PROFILES: dict[str, str] = {
     "connect": "src/infra/connect",
     "work": "src/infra/work",
     "memory": "src/infra/memory",
+    # The knowledge map's tool server for persons (audience mcp-knowledge-map).
+    "knowledge-map": "src/ai/knowledge-map",
     # papaia-manager's service routes for other modules (`rag.uploads`, audience
     # papaia-manager-api; Fidonis/papaia#881).
     "manager": "src/manager",
