@@ -110,7 +110,10 @@ based on merged pull requests; this file mirrors the published releases.
   it to reads through its client effects and returns only collections the account holds a
   grant on; the grant to
   `user:<user id>` stays the administrator's step, and `service-account list` now shows that
-  id ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
+  id. While the account holds the audience, its scope maps no role of a pairing, for the
+  other clients of the audience as well: the account's user keeps the default roles of the
+  realm, and a mapped role would open every grant to that role
+  ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
   [#1000](https://github.com/Fidonis/papaia/issues/1000)).
 - **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
   removes the conversations of an account with their messages, files and tool results, with
@@ -222,6 +225,18 @@ based on merged pull requests; this file mirrors the published releases.
   leaves the entry as before, and `doctor rag` says so. A manager release that writes the
   file is needed; the contract is in `docs/knowledge-map.md`
   ([#951](https://github.com/Fidonis/papaia/issues/951)).
+- **An erasure in the workplace survives a restore, from papaia-work 0.6.0 on.** With the
+  profiles `work` and `lifecycle` on one host, the workplace keeps an erasure journal at the
+  backup target. `restore`, `rollback` and `recover-snapshot` leave its replay due, and
+  `start` applies it to the database before the workplace comes up; a replay that fails, or a
+  journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
+  then runs as the account that owns the configuration directory (on Linux without root,
+  `sudo tools/papaia-ctl pki renew` hands its keys to that account once), with the volume
+  `work-erasure` for its own copy of the journal. A person erased while no journal was kept
+  is in none: erase that person again after restoring an older point. With an older pinned
+  version nothing changes, and `doctor erasure_journal` says that a restore can undo an
+  erasure there
+  ([#521](https://github.com/Fidonis/papaia/issues/521)).
 - **An inference host of your own in a distributed installation.** A host declared in
   `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
   node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
@@ -318,6 +333,12 @@ based on merged pull requests; this file mirrors the published releases.
   every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
   cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
   reserves; an add-on with such a need does not start and holds no module key.
+- **The first `addon start` of an add-on with service accounts succeeds.** The key folder of
+  each declared account, which a service may mount, was made by the realm sync, which runs
+  after the containers are started, so the first start failed and a second one succeeded.
+  `addon start`, `addon upgrade`, `addon rollback` and a restore that starts add-ons now
+  create a missing folder, empty, before the containers; the sync puts the key in
+  ([#995](https://github.com/Fidonis/papaia/issues/995)).
 
 ## [1.15.0] - 2026-12-24
 
