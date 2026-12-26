@@ -1169,6 +1169,18 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Aufzeichnungen bleiben im Volume `knowledge-map-telemetry`, bis der Betreiber sie löscht
   (`docs/knowledge-map.md`). `knowledge-map/lints.yaml` nennt unter `telemetry` den Wert und
   seinen Grund.
+- **Wissenskarte ohne Fragetexte.** `KM_LEARNING_MODE` ist als Vorgabe `off` statt
+  `aggregate`, weil die Maskierung keine Namen erfasst. Wo weder `ai/knowledge-map/.env` noch
+  die Wurzel-`.env` einen Wert setzt, wechselt der Modus mit dem Update. Häufigkeiten,
+  Rückmeldungen und die Vorschläge ohne Text (führende Quelle, Beschreibung eines Servers)
+  bleiben. Die Vorschläge für Beispielfragen, Abgrenzungen und Testfragen sowie die Liste
+  unbeantworteter Fragen erhalten keine neuen Fragetexte. Neue Aufzeichnungen tragen den
+  vollen Zeitstempel statt nur den Tag und bleiben personenbezogen. Früher aufgezeichnete
+  Texte bleiben bis zum Ende der Aufbewahrung (30 Tage) gespeichert und sichtbar; sofort
+  löschen:
+  `docker compose -p <COMPOSE_PROJECT_NAME> exec knowledge-map-mcp sh -c 'rm -f /telemetry/routing-*.jsonl'`.
+  Sicherungen von vorher enthalten die Texte weiter. Wieder mit Texten:
+  `KM_LEARNING_MODE=aggregate` setzen, dann `papaia-ctl start`.
 - **Ausgelassene Listenpunkte.** Ein Eintrag in `overrides.yaml` ersetzt Listen ganz. Fehlt
   darin ein Punkt der Deklaration, meldet der Render das je Eintrag als Befund mit niedriger
   Stufe (`override_omits_declared`). Der Befund nennt die Punkte sowie Kennung und

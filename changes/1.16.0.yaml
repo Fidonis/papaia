@@ -382,3 +382,21 @@ entries:
       `restore` now recreate the affected service once both run, and `papaia-ctl doctor
       addon_compat` names an add-on that is still outside such a network. Nothing has to be
       done.
+  - id: core.knowledge-map-learning-off
+    kind: info
+    title: The knowledge map records no question texts by default
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      KM_LEARNING_MODE now defaults to off instead of aggregate, because the masking of need
+      texts does not cover names. An installation that set it neither in
+      ai/knowledge-map/.env nor in the root .env changes with the update. Counts, abstention
+      rates, report_outcome feedback and the suggestions that need no text (source of truth,
+      declarations for undeclared servers) keep working; no new question texts reach the
+      other suggestions (example questions, delimitations, gold questions) or the list of
+      unanswered questions. New records keep the full time stamp instead of the day and
+      remain personal data. Texts already recorded stay, and are still shown, until
+      KM_TELEMETRY_RETENTION_DAYS (30) ends; to delete them at once see docs/knowledge-map.md,
+      "Refinement and telemetry" (backups taken before still hold them). To record texts
+      again set KM_LEARNING_MODE=aggregate in ai/knowledge-map/.env and run
+      `papaia-ctl start`; names can then be stored.
