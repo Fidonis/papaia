@@ -51,6 +51,18 @@ weiteren (Einzelheiten: README, Abschnitt „Fresh installation“):
 Vorher: Docker installieren, die DNS-Einträge anlegen, das Sicherungsziel einhängen und die
 Freigaben aus der [Kommunikationsmatrix](netz.md) in der Firewall eintragen.
 
+**Download prüfen**, nach Schritt 1 und vor dem ersten `papaia-ctl`-Befehl: Die Release-Tags
+sind nicht signiert. Geprüft werden die Signatur der Stückliste des Releases
+(`compat/suite-<Version>.yaml`), der Fingerabdruck des Schlüssels und der Stand der Dateien
+gegen den Commit, den die Stückliste nennt. Befehle und Grenzen dieser Prüfung: README,
+Abschnitt „Check the download“. Die Images prüft `start` selbst gegen die Stückliste.
+
+**Adressbereich der Netze** vor dem ersten `setup` entscheiden: Ohne eigenen Pool nimmt jedes
+Netz einen Bereich aus den Standard-Pools von Docker, die bei mehreren Modulen nicht
+ausreichen (`all predefined address pools have been fully subnetted`). In Schritt 4 dann
+`papaia-ctl setup --subnet-pool=10.240.0.0/16` mit einem privaten Bereich, den sonst nichts im
+Netz nutzt; der Schalter zählt als eine Eingabe mehr (Regeln: [Netz](netz.md)).
+
 ### Ersteinrichtung: Stammzertifikat verteilen
 
 Mit der Antwort `internal` auf Frage 3 (Zertifikat) und dem mitgelieferten Nginx Proxy

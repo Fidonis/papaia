@@ -216,6 +216,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **The quick start says how to check a download and names the address pools before the first
+  `setup`.** The release tags are not signed; the README now shows how to check the signature
+  of the bill of materials and the files against the commit it names, with `openssl` and
+  `git`. It tells to decide `--subnet-pool` before the first `setup`, names both error texts of
+  used-up address pools, and reads the first passwords with anchored `grep` commands: the
+  former ones also printed a comment line of the same file
+  ([#991](https://github.com/Fidonis/papaia/issues/991)).
 - **`restore` does not replace chat or model gateway data over a later erasure.** The core start
   gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
   database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is
