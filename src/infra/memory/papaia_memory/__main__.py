@@ -2,6 +2,7 @@
 
     python -I -m papaia_memory schema   creates the store and sets the role passwords
     python -I -m papaia_memory serve    listens on port 8080
+    python -I -m papaia_memory gateway  the memory behind agentgateway (extproc.py), port 9001
     python -I -m papaia_memory hand-on  what the night does, now
     python -I -m papaia_memory person-export | person-erase
                                         the person actions of `papaia-ctl person`, for the
@@ -545,6 +546,13 @@ def person(function: str, journal: Journal | None = None) -> tuple[Any, list[dic
         return row[0], entries
 
 
+def gateway() -> None:
+    # Imported here: only this command needs gRPC and the protocol of the model gateway.
+    from papaia_memory import extproc
+
+    raise SystemExit(extproc.main())
+
+
 def person_export() -> None:
     print(json.dumps({"format": "papaia.memory-export/1", **person("person_export")[0]},
                      ensure_ascii=False))
@@ -557,7 +565,7 @@ def person_erase() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"serve": serve, "schema": schema, "hand-on": hand_on,
+    commands = {"serve": serve, "schema": schema, "hand-on": hand_on, "gateway": gateway,
                 "person-export": person_export, "person-erase": person_erase}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         raise SystemExit(f"usage: python -I -m papaia_memory {'|'.join(commands)}")

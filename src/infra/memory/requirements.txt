@@ -1,5 +1,24 @@
 # Runtime dependencies of papaia-memory, pinned with the hashes of the wheels the image
 # installs (musllinux x86_64 and aarch64, and pure-Python wheels), as for papaia-audit.
+# The command `gateway` (the memory behind agentgateway) needs gRPC, the Envoy external
+# processing protocol (xds-protos) and httpx, which the memory hook it runs uses. certifi,
+# which httpx names as a dependency, is left out: the gateway command answers for it with
+# the root certificates of the base image (hook_adapter.py).
+anyio==4.16.0 \
+    --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
+grpcio==1.86.1 \
+    --hash=sha256:ccaa217907b4ed3fb4e26295498cb15afb6f4792945b9bf7358c5cc5d6f3e078 \
+    --hash=sha256:1a975c4003ae92965a404bc2baa50abd9e0811951f478fa18c0056ee9a509a14
+h11==0.16.0 \
+    --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
+httpcore==1.0.9 \
+    --hash=sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55
+httpx==0.28.1 \
+    --hash=sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad
+idna==3.22 \
+    --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
+protobuf==7.37.1 \
+    --hash=sha256:4bd055200f6efc2ce1a7bdfc73c9849092b2c12b3a3f6be4d39cc1d1c4a7331d
 psycopg==3.3.8 \
     --hash=sha256:ca50af6072ba9ea6866f33021975230c2555d7bfdb9d8f94ca3af5c3d1bf2167
 psycopg-binary==3.3.8 \
@@ -7,3 +26,5 @@ psycopg-binary==3.3.8 \
     --hash=sha256:f09cb4e7744522d71048a8998ff841c7af942a61ffbd4142a140b42d89b950fe
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+xds-protos==1.86.1 \
+    --hash=sha256:690814156759e65a28b4f595d8dd4ec2f91d171c0efdb65624e150e892ce961f

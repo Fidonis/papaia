@@ -12,6 +12,12 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
     "jsonschema>=4.18",
+    # The tests of the memory behind agentgateway (src/infra/memory) run its gRPC server and
+    # its second call; the versions are those of the image (src/infra/memory/requirements.txt).
+    "grpcio==1.86.1",
+    "httpx==0.28.1",
+    "protobuf==7.37.1",
+    "xds-protos==1.86.1",
 ]
 
 # The kit has no package index: its release wheel is vendored and pinned by sha256 in

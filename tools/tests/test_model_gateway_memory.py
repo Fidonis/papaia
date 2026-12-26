@@ -301,7 +301,7 @@ def test_the_service_gets_the_token_the_key_and_the_class(live):
 
 @pytest.mark.parametrize("answer", [
     (500, {}), (302, {}), (200, {}), (200, {"block": 5}), (200, []), (401, {}),
-    (200, {"block": "x" * 200_000}), (200, {"block": ""}),
+    (200, {"block": "x" * 2_000_000}), (200, {"block": ""}),
 ])
 def test_a_faulty_answer_never_stops_the_conversation(live, capsys, answer):
     live.handler.answer = answer
