@@ -296,8 +296,9 @@ def _floor(target: Path, module: str, now: datetime) -> str | None:
 
 
 def union_into_target(config_dir: Path, target_dir: Path, mirror_dir: Path, *,
-                      now: datetime | None = None) -> dict[str, int]:
-    """Bring the entries only the mirror holds to the target; {module: added}."""
+                      now: datetime | None = None, dry_run: bool = False) -> dict[str, int]:
+    """Bring the entries only the mirror holds to the target; {module: added}. With
+    `dry_run`, only say what would be added."""
     target = _require_dir(Path(target_dir), "journal folder at the backup target")
     mirror = _require_dir(Path(mirror_dir), "erasure journal mirror")
     now = now or datetime.now(timezone.utc)
@@ -311,6 +312,8 @@ def union_into_target(config_dir: Path, target_dir: Path, mirror_dir: Path, *,
         if added:
             plan.append((module, present, added))
     # Every journal is read and checked before the first write.
+    if dry_run:
+        return {module: len(added) for module, _present, added in plan}
     try:
         for module, present, added in plan:
             _store(target / f"{module}.jsonl", present, added)

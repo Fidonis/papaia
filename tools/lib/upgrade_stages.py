@@ -35,6 +35,7 @@ import json
 import os
 import re
 import stat
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -43,7 +44,7 @@ from pathlib import Path
 from . import age, backup_crypt, common, deployment, halt, rollback_key, semver
 
 STATE_FILE = "upgrade.json"
-LOCK_FILE = "write-lock.json"
+LOCK_FILE = halt.WRITE_LOCK_FILE
 STATE_SCHEMA = "papaia.upgrade-state/1"
 LOCK_SCHEMA = "papaia.write-lock/1"
 MAX_FILE_BYTES = 64 * 1024
@@ -396,6 +397,14 @@ def _set_lock(config_dir: Path, state: dict) -> None:
         "upgrade_id": state["id"], "from": state["from"], "to": state["to"],
         "message": LOCK_MESSAGE,
     }, 0o644)
+    try:
+        halt.publish_signals(config_dir)
+    except OSError as exc:
+        # The run is recorded and the lock is on: say how to go on from here.
+        raise StageError(
+            f"{exc}. The write lock is on and this run stops here: remove the cause and run "
+            "the upgrade again, or end the lock with 'papaia-ctl upgrade --release-lock -y'"
+        ) from None
 
 
 def _clear_lock(config_dir: Path) -> None:
@@ -403,6 +412,12 @@ def _clear_lock(config_dir: Path) -> None:
         lock_path(config_dir).unlink()
     except FileNotFoundError:
         pass
+    try:
+        halt.publish_signals(config_dir)
+    except OSError as exc:
+        # The lock is off; only the workplace still reads its copy. The run goes on to its
+        # audit row, and the next `start` brings the copy up to date.
+        print(f"WARNING: {exc}; run 'papaia-ctl start'", file=sys.stderr)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -564,15 +579,21 @@ def begin(config_dir: Path, *, source: str, target: str, restore_point: str,
     state["stages"]["restore-point"]["status"] = "ok"
     before = previous or load_state(config_dir)
     _save(config_dir, state)
-    _set_lock(config_dir, state)
+    row = {
+        "upgrade_id": state["id"], "from": source, "to": target,
+        "restore_point": state["restore_point"], "retry": bool(previous),
+    }
+    try:
+        _set_lock(config_dir, state)
+    except StageError:
+        # Raised with the lock on, so its row is written all the same.
+        _audit(config_dir, "upgrade.begin", "write lock on", row)
+        raise
     if before is not None and before["id"] != state["id"]:
         # A new run supersedes the one before it: its R0 is no way back any more, so its
         # rollback key goes now instead of staying as an orphan past its window.
         rollback_key.delete(config_dir, before["id"], "superseded")
-    _audit(config_dir, "upgrade.begin", "write lock on", {
-        "upgrade_id": state["id"], "from": source, "to": target,
-        "restore_point": state["restore_point"], "retry": bool(previous),
-    })
+    _audit(config_dir, "upgrade.begin", "write lock on", row)
     return state
 
 
