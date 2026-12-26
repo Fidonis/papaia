@@ -232,7 +232,7 @@ def test_the_workplace_gets_a_key_of_its_own_for_its_needs(tmp_path):
     assert changed == (["papaia-work"], [])
     (row,) = gateway.keys.values()
     assert row["key_alias"] == "module-papaia-work"
-    assert row["models"] == ["papaia-chat", "papaia-structured"]
+    assert row["models"] == ["papaia-chat"]
     assert row["metadata"]["tags"] == ["module:papaia-work"]
     env = _work_env(config_dir)
     assert hashlib.sha256(env["WORK_LITELLM_API_KEY"].encode()).hexdigest() == row["token"]
@@ -261,8 +261,7 @@ def test_the_workplace_needs_the_embedding_model_only_where_it_has_a_route(
     model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
 
     (row,) = gateway.keys.values()
-    expected = ["papaia-chat", "papaia-embed", "papaia-structured"] if embeds else [
-        "papaia-chat", "papaia-structured"]
+    expected = ["papaia-chat", "papaia-embed"] if embeds else ["papaia-chat"]
     assert row["models"] == expected
     aliases, judged, _ = model_gateway.core_module_judged(config_dir, REAL_REPO, "papaia-work")
     assert sorted(aliases) == expected
@@ -338,7 +337,7 @@ def test_with_the_file_search_off_no_embedding_model_is_asked_for(tmp_path, caps
     cli_addon.report_core_route_classes(config_dir, REAL_REPO)
 
     (row,) = gateway.keys.values()
-    assert row["models"] == ["papaia-chat", "papaia-structured"]
+    assert row["models"] == ["papaia-chat"]
     assert "papaia-embed" not in "".join(capsys.readouterr())
 
 
@@ -457,13 +456,26 @@ def test_a_named_model_is_on_the_key_and_no_other(tmp_path):
     model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
 
     (row,) = gateway.keys.values()
-    assert row["models"] == ["papaia-big", "papaia-chat", "papaia-code", "papaia-structured"]
+    assert row["models"] == ["papaia-big", "papaia-chat", "papaia-code"]
     # No class is declared for them: a request that names none is judged as the highest.
-    assert sorted(row["metadata"]["papaia_need_classes"]) == ["papaia-chat", "papaia-structured"]
+    assert sorted(row["metadata"]["papaia_need_classes"]) == ["papaia-chat"]
     assert model_gateway.sync(config_dir, REAL_REPO, gateway) == ([], [])
 
     _naming(tmp_path, WORK_EXTRA_MODELS="")
     assert model_gateway.sync(config_dir, REAL_REPO, gateway) == (["papaia-work"], [])
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat"]
+
+
+def test_the_structured_alias_is_back_on_the_key_when_it_is_named(tmp_path):
+    # The way an upgraded installation keeps what persons chose before 1.16.0.
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-structured")
+    rendered = yaml.safe_load((config_dir / model_routes.LITELLM_CONFIG).read_text("utf-8"))
+    assert model_gateway.extra_model_problems(config_dir, rendered) == []
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
     (row,) = gateway.keys.values()
     assert row["models"] == ["papaia-chat", "papaia-structured"]
 
@@ -478,7 +490,7 @@ def test_a_value_changed_since_the_render_does_not_reach_the_key(tmp_path, caplo
         model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
 
     (row,) = gateway.keys.values()
-    assert row["models"] == ["papaia-big", "papaia-chat", "papaia-structured"]
+    assert row["models"] == ["papaia-big", "papaia-chat"]
     assert f"'{name}'" in caplog.text
 
 
@@ -491,7 +503,7 @@ def test_without_a_rendered_configuration_no_further_model_goes_on_the_key(tmp_p
         model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
 
     (row,) = gateway.keys.values()
-    assert row["models"] == ["papaia-chat", "papaia-structured"]
+    assert row["models"] == ["papaia-chat"]
     assert "no further model goes on its key" in caplog.text
 
 

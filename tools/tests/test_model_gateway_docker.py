@@ -578,7 +578,7 @@ def test_the_workplace_is_refused_on_a_route_below_its_class_and_served_on_one_t
     gateway,
 ):
     """Fidonis/papaia#562 with the pinned image: papaia-work declares `professional_secret`
-    for papaia-chat and papaia-structured and names no class per request, so its key is judged
+    for papaia-chat and names no class per request, so its key is judged
     as `professional_secret`. On the default routes (`internal`) every call is refused before
     the model; once the routes take the class (the operator's decision), the same key is
     answered. A request that names a lower class, as the workplace will, passes the
@@ -586,12 +586,11 @@ def test_the_workplace_is_refused_on_a_route_below_its_class_and_served_on_one_t
     config_dir, repo_root = gateway["config_dir"], gateway["repo_root"]
     route_file = config_dir / "ai/litellm/model-routes.json"
     doc = json.loads(route_file.read_text("utf-8"))
-    assert doc["routes"]["papaia-chat"] == doc["routes"]["papaia-structured"] == "internal"
+    assert doc["routes"]["papaia-chat"] == "internal"
     admin = model_gateway.connect(config_dir)
     model_gateway.wait_ready(admin, timeout=240)
     aliases, classes = model_gateway.core_module_needs(REPO, "papaia-work")
-    assert classes == {"papaia-chat": "professional_secret",
-                       "papaia-structured": "professional_secret"}
+    assert classes == {"papaia-chat": "professional_secret"}
     (config_dir / "infra" / "work").mkdir(parents=True, exist_ok=True)
     (config_dir / "infra" / "work" / ".env").write_text("WORK_LITELLM_API_KEY=\n", encoding="utf-8")
     assert model_gateway.ensure_module_key(
@@ -607,10 +606,9 @@ def test_the_workplace_is_refused_on_a_route_below_its_class_and_served_on_one_t
 
     # Below its class: refused at the gateway, nothing reaches the model.
     before = _recording()
-    for alias in ("papaia-chat", "papaia-structured"):
-        refused = chat(alias)
-        assert refused["status"] == 403, refused
-        assert refused["headers"]["x-papaia-error-code"] == "class_exceeded"
+    refused = chat("papaia-chat")
+    assert refused["status"] == 403, refused
+    assert refused["headers"]["x-papaia-error-code"] == "class_exceeded"
     assert _recording() == before, "a refused request reached the model"
 
     # A request that names the lower class of its conversation passes the `internal` route.
@@ -618,8 +616,7 @@ def test_the_workplace_is_refused_on_a_route_below_its_class_and_served_on_one_t
 
     # The routes take the class: the same key is answered without a header. Written in place,
     # because the test binds the single file into the container.
-    for alias in ("papaia-chat", "papaia-structured"):
-        doc["routes"][alias] = "professional_secret"
+    doc["routes"]["papaia-chat"] = "professional_secret"
     route_file.write_text(json.dumps(doc), encoding="utf-8")
     deadline = time.monotonic() + 30
     while True:
@@ -628,8 +625,7 @@ def test_the_workplace_is_refused_on_a_route_below_its_class_and_served_on_one_t
             break
         time.sleep(1)
     assert answered["status"] == 200, answered
-    assert chat("papaia-structured")["status"] == 200
-    assert len(_recording()) == len(before) + 3
+    assert len(_recording()) == len(before) + 2
 
 
 def _further(name: str, **info) -> dict:
@@ -667,7 +663,7 @@ def test_the_workplace_reaches_the_models_the_operator_names_and_no_other(gatewa
     status, body = _as_module(key, "GET", "/v1/models")
     assert status == 200, body
     assert sorted(m["id"] for m in json.loads(body)["data"]) == [
-        "papaia-big", "papaia-chat", "papaia-embed", "papaia-structured"
+        "papaia-big", "papaia-chat", "papaia-embed"
     ]
 
     def chat(model: str, data_class: str | None = None) -> dict:
@@ -726,8 +722,25 @@ def test_the_class_guard_refuses_a_request_that_names_its_own_routing(gateway):
             {"custom_llm_provider": "hosted_vllm"},
             {"specific_deployment": True},
             {"silent_model": "papaia-structured"},
+            {"deployment_id": "papaia-structured"},
+            {"model_id": "papaia-structured"},
+            {"Model": "papaia-structured"},
+            {"extra_body": {"Model": "papaia-structured"}},
+            {"azure": True},
+            {"prompt_id": "a-stored-prompt"},
+            {"litellm_credential_name": "a-stored-credential"},
+            {"backend": "another-engine"},
+            {"api_key": "a-key-of-the-caller"},
+            {"headers": {"Host": "elsewhere"}},
+            {"extra_headers": {"Host": "elsewhere"}},
+            {"provider_specific_header": {"custom_llm_provider": "vllm", "extra_headers": {}}},
         )
     ]
+    # The query of a request names neither the model nor a routing field.
+    refused += [(f"{path}?model=papaia-structured", chat)
+                for path in ("/v1/chat/completions", "/chat/completions")]
+    refused.append(("/v1/embeddings?model=papaia-structured",
+                    {"model": "papaia-embed", "input": "x"}))
     refused.append(("/v1/embeddings", {"model": "papaia-embed", "input": "x",
                                        "fallbacks": ["papaia-chat"]}))
     for caller in (key, with_settings):
@@ -768,6 +781,13 @@ def test_the_workplace_dictates_and_has_an_answer_read_aloud(gateway):
     def transcribe(headers: dict) -> dict:
         return _call(key, "POST", "/v1/audio/transcriptions", {"model": hear}, headers,
                      upload=recorded)
+
+    for extra in ({"Model": "another-model"}, {"deployment_id": "another-model"}):
+        refused = _call(key, "POST", "/v1/audio/transcriptions", {"model": hear, **extra}, top,
+                        upload=recorded)
+        assert refused["status"] == 400, (extra, refused)
+        assert refused["headers"].get("x-papaia-error-code") == "routing_field_refused"
+    assert _recording("speech") == [], "a refused request reached an engine"
 
     heard = transcribe(top)
     assert heard["status"] == 200, heard

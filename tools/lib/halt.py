@@ -20,6 +20,11 @@ reason, and its audit row is secured before the file changes.
 
 A reader treats a file it cannot read or that does not match the format as an active
 halt (fails closed); a missing file is no halt.
+
+The folder `state/signals/` holds copies of the halt file and of the upgrade's write lock
+alone, for the workplace where it runs as the owner of the configuration directory and so
+must not see the rest of `state/` (lib/core_journal.py). Whoever changes one of the two
+files calls `publish_signals` afterwards.
 """
 
 from __future__ import annotations
@@ -35,10 +40,16 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import common
 from . import realm_sync as rs
 
 STATE_DIR = "state"
 STATE_FILE = "halt.json"
+# The write lock of an upgrade, beside the halt file (lib/upgrade_stages.py).
+WRITE_LOCK_FILE = "write-lock.json"
+SIGNALS_DIR = "signals"
+# A copy is cut off here: past what any reader accepts, so a cut off file stays refused.
+_MAX_SIGNAL_BYTES = 64 * 1024 + 1
 LOCK_FILE = ".halt.lock"
 WRITER = "papaia-ctl/halt"
 # Readers re-check at least this often, also without an effect to guard.
@@ -69,6 +80,10 @@ def state_dir(config_dir: Path) -> Path:
 
 def state_path(config_dir: Path) -> Path:
     return state_dir(config_dir) / STATE_FILE
+
+
+def signals_dir(config_dir: Path) -> Path:
+    return state_dir(config_dir) / SIGNALS_DIR
 
 
 def check_reason(raw: str | None, *, required: bool) -> str:
@@ -154,8 +169,12 @@ class HaltWatch:
         return self.check().active
 
 
-def _write_atomic(folder: Path, doc: dict) -> None:
-    data = (json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+def _encode(state: HaltState) -> bytes:
+    doc = {k: getattr(state, k) for k in _FIELDS}
+    return (json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _write_atomic(folder: Path, name: str, data: bytes) -> None:
     fd, tmp = tempfile.mkstemp(prefix=".halt.", suffix=".tmp", dir=folder)
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -163,7 +182,7 @@ def _write_atomic(folder: Path, doc: dict) -> None:
             fh.flush()
             os.fchmod(fh.fileno(), 0o644)
             os.fsync(fh.fileno())
-        os.replace(tmp, folder / STATE_FILE)
+        os.replace(tmp, folder / name)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
@@ -186,6 +205,45 @@ def ensure_dir(config_dir: Path) -> Path:
     if stat.S_IMODE(st.st_mode) != 0o755:
         os.chmod(folder, 0o755)
     return folder
+
+
+def publish_signals(config_dir: Path, *, create: bool = False) -> None:
+    """Make the copies in `signals/` what the halt file and the write lock are now: the same
+    bytes, or gone where the file is gone. Without the folder there is nothing to do, unless
+    `create`. One run at a time reads and writes, so the last one leaves the copies current.
+    Raises OSError naming the folder."""
+    folder = signals_dir(config_dir)
+    try:
+        if create:
+            common.ensure_owned_dir(folder)
+            if stat.S_IMODE(os.stat(folder).st_mode) != 0o755:
+                os.chmod(folder, 0o755)
+        elif not folder.is_dir():
+            return
+        # A link in place of the folder is not followed.
+        os.close(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        # The lock is a folder, not a file: a lock file a run as root left would shut out the
+        # account that runs next. The configuration directory, not `signals/`: the lock is
+        # one between runs of papaia-ctl, and `signals/` is mounted into a service.
+        lock = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for name in (STATE_FILE, WRITE_LOCK_FILE):
+                try:
+                    fd = os.open(state_dir(config_dir) / name, os.O_RDONLY | os.O_NOFOLLOW)
+                except FileNotFoundError:
+                    (folder / name).unlink(missing_ok=True)
+                    continue
+                with os.fdopen(fd, "rb") as fh:
+                    data = fh.read(_MAX_SIGNAL_BYTES)
+                _write_atomic(folder, name, data)
+        finally:
+            os.close(lock)
+    except OSError as exc:
+        raise OSError(
+            f"the copies for the workplace in {folder} cannot be brought up to date "
+            f"({exc.strerror}); it does not see the change"
+        ) from exc
 
 
 @contextlib.contextmanager
@@ -215,12 +273,19 @@ def set_halt(config_dir: Path, reason_raw: str | None, *, now=time.time) -> tupl
     by = rs._host_account()
     with _locked(folder):
         current = read(folder / STATE_FILE)
-        if current.active and current.problem is None:
-            return False, current
-        state = HaltState(True, int(now()), reason, by)
-        _write_atomic(folder, {k: getattr(state, k) for k in _FIELDS})
-    with _audit(config_dir, rs.new_correlation_id()) as audit:
-        audit.write(_change("set", "emergency_stop_set"), "allowed", host=True)
+        changed = not (current.active and current.problem is None)
+        if changed:
+            state = HaltState(True, int(now()), reason, by)
+            _write_atomic(folder, STATE_FILE, _encode(state))
+    if not changed:
+        publish_signals(config_dir)  # also repairs a copy that fell behind
+        return False, current
+    try:
+        publish_signals(config_dir)
+    finally:
+        # The halt is in force for every other reader, also when a copy failed.
+        with _audit(config_dir, rs.new_correlation_id()) as audit:
+            audit.write(_change("set", "emergency_stop_set"), "allowed", host=True)
     return True, state
 
 
@@ -239,12 +304,16 @@ def clear_halt(
             raise
         with _locked(folder):
             current = read(folder / STATE_FILE)
-            if not current.active:
-                return False, current
-            state = HaltState(False, int(now()), reason, rs._host_account())
-            _write_atomic(folder, {k: getattr(state, k) for k in _FIELDS})
-        audit.write(_change("clear", "emergency_stop_lifted"), "allowed", host=True)
-    return True, state
+            changed = current.active
+            if changed:
+                state = HaltState(False, int(now()), reason, rs._host_account())
+                _write_atomic(folder, STATE_FILE, _encode(state))
+        try:
+            publish_signals(config_dir)
+        finally:
+            if changed:
+                audit.write(_change("clear", "emergency_stop_lifted"), "allowed", host=True)
+    return (True, state) if changed else (False, current)
 
 
 def _describe(state: HaltState) -> dict:

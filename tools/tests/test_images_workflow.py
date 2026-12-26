@@ -233,6 +233,19 @@ def test_the_scan_has_a_job_per_image_of_the_list_and_fails_none_early():
     assert "matrix.scope" in job["name"] and "matrix.image" in job["name"]
 
 
+def test_the_scans_leave_jobs_for_the_other_checks():
+    assert _image_scan()["jobs"]["scan"]["strategy"]["max-parallel"] <= 10
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "images.yml", "image-scan.yml"])
+def test_only_a_run_of_a_pull_request_is_ended_by_a_newer_one(name):
+    text = (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8")
+    assert yaml.safe_load(text)["concurrency"] == {
+        "group": "${{ github.workflow }}-"
+                 "${{ github.event.pull_request.number || github.run_id }}",
+        "cancel-in-progress": True}
+
+
 def test_the_image_scan_runs_when_the_exceptions_or_the_scanner_change():
     text = SCAN_WORKFLOW.read_text(encoding="utf-8")
 

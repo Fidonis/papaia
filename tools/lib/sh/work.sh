@@ -63,7 +63,7 @@ cmd_work_clear_history() {
         fi
         # The dry run also refuses an unknown address before anything is asked.
         py_cli work-clear-history ${args[@]+"${args[@]}"} --dry-run
-        if ! confirm "Delete this history? It can only be brought back by restoring a backup." "N"; then
+        if ! confirm "Delete this history? Only a restored backup brings it back, and not where the workplace keeps an erasure journal." "N"; then
             error "Aborted. Nothing was deleted."
             exit 3
         fi

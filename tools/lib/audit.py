@@ -704,8 +704,13 @@ ENV_READERS: dict[str, tuple[str, int]] = {
 def source_reader(config_dir: Path, source: str) -> int | None:
     """The numeric user the services of `source` run as (SOURCE_READERS, ENV_READERS), or
     None for a source no core service reads from a client folder."""
+    from . import core_journal  # it imports modules that import this one
+
     if source in SOURCE_READERS:
-        return SOURCE_READERS[source]
+        # A module with its erasure journal runs as the configuration owner instead.
+        core = core_journal.module(source)
+        user = core and core_journal.service_user(Path(config_dir), core.backend)
+        return SOURCE_READERS[source] if user is None else user
     entry = ENV_READERS.get(source)
     if entry is None:
         return None
@@ -1083,6 +1088,7 @@ def ensure_source_certificates(
     root = _is_root()
     euid = os.geteuid() if hasattr(os, "geteuid") else None
     due: list[tuple[str, str]] = []
+    held: list[str] = []
     for source in wanted:
         folder = base / "clients" / source
         # None: an add-on or host source, never handed over
@@ -1098,6 +1104,17 @@ def ensure_source_certificates(
             if owner != euid and reader is None and _kept_by_root(folder):
                 # An add-on source issued by a run as root; this account cannot look into it.
                 continue
+            image_user = SOURCE_READERS.get(source)
+            if owner != euid and image_user is not None and reader != image_user \
+                    and _handed_over(folder, image_user):
+                # A module that runs as the configuration owner now (lib/core_journal.py)
+                # and whose folder is still the image user's: `start` holds that module
+                # (core_journal.problem), not the whole core.
+                held.append(
+                    f"audit source {source}: the folder {folder} still belongs to the "
+                    "user of the image; run 'sudo tools/papaia-ctl pki renew' once"
+                )
+                continue
             if owner != euid:
                 raise AuditError(
                     f"audit source {source}: the folder {folder} belongs to uid {owner}, "
@@ -1111,7 +1128,7 @@ def ensure_source_certificates(
         if reason:
             due.append((source, reason))
     if not due:
-        return SourceCertificates([], _reader_warnings(config_dir, wanted))
+        return SourceCertificates([], held + _reader_warnings(config_dir, wanted))
 
     from . import realm_sync
 
@@ -1150,7 +1167,7 @@ def ensure_source_certificates(
                                        "issued", f"issue_{reason}")  # fmt: skip
             log.write(change, "allowed", host=True)
             issued.append(Issued(source, reason, new_print))
-    return SourceCertificates(issued, _reader_warnings(config_dir, wanted))
+    return SourceCertificates(issued, held + _reader_warnings(config_dir, wanted))
 
 
 def _reader_warnings(config_dir: Path, sources: Sequence[str]) -> list[str]:

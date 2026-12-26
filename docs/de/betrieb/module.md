@@ -53,8 +53,27 @@ der Modulwechsler des Plattform-Katalogs nennt ihn nicht. Wer ihn nutzt, braucht
 `work-user`; wer MCP-Server und ihre Werkzeuge für ihn freigibt, die Rolle `work-admin`. Seine
 Modelle ruft er mit einem eigenen Schlüssel des Modell-Gateways auf, nie mit dem
 Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf. Neben
-`papaia-chat` und `papaia-structured` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
-geben (`WORK_EXTRA_MODELS`).
+`papaia-chat` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
+geben (`WORK_EXTRA_MODELS`). Ab papaia-work 0.6.0 zeigt er statt des Alias den Namen des
+Modells, das dahinter steht; der Core schreibt ihn in
+`$PAPAIA_CONFIG_DIR/platform/model-names.json`.
+
+Mit dem Profil `rag` zeigt die Startseite des Arbeitsplatzes das Widget „Meine Dokumente“, die
+Zahl der eigenen Dokumente in der Wissensbasis (höchstens 1000), nur Personen mit der Rolle
+`rag-user` („Wissensbasis nutzen“). Der Realm-Abgleich legt sie an, solange das Profil an ist;
+Sie weisen sie zu wie `work-user`. Wird das Profil wieder abgeschaltet, bleibt die Rolle
+im Realm stehen (nur ohne Wirkung); löschen Sie sie dort, wenn sie nicht mehr gebraucht wird. Sie steuert nur die Anzeige, der Suchserver prüft jeden
+Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem getauschten Token
+der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
+mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Die eigene Sammlung einer
+Person trägt die Datenklasse `personal`, der Aufruf braucht deshalb die Routenklasse im Header
+`X-Papaia-Route-Class`. Der Arbeitsplatz schickt ihn bei Widgets noch nicht mit: Bis dahin
+zeigt das Widget 0, solange eine Person keine Dokumente hat, und danach seinen Fehlerzustand.
+Außerdem lehnt der Arbeitsplatz Antworten über 256 KiB ab (Vorgabe), was die Liste bei einigen
+hundert Dokumenten erreicht. Solange das Profil
+`knowledge-map` an ist oder ein Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
+Studio vor 0.3.0), lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
+[docs/rag.md](../../rag.md#start-page-widget).
 
 Sprache, Darstellung und Zeitzone einer Person nimmt der Arbeitsplatz ab papaia-work 0.3.0 aus
 dem Einstellungsdienst `prefs` von Mein Bereich, wie der Manager, mit dem getauschten Token der
@@ -278,6 +297,11 @@ papaia-ctl start
   und meldet das; ihre Teile sind dann einzeln zu nennen.
 - Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
   alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Solange das Dienstkonto `svc-flow-knowledge` die Zielgruppe `mcp-qdrant` hält, ordnet der
+  Abgleich ihrem Scope keine Rolle aus einer Kopplung zu, auch für keinen anderen Client. Das
+  Beispiel oben wirkt dann nicht; Personen brauchen eine Freigabe, die sie selbst nennt
+  (`user:<Benutzer-ID>`), oder eine Rolle, die die Tokens des Arbeitsplatzes ohnehin tragen
+  ([rag.md](../../rag.md#workflows-that-read-the-knowledge-base)).
 - Eine Rolle, die es im Realm noch nicht gibt, ordnet der Abgleich zu, sobald sie angelegt
   ist.
 - Jede Freigabe schreibt je Rolle eine Audit-Zeile (`pairing_role`), der Abgleich je
@@ -751,7 +775,7 @@ Routendatei fehlt oder nicht zur Konfiguration passt; dann hilft `papaia-ctl sta
 Beides gilt auch für den Arbeitsplatz (`papaia-work`): `papaia-ctl start` warnt für ihn, und
 die Prüfung nennt ihn wie ein Add-on.
 
-Der Arbeitsplatz gibt für `papaia-chat` und `papaia-structured` die Klasse
+Der Arbeitsplatz gibt für `papaia-chat` die Klasse
 `professional_secret` als Obergrenze an, denn ein Gespräch kann beliebige Inhalte enthalten.
 Jede Anfrage nennt ihre Klasse im Kopf `x-papaia-data-class`: die höchste aus den Klassen
 dessen, was das Gespräch enthält, den Klassen der Werkzeugergebnisse und der Klasse, die das
@@ -777,8 +801,8 @@ Personen dürfen dann nichts eingeben, was über `internal` liegt, oder der Betr
 `professional_secret`, und eine Route mit der Standardklasse `internal` antwortet mit `403`
 und `class_exceeded`. Der Betreiber hat dann zwei Wege:
 
-- Er gibt beiden Routen diese Klasse: im Overlay mit `model_info.papaia_max_class:
-  professional_secret` für `papaia-chat` und `papaia-structured`, oder für alle Aliasse mit
+- Er gibt der Route diese Klasse: im Overlay mit `model_info.papaia_max_class:
+  professional_secret` für `papaia-chat`, oder für alle Aliasse mit
   `PAPAIA_MODEL_MAX_CLASS=professional_secret` in der Root-`.env`, danach `papaia-ctl start`.
   Das darf nur für ein Modell geschehen, das solche Daten erhalten darf, etwa ein Modell
   innerhalb der Installation.
@@ -797,8 +821,13 @@ Skala lässt die Prüfung fehlschlagen.
 
 ### Weitere Modelle für den Arbeitsplatz
 
-Ohne weitere Einstellung bietet der Arbeitsplatz die Modelle an, die sein Schlüssel nutzen darf:
-`papaia-chat` und `papaia-structured`. Ein weiteres Modell tragen Sie im Overlay
+Ohne weitere Einstellung bietet der Arbeitsplatz das Modell hinter `papaia-chat` an. Bis
+Release 1.15.0 gehörte auch `papaia-structured` dazu, und Personen können es gewählt haben. Ab
+papaia-work 0.6.0 gilt eine solche Wahl als keine: Die Unterhaltung läuft mit dem Standardmodell
+weiter. Ein älteres papaia-work lehnt sie ab: Eine damit geführte Unterhaltung nimmt keine
+Nachricht mehr an, und wer es als Standardmodell gewählt hat, kann auf der Startseite keine
+Unterhaltung mehr beginnen. Sollen Personen es weiterhin wählen können, nennen Sie
+`papaia-structured` hier. Ein weiteres Modell tragen Sie im Overlay
 `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` unter einem Namen ein, der mit `papaia-`
 beginnt, nennen den Namen in `$PAPAIA_CONFIG_DIR/infra/work/.env` und führen `papaia-ctl start`
 aus:
@@ -853,7 +882,13 @@ höchste Klasse (`professional_secret`). Das Gateway lehnt ab:
 Wohin eine Anfrage geht, legt allein die Konfiguration fest. Ein Body mit `fallbacks`,
 `context_window_fallbacks`, `content_policy_fallbacks`, `context_window_fallback_dict`,
 `silent_model`, `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`,
-`custom_llm_provider` oder `specific_deployment` wird abgelehnt, unabhängig vom Wert.
+`custom_llm_provider`, `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name`,
+`region_name`, `watsonx_region_name`, `watsonx_region`, `azure`, `use_litellm_proxy`, `text_completion`, `prompt_id`,
+`litellm_credential_name`, `backend`, `extra_headers`, `organization`, `api_key`, `headers` oder
+`provider_specific_header` wird abgelehnt, unabhängig vom Wert. Die Groß- und Kleinschreibung zählt
+dabei nicht; das Modell steht nur im Feld `model`, und `extra_body` muss ein Objekt sein, das weder
+ein Modell noch eines dieser Felder nennt. Auch die Query der URL nennt weder `model` noch eines
+dieser Felder.
 Router-Einstellungen, die an einem Schlüssel oder Team gespeichert sind, gehören nicht zum
 Body und führen nicht zur Ablehnung.
 
@@ -1097,11 +1132,16 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   beide, und die Warnung bleibt. Das ist eine Vorauswahl, keine Sperre: Im Chat lässt sich die
   Websuche wieder einschalten.
 - **Eigene Sammlung je Person.** Ab qdrant-mcp-rbac 0.7.0 bettet der Suchserver die eigenen
-  Dokumente einer Person mit `papaia-embed` und der Klasse `personal` ein. Ab diesem
-  gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die Route
-  von `papaia-embed`, solange ihre Klasse unter `personal` liegt; der Betreiber hebt sie im
-  Overlay (`model_info.papaia_max_class: personal`), nur wenn das Modell in der Installation
-  bleibt.
+  Dokumente einer Person mit der Klasse `personal` ein. Eine neue Sammlung merkt sich den
+  Namen des Modells hinter `papaia-embed`, damit ein späterer Wechsel des Standardmodells
+  keine Vektoren zweier Modelle mischt; bestehende Sammlungen behalten `papaia-embed`. Ab
+  diesem gepinnten Release nennen `papaia-ctl start` und `doctor model_gateway_classes` die
+  Routen des Modells und von `papaia-embed`, solange ihre Klasse unter `personal` liegt; der
+  Betreiber hebt sie am Modell im Overlay (`model_info.papaia_max_class: personal`), nur wenn
+  das Modell in der Installation bleibt. Ein Eintrag im Overlay ersetzt den erzeugten, er muss
+  deshalb auch dessen `litellm_params` nennen. Ist nur `papaia-embed` angehoben, bleibt es bei
+  diesem Namen. Ein Modell, das eine Sammlung sich gemerkt hat, bleibt im Modell-Gateway,
+  solange es die Sammlung gibt (`docs/rag.md`).
 - **Wissenskarte je Sammlung.** Mit eingeschalteter Wissenskarte erhält jede Sammlung, die
   der Ingest-Katalog nennt, einen Eintrag `rag.<sammlung>` neben `rag.qdrant`, mit den Jobs
   und Zeitplänen, die sie auffrischen. Rollen und Datenklasse liegen in Qdrant. Der Render
@@ -1127,6 +1167,31 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   und der Eintrag oder Zugriffsweg bleibt beschränkt (`docs/knowledge-map.md`). Das gilt auch
   für ein `required_roles:` ohne Wert; nur an einem Eintrag in `overrides.yaml` ändert es die
   Rollen nicht.
+- **Routing-Telemetrie bei Berufsgeheimnis.** Die Wissenskarte hält ihre Routing-Telemetrie
+  30 Tage (`KM_TELEMETRY_RETENTION_DAYS`). Steht in der Wurzel-`.env`
+  `PAPAIA_PROFESSIONAL_SECRECY=true`, ist die Vorgabe ab dem nächsten `papaia-ctl start` 0:
+  keine Telemetrie, damit auch keine Vorschläge und keine Liste unbeantworteter Fragen. Ein
+  gesetztes `KM_TELEMETRY_RETENTION_DAYS` gilt immer. Die 0 löscht nichts: ältere
+  Aufzeichnungen bleiben im Volume `knowledge-map-telemetry`, bis der Betreiber sie löscht
+  (`docs/knowledge-map.md`). `knowledge-map/lints.yaml` nennt unter `telemetry` den Wert und
+  seinen Grund.
+- **Wissenskarte ohne Fragetexte.** `KM_LEARNING_MODE` ist als Vorgabe `off` statt
+  `aggregate`, weil die Maskierung keine Namen erfasst. Wo weder `ai/knowledge-map/.env` noch
+  die Wurzel-`.env` einen Wert setzt, wechselt der Modus mit dem Update. Häufigkeiten,
+  Rückmeldungen und die Vorschläge ohne Text (führende Quelle, Beschreibung eines Servers)
+  bleiben. Die Vorschläge für Beispielfragen, Abgrenzungen und Testfragen sowie die Liste
+  unbeantworteter Fragen erhalten keine neuen Fragetexte. Neue Aufzeichnungen tragen den
+  vollen Zeitstempel statt nur den Tag und bleiben personenbezogen. Früher aufgezeichnete
+  Texte bleiben bis zum Ende der Aufbewahrung (30 Tage) gespeichert und sichtbar; sofort
+  löschen:
+  `docker compose -p <COMPOSE_PROJECT_NAME> exec knowledge-map-mcp sh -c 'rm -f /telemetry/routing-*.jsonl'`.
+  Sicherungen von vorher enthalten die Texte weiter. Wieder mit Texten:
+  `KM_LEARNING_MODE=aggregate` setzen, dann `papaia-ctl start`.
+- **Ausgelassene Listenpunkte.** Ein Eintrag in `overrides.yaml` ersetzt Listen ganz. Fehlt
+  darin ein Punkt der Deklaration, meldet der Render das je Eintrag als Befund mit niedriger
+  Stufe (`override_omits_declared`). Der Befund nennt die Punkte sowie Kennung und
+  Fingerabdruck, mit denen der Betreiber den Stand unter `accepted_omissions` annimmt; er
+  kehrt wieder, wenn sich die Deklaration der Liste ändert.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
   andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).

@@ -156,21 +156,44 @@ judging the keys by `internal` (`personal` for the personal model), the class ev
 installation sends.
 
 **Personal collections.** From qdrant-mcp-rbac 0.7.0 on the search server keeps one
-collection per person (`add_personal_document`), embedded with `PERSONAL_EMBEDDING_MODEL`, set
-to the gateway's local embedding alias `papaia-embed`, and with the class `personal` in
-`x-papaia-data-class`. From that pinned release on, the need of `papaia-rag-search` for
-`papaia-embed` declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor
-model_gateway_classes` name the route while its class is below `personal`; the gateway would
-refuse those requests with `class_exceeded`. Give the route that class only when it stays
-inside the installation:
+collection per person (`add_personal_document`) with the class `personal` in
+`x-papaia-data-class`. A new collection records the model in `PERSONAL_EMBEDDING_MODEL` and is
+filled and searched with that name from then on. `start` sets it to the **model behind
+`papaia-embed`** (for example `nomic-embed-text`), so another `PAPAIA_DEFAULT_EMBED_MODEL` later
+does not mix vectors of two models in one collection. It stays `papaia-embed` where
+
+- no single embedding route has the same `litellm_params` as the alias, or
+- the route of the model takes a lower class than the alias, up to `personal`: set
+  `papaia_max_class` for the model, not only for the alias.
+
+From that pinned release on, the need of `papaia-rag-search` for `papaia-embed` and for that
+model declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor model_gateway_classes`
+name each of the two routes while its class is below `personal`; the gateway would refuse those
+requests with `class_exceeded`. Give a route that class only when it stays inside the
+installation. The alias copies the entry of the model, with its class; an overlay entry
+replaces the generated one, so it repeats the parameters. One that holds only `model_info`
+leaves the model, or the alias it names, without parameters. Take the whole `litellm_params`
+of the model from the rendered `$PAPAIA_CONFIG_DIR/ai/litellm/config.yaml`:
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
 model_list:
-  - model_name: papaia-embed
+  - model_name: nomic-embed-text      # the model PAPAIA_DEFAULT_EMBED_MODEL names
+    litellm_params:                   # every key of the rendered entry
+      model: <model>
+      api_base: <api_base>
+      api_key: <api_key>
     model_info:
+      mode: embedding
       papaia_max_class: personal
 ```
+
+A collection that already records `papaia-embed` keeps that name. While one exists
+(`papaia-ctl doctor rag --json` lists the model of each collection), keep the alias on the
+model that filled it: a model with the same vector size is not noticed, and the search then
+compares vectors of two models. A collection that records the name of a model needs that
+route as long as it exists: keep the model in the gateway after another one became the
+default (`papaia-ctl doctor rag` fails for a recorded model without a route).
 
 `papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
 in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.
@@ -406,6 +429,14 @@ identity, the account sees only the documents whose persons name
 applies its default, `internal`, and refuses a collection above it. That is what Flow sends,
 not a limit on the account: grant only collections that the workflows may read.
 
+While the account holds the audience, the scope `aud-mcp-qdrant` maps no role that a pairing
+names (`--roles`,
+[ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)), for no client:
+a mapped role would reach the account's token if the account holds it, and would take the
+audience from that token if it does not. `papaia-ctl realm sync` names the roles it leaves
+out. A collection that persons reach through the workplace only by such a role needs a grant
+that names the person (`user:<user id>`) or a role the workplace's tokens carry anyway.
+
 ## Web search beside the RAG system
 
 Web search gives the chat a search and a scraper (`FirecrawlMCP`, profile `librechat-websearch`),
@@ -443,6 +474,26 @@ professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator
 `set_collection_class`, which sets `data_class` of a collection in `_collection_meta`
 (catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
 (Fidonis/papaia#864).
+
+## Group rights from the workplace and Mein Bereich
+
+The search server checks a person's rights on a collection against the grants of the
+person's groups (`group:/<path>`, set in the manager) and the `acl_groups` of the documents,
+both as full paths (`/sales/purchasing`). It reads the groups from the claim `groups` of the
+token. The workplace, Mein Bereich and Flow's engine call it with a token they exchange for
+`mcp-qdrant`, and none of these clients maps groups, so the realm sync gives the scope
+`aud-mcp-qdrant` the `groups` mapper of the shared person claims, in the access token and
+the introspection answer only (`realm_sync.GROUP_AUDIENCES`, Fidonis/papaia#992). An
+installation of an earlier core gets it on the next realm sync (`mapper groups set`). Before,
+a person whose group holds a grant found nothing; a missing claim counts as no group, so
+nobody saw what was not theirs. Grants of groups apply from that sync on, `rw` and manage
+grants included. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
+`acl_groups` must name the groups with their full paths as Keycloak does.
+
+The manager holds the same scope through the platform pair `papaia-manager` -> `mcp-qdrant`,
+so its search counts the grants of the person's groups too. The chat gets no groups: its
+token names `mcp-qdrant` through a mapper of its own client, not through this scope, so a
+group's grant has no effect in the chat.
 
 ## Operations of the search server
 
@@ -544,17 +595,55 @@ checks every token itself. The search server is unchanged.
   the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
   [distributed.md](distributed.md#add-ons)).
 
-**Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
-The kit contract allows widgets (Fidonis/papaia-kit#104) and the core's catalog carries them,
-but two parts are missing:
+## Start page widget
 
-- the workplace does not render widgets yet (Fidonis/papaia-work#34);
-- no operation of `qdrant.collections` answers in a shape a widget reads (`count`, or `items`
-  with `title`): `list_collections` answers with `collections`, and `search_my_collections`
-  answers a query and lists no collections.
+The entry `qdrant.collections` declares one widget for the start page of the workplace
+(Fidonis/papaia#869, kit contract `exposes.md`, section Widgets):
 
-The widget is declared once both are released; until then the start page shows nothing for
-the profile `rag`.
+| Field | Value |
+|---|---|
+| `id` | `my-documents` (known as `qdrant.collections/my-documents`) |
+| `title` | "Meine Dokumente" / "My documents" |
+| `operation` | `list_personal_documents`, with `input: {limit: 1000}` |
+| `content_type` | `count`: the answer's `count` |
+| `refresh` | 300 seconds (the default) |
+| `visible_for_roles` | `rag-user` |
+
+- **The number is capped.** `list_personal_documents` counts the documents of one page, and
+  1000 is the largest page the operation takes: a person with more documents would see 1000.
+  The workplace also refuses an answer larger than its result limit (256 KiB by default),
+  which the listing reaches at several hundred documents; the widget then shows its error
+  state. A true total needs a counting operation of the search server.
+- **The role `rag-user`** ("Use the knowledge base") is declared in `roles[]` of the same
+  entry. It decides only whether the start page shows the widget; the search server still
+  checks the person on every call against its grant list. The realm sync creates it while the
+  profile `rag` is on, as a role of `papaia-rag` (`realm_sync.CORE_PROFILE_ROLE_OWNERS`), and
+  puts it into the token scope of the module clients like the role of a module's widget. It
+  is no composite and joins neither `papaia-admin` nor the default roles: operators assign
+  it, like `work-user`. With an external identity provider, create it there (`setup` names
+  it). The profile has no module of its own: the sync plans only its roles, the clients
+  `mcp-qdrant` and `mcp-qdrant-ingest` stay the realm template's.
+  The sync creates roles and does not delete them: once the profile is off again, the role
+  stays in the realm with its assignments, out of every token scope; delete it there if it is
+  no longer wanted.
+- **The call.** The workplace calls the operation as the person who looks at the start page,
+  with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
+  `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
+- **The data class of the call.** A personal collection holds data of class `personal`, so the
+  call needs a route class of at least `personal` (header `X-Papaia-Route-Class`); without the
+  header the server applies `RBAC_DEFAULT_ROUTE_CLASS` (`internal`) and refuses it with
+  `class_exceeded`. The workplace does not send the header with a widget call yet. Until it
+  does, the widget shows 0 to a person without documents and its error state to a person who
+  has some.
+- **Rendering.** The catalog carries the widget while the profile is on, except while a
+  reader of an older kit is installed that refuses a catalog with widgets: the profile
+  `knowledge-map` with its pinned image (`catalog.NO_WIDGETS_PROFILES`) or an active add-on
+  such as Flow before 0.2.0 or Studio before 0.3.0 (`catalog.OLD_READER_ADDONS`). Then the
+  core leaves every widget out. The workplace shows it once it renders widgets
+  (Fidonis/papaia-work#34).
+
+A widget listing the person's collections needs an operation that answers in a shape a widget
+reads (`items` with `title`); `list_collections` answers with `collections`.
 
 ## Documents from other modules
 

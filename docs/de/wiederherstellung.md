@@ -193,12 +193,45 @@ höchstens 60 Minuten.
   Probe (`erasure_probe=open`), fällt deshalb aber nicht durch.
   Personen, die seit dem Punkt gelöscht wurden, sind im Kern wieder da: jede mit
   `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie. Das gilt
-  auch für den Arbeitsplatz: Er führt noch kein Löschjournal, deshalb kommen seine gelöschten
-  Daten mit der Datenbank zurück, und `person verify-erasures` prüft ihn nicht. Das Gedächtnis
-  wendet sein Löschjournal vor jedem Start selbst an; dafür ist nichts zu wiederholen.
+  auch für den Arbeitsplatz, solange er kein Löschjournal führt (siehe unten): Seine
+  gelöschten Daten kommen dann mit der Datenbank zurück.
+  Das Gedächtnis (Profil `memory`) wendet sein Löschjournal mit dem Profil `lifecycle` vor
+  jedem Start selbst an; dafür ist nichts zu wiederholen.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.
+- **Arbeitsplatz.** Ab papaia-work 0.6.0 führt der Arbeitsplatz (Profil `work`) mit dem
+  Profil `lifecycle` auf einem Host das Löschjournal `papaia-work.jsonl`. `restore` mit
+  seiner Datenbank, `rollback` und `recover-snapshot` setzen `erasure-replay` und
+  `post-restore` auf fällig; `restore` und `rollback` vermerken das, bevor sie die Datenbank
+  schreiben, sodass auch ein abgebrochener Lauf beide fällig lässt. Während `restore` oder
+  `recover-snapshot` Einträge aus dem Spiegel in das Journal übernehmen, ist ein laufender
+  Arbeitsplatz angehalten. `start` führt beide gegen die Datenbank aus, solange der
+  Arbeitsplatz steht, und startet ihn erst danach. Scheitert ein Schritt, ist das
+  Sicherungsziel nicht eingehängt oder fehlt das Journal, legt `start` `papaia-work-bff` und
+  `work-web` nicht an, nennt den Arbeitsplatz als nicht gestartet und endet mit Ausgang 3;
+  der übrige Kern startet. Ursache beheben, dann erneut `papaia-ctl start`. Ein verlorenes
+  Journal aus dem Spiegel oder der lokalen Kopie zurückholen; gibt es beide nicht, hält nach
+  `papaia-ctl stop --profiles=lifecycle,work` der Befehl
+  `papaia-ctl erasure-journal accept-loss --module=papaia-work --confirm` den Verlust fest.
+  Nach einem zurückgespielten VM- oder Volume-Snapshot antwortet der Arbeitsplatz mit 503,
+  solange seine Datenbank hinter dem Journal liegt; `papaia-ctl recover-snapshot` spielt es
+  ein. Die Startsperre wartet nicht auf ihn.
+  Unter Linux ohne Root gehören die Schlüssel von `papaia-work-bff` bis dahin dem Nutzer
+  seines Images: Einmalig `sudo tools/papaia-ctl pki renew` übergibt sie dem Eigentümer des
+  Konfigurationsverzeichnisses; bis dahin startet der Arbeitsplatz nicht. Das Upgrade, das
+  papaia-work 0.6.0 erstmals bringt, hält deshalb am Start des Arbeitsplatzes an (Ausgang 3,
+  die Schreibsperre bleibt): erst dann den Befehl ausführen und mit
+  `papaia-ctl upgrade --resume` fortsetzen; vorher ausgeführt hilft er nicht. Vom
+  Verzeichnis `state/` sieht der Arbeitsplatz mit Journal nur `state/signals/` mit Kopien von
+  Not-Halt und Schreibsperre ([Not-Halt](../halt.md#in-the-core)).
+  Ohne Journal (ältere Version, Profil `lifecycle` aus, kein `PAPAIA_BACKUP_DIR`, verteilte
+  Installation) kommen Gelöschtes und Widerrufenes aus dem Arbeitsplatz mit der Datenbank
+  zurück; ab papaia-work 0.6.0 warnt `papaia-ctl doctor erasure_journal` dann und nennt den
+  Grund. Auch mit
+  Journal steht eine Person nicht darin, die gelöscht wurde, solange keins geführt wurde:
+  Liegt die Löschung nach dem Stand des Punktes, diese Person erneut löschen. `person
+  verify-erasures` prüft den Arbeitsplatz nicht.
 - **Löschprüfung.** Danach (auch nach `rollback` und `recover-snapshot`, mit dem Profil
   `lifecycle`) läuft `papaia-ctl person verify-erasures`, sobald die Startsperre ihren
   Vergleich beendet hat: Ist ein gelöschtes Konto wieder da, eine seit dem Punkt deaktivierte

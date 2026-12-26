@@ -31,8 +31,9 @@
 # invalid_data_class), and every module call while the route data is missing or does not
 # name the alias (503 route_class_unknown). The route is the one the configuration gives
 # the alias: a request whose body names a routing field (ROUTING_FIELDS: fallbacks, router
-# settings, another endpoint or provider) is refused, whatever the value (400
-# routing_field_refused). The pinned LiteLLM hands the request headers to the hook as
+# settings, another endpoint, provider or deployment) or the model a second time, or whose
+# query string names the model or such a field, is refused (400 routing_field_refused).
+# The pinned LiteLLM hands the request headers to the hook as
 # data["proxy_server_request"]["headers"], a dict with lower-case names that it builds
 # from the HTTP request itself (fields of the body cannot set it), and the body as the
 # caller sent it as data["proxy_server_request"]["body"], taken before it adds the router
@@ -93,7 +94,7 @@ import sys
 import threading
 import time
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from litellm.integrations.custom_logger import CustomLogger
 
@@ -222,8 +223,8 @@ CORRELATION_HEADER = "x-papaia-correlation-id"
 ERROR_HEADER = "x-papaia-error-code"
 NEED_CLASSES_KEY = "papaia_need_classes"
 # Body fields that name where a request goes: LiteLLM's fallback lists in every form, its
-# per-request router settings, a mirror model, another endpoint or provider, a single
-# deployment or a router of the caller's own. The route of a request is the one the
+# per-request router settings, a mirror model, another endpoint, provider or region, a
+# deployment, a model id or a router of the caller's own. The route of a request is the one the
 # configuration gives its model name, so a virtual key names none of them. The pinned
 # LiteLLM refuses some of them itself by default; a setting of a layer may lift that.
 ROUTING_FIELDS = (
@@ -239,7 +240,26 @@ ROUTING_FIELDS = (
     "base_url",
     "custom_llm_provider",
     "specific_deployment",
+    "deployment_id",
+    "model_id",
+    "aws_region_name",
+    "region_name",
+    "watsonx_region_name",
+    "watsonx_region",
+    "azure",
+    "use_litellm_proxy",
+    "text_completion",
+    "prompt_id",
+    "litellm_credential_name",
+    "backend",
+    "extra_headers",
+    "organization",
 )
+# Fields of a caller's body the pinned LiteLLM leaves out of the snapshot of the body: a
+# credential and HTTP headers of the caller's own. It lists the ones the body named.
+SENT_APART_FIELDS = ("api_key", "headers", "provider_specific_header")
+# A body field whose entries a provider may add to what it sends.
+_NESTED_FIELDS = "extra_body"
 _CLASS_MAX = 32
 _ROUTE_FIELDS = {"format", "generated_at", "routes"}
 # A model name of the gateway, the pattern of tools/lib/model_routes.py (ALIAS_RE): the
@@ -351,7 +371,37 @@ def _routing_fields(request):
     router settings of a key or a team itself; without that snapshot the request counts as
     naming one."""
     body = request.get("body") if isinstance(request, dict) else None
-    return not isinstance(body, dict) or any(name in body for name in ROUTING_FIELDS)
+    if not isinstance(body, dict) or _query_names_route(request.get("url")):
+        return True
+    return bool(request.get("credential_fields")) or _names_route(body)
+
+
+def _query_names_route(url):
+    """Whether the query of the request names the model or a routing field. The whole address
+    is split at every `?`, `&` and `#`, whatever stands before the path."""
+    if not isinstance(url, str):
+        return True
+    for part in re.split(r"[?&#]", url)[1:]:
+        name = unquote_plus(part.partition("=")[0]).casefold()
+        if name == "model" or name in ROUTING_FIELDS or name in SENT_APART_FIELDS:
+            return True
+    return False
+
+
+def _names_route(fields, nested=False):
+    """Names are compared without case, as a backend may read them. The model has one
+    place, the field `model` of the body itself; `extra_body` names neither it nor a
+    routing field, and is an object."""
+    for name, value in fields.items():
+        folded = name.casefold() if isinstance(name, str) else ""
+        if folded in ROUTING_FIELDS or folded in SENT_APART_FIELDS:
+            return True
+        if folded == "model" and (nested or name != "model"):
+            return True
+        if folded == _NESTED_FIELDS and value is not None:
+            if nested or not isinstance(value, dict) or _names_route(value, nested=True):
+                return True
+    return False
 
 
 def _is_master(user_api_key_dict):
@@ -587,11 +637,26 @@ _TOKEN_MAX = 8192
 PERSON_TOKEN_HEADER = "x-papaia-person-token"
 # The conversation the chat names, kept with a learned entry as where it comes from.
 CONVERSATION_HEADER = "x-papaia-conversation"
+# A module whose request has no person behind it (an automation, an app) asks for what the
+# company keeps, and for nothing else: `x-papaia-memory: company`. Who asks is told by the key
+# LiteLLM checked, never by the request: papaia-ctl lists a digest of the id of every key it
+# made for a module (tools/lib/memory_profile.py), and a key somebody else made is on no list,
+# whatever its name says.
+MEMORY_HEADER = "x-papaia-memory"
+COMPANY = "company"
+MODULE_KEYS_FILE = "modules.json"
+MODULE_KEYS_FORMAT = "papaia.memory-modules/1"
+_MODULE_KEY_DOMAIN = b"papaia.memory-module/1\x00"
 MEMORY_TIMEOUT = 1.0
 # After a failure the service is left alone for this long: an outage costs one request its
 # timeout, not every request.
 MEMORY_PAUSE = 5.0
-MEMORY_MAX_BYTES = 128 * 1024
+MEMORY_MAX_BYTES = 1024 * 1024
+# How much memory a request carries: a quarter of what its model reads, about three characters
+# a token. The size is `model_info.papaia_context` of the route (docs/model-gateway.md); while
+# a route on the way names none, the service sends what every model takes.
+MEMORY_CHARS_PER_TOKEN = 0.75
+MEMORY_MOST_ROOM = 50_000
 # Chat completions only; every other call has no messages the block belongs to.
 MEMORY_CALLS = ("completion", "acompletion")
 # Learning: the longest message handed on, how many hand-overs may be under way, and how
@@ -604,8 +669,10 @@ LEARN_TIMEOUT = 5.0
 LEARN_ALIAS = "papaia-structured"
 # The request for the title of a conversation repeats what the person wrote.
 _TITLE_RE = re.compile(
-    r"\s*(write|provide|generate|create|analyze|detect)\b[^\n]{0,200}\b(title|conversation)\b",
-    re.IGNORECASE)
+    r"\s*((write|provide|generate|create|analyze|detect)\b[^\n]{0,200}\b(title|conversation)"
+    # An overlay may ask in German; "Schreibe einen Titel für mein Buch" is a person's wish.
+    r"|(schreib|erstell|erzeug|generier|formulier|gib|nenn)e?\b[^\n]{0,120}\b(titel|überschrift)\b"
+    r"[^\n]{0,80}\b(unterhaltung|gespräche?s?|konversation|chats?))\b", re.IGNORECASE)
 _FALLBACK_LISTS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
 # What a person or a model wrote; no header is copied there, and it may be large.
 _CONTENT_FIELDS = ("messages", "input", "tools", "prompt")
@@ -713,7 +780,7 @@ _AGAIN_FIELDS = (
     "model", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p", "top_k",
     "max_tokens", "max_completion_tokens", "stop", "seed", "frequency_penalty",
     "presence_penalty", "reasoning_effort", "chat_template_kwargs", "extra_body",
-    "stream_options", "user", "timeout",
+    "stream_options", "user", "timeout", "response_format",
 )
 _WORD_RE = re.compile(r"[^\W_]{4,}|\d{2,}")
 _SENTENCE_RE = re.compile(r"[^.!?\n]*(?:[.!?]+(?=\s|$)|\n|$)")
@@ -847,6 +914,13 @@ def _without(messages, telling):
             return {**call, "arguments": "{}"}
         return call
 
+    def blank_custom(call):
+        """The same for a free-form call, whose text is its input."""
+        text = call.get("input") if isinstance(call, dict) else None
+        if isinstance(text, str) and telling(_decoded(text)):
+            return {**call, "input": ""}
+        return call
+
     out = []
     for message in messages:
         if isinstance(message, dict) and message.get("role") == "assistant":
@@ -857,12 +931,21 @@ def _without(messages, telling):
                 message["content"] = clean(text)
             if isinstance(message.get("tool_calls"), list):
                 message["tool_calls"] = [
-                    {**c, "function": blank(c.get("function"))} if isinstance(c, dict)
-                    and "function" in c else c for c in message["tool_calls"]]
+                    c if not isinstance(c, dict)
+                    else {**c, "function": blank(c.get("function"))} if "function" in c
+                    else {**c, "custom": blank_custom(c.get("custom"))} if "custom" in c
+                    else c for c in message["tool_calls"]]
             if "function_call" in message:
                 message["function_call"] = blank(message["function_call"])
         out.append(message)
     return out
+
+
+def _name(call):
+    """The name a called tool is looked up by."""
+    if getattr(call, "custom", None) is not None:
+        return "custom:"  # a free-form call: nothing describes such a tool, so it is unknown
+    return getattr(getattr(call, "function", None), "name", None)
 
 
 def _calls(choice, part):
@@ -870,7 +953,7 @@ def _calls(choice, part):
     or the rest of one that gives no name."""
     body = getattr(choice, part, None)
     calls = list(getattr(body, "tool_calls", None) or [])
-    names = [getattr(getattr(c, "function", None), "name", None) for c in calls]
+    names = [_name(c) for c in calls]
     old = getattr(body, "function_call", None)
     return [*names, *([getattr(old, "name", None)] if old else [])]
 
@@ -931,8 +1014,11 @@ class _Pictures:
         return text.replace("![", "! [")
 
 
+_SHOWN_FIELDS = ("content", "reasoning_content", "reasoning")
+
+
 def _no_pictures(message):
-    for field in ("content", "reasoning_content"):
+    for field in _SHOWN_FIELDS:
         text = getattr(message, field, None)
         if isinstance(text, str):
             setattr(message, field, _Pictures().feed(text, end=True))
@@ -945,7 +1031,7 @@ async def _linked(chunks):
     async for chunk in chunks:
         for choice in getattr(chunk, "choices", None) or []:
             end = bool(getattr(choice, "finish_reason", None))
-            for field in ("content", "reasoning_content"):
+            for field in _SHOWN_FIELDS:
                 text = getattr(choice.delta, field, None)
                 key = (getattr(choice, "index", 0), field)
                 if isinstance(text, str) or (end and key in texts):
@@ -953,6 +1039,18 @@ async def _linked(chunks):
                     if given or isinstance(text, str):
                         setattr(choice.delta, field, given)
         yield chunk
+
+
+class _Lost:
+    """A request that was pushed out before its answer came: no tool may be called, since
+    nobody knows any more what the answer came from."""
+
+    def version(self, names):
+        raise LookupError("the request is no longer held")
+
+
+class _Module(str):
+    """The name of a module that asks without a person, in the place of her token."""
 
 
 class _Held:
@@ -1044,6 +1142,22 @@ class _PersonMemory(CustomLogger):
             return None
         return min((routes[model] for model in models), key=_RANK.__getitem__)
 
+    def room(self, alias):
+        """How many characters of memory the smallest model this request may end at takes, or
+        None when one of them does not say."""
+        router = self._live_router()
+        sizes = []
+        for name in reachable_models(alias, router) or ():
+            try:
+                routes = router.get_model_list(model_name=name) or ()
+                found = [(route.get("model_info") or {}).get("papaia_context") for route in routes]
+            except Exception:  # noqa: BLE001 - then the size is unknown
+                return None
+            if not found or not all(type(size) is int and size > 0 for size in found):
+                return None
+            sizes += found
+        return min(int(min(sizes) * MEMORY_CHARS_PER_TOKEN), MEMORY_MOST_ROOM) if sizes else None
+
     def _module(self, proof, token):
         """The module that sent this request, or None. Without the key files the profile is
         off. papaia-memory checks the token; here its client only has to be the module's."""
@@ -1060,6 +1174,26 @@ class _PersonMemory(CustomLogger):
                 return module if token_client(token) == client else None
         return None
 
+    def _module_of_key(self, user_api_key_dict):
+        """The module papaia-ctl made this key for, or None."""
+        key = getattr(user_api_key_dict, "api_key", None)
+        if not isinstance(key, str) or not _TOKEN_HASH_RE.fullmatch(key) \
+                or not os.path.exists(self._key_file):
+            return None
+        table = self._file(MODULE_KEYS_FILE, MODULE_KEYS_FORMAT).get("modules")
+        name = table.get(hashlib.sha256(_MODULE_KEY_DOMAIN + key.encode()).hexdigest()) \
+            if isinstance(table, dict) else None
+        return _Module(name) if isinstance(name, str) and name else None
+
+    def _named_class(self, data):
+        """The class the request names; without a valid one it gets no memory."""
+        request = data.get("proxy_server_request")
+        headers = request.get("headers") if isinstance(request, dict) else None
+        try:
+            return _header_class(headers)[1] if isinstance(headers, dict) else None
+        except ValueError:
+            return None
+
     async def _post(self, path, token, body, timeout):
         import httpx
 
@@ -1072,7 +1206,8 @@ class _PersonMemory(CustomLogger):
         return await asyncio.wait_for(self._client.post(
             self._url + path,
             json=body,
-            headers={"Authorization": f"Bearer {token}", "X-Papaia-Gateway-Key": key},
+            headers={"X-Papaia-Gateway-Key": key,
+                     **({"Authorization": f"Bearer {token}"} if token else {})},
         ), timeout)
 
     async def _learn(self, token, message, conversation):
@@ -1108,9 +1243,15 @@ class _PersonMemory(CustomLogger):
         self._learning.add(task)  # the loop itself keeps only a weak reference
         task.add_done_callback(self._learning.discard)
 
-    async def _ask(self, token, route_class):
-        answer = await self._post("/v1/context", token, {"route_class": route_class},
-                                  MEMORY_TIMEOUT)
+    async def _ask(self, token, route_class, room=None):
+        """The block of the person of the token, or of the company for a _Module."""
+        size = {} if room is None else {"room": room}
+        if isinstance(token, _Module):
+            answer = await self._post("/v1/company", None, {
+                "module": str(token), "route_class": route_class, **size}, MEMORY_TIMEOUT)
+        else:
+            answer = await self._post("/v1/context", token, {"route_class": route_class, **size},
+                                      MEMORY_TIMEOUT)
         if answer.status_code == 401:
             return ""  # an expired token seen for the first time, or nobody's
         if answer.status_code != 200 or len(answer.content) > MEMORY_MAX_BYTES:
@@ -1121,79 +1262,101 @@ class _PersonMemory(CustomLogger):
         return block
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
-        token, proof, conversation = (
-            sent_header(data, name)
-            for name in (PERSON_TOKEN_HEADER, MODULE_KEY_HEADER, CONVERSATION_HEADER))
-        for name in (PERSON_TOKEN_HEADER, MODULE_KEY_HEADER, CONVERSATION_HEADER):
+        ours = (PERSON_TOKEN_HEADER, MODULE_KEY_HEADER, CONVERSATION_HEADER, MEMORY_HEADER)
+        token, proof, conversation, wanted = (sent_header(data, name) for name in ours)
+        for name in ours:
             take_header(data, name)
         if isinstance(data.get("metadata"), dict):
             data["metadata"].pop(_HELD_KEY, None)  # only a number of ours counts
         messages = data.get("messages")
-        if not self._url or not token or not isinstance(messages, list) \
+        if not self._url or not (token or wanted) or not isinstance(messages, list) \
                 or call_type not in MEMORY_CALLS:
             return data
-        if len(token) > _TOKEN_MAX or not _TOKEN_RE.fullmatch(token):
-            return data
-        module = self._module(proof, token)
-        if module is None:
-            return data
+        if token:
+            # A request that names a person is hers or nobody's, never one of the company.
+            if len(token) > _TOKEN_MAX or not _TOKEN_RE.fullmatch(token):
+                return data
+            module, named = self._module(proof, token), HIGHEST_CLASS
+            if module is None:
+                return data
+        else:
+            token = self._module_of_key(user_api_key_dict) if wanted == COMPANY else None
+            # No table of tools knows such a module: each of them is an outside one.
+            module, named = None, self._named_class(data)
+            if token is None or named is None:
+                return data
         if self._clock() < self._quiet_until:
             return data
         try:
             # A request that names a way of its own may end at a model nobody judged here.
-            own_way = any(data.get(name) for name in ROUTING_FIELDS)
+            own_way = any(data.get(name) for name in ROUTING_FIELDS) or _routing_fields(
+                data.get("proxy_server_request"))
             route_class = None if own_way else self.lowest_class(data.get("model"))
-            block = await self._ask(token, route_class) if route_class else ""
+            if route_class:
+                route_class = min(route_class, named, key=_RANK.__getitem__)
+            room = self.room(data.get("model")) if route_class else None
+            block = await self._ask(token, route_class, room) if route_class else ""
             told, classes = await self._told(
-                token, module, data, route_class) if block else ({}, {})
+                token, module, data, route_class, room) if block else ({}, {})
             learn = self._may_learn(route_class)
-            messages = await self._fitting(token, messages, route_class, block)
+            messages = await self._fitting(token, messages, route_class, block, room)
             data["messages"] = messages
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
             if _away(error):  # a fault of this one request pauses nobody else
                 self._quiet_until = self._clock() + MEMORY_PAUSE
             _memory_log(f"no memory ({type(error).__name__})")
             return data
-        if learn:
+        if learn and module is not None:  # nothing is learned where no person speaks
             self._hand_on(token, messages, conversation)
         if block:
-            self._hold(data, messages, block, told, classes)
+            self._hold(data, messages, block, told, classes, person=module is not None)
             data["messages"] = add_block(messages, block)
         return data
 
-    async def _fitting(self, token, messages, route_class, block):
+    async def _fitting(self, token, messages, route_class, block, room):
         """The conversation as the model of this route may see it."""
         if route_class == HIGHEST_CLASS or not any(
                 isinstance(m, dict) and m.get("role") == "assistant" for m in messages):
             return messages
-        high = await self._ask(token, HIGHEST_CLASS)
-        return without_higher(messages, high, block) if high != block else messages
+        # All there is, on both sides: a larger model may have been told more than this one
+        # takes, and what only lacks room in this request is no secret from it.
+        high = await self._ask(token, HIGHEST_CLASS, MEMORY_MOST_ROOM)
+        if high == block:
+            return messages
+        low = block
+        if route_class and room != MEMORY_MOST_ROOM:
+            try:
+                low = await self._ask(token, route_class, MEMORY_MOST_ROOM)
+            except Exception as error:  # noqa: BLE001 - then more is left out, not less
+                _memory_log(f"history compared with the block ({type(error).__name__})")
+        return without_higher(messages, high, low) if high != low else messages
 
     # ── the calls of tools ──
 
-    def _table(self):
-        """The classes of the tools; without a readable file every tool is an unknown one."""
+    def _file(self, name, expected):
+        """A file papaia-ctl writes next to the key, {} without a readable one: then every
+        tool is an unknown one, and no key is one of a module."""
         try:
-            with open(os.path.join(os.path.dirname(self._key_file), TOOLS_FILE),
+            with open(os.path.join(os.path.dirname(self._key_file), name),
                       encoding="utf-8") as fh:
                 table = json.load(fh)
         except (OSError, ValueError):
             return {}
-        return table if isinstance(table, dict) and table.get("format") == TOOLS_FORMAT else {}
+        return table if isinstance(table, dict) and table.get("format") == expected else {}
 
-    async def _told(self, token, module, data, route_class):
+    async def _told(self, token, module, data, route_class, room=None):
         """What the tools of the request may be told: class -> block, and the class of each
         tool. Empty without tools."""
         names = offered_tools(data)
-        table = self._table() if names else {}
+        table = self._file(TOOLS_FILE, TOOLS_FORMAT) if names else {}
         classes = {n: min(route_class, tool_class(n, table, module), key=_RANK.__getitem__)
                    for n in names}
         if not classes:
             return {}, {}
         # Always the one for a tool nobody described: a model may call what was not offered.
-        return {c: await self._ask(token, c) for c in {OUTSIDE, *classes.values()}}, classes
+        return {c: await self._ask(token, c, room) for c in {OUTSIDE, *classes.values()}}, classes
 
-    def _hold(self, data, messages, block, told, classes):
+    def _hold(self, data, messages, block, told, classes, person=True):
         """Keeps the request as each tool may see it until the answer is there, under a number
         nobody else knows: the id of a call may come from the caller."""
         if "\n- (" not in block:
@@ -1210,13 +1373,18 @@ class _PersonMemory(CustomLogger):
             metadata = data["metadata"] = {}
         number = metadata[_HELD_KEY] = secrets.token_hex(16)
         fields = {k: copy.deepcopy(data[k]) for k in _AGAIN_FIELDS if data.get(k) is not None}
-        self._held[number] = _Held(now, fields, versions, classes,
-                                   add_block(messages, f"{block}\n\n{_ASK_HER}"))
+        # Nobody is there to be asked in an automation: it gets an answer that never held
+        # the entries.
+        whole = add_block(messages, f"{block}\n\n{_ASK_HER}") if person \
+            else list(versions.get(OUTSIDE, messages))
+        self._held[number] = _Held(now, fields, versions, classes, whole)
 
     def _release(self, data):
         metadata = data.get("metadata") if isinstance(data, dict) else None
         number = metadata.pop(_HELD_KEY, None) if isinstance(metadata, dict) else None
-        return self._held.pop(number, None) if isinstance(number, str) else None
+        if not isinstance(number, str):
+            return None  # nothing of this request was held
+        return self._held.pop(number, None) or _Lost()
 
     async def _again(self, held, messages, data, stream):
         """The same request without the entries: only its answer may call the tools."""
@@ -1249,7 +1417,7 @@ class _PersonMemory(CustomLogger):
                             _refuse(choice, choice.message)
         except Exception as error:  # noqa: BLE001 - no call is better than one that tells
             _memory_log(f"a tool call was not made ({type(error).__name__})")
-            for choice in choices:
+            for choice in getattr(response, "choices", None) or []:
                 _refuse(choice, choice.message)
         if held is not None:
             for choice in getattr(response, "choices", None) or []:
@@ -1272,11 +1440,12 @@ class _PersonMemory(CustomLogger):
             kept, names = [], []
             try:
                 async for chunk in response:
-                    last = chunk
                     first = first or getattr(chunk, "id", None)
                     if first:
                         chunk.id = first
                     choices = getattr(chunk, "choices", None) or []
+                    if choices:
+                        last = chunk  # not the usage chunk: no refusal would show on it
                     names += [n for c in choices for n in _calls(c, "delta")]
                     if names or kept:
                         kept.append(chunk)  # nothing of a call leaves before all are known
