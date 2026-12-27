@@ -521,8 +521,9 @@ def test_the_stages_of_the_core_upgrade_are_confirmed_up_front(world, capsys):
 
 
 def test_the_stages_refuse_a_new_checkout_with_a_faulty_widget_up_front(world, capsys):
-    """The add-on is upgraded in its stage, with the stack already down. A widget that
-    `addon upgrade` refuses there is refused in stage 0, before anything changes."""
+    """The add-on is upgraded in its stage, after the core has moved to the target release.
+    A widget that `addon upgrade` would refuse there is refused in stage 0, before anything
+    changes."""
     _upgraded(world, capsys)
     path = world["v2"] / "papaia-app.yaml"
     manifest = yaml.safe_load(path.read_text(encoding="utf-8"))

@@ -2882,8 +2882,8 @@ def cmd_addon_names_stage(args: argparse.Namespace) -> int:
         if manifest is None:
             print(f"ERROR: addon '{name}': {reason}", file=sys.stderr)
             return 2
-        # `addon upgrade` would refuse it too, but only in its stage, with the stack
-        # already down and the checkout moved.
+        # `addon upgrade` would refuse it too, but only in its stage, after the core has
+        # already moved to the target release.
         if _widgets_refuse(name, path):
             return 2
         try:
