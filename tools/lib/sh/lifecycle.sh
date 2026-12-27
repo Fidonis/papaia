@@ -156,6 +156,16 @@ _core_overrides() {
     done
     f="$(_core_journal_override)"
     [ -z "$f" ] || CORE_OVERRIDES+=(-f "$f")
+    f="$(_core_gateway_override)"
+    [ -z "$f" ] || CORE_OVERRIDES+=(-f "$f")
+}
+
+# The override of agentgateway (lib/agentgateway.py), by name like the journal's: a
+# checkout of a release without agentgateway must not load it after a downgrade, because
+# it extends services that release does not have.
+_core_gateway_override() {
+    local file="$CONFIG_DIR/overrides/agentgateway.compose.yml"
+    [ ! -f "$file" ] || printf '%s\n' "$file"
 }
 
 # The override of the core's erasure journal (lib/core_journal.py), by name: it is not
@@ -290,6 +300,7 @@ _core_override_files() {
         fi
     done
     _core_journal_override
+    _core_gateway_override
 }
 
 # The arguments of a core Compose call as `start` passes them, in CORE_COMPOSE_ARGS: the
@@ -1837,8 +1848,9 @@ _require_deletable_profiles() {
 CORE_STOP_FILES=()
 _core_stop_files() {
     CORE_STOP_FILES=(-f "$COMPOSE_FILE")
-    local f="$CONFIG_DIR/overrides/docker-compose.agentgateway.override.yml"
-    [ ! -f "$f" ] || CORE_STOP_FILES+=(-f "$f")
+    local f
+    f="$(_core_gateway_override)"
+    [ -z "$f" ] || CORE_STOP_FILES+=(-f "$f")
 }
 
 cmd_stop() {

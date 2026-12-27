@@ -38,6 +38,7 @@ from . import (
     erasure_journal,
     erasure_targetless,
     images,
+    model_usage,
     module_actions,
     suite,
     topology,
@@ -305,12 +306,18 @@ def journal_entries(data: bytes, module: str) -> list[tuple[dict, datetime]]:
 
 # The start gate applies the journals `core-chat` and `model-gateway` again only when it is
 # set back with Keycloak's database, and it needs the accounts of that database to find the
-# people in them.
+# people in them. The request log of agentgateway names a person by the pseudonym of the
+# chat account id, so its erasures are found only with the chat's accounts of the same
+# time as well (lib/model_usage.py).
+_USAGE_STORE = model_usage.VOLUME
+_CHAT_STORE = "librechat-mongodb"
 _ERASED_STORES = {
-    "librechat-mongodb": ("core-chat", "chat data"),
+    _CHAT_STORE: ("core-chat", "chat data"),
     "litellm-postgresql": ("model-gateway", "model gateway data"),
+    _USAGE_STORE: ("model-gateway", "the request log of agentgateway"),
 }
 _IDENTITY_STORE = "keycloak-postgresql"
+_STORE_TITLES = {_IDENTITY_STORE: "Keycloak's database", _CHAT_STORE: "the chat's database"}
 
 
 class ErasedDataError(backup.BackupError):
@@ -343,41 +350,59 @@ def check_erased_stay_erased(
     config_dir: Path, backup_dir: Path, manifest: dict, artifacts: list, *, whole: bool = False
 ) -> list[str]:
     """Refuse a restore that replaces chat or model gateway data without Keycloak's database
-    while a journal records an erasure after the restore point, or cannot be read. Revoked
-    model keys do not count: they are deleted again after the gateway is back, by the
-    `start` that follows a restore on one host and by a distributed restore itself
+    (for the request log of agentgateway also without the chat's) while a journal records
+    an erasure after the restore point, or cannot be read. Revoked model keys do not
+    count: they are deleted again after the gateway is back, by the `start` that follows a
+    restore on one host and by a distributed restore itself
     (model_gateway.replay_revocations).
 
-    Only the profile `lifecycle` applies those journals again: without it Keycloak's
-    database in the selection changes nothing. A selection is refused all the same; a
-    restore of a whole point, which cannot leave data out, goes through with the warnings
-    returned."""
+    Only the profile `lifecycle` applies those journals again, the request log only while
+    the profile `agentgateway` is on: without them the databases in the selection change
+    nothing. A selection is refused all the same; a restore of a whole point, which cannot
+    leave data out, goes through with the warnings returned."""
     volumes = [a.source for a in artifacts if a.kind == "volume"]
     env = common.parse_env_file(Path(config_dir) / ".env")
-    replayed = "lifecycle" in common.cluster_profiles(env)
-    if replayed and any(v.endswith(f"_{_IDENTITY_STORE}") for v in volumes):
-        return []
-    stores = [what for name, what in _ERASED_STORES.items()
-              if any(v.endswith(f"_{name}") for v in volumes)]
+    profiles = common.cluster_profiles(env)
+    replayed = "lifecycle" in profiles
+
+    def selected(name: str) -> bool:
+        return any(v.endswith(f"_{name}") for v in volumes)
+
+    # (journal, what, whether the journal is applied again at all, the databases it needs)
+    stores = []
+    for name, (source, label) in _ERASED_STORES.items():
+        if not selected(name):
+            continue
+        usage = name == _USAGE_STORE
+        possible = replayed and (not usage or model_usage.PROFILE in profiles)
+        needed = [_IDENTITY_STORE]
+        if usage and "librechat" in profiles:
+            needed.append(_CHAT_STORE)
+        if not (possible and all(selected(n) for n in needed)):
+            stores.append((source, label, possible, needed))
     if not stores:
         return []
-    database = f"{manifest.get('core_project') or 'papaia'}_{_IDENTITY_STORE}"
-    held = any(a.get("target") == database for a in manifest.get("artifacts") or []
-               if isinstance(a, dict))
-    if not replayed:
-        way_out = ("Leave the chat and model gateway data out with --only, or choose a later "
-                   "restore point.")
-    elif held:
-        way_out = f"Add 'volume:{database}' to --only, or restore the whole point."
-    else:
-        way_out = ("This point holds no copy of Keycloak's database: choose a point that does, "
-                   "or leave the chat and model gateway data out with --only.")
+    project = manifest.get("core_project") or "papaia"
+    held = {a.get("target") for a in manifest.get("artifacts") or [] if isinstance(a, dict)}
     warnings: list[str] = []
 
-    def refuse(reason: str) -> None:
-        if whole and not replayed:
+    def refuse(reason: str, possible: bool, needed: list[str]) -> None:
+        if whole and not possible:
             warnings.append(f"{reason} Erase those persons again after the restore.")
             return
+        missing = [n for n in needed if not selected(n)]
+        out = ("the chat, model gateway and request log data" if selected(_USAGE_STORE)
+               else "the chat and model gateway data")
+        if not possible:
+            way_out = f"Leave {out} out with --only, or choose a later restore point."
+        elif all(f"{project}_{n}" in held for n in missing):
+            added = " and ".join(f"'volume:{project}_{n}'" for n in missing)
+            way_out = f"Add {added} to --only, or restore the whole point."
+        else:
+            without = " and ".join(_STORE_TITLES[n] for n in missing
+                                   if f"{project}_{n}" not in held)
+            way_out = (f"This point holds no copy of {without}: choose a point that does, "
+                       f"or leave {out} out with --only.")
         raise ErasedDataError(f"Restore refused: {reason} {way_out}")
 
     # The installation's own journal knows of later erasures than a copy of the target does;
@@ -388,11 +413,12 @@ def check_erased_stay_erased(
         own = Path(installed) / JOURNAL_FOLDER
         if replayed and not own.is_dir():
             refuse(f"the erasure journal {own} is missing (is the backup target mounted?), so "
-                   "it cannot be ruled out that this brings erased data back.")
+                   "it cannot be ruled out that this brings erased data back.",
+                   stores[0][2], stores[0][3])
         folders.append(own)
 
     start = point_start(manifest)
-    for source, label in stores:
+    for source, label, possible, needed in stores:
         erased = set()
         for folder in folders:
             path = folder / f"{source}.jsonl"
@@ -403,16 +429,21 @@ def check_erased_stay_erased(
                 continue
             except (OSError, ValueError):
                 refuse(f"the erasure journal {path} cannot be read, so it cannot be ruled out "
-                       "that this brings erased data back.")
+                       "that this brings erased data back.", possible, needed)
                 continue
             erased.update(line.get("id") or line["seq"] for line, at in lines
                           if at >= start and line["kind"] != "key_revoke")
         if erased:
-            why = ("without Keycloak's database, and the erasure journal is then not applied "
-                   "again" if replayed else
-                   "and without the profile lifecycle the erasure journal is not applied again")
+            if not replayed:
+                why = "and without the profile lifecycle the erasure journal is not applied again"
+            elif not possible:
+                why = ("and without the profile agentgateway the erasure journal is not "
+                       "applied to it")
+            else:
+                without = " and ".join(_STORE_TITLES[n] for n in needed if not selected(n))
+                why = f"without {without}, and the erasure journal is then not applied again"
             refuse(f"{len(erased)} erasure(s) recorded after this restore point would be "
-                   f"undone: the selection replaces {label} {why}.")
+                   f"undone: the selection replaces {label} {why}.", possible, needed)
     return warnings
 
 
