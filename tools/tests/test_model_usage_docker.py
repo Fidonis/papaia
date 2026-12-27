@@ -32,6 +32,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 PROJECT = live_names.project("model-usage", "PAPAIA_MODEL_USAGE_TEST_PROJECT")
+# Every name Compose could take from an env file, so that nothing lands in a stack that
+# runs on the same host.
+NAMES = {"COMPOSE_PROJECT_NAME": PROJECT, "DOCKER_NETWORK": f"{PROJECT}-net",
+         "PAPAIA_PROJECT": PROJECT}
 SUBNET = live_names.subnet("PAPAIA_MODEL_USAGE_TEST_SUBNET")
 SERVICES = ("agentgateway", "agentgateway-db", "agentgateway-db-maintenance", "model-guard",
             "localai")
@@ -77,8 +81,9 @@ http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
 
 
 def _docker(*args: str, stdin: str | None = None, check: bool = True) -> str:
+    env = {k: v for k, v in os.environ.items() if k != "COMPOSE_PROFILES"} | NAMES
     done = subprocess.run(["docker", *args], input=stdin, capture_output=True, text=True,
-                          timeout=600)
+                          timeout=600, env=env)
     if check and done.returncode:
         raise AssertionError(f"docker {' '.join(args[:4])}: {done.stderr[-2000:]}")
     return done.stdout + (done.stderr if args[0] == "logs" else "")
@@ -104,7 +109,8 @@ class Stack:
         }
         (folder / "test.yml").write_text(yaml.safe_dump(override), encoding="utf-8")
         (folder / "test.env").write_text(
-            f"PAPAIA_CONFIG_DIR={inst.config}\nUID={os.getuid()}\nGID={os.getgid()}\n",
+            f"PAPAIA_CONFIG_DIR={inst.config}\nUID={os.getuid()}\nGID={os.getgid()}\n"
+            + "".join(f"{key}={value}\n" for key, value in NAMES.items()),
             encoding="utf-8")
         self.compose = [
             "compose", "-p", PROJECT,
@@ -113,6 +119,20 @@ class Stack:
             "-f", str(folder / "test.yml"),
             "--env-file", str(folder / "test.env"), "--profile", "agentgateway",
         ]
+
+    def check_isolated(self) -> None:
+        """Before anything starts: every name Compose resolves belongs to this run alone."""
+        resolved = json.loads(_docker(*self.compose, "config", "--format", "json"))
+        assert resolved["name"] == PROJECT, resolved["name"]
+        named = [body.get("name", "") for kind in ("networks", "volumes")
+                 for body in (resolved.get(kind) or {}).values()]
+        assert named and all(name.startswith(PROJECT) for name in named), named
+        fixed = [name for name, body in resolved["services"].items() if "container_name" in body]
+        assert not fixed, fixed
+        taken = [*_docker("ps", "-a", "--format", "{{.Names}}").split(),
+                 *_docker("network", "ls", "--format", "{{.Name}}").split(),
+                 *_docker("volume", "ls", "-q").split()]
+        assert not [name for name in taken if name.startswith(PROJECT)], taken
 
     def up(self) -> None:
         _docker(*self.compose, "up", "-d", *SERVICES)
@@ -168,14 +188,16 @@ def stack(tmp_path_factory) -> Stack:
     env = common.parse_env_file(inst.config / ".env")
     profiles = [p for p in env["COMPOSE_PROFILES"].split(",") if p != "lifecycle"]
     common.write_env_file(inst.config / ".env", {
-        "COMPOSE_PROFILES": ",".join([*profiles, "agentgateway"]),
-        "COMPOSE_PROJECT_NAME": PROJECT,
+        "COMPOSE_PROFILES": ",".join([*profiles, "agentgateway"]), **NAMES,
     })
+    common.write_env_file(inst.repo / "src" / ".env", NAMES)
     run_cli(inst.repo, inst.config, "render")
     _give_keys(inst.config)
     run_cli(inst.repo, inst.config, "render")
     _profiles(inst.config)
     running = Stack(inst, folder)
+    # Outside the `try`: `down -v` must not run for names that are not this run's own.
+    running.check_isolated()
     try:
         running.up()
         yield running
