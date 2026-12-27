@@ -23,7 +23,7 @@ import yaml
 from install_helpers import Installation, run_cli
 from test_agentgateway import FLAGS, WORK_KEY, _give_keys, _profiles
 
-from lib import agentgateway, common, model_usage, person_core
+from lib import agentgateway, agentgateway_access, common, model_usage, person_core
 
 pytestmark = pytest.mark.skipif(
     shutil.which("docker") is None
@@ -109,7 +109,9 @@ class Stack:
         }
         (folder / "test.yml").write_text(yaml.safe_dump(override), encoding="utf-8")
         (folder / "test.env").write_text(
-            f"PAPAIA_CONFIG_DIR={inst.config}\nUID={os.getuid()}\nGID={os.getgid()}\n"
+            # As a setup run as root writes them: the upkeep must run as the owner of the
+            # configuration all the same, by the override of `render`.
+            f"PAPAIA_CONFIG_DIR={inst.config}\nUID=0\nGID=0\n"
             + "".join(f"{key}={value}\n" for key, value in NAMES.items()),
             encoding="utf-8")
         self.compose = [
@@ -439,3 +441,125 @@ def test_the_upkeep_deletes_again_what_an_erasure_deleted(stack, traffic):
         time.sleep(1)
     assert "invalid input syntax for type json" in _docker("logs", maintenance)
     ledger.write_bytes(text)
+
+
+def _superuser(stack: Stack, sql: str, role: str = model_usage.DB_USER) -> str:
+    command = model_usage.psql_command(stack.container("agentgateway-db"))[1:]
+    command[command.index("-U") + 1] = role
+    return _docker(*command, "-v", "ON_ERROR_STOP=1", stdin=sql).strip()
+
+
+def _trigger(stack: Stack) -> str:
+    return stack.psql("SELECT coalesce((SELECT tgenabled::text FROM pg_trigger "
+                      "WHERE tgname = 'papaia_scrub'), 'gone');")
+
+
+def test_the_gateway_signs_in_with_a_role_of_its_own_that_owns_its_tables(stack, traffic):
+    env = json.loads(_docker("inspect", "--format", "{{json .Config.Env}}",
+                             stack.container("agentgateway")))
+    superuser = (stack.inst.config / agentgateway.DB_PASSWORD_FILE).read_text("ascii").strip()
+    assert not [line for line in env if superuser in line]
+    assert _superuser(stack, "SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls "
+                             "FROM pg_roles WHERE rolname = 'agentgateway_server';") == "f"
+    owners = _superuser(stack, "SELECT DISTINCT tableowner FROM pg_tables "
+                               "WHERE schemaname = 'public';")
+    assert owners == model_usage.DB_ROLE
+    assert stack.psql("SELECT current_user;") == model_usage.DB_ROLE
+
+
+def test_the_gateways_role_cannot_take_the_guard_of_its_table_away(stack, traffic):
+    """It owns the table and may switch the trigger off or drop it: both are undone at once.
+    What keeps it there belongs to the superuser."""
+    stack.psql("ALTER TABLE public.request_logs DISABLE TRIGGER papaia_scrub;")
+    assert _trigger(stack) == "O"
+    stack.psql("DROP TRIGGER papaia_scrub ON public.request_logs;")
+    assert _trigger(stack) == "O"
+    for statement in ("DROP EVENT TRIGGER papaia_scrub_attach;",
+                      "ALTER EVENT TRIGGER papaia_scrub_attach DISABLE;",
+                      "DROP FUNCTION public.papaia_scrub() CASCADE;",
+                      "CREATE OR REPLACE FUNCTION public.papaia_scrub() RETURNS trigger "
+                      "LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';",
+                      "SET session_replication_role = replica;",
+                      "COPY public.request_logs TO PROGRAM 'true';"):
+        done = subprocess.run(
+            [*model_usage.psql_command(stack.container("agentgateway-db")),
+             "-v", "ON_ERROR_STOP=1", "-c", statement], capture_output=True, text=True)
+        assert done.returncode, statement
+    assert _trigger(stack) == "O"
+
+
+def test_tables_made_by_the_superuser_become_the_gateways(stack, traffic):
+    """A database from the time the gateway signed in as the superuser."""
+    for table in _superuser(stack, "SELECT tablename FROM pg_tables "
+                                   "WHERE schemaname = 'public';").split():
+        _superuser(stack, f"ALTER TABLE public.{table} OWNER TO {model_usage.DB_USER};")
+    _docker("restart", stack.container("agentgateway-db-maintenance"))
+    for _ in range(60):
+        if _superuser(stack, "SELECT DISTINCT tableowner FROM pg_tables "
+                             "WHERE schemaname = 'public';") == model_usage.DB_ROLE:
+            break
+        time.sleep(1)
+    _docker("restart", stack.container("agentgateway"))
+    before = stack.rows()
+    assert stack.call(_chat(traffic["model"], "hello", ANNA))[0] == 200
+    stack.wait_rows(before + 1)
+
+
+def _ready(stack: Stack) -> bool:
+    """What the health check of the upkeep asks."""
+    return subprocess.run(
+        ["docker", "exec", stack.container("agentgateway-db-maintenance"), "sh",
+         "/opt/papaia-db/ready.sh"], capture_output=True).returncode == 0
+
+
+def _wait_until(condition, what: str) -> None:
+    for _ in range(60):
+        if condition():
+            return
+        time.sleep(1)
+    raise AssertionError(what)
+
+
+def test_the_upkeep_runs_as_the_owner_of_the_configuration(stack, traffic):
+    """test.env names UID 0, which without capabilities reads none of the password files."""
+    owner = stack.inst.config.stat()
+    assert _docker("inspect", "--format", "{{.Config.User}}",
+                   stack.container("agentgateway-db-maintenance")).strip() == (
+        f"{owner.st_uid}:{owner.st_gid}")
+    _wait_until(lambda: _ready(stack), "the upkeep is not healthy")
+
+
+@pytest.mark.parametrize(("rel", "content", "said"), [
+    # The gateway's own role still signs in and owns its tables in both cases.
+    (agentgateway.DB_PASSWORD_FILE, b"not-the-password", "were not set up"),
+    (agentgateway_access.DB_PASSWORD_FILE, b"", "cannot be read"),
+])
+def test_the_upkeep_is_unhealthy_while_the_roles_cannot_be_set_up(stack, traffic, rel, content,
+                                                                  said):
+    path, maintenance = stack.inst.config / rel, stack.container("agentgateway-db-maintenance")
+    password = path.read_bytes()
+    try:
+        path.write_bytes(content)  # in place: the container mounts this one file
+        _docker("restart", maintenance)
+        _wait_until(lambda: said in _docker("logs", maintenance), said)
+        assert not _ready(stack)
+        # No statement ran with the empty value: the role keeps a password.
+        assert _superuser(stack, "SELECT rolpassword IS NOT NULL FROM pg_authid "
+                                 "WHERE rolname = 'agentgateway_server';") == "t"
+    finally:
+        path.write_bytes(password)
+        _docker("restart", maintenance)
+    _wait_until(lambda: _ready(stack), "the upkeep did not recover")
+
+
+@pytest.mark.parametrize("statement", [
+    "CREATE TABLE public.request_logs AS SELECT * FROM public.request_logs_kept WITH NO DATA",
+    "SELECT * INTO public.request_logs FROM public.request_logs_kept LIMIT 0",
+])
+def test_a_request_log_made_from_a_query_gets_the_trigger_too(stack, traffic, statement):
+    answer = stack.psql(
+        "BEGIN; ALTER TABLE public.request_logs RENAME TO request_logs_kept; "
+        f"{statement}; "
+        "SELECT tgenabled FROM pg_trigger WHERE tgname = 'papaia_scrub' "
+        "AND tgrelid = 'public.request_logs'::regclass; ROLLBACK;")
+    assert answer == "O"

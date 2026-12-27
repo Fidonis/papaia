@@ -179,7 +179,8 @@ def test_a_declared_host_is_reached_through_the_exit(installation):
     assert net in subnet_pool.core_keys(installation.config, installation.repo)
     assert override["services"]["papaia-egress"]["networks"][net] == {
         "aliases": ["egress-agentgateway"]}
-    assert gateway["environment"]["SSL_CERT_DIR"] == "/certs/trust"
+    # The installation's CA stays trusted: it signed the certificate of Keycloak.
+    assert gateway["environment"]["SSL_CERT_DIR"] == "/certs/trust:/etc/agentgateway/ca"
     assert [v["target"] for v in gateway["volumes"]] == ["/certs/trust"]
     assert "env_file" not in gateway
 
@@ -234,6 +235,8 @@ def test_the_key_of_the_test_model_stays_in_its_file(installation):
     ("http://localai:8080/v1", "LITELLM_MASTER_KEY", False),
     ("http://localai:8080/v1", "SESSION_KEY", False),
     ("http://localai:8080/v1", "AGW_DB_PASSWORD", False),
+    ("http://localai:8080/v1", "AGENTGATEWAY_CLIENT_SECRET", False),
+    ("http://localai:8080/v1", "OIDC_COOKIE_SECRET", False),
     ("http://localai:8080/v1", "INFERENCE_HOST_KEY", False),
 ])
 def test_a_model_takes_its_key_from_the_named_variables_only(base, variable, served):

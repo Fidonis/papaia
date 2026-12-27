@@ -61,10 +61,11 @@ def test_start_leaves_the_addon_clients_to_its_keycloak_step(tmp_path):
     assert calls.index("py_cli addon-start --name=wiki --no-keycloak") < calls.index(
         "compose-up wiki"
     )
-    # The step that creates the clients comes after the core's `up`, then the chat role of
-    # papaia-replay; papaia-ctl's own audit rows go to papaia-audit last.
-    assert calls[-4:] == ["py_cli keycloak-role-sync", "py_cli audit-token-keys --when-audit",
-                          "py_cli replay-chat-sync",
+    # The step that creates the clients comes after the core's `up`, then the steps that
+    # need the realm in order and the chat role of papaia-replay; papaia-ctl's own audit rows
+    # go to papaia-audit last.
+    assert calls[-5:] == ["py_cli keycloak-role-sync", "py_cli audit-token-keys --when-audit",
+                          "py_cli agentgateway-ui-keys", "py_cli replay-chat-sync",
                           "py_cli audit-deliver --wait=60 --quiet"]  # fmt: skip
 
 

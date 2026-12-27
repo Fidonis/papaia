@@ -86,6 +86,8 @@ files = [
   "test_access_report.py",
   "test_pki.py",
   "test_ctl_certs.py",
+  # Not in live-gateway, which is near its limit of 14 minutes; about 80 s.
+  "test_model_usage_docker.py",
 ]
 
 # 264 s
@@ -100,7 +102,6 @@ files = [
   "test_smtp_relay_docker.py",
   "test_sql_uplink_docker.py",
   "test_replay.py",
-  "test_model_usage_docker.py",
   "test_chat_file_search_docker.py",
 ]
 
@@ -159,6 +160,7 @@ files = [
   "test_librechat_optional.py",
   "test_catalog_older_readers.py",
   "test_agentgateway.py",
+  "test_agentgateway_access.py",
 ]
 
 # The catch-all shard: every other file (about 950 s of test time in CI run 52019217810

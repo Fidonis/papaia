@@ -880,6 +880,12 @@ cmd_start() {
         failed_steps+=("The realm's signing keys for papaia-audit (service/token-keys.json) could not be written: its read API refuses every token, so person requests cannot be confirmed. Once Keycloak is healthy, run 'papaia-ctl audit token-keys' to retry.")
     fi
 
+    # The realm's signing keys for the sign-in of agentgateway's administration UI, with
+    # the profile agentgateway; without them the UI stays off.
+    if ! py_cli agentgateway-ui-keys; then
+        failed_steps+=("The realm's signing keys for agentgateway could not be written: its administration UI may be off or refuse the sign-in. Once Keycloak is healthy, run 'papaia-ctl start' again.")
+    fi
+
     # The database role papaia-replay reads the chat with.
     if ! py_cli replay-chat-sync; then
         failed_steps+=("The chat role of papaia-replay could not be set up. Once the chat database is healthy, run 'papaia-ctl start' again.")

@@ -69,6 +69,7 @@ CORE_DIRECT_PORTS: tuple[DirectPort, ...] = (
     DirectPort("manager", "papaia-manager", "MANAGER_EXT_PORT", 8120, 8000),
     DirectPort("librechat", "librechat", "LIBRECHAT_EXT_PORT", 8000, 3080),
     DirectPort("litellm", "litellm", "LITELLM_EXT_PORT", 8200, 4000),
+    DirectPort("agentgateway", "agentgateway", "AGENTGATEWAY_EXT_PORT", 8201, 15002),
     DirectPort("localai", "localai", "LOCALAI_EXT_PORT", 8080, 8080),
     DirectPort("rag", "qdrant", "QDRANT_EXT_PORT", 6333, 6333, "127.0.0.1"),
     DirectPort("rag", "qdrant-ingest", "QDRANT_INGEST_EXT_PORT", 8300, 8300, "127.0.0.1"),

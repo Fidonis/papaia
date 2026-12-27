@@ -59,6 +59,7 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    agentgateway_access,
     audit_outbox,
     backup,
     catalog,
@@ -1801,6 +1802,7 @@ _HOST_KEYS: tuple[tuple[str | None, str], ...] = (
     ("nginx", "NPM_ADMIN_HOST"),
     ("librechat", "DOMAIN_SERVER"),
     ("litellm", "LITELLM_PUBLIC_URL"),
+    ("agentgateway", "AGENTGATEWAY_PUBLIC_URL"),
     ("localai", "LOCALAI_PUBLIC_URL"),
     ("manager", "MANAGER_PUBLIC_URL"),
     ("rag", "QDRANT_PUBLIC_URL"),
@@ -4724,7 +4726,7 @@ _USAGE_SHAPE_SQL = """SELECT json_build_object(
   'columns', (SELECT coalesce(json_agg(column_name), '[]'::json) FROM information_schema.columns
                WHERE table_schema = 'public' AND table_name = 'request_logs'),
   'scrub', EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'papaia_scrub'
-                    AND tgenabled <> 'D' AND tgrelid = to_regclass('public.request_logs')),
+                    AND tgenabled IN ('O', 'A') AND tgrelid = to_regclass('public.request_logs')),
   'attach', EXISTS (SELECT 1 FROM pg_event_trigger
                      WHERE evtname = 'papaia_scrub_attach' AND evtenabled <> 'D'))"""
 _USAGE_AGE_SQL = """SELECT json_build_object('rows', count(*), 'oldest_days',
@@ -4808,7 +4810,7 @@ def _request_log_result(ctx: Context) -> CheckResult:
                            f"needs: {', '.join(missing)}")
     if not shape.get("scrub"):
         return CheckResult(name, FAIL, "the trigger that keeps the request log to metadata is "
-                           "missing (agentgateway-db-maintenance sets it)")
+                           "missing or switched off (agentgateway-db-maintenance sets it)")
     age = _usage_query(ctx, found[0], _USAGE_AGE_SQL)
     if age is None:
         return CheckResult(name, FAIL, "the request log cannot be read")
@@ -4822,6 +4824,22 @@ def _request_log_result(ctx: Context) -> CheckResult:
                            "is agentgateway-db-maintenance running?", details)
     return CheckResult(name, PASS, f"{age.get('rows')} row(s), metadata only, kept "
                        f"{days} days", details)
+
+
+def check_agentgateway_ui(ctx: Context) -> CheckResult:
+    """Whether agentgateway's administration UI is configured (`doctor agentgateway_ui`,
+    docs/model-gateway.md, "Administration UI"). `warn` with the reason while it is off."""
+    name = "agentgateway_ui"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if model_usage.PROFILE not in common.cluster_profiles(ctx.env):
+        return CheckResult(name, SKIP, "the agentgateway profile is off")
+    reason = agentgateway_access.off_reason(ctx.files_dir)
+    if reason:
+        return CheckResult(name, WARN, f"the administration UI of agentgateway is off: {reason}")
+    url = ctx.env.get(agentgateway_access.URL_KEY)
+    return CheckResult(name, PASS, f"the administration UI is at {url} for the role "
+                       f"{agentgateway_access.ADMIN_ROLE}")
 
 
 def check_model_endpoints(ctx: Context) -> CheckResult:
@@ -6047,6 +6065,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("model_gateway_classes", check_model_gateway_classes),
     ("model_endpoints", check_model_endpoints),
     ("model_usage", check_model_usage),
+    ("agentgateway_ui", check_agentgateway_ui),
     ("modules", check_modules),
     ("revocations_age", check_revocations_age),
     ("image_signatures", check_image_signatures),

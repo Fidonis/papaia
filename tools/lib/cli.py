@@ -4705,6 +4705,29 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_agentgateway_ui_keys(args: argparse.Namespace) -> int:
+    """Fetch the realm's signing keys for the sign-in of agentgateway's administration UI
+    and write its configuration again (every `start`, after the realm is in order). Nothing
+    happens without the profile or the bundled Keycloak."""
+    from . import agentgateway, agentgateway_access
+
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    if not agentgateway.enabled(config_dir):
+        return 0
+    root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
+    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+        return 0
+    try:
+        _, jwks = _fetch_token_keys(config_dir, repo_root, root)
+        agentgateway_access.write_keys(config_dir, jwks)
+        agentgateway.render(config_dir, repo_root)
+    except (audit.AuditError, agentgateway.AgentGatewayError, OSError) as exc:
+        print(f"ERROR: the signing keys of the realm for agentgateway: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_audit_run(args: argparse.Namespace) -> int:
     """`verify`, `heads` or `retention` inside the running papaia-audit; its exit status
     passes through."""
@@ -6237,6 +6260,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_token_keys.set_defaults(func=cmd_audit_token_keys)
     p_audit_token_keys_fetch = sub.add_parser(TOKEN_KEYS_FETCH)
     p_audit_token_keys_fetch.set_defaults(func=cmd_audit_token_keys_fetch)
+
+    p_agentgateway_ui_keys = sub.add_parser("agentgateway-ui-keys")
+    p_agentgateway_ui_keys.set_defaults(func=cmd_agentgateway_ui_keys)
 
     p_audit_heads = sub.add_parser("audit-heads")
     p_audit_heads.set_defaults(func=cmd_audit_run, audit_command="heads")
