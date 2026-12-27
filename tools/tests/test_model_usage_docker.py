@@ -243,8 +243,8 @@ def test_neither_the_database_nor_a_log_holds_what_was_said(stack, traffic):
                    for s in SERVICES if s != "localai")
     logs += (stack.inst.config / "audit" / "outbox" / "litellm.jsonl").read_text("utf-8")
     for text, where in ((dump, "database"), (logs, "logs")):
-        found = [line[:300] for line in text.splitlines()
-                 if MARK in line or ANNA in line or BEN in line]
+        found = [line[max(0, line.find(word) - 150):line.find(word) + 150]
+                 for line in text.splitlines() for word in (MARK, ANNA, BEN) if word in line]
         assert not found, (where, found[:5])
 
 
@@ -310,8 +310,10 @@ def test_papaia_replay_signs_in_and_deletes_the_rows_of_a_sub(stack, traffic):
             break
         time.sleep(0.5)
     replay = stack.inst.repo / "src" / "infra" / "replay" / "replay.py"
-    program = ("import json, replay; print(json.dumps(replay.UsageLog('agentgateway-db', 5432, "
-               f"'/run/pw', '/run/key').erase(['{sub}', '{account}'])))")
+    program = ("import json, pathlib, replay\n"
+               "log = replay.UsageLog('agentgateway-db', 5432, pathlib.Path('/run/pw'), "
+               "pathlib.Path('/run/key'))\n"
+               f"print(json.dumps(log.erase(['{sub}', '{account}'])))")
     out = _docker(
         "run", "--rm", "--network", f"{PROJECT}_papaia-replay-usage-net",
         "--user", f"{os.getuid()}:{os.getgid()}", "-w", "/srv",
