@@ -9,6 +9,10 @@ login for each, as a file in `$PAPAIA_CONFIG_DIR/security/replay/` (folder 0700,
   `papaia-ctl start` (`replay-chat-sync`, after `up`) creates or updates the role and
   its login inside the running database container, which may find and remove documents
   of the named collections only.
+* `usage-key` and `usage-db-password`: the key of the pseudonyms and the password of the
+  role `papaia_replay` in agentgateway's database, while `lifecycle` and `agentgateway`
+  are on (copies of the files lib/agentgateway.py makes). With them papaia-replay deletes
+  the person's rows of the request log too.
 * `gateway-key`: the management key of the model gateway while `lifecycle` and `litellm`
   are on. The pinned gateway has no key limited to the deletion routes, so this is its
   master key: a named residual risk (docs/replay.md).
@@ -25,11 +29,13 @@ import secrets
 from collections.abc import Callable
 from pathlib import Path
 
-from . import common, images
+from . import common, images, model_usage
 
 SECRET_DIR = Path("security") / "replay"
 CHAT_PASSWORD = "chat-password"
 GATEWAY_KEY = "gateway-key"
+USAGE_KEY = "usage-key"
+USAGE_PASSWORD = "usage-db-password"
 CHAT_SERVICE = "librechat-mongodb"
 CHAT_DATABASE = "LibreChat"
 CHAT_ROLE = "papaia-replay-chat"
@@ -85,7 +91,7 @@ def render(config_dir: Path) -> None:
     folder = config_dir / SECRET_DIR
     profiles = _profiles(config_dir)
     if "lifecycle" not in profiles:
-        for name in (CHAT_PASSWORD, GATEWAY_KEY):
+        for name in (CHAT_PASSWORD, GATEWAY_KEY, USAGE_KEY, USAGE_PASSWORD):
             _remove(folder / name)
         return
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -114,6 +120,34 @@ def render(config_dir: Path) -> None:
             common.atomic_write_private(key_file, key + "\n")
     else:
         _remove(key_file)
+
+
+def render_usage(config_dir: Path) -> None:
+    """The two files of the request log of agentgateway. Called after lib/agentgateway.py
+    made their sources, and when it removes its files."""
+    config_dir = Path(config_dir)
+    folder = config_dir / SECRET_DIR
+    sources = {
+        USAGE_KEY: config_dir / model_usage.PSEUDONYM_KEY_FILE,
+        USAGE_PASSWORD: config_dir / model_usage.REPLAY_PASSWORD_FILE,
+    }
+    if not {"lifecycle", model_usage.PROFILE} <= _profiles(config_dir):
+        for name in sources:
+            _remove(folder / name)
+        return
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    for name, source in sources.items():
+        try:
+            value = source.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            raise ReplayAccessError(f"{source} cannot be read") from None
+        try:
+            current = (folder / name).read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            current = None
+        if current != value:
+            common.atomic_write_private(folder / name, value + "\n")
 
 
 def _check_private(path: Path) -> None:

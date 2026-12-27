@@ -100,6 +100,8 @@ PROFILE_NETWORKS: dict[str, tuple[str, ...]] = {
     "papaia-memory-gateway-net": ("agentgateway",),
     "papaia-memory-processor-net": ("agentgateway",),
     "papaia-model-metrics-net": ("agentgateway",),
+    "papaia-model-db-net": ("agentgateway",),
+    "papaia-replay-usage-net": ("agentgateway",),
 }
 # Where the docs explain the pool and how to enlarge it.
 POOL_DOCS = "docs/network.md#address-range-of-the-networks"
