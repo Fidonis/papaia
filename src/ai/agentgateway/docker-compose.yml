@@ -10,12 +10,15 @@
 #   agentgateway              Checks the key of a request, asks model-guard and sends the
 #                             request to the model. Port 4000 on papaia-net for models,
 #                             15001 for the three read-only management routes, 15022 for
-#                             its metrics.
+#                             its metrics, 15002 for its administration UI behind the
+#                             sign-in of the realm (read-only; tools/lib/agentgateway_access.py).
 #   agentgateway-db           The request log: one row of metadata per model request, the
 #                             person as a pseudonym (db/scrub.sql).
 #   agentgateway-db-maintenance
-#                             Deletes old rows (PAPAIA_MODEL_USAGE_RETENTION_DAYS, default
-#                             90) and keeps the role of papaia-replay (db/maintain.sh).
+#                             Keeps the role the gateway signs in with and the one of
+#                             papaia-replay, and deletes old rows
+#                             (PAPAIA_MODEL_USAGE_RETENTION_DAYS, default 90;
+#                             db/maintain.sh). The gateway starts after it.
 #   model-guard               The class guard and the platform halt, asked for every
 #                             request (src/ai/model-guard/guard.py).
 #   model-gateway-prometheus  Collects the metrics, on the network of the metrics alone.
@@ -49,12 +52,23 @@ services:
     # The image's own user. Its variables (the session key and the keys of the providers)
     # come from the generated override.
     user: "65532:65532"
+    environment:
+      # The administration UI and its API change nothing: the configuration is the one
+      # `render` writes.
+      UI_READ_ONLY: "true"
+      # The public roots of the image and, besides them, the installation's CA, which signed
+      # the certificate of Keycloak: both variables, each alone would replace the roots.
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+      SSL_CERT_DIR: /etc/agentgateway/ca
     depends_on:
       model-guard:
         condition: service_started
       # The gateway exits when it cannot reach its database at start. Healthy means that
       # the trigger of db/scrub.sql is in place (the database runs it before it listens).
       agentgateway-db:
+        condition: service_healthy
+      # Healthy once the gateway's own role can sign in and owns what it made.
+      agentgateway-db-maintenance:
         condition: service_healthy
     volumes:
       # The folder, not the file: the gateway reads a replaced file again. `render` makes it.
@@ -118,12 +132,13 @@ services:
     restart: unless-stopped
     entrypoint: ["sh", "/opt/papaia-db/maintain.sh"]
     command: []
-    # The owner of the configuration directory, who owns the two password files (0600).
+    # The owner of the configuration directory, who owns the three password files (0600).
     user: "${UID:-1000}:${GID:-1000}"
     environment:
       PAPAIA_MODEL_USAGE_RETENTION_DAYS: ${PAPAIA_MODEL_USAGE_RETENTION_DAYS:-90}
     secrets:
       - agentgateway_db_password
+      - agentgateway_server_password
       - agentgateway_replay_password
     volumes:
       # Code, not operator config, hence mounted from the repo and not rendered.
@@ -145,6 +160,11 @@ services:
     depends_on:
       agentgateway-db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "sh", "/opt/papaia-db/ready.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
     read_only: true
     networks:
       - papaia-model-db-net
@@ -302,6 +322,8 @@ networks:
 secrets:
   agentgateway_db_password:
     file: ${PAPAIA_CONFIG_DIR}/ai/agentgateway/secrets/db-password
+  agentgateway_server_password:
+    file: ${PAPAIA_CONFIG_DIR}/ai/agentgateway/secrets/server-db-password
   agentgateway_replay_password:
     file: ${PAPAIA_CONFIG_DIR}/ai/agentgateway/secrets/replay-db-password
 

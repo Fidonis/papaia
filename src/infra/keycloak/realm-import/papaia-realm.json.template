@@ -34,6 +34,7 @@
           "realm": [
             "librechat-admin",
             "litellm-admin",
+            "agentgateway-admin",
             "manager-admin",
             "npm-admin",
             "localai-access",
@@ -70,6 +71,10 @@
       {
         "name": "litellm-admin",
         "description": "LiteLLM proxy administrator (Admin UI: models, teams, keys)"
+      },
+      {
+        "name": "agentgateway-admin",
+        "description": "agentgateway administrator (preview, profile agentgateway: its read-only administration UI)"
       },
       {
         "name": "manager-admin",
@@ -242,6 +247,41 @@
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
       "secret": "${env.KC_LITELLM_CLIENT_SECRET}",
+      "redirectUris": [],
+      "webOrigins": [],
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "attributes": {
+        "login_theme": "papaia"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "roles",
+            "jsonType.label": "String"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "agentgateway",
+      "name": "agentgateway",
+      "description": "agentgateway administration UI (preview)",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${env.KC_AGENTGATEWAY_CLIENT_SECRET}",
       "redirectUris": [],
       "webOrigins": [],
       "standardFlowEnabled": true,

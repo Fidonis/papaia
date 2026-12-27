@@ -397,6 +397,24 @@ def write_token_keys(config_dir: Path, discovery: object, jwks: object) -> Path:
     issuer = discovery.get("issuer") if isinstance(discovery, dict) else None
     if not isinstance(issuer, str) or not issuer.startswith(("https://", "http://")):
         raise AuditError("the realm's discovery document names no issuer.")
+    keys = signing_keys(jwks)
+    path = audit_dir(config_dir) / "service" / "token-keys.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {"format": TOKEN_KEYS_FORMAT, "issuer": issuer, "keys": keys}
+    text = json.dumps(document, indent=2) + "\n"
+    try:
+        same = path.is_file() and not path.is_symlink() and path.read_text("utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if not same:  # unchanged keys leave the file as it is (start writes it every time)
+        common.atomic_write(path, text)
+    os.chmod(path, 0o644)
+    return path
+
+
+def signing_keys(jwks: object) -> list[dict]:
+    """The RSA signing keys (RS256, at least 2048 bits) of a key set, with the public fields
+    alone. AuditError when it holds none, or a malformed or short one."""
     entries = jwks.get("keys") if isinstance(jwks, dict) else None
     if not isinstance(entries, list):
         raise AuditError("the realm's key set holds no keys.")
@@ -418,18 +436,7 @@ def write_token_keys(config_dir: Path, discovery: object, jwks: object) -> Path:
         keys.append(key)
     if not keys:
         raise AuditError("the realm has no RS256 signing key.")
-    path = audit_dir(config_dir) / "service" / "token-keys.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    document = {"format": TOKEN_KEYS_FORMAT, "issuer": issuer, "keys": keys}
-    text = json.dumps(document, indent=2) + "\n"
-    try:
-        same = path.is_file() and not path.is_symlink() and path.read_text("utf-8") == text
-    except (OSError, UnicodeDecodeError):
-        same = False
-    if not same:  # unchanged keys leave the file as it is (start writes it every time)
-        common.atomic_write(path, text)
-    os.chmod(path, 0o644)
-    return path
+    return keys
 
 
 def fetch_token_keys(base_url: str, ctx: ssl.SSLContext) -> tuple[object, object]:

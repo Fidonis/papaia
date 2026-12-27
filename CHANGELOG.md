@@ -31,6 +31,11 @@ based on merged pull requests; this file mirrors the published releases.
   `person export` and `person erase` cover it, erased rows are deleted again after a
   restore, `doctor model_usage` checks it and the manager's analytics request answers from it
   (`docs/model-gateway.md`, "Usage and personal data").
+- **The administration UI of agentgateway behind the sign-in of the realm** (profile
+  `agentgateway`): read-only, for the new realm role `agentgateway-admin`, part of
+  `papaia-admin`, at `AGENTGATEWAY_PUBLIC_URL` (`agentgateway.<domain>`, or port 8201 with
+  direct port access). The gateway signs in to its database with a role of its own instead of
+  the superuser (`docs/model-gateway.md`, "Administration UI").
 
 ### Upgrade notes
 

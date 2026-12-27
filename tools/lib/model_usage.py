@@ -37,7 +37,11 @@ from . import common
 PROFILE = "agentgateway"
 DB_SERVICE = "agentgateway-db"
 DB_NAME = DB_USER = "agentgateway"
-# The role papaia-replay signs in with (db/maintain.sql).
+# The role the gateway signs in with, the owner of the request log (db/setup.sql).
+# Statements on the rows run as this role: never as the superuser, whose rights a
+# trigger or a view of the owner would then run with.
+DB_ROLE = "agentgateway_server"
+# The role papaia-replay signs in with (db/setup.sql).
 REPLAY_ROLE = "papaia_replay"
 VOLUME = "agentgateway-postgresql"
 RETENTION_VAR = "PAPAIA_MODEL_USAGE_RETENTION_DAYS"
@@ -220,7 +224,7 @@ def person_sql(operation: str, names: list[str]) -> str:
 
 
 def psql_command(container: str) -> list[str]:
-    return ["docker", "exec", "-i", container, "psql", "-U", DB_USER, "-d", DB_NAME,
+    return ["docker", "exec", "-i", container, "psql", "-U", DB_ROLE, "-d", DB_NAME,
             "-X", "-q", "-At"]
 
 

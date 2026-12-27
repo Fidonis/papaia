@@ -333,13 +333,14 @@ rows:
     from: containers on papaia-net
     from_network: papaia-net
     to: agentgateway
-    ports: [4000, 15001, 15021, 15022]
+    ports: [4000, 15001, 15002, 15021, 15022]
     protocol: tcp
     purpose: >-
       model calls with a module key, to try the preview; no module calls it by itself, the
       model gateway stays litellm (docs/model-gateway.md). The other ports listen there too:
-      the read routes of the management with a key of their own (15001), readiness (15021)
-      and the metrics with a key of their own (15022)
+      the read routes of the management with a key of their own (15001), the administration
+      UI behind the sign-in (15002), readiness (15021) and the metrics with a key of their
+      own (15022)
     when: profile agentgateway
     required: false
 
@@ -427,7 +428,7 @@ rows:
     to: agentgateway-db
     ports: [5432]
     protocol: tcp
-    purpose: the retention of the request log
+    purpose: the roles of the database and the retention of the request log
     when: profile agentgateway
     required: false
 
@@ -440,4 +441,26 @@ rows:
     protocol: tcp
     purpose: after a restore, the erasures of persons in the request log
     when: profiles agentgateway and lifecycle
+    required: false
+
+  - id: K-35
+    direction: internal
+    from: edge proxy
+    from_network: papaia-net
+    to: agentgateway
+    ports: [15002]
+    protocol: tcp
+    purpose: the read-only administration UI of agentgateway, behind the sign-in of the realm
+    when: profile agentgateway
+    required: false
+
+  - id: K-36
+    direction: internal
+    from: agentgateway
+    from_network: papaia-net
+    to: keycloak
+    ports: [8443]
+    protocol: tcp
+    purpose: the token exchange of a sign-in to the administration UI (TLS)
+    when: profile agentgateway
     required: false

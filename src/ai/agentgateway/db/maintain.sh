@@ -3,10 +3,11 @@
 # papAIa — agentgateway-db-maintenance
 # by Fidonis GmbH · https://fidonis.de
 # ═══════════════════════════════════════════════════════════════════════════
-# Runs maintain.sql against agentgateway-db: the retention of the request log
-# (PAPAIA_MODEL_USAGE_RETENTION_DAYS, default 90), the erasures of persons again and the role
-# of papaia-replay. Once an
-# hour; every 15 seconds until agentgateway has made its table, or after a failed run.
+# Against agentgateway-db, two files: setup.sql as the superuser (the roles, their rights and
+# the trigger of the request log) and maintain.sql as the owner of the request log (its
+# retention, PAPAIA_MODEL_USAGE_RETENTION_DAYS, default 90, and the erasures of persons
+# again). Once an hour; every 15 seconds until agentgateway has made its table, or after a
+# failed run.
 set -eu
 
 days="${PAPAIA_MODEL_USAGE_RETENTION_DAYS:-90}"
@@ -16,14 +17,22 @@ case "$days" in
         exit 1
         ;;
 esac
-PGPASSWORD="$(cat /run/secrets/agentgateway_db_password)"
-export PGPASSWORD
+superuser="$(cat /run/secrets/agentgateway_db_password)"
+server="$(cat /run/secrets/agentgateway_server_password)"
+
+# run USER PASSWORD FILE [psql arguments]
+run() {
+    user="$1" password="$2" file="$3"
+    shift 3
+    PGPASSWORD="$password" psql -h agentgateway-db -U "$user" -d agentgateway -X -q -At \
+        "$@" -f "/opt/papaia-db/$file"
+}
 
 trap 'exit 0' TERM INT
 said=""
 while :; do
-    if ready="$(psql -h agentgateway-db -U agentgateway -d agentgateway -X -q -At \
-        -v days="$days" -f /opt/papaia-db/maintain.sql)"; then
+    if run agentgateway "$superuser" setup.sql >/dev/null \
+            && ready="$(run agentgateway_server "$server" maintain.sql -v days="$days")"; then
         if [ "$ready" = t ]; then
             pause=3600
             now="rows older than $days days are deleted"

@@ -836,14 +836,14 @@ starts without the image check.
 
 | Service | What it does | Networks |
 |---|---|---|
-| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15022 metrics), `papaia-model-db-net` and the three internal ones below |
+| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15002 administration UI, 15022 metrics), `papaia-model-db-net` and the three internal ones below |
 | `agentgateway-db` | PostgreSQL with the request log ([usage and personal data](#usage-and-personal-data)) | `papaia-model-db-net`, `papaia-replay-usage-net` (with `papaia-replay`) |
-| `agentgateway-db-maintenance` | deletes rows older than the retention | `papaia-model-db-net` |
+| `agentgateway-db-maintenance` | keeps the roles of the database, deletes rows older than the retention | `papaia-model-db-net` |
 | `model-guard` | the platform halt and the class guard | `papaia-model-guard-net` (with the gateway alone), `papaia-audit-ingest-net` |
 | `model-gateway-prometheus` | collects the metrics | `papaia-model-metrics-net` (with the gateway alone) |
 | `papaia-memory-gateway` | the memory of a person, with the profile `memory` ([memory.md](memory.md#behind-agentgateway)) | `papaia-memory-gateway-net` (with the gateway), `papaia-memory-processor-net` (with `papaia-memory`) |
 
-No service publishes a host port, and no add-on may attach one of them.
+Behind the edge no service publishes a host port; with direct port access the [administration UI](#administration-ui) alone has one. No add-on may attach one of these services.
 
 ### Keys and models
 
@@ -909,11 +909,33 @@ Port 15001 answers three requests with the manager's read key
 (`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/manager-read-key`, sent as
 `Authorization: Bearer`): `GET /api/runtime`, `GET /api/config/resources/llm.model` and
 `POST /api/logs/analytics/summary`. Port 15022 answers `GET /metrics` with a key of its own,
-which `model-gateway-prometheus` uses. The administration interface of agentgateway listens
-inside its container only.
+which `model-gateway-prometheus` uses. There is no usage page of papAIa for agentgateway; the
+analytics request reads the request log below.
 
-There is no usage page and no sign-in to an interface of agentgateway; the analytics
-request reads the request log below.
+### Administration UI
+
+Port 15002 serves the administration UI of agentgateway: its configuration, the request log
+and its analytics. It is read-only: the configuration is the one `render` writes, and neither
+the UI nor its API changes anything.
+
+| | |
+|---|---|
+| Address | `AGENTGATEWAY_PUBLIC_URL`, derived by `papaia-ctl setup`: `https://agentgateway.<domain>` behind the edge or an external proxy, `PAPAIA_HOST` with `AGENTGATEWAY_EXT_PORT` (8201) with direct port access |
+| Sign-in | the realm of the bundled Keycloak, client `agentgateway` |
+| Who gets in | holders of the realm role `agentgateway-admin`, which is part of `papaia-admin`. Anyone else who signs in is refused |
+
+The UI is configured only while all of it can work: the bundled Keycloak, an address, the
+client's secret and the signing keys of the realm. `start` fetches the keys once Keycloak
+answers and writes them to `$PAPAIA_CONFIG_DIR/ai/agentgateway/config/ui-keys.json`; the
+gateway checks ID tokens against that file and asks Keycloak for nothing while it serves
+models. After the realm's keys changed, run `papaia-ctl start`. `papaia-ctl doctor
+agentgateway_ui` names what is missing while the UI is off. With an external identity
+provider it stays off.
+
+On an existing installation `papaia-ctl upgrade` derives the address and generates the
+client's secret; after updating a checkout by hand, run `papaia-ctl setup` once.
+
+The analytics and the request log name a person by the pseudonym below, and hold no content.
 
 ### Usage and personal data
 

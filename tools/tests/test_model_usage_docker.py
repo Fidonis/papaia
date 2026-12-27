@@ -439,3 +439,65 @@ def test_the_upkeep_deletes_again_what_an_erasure_deleted(stack, traffic):
         time.sleep(1)
     assert "invalid input syntax for type json" in _docker("logs", maintenance)
     ledger.write_bytes(text)
+
+
+def _superuser(stack: Stack, sql: str, role: str = model_usage.DB_USER) -> str:
+    command = model_usage.psql_command(stack.container("agentgateway-db"))[1:]
+    command[command.index("-U") + 1] = role
+    return _docker(*command, "-v", "ON_ERROR_STOP=1", stdin=sql).strip()
+
+
+def _trigger(stack: Stack) -> str:
+    return stack.psql("SELECT coalesce((SELECT tgenabled::text FROM pg_trigger "
+                      "WHERE tgname = 'papaia_scrub'), 'gone');")
+
+
+def test_the_gateway_signs_in_with_a_role_of_its_own_that_owns_its_tables(stack, traffic):
+    env = json.loads(_docker("inspect", "--format", "{{json .Config.Env}}",
+                             stack.container("agentgateway")))
+    superuser = (stack.inst.config / agentgateway.DB_PASSWORD_FILE).read_text("ascii").strip()
+    assert not [line for line in env if superuser in line]
+    assert _superuser(stack, "SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls "
+                             "FROM pg_roles WHERE rolname = 'agentgateway_server';") == "f"
+    owners = _superuser(stack, "SELECT DISTINCT tableowner FROM pg_tables "
+                               "WHERE schemaname = 'public';")
+    assert owners == model_usage.DB_ROLE
+    assert stack.psql("SELECT current_user;") == model_usage.DB_ROLE
+
+
+def test_the_gateways_role_cannot_take_the_guard_of_its_table_away(stack, traffic):
+    """It owns the table and may switch the trigger off or drop it: both are undone at once.
+    What keeps it there belongs to the superuser."""
+    stack.psql("ALTER TABLE public.request_logs DISABLE TRIGGER papaia_scrub;")
+    assert _trigger(stack) == "O"
+    stack.psql("DROP TRIGGER papaia_scrub ON public.request_logs;")
+    assert _trigger(stack) == "O"
+    for statement in ("DROP EVENT TRIGGER papaia_scrub_attach;",
+                      "ALTER EVENT TRIGGER papaia_scrub_attach DISABLE;",
+                      "DROP FUNCTION public.papaia_scrub() CASCADE;",
+                      "CREATE OR REPLACE FUNCTION public.papaia_scrub() RETURNS trigger "
+                      "LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';",
+                      "SET session_replication_role = replica;",
+                      "COPY public.request_logs TO PROGRAM 'true';"):
+        done = subprocess.run(
+            [*model_usage.psql_command(stack.container("agentgateway-db")),
+             "-v", "ON_ERROR_STOP=1", "-c", statement], capture_output=True, text=True)
+        assert done.returncode, statement
+    assert _trigger(stack) == "O"
+
+
+def test_tables_made_by_the_superuser_become_the_gateways(stack, traffic):
+    """A database from the time the gateway signed in as the superuser."""
+    for table in _superuser(stack, "SELECT tablename FROM pg_tables "
+                                   "WHERE schemaname = 'public';").split():
+        _superuser(stack, f"ALTER TABLE public.{table} OWNER TO {model_usage.DB_USER};")
+    _docker("restart", stack.container("agentgateway-db-maintenance"))
+    for _ in range(60):
+        if _superuser(stack, "SELECT DISTINCT tableowner FROM pg_tables "
+                             "WHERE schemaname = 'public';") == model_usage.DB_ROLE:
+            break
+        time.sleep(1)
+    _docker("restart", stack.container("agentgateway"))
+    before = stack.rows()
+    assert stack.call(_chat(traffic["model"], "hello", ANNA))[0] == 200
+    stack.wait_rows(before + 1)

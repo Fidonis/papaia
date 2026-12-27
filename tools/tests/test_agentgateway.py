@@ -17,6 +17,7 @@ from test_model_guard import load_guard
 
 from lib import (
     agentgateway,
+    agentgateway_access,
     cli,
     common,
     compat,
@@ -124,14 +125,16 @@ def test_the_request_log_holds_metadata_and_no_log_line_quotes_a_request(install
     # agent_llm warns with the whole answer of a model it cannot read.
     assert config["config"]["logging"]["level"] == "info,agent_llm=off"
     url = config["config"]["logging"]["database"]["url"]
-    assert url == "postgres://agentgateway:$AGW_DB_PASSWORD@agentgateway-db:5432/agentgateway"
+    assert url == ("postgres://agentgateway_server:$AGW_DB_PASSWORD@agentgateway-db:5432/"
+                   "agentgateway")
     assert config["config"]["standardAttributes"] == {"user": "extauthz.person"}
     assert "x-papaia-person" in config["llm"]["policies"]["transformations"]["request"]["remove"]
 
 
 def test_the_secrets_of_the_request_log_survive_a_time_without_the_profile(installation):
     """The database keeps the password it was made with, and its rows their pseudonyms."""
-    files = (agentgateway.DB_PASSWORD_FILE, model_usage.REPLAY_PASSWORD_FILE,
+    files = (agentgateway.DB_PASSWORD_FILE, agentgateway_access.DB_PASSWORD_FILE,
+             agentgateway_access.COOKIE_KEY_FILE, model_usage.REPLAY_PASSWORD_FILE,
              model_usage.PSEUDONYM_KEY_FILE)
     before = {rel: (installation.config / rel).read_bytes() for rel in files}
     assert all(len(value.strip()) >= 32 for value in before.values())
@@ -215,7 +218,9 @@ def test_the_gateway_gets_the_variables_its_models_name_and_no_other(installatio
     environment = _override(installation)["services"]["agentgateway"]["environment"]
     models = _config(installation)["llm"]["models"]
     named = {m["params"]["apiKey"][1:] for m in models if m["params"]["apiKey"].startswith("$")}
-    assert set(environment) == named | {"SESSION_KEY", "AGW_DB_PASSWORD"}
+    assert set(environment) == named | {"SESSION_KEY", "AGW_DB_PASSWORD",
+                                        "OIDC_COOKIE_SECRET",
+                                        "AGENTGATEWAY_CLIENT_SECRET"}
     assert "LITELLM_MASTER_KEY" not in environment
     if os.name == "posix":
         assert (installation.config / agentgateway.OVERRIDE).stat().st_mode & 0o777 == 0o600
