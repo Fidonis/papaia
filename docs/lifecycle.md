@@ -528,7 +528,10 @@ applied again. The positions in the journals stay, so nothing of chat or gateway
 `model-gateway` are applied again only together with Keycloak's database, whose accounts name
 the people in them. A restore that replaces the volume `librechat-mongodb` or
 `litellm-postgresql` without that database is therefore refused, before anything is touched,
-while the journal of the store records an erasure after the restore point. It is also refused
+while the journal of the store records an erasure after the restore point. The request log
+of agentgateway (`agentgateway-postgresql`) names a person only by a pseudonym of the chat
+account id: it needs Keycloak's database and, while the profile `librechat` is on, the
+chat's (`librechat-mongodb`), or it is refused the same way (journal `model-gateway`). It is also refused
 when that journal cannot be read or, with the profile `lifecycle`, its folder at the backup
 target is missing. Add Keycloak's database to `--only`, or restore the whole point. When the
 database is selected but not written, the chat and gateway data are not written either.

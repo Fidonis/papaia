@@ -977,26 +977,41 @@ cmd_restore() {
             || warn "Names held by uninstalled add-ons may not survive this restore."
     fi
 
-    # Chat and model gateway data go back only together with Keycloak's database when both
-    # are selected: the start gate applies their journals to the accounts of that database.
-    # They are written last, and not at all if the database was not written.
-    local -a order=() last=()
-    local i identity_selected=0 identity_written=0
+    # Chat and model gateway data (also the request log of agentgateway) go back only
+    # together with Keycloak's database when both are selected: the start gate applies their
+    # journals to the accounts of that database.
+    # They are written last, and not at all if the database was not written. The request log
+    # comes after the chat's database, whose account ids its erasures need as well.
+    local -a order=() last=() latest=()
+    local i identity_selected=0 identity_written=0 chat_selected=0 chat_written=0
     for i in "${!kinds[@]}"; do
         case "${kinds[$i]}:${targets[$i]}" in
-            volume:*_librechat-mongodb|volume:*_litellm-postgresql) last+=("$i") ;;
+            volume:*_librechat-mongodb) chat_selected=1; last+=("$i") ;;
+            volume:*_litellm-postgresql) last+=("$i") ;;
+            volume:*_agentgateway-postgresql) latest+=("$i") ;;
             volume:*_keycloak-postgresql) identity_selected=1; order+=("$i") ;;
             *) order+=("$i") ;;
         esac
     done
-    order+=(${last[@]+"${last[@]}"})
+    order+=(${last[@]+"${last[@]}"} ${latest[@]+"${latest[@]}"})
 
     local failed=0 keycloak_restored=0
     for i in ${order[@]+"${order[@]}"}; do
         _restore_step artifact "${targets[$i]}" begin
+        if [ "$identity_selected" -eq 1 ] && [ "$chat_selected" -eq 1 ] \
+            && [ "$chat_written" -eq 0 ]; then
+            case "${kinds[$i]}:${targets[$i]}" in
+                volume:*_agentgateway-postgresql)
+                    warn "  skipped ${targets[$i]}: the chat's database was not restored, and they go back together"
+                    _restore_step artifact "${targets[$i]}" failed
+                    failed=$((failed + 1))
+                    continue
+                    ;;
+            esac
+        fi
         if [ "$identity_selected" -eq 1 ] && [ "$identity_written" -eq 0 ]; then
             case "${kinds[$i]}:${targets[$i]}" in
-                volume:*_librechat-mongodb|volume:*_litellm-postgresql)
+                volume:*_librechat-mongodb|volume:*_litellm-postgresql|volume:*_agentgateway-postgresql)
                     warn "  skipped ${targets[$i]}: Keycloak's database was not restored, and they go back together"
                     _restore_step artifact "${targets[$i]}" failed
                     failed=$((failed + 1))
@@ -1068,6 +1083,7 @@ cmd_restore() {
             _restore_step artifact "${targets[$i]}" ok
             case "${kinds[$i]}:${targets[$i]}" in
                 volume:*_keycloak-postgresql) identity_written=1 ;;
+                volume:*_librechat-mongodb) chat_written=1 ;;
             esac
         fi
     done
@@ -1927,7 +1943,7 @@ _restore_teardown() {
     # With the override of agentgateway, as `stop` does (_core_stop_files in lifecycle.sh):
     # the processor of the memory is in an active profile there alone.
     local -a files=(-f "$COMPOSE_FILE")
-    local gateway="$CONFIG_DIR/overrides/docker-compose.agentgateway.override.yml"
+    local gateway="$CONFIG_DIR/overrides/agentgateway.compose.yml"
     [ ! -f "$gateway" ] || files+=(-f "$gateway")
     docker compose ${files[@]+"${files[@]}"} --env-file "$env_file" down ${extra[@]+"${extra[@]}"}
 }

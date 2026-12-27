@@ -38,8 +38,10 @@ services:
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml): one
     # standard-library Python file on a pinned Python base. Built, signed and pinned by
     # tools/build-images.
-    image: ghcr.io/fidonis/papaia-replay:1.15.0@sha256:8452fd3834ebe13ba2c847f5ffd18012ed7175eda6542d45dc9a022ccae03005
+    image: ghcr.io/fidonis/papaia-replay:1.15.0@sha256:d95cffe986a661fe23cc09815c77b268a691a582e5447ff4620c0ac335ba5b1f
     restart: unless-stopped
+    # `--usage-db` states that this image handles the request log of agentgateway:
+    # `restore` reads it as that statement (docs/replay.md).
     command:
       - python3
       - -I
@@ -50,6 +52,7 @@ services:
       - --secret-dir=/run/papaia-replay/secrets
       - --chat-db=librechat-mongodb:27017
       - --gateway-url=http://litellm:4000
+      - --usage-db=agentgateway-db:5432
     user: "${UID:-1000}:${GID:-1000}"
     environment:
       PYTHONDONTWRITEBYTECODE: "1"

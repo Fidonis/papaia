@@ -802,11 +802,16 @@ nothing changes for them. The preview is for trying the second gateway with the 
 and keys. To switch it on, add `agentgateway` to `COMPOSE_PROFILES` in
 `$PAPAIA_CONFIG_DIR/.env` and run `papaia-ctl start`; to switch it off, run
 `papaia-ctl stop`, take it out again and run `papaia-ctl start`. It needs the profile
-`litellm` and is not available in a distributed installation.
+`litellm` and is not available in a distributed installation. In a checkout between two
+releases, whose bill of materials does not list the images of this profile yet, `start`
+refuses them ([compatibility.md](compatibility.md)); `papaia-ctl start --insecure-images`
+starts without the image check.
 
 | Service | What it does | Networks |
 |---|---|---|
-| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15022 metrics) and the three internal ones below |
+| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15022 metrics), `papaia-model-db-net` and the three internal ones below |
+| `agentgateway-db` | PostgreSQL with the request log ([usage and personal data](#usage-and-personal-data)) | `papaia-model-db-net`, `papaia-replay-usage-net` (with `papaia-replay`) |
+| `agentgateway-db-maintenance` | deletes rows older than the retention | `papaia-model-db-net` |
 | `model-guard` | the platform halt and the class guard | `papaia-model-guard-net` (with the gateway alone), `papaia-audit-ingest-net` |
 | `model-gateway-prometheus` | collects the metrics | `papaia-model-metrics-net` (with the gateway alone) |
 | `papaia-memory-gateway` | the memory of a person, with the profile `memory` ([memory.md](memory.md#behind-agentgateway)) | `papaia-memory-gateway-net` (with the gateway), `papaia-memory-processor-net` (with `papaia-memory`) |
@@ -859,6 +864,10 @@ guard's own limit of 64 MiB (`413 request_too_large`) is not reached behind it.
 A request that carries an unversioned path such as `/chat/completions` is rewritten to
 `/v1/...`; the query string is dropped on every route.
 
+The log lines of the gateway carry neither the message of an error, nor the path the client
+sent, nor its `User-Agent`: all three can quote what the client sent. The path is logged as
+rewritten, without a query string.
+
 ### What reaches a provider
 
 Of a client's headers only `content-type`, `content-length`, `content-encoding`, `accept`
@@ -876,8 +885,74 @@ Port 15001 answers three requests with the manager's read key
 which `model-gateway-prometheus` uses. The administration interface of agentgateway listens
 inside its container only.
 
-The preview stores no requests: it has no database, so the analytics request answers with
-an error, and there is no usage page or sign-in to an interface of agentgateway.
+There is no usage page and no sign-in to an interface of agentgateway; the analytics
+request reads the request log below.
+
+### Usage and personal data
+
+agentgateway keeps one row per model request in its own PostgreSQL (`agentgateway-db`,
+volume `agentgateway-postgresql`). A row holds metadata only: the time, duration and HTTP
+status, the module of the key and the key's id, the route, the model asked for and the one
+that answered (as the provider names it), token counts, the internal address of the caller,
+and, for a request that failed, the reason code of the gateway (`InvalidRequest`, ...). It
+holds no prompt, no answer, no tool arguments, no error message, no URL and no
+`User-Agent`, and of the request method only a method of HTTP. A trigger in the
+database (`src/ai/agentgateway/db/scrub.sql`) rewrites every row before it is stored, so
+this does not depend on the gateway's settings. `doctor model_usage` fails when the trigger
+is missing. The gateway's container log holds no request path, method, `Host`,
+`User-Agent` or error message either.
+
+**The person is a pseudonym.** A request that sends the `user` field (the chat does, with
+the account id) is logged under the HMAC-SHA-256 of that value with a key of the
+installation (`$PAPAIA_CONFIG_DIR/ai/model-guard/pseudonym-key`, made once by `render`).
+`model-guard` computes it; the value itself is not stored. A request without `user`, as
+every module's, names no person. The same pseudonym stands in the gateway's container log,
+which rotates at 5 x 10 MiB. Without the key no row can be matched to a person again: a
+backup carries it with the configuration.
+
+**Retention.** `agentgateway-db-maintenance` deletes rows older than
+`PAPAIA_MODEL_USAGE_RETENTION_DAYS` (default 90, 1 to 3650) once an hour while the profile
+is on. While it is off the database stays on its volume and nothing is deleted from it;
+`doctor model_usage` warns about that.
+
+**Access and erasure.** `papaia-ctl person export` adds the rows of the person with every
+column, and `person erase` deletes them, computing the pseudonyms of her `sub`, chat account
+ids and mail address ([person-requests.md](person-requests.md#the-core-services)). While the
+profile is off but the log exists, both name it as not covered. While `librechat` is off the
+chat account ids are not known, and both name the rows under them as not covered.
+
+**Ledger of erasures.** Each erasure keeps the pseudonyms it worked on, with its time, in
+`$PAPAIA_CONFIG_DIR/state/model-usage/erased.json` (folder 0700, file 0600; no id in clear).
+`agentgateway-db-maintenance` mounts that folder read only and, when the stack starts and
+once an hour after that, deletes the rows under such a pseudonym that were completed up to
+the erasure. That covers rows a restore brings back, a deletion that failed or could not run,
+and an erasure made while the profile was off (with `litellm` on): the rows go once the
+profile is on. Rows completed after the erasure stay. A later erasure drops entries older
+than the retention. `restore` leaves `state/` as it is.
+
+Its limit: the ledger is on the host and in no backup. After the loss of the host, erasures
+made after the restore point are applied by the start gate alone ([replay.md](replay.md)),
+and rows under a chat account id that the restored chat database no longer holds stay until
+the retention deletes them.
+
+**Restore.** The database volume and the configuration go back together. Erasures recorded
+after the restore point are applied again by the start gate
+([replay.md](replay.md)); a restore of the request log without Keycloak's database, or
+without the chat's while `librechat` is on, is refused while such an erasure exists, as for
+the chat data ([lifecycle.md](lifecycle.md)).
+The request log is restored only by a release whose `papaia-replay` can apply those
+erasures to it; [replay.md](replay.md#request-log-of-agentgateway) says what other releases
+refuse.
+
+**Operation.** When the database does not answer, model calls go on and their rows are
+lost; the analytics request answers with an error. agentgateway needs the database to
+start: while it is down, a gateway that is restarted exits and is started again until the
+database answers.
+
+Checking it: send a request with a unique marker in the prompt and in tool arguments
+through a module key, then search a dump of the database (`pg_dump` in `agentgateway-db`)
+and `docker logs` of `agentgateway`, `model-guard` and `agentgateway-db` for the marker;
+there is no hit.
 
 ## No stored contents
 

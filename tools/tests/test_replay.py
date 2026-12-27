@@ -34,7 +34,7 @@ import live_names
 import pytest
 import yaml
 
-from lib import pki, replay_access
+from lib import host_restore, pki, replay_access
 from tests.test_lifecycle import lc
 
 REPO = Path(__file__).resolve().parents[2]
@@ -110,6 +110,14 @@ def test_the_service_has_three_networks_no_port_no_identity_key_and_is_hardened(
     assert all(m["read_only"] is True for m in service["volumes"])
     assert not any("erasure-hmac" in s or "service-accounts" in s for s in sources)
     assert "env_file" not in service
+
+
+def test_the_shipped_replay_is_told_about_the_request_log():
+    """`restore` refuses the request log unless the service gets `--usage-db`
+    (lib/host_restore.py)."""
+    service = _yaml("src/infra/replay/docker-compose.yml")["services"]["papaia-replay"]
+    assert "--usage-db=agentgateway-db:5432" in service["command"]
+    assert host_restore.replay_knows_request_log(REPO)
 
 
 def test_lifecycle_reaches_replay_but_no_database_of_chat_or_gateway():

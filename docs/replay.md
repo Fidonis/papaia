@@ -24,7 +24,7 @@ kind, duplicate keys and more than 1024 bytes are refused with `400`:
 | `key_revoke` | `key_id` (the id the gateway stores, never the key) | that gateway key |
 
 The answer is `{"counts": {name: number}}`, for example `chat_conversations`,
-`chat_messages`, `chat_accounts`, `gateway_end_users`, `gateway_keys`. It holds no content
+`chat_messages`, `chat_accounts`, `gateway_end_users`, `gateway_keys`, `usage_rows`. It holds no content
 and no account data. A backend that fails gives `502` with `{"error": "backend_failed"}`;
 `papaia-lifecycle` keeps that part of the gate closed and repeats the job
 (`CORE-STARTGATE-REPLAY-FAILED`). Every job can be repeated: a second run finds nothing
@@ -76,6 +76,34 @@ it is sent:
 The gateway is called before the chat account is deleted, so the chat account id is still
 known.
 
+## Request log of agentgateway
+
+With the profile `agentgateway`, `erase_subject` also deletes the rows of the request log
+under a pseudonym of the `sub` or of one of the person's chat account ids
+([model gateway](model-gateway.md#usage-and-personal-data)), before the chat account is
+deleted. The database is reached on `papaia-replay-usage-net` (internal, `agentgateway-db`
+and `papaia-replay` alone) with the role `papaia_replay`, which may read and delete rows of
+that table and nothing else. The service signs in with SCRAM-SHA-256 through its own
+minimal client of the database's protocol.
+
+`key_revoke` deletes nothing here: agentgateway reads its keys from the rendered files,
+and a revoked key is not in them.
+
+`restore` puts the request log back only when the checkout's `papaia-replay` can apply the
+erasure journal to it, which the checkout states by passing `--usage-db` to the service.
+Without that option `restore` refuses a whole restore of a point that holds the request log,
+and one with `--only` that names it while the profiles `lifecycle` and `agentgateway` are
+on, whatever the journals record, so that erased rows cannot come back unnoticed; `--only`
+with the other databases still works. The option is added together with an image that knows it; an older
+image refuses it and does not start.
+
+`papaia-replay` knows the `sub` of an entry and the chat account ids it finds in the chat
+database. `papaia-ctl` therefore also keeps the pseudonyms of each person erasure in
+`$PAPAIA_CONFIG_DIR/state/model-usage/erased.json`, which `agentgateway-db-maintenance`
+applies to rows completed up to the erasure, when the stack starts and once an hour
+([model gateway](model-gateway.md#usage-and-personal-data)). The ledger survives a restore on
+the same host and not the loss of the host: it is in no backup.
+
 ## Its logins
 
 `render` (every `setup` and `start`) keeps `$PAPAIA_CONFIG_DIR/security/replay/` (mode
@@ -86,9 +114,11 @@ its profile is on:
 |---|---|---|
 | `chat-password` | `lifecycle`, `librechat` | the password of `papaia-replay-chat`, made once |
 | `gateway-key` | `lifecycle`, `litellm` | `LITELLM_MASTER_KEY` of `ai/litellm/.env` (see residual risk) |
+| `usage-key` | `lifecycle`, `agentgateway` | the key of the pseudonyms of the request log |
+| `usage-db-password` | `lifecycle`, `agentgateway` | the password of the role `papaia_replay` |
 
 Without a file the service has nothing of that backend to delete and answers without its
-counts. Without the profile `lifecycle` both files are removed.
+counts. Without the profile `lifecycle` all of them are removed.
 
 ## Audit
 
@@ -103,7 +133,8 @@ row per job (`lifecycle.startgate_replay`). `papaia-ctl replay-chat-sync` writes
 ## Distributed installations
 
 `papaia-replay` belongs to the profile `lifecycle` and runs with `papaia-lifecycle` on
-Keycloak's node. Its three networks are networks of that node. It reaches the chat
+Keycloak's node. Its three networks are networks of that node (agentgateway, and with it
+the fourth, is not available there). It reaches the chat
 database and the model gateway only when they run there too. Otherwise its jobs fail,
 and the start gate keeps chat and gateway closed after a restored snapshot
 (`CORE-STARTGATE-REPLAY-FAILED`). Placing them on other nodes needs a route between

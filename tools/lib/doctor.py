@@ -89,6 +89,7 @@ from . import (
     localai_native,
     me_area,
     model_gateway,
+    model_usage,
     module_health,
     overlay_drift,
     pki,
@@ -4717,6 +4718,89 @@ _ENDPOINT_PROBLEMS = {
 }
 
 
+_USAGE_SHAPE_SQL = """SELECT json_build_object(
+  'table', to_regclass('public.request_logs') IS NOT NULL,
+  'columns', (SELECT coalesce(json_agg(column_name), '[]'::json) FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'request_logs'),
+  'scrub', EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'papaia_scrub'
+                    AND tgenabled <> 'D' AND tgrelid = to_regclass('public.request_logs')),
+  'attach', EXISTS (SELECT 1 FROM pg_event_trigger
+                     WHERE evtname = 'papaia_scrub_attach' AND evtenabled <> 'D'))"""
+_USAGE_AGE_SQL = """SELECT json_build_object('rows', count(*), 'oldest_days',
+  coalesce(floor(extract(epoch FROM now() - min(completed_at)) / 86400), 0),
+  'payloads', (SELECT count(*) FROM public.request_log_payloads))
+  FROM public.request_logs"""
+USAGE_TIMEOUT_SECONDS = 30.0
+
+
+def _usage_query(ctx: Context, container: str, sql: str) -> dict[str, Any] | None:
+    done = ctx.run([*model_usage.psql_command(container), "-v", "ON_ERROR_STOP=1", "-c", sql],
+                   USAGE_TIMEOUT_SECONDS)
+    try:
+        answer = json.loads(done.stdout) if done.returncode == 0 else None
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) else None
+
+
+def check_model_usage(ctx: Context) -> CheckResult:
+    """The request log of agentgateway (`doctor model_usage`, docs/model-gateway.md, "Usage
+    and personal data"). `fail` when its database does not run, the trigger that keeps it
+    to metadata is missing, it holds a payload, a column an export reads is gone, or the key
+    of the pseudonyms or the retention setting cannot be used; `warn` for rows older than
+    the retention, and while the profile is off but the database's volume is still there."""
+    name = "model_usage"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if model_usage.PROFILE not in common.cluster_profiles(ctx.env):
+        off = CheckResult(name, SKIP, "the agentgateway profile is off")
+        # The key stays when the profile goes: without it there never was a request log.
+        if not (ctx.files_dir / model_usage.PSEUDONYM_KEY_FILE).is_file():
+            return off
+        volume = f"{status.compose_project(ctx.config_dir)}_{model_usage.VOLUME}"
+        if ctx.run(["docker", "volume", "inspect", volume], USAGE_TIMEOUT_SECONDS).returncode:
+            return off
+        return CheckResult(name, WARN, "the profile agentgateway is off and its request log "
+                           f"is still on the volume {volume}: nothing deletes old rows, and "
+                           "an erasure does not reach them")
+    try:
+        days = model_usage.retention_days(ctx.env)
+        model_usage.read_key(ctx.files_dir)
+    except model_usage.ModelUsageError as exc:
+        return CheckResult(name, FAIL, str(exc))
+    found = _core_container(ctx, model_usage.DB_SERVICE)
+    if found is None or found[0] is None or found[1] != "running":
+        return CheckResult(name, FAIL, f"{model_usage.DB_SERVICE} does not run")
+    shape = _usage_query(ctx, found[0], _USAGE_SHAPE_SQL)
+    if shape is None:
+        return CheckResult(name, FAIL, "the database of agentgateway does not answer")
+    if not shape.get("attach"):
+        return CheckResult(name, FAIL, "the event trigger that keeps the request log to "
+                           "metadata is missing (agentgateway-db-maintenance sets it)")
+    if not shape.get("table"):
+        return CheckResult(name, WARN, "agentgateway has not made its request log yet")
+    missing = sorted(set(model_usage.COLUMNS) - set(shape.get("columns") or []))
+    if missing:
+        return CheckResult(name, FAIL, "the request log misses columns an export or erasure "
+                           f"needs: {', '.join(missing)}")
+    if not shape.get("scrub"):
+        return CheckResult(name, FAIL, "the trigger that keeps the request log to metadata is "
+                           "missing (agentgateway-db-maintenance sets it)")
+    age = _usage_query(ctx, found[0], _USAGE_AGE_SQL)
+    if age is None:
+        return CheckResult(name, FAIL, "the request log cannot be read")
+    details = {"rows": age.get("rows"), "oldest_days": age.get("oldest_days"),
+               "retention_days": days}
+    if age.get("payloads"):
+        return CheckResult(name, FAIL, "the request log holds content of requests; it must "
+                           "hold metadata only", details)
+    if int(age.get("oldest_days") or 0) > days + 1:
+        return CheckResult(name, WARN, f"the request log holds rows older than {days} days: "
+                           "is agentgateway-db-maintenance running?", details)
+    return CheckResult(name, PASS, f"{age.get('rows')} row(s), metadata only, kept "
+                       f"{days} days", details)
+
+
 def check_model_endpoints(ctx: Context) -> CheckResult:
     """The declared inference hosts that a model route uses answer LiteLLM over TLS, or
     over plain http for a host declared so (`doctor model_endpoints`,
@@ -5904,6 +5988,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("model_gateway_content", check_model_gateway_content),
     ("model_gateway_classes", check_model_gateway_classes),
     ("model_endpoints", check_model_endpoints),
+    ("model_usage", check_model_usage),
     ("modules", check_modules),
     ("revocations_age", check_revocations_age),
     ("image_signatures", check_image_signatures),

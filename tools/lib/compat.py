@@ -382,6 +382,8 @@ NEVER_ATTACHABLE = frozenset(
         # agentgateway and what serves it (docs/model-gateway.md): no add-on attaches to
         # them.
         "agentgateway",
+        "agentgateway-db",
+        "agentgateway-db-maintenance",
         "model-guard",
         "model-gateway-prometheus",
         "papaia-memory-gateway",

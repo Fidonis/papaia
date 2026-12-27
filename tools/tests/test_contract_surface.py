@@ -349,6 +349,8 @@ ATTACHABLE_SERVICES = {
     # agentgateway and what serves it (docs/model-gateway.md): no add-on attaches them
     # (compat.NEVER_ATTACHABLE).
     "agentgateway": ["agentgateway"],
+    "agentgateway-db": ["agentgateway"],
+    "agentgateway-db-maintenance": ["agentgateway"],
     "model-gateway-prometheus": ["agentgateway"],
     "model-guard": ["agentgateway"],
     # Switched on by the generated override of agentgateway while the memory is on.

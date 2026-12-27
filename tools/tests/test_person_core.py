@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import doctor, lifecycle_account, model_gateway, person, person_core
+from lib import doctor, lifecycle_account, model_gateway, model_usage, person, person_core
 from lib import person_request as pr
 from lib import realm_sync as rs
 from tests import test_person as tp
@@ -287,6 +287,51 @@ def test_the_erasure_proof_and_the_reconciliation_do_not_claim_the_usage_rows(in
     for module, entry in LOGS:
         assert f"not checked   {module} ({entry})" in text
     assert "nothing of the person left in the core services" not in text
+
+
+def _profiles(install, profiles: str) -> None:
+    env = install["config"] / ".env"
+    env.write_text(env.read_text().replace(PROFILES, profiles))
+    key = install["config"] / model_usage.PSEUDONYM_KEY_FILE
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("0" * 64 + "\n")
+
+
+class UsageCore(FakeCore):
+    """A gateway with the request log of agentgateway, which holds no row of the person."""
+
+    def call(self, service: str, operation: str, request: dict) -> dict:
+        doc = super().call(service, operation, request)
+        if service == person_core.GATEWAY and operation != "export":
+            doc["counts"]["gateway_usage_rows"] = 0
+        return doc
+
+
+@pytest.mark.parametrize("chat", ["librechat,", ""])
+def test_without_the_chat_a_count_of_nothing_does_not_claim_the_request_log(install, desk, chat):
+    _profiles(install, f"{chat}litellm,agentgateway,keycloak,lifecycle,audit")
+    report, _ = _run(install, desk, "erase", UsageCore())
+    rows = {(r.module, r.entry) for r in report.rows if not r.included}
+    proof = {(p["module"], p["category"]): p for p in report.proof}
+    gap = ("model-gateway", "usage_rows_of_chat_ids")
+    assert proof[("model-gateway", "gateway_usage_rows")]["deleted"] == 0
+    assert (("core:model-gateway", "agentgateway-chat-ids") in rows) is (not chat)
+    assert (gap in proof) is (not chat)
+    if not chat:
+        assert proof[gap]["state"] == "not_erased"
+        assert "chat account ids" in proof[gap]["reason"]
+        assert "not erased    model-gateway/usage_rows_of_chat_ids: " in person.render(report)
+
+
+@pytest.mark.parametrize("litellm,erase", [("litellm,", "the erasure notes the pseudonyms"),
+                                           ("", "nothing is noted")])
+def test_the_request_log_of_a_profile_that_is_off_is_named(install, litellm, erase):
+    _profiles(install, f"librechat,{litellm}keycloak,lifecycle,audit")
+    _, core = person.collect(install["config"], REPO)
+    [(_, _, export_reason, erase_reason, path)] = [
+        row for row in core if row[1] == "agentgateway"]
+    assert path is None and erase in erase_reason
+    assert "notes" not in export_reason
 
 
 # ─────────────────────────────────────────────────────────────────────────

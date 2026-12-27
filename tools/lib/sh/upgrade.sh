@@ -1440,7 +1440,7 @@ cmd_rollback() {
     fi
     if ! printf '%s\n' "$key_text" | py_cli restore-resolve --restore-point="$point" --identity=- \
             >/dev/null; then
-        error "The key does not open restore point $point; nothing was changed."
+        error "Restore point $point cannot be restored with this key and checkout (reason above); nothing was changed."
         exit 2
     fi
 

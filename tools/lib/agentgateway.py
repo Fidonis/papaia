@@ -10,13 +10,17 @@ Written below the configuration directory:
 
     ai/agentgateway/config/config.yaml   the gateway: key hashes, models, policies
     ai/model-guard/model-keys.json       who a key belongs to (papaia.model-keys/1)
+    ai/model-guard/pseudonym-key         under it a person stands in the request log
     infra/memory/gateway/                failover.json, model-context.json, again-*-key
-    overrides/docker-compose.agentgateway.override.yml
-                                         the gateway's variables and, with the memory, the
-                                         processor
+    overrides/agentgateway.compose.yml   the gateway's variables, papaia-replay's network
+                                         and, with the memory, the processor
 
 No provider key and no module key is written into the configuration: a provider key is a
-variable of the gateway's container, a module key appears as its SHA-256.
+variable of the gateway's container, a module key appears as its SHA-256. The override is
+loaded by its name (lib/sh/lifecycle.sh), not with the `docker-compose.*.override.yml` files,
+so that a checkout of a release without agentgateway leaves it alone.
+
+The request log in agentgateway's database holds metadata only (lib/model_usage.py).
 """
 
 from __future__ import annotations
@@ -38,6 +42,8 @@ from . import (
     memory_profile,
     model_gateway,
     model_routes,
+    model_usage,
+    replay_access,
     topology,
 )
 
@@ -53,13 +59,17 @@ METRICS_KEY_FILE = SECRETS_DIR / "metrics-key"
 # each gets holds what it can use. LibreChat does not use them yet.
 CHAT_KEY_FILE = SECRETS_DIR / "chat-key"
 CHAT_SPEECH_KEY_FILE = SECRETS_DIR / "chat-speech-key"
+# The passwords of the gateway's database: of its owner and of papaia-replay's role.
+DB_PASSWORD_FILE = SECRETS_DIR / "db-password"
 # The copy of the metrics key Prometheus reads, alone in the folder it mounts.
 METRICS_DIR = BASE_DIR / "metrics"
 METRICS_KEY_COPY = METRICS_DIR / "key"
 GUARD_DIR = Path("ai/model-guard")
 KEYS_FILE = GUARD_DIR / "model-keys.json"
 KEYS_FORMAT = "papaia.model-keys/1"
-OVERRIDE = Path("overrides/docker-compose.agentgateway.override.yml")
+OVERRIDE = Path("overrides/agentgateway.compose.yml")
+# The name of the override before it was loaded by name.
+FORMER_OVERRIDE = Path("overrides/docker-compose.agentgateway.override.yml")
 FAILOVER_FILE = memory_profile.GATEWAY_DIR / "failover.json"
 FAILOVER_FORMAT = "papaia.model-failover/1"
 CONTEXT_FILE = memory_profile.GATEWAY_DIR / "model-context.json"
@@ -71,6 +81,17 @@ WORK_MODULE = "papaia-work"
 HASH_LABEL = "org.papaia.config-hash"
 PROCESSOR = "papaia-memory-gateway"
 PROCESSOR_NETWORK = "papaia-memory-processor-net"
+REPLAY_NETWORK = "papaia-replay-usage-net"
+# The request log. The variable comes from the generated override.
+DATABASE_URL = (f"postgres://{model_usage.DB_USER}:$AGW_DB_PASSWORD@{model_usage.DB_SERVICE}"
+                f":5432/{model_usage.DB_NAME}")
+# agent_llm writes a warning with the whole answer of a model it cannot read.
+LOG_LEVEL = "info,agent_llm=off"
+# Fields of the access log that hold what the client wrote: the message of an error quotes
+# values of the body; path, method, Host and User-Agent are the client's own. They leave the
+# log of the container, and none of them is added under another name. The access log
+# settings do not reach the database: db/scrub.sql sees to that.
+UNLOGGED_FIELDS = ("error", "http.path", "http.method", "http.host", "user_agent.name")
 
 # The headers of the memory of a person: they call the processor and never reach a provider.
 MEMORY_HEADERS = (
@@ -94,6 +115,7 @@ REMOVED_HEADERS = (
     "x-papaia-data-class",
     "x-papaia-correlation-id",
     "x-papaia-key-id",
+    "x-papaia-person",
     "papaia_key_id",
     "cookie",
     "x-api-key",
@@ -123,6 +145,8 @@ MANAGER_ROUTES = (
     ("POST", "/api/logs/analytics/summary"),
 )
 KEY_ID_EXPRESSION = "sha256.encode(apiKey.key.unredacted())"
+PERSON_EXPRESSION = ('"x-papaia-person" in response.headers ? '
+                     'response.headers["x-papaia-person"] : null')
 # Providers of LiteLLM whose endpoint under `api_base` takes the same requests as
 # agentgateway sends: the local ones without Ollama, whose API is its own.
 TRANSLATED_PROVIDERS = hosted_model.LOCAL_PROVIDERS - {"ollama", "ollama_chat"}
@@ -393,7 +417,11 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
             ],
             "includeRequestBody": {"maxRequestBytes": 33554432},
             "policies": {"http": {"requestTimeout": "10s"}},
-            "protocol": {"http": {"addRequestHeaders": {"x-papaia-key-id": KEY_ID_EXPRESSION}}},
+            "protocol": {"http": {
+                "addRequestHeaders": {"x-papaia-key-id": KEY_ID_EXPRESSION},
+                # The pseudonym model-guard answers with, for the request log.
+                "metadata": {"person": PERSON_EXPRESSION},
+            }},
         },
         "transformations": {"request": {
             "replace": f"request.headers.filterKeys(k, k in {json.dumps(list(FORWARDED_HEADERS))})",
@@ -419,7 +447,14 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
             "session": {"key": "$SESSION_KEY"},
             "adminAddr": "localhost:15000",
             "statsAddr": "127.0.0.1:15020",
+            "logging": {"level": LOG_LEVEL, "database": {"url": DATABASE_URL}},
+            "standardAttributes": {"user": "extauthz.person"},
         },
+        "frontendPolicies": {"accessLog": {
+            "remove": list(UNLOGGED_FIELDS),
+            # Never `full`: no prompt, completion or tool call is stored.
+            "database": {"llm": "metadata"},
+        }},
         "gateways": {
             "models": {"port": 4000, "transformations": {"request": {"set": {
                 ":path": f'request.path in {versioned} ? "/v1" + request.path : request.path',
@@ -500,11 +535,13 @@ def _remove_memory_files(config_dir: Path) -> None:
 
 
 def remove(config_dir: Path) -> None:
-    """What the gateway reads goes with the profile; its secrets stay for its return."""
+    """What the gateway reads goes with the profile; its secrets and the key of the
+    pseudonyms stay for its return, as its database does."""
     config_dir = Path(config_dir)
-    for rel in (CONFIG_FILE, KEYS_FILE, OVERRIDE, METRICS_KEY_COPY):
+    for rel in (CONFIG_FILE, KEYS_FILE, OVERRIDE, FORMER_OVERRIDE, METRICS_KEY_COPY):
         (config_dir / rel).unlink(missing_ok=True)
     _remove_memory_files(config_dir)
+    replay_access.render_usage(config_dir)
 
 
 def _literal(value: str) -> str:
@@ -512,7 +549,8 @@ def _literal(value: str) -> str:
     return value.replace("$", "$$")
 
 
-def _override(config_dir: Path, variables: Mapping[str, str], memory: bool) -> str:
+def _override(config_dir: Path, variables: Mapping[str, str], memory: bool,
+              replay: bool) -> str:
     try:
         routes = (config_dir / model_routes.ROUTES_FILE).read_bytes()
     except OSError:
@@ -529,6 +567,8 @@ def _override(config_dir: Path, variables: Mapping[str, str], memory: bool) -> s
     if memory:
         services[PROCESSOR] = {"profiles": [memory_profile.PROFILE], "labels": label}
         services["papaia-memory"] = {"networks": [PROCESSOR_NETWORK]}
+    if replay:
+        services["papaia-replay"] = {"networks": [REPLAY_NETWORK]}
     return common.generated_override_text({"services": services})
 
 
@@ -547,6 +587,8 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         raise AgentGatewayError("the profile agentgateway needs the profile litellm")
     memory = memory_profile.PROFILE in profiles
     try:
+        # Before anything is written: the job that deletes old rows would not start.
+        model_usage.retention_days(common.parse_env_file(config_dir / ".env"))
         config = model_routes.load_rendered(config_dir)
         env = common.parse_env_file(config_dir / ".env")
         stack = hosted_model.rendered_stack_names(config_dir, repo_root)
@@ -558,7 +600,8 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         names = {m["name"] for m in models}
         chat = chat_models(config, models)
         keys, again = _keys(config_dir, repo_root, names, chat, memory)
-    except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError) as exc:
+    except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError,
+            model_usage.ModelUsageError) as exc:
         raise AgentGatewayError(str(exc)) from None
 
     for rel, mode in ((BASE_DIR, 0o700), (CONFIG_DIR, 0o755), (METRICS_DIR, 0o755),
@@ -567,6 +610,10 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
     session = _secret(config_dir, SESSION_KEY_FILE, lambda: secrets.token_hex(32))
     manager = _secret(config_dir, MANAGER_KEY_FILE, lambda: "sk-" + secrets.token_hex(32))
     metrics = _secret(config_dir, METRICS_KEY_FILE, lambda: "sk-" + secrets.token_hex(32))
+    database = _secret(config_dir, DB_PASSWORD_FILE, lambda: secrets.token_hex(32))
+    _secret(config_dir, model_usage.REPLAY_PASSWORD_FILE, lambda: secrets.token_hex(32))
+    _secret(config_dir, model_usage.PSEUDONYM_KEY_FILE, lambda: secrets.token_hex(32))
+    replay_access.render_usage(config_dir)
     common.write_if_changed(config_dir / METRICS_KEY_COPY, metrics, mode=0o644)
     for label, rel, allowed in (("chat", CHAT_KEY_FILE, chat),
                                 ("chat-speech", CHAT_SPEECH_KEY_FILE,
@@ -602,9 +649,12 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
     # 0600: it carries the provider keys and the session key.
     common.write_if_changed(
         config_dir / OVERRIDE,
-        _override(config_dir, {**variables, "SESSION_KEY": session}, memory),
+        _override(config_dir,
+                  {**variables, "SESSION_KEY": session, "AGW_DB_PASSWORD": database},
+                  memory, "lifecycle" in profiles),
         mode=0o600,
     )
+    (config_dir / FORMER_OVERRIDE).unlink(missing_ok=True)
     return warnings
 
 

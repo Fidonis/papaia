@@ -1,0 +1,441 @@
+"""The request log of agentgateway as it runs: the services of its compose file with the
+pinned images, a real `render` and a stand-in for the model engine.
+
+Needs Docker; skipped without it. It proves that neither the database nor a log holds what a
+request or an answer said, that export and erasure act on real rows, that the retention
+deletes, and that papaia-replay's client signs in and deletes.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import shutil
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import live_names
+import pytest
+import yaml
+from install_helpers import Installation, run_cli
+from test_agentgateway import FLAGS, WORK_KEY, _give_keys, _profiles
+
+from lib import agentgateway, common, model_usage, person_core
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("docker") is None
+    or subprocess.run(["docker", "info"], capture_output=True).returncode != 0,
+    reason="Docker is not available",
+)
+
+PROJECT = live_names.project("model-usage", "PAPAIA_MODEL_USAGE_TEST_PROJECT")
+# Every name Compose could take from an env file, so that nothing lands in a stack that
+# runs on the same host.
+NAMES = {"COMPOSE_PROJECT_NAME": PROJECT, "DOCKER_NETWORK": f"{PROJECT}-net",
+         "PAPAIA_PROJECT": PROJECT}
+SUBNET = live_names.subnet("PAPAIA_MODEL_USAGE_TEST_SUBNET")
+SERVICES = ("agentgateway", "agentgateway-db", "agentgateway-db-maintenance", "model-guard",
+            "localai")
+# The values of the `user` field: chat account ids.
+ANNA, BEN = "507f1f77bcf86cd799439011", "66b2a1e4c3f09d0012345678"
+MARK = "XK7Q"
+PY = ("python:3.12.16-alpine3.24"
+      "@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89")
+
+# Every text it sends or answers with carries the mark, none of which may be stored or
+# logged.
+_UPSTREAM = r'''
+import http.server, json
+MARK = "XK7Q"
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, status, raw):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers(); self.wfile.write(raw)
+    def do_POST(self):
+        text = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if "please-fail" in text:
+            return self.send(500, json.dumps(
+                {"error": {"message": MARK + "-UPSTREAMERROR"}}).encode())
+        if "please-junk" in text:
+            return self.send(200, (MARK + "-JUNK not json").encode())
+        if "please-mistype" in text:
+            return self.send(200, json.dumps({"choices": MARK + "-WRONGTYPE"}).encode())
+        call = {"id": "c1", "type": "function", "function": {
+            "name": "look", "arguments": json.dumps({"q": MARK + "-ANSWERARG"})}}
+        self.send(200, json.dumps({
+            "id": "x", "object": "chat.completion", "created": 1,
+            # The name of the model that answered is metadata and is kept.
+            "model": "stand-in-answer",
+            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+                "role": "assistant", "content": MARK + "-ANSWER", "tool_calls": [call]}}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12},
+        }).encode())
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+'''
+
+
+def _docker(*args: str, stdin: str | None = None, check: bool = True) -> str:
+    env = {k: v for k, v in os.environ.items() if k != "COMPOSE_PROFILES"} | NAMES
+    done = subprocess.run(["docker", *args], input=stdin, capture_output=True, text=True,
+                          timeout=600, env=env)
+    if check and done.returncode:
+        raise AssertionError(f"docker {' '.join(args[:4])}: {done.stderr[-2000:]}")
+    return done.stdout + (done.stderr if args[0] == "logs" else "")
+
+
+class Stack:
+    def __init__(self, inst: Installation, folder: Path):
+        self.inst = inst
+        (folder / "upstream.py").write_text(_UPSTREAM, encoding="utf-8")
+        override = {
+            "services": {
+                "agentgateway": {"ports": ["127.0.0.1::4000", "127.0.0.1::15001"]},
+                "localai": {
+                    "image": PY, "command": ["python", "/srv/upstream.py"],
+                    "volumes": [f"{folder / 'upstream.py'}:/srv/upstream.py:ro"],
+                    "networks": ["papaia-net"],
+                },
+            },
+            "networks": {
+                "papaia-net": {"ipam": {"config": [{"subnet": str(SUBNET)}]}},
+                "papaia-audit-ingest-net": {"internal": True},
+            },
+        }
+        (folder / "test.yml").write_text(yaml.safe_dump(override), encoding="utf-8")
+        (folder / "test.env").write_text(
+            f"PAPAIA_CONFIG_DIR={inst.config}\nUID={os.getuid()}\nGID={os.getgid()}\n"
+            + "".join(f"{key}={value}\n" for key, value in NAMES.items()),
+            encoding="utf-8")
+        self.compose = [
+            "compose", "-p", PROJECT,
+            "-f", str(inst.repo / "src" / "ai" / "agentgateway" / "docker-compose.yml"),
+            "-f", str(inst.config / agentgateway.OVERRIDE),
+            "-f", str(folder / "test.yml"),
+            "--env-file", str(folder / "test.env"), "--profile", "agentgateway",
+        ]
+
+    def check_isolated(self) -> None:
+        """Before anything starts: every name Compose resolves belongs to this run alone."""
+        resolved = json.loads(_docker(*self.compose, "config", "--format", "json"))
+        assert resolved["name"] == PROJECT, resolved["name"]
+        named = [body.get("name", "") for kind in ("networks", "volumes")
+                 for body in (resolved.get(kind) or {}).values()]
+        assert named and all(name.startswith(PROJECT) for name in named), named
+        fixed = [name for name, body in resolved["services"].items() if "container_name" in body]
+        assert not fixed, fixed
+        taken = [*_docker("ps", "-a", "--format", "{{.Names}}").split(),
+                 *_docker("network", "ls", "--format", "{{.Name}}").split(),
+                 *_docker("volume", "ls", "-q").split()]
+        assert not [name for name in taken if name.startswith(PROJECT)], taken
+
+    def up(self) -> None:
+        _docker(*self.compose, "up", "-d", *SERVICES)
+
+    def down(self) -> None:
+        _docker(*self.compose, "down", "-v", "--remove-orphans", check=False)
+
+    def container(self, service: str) -> str:
+        return f"{PROJECT}-{service}-1"
+
+    def port(self, inner: int) -> int:
+        return int(_docker(*self.compose, "port", "agentgateway", str(inner)).rsplit(":", 1)[1])
+
+    def psql(self, sql: str) -> str:
+        return _docker(*model_usage.psql_command(self.container("agentgateway-db"))[1:],
+                       "-v", "ON_ERROR_STOP=1", stdin=sql).strip()
+
+    def rows(self) -> int:
+        if self.psql("SELECT to_regclass('public.request_logs') IS NOT NULL;") != "t":
+            return 0
+        return int(self.psql("SELECT count(*) FROM public.request_logs;"))
+
+    def wait_rows(self, expected: int) -> None:
+        for _ in range(120):
+            if self.rows() >= expected:
+                return
+            time.sleep(0.5)
+        raise AssertionError(f"{self.rows()} of {expected} rows")
+
+    def call(self, body: object, *, key: str = WORK_KEY, path: str = "/v1/chat/completions",
+             headers: dict | None = None, port: int = 4000,
+             method: str = "POST") -> tuple[int, bytes]:
+        for attempt in range(60):
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", self.port(port), timeout=30)
+                conn.request(method, path, json.dumps(body), {
+                    "Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                    # The workplace's key may send this class to the chat alias.
+                    "x-papaia-data-class": "public", **(headers or {})})
+                answer = conn.getresponse()
+                return answer.status, answer.read()
+            except OSError:
+                if attempt == 59:
+                    raise
+                time.sleep(1)
+        raise AssertionError("unreachable")
+
+
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory) -> Stack:
+    folder = tmp_path_factory.mktemp("model-usage")
+    inst = Installation(folder, list(FLAGS))
+    inst.setup(*FLAGS)
+    env = common.parse_env_file(inst.config / ".env")
+    profiles = [p for p in env["COMPOSE_PROFILES"].split(",") if p != "lifecycle"]
+    common.write_env_file(inst.config / ".env", {
+        "COMPOSE_PROFILES": ",".join([*profiles, "agentgateway"]), **NAMES,
+    })
+    common.write_env_file(inst.repo / "src" / ".env", NAMES)
+    run_cli(inst.repo, inst.config, "render")
+    _give_keys(inst.config)
+    run_cli(inst.repo, inst.config, "render")
+    _profiles(inst.config)
+    running = Stack(inst, folder)
+    # Outside the `try`: `down -v` must not run for names that are not this run's own.
+    running.check_isolated()
+    try:
+        running.up()
+        yield running
+    finally:
+        running.down()
+
+
+def _model(stack: Stack) -> str:
+    """The chat alias of the workplace's key."""
+    config = yaml.safe_load((stack.inst.config / agentgateway.CONFIG_FILE).read_text("utf-8"))
+    keys = {k["metadata"]["name"]: k for k in config["llm"]["policies"]["apiKey"]["keys"]}
+    allowed = keys["papaia-work"]["allowedModels"]
+    assert "papaia-chat" in allowed, allowed
+    return "papaia-chat"
+
+
+def _chat(model: str, text: str, user: str | None = None, **more: object) -> dict:
+    body = {"model": model, "messages": [{"role": "user", "content": text}], **more}
+    if user is not None:
+        body["user"] = user
+    return body
+
+
+def _chat_key(stack: Stack) -> str:
+    return (stack.inst.config / agentgateway.CHAT_KEY_FILE).read_text("utf-8").strip()
+
+
+@pytest.fixture(scope="module")
+def traffic(stack: Stack) -> dict:
+    """Requests whose every text carries the mark, the good ones and the failing ones."""
+    model = _model(stack)
+    tool = {"type": "function", "function": {
+        "name": "look", "description": f"{MARK}-TOOLTEXT",
+        "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}}
+    history = [
+        {"role": "user", "content": f"{MARK}-PROMPT"},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "c0", "type": "function",
+            "function": {"name": "look", "arguments": json.dumps({"q": f"{MARK}-TOOLARG"})}}]},
+        {"role": "tool", "tool_call_id": "c0", "content": f"{MARK}-TOOLRESULT"},
+    ]
+    good = [
+        stack.call({"model": model, "messages": history, "tools": [tool], "user": ANNA}),
+        stack.call(_chat(model, f"{MARK}-PROMPT again", ANNA)),
+        stack.call(_chat(model, f"{MARK}-PROMPT of another", BEN),
+                   path=f"/v1/chat/completions?q={MARK}-QUERY",
+                   headers={"User-Agent": f"{MARK}-CLIENTNAME"}),
+        stack.call(_chat(model, f"{MARK}-PROMPT of nobody")),
+        stack.call(_chat(model, "x", ANNA), headers={"Host": f"{MARK}-HOSTNAME"}),
+    ]
+    bad = [
+        stack.call({"model": model, "messages": f"{MARK}-BADMESSAGES", "user": ANNA}),
+        stack.call(_chat(model, "x", ANNA, temperature=f"{MARK}-BADTYPE")),
+        stack.call(_chat(f"{MARK}-UNKNOWNMODEL", "x", ANNA)),
+        # The chat's key is not judged by class: a name of the caller's own passes
+        # model-guard and is refused by the gateway itself, which makes a row of it.
+        stack.call(_chat(f"{MARK}-UNLISTEDMODEL", "x", ANNA), key=_chat_key(stack)),
+        stack.call(_chat(model, "x", ANNA), method=f"{MARK}-METHOD"),
+        stack.call(_chat(model, "x", ANNA), path=f"/v1/chat/completions/{MARK}-PATH"),
+        stack.call(_chat(model, "please-fail", ANNA)),
+        stack.call(_chat(model, "please-junk", ANNA)),
+        stack.call(_chat(model, "please-mistype", ANNA)),
+    ]
+    assert [status for status, _ in good] == [200] * len(good), good
+    assert all(status != 200 for status, _ in bad), bad
+    # Refused by the guard or before the gateway makes a row of them or not; the good ones do.
+    stack.wait_rows(len(good))
+    time.sleep(3)
+    return {"model": model}
+
+
+def test_neither_the_database_nor_a_log_holds_what_was_said(stack, traffic):
+    dump = _docker("exec", stack.container("agentgateway-db"), "pg_dump", "-U", "agentgateway",
+                   "-d", "agentgateway", "--data-only")
+    assert "request_logs" in dump
+    logs = "".join(_docker("logs", stack.container(s), check=False)
+                   for s in SERVICES if s != "localai")
+    # The audit row of a refused request names the model it asked for, as LiteLLM's do.
+    audit = (stack.inst.config / "audit" / "outbox" / "litellm.jsonl").read_text("utf-8")
+    audit = audit.replace(f"{MARK}-UNKNOWNMODEL", "a-model-nobody-serves")
+    for text, where in ((dump, "database"), (logs, "logs"), (audit, "audit")):
+        found = [line[max(0, line.find(word) - 150):line.find(word) + 150]
+                 for line in text.splitlines() for word in (MARK, ANNA, BEN) if word in line]
+        assert not found, (where, found[:5])
+
+
+def test_a_person_stands_in_it_as_a_pseudonym_and_a_request_without_user_as_nobody(
+        stack, traffic):
+    key = model_usage.read_key(stack.inst.config)
+    persons = set(stack.psql(
+        "SELECT coalesce(agentgateway_user, '-') FROM public.request_logs "
+        "WHERE http_status = 200;").splitlines())
+    assert persons == {model_usage.pseudonym(key, ANNA), model_usage.pseudonym(key, BEN), "-"}
+    assert stack.psql("SELECT DISTINCT agentgateway_group FROM public.request_logs "
+                      "WHERE http_status = 200;") == "module:papaia-work"
+
+
+def test_the_table_has_the_columns_and_the_trigger_the_code_relies_on(stack, traffic):
+    columns = set(stack.psql(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'request_logs' "
+        "AND table_schema = 'public';").splitlines())
+    assert set(model_usage.COLUMNS) <= columns
+    assert stack.psql("SELECT count(*) FROM pg_trigger WHERE tgname = 'papaia_scrub';") == "1"
+    assert stack.psql("SELECT count(*) FROM public.request_log_payloads;") == "0"
+    errors = set(stack.psql("SELECT error FROM public.request_logs "
+                            "WHERE error IS NOT NULL;").splitlines())
+    assert errors and all(e.isalpha() for e in errors), errors
+    # The request the gateway refused for its model is a row, without the name.
+    assert "Authorization" in errors, errors
+    assert stack.psql("SELECT count(*) FROM public.request_logs WHERE error = 'Authorization' "
+                      "AND attributes_json ? 'agw.ai.original_model';") == "0"
+
+
+def test_the_manager_reads_the_counts_and_no_single_request(stack, traffic):
+    key = (stack.inst.config / agentgateway.MANAGER_KEY_FILE).read_text("utf-8").strip()
+    status, raw = stack.call({}, key=key, path="/api/logs/analytics/summary", port=15001)
+    assert status == 200, raw
+    assert b"request" in raw.lower() and MARK.encode() not in raw
+    for path in ("/api/logs", "/api/logs/search", "/api/config"):
+        status, _ = stack.call({}, key=key, path=path, port=15001)
+        assert status in (403, 404), (path, status)
+
+
+def test_export_and_erasure_act_on_the_rows_of_one_person(stack, traffic):
+    core = person_core.DockerCore(stack.inst.config, stack.inst.repo)
+    anna = core._usage("export", {"ids": [ANNA]})["data"]["requests"]
+    ben = core._usage("export", {"ids": [BEN]})["data"]["requests"]
+    assert len(anna) >= 2 and len(ben) == 1, (anna, ben)
+    good = [r for r in anna if r["http_status"] == 200]
+    assert good[0]["agentgateway_group"] == "module:papaia-work"
+    assert good[0]["total_tokens"] == 12
+    assert good[0]["attributes_json"]["agw.ai.original_model"] == traffic["model"]
+    # Every column of a row, and in none of them a text of a request.
+    columns = set(stack.psql(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'request_logs' "
+        "AND table_schema = 'public';").splitlines())
+    assert all(set(row) == columns for row in anna), columns ^ set(anna[0])
+    assert MARK not in json.dumps([anna, ben])
+
+    assert core._usage("erase", {"ids": [ANNA]})["counts"] == {"gateway_usage_rows": len(anna)}
+    assert core._usage("check", {"ids": [ANNA]})["counts"] == {"gateway_usage_rows": 0}
+    assert core._usage("export", {"ids": [BEN]})["data"]["requests"] == ben
+    pseudonym = model_usage.pseudonym(model_usage.read_key(stack.inst.config), ANNA)
+    assert model_usage.noted(stack.inst.config, pseudonym) == [pseudonym]
+
+
+def test_papaia_replay_signs_in_and_deletes_the_rows_of_a_sub(stack, traffic):
+    sub = f"sub-{uuid.uuid4()}"
+    account = "5f1d7f3a9d3e2b0012ab34cd"
+    status, raw = stack.call(_chat(traffic["model"], "hello", account))
+    assert status == 200, raw
+    key = model_usage.read_key(stack.inst.config)
+    named = f"agentgateway_user = '{model_usage.pseudonym(key, account)}'"
+    for _ in range(60):
+        if stack.psql(f"SELECT count(*) FROM public.request_logs WHERE {named};") == "1":
+            break
+        time.sleep(0.5)
+    replay = stack.inst.repo / "src" / "infra" / "replay" / "replay.py"
+    program = ("import json, pathlib, replay\n"
+               "log = replay.UsageLog('agentgateway-db', 5432, pathlib.Path('/run/pw'), "
+               "pathlib.Path('/run/key'))\n"
+               f"print(json.dumps(log.erase(['{sub}', '{account}'])))")
+    out = _docker(
+        "run", "--rm", "--network", f"{PROJECT}_papaia-replay-usage-net",
+        "--user", f"{os.getuid()}:{os.getgid()}", "-w", "/srv",
+        "-v", f"{replay}:/srv/replay.py:ro",
+        "-v", f"{stack.inst.config / model_usage.REPLAY_PASSWORD_FILE}:/run/pw:ro",
+        "-v", f"{stack.inst.config / model_usage.PSEUDONYM_KEY_FILE}:/run/key:ro",
+        PY, "python", "-c", program)
+    assert json.loads(out) == {"usage_rows": 1}
+    assert stack.psql(f"SELECT count(*) FROM public.request_logs WHERE {named};") == "0"
+
+
+def test_the_role_of_papaia_replay_may_read_and_delete_rows_and_nothing_else(stack, traffic):
+    rights = stack.psql(
+        "SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) FROM "
+        "information_schema.role_table_grants WHERE grantee = 'papaia_replay';")
+    assert rights == "DELETE,SELECT"
+    assert stack.psql("SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles "
+                      "WHERE rolname = 'papaia_replay';") == "f"
+
+
+def test_the_upkeep_deletes_rows_older_than_the_retention(stack, traffic):
+    # Also on a host where nobody was erased yet.
+    (stack.inst.config / model_usage.LEDGER_FILE).unlink()
+    before = stack.rows()
+    stack.psql("UPDATE public.request_logs SET completed_at = now() - interval '100 days' "
+               "WHERE id = (SELECT id FROM public.request_logs LIMIT 1);")
+    _docker("restart", stack.container("agentgateway-db-maintenance"))
+    for _ in range(60):
+        if stack.rows() == before - 1:
+            break
+        time.sleep(1)
+    assert stack.rows() == before - 1
+
+
+def test_the_upkeep_deletes_again_what_an_erasure_deleted(stack, traffic):
+    """A restore brings erased rows back. A row completed after the erasure stays."""
+    sub, account = f"sub-{uuid.uuid4()}", "6a2e8c4b1f0d9a3355cd77ee"
+    key = model_usage.read_key(stack.inst.config)
+    named = f"agentgateway_user = '{model_usage.pseudonym(key, account)}'"
+    count = f"SELECT count(*) FROM public.request_logs WHERE {named};"
+    for _ in range(2):
+        assert stack.call(_chat(traffic["model"], "hello", account))[0] == 200
+    for _ in range(60):
+        if stack.psql(count) == "2":
+            break
+        time.sleep(0.5)
+    others = stack.rows() - 2
+    stack.psql(f"CREATE TABLE backup AS SELECT * FROM public.request_logs WHERE {named};")
+    core = person_core.DockerCore(stack.inst.config, stack.inst.repo)
+    assert core._usage("erase", {"ids": [sub, account]})["counts"] == {"gateway_usage_rows": 2}
+
+    # The restore; one of the two rows stands for a request made after the erasure.
+    stack.psql("INSERT INTO public.request_logs SELECT * FROM backup;")
+    stack.psql("UPDATE public.request_logs SET completed_at = now() + interval '1 hour' "
+               "WHERE id = (SELECT id FROM backup LIMIT 1);")
+    stack.psql("DROP TABLE backup;")
+    assert stack.psql(count) == "2"
+    maintenance = stack.container("agentgateway-db-maintenance")
+    _docker("restart", maintenance)
+    for _ in range(60):
+        if stack.psql(count) == "1":
+            break
+        time.sleep(1)
+    assert stack.psql(count) == "1"
+    assert stack.psql(f"SELECT completed_at > now() FROM public.request_logs WHERE {named};") == "t"
+    assert stack.rows() == others + 1
+
+    # A ledger that cannot be read is an error in the log of the upkeep, not a silent run.
+    ledger = stack.inst.config / model_usage.LEDGER_FILE
+    text = ledger.read_bytes()
+    ledger.write_bytes(b"{")
+    _docker("restart", maintenance)
+    for _ in range(30):
+        if "invalid input syntax for type json" in _docker("logs", maintenance):
+            break
+        time.sleep(1)
+    assert "invalid input syntax for type json" in _docker("logs", maintenance)
+    ledger.write_bytes(text)

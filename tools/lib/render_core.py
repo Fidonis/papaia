@@ -62,6 +62,7 @@ from . import (
     model_gateway,
     model_names,
     model_routes,
+    model_usage,
     name_layers,
     rag_chat,
     realm_hardening,
@@ -454,6 +455,12 @@ def render(config_dir: Path, repo_root: Path) -> None:
         halt.ensure_dir(config_dir)
     except (halt.HaltError, OSError) as exc:
         raise RenderError(f"the folder of the platform halt: {exc}") from exc
+    # The ledger of erasures in agentgateway's request log, mounted by its upkeep. Made also
+    # while the profile is off: a restore can switch it on, and state/ is not restored.
+    try:
+        model_usage.ensure_ledger_dir(config_dir)
+    except OSError as exc:
+        raise RenderError(f"the folder of the request log's erasures: {exc}") from exc
     # agentgateway, the second model gateway: after the gateway configuration, the route
     # file and the folders its services mount.
     try:
