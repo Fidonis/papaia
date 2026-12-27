@@ -4748,9 +4748,31 @@ def _usage_query(ctx: Context, container: str, sql: str) -> dict[str, Any] | Non
 def check_model_usage(ctx: Context) -> CheckResult:
     """The request log of agentgateway (`doctor model_usage`, docs/model-gateway.md, "Usage
     and personal data"). `fail` when its database does not run, the trigger that keeps it
-    to metadata is missing, it holds a payload, a column an export reads is gone, or the key
-    of the pseudonyms or the retention setting cannot be used; `warn` for rows older than
-    the retention, and while the profile is off but the database's volume is still there."""
+    to metadata is missing, it holds a payload, a column an export reads is gone, the key
+    of the pseudonyms or the retention setting cannot be used, or the ledger of erasures is
+    damaged, also while the profile is off; `warn` for rows older than the retention, while
+    the profile is off but the database's volume is still there, and when this account may
+    not open the ledger."""
+    result = _request_log_result(ctx)
+    ledger = model_usage.LEDGER_FILE.as_posix()
+    try:
+        model_usage.check_ledger(ctx.config_dir)
+    except PermissionError:
+        # The folder is for its owner alone, so this says nothing about a ledger being there.
+        if result.status in (FAIL, SKIP):
+            return result
+        return CheckResult(result.name, WARN, f"{ledger} may not be opened by this account: "
+                           "not checked", result.details)
+    except (OSError, model_usage.ModelUsageError):
+        summary = f"{ledger} is damaged: person export and erase fail until it is repaired"
+        if result.status == FAIL:
+            summary = f"{summary}; {result.summary}"
+        return CheckResult(result.name, FAIL, summary, result.details)
+    return result
+
+
+def _request_log_result(ctx: Context) -> CheckResult:
+    """What `check_model_usage` finds apart from the ledger."""
     name = "model_usage"
     if not ctx.configured:
         return _not_set_up(name)

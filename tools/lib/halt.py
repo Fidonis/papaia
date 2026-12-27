@@ -196,7 +196,9 @@ def _write_atomic(folder: Path, name: str, data: bytes) -> None:
 
 def ensure_dir(config_dir: Path) -> Path:
     """`state/`, readable for the services that mount it (0755); `render` makes it before
-    `up`, because Compose must not create it."""
+    `up`, because Compose must not create it. A root run hands the folder to the owner of
+    the configuration directory, also one an earlier root run left behind, so that the runs
+    of that account can make their own files in it."""
     folder = state_dir(config_dir)
     folder.mkdir(mode=0o755, parents=True, exist_ok=True)
     st = os.lstat(folder)
@@ -204,6 +206,8 @@ def ensure_dir(config_dir: Path) -> Path:
         raise HaltError(f"{folder} is not a folder")
     if stat.S_IMODE(st.st_mode) != 0o755:
         os.chmod(folder, 0o755)
+    # The folder alone, not what is in it.
+    common.restrict(folder, 0o755)
     return folder
 
 

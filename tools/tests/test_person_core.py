@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import stat
 import subprocess
 from pathlib import Path
 
@@ -22,6 +23,7 @@ import pytest
 import yaml
 
 from lib import doctor, lifecycle_account, model_gateway, model_usage, person, person_core
+from lib import person_chat_ids as chat_ids
 from lib import person_request as pr
 from lib import realm_sync as rs
 from tests import test_person as tp
@@ -69,6 +71,8 @@ class FakeCore:
         self.documents = [{"document_id": "d1", "title": "Notiz", "text": CONTENT}]
         self.grants = [{"collection": "projekte", "access": "read"}]
         self.fail: set[tuple[str, str]] = set()
+        # The path does its work and its answer does not arrive.
+        self.lose: set[tuple[str, str]] = set()
         self.calls: list[tuple[str, str, dict]] = []
 
     def _mine(self, accounts: list[str]) -> dict[str, list[dict]]:
@@ -76,21 +80,31 @@ class FakeCore:
                 for name, docs in self.chat.items()}
 
     def call(self, service: str, operation: str, request: dict) -> dict:
-        self.calls.append((service, operation, dict(request)))
+        self.calls.append((service, operation, {k: list(v) if isinstance(v, list) else v
+                                                for k, v in request.items()}))
         if (service, operation) in self.fail:
             raise person_core.CoreError("backend_failed")
+        answer = self._answer(service, operation, request)
+        if (service, operation) in self.lose:
+            raise person_core.CoreError("backend_failed")
+        return answer
+
+    def _answer(self, service: str, operation: str, request: dict) -> dict:
         if service == person_core.CHAT:
             accounts = sorted(i for i, a in self.chat_accounts.items()
                               if a["openidId"] == request["sub"])
             mails = sorted({self.chat_accounts[i]["email"] for i in accounts})
+            if operation == "lookup":
+                return {"accounts": accounts, "mails": mails}
+            refs = sorted(set(accounts) | set(request["accounts"]))
             if operation == "export":
                 return {"accounts": accounts, "mails": mails,
                         "data": {"accounts": [{"email": m} for m in mails],
-                                 **self._mine(accounts)}}
+                                 **self._mine(refs)}}
             if operation == "erase":
                 counts = {}
                 for name, docs in self.chat.items():
-                    keep = [d for d in docs if d["user"] not in accounts]
+                    keep = [d for d in docs if d["user"] not in refs]
                     counts[f"chat_{name}"] = len(docs) - len(keep)
                     self.chat[name] = keep
                 for i in accounts:
@@ -307,17 +321,27 @@ class UsageCore(FakeCore):
         return doc
 
 
-@pytest.mark.parametrize("chat", ["librechat,", ""])
-def test_without_the_chat_a_count_of_nothing_does_not_claim_the_request_log(install, desk, chat):
+@pytest.mark.parametrize("chat,before", [("librechat,", True), ("", True), ("", False)])
+def test_without_the_chat_a_count_of_nothing_does_not_claim_the_request_log(
+    install, desk, chat, before
+):
     _profiles(install, f"{chat}litellm,agentgateway,keycloak,lifecycle,audit")
+    if before:
+        # `render` while the chat ran beside the request log.
+        env = install["config"] / ".env"
+        now = env.read_text()
+        env.write_text(now.replace(f"{chat}litellm", "librechat,litellm"))
+        model_usage.ensure_ledger_dir(install["config"])
+        env.write_text(now)
     report, _ = _run(install, desk, "erase", UsageCore())
+    gap_named = not chat and before
     rows = {(r.module, r.entry) for r in report.rows if not r.included}
     proof = {(p["module"], p["category"]): p for p in report.proof}
     gap = ("model-gateway", "usage_rows_of_chat_ids")
     assert proof[("model-gateway", "gateway_usage_rows")]["deleted"] == 0
-    assert (("core:model-gateway", "agentgateway-chat-ids") in rows) is (not chat)
-    assert (gap in proof) is (not chat)
-    if not chat:
+    assert (("core:model-gateway", "agentgateway-chat-ids") in rows) is gap_named
+    assert (gap in proof) is gap_named
+    if gap_named:
         assert proof[gap]["state"] == "not_erased"
         assert "chat account ids" in proof[gap]["reason"]
         assert "not erased    model-gateway/usage_rows_of_chat_ids: " in person.render(report)
@@ -995,3 +1019,251 @@ def test_a_knowledge_base_answer_outside_its_shape_is_refused(install, output):
 def test_without_the_profile_rag_no_row_of_it(install, desk):
     report, _ = _run(install, desk, "export", FakeCore())
     assert not [r for r in report.rows if r.module == "core:rag"]
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the chat account ids outlive the chat accounts until the gateway has erased
+# (lib/person_chat_ids.py): a later request still erases under them
+# ─────────────────────────────────────────────────────────────────────────
+
+GATEWAY_DOWN = {(person_core.GATEWAY, "erase"), (person_core.GATEWAY, "check")}
+
+
+def _kept(install) -> Path:
+    return install["config"] / chat_ids.relative(ANNA)
+
+
+def _asked(core: FakeCore, service: str, operation: str) -> dict:
+    return next(r for s, o, r in core.calls if (s, o) == (service, operation))
+
+
+def test_the_next_request_erases_under_the_chat_ids_and_only_then_is_done(install, desk):
+    core = FakeCore(account=True)
+    core.fail |= GATEWAY_DOWN
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial"
+    assert core.chat_accounts == {} and CHAT_ID in core.usage
+    assert ANNA in core.accounts  # disabled, not deleted
+    kept = chat_ids.load(install["config"], ANNA)
+    assert (kept.accounts, kept.mails, kept.litellm) == ((CHAT_ID,), (MAIL,), True)
+    assert stat.S_IMODE(_kept(install).stat().st_mode) == 0o600
+    assert stat.S_IMODE(_kept(install).parent.stat().st_mode) == 0o700
+    assert ANNA not in _kept(install).name and ANNA not in _kept(install).read_text()
+    assert chat_ids.relative(ANNA).as_posix() in person.render(report)
+
+    core.fail.clear()
+    core.calls.clear()
+    report, request = _run(install, desk, "erase", core)
+
+    assert report.state == "done", person.render(report)
+    assert set(_asked(core, person_core.GATEWAY, "erase")["ids"]) == {ANNA, CHAT_ID, MAIL}
+    assert set(core.usage) == {"someone-else"}
+    assert core.accounts == {}
+    assert not _kept(install).exists()
+    assert chat_ids.relative(ANNA).as_posix() not in person.render(report)
+    assert pr.get(_gate(desk), request)["state"] == "done"
+
+
+def test_the_ids_are_written_down_before_the_chat_deletes_them(install, desk):
+    core = FakeCore()
+    core.lose.add((person_core.CHAT, "erase"))
+    core.fail |= GATEWAY_DOWN
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial" and core.chat_accounts == {}
+    assert chat_ids.load(install["config"], ANNA).accounts == (CHAT_ID,)
+
+    core.fail.clear()
+    core.lose.clear()
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "done", person.render(report)
+    assert set(core.usage) == {"someone-else"} and not _kept(install).exists()
+
+
+def test_without_a_place_for_the_ids_the_chat_deletes_nothing(install, desk, monkeypatch):
+    def full(*args, **kwargs):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(chat_ids, "keep", full)
+    core = FakeCore()
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial" and report.modules["core-chat"] == "failed"
+    assert CHAT_ID in core.chat_accounts and core.chat["messages"]
+    assert (person_core.CHAT, "erase") not in [(s, o) for s, o, _ in core.calls]
+    errors = [r for r in tp._rows(install["config"]) if r["catalog_id"] == "core.chat"]
+    assert [(r["result"], r["error_code"]) for r in errors][0] == ("error", "ids_not_kept")
+
+
+def test_an_export_between_the_two_runs_holds_the_usage_under_the_chat_ids(install, desk):
+    core = FakeCore()
+    core.fail |= GATEWAY_DOWN
+    _run(install, desk, "erase", core)
+    core.fail.clear()
+
+    report, request = _run(install, desk, "export", core)
+
+    archive = _open_archive(report.archive, desk.passphrases[request])
+    usage = json.loads(archive.read("model-gateway.json"))
+    assert {u["end_user_id"] for u in usage["data"]["end_users"]} == {ANNA, CHAT_ID, MAIL}
+    assert usage["kept_for_an_unfinished_erasure"] == {
+        "chat_account_ids": [CHAT_ID], "mails": [MAIL]}
+    assert _kept(install).exists()  # an export removes nothing
+
+
+def test_the_ids_stay_while_the_reconciliation_still_finds_the_person(install, desk):
+    class Late(FakeCore):
+        """A usage record that the gateway writes after the erasure."""
+
+        def _answer(self, service, operation, request):
+            if (service, operation) == (person_core.GATEWAY, "check"):
+                self.usage[CHAT_ID] = 0.5
+            return super()._answer(service, operation, request)
+
+    report, _ = _run(install, desk, "erase", Late())
+
+    assert report.state == "partial" and _kept(install).exists()
+
+
+class NoLiteLLM(FakeCore):
+    """The model gateway while LiteLLM is off: the request log of agentgateway alone."""
+
+    def _answer(self, service, operation, request):
+        if service == person_core.GATEWAY and operation != "export":
+            return {"counts": {"gateway_usage_rows": 0}}
+        return super()._answer(service, operation, request)
+
+
+@pytest.mark.parametrize("gateway", ["agentgateway,", ""])
+def test_a_litellm_switched_off_before_the_next_request_is_not_taken_as_erased(
+    install, desk, gateway
+):
+    core = NoLiteLLM(account=True)
+    core.fail |= GATEWAY_DOWN
+    _run(install, desk, "erase", core)
+    core.fail.clear()
+    env = install["config"] / ".env"
+    off = f"librechat,{gateway}keycloak,lifecycle,audit"
+    env.write_text(env.read_text().replace(PROFILES, off))
+    if gateway:
+        key = install["config"] / model_usage.PSEUDONYM_KEY_FILE
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text("0" * 64 + "\n")
+
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial"
+    assert "profile litellm is off" in person.render(report)
+    assert ANNA in core.accounts and CHAT_ID in core.usage
+    assert chat_ids.load(install["config"], ANNA).accounts == (CHAT_ID,)
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"format": "papaia.person-chat-ids/1"}'])
+def test_a_damaged_file_of_ids_stops_the_request_before_anything_runs(install, desk, content):
+    _kept(install).parent.mkdir(parents=True)
+    _kept(install).write_text(content)
+    core = FakeCore()
+
+    with pytest.raises(person.PersonError, match=chat_ids.relative(ANNA).as_posix()):
+        _run(install, desk, "erase", core)
+    assert core.calls == [] and _kept(install).read_text() == content
+
+
+def test_a_finished_erasure_leaves_no_ids_behind(install, desk):
+    report, _ = _run(install, desk, "erase", FakeCore())
+
+    assert report.state == "done"
+    assert list((install["config"] / chat_ids.FOLDER).glob("*")) == []
+
+
+# Two confirmed erasures of one person can run at the same time: the steps of one come
+# between those of the other.
+
+
+def _begun(install, desk, work: Path) -> str:
+    """A second erasure of the person, begun and not yet driven."""
+    request = tp._confirmed(install, desk, "erase")
+    work.mkdir(mode=0o700)
+    person.begin(install["config"], REPO, work, request=request, gate=_gate(desk))
+    return request
+
+
+def _finished(install, desk, work: Path, core: FakeCore):
+    person._drive(install["config"], REPO, work, Modules(install), core)
+    return person.finish(install["config"], REPO, work, gate=_gate(desk))
+
+
+def test_a_run_begun_before_another_erases_under_the_ids_that_one_wrote(
+    install, desk, tmp_path
+):
+    core = FakeCore(account=True)
+    _begun(install, desk, tmp_path / "second")
+    core.fail |= GATEWAY_DOWN
+    first, _ = _run(install, desk, "erase", core)
+    assert first.state == "partial" and core.chat_accounts == {} and CHAT_ID in core.usage
+    core.fail.clear()
+    core.calls.clear()
+
+    second = _finished(install, desk, tmp_path / "second", core)
+
+    assert second.state == "done", person.render(second)
+    assert set(_asked(core, person_core.GATEWAY, "erase")["ids"]) == {ANNA, CHAT_ID, MAIL}
+    assert set(core.usage) == {"someone-else"} and core.accounts == {}
+    assert not _kept(install).exists()
+
+
+@pytest.mark.parametrize("left", [True, False])
+def test_ids_written_after_the_gateway_erased_stay(install, desk, tmp_path, left):
+    other = "b" * 24
+
+    class Overtaken(FakeCore):
+        """Another run writes a further account down once this one has erased."""
+
+        def _answer(self, service, operation, request):
+            answer = super()._answer(service, operation, request)
+            if (service, operation) == (person_core.GATEWAY, "erase"):
+                chat_ids.keep(install["config"], ANNA, [other], [], litellm=True)
+                if left:
+                    self.usage[other] = 0.5
+            return answer
+
+    core = Overtaken()
+
+    report, _ = _run(install, desk, "erase", core)
+
+    assert other in _asked(core, person_core.GATEWAY, "check")["ids"]
+    assert report.state == ("partial" if left else "done"), person.render(report)
+    assert other in chat_ids.load(install["config"], ANNA).accounts
+    assert chat_ids.relative(ANNA).as_posix() in person.render(report)
+
+
+def test_a_file_damaged_while_the_run_goes_leaves_it_partial(install, desk):
+    class Damaged(FakeCore):
+        def _answer(self, service, operation, request):
+            answer = super()._answer(service, operation, request)
+            if (service, operation) == (person_core.CHAT, "erase"):
+                _kept(install).write_text("{")
+            return answer
+
+    core = Damaged(account=True)
+
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial" and report.modules["model-gateway"] == "failed"
+    assert (person_core.GATEWAY, "erase") not in [(s, o) for s, o, _ in core.calls]
+    assert ANNA in core.accounts and _kept(install).read_text() == "{"
+
+
+def test_the_chat_lookup_reads_only_and_answers_ids_and_mails(install):
+    docker = Docker({"mongosh": _chat_answer({"accounts": [CHAT_ID], "mails": [MAIL]})})
+    core = person_core.DockerCore(install["config"], REPO, runner=docker)
+
+    answer = core.call(person_core.CHAT, "lookup", {"sub": ANNA, "mails": [], "accounts": []})
+
+    assert answer == {"accounts": [CHAT_ID], "mails": [MAIL]}
+    script = docker.calls[-1][1]
+    request = json.loads(script.splitlines()[0].removeprefix("const req = ").rstrip(";"))
+    assert request["operation"] == "lookup" and request["actions"] == ["find"]
+    assert "if (req.operation === 'lookup')" in script
