@@ -59,6 +59,7 @@ images:
       - src/infra/audit/papaia_audit/schema_siem.sql
       - src/infra/audit/papaia_audit/schema_person.sql
       - src/infra/audit/papaia_audit/schema_self_approval.sql
+      - src/infra/audit/papaia_audit/schema_numbering.sql
       - src/infra/audit/THIRD_PARTY_LICENSES.md
     services: [papaia-audit, papaia-audit-schema]
     license: MIT
