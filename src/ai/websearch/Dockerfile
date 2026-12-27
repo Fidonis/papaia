@@ -45,7 +45,7 @@ FROM --platform=$BUILDPLATFORM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758
 
 ARG TARGETARCH
 COPY src/ai/websearch/requirements.txt /tmp/requirements.txt
-COPY tools/vendor/papaia-kit/0.5.0/papaia_kit-0.5.0-py3-none-any.whl /tmp/vendor/
+COPY tools/vendor/papaia-kit/0.6.0/papaia_kit-0.6.0-py3-none-any.whl /tmp/vendor/
 RUN set -eu; \
     case "$TARGETARCH" in \
         amd64) arch=x86_64 ;; \

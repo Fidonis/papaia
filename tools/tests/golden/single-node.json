@@ -17,7 +17,7 @@
     "status_json": "a263755ab6c696bd5e4f00f7eb12a08d838efc08d890b3e7279d2c88e2046991",
     "tree": {
       ".env": "6d564be21a1abe410eccb5db605163567973e6213deb6f7048b308f1d7e72ef0",
-      "ai/agentgateway/config/config.yaml": "0b3ab97e97ce3f95beff25162d0ad6412b0bbd8652c9179702d516e51ffa1a40",
+      "ai/agentgateway/config/config.yaml": "222d1cb9bf060b05711a2fc1957293c2cb9860d8161d35f87728d3e8599e9d50",
       "ai/agentgateway/metrics/key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-embed-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
@@ -131,7 +131,7 @@
     "status_json": "0c7452b241a5d6aa7b0608e8765e7ab5db14d646d30ee200e5e179aa6c1612f4",
     "tree": {
       ".env": "6617533eaa1a03f42cc2719c636f0beae13b162de4b25eaffd61341583d45f42",
-      "ai/agentgateway/config/config.yaml": "0b3ab97e97ce3f95beff25162d0ad6412b0bbd8652c9179702d516e51ffa1a40",
+      "ai/agentgateway/config/config.yaml": "222d1cb9bf060b05711a2fc1957293c2cb9860d8161d35f87728d3e8599e9d50",
       "ai/agentgateway/metrics/key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-embed-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
@@ -244,7 +244,7 @@
     "status_json": "d1c7cc1bbfd294717f661ef081819712145210eb9da99d55414bbd14b238b966",
     "tree": {
       ".env": "2f574b10d3968719a4b5d4696465be9879f6f189f51b42b962b58bac5f73dea4",
-      "ai/agentgateway/config/config.yaml": "0b3ab97e97ce3f95beff25162d0ad6412b0bbd8652c9179702d516e51ffa1a40",
+      "ai/agentgateway/config/config.yaml": "222d1cb9bf060b05711a2fc1957293c2cb9860d8161d35f87728d3e8599e9d50",
       "ai/agentgateway/metrics/key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-embed-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
@@ -344,7 +344,7 @@
   "full": {
     "backup_manifest": "9d7d0d7c7cda57b01d0f4ddf349e0c28f8386fd99f1572469c968354d52765fe",
     "compose": {
-      "config": "692d5a3343dff84016487e17711e805d11c173910eabd8805333e44a1050327f",
+      "config": "3703368140771c7e2e023cfc55dff3e745e7dcb78cc317d16acff270179a4ad5",
       "version": "5.6.0"
     },
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://chat.example.org\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://localai.example.org\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://llm.example.org\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://manager.example.org\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://qdrant.example.org\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=true\nMANAGER_STICKY=true\nRAG_STICKY=true\nVOICE_STICKY=true\nKNOWLEDGE_MAP_STICKY=false\nMEMORY_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=cpu\nSMTP_STICKY=true\nSMTP_HOST_STICKY=smtp.example.org\nSMTP_PORT_STICKY=587\nSMTP_SECURITY_STICKY=starttls\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=noreply@example.org\nSMTP_FROM_NAME_STICKY=papAIa\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=internal_keycloak\nREVERSE_PROXY_PROVIDER_STICKY=internal_nginx\nNPM_ADMIN_HOST_STICKY=https://npm.example.org\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=false\nLITELLM_STICKY=true\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=true\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=keycloak,oauth2-proxy,librechat,litellm,egress,audit,web-search,me,work,web-search-mcp,librechat-websearch,localai,manager,rag,voice,smtp,nginx\nPLATFORM_VERSION=1.15.0\nCONFIG_SEEDED=true\n",
