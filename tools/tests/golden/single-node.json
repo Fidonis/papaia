@@ -370,7 +370,7 @@
       "personal-settings/registry.yaml": "8fea6a4f21ea36a39dadd85d173a5e4b96cbc7f8890b61ebfb3260706000a08e",
       "platform/groups.json": "f07dc3a83627aade434350e2a7e6b36bcf01c4ac694780e6c2e32ba4d4e67874",
       "platform/model-names.json": "93118d69764d1890e6ba6b6b67786eeef23f4c706b019e107a0f7dffb1ef923d",
-      "platform/services.json": "f5b57c89ca3516f78f2e809722cc5c1c803d036ea35d800ef53339e6a59242fc",
+      "platform/services.json": "26014bce52d87cc7e884cffaba0fd6beb45075a3bd2c150e50af4f74dcffbc4e",
       "secrets/paperless-gate/proxy/nginx.conf": "a9cc3c142044f8a6f3e45052791d4a34d0f96fa1dc5d166707eeb8edbbbf70f1",
       "secrets/paperless-gate/proxy/secret": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "security/addon-azp/mcp-qdrant-ingest/azp-allowlist.json": "4334953f2cfbda273bbfd98ec5bdd76553eb8859b379bb23fae85a3bc4e97002",
