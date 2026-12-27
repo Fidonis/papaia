@@ -277,6 +277,13 @@ def core_keys(config_dir: Path, repo_root: Path) -> list[str]:
         for path in sorted(folder.glob("docker-compose.*.override.yml")):
             if path.name != OVERRIDE:
                 keys += _created(_load_yaml(path))
+    # agentgateway's override is loaded by name (lib/agentgateway.py): its exit is one of
+    # these networks too.
+    from . import agentgateway
+
+    gateway = config_dir / agentgateway.OVERRIDE
+    if gateway.is_file():
+        keys += _created(_load_yaml(gateway))
     return _unique(keys)
 
 

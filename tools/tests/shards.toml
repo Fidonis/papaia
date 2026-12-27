@@ -137,6 +137,9 @@ files = [
   "test_restore_addon_folders.py",
   "test_cluster_inactive_profiles.py",
   "test_model_keys_distributed.py",
+  # Not beside test_agentgateway.py in the setup shard, which is near its limit; this shard
+  # has the longest one.
+  "test_agentgateway_standalone.py",
 ]
 
 # Setup, profiles and images, split off the catch-all shard when it came near the cap again.

@@ -63,7 +63,10 @@ DATABASE_CEILING = "internal"
 CLASS_KEY = "papaia_max_class"
 FEATURES_KEY = "papaia_features"
 CONTEXT_KEY = "papaia_context"
+# Set by the render on a model an add-on brings that names a variable as its key.
+ADDON_KEY = "papaia_addon_model"
 PROFILE = "litellm"
+AGENTGATEWAY_PROFILE = "agentgateway"
 DEFAULT_CLASS = "internal"
 # A hosted test backend sees synthetic data only (M-04, docs/hosted-test-model.md).
 TEST_BACKEND_CEILING = "internal"
@@ -283,6 +286,17 @@ def targets(config: dict, names: set[str]) -> set[str]:
     return set().union(*_edges(config, names).values())
 
 
+def group_aliases(config: object) -> set[str]:
+    """Every name a `model_group_alias` of the routing settings sends to another model."""
+    found: set[str] = set()
+    for section in _FALLBACK_SECTIONS:
+        part = config.get(section) if isinstance(config, dict) else None
+        aliases = part.get(_GROUP_ALIAS) if isinstance(part, dict) else None
+        if isinstance(aliases, dict):
+            found.update(aliases)
+    return found
+
+
 def served_by(config: dict, name: str) -> str:
     """The model name whose deployments take a request for `name` first: `model_group_alias`
     may map it onto another. Call after `reach`, which refuses settings of another shape."""
@@ -387,6 +401,12 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
             value = lowest((value, PLAIN_HTTP_CEILING))
         own.setdefault(name, []).append(value)
     declared = database_routes(env, own)  # refused before anything is written
+    if declared and database_unread(env):
+        reports.append(
+            f"{DATABASE_VAR}: agentgateway does not read the models of LiteLLM's database, "
+            f"so no route is listed for {', '.join(sorted(declared))} "
+            "(docs/model-gateway.md#without-litellm)")
+        declared = {}
     if not own:
         return config, reports
     if not isinstance(config, dict):
@@ -436,7 +456,7 @@ def all_routes(config: object, env: dict[str, str]) -> dict[str, str]:
     configuration it can end at (fallbacks, groups, a wildcard entry matching its name)."""
     routes = routes_of(config)
     declared = database_routes(env, routes)
-    if not declared:
+    if not declared or database_unread(env):
         return routes
     own: dict[str, list[str]] = {}
     for entry in _entries(config):
@@ -463,6 +483,13 @@ def plain_http_warning(name: str, value: str | None = None) -> str:
     if value is not None and rank(value) > rank(PLAIN_HTTP_CEILING):
         text += f", not '{value}'"
     return text + " (docs/model-gateway.md#an-inference-host-of-your-own)"
+
+
+def database_unread(env: dict[str, str]) -> bool:
+    """Whether the installation runs agentgateway without LiteLLM: nothing then reads the
+    models of LiteLLM's database, so DATABASE_VAR names no route."""
+    profiles = set(common.cluster_profiles(env))
+    return AGENTGATEWAY_PROFILE in profiles and PROFILE not in profiles
 
 
 def routes_of(config: object) -> dict[str, str]:
@@ -497,9 +524,25 @@ def load_rendered(config_dir: Path) -> dict:
     return config
 
 
+def _active(config_dir: Path) -> set[str]:
+    return set(common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env")))
+
+
 def gateway_on(config_dir: Path) -> bool:
-    env = common.parse_env_file(Path(config_dir) / ".env")
-    return PROFILE in common.cluster_profiles(env)
+    """Whether the installation runs a model gateway: the routes, their classes and the
+    module keys then exist."""
+    return bool(_active(config_dir) & {PROFILE, AGENTGATEWAY_PROFILE})
+
+
+def litellm_on(config_dir: Path) -> bool:
+    return PROFILE in _active(config_dir)
+
+
+def issues_own_keys(config_dir: Path) -> bool:
+    """Whether papaia-ctl makes the module keys itself: agentgateway runs without LiteLLM.
+    While LiteLLM runs it makes them, and agentgateway takes the same ones."""
+    active = _active(config_dir)
+    return AGENTGATEWAY_PROFILE in active and PROFILE not in active
 
 
 # ── route file ─────────────────────────────────────────────────────────────

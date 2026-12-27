@@ -1511,8 +1511,9 @@ def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: di
         if not aliases and model_gateway._current_key(config_dir, name) is None:
             return 0
         need_classes = model_gateway.module_need_classes(manifest)
+        admin = model_gateway.issuer_for(config_dir)
         outcome = model_gateway.ensure_module_key(
-            config_dir, repo_root, name, aliases, model_gateway.admin_for(config_dir),
+            config_dir, repo_root, name, aliases, admin,
             correlation=model_gateway.new_correlation(), need_classes=need_classes,
         )
     except model_gateway.ModelGatewayError as exc:
@@ -1526,7 +1527,11 @@ def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: di
         )
     elif outcome != "unchanged":
         print(f"Model key of addon '{name}': {outcome}")
-    agentgateway.refresh(config_dir, repo_root)
+    if not agentgateway.refresh(config_dir, repo_root) and admin is None and outcome != "unchanged":
+        # Nothing but agentgateway's configuration makes a key count.
+        print(f"ERROR: addon '{name}': agentgateway does not have its model key as it is now",
+              file=sys.stderr)
+        return 2
     return 0
 
 
@@ -1540,11 +1545,12 @@ def _revoke_model_key(config_dir: Path, repo_root: Path, name: str, entry: dict)
     if not needs and model_gateway._current_key(config_dir, name) is None:
         return 0
     try:
+        admin = model_gateway.issuer_for(config_dir)
         outcome = model_gateway.revoke_module_key(
             config_dir,
             repo_root,
             name,
-            model_gateway.admin_for(config_dir),
+            admin,
             reason="addon_uninstall",
             correlation=model_gateway.new_correlation(),
         )
@@ -1559,7 +1565,10 @@ def _revoke_model_key(config_dir: Path, repo_root: Path, name: str, entry: dict)
         )
     elif outcome == "revoked":
         print(f"Model key of addon '{name}' revoked")
-    agentgateway.refresh(config_dir, repo_root)
+    if not agentgateway.refresh(config_dir, repo_root) and admin is None:
+        print(f"ERROR: addon '{name}': agentgateway may still accept its model key; run "
+              "'papaia-ctl start' once the cause above is fixed", file=sys.stderr)
+        return 2
     return 0
 
 
