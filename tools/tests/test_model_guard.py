@@ -996,3 +996,35 @@ def test_loading_the_service_starts_the_delivery(monkeypatch, url, started):
     monkeypatch.setattr(threading.Thread, "start", lambda self: names.append(self.name))
     load_guard(monkeypatch)
     assert names == ["papaia-audit-delivery"] * started
+
+
+@pytest.mark.parametrize(("value", "address"), [
+    (None, "0.0.0.0"),
+    ("", "0.0.0.0"),
+    ("127.0.0.1", "127.0.0.1"),
+    ("localhost", "localhost"),
+])
+def test_the_service_listens_where_it_is_told_to(guard, monkeypatch, value, address):
+    bound = []
+
+    class Recorded:
+        def __init__(self, where, _guard):
+            bound.append(where)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def serve_forever(self):
+            pass
+
+    if value is None:
+        monkeypatch.delenv(guard.BIND_ENV, raising=False)
+    else:
+        monkeypatch.setenv(guard.BIND_ENV, value)
+    monkeypatch.setattr(guard, "Server", Recorded)
+    monkeypatch.setattr(guard, "Guard", lambda: None)
+    guard.main()
+    assert bound == [(address, guard.PORT)]

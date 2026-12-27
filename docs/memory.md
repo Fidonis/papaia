@@ -141,6 +141,23 @@ BetrVG) and the entry in the record of processing. Knowledge that comes about by
 in the same talk: a works agreement often asks for `opt_in`. The settings `memory.*` count at
 the next request, without a restart.
 
+## Behind agentgateway
+
+With the profiles `memory` and `agentgateway` both on
+([model-gateway.md](model-gateway.md#agentgateway-preview)) the service
+`papaia-memory-gateway` does for agentgateway what the memory hook does inside LiteLLM. It
+runs from the image of `papaia-memory` (command `gateway`) and reads the same files. The
+gateway hands it every request that carries a header of the memory, over gRPC on port 9001.
+Where a held answer needs a second call, it makes that call through the gateway with a key
+of its own per module, so the class guard judges it like the first one.
+
+The processor is on two internal networks, one with the gateway and one with
+`papaia-memory`, and not on `papaia-net`: these two services can reach its port and no
+other one can.
+
+While the processor does not answer, the gateway sends the request on without the memory,
+as LiteLLM does while `papaia-memory` is down.
+
 ## Who may ask
 
 The gateway takes the token of the person only from its request header, only together with the

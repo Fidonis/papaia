@@ -149,6 +149,6 @@ images:
       - src/infra/memory/texts/grpc-utf8_range.txt
       - src/infra/memory/texts/grpc-xxhash.txt
       - src/infra/memory/texts/grpc-zlib.txt
-    services: [papaia-memory, papaia-memory-schema]
+    services: [papaia-memory, papaia-memory-schema, papaia-memory-gateway]
     license: MIT
     license_class: P

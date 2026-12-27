@@ -911,17 +911,21 @@ def test_without_certifi_httpx_takes_the_certificates_of_the_image():
     assert done.stdout.split() == ["ready"], done.stderr
 
 
-def test_a_copy_of_the_messages_is_not_a_change(changing):
+def test_a_copy_of_the_messages_is_not_a_change(changing, capsys):
     """Trimming gives a new list even where it leaves every sentence: nothing to send anew."""
     gateway = exchange_of(changing)
     history = [cases.USER, {"role": "assistant", "content": "Steel rusts."}, cases.USER]
 
-    async def ask(token, route_class):
+    asked = []
+
+    async def ask(token, route_class, room=None):
+        asked.append(route_class)
         return cases.HIGH if route_class == "professional_secret" else ""
 
     changing._ask = ask
     body = json.dumps({"model": "cloud", "messages": copy.deepcopy(history)}).encode()
     assert asyncio.run(gateway.request(chat_headers(), body)) == body
+    assert "professional_secret" in asked and "no memory" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("key", ["body", "event", "unchanged"])
@@ -946,8 +950,8 @@ def test_a_field_of_the_answer_named_like_a_method_passes(guarded, key):
         assert b"! [x]" in asyncio.run(answered(raw, kind))
 
 
-def test_an_escaped_header_name_in_the_body_goes_no_further(memory):
-    async def nothing(token, route_class):
+def test_an_escaped_header_name_in_the_body_goes_no_further(memory, capsys):
+    async def nothing(token, route_class, room=None):
         return ""
 
     memory._ask = nothing
@@ -961,3 +965,4 @@ def test_an_escaped_header_name_in_the_body_goes_no_further(memory):
         return json.loads(out)
 
     assert set(asyncio.run(sent())) == {"model", "messages"}
+    assert "no memory" not in capsys.readouterr().err

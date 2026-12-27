@@ -2356,7 +2356,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     them again. Exit 1 when LiteLLM cannot be reached or the key of an add-on could not be
     checked (the other add-ons are still served); nothing to do without the litellm
     profile."""
-    from . import model_gateway
+    from . import agentgateway, model_gateway
 
     config_dir = Path(args.config_dir)
     env = common.parse_env_file(config_dir / ".env")
@@ -2371,6 +2371,9 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     except model_gateway.ModelGatewayError as exc:
         print(f"ERROR: module keys: {exc}", file=sys.stderr)
         return 1
+    finally:
+        # agentgateway takes the same keys, also after a sync that stopped half way.
+        agentgateway.refresh(config_dir, Path(args.repo_root))
     # The same warning as at `addon start`, for the workplace: its key is judged by the
     # classes it declares, so a route below them refuses every request.
     cli_addon.report_core_route_classes(config_dir, Path(args.repo_root))

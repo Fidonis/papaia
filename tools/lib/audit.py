@@ -667,6 +667,8 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "connect": ("papaia-connect",),
     "memory": ("papaia-memory",),
     "litellm": ("litellm",),
+    # model-guard writes into the same outbox and delivers its rows as the same source.
+    "agentgateway": ("litellm",),
     "manager": ("papaia-manager",),
     # The search server of the profile rag delivers as the source of the audience it serves
     # (src/ai/rag/exposes.yaml). While the profile is on no add-on owns that audience

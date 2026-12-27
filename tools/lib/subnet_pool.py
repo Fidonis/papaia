@@ -93,6 +93,13 @@ PROFILE_NETWORKS: dict[str, tuple[str, ...]] = {
     "papaia-rag-net": ("rag",),
     # papaia-memory and its database (ADR 0052).
     "papaia-memory-db-net": ("memory",),
+    # agentgateway with model-guard, the memory processor and Prometheus
+    # (docs/model-gateway.md, "agentgateway"). The processor's network to papaia-memory is
+    # there with both profiles; a block of it is kept with either of them.
+    "papaia-model-guard-net": ("agentgateway",),
+    "papaia-memory-gateway-net": ("agentgateway",),
+    "papaia-memory-processor-net": ("agentgateway",),
+    "papaia-model-metrics-net": ("agentgateway",),
 }
 # Where the docs explain the pool and how to enlarge it.
 POOL_DOCS = "docs/network.md#address-range-of-the-networks"

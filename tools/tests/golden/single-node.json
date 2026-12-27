@@ -1,6 +1,6 @@
 {
   "connect": {
-    "backup_manifest": "a2435abc738f23f238990a111dc8a859185a09e28b05429f4c6c125377db6e0d",
+    "backup_manifest": "9ab82000cbab7f4b3b1ea6d1f1d391b9a1311deda7536eca9f3e4d34a6de41dc",
     "compose": {
       "config": "61fda9a6935c57f869ae5ebd3931f0146a53e6144d4b54d7d27d067c84e1bdc7",
       "version": "5.6.0"
@@ -97,7 +97,7 @@
     }
   },
   "default": {
-    "backup_manifest": "a2435abc738f23f238990a111dc8a859185a09e28b05429f4c6c125377db6e0d",
+    "backup_manifest": "9ab82000cbab7f4b3b1ea6d1f1d391b9a1311deda7536eca9f3e4d34a6de41dc",
     "compose": {
       "config": "31e915e1b27b65763e57ffaf92625401982b6374c8de0d62914a1d09076bbc8f",
       "version": "5.6.0"
@@ -191,7 +191,7 @@
     }
   },
   "external-oidc": {
-    "backup_manifest": "a2435abc738f23f238990a111dc8a859185a09e28b05429f4c6c125377db6e0d",
+    "backup_manifest": "9ab82000cbab7f4b3b1ea6d1f1d391b9a1311deda7536eca9f3e4d34a6de41dc",
     "compose": {
       "config": "6c0e00afff979685e936e310dc6916cc27f9fdcb1f98d075377cf92178c2332d",
       "version": "5.6.0"
@@ -285,7 +285,7 @@
     }
   },
   "full": {
-    "backup_manifest": "a2435abc738f23f238990a111dc8a859185a09e28b05429f4c6c125377db6e0d",
+    "backup_manifest": "9ab82000cbab7f4b3b1ea6d1f1d391b9a1311deda7536eca9f3e4d34a6de41dc",
     "compose": {
       "config": "e0f4ee5b39cb1a91f97f377d66c202edf9b49fcb24c21143185196af44627393",
       "version": "5.6.0"

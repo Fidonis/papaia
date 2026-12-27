@@ -346,6 +346,13 @@ ISOLATED_ATTACHABLE = frozenset({"litellm"})
 
 # Seam 1: core services an addon may attach to (and their profiles).
 ATTACHABLE_SERVICES = {
+    # agentgateway and what serves it (docs/model-gateway.md): no add-on attaches them
+    # (compat.NEVER_ATTACHABLE).
+    "agentgateway": ["agentgateway"],
+    "model-gateway-prometheus": ["agentgateway"],
+    "model-guard": ["agentgateway"],
+    # Switched on by the generated override of agentgateway while the memory is on.
+    "papaia-memory-gateway": ["papaia-memory-gateway"],
     "chatterbox": ["voice"],
     # The connection registry (addon_api 9, ADR 0021). Add-ons attach `connect`; the
     # database and the one-shot migration are on papaia-connect-db-net with the
