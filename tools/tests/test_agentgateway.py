@@ -19,6 +19,7 @@ from test_model_guard import load_guard
 from lib import (
     agentgateway,
     cli,
+    cli_pki,
     common,
     compat,
     hosted_model,
@@ -747,6 +748,12 @@ def test_a_declared_host_is_reached_through_the_exit(installation):
     assert sources["agentgateway"]["allow"] == sources["litellm"]["allow"] == [
         {"host": _HOST, "ports": [8443]}]
     assert sources["agentgateway"]["alias"] == "egress-agentgateway"
+
+
+def test_the_gateway_is_named_as_a_reader_of_the_trust_bundle(installation):
+    _set(installation.config / ".env",
+         PAPAIA_MODEL_TRUSTED_ENDPOINTS=f"https://{_HOST}:8443")
+    assert cli_pki._trust_readers(installation.config)[-2:] == ("litellm", "agentgateway")
 
 
 def test_a_declared_host_without_litellm_has_one_source(installation):

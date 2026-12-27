@@ -251,10 +251,12 @@ TRUST_READERS = ("keycloak", "papaia-lifecycle")
 def _trust_readers(config_dir: Path) -> tuple[str, ...]:
     """TRUST_READERS, and the model gateways while an inference host is declared
     (lib/hosted_model.py)."""
-    declared = common.parse_env_file(config_dir / ".env").get(hosted_model.TRUSTED_VAR, "")
-    if not declared.strip():
+    env = common.parse_env_file(config_dir / ".env")
+    if not env.get(hosted_model.TRUSTED_VAR, "").strip():
         return TRUST_READERS
-    return (*TRUST_READERS, hosted_model.SERVICE, hosted_model.AGENTGATEWAY_SOURCE)
+    profiles = common.cluster_profiles(env)
+    second = [hosted_model.AGENTGATEWAY_SOURCE] if "agentgateway" in profiles else []
+    return (*TRUST_READERS, hosted_model.SERVICE, *second)
 
 
 def _running_trust_readers(config_dir: Path) -> list[str]:
