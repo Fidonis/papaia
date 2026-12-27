@@ -392,7 +392,7 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         reports.append(
             f"{DATABASE_VAR}: agentgateway does not read the models of LiteLLM's database, "
             f"so no route is listed for {', '.join(sorted(declared))} "
-            "(docs/model-gateway.md#models-of-your-own)")
+            "(docs/model-gateway.md#without-litellm)")
         declared = {}
     if not own:
         return config, reports
