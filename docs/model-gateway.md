@@ -925,6 +925,9 @@ after the restore point are applied again by the start gate
 ([replay.md](replay.md)); a restore of the request log without Keycloak's database, or
 without the chat's while `librechat` is on, is refused while such an erasure exists, as for
 the chat data ([lifecycle.md](lifecycle.md)).
+A restore point that holds the request log is restored only by a release whose
+`papaia-replay` can apply those erasures to it; other releases refuse it
+([replay.md](replay.md#request-log-of-agentgateway)).
 
 **Operation.** When the database does not answer, model calls go on and their rows are
 lost; the analytics request answers with an error. agentgateway needs the database to

@@ -26,6 +26,8 @@ based on merged pull requests; this file mirrors the published releases.
   `person export` and `person erase` cover it, a restore applies recorded erasures to it
   again, `doctor model_usage` checks it and the manager's analytics request answers from it
   (`docs/model-gateway.md`, "Usage and personal data").
+  Until `papaia-replay` is rebuilt for it, `restore` refuses a restore point that holds the
+  request log.
 
 ### Upgrade notes
 
