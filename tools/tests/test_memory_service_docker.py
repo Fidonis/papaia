@@ -1335,7 +1335,8 @@ def test_an_end_the_person_confirms_leaves_nothing_behind(service):
     assert "proposed=1" in service.learn("Projekt Nordlicht wurde eingestellt.")
     assert "proposed=0" in service.learn("Nordlicht ist wirklich vorbei, schade.")
     [item] = service.me("GET", "/proposals/items").json["items"]
-    assert item["fields"]["instead_of"] == "Leitet das Projekt Nordlicht"
+    assert item["fields"]["removes"] == "Leitet das Projekt Nordlicht"
+    assert "instead_of" not in item["fields"]
     assert _facts(service.context()) == ["Leitet das Projekt Nordlicht"]
     answer = service.me("POST", f"/proposals/items/{item['id']}/update", {}, etag=item["etag"])
     assert answer.status == 200
