@@ -68,6 +68,32 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    deaktiviert; die Ausgabe sagt das in einer Zeile „note“. Dann das Konto im Anmeldedienst
    deaktivieren und einen neuen Antrag stellen.
 
+   **Gemerkte Chat-Konto-Kennungen.** Die Löschung im Chat entfernt die Konten und damit die
+   einzige Quelle ihrer Kennungen; das Modell-Gateway führt Einträge unter diesen Kennungen.
+   Deshalb hält `person run` die Chat-Konto-Kennungen und Mail-Adressen der Person **vor** dem
+   Löschen im Chat fest, in
+   `<config-dir>/state/person-chat-ids/<SHA-256 der Kennung>.json` (Ordner 0700, Datei 0600,
+   Kennungen und Adressen im Klartext). Lässt sich die Datei nicht schreiben, wird im Chat
+   nichts gelöscht. Antwortet das Modell-Gateway nicht, bleibt die Datei liegen, die Ausgabe
+   nennt sie in einer Zeile „note“, und der Antrag endet „teilweise“. Ein neuer Antrag löscht
+   unter diesen Kennungen; eine Auskunft in der Zwischenzeit enthält die Nutzung darunter und
+   nennt sie (`kept_for_an_unfinished_erasure`). Entfernt wird die Datei, sobald Chat und
+   Modell-Gateway gelöscht haben und der Abgleich dort nichts mehr findet.
+
+   - Ist LiteLLM beim neuen Antrag abgeschaltet (Profil `litellm`), obwohl es beim ersten Lauf
+     dazugehörte, wird alles Übrige gelöscht, das Konto und die Datei bleiben, und der Antrag
+     endet „teilweise“. Profil einschalten und einen neuen Antrag stellen. Nur wenn die
+     Datenbank von LiteLLM endgültig entfernt wurde, vorher die genannte Datei löschen.
+   - Eine nicht lesbare Datei hält Auskunft und Löschung dieser Person an, bevor etwas läuft.
+     Eigentümer und Rechte prüfen oder die Datei reparieren. Sie zu löschen ist keine
+     Reparatur: Sind die Chat-Konten schon gelöscht, findet danach kein Antrag mehr die
+     Einträge des Gateways unter ihren Kennungen.
+   - Die Datei liegt in keiner Sicherung, und `restore` lässt `state/` stehen. Nach einer
+     Wiederherstellung auf den Stand vor der Löschung ist das Chat-Konto wieder da, und ein
+     neuer Antrag findet seine Kennung dort. **Nach einem Verlust des Hosts** ist die Datei
+     weg: Kennt die wiederhergestellte Chat-Datenbank das Konto nicht mehr, findet kein Antrag
+     die Einträge des Gateways unter dieser Kennung.
+
 5. **Übergeben (Auskunft).** Das Archiv liegt in
    `<config-dir>/state/person-export/<antrag>.zip.age`. Archiv und Passphrase gehen auf
    **zwei getrennten Wegen** an die Person (`age -d` öffnet es mit der Passphrase). Danach:
@@ -121,8 +147,10 @@ einen neuen Antrag stellen; eine Löschung merkt die Pseudonyme vor (mit dem Pro
 `litellm`), und die Zeilen werden gelöscht, sobald das Profil wieder eingeschaltet ist. Ist
 `librechat` abgeschaltet, sind die Chat-Konto-Kennungen der Person nicht bekannt: Zeilen
 darunter, die aus einer Zeit mit Chat stammen, sind nur erfasst, wenn eine frühere Löschung
-die Kennung vorgemerkt hat. Das Ergebnis nennt diese Lücke
-(`model-gateway/usage_rows_of_chat_ids`); die Zeilen entfallen mit der Aufbewahrungsfrist.
+die Kennung vorgemerkt hat oder eine offene Löschung sie noch kennt. Das Ergebnis nennt diese
+Lücke (`model-gateway/usage_rows_of_chat_ids`); die Zeilen entfallen mit der
+Aufbewahrungsfrist. Auf Installationen, auf denen der Chat nie neben dem Protokoll lief,
+wird sie nicht genannt.
 
 **Liste der Löschungen.** Jede Löschung hält ihre Pseudonyme mit dem Zeitpunkt in
 `$PAPAIA_CONFIG_DIR/state/model-usage/erased.json` fest (keine Kennung im Klartext). Die
@@ -133,6 +161,10 @@ bleiben. Einträge, die älter als die Aufbewahrungsfrist sind, entfallen bei de
 Löschung. Die Grenze: Die Liste liegt nur auf dem Host und in keiner Sicherung. Nach einem
 Verlust des Hosts wirken nur die Löschjournale; Zeilen unter einer Chat-Konto-Kennung, die
 die wiederhergestellte Chat-Datenbank nicht mehr kennt, bleiben bis zum Ablauf der Frist.
+Ist die Liste beschädigt, schlagen Auskunft und Löschung fehl, und `papaia-ctl doctor
+model_usage` nennt die Datei. Sie lässt sich nicht aus einer Sicherung holen: reparieren oder
+beiseitelegen; die darin vorgemerkten Zeilen werden dann nach einer Wiederherstellung nicht
+mehr erneut gelöscht.
 
 ## Namenssperre
 

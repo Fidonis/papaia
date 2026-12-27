@@ -12,7 +12,8 @@ of an erasure and checks, audits and journals every answer.
   chat accounts are found by the OIDC id (`openidId` = `sub`); everything filed under
   them goes with them, the accounts last. The answer holds the account ids and the mail
   address of the accounts (for the gateway and the reconciliation) and, for an export,
-  the documents.
+  the documents. An erasure asks `lookup` first, which answers ids and addresses alone:
+  lib/person.py writes them down before anything is deleted (lib/person_chat_ids.py).
 * `model-gateway` (LiteLLM): the management API inside the gateway's container
   (lib/model_gateway.py, two more routes: `GET /customer/info`, `POST /customer/delete`).
   Usage is kept per end user; an end user is whatever id a caller sent, here the `sub`,
@@ -62,7 +63,7 @@ IDENTITY = "identity"
 KNOWLEDGE = "knowledge-base"
 SERVICES = (IDENTITY, CHAT, GATEWAY, KNOWLEDGE)
 OPERATIONS = {
-    CHAT: ("export", "erase", "check"),
+    CHAT: ("lookup", "export", "erase", "check"),
     GATEWAY: ("export", "erase", "check"),
     IDENTITY: ("export", "revoke", "delete", "check"),
     KNOWLEDGE: ("export", "erase", "check"),
@@ -129,6 +130,7 @@ class CoreError(Exception):
 # ── answers ──────────────────────────────────────────────────────────────────
 
 _SHAPES = {
+    (CHAT, "lookup"): {"accounts", "mails"},
     (CHAT, "export"): {"accounts", "mails", "data"},
     (CHAT, "erase"): {"accounts", "mails", "counts"},
     (GATEWAY, "export"): {"data"},
@@ -212,7 +214,9 @@ def chat_script(operation: str, request: dict, user: str, password: str) -> str:
         "  const mails = [...new Set(found.map(a => a.email)"
         ".filter(m => typeof m === 'string' && m.length > 0))];\n"
         "  const by = (f) => ({[f]: {$in: refs}});\n"
-        "  if (req.operation === 'export') {\n"
+        "  if (req.operation === 'lookup') {\n"
+        "    out = {accounts: hex, mails: mails};\n"
+        "  } else if (req.operation === 'export') {\n"
         "    const data = {accounts: ldb.getCollection('users').find({_id: {$in: ids}},"
         " req.account_fields).toArray()};\n"
         "    for (const [c, f] of req.export) data[c] = ldb.getCollection(c).find(by(f))"
@@ -448,8 +452,7 @@ class DockerCore:
         second = model_usage.PROFILE in profiles
         doc: dict = {"data": {}} if operation == "export" else {"counts": {}}
         key = "data" if operation == "export" else "counts"
-        # Both are asked even when one fails: the chat account may be gone already, and a
-        # later request would not know its id.
+        # Both are asked even when one fails: what can be erased now is erased now.
         failed: list[CoreError] = []
         paths = []
         if second:
@@ -499,8 +502,7 @@ class DockerCore:
             except CoreError as exc:
                 unnoted = exc
         try:
-            # An erasure that cannot be noted still deletes under the ids it was given: the
-            # chat account may be gone, and a later request would not know its id.
+            # An erasure that cannot be noted still deletes under the ids it was given.
             names = (self._usage_ids if unnoted else self._usage_names)(request)[1]
             sql = model_usage.person_sql(operation, names)
             done = self.runner(

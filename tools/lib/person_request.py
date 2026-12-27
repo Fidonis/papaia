@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import access_report, audit, status
+from . import access_report, audit, halt, status
 from . import realm_sync as rs
 
 ARCHIVE_DIR = Path("state") / "person-export"
@@ -320,7 +320,10 @@ def archive_dir(config_dir: Path, *, create: bool = False) -> Path:
     """`state/person-export/`, a folder only this account opens (0700)."""
     folder = Path(config_dir) / ARCHIVE_DIR
     if create:
-        folder.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            halt.ensure_dir(Path(config_dir))
+        except (halt.HaltError, OSError) as exc:
+            raise RequestError(f"{folder.parent} cannot be used: {exc}") from None
         try:
             folder.mkdir(mode=0o700)
         except FileExistsError:
