@@ -50,15 +50,48 @@ COLUMNS = ("agentgateway_user", "agentgateway_group", "attributes_json", "comple
 
 _PSEUDONYM_RE = re.compile(r"[0-9a-f]{64}")
 _DAYS_RE = re.compile(r"[1-9][0-9]{0,3}")
-# The columns of an export: what the row says about one request, no id of a session or a
-# connection.
-_EXPORT_ROW = (
-    "json_build_object('at', completed_at, 'status', http_status, "
-    "'module', regexp_replace(agentgateway_group, '^module:', ''), "
-    "'model', attributes_json->>'agw.ai.original_model', "
-    "'input_tokens', input_tokens, 'output_tokens', output_tokens, "
-    "'total_tokens', total_tokens)"
-)
+# The psql input of each operation on the rows of some pseudonyms. They reach the statement
+# as the psql variable `names`, which psql quotes (`:'names'`), so none is ever part of the
+# statement text. A database agentgateway has not written yet counts no row. An export says
+# about each request what the row holds, without the id of a session or a connection.
+_SCRIPTS = {
+    "check": r"""\set ON_ERROR_STOP on
+SELECT to_regclass('public.request_logs') IS NOT NULL AS ready \gset
+\if :ready
+SELECT json_build_object('count', count(*))
+FROM public.request_logs WHERE agentgateway_user = ANY(string_to_array(:'names', ','));
+\else
+SELECT json_build_object('count', 0);
+\endif
+""",
+    "erase": r"""\set ON_ERROR_STOP on
+SELECT to_regclass('public.request_logs') IS NOT NULL AS ready \gset
+\if :ready
+WITH gone AS (
+  DELETE FROM public.request_logs
+  WHERE agentgateway_user = ANY(string_to_array(:'names', ',')) RETURNING 1)
+SELECT json_build_object('count', count(*)) FROM gone;
+\else
+SELECT json_build_object('count', 0);
+\endif
+""",
+    "export": r"""\set ON_ERROR_STOP on
+SELECT to_regclass('public.request_logs') IS NOT NULL AS ready \gset
+\if :ready
+SELECT json_build_object('count', count(*), 'rows', coalesce(json_agg(
+  json_build_object(
+    'at', completed_at, 'status', http_status,
+    'module', regexp_replace(agentgateway_group, '^module:', ''),
+    'model', attributes_json->>'agw.ai.original_model',
+    'input_tokens', input_tokens, 'output_tokens', output_tokens,
+    'total_tokens', total_tokens)
+  ORDER BY completed_at), '[]'::json))
+FROM public.request_logs WHERE agentgateway_user = ANY(string_to_array(:'names', ','));
+\else
+SELECT json_build_object('count', 0, 'rows', json_build_array());
+\endif
+""",
+}
 
 
 class ModelUsageError(ValueError):
@@ -136,34 +169,12 @@ def set_due(config_dir: Path, subject: str, names: list[str]) -> None:
 
 def person_sql(operation: str, names: list[str]) -> str:
     """The psql input of one operation on the rows of the pseudonyms `names`. It answers one
-    JSON document: `count`, and for an export `rows`. A database agentgateway has not
-    written yet counts no row."""
+    JSON document: `count`, and for an export `rows`."""
     if operation not in OPERATIONS:
         raise ModelUsageError("unknown operation")
     if not names or not all(_PSEUDONYM_RE.fullmatch(n) for n in names):
         raise ModelUsageError("no pseudonym to look for")
-    listed = ", ".join(f"'{n}'" for n in names)
-    where = f"agentgateway_user IN ({listed})"
-    if operation == "erase":
-        query = (f"WITH gone AS (DELETE FROM public.request_logs WHERE {where} RETURNING 1)\n"
-                 "SELECT json_build_object('count', count(*)) FROM gone;")
-    elif operation == "export":
-        query = (f"SELECT json_build_object('count', count(*), 'rows', coalesce(json_agg("
-                 f"{_EXPORT_ROW} ORDER BY completed_at), '[]'::json))\n"
-                 f"FROM public.request_logs WHERE {where};")
-    else:
-        query = ("SELECT json_build_object('count', count(*))\n"
-                 f"FROM public.request_logs WHERE {where};")
-    empty = "'count', 0, 'rows', json_build_array()" if operation == "export" else "'count', 0"
-    return (
-        "\\set ON_ERROR_STOP on\n"
-        "SELECT to_regclass('public.request_logs') IS NOT NULL AS ready \\gset\n"
-        "\\if :ready\n"
-        f"{query}\n"
-        "\\else\n"
-        f"SELECT json_build_object({empty});\n"
-        "\\endif\n"
-    )
+    return f"\\set names '{','.join(names)}'\n" + _SCRIPTS[operation]
 
 
 def psql_command(container: str) -> list[str]:

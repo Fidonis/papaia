@@ -582,7 +582,7 @@ def pg_message(kind: bytes, body: bytes) -> bytes:
 
 class Postgres:
     """One connection to agentgateway's database, opened per job: a password sign-in and
-    simple queries, nothing else of the protocol."""
+    single statements with their values as parameters, nothing else of the protocol."""
 
     def __init__(self, host: str, port: int, password: str, *, timeout: float = 15) -> None:
         self.host, self.port, self.password, self.timeout = host, port, password, timeout
@@ -646,10 +646,19 @@ class Postgres:
         except OSError as exc:
             raise ReplayError(f"{_USAGE_PEER} not reachable ({exc.__class__.__name__})") from None
 
-    def query(self, sql: str) -> tuple[list[list[str | None]], str]:
-        """(rows, command tag) of one statement."""
+    def query(self, sql: str, *values: str) -> tuple[list[list[str | None]], str]:
+        """(rows, command tag) of one statement; `values` are its parameters `$1`, ..."""
         try:
-            self._sock.sendall(pg_message(b"Q", sql.encode("ascii") + b"\x00"))
+            # Parse, Bind, Execute, Sync of the unnamed statement: the values travel apart
+            # from the statement, all as text.
+            bound = b"".join(struct.pack("!i", len(v.encode("utf-8"))) + v.encode("utf-8")
+                             for v in values)
+            self._sock.sendall(
+                pg_message(b"P", b"\x00" + sql.encode("ascii") + b"\x00" + struct.pack("!h", 0))
+                + pg_message(b"B", b"\x00\x00" + struct.pack("!hh", 0, len(values)) + bound
+                             + struct.pack("!h", 0))
+                + pg_message(b"E", b"\x00" + struct.pack("!i", 0))
+                + pg_message(b"S", b""))
             rows: list[list[str | None]] = []
             tag = ""
             while True:
@@ -697,7 +706,7 @@ class UsageLog:
 
     def erase(self, ids: list[str]) -> dict[str, int]:
         key = self._secret(self.key_file).encode("ascii")
-        # As model-guard and papaia-ctl compute them; hex only, so safe in the statement.
+        # As model-guard and papaia-ctl compute them.
         names = sorted({hmac.new(key, i.encode("utf-8"), hashlib.sha256).hexdigest()
                         for i in ids})
         db = Postgres(self.host, self.port, self._secret(self.password_file))
@@ -706,9 +715,9 @@ class UsageLog:
             rows, _ = db.query("SELECT to_regclass('public.request_logs') IS NOT NULL")
             if rows != [["t"]]:
                 return {"usage_rows": 0}
-            listed = ", ".join(f"'{n}'" for n in names)
             _, tag = db.query("DELETE FROM public.request_logs "
-                              f"WHERE agentgateway_user IN ({listed})")
+                              "WHERE agentgateway_user = ANY(string_to_array($1, ','))",
+                              ",".join(names))
         finally:
             db.close()
         verb, _, count = tag.partition(" ")
