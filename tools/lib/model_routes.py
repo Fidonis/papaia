@@ -388,6 +388,12 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
             value = lowest((value, PLAIN_HTTP_CEILING))
         own.setdefault(name, []).append(value)
     declared = database_routes(env, own)  # refused before anything is written
+    if declared and database_unread(env):
+        reports.append(
+            f"{DATABASE_VAR}: agentgateway does not read the models of LiteLLM's database, "
+            f"so no route is listed for {', '.join(sorted(declared))} "
+            "(docs/model-gateway.md#models-of-your-own)")
+        declared = {}
     if not own:
         return config, reports
     if not isinstance(config, dict):
@@ -437,7 +443,7 @@ def all_routes(config: object, env: dict[str, str]) -> dict[str, str]:
     configuration it can end at (fallbacks, groups, a wildcard entry matching its name)."""
     routes = routes_of(config)
     declared = database_routes(env, routes)
-    if not declared:
+    if not declared or database_unread(env):
         return routes
     own: dict[str, list[str]] = {}
     for entry in _entries(config):
@@ -464,6 +470,13 @@ def plain_http_warning(name: str, value: str | None = None) -> str:
     if value is not None and rank(value) > rank(PLAIN_HTTP_CEILING):
         text += f", not '{value}'"
     return text + " (docs/model-gateway.md#an-inference-host-of-your-own)"
+
+
+def database_unread(env: dict[str, str]) -> bool:
+    """Whether the installation runs agentgateway without LiteLLM: nothing then reads the
+    models of LiteLLM's database, so DATABASE_VAR names no route."""
+    profiles = set(common.cluster_profiles(env))
+    return AGENTGATEWAY_PROFILE in profiles and PROFILE not in profiles
 
 
 def routes_of(config: object) -> dict[str, str]:

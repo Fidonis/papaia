@@ -43,6 +43,7 @@ from . import (
     egress,
     hosted_model,
     memory_profile,
+    model_file,
     model_gateway,
     model_routes,
     model_usage,
@@ -64,6 +65,9 @@ CHAT_KEY_FILE = SECRETS_DIR / "chat-key"
 CHAT_SPEECH_KEY_FILE = SECRETS_DIR / "chat-speech-key"
 # The passwords of the gateway's database: of its owner and of papaia-replay's role.
 DB_PASSWORD_FILE = SECRETS_DIR / "db-password"
+# The keys of the operator's key file (model_file), one file each, made once.
+OWN_KEYS_DIR = SECRETS_DIR / "operator"
+OWN_KEY_PREFIX = "operator-"
 # The copy of the metrics key Prometheus reads, alone in the folder it mounts.
 METRICS_DIR = BASE_DIR / "metrics"
 METRICS_KEY_COPY = METRICS_DIR / "key"
@@ -433,6 +437,45 @@ def _again_key(path: Path) -> str:
     return key if key.startswith("sk-") else "sk-" + secrets.token_urlsafe(32)
 
 
+def _operator_keys(config_dir: Path, keys: _Keys, audio: set[str]) -> list[str]:
+    """Take the keys of the operator's key file, each made at its first render. Returns the
+    warnings: a key without a model the gateway serves, and one that names a model for
+    speech, which model-guard opens to the modules' keys only."""
+    wanted = model_file.keys(config_dir)
+    folder = config_dir / OWN_KEYS_DIR
+    correlation = model_gateway.new_correlation()
+    warnings = []
+    if wanted:
+        _folder(folder, 0o700)
+    for name, allowed, classes in wanted:
+        made = not (folder / name).is_file()
+        key = _secret(config_dir, OWN_KEYS_DIR / name, lambda: "sk-" + secrets.token_urlsafe(32))
+        label = OWN_KEY_PREFIX + name
+        if made:
+            model_gateway.audit_key(config_dir, "model_key_created", label, key, allowed,
+                                    correlation)
+        if not keys.add(label, label, key, allowed, classes, True):
+            warnings.append(f"key {name} of {model_file.KEYS_FILE}: the gateway serves none "
+                            "of its models, so it is not taken")
+        elif audio & set(allowed):
+            warnings.append(f"key {name} of {model_file.KEYS_FILE}: a key of this file cannot "
+                            "call the speech and transcription routes")
+    return warnings
+
+
+def _drop_operator_keys(config_dir: Path) -> None:
+    """Remove the file of every key that left the operator's key file, so the name gets a
+    new key should it return. Called once the gateway no longer accepts it."""
+    wanted = {name for name, _, _ in model_file.keys(config_dir)}
+    correlation = model_gateway.new_correlation()
+    for path in sorted((config_dir / OWN_KEYS_DIR).glob("*")):
+        if path.name not in wanted:
+            gone = path.read_text(encoding="ascii").strip()
+            path.unlink()
+            model_gateway.audit_key(config_dir, "model_key_revoked", OWN_KEY_PREFIX + path.name,
+                                    gone, [], correlation)
+
+
 def _keys(config_dir: Path, repo_root: Path, names: set[str], chat: list[str], memory: bool
           ) -> tuple[_Keys, dict[str, str]]:
     """The keys, and the files of the processor's second call (name -> key)."""
@@ -715,6 +758,10 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
                                  speech_models(config, models))):
         key = _secret(config_dir, rel, lambda: "sk-" + secrets.token_hex(32))
         keys.add(label, CHAT_MODULE, key, allowed, {}, False)
+    try:
+        warnings += _operator_keys(config_dir, keys, set(speech_models(config, models)))
+    except model_file.ModelFileError as exc:
+        raise AgentGatewayError(str(exc)) from None
 
     # The files of the processor and the guard before the gateway's: a key it accepts is
     # known to both by then.
@@ -750,6 +797,7 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         mode=0o600,
     )
     (config_dir / FORMER_OVERRIDE).unlink(missing_ok=True)
+    _drop_operator_keys(config_dir)
     return warnings
 
 

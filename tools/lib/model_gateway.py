@@ -279,6 +279,8 @@ _ADMIN_PATHS = (
     ("POST", "/key/delete"),
     ("GET", "/key/list?"),
     ("GET", "/health/readiness"),
+    # The models of LiteLLM's database, for `papaia-ctl model-gateway migrate-report`.
+    ("GET", "/model/info"),
     # Usage per end user, for `papaia-ctl person export|erase` (lib/person_core.py).
     ("GET", "/customer/info?"),
     ("POST", "/customer/delete"),
@@ -836,6 +838,13 @@ def _journal_revocation(config_dir: Path, repo_root: Path, module: str, token: s
 def _audit(config_dir: Path, event: str, detail: dict, correlation: str) -> None:
     command = "addon-uninstall" if detail.get("reason") == "addon_uninstall" else "model-key"
     images.append_audit(config_dir, images._row(command, event, detail, correlation))
+
+
+def audit_key(config_dir: Path, event: str, alias: str, key: str, models: list[str],
+              correlation: str) -> None:
+    """The audit row of a key that is no module's (the operator's keys of agentgateway)."""
+    _audit(config_dir, event,
+           {"key_alias": alias, "key_id": key_id(key), "models": sorted(models)}, correlation)
 
 
 def new_correlation(value: str | None = None) -> str:

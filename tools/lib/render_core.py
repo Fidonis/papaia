@@ -59,6 +59,7 @@ from . import (
     localai_native,
     me_profile,
     memory_profile,
+    model_file,
     model_gateway,
     model_names,
     model_routes,
@@ -1440,6 +1441,45 @@ def check_extra_models(config_dir: Path, repo_root: Path) -> None:
         raise RenderError("; ".join(problems) + ". Nothing was rendered or started.")
 
 
+def _with_model_file(config_dir: Path, overlay) -> tuple[object, list[dict]]:
+    """The LiteLLM overlay with the models of the operator's model file (model_file) after
+    its own, and those alone."""
+    try:
+        own = model_file.models(config_dir)
+    except model_file.ModelFileError as exc:
+        raise RenderError(str(exc)) from None
+    if not own:
+        return overlay, []
+    if overlay is None:
+        overlay = {}
+    if not isinstance(overlay, dict) or not isinstance(overlay.get("model_list") or [], list):
+        raise RenderError(f"overlay/{LITELLM_CONFIG}: model_list must be a list")
+    return {**overlay, "model_list": [*(overlay.get("model_list") or []), *own]}, own
+
+
+def _group_aliases(config) -> set:
+    """The names `router_settings.model_group_alias` sends to another model."""
+    settings = config.get("router_settings") if isinstance(config, dict) else None
+    aliases = settings.get("model_group_alias") if isinstance(settings, dict) else None
+    return set(aliases) if isinstance(aliases, dict) else set()
+
+
+def _refuse_defined_twice(own: list[dict], below: list, base, overlay) -> None:
+    """A model of the model file under a name the LiteLLM layers define as well would be
+    served by either. A model LocalAI's list generates gives way to it instead."""
+    if not own:
+        return
+    others = overlay["model_list"][: -len(own)]
+    taken = {e.get("model_name") for e in [*below, *others] if isinstance(e, dict)}
+    taken |= _group_aliases(base) | _group_aliases(overlay)
+    repeated = sorted(e["model_name"] for e in own if e["model_name"] in taken)
+    if repeated:
+        raise RenderError(
+            f"{model_file.MODELS_FILE}: already a model of another layer: "
+            f"{', '.join(repeated)}; keep one definition"
+        )
+
+
 def _effective_text(
     rel_path: str,
     repo_root: Path,
@@ -1476,6 +1516,9 @@ def _effective_text(
         elif overlay_text is not None:
             layer = _parse_structured(base_path.suffix, overlay_text, overlay_label)
         computed: str | None = None
+        own_models: list[dict] = []
+        if rel_path == LITELLM_CONFIG:
+            layer, own_models = _with_model_file(config_dir, layer)
         if rel_path == LIBRECHAT_CONFIG:
             generated_chat = _chat_layer(config_dir, repo_root)
             if generated_chat:
@@ -1505,6 +1548,7 @@ def _effective_text(
                     logger.warning("%s", report)
             # Only an entry the overlay adds may address a declared inference host.
             below = hosted_model.layer_entries(merged)
+            _refuse_defined_twice(own_models, below, merged, layer)
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
