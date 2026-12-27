@@ -147,7 +147,8 @@ class Stack:
                 conn = http.client.HTTPConnection("127.0.0.1", self.port(port), timeout=30)
                 conn.request("POST", path, json.dumps(body), {
                     "Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                    **(headers or {})})
+                    # The workplace's key may send this class to the chat alias.
+                    "x-papaia-data-class": "public", **(headers or {})})
                 answer = conn.getresponse()
                 return answer.status, answer.read()
             except OSError:
