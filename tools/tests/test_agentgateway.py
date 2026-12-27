@@ -712,7 +712,7 @@ def _outside(inst: Installation, *entries: dict, hosted_key: str = "",
 
 def _remote(name: str, base: str, key: str) -> dict:
     return {"model_name": name, "litellm_params": {
-        "model": "openai/served", "api_base": base, "api_key": key}}
+        "model": "hosted_vllm/served", "api_base": base, "api_key": key}}
 
 
 def _served(inst: Installation) -> dict[str, dict]:
@@ -838,9 +838,9 @@ def test_a_model_of_the_model_file_is_served_by_both_gateways(installation):
 
     litellm = {e["model_name"]: e for e in _litellm(installation)}
     gateway = _served(installation)
-    for kind, (provider, mode) in model_file.TYPES.items():
+    for kind, mode in model_file.TYPES.items():
         entry = litellm[f"own-{kind}"]
-        assert entry["litellm_params"]["model"] == f"{provider}/served-{kind}"
+        assert entry["litellm_params"]["model"] == f"hosted_vllm/served-{kind}"
         assert entry["model_info"].get("mode") == mode
         assert entry["model_info"]["papaia_max_class"]
         assert gateway[f"own-{kind}"]["params"]["apiKey"] == "$MODEL_KEY_OWN"
@@ -853,7 +853,7 @@ def test_the_model_file_replaces_a_generated_model_of_the_same_name(installation
               {"name": _GENERATED, "url": _LOCAL, "model": "another"})
     run_cli(installation.repo, installation.config, "render")
     [entry] = [e for e in _litellm(installation) if e["model_name"] == _GENERATED]
-    assert entry["litellm_params"]["model"] == "openai/another"
+    assert entry["litellm_params"]["model"] == "hosted_vllm/another"
     assert _served(installation)[_GENERATED]["params"]["model"] == "another"
 
 
@@ -991,7 +991,7 @@ class DatabaseLiteLLM(FakeLiteLLM):
 def _stored(name: str, *, database: bool = True, mode=None, **params) -> dict:
     info = {"db_model": database} | ({"mode": mode} if mode else {})
     return {"model_name": name, "model_info": info,
-            "litellm_params": {"model": "openai/served", "api_base": _LOCAL} | params}
+            "litellm_params": {"model": "hosted_vllm/served", "api_base": _LOCAL} | params}
 
 
 def test_the_report_proposes_the_models_of_the_database(tmp_path):
@@ -1002,7 +1002,7 @@ def test_the_report_proposes_the_models_of_the_database(tmp_path):
         _stored("plain"),
         _stored("embeds", mode="embedding", custom_llm_provider="hosted_vllm",
                 model="org/name"),
-        _stored("cloud", model="anthropic/claude"),
+        _stored("cloud", model="bedrock/titan"),
         _stored("odd", mode="image_generation"),
         _stored("broken", api_base="http://["),
         _stored("configured", database=False),

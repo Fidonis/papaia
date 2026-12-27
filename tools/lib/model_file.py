@@ -24,13 +24,15 @@ FOLDER = "overlay/ai/model-gateway"
 MODELS_FILE = f"{FOLDER}/models.yaml"
 KEYS_FILE = f"{FOLDER}/keys.yaml"
 
-# type -> (the LiteLLM provider that sends it to `url`, model_info.mode)
+# The provider of LiteLLM that sends every type to `url` as it is.
+PROVIDER = "hosted_vllm"
+# type -> model_info.mode
 TYPES = {
-    "chat": ("openai", None),
-    "embedding": ("openai", "embedding"),
-    "rerank": ("hosted_vllm", model_routes.RERANK_MODE),
-    "transcription": ("openai", "audio_transcription"),
-    "speech": ("openai", "audio_speech"),
+    "chat": None,
+    "embedding": "embedding",
+    "rerank": model_routes.RERANK_MODE,
+    "transcription": "audio_transcription",
+    "speech": "audio_speech",
 }
 MODEL_FIELDS = frozenset(
     {"name", "url", "model", "key", "type", "class", "features", "context"})
@@ -137,11 +139,11 @@ def models(config_dir: Path) -> list[dict]:
             raise ModelFileError(
                 f"{where}: `key` names a variable, never a value: MODEL_KEY_<NAME>, "
                 "INFERENCE_HOST_<NAME>, TEST_HOSTED_<NAME>, LOCALAI_API_KEY or VOICE_API_KEY")
-        provider, mode = TYPES[kind]
+        mode = TYPES[kind]
         entry: dict = {
             "model_name": name,
             "litellm_params": {
-                "model": f"{provider}/{upstream}",
+                "model": f"{PROVIDER}/{upstream}",
                 "api_base": url,
                 "api_key": f"os.environ/{key}" if key else "none",
             },

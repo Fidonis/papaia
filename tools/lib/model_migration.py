@@ -18,7 +18,7 @@ from . import common, hosted_model, model_file, model_gateway, model_routes
 
 # The providers whose endpoint takes the requests agentgateway sends (lib/agentgateway.py).
 _PROVIDERS = hosted_model.LOCAL_PROVIDERS - {"ollama", "ollama_chat"}
-_TYPES = {mode: kind for kind, (_, mode) in model_file.TYPES.items() if mode} | {
+_TYPES = {mode: kind for kind, mode in model_file.TYPES.items() if mode} | {
     None: "chat", "chat": "chat"}
 _MOVED = frozenset({"model", "api_base", "custom_llm_provider"})
 _PAGE = 100
