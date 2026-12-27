@@ -333,11 +333,13 @@ rows:
     from: containers on papaia-net
     from_network: papaia-net
     to: agentgateway
-    ports: [4000]
+    ports: [4000, 15001, 15021, 15022]
     protocol: tcp
     purpose: >-
       model calls with a module key, to try the preview; no module calls it by itself, the
-      model gateway stays litellm (docs/model-gateway.md)
+      model gateway stays litellm (docs/model-gateway.md). The other ports listen there too:
+      the read routes of the management with a key of their own (15001), readiness (15021)
+      and the metrics with a key of their own (15022)
     when: profile agentgateway
     required: false
 

@@ -72,8 +72,8 @@ tools/papaia-ctl start
   Die Netze des Kerns belegen 15 Blöcke, die Textextraktion des Arbeitsplatzes einen sechzehnten
   (`papaia-extract-net`) und das Profil `rag`, solange es an ist, vier weitere (`papaia-rag-net`,
   `papaia-rag-extract-net`, den Ausgang des Ingesters und das Netz der TLS-Brücken mit dem
-  Arbeitsplatz; einen fünften, solange der Ingester mit dem Verbindungsregister verbunden ist):
-  Das Profil `agentgateway` belegt, solange es an ist, vier weitere (`papaia-model-guard-net`,
+  Arbeitsplatz; einen fünften, solange der Ingester mit dem Verbindungsregister verbunden ist;
+  das Profil `agentgateway` belegt, solange es an ist, weitere vier: `papaia-model-guard-net`,
   `papaia-memory-gateway-net`, `papaia-memory-processor-net`, `papaia-model-metrics-net`):
   ein Pool mit 16 Blöcken reicht weder für `rag` noch für
   ein Modul oder einen Ausgang. Für die Ausgänge und die Netze der Module braucht es mindestens 32

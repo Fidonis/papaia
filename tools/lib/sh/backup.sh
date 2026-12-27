@@ -1924,7 +1924,12 @@ _restore_teardown() {
             _addon_compose_all down
         fi
     fi
-    docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down ${extra[@]+"${extra[@]}"}
+    # With the override of agentgateway, as `stop` does (_core_stop_files in lifecycle.sh):
+    # the processor of the memory is in an active profile there alone.
+    local -a files=(-f "$COMPOSE_FILE")
+    local gateway="$CONFIG_DIR/overrides/docker-compose.agentgateway.override.yml"
+    [ ! -f "$gateway" ] || files+=(-f "$gateway")
+    docker compose "${files[@]}" --env-file "$env_file" down ${extra[@]+"${extra[@]}"}
 }
 
 # The volumes `--restart-clean` left in place as an add-on's own copy of its erasure journal.

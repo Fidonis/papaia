@@ -15,7 +15,7 @@ import yaml
 from install_helpers import REPO, Installation, run_cli
 from test_model_guard import load_guard
 
-from lib import agentgateway, cli, common, compat, memory_profile, model_gateway
+from lib import agentgateway, cli, common, compat, memory_profile, model_gateway, status
 
 SRC = REPO / "src"
 FLAGS = (
@@ -471,3 +471,34 @@ def test_the_processor_runs_the_image_of_papaia_memory():
 def test_no_add_on_may_attach_the_gateway_or_what_serves_it():
     assert {"agentgateway", "model-guard", "model-gateway-prometheus",
             "papaia-memory-gateway"} <= compat.NEVER_ATTACHABLE
+
+
+def test_a_dollar_of_a_response_format_stays_a_dollar():
+    """The gateway replaces `$NAME` anywhere in its file: a schema as it stands would leave
+    the whole configuration unreadable, and `$SESSION_KEY` would hand that key on."""
+    schema = {"$defs": {"a": {"type": "string"}}, "properties": {"x": {"$ref": "#/$defs/a"}},
+              "description": "$SESSION_KEY", "examples": ["${LOCALAI_API_KEY}"]}
+    entry = {"model_name": "schema", "litellm_params": {
+        "model": "openai/m", "api_base": "http://localai:8080/v1",
+        "response_format": {"type": "json_schema", "json_schema": {"schema": schema}}}}
+    models, _, _ = agentgateway.translate({"model_list": [entry]}, {}, lambda e: True)
+    written = json.dumps(models[0]["defaults"])
+    assert "$" not in written.replace("$$", "")
+    assert json.loads(written.replace("$$", "$")) == {
+        "response_format": entry["litellm_params"]["response_format"]}
+
+
+def test_the_processor_counts_as_part_of_the_installation_with_both_profiles(installation):
+    """`status` and `doctor` named it as running although its profile is off."""
+    assert agentgateway.PROCESSOR in status.active_profiles(installation.config)
+    _profiles(installation.config, drop=("memory",))
+    assert agentgateway.PROCESSOR not in status.active_profiles(installation.config)
+
+
+@pytest.mark.parametrize("script", ["lifecycle.sh", "backup.sh"])
+def test_every_down_of_the_core_knows_the_processor(script):
+    """A `down` of the core file alone leaves the processor running: its profile is on in
+    the generated override only."""
+    text = (REPO / "tools" / "lib" / "sh" / script).read_text(encoding="utf-8")
+    assert not re.findall(r'docker compose -f "\$COMPOSE_FILE" --env-file "\$env_file" '
+                          r'(?:down|stop)', text)

@@ -1831,6 +1831,16 @@ _require_deletable_profiles() {
     done
 }
 
+# The compose files of the core for `stop` and `down`, in CORE_STOP_FILES. The processor of
+# the memory behind agentgateway joins an active profile in the generated override alone:
+# without that file `stop` would leave it running.
+CORE_STOP_FILES=()
+_core_stop_files() {
+    CORE_STOP_FILES=(-f "$COMPOSE_FILE")
+    local f="$CONFIG_DIR/overrides/docker-compose.agentgateway.override.yml"
+    [ ! -f "$f" ] || CORE_STOP_FILES+=(-f "$f")
+}
+
 cmd_stop() {
     local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node=""
     while [ $# -gt 0 ]; do
@@ -1880,6 +1890,8 @@ cmd_stop() {
         _require_profiles_resolve "$profiles" "$env_file" -f "$COMPOSE_FILE"
     fi
 
+    _core_stop_files
+
     local purge_native=0
     [ "$clean_up" -eq 1 ] && [ "$volumes" -eq 1 ] && purge_native=1
     _localai_native_stop "$profiles" "$purge_native"
@@ -1902,11 +1914,11 @@ cmd_stop() {
             # profiles only, anonymous ones included (a Redis or Postgres image declares one).
             # The profile set was resolved above: an unresolvable one would make compose
             # derive its targets from the project's running containers instead.
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down --volumes
+            COMPOSE_PROFILES="$profiles" docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" down --volumes
         elif [ -n "$profiles" ]; then
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            COMPOSE_PROFILES="$profiles" docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" down
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" down
         fi
         # As in uninstall: the core is attached to networks of its add-ons, so their `down`
         # above left those networks in place ("Resource is still in use"). With the core's
@@ -1918,9 +1930,9 @@ cmd_stop() {
         fi
     else
         if [ -n "$profiles" ]; then
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" stop
+            COMPOSE_PROFILES="$profiles" docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" stop
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" stop
+            docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" stop
         fi
     fi
     success "stop complete."
@@ -2004,7 +2016,8 @@ cmd_uninstall() {
         if [ "$clean_up" -eq 1 ]; then
             _uninstall_clean_up_core "$env_file" || exit 1
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            _core_stop_files
+            docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" down
         fi
         # The core is attached to networks of its add-ons, so the add-ons' `down` above
         # left those networks in place ("Resource is still in use"), and the core's own

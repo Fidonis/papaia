@@ -149,6 +149,24 @@ def _profiles(config_dir: Path) -> set[str]:
 # ── models ─────────────────────────────────────────────────────────────────
 
 
+def runs_processor(profiles: set[str]) -> bool:
+    """Whether the processor of the memory is part of the installation: it runs while both
+    profiles are on."""
+    return {PROFILE, memory_profile.PROFILE} <= profiles
+
+
+def _as_written(value: object) -> object:
+    """`value` as the gateway reads it back: it replaces `$NAME` anywhere in its
+    configuration file by a variable of its environment, and reads `$$` as one `$`."""
+    if isinstance(value, str):
+        return value.replace("$", "$$")
+    if isinstance(value, dict):
+        return {_as_written(k): _as_written(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_as_written(v) for v in value]
+    return value
+
+
 def translate(
     config: Mapping, provider_env: Mapping[str, str], is_local: Callable[[dict], bool]
 ) -> tuple[list[dict], dict[str, str], list[str]]:
@@ -242,7 +260,7 @@ def _model(
         model["overrides"] = {"model": upstream}
     if params.get("response_format") is not None:
         # A default, as for LiteLLM: what the client asks for wins.
-        model["defaults"] = {"response_format": params["response_format"]}
+        model["defaults"] = {"response_format": _as_written(params["response_format"])}
     ignored = sorted(str(p) for p in set(params) - TRANSLATED_PARAMS)
     note = f"not applied by agentgateway: {', '.join(ignored)}" if ignored else ""
     return model, used, note

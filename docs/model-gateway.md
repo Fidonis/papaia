@@ -820,7 +820,9 @@ keys are the ones `model-keys-sync` made: a module sends the same key to either 
 The configuration holds the SHA-256 of each key, never the key; a provider key reaches the
 gateway as a variable of its container. Every key is limited to the models of its module,
 and the master key of LiteLLM is not a key of agentgateway. A key that is revoked or
-replaced counts at once, without a restart.
+replaced counts at once, without a restart. When those files cannot be written again after a
+revocation or a rotation, the command warns, and the gateway keeps the keys it had until the
+next `papaia-ctl start`.
 
 `render` also makes two keys for the chat, one for conversations and one for speech
 (`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/chat-key` and `chat-speech-key`), so that each
@@ -832,7 +834,8 @@ one of a Mac) and the voice engines. A model of a provider outside the installat
 declared inference host included, is served by LiteLLM alone; `render` names each model and
 setting agentgateway leaves out. Of a name with several deployments it uses the first one.
 Fallbacks, group aliases and per-model parameters such as rate limits are not applied. A
-`response_format` of a model is a default, as for LiteLLM: what the client asks for wins.
+`response_format` of a model is a default, as for LiteLLM: what the client asks for wins. A
+`$` in it, as in a JSON schema, stays a `$`.
 
 ### Checks
 
