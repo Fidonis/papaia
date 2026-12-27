@@ -41,7 +41,8 @@ MARK = "XK7Q"
 PY = ("python:3.12.16-alpine3.24"
       "@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89")
 
-# Every text it sends or answers with carries the mark: none may be stored or logged.
+# Every text it sends or answers with carries the mark, none of which may be stored or
+# logged.
 _UPSTREAM = r'''
 import http.server, json
 MARK = "XK7Q"
@@ -65,7 +66,8 @@ class H(http.server.BaseHTTPRequestHandler):
             "name": "look", "arguments": json.dumps({"q": MARK + "-ANSWERARG"})}}
         self.send(200, json.dumps({
             "id": "x", "object": "chat.completion", "created": 1,
-            "model": MARK + "-UPSTREAMMODEL",
+            # The name of the model that answered is metadata and is kept.
+            "model": "stand-in-answer",
             "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
                 "role": "assistant", "content": MARK + "-ANSWER", "tool_calls": [call]}}],
             "usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12},

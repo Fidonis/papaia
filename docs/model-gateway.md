@@ -893,9 +893,10 @@ request reads the request log below.
 agentgateway keeps one row per model request in its own PostgreSQL (`agentgateway-db`,
 volume `agentgateway-postgresql`). A row holds metadata only: the time, duration and HTTP
 status, the module of the key and the key's id, the route, the model asked for and the one
-that answered, token counts, the internal address of the caller, and, for a request that
-failed, the reason code of the gateway (`InvalidRequest`, ...). It holds no prompt, no
-answer, no tool arguments, no error message, no URL and no `User-Agent`. A trigger in the
+that answered (as the provider names it), token counts, the internal address of the caller,
+and, for a request that failed, the reason code of the gateway (`InvalidRequest`, ...). It
+holds no prompt, no answer, no tool arguments, no error message, no URL and no
+`User-Agent`. A trigger in the
 database (`src/ai/agentgateway/db/scrub.sql`) rewrites every row before it is stored, so
 this does not depend on the gateway's settings. `doctor model_usage` fails when the trigger
 is missing.
