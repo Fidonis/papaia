@@ -11,6 +11,8 @@
 --   attributes_json  the keys listed here and the token counts, nothing else
 -- A person stands in it as `agentgateway_user`, a pseudonym (model-guard).
 --
+-- The role papaia-replay signs in with (maintain.sql makes it) gets its rights with them.
+--
 -- Applied when the database is made (docker-entrypoint-initdb.d) and by every run of
 -- maintain.sql. The event trigger attaches the trigger as soon as agentgateway creates the
 -- table, so no row is stored without it.
@@ -48,6 +50,11 @@ BEGIN
   IF to_regclass('public.request_logs') IS NOT NULL THEN
     CREATE OR REPLACE TRIGGER papaia_scrub BEFORE INSERT OR UPDATE ON public.request_logs
       FOR EACH ROW EXECUTE FUNCTION public.papaia_scrub();
+    -- Here as well as in maintain.sql, so that papaia-replay may delete as soon as the
+    -- table is there.
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'papaia_replay') THEN
+      GRANT SELECT, DELETE ON public.request_logs TO papaia_replay;
+    END IF;
   END IF;
 END
 $attach$;

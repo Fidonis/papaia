@@ -243,8 +243,10 @@ def test_neither_the_database_nor_a_log_holds_what_was_said(stack, traffic):
     assert "request_logs" in dump
     logs = "".join(_docker("logs", stack.container(s), check=False)
                    for s in SERVICES if s != "localai")
-    logs += (stack.inst.config / "audit" / "outbox" / "litellm.jsonl").read_text("utf-8")
-    for text, where in ((dump, "database"), (logs, "logs")):
+    # The audit row of a refused request names the model it asked for, as LiteLLM's do.
+    audit = (stack.inst.config / "audit" / "outbox" / "litellm.jsonl").read_text("utf-8")
+    audit = audit.replace(f"{MARK}-UNKNOWNMODEL", "a-model-nobody-serves")
+    for text, where in ((dump, "database"), (logs, "logs"), (audit, "audit")):
         found = [line[max(0, line.find(word) - 150):line.find(word) + 150]
                  for line in text.splitlines() for word in (MARK, ANNA, BEN) if word in line]
         assert not found, (where, found[:5])
