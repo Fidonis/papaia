@@ -114,10 +114,25 @@ dann keine Inhalte.
 **Anfrageprotokoll von agentgateway** (nur mit dem Profil `agentgateway`). Es hält je Anfrage
 nur Metadaten fest und die Person nur als Pseudonym
 ([Protokollierung](../datenschutz/protokollierung.md#anfrageprotokoll-von-agentgateway)).
-`person run` rechnet die Kennungen der Person in Pseudonyme um, exportiert die Zeilen (Zeit,
-Status, Modul, Modell, Tokenzahlen) und löscht sie. Ist das Profil abgeschaltet und das
-Protokoll noch vorhanden, steht es als „not included“ da: Profil einschalten und einen neuen
-Antrag stellen.
+`person run` rechnet die Kennungen der Person in Pseudonyme um, exportiert die Zeilen mit
+allen Spalten (nur Metadaten) und löscht sie. Ist das Profil abgeschaltet und das Protokoll
+noch vorhanden, steht es als „not included“ da: Für die Auskunft das Profil einschalten und
+einen neuen Antrag stellen; eine Löschung merkt die Pseudonyme vor (mit dem Profil
+`litellm`), und die Zeilen werden gelöscht, sobald das Profil wieder eingeschaltet ist. Ist
+`librechat` abgeschaltet, sind die Chat-Konto-Kennungen der Person nicht bekannt: Zeilen
+darunter, die aus einer Zeit mit Chat stammen, sind nur erfasst, wenn eine frühere Löschung
+die Kennung vorgemerkt hat. Das Ergebnis nennt diese Lücke
+(`model-gateway/usage_rows_of_chat_ids`); die Zeilen entfallen mit der Aufbewahrungsfrist.
+
+**Liste der Löschungen.** Jede Löschung hält ihre Pseudonyme mit dem Zeitpunkt in
+`$PAPAIA_CONFIG_DIR/state/model-usage/erased.json` fest (keine Kennung im Klartext). Die
+Datenbankpflege `agentgateway-db-maintenance` löscht beim Start und danach stündlich die
+Zeilen unter diesen Pseudonymen, die bis zum Zeitpunkt der Löschung abgeschlossen waren. So
+kommen gelöschte Zeilen auch nach einer Wiederherstellung nicht zurück; spätere Zeilen
+bleiben. Einträge, die älter als die Aufbewahrungsfrist sind, entfallen bei der nächsten
+Löschung. Die Grenze: Die Liste liegt nur auf dem Host und in keiner Sicherung. Nach einem
+Verlust des Hosts wirken nur die Löschjournale; Zeilen unter einer Chat-Konto-Kennung, die
+die wiederhergestellte Chat-Datenbank nicht mehr kennt, bleiben bis zum Ablauf der Frist.
 
 ## Namenssperre
 

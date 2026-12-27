@@ -97,6 +97,13 @@ on, whatever the journals record, so that erased rows cannot come back unnoticed
 with the other databases still works. The option is added together with an image that knows it; an older
 image refuses it and does not start.
 
+`papaia-replay` knows the `sub` of an entry and the chat account ids it finds in the chat
+database. `papaia-ctl` therefore also keeps the pseudonyms of each person erasure in
+`$PAPAIA_CONFIG_DIR/state/model-usage/erased.json`, which `agentgateway-db-maintenance`
+applies to rows completed up to the erasure, when the stack starts and once an hour
+([model gateway](model-gateway.md#usage-and-personal-data)). The ledger survives a restore on
+the same host and not the loss of the host: it is in no backup.
+
 ## Its logins
 
 `render` (every `setup` and `start`) keeps `$PAPAIA_CONFIG_DIR/security/replay/` (mode

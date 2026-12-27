@@ -95,7 +95,9 @@ Wer den Schlüssel und Zugriff auf Host und Chat-Datenbank hat, kann es einer Pe
 
 Die Zeilen werden nach `PAPAIA_MODEL_USAGE_RETENTION_DAYS` Tagen gelöscht (Vorgabe 90), solange
 das Profil eingeschaltet ist. Ist es abgeschaltet, bleibt die Datenbank stehen und nichts wird
-gelöscht. Auskunft und Löschung auf Antrag erfassen die Zeilen der Person
+gelöscht. Für gelöschte Personen führt `papaia-ctl` eine Liste ihrer Pseudonyme, damit die
+Zeilen nach einer Wiederherstellung erneut gelöscht werden. Auskunft und Löschung auf Antrag
+erfassen die Zeilen der Person
 ([Auskunft und Löschung](../betrieb/auskunft-und-loeschung.md)).
 
 ## Messwerte
