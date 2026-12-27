@@ -12,8 +12,30 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- **agentgateway as a preview next to LiteLLM** (profile `agentgateway`, off by default).
+  It serves the models inside the installation with the same module keys, behind `model-guard`
+  (platform halt, class guard and its audit rows) and, with the profile `memory`, the new
+  processor `papaia-memory-gateway`. Six refusal codes come with the guard: `unknown_key`,
+  `key_file_unavailable`, `route_refused`, `invalid_request`, `request_too_large` and
+  `guard_unavailable`. LiteLLM stays the model gateway of every module
+  (`docs/model-gateway.md`, "agentgateway").
+
 ### Upgrade notes
 
+- **The knowledge map records no question texts by default.** `KM_LEARNING_MODE` now defaults
+  to `off` instead of `aggregate`, because masking does not catch names. Where the variable is
+  set neither in `ai/knowledge-map/.env` nor in the root `.env`, the update changes the mode.
+  Counts, abstention rates, the feedback of `report_outcome` and the suggestions that need no
+  text (source of truth, declarations for undeclared servers) keep working. No new question
+  texts reach the other suggestions (example questions, delimitations, gold questions) or the
+  list of unanswered questions on the management page. New records keep the full time stamp
+  instead of the day and remain personal data. Texts recorded before stay, and are still
+  shown, until `KM_TELEMETRY_RETENTION_DAYS` (30) ends; delete them at once as described in
+  `docs/knowledge-map.md` ("Refinement and telemetry"). Backups taken before still hold them.
+  To record texts again, set `KM_LEARNING_MODE=aggregate` and run `papaia-ctl start`; names in
+  questions can then be stored.
 - **The workplace no longer offers `papaia-structured`.** As shipped it is the same model as
   `papaia-chat`, so persons had one model twice in the model choice. What persons chose before
   stays stored. From papaia-work 0.6.0 on such a choice counts as none, and the conversation
@@ -27,6 +49,13 @@ based on merged pull requests; this file mirrors the published releases.
   test sets of a language model step to the route of its alias, features included: releases with
   a step on `papaia-chat` report a changed model route after the upgrade and need their test
   sets run again.
+- **`doctor siem` may name an audit source after the upgrade.** A source whose numbering
+  started over earlier (an add-on installed again, or only its database restored) has had its
+  rows acknowledged and dropped. From now on they are refused and wait in its outbox:
+  `papaia-ctl audit continue --source=<source> --at=<number> --reason=<text>` stores them from
+  there on.
+  Rows dropped before are not recovered (`docs/audit.md`,
+  [#988](https://github.com/Fidonis/papaia/issues/988)).
 - **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
   services of the profile sit on an internal network, and the workplace had no route to
   `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
@@ -292,6 +321,12 @@ based on merged pull requests; this file mirrors the published releases.
 - **Declared list items an override of the knowledge map leaves out are reported.** A low
   finding per entry names them; `accepted_omissions` in `overrides.yaml` accepts the state
   until the declaration changes ([#1008](https://github.com/Fidonis/papaia/issues/1008)).
+- **Another model behind an alias can be noticed.** Every entry of `platform/model-names.json`
+  carries `target`, a digest of what answers behind the alias: provider, model, address and order
+  of its deployments and fallbacks, without keys and URL user parts. It changes with the model or
+  the endpoint and stays through restarts and renders. It is keyed with a new key of the
+  installation (`security/model-names-hmac.key`, part of the backup). An alias whose requests can
+  reach a model the model list does not hold is left out of the file, and persons read the alias.
 
 ### Changed
 
@@ -357,6 +392,13 @@ based on merged pull requests; this file mirrors the published releases.
   of this release. A distributed restore still opens unencrypted restore points only, while a
   distributed `backup` encrypts what it writes: this takes effect for points without
   encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **Audit rows of a source that started over are no longer lost.** `papaia-audit`
+  acknowledged every `source_seq` it already held without comparing the event. A repeat is
+  now the same event only; another event under a taken number is refused with
+  `audit.source_seq_conflict`, stays in the sender's outbox and is reported by `doctor siem`.
+  `papaia-ctl audit continue` starts a new numbering of the source in the store. A removed
+  event cannot be compared: a repeat of one is told by its age
+  ([#988](https://github.com/Fidonis/papaia/issues/988)).
 - **A Keycloak node other than the controller gets what `papaia-lifecycle` mounts.** Its
   erasure journal folder is created on that node, and the certificates of `papaia-lifecycle` and
   `papaia-replay` travel with the node's bundle. Known limit: the files belong to the account

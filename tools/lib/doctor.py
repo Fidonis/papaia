@@ -2658,6 +2658,20 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
     )
 
 
+def _refused_sources(text: str) -> list[dict[str, Any]]:
+    """The sources papaia-audit refuses for a taken number, from the same report; an image
+    without the key refuses none."""
+    refused = json.loads(status.first_line(text)).get("refused_sources", [])
+    if not isinstance(refused, list):
+        raise ValueError("refused sources")
+    for entry in refused:
+        if not (isinstance(entry, dict) and isinstance(entry.get("source"), str)):
+            raise ValueError("refused source")
+        _count_field(entry, "source_seq")
+        _count_field(entry, "age_seconds")
+    return refused
+
+
 def _siem_report(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     report = json.loads(status.first_line(text))
     targets, metrics = report["targets"], report["metrics"]
@@ -2694,13 +2708,17 @@ def _disk_percent(text: str) -> int | None:
 
 def check_siem(ctx: Context) -> CheckResult:
     """The SIEM export of papaia-audit (`doctor siem`, betrieb BE-28, governance GV-06).
+    It also reads what the same report says about the store: chains, fill level, refused
+    sources.
 
-    `fail` when a target has not taken events for more than 10 minutes (lag or failing
-    deliveries), a chain does not verify, the volume of papaia-audit-db is 95 % full or
-    more, or the service does not run; `warn` for more than 60 s behind, from 80 %, a
-    target no longer configured that still holds events back from retention, when no
-    target is set at all, when the hourly chain verification is missing or older than
-    2 h, and when an operations address is set without an active mail relay.
+    `fail` when the rows of a source are refused because their number holds another event
+    (the source started over, `audit continue`), when a target has not taken events for
+    more than 10 minutes (lag or failing deliveries), a chain does not verify, the volume
+    of papaia-audit-db is 95 % full or more, or the service does not run; `warn` for more
+    than 60 s behind, from 80 %, a target no longer configured that still holds events
+    back from retention, when no target is set at all, when the hourly chain verification
+    is missing or older than 2 h, and when an operations address is set without an active
+    mail relay.
 
     Gaps in `seq` per source (BE-28) are part of the chain verification: `seq` is gapless
     by construction (ingest refuses a `source_seq` gap, papaia-audit assigns `seq`), so a
@@ -2725,6 +2743,7 @@ def check_siem(ctx: Context) -> CheckResult:
     done = ctx.run(["docker", "exec", container, *SIEM_STATUS_COMMAND], SIEM_TIMEOUT_SECONDS)
     try:
         targets, metrics = _siem_report(done.stdout)
+        refused = _refused_sources(done.stdout)
     except (ValueError, TypeError, KeyError):
         return CheckResult(name, FAIL, "the SIEM report of papaia-audit cannot be read",
                            {"exit_code": done.returncode})
@@ -2737,6 +2756,16 @@ def check_siem(ctx: Context) -> CheckResult:
     details: dict[str, Any] = {"targets": targets, "metrics": metrics, "disk_percent": percent}
     failures: list[str] = []
     warnings: list[str] = []
+    if refused:
+        details["refused_sources"] = refused
+    for entry in refused:
+        failures.append(
+            f"papaia-audit refuses the rows of {entry['source']}: source_seq "
+            f"{entry['source_seq']} is taken or belongs to an earlier numbering (set up "
+            "again, or only its database restored); the rows wait in its outbox "
+            f"('papaia-ctl audit continue --source={entry['source']} "
+            f"--at={entry['source_seq']} --reason=...', docs/audit.md)"
+        )
     for target in targets:
         line = f"{target['target']} {target['text']}"
         if target["status"] == "fail":

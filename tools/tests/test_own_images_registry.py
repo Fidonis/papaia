@@ -63,6 +63,7 @@ REGISTRY_IMAGE = (
 EGRESS = "ghcr.io/fidonis/papaia-egress"
 LIFECYCLE = "ghcr.io/fidonis/papaia-lifecycle"
 AUDIT = "ghcr.io/fidonis/papaia-audit"
+MEMORY = "ghcr.io/fidonis/papaia-memory"
 PEOPLE = "ghcr.io/fidonis/papaia-people"
 INDEX_TYPES = (
     "application/vnd.oci.image.index.v1+json",
@@ -380,6 +381,32 @@ def builder(docker_buildx):
                      "(docker driver without the containerd image store)")
 
 
+def _memory_certificates_and_texts(present: set[str], where: str) -> None:
+    """No root certificates of grpcio or certifi; the base's own, and the license texts."""
+    site = "usr/local/lib/python3.12/site-packages/"
+    assert not [p for p in present if p.startswith(site + "certifi")
+                or p.endswith("_credentials/roots.pem")], where
+    assert "etc/ssl/certs/ca-certificates.crt" in present, where
+    for text in (REPO / "src" / "infra" / "memory" / "texts").iterdir():
+        assert f"usr/share/licenses/papaia-memory/texts/{text.name}" in present, where
+
+
+def _memory_gateway_needs_no_certifi(served: str) -> None:
+    """The command `gateway` can make its HTTP clients, and gRPC and the protocol load."""
+    script = ("import asyncio\nfrom papaia_memory import extproc, hook_adapter\n"
+              "hooks = hook_adapter.load_hooks()\n"
+              "import httpx\n"
+              "httpx.AsyncClient(trust_env=False)\n"
+              "async def build():\n    extproc.server(hooks, None, '127.0.0.1:0')\n"
+              "asyncio.run(build())\n"
+              "print('ready')\n")
+    arch = _run("docker", "version", "--format", "{{.Server.Arch}}").stdout.strip()
+    done = _run("docker", "run", "--rm", "--name", f"{PROJECT}-gateway", "--network", "none",
+                "--platform", f"linux/{arch}", "--entrypoint", "python3", served,
+                "-I", "-c", script)
+    assert done.stdout.split() == ["ready"], done.stderr
+
+
 def test_own_images_round_trip_through_a_registry(
     tmp_path: Path, builder, registry: str, capsys
 ):
@@ -478,6 +505,10 @@ def test_own_images_round_trip_through_a_registry(
                     and not p.startswith("lib/apk/db/")
                 )
                 assert libraries == [], f"{name} ({arch}): libraries of no package"
+                if name == MEMORY:
+                    _memory_certificates_and_texts(present, f"{name} ({arch})")
+            if name == MEMORY:
+                _memory_gateway_needs_no_certifi(served)
         finally:
             _run("docker", "image", "rm", served, check=False)
 

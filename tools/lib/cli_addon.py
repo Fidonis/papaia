@@ -29,6 +29,7 @@ from . import (
     addon_names,
     addon_upgrade,
     addons,
+    agentgateway,
     audit,
     catalog,
     catalog_state,
@@ -1524,6 +1525,7 @@ def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: di
         )
     elif outcome != "unchanged":
         print(f"Model key of addon '{name}': {outcome}")
+    agentgateway.refresh(config_dir, repo_root)
     return 0
 
 
@@ -1556,6 +1558,7 @@ def _revoke_model_key(config_dir: Path, repo_root: Path, name: str, entry: dict)
         )
     elif outcome == "revoked":
         print(f"Model key of addon '{name}' revoked")
+    agentgateway.refresh(config_dir, repo_root)
     return 0
 
 

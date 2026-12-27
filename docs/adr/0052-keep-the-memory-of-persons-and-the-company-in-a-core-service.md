@@ -44,7 +44,7 @@ Constraints:
    Binding rules come first, from the outside in; after them the special before the general.
 
 2. **One person per transaction.** The service signs in to the database with one of four
-   roles that own nothing. `memory_person` sees the rows of the person the transaction
+   roles that own nothing (point 14 adds one that cannot sign in). `memory_person` sees the rows of the person the transaction
    names, by row level security; without a name it sees none. `memory_editor` reaches
    the shared entries of the scopes the transaction names and no person. `memory_lifecycle`
    exports and erases one named person through two functions; only a one-shot container has
@@ -102,10 +102,16 @@ Constraints:
    service asks the realm's userinfo endpoint with the token; only the token made for
    `papaia-memory` alone carries them as a claim. A tool server that holds the chat's token
    can ask the same endpoint: the paths of a person's groups are no secret from it.
+   With the profile off the chat's client carries neither of the two mappers.
 
-11. **Small on purpose.** 100 entries with 6000 characters per person and for the company,
-   3000 characters per team, checked in the database under a lock. All permitted entries are part of every request;
-   there is no search and no vector index. Larger knowledge belongs to the knowledge base.
+11. **No search.** 300 entries with 30,000 characters for the company, 100 with 10,000 per team
+   and per person, checked in the database under a lock. All permitted entries are part of
+   every request, as far as the model has room for them (docs/memory.md, "Size"). Measured
+   before this was raised from 6000 characters: after 20 turns of other work and beside 500
+   other entries a model (qwen4 35B) kept a rule nobody mentioned in 78 of 78 answers, beside
+   1000 in 49 of 52, which was below the bound set before. A search among 1063 entries
+   found the right rule among the first 20 in 83 of 100 requests at best: a rule such as "no
+   exclamation marks" is like no request. Larger knowledge belongs to the knowledge base.
 
 12. **The memory of the chat is switched off** while the profile is on.
 
@@ -116,6 +122,26 @@ Constraints:
    class of the tool and passes on only that one. Leaving the entries out whenever a web search
    is offered would be simpler, but the search is offered in most conversations, so there
    would be no memory.
+14. **Knowledge of the company and of teams may come about by itself.** What several persons
+   say in their conversations becomes one sentence, for an editor or, where the installation
+   wants that, at once. It hangs on the message handed in for learning, so no job reads stored
+   conversations. A statement below the threshold is seen by nobody, and the link to the
+   persons is deleted when it is handed on, not hidden: a sealed origin would stay personal
+   data, and an entry can be withdrawn without it. It is handed on once a night and under a new
+   id, so that neither the moment nor a backup leads back. A database role of its own reaches
+   the candidates through a few functions that never name a person. Whoever holds it reads
+   single statements without their persons and may hand one on with other words and numbers:
+   the service, not the database, writes the sentence.
+
+14. **A module without a person gets the company alone.** Automations and apps ask models
+   too. The gateway adds company entries to their requests when the request asks for them with a
+   header, names its data class, and comes with a key papaia-ctl made for a module. LiteLLM has
+   checked that key; papaia-ctl lists a digest of its id for the gateway, because a person can
+   give a key of her own any name and any marks. The lower of the named class and the class of the
+   routes decides. `papaia-memory` reads these entries in a database role that sees no team, no
+   person and nothing that waits. Nothing is learned from such a request, and every tool of a
+   module counts as an outside one. Adding the entries to every module request without being asked
+   would reach more, but a step that answers mails of strangers would then carry them unnoticed.
 
 ## Consequences
 
@@ -124,6 +150,8 @@ Constraints:
 - **Negative**: the gateway depends on one more service per request, and the hook has to
   follow the places where a new LiteLLM release keeps headers. A test sends a marked token
   and fails when it shows up anywhere behind the hook.
+- **Negative**: an automation that asks for the memory and writes to people outside can put an
+  entry into its text. Only the class it names and its author hold that back.
 - **Neutral**: papaia-memory writes and applies an erasure journal of its own at the backup
   target, as a module does, so that a restore brings back nothing a person erased. It needs
   the profile `lifecycle`, and both services run as the account that owns the configuration

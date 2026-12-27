@@ -1,0 +1,622 @@
+"""agentgateway, the second model gateway (profile `agentgateway`, docs/model-gateway.md).
+
+While the profile is on, `render` writes next to LiteLLM's configuration what agentgateway,
+model-guard and the memory processor read. The models come from LiteLLM's rendered
+configuration and the keys are the module keys `model-keys-sync` made, so a module sends the
+same key to either gateway. `refresh` writes it all again after a key changed; the three
+services read their files anew without a restart.
+
+Written below the configuration directory:
+
+    ai/agentgateway/config/config.yaml   the gateway: key hashes, models, policies
+    ai/model-guard/model-keys.json       who a key belongs to (papaia.model-keys/1)
+    infra/memory/gateway/                failover.json, model-context.json, again-*-key
+    overrides/docker-compose.agentgateway.override.yml
+                                         the gateway's variables and, with the memory, the
+                                         processor
+
+No provider key and no module key is written into the configuration: a provider key is a
+variable of the gateway's container, a module key appears as its SHA-256.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import sys
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+
+import yaml
+
+from . import (
+    common,
+    hosted_model,
+    memory_profile,
+    model_gateway,
+    model_routes,
+    topology,
+)
+
+PROFILE = "agentgateway"
+BASE_DIR = Path("ai/agentgateway")
+CONFIG_DIR = BASE_DIR / "config"
+CONFIG_FILE = CONFIG_DIR / "config.yaml"
+SECRETS_DIR = BASE_DIR / "secrets"
+SESSION_KEY_FILE = SECRETS_DIR / "session-key"
+MANAGER_KEY_FILE = SECRETS_DIR / "manager-read-key"
+METRICS_KEY_FILE = SECRETS_DIR / "metrics-key"
+# The keys of the chat: one for conversations, one for speech, so that the list of models
+# each gets holds what it can use. LibreChat does not use them yet.
+CHAT_KEY_FILE = SECRETS_DIR / "chat-key"
+CHAT_SPEECH_KEY_FILE = SECRETS_DIR / "chat-speech-key"
+# The copy of the metrics key Prometheus reads, alone in the folder it mounts.
+METRICS_DIR = BASE_DIR / "metrics"
+METRICS_KEY_COPY = METRICS_DIR / "key"
+GUARD_DIR = Path("ai/model-guard")
+KEYS_FILE = GUARD_DIR / "model-keys.json"
+KEYS_FORMAT = "papaia.model-keys/1"
+OVERRIDE = Path("overrides/docker-compose.agentgateway.override.yml")
+FAILOVER_FILE = memory_profile.GATEWAY_DIR / "failover.json"
+FAILOVER_FORMAT = "papaia.model-failover/1"
+CONTEXT_FILE = memory_profile.GATEWAY_DIR / "model-context.json"
+CONTEXT_FORMAT = "papaia.model-context/1"
+# The keys of the processor's second call (hook_adapter.AGAIN_PREFIX).
+AGAIN_PREFIX = "again-"
+CHAT_MODULE = "librechat"
+WORK_MODULE = "papaia-work"
+HASH_LABEL = "org.papaia.config-hash"
+PROCESSOR = "papaia-memory-gateway"
+PROCESSOR_NETWORK = "papaia-memory-processor-net"
+
+# The headers of the memory of a person: they call the processor and never reach a provider.
+MEMORY_HEADERS = (
+    "x-papaia-person-token",
+    "x-papaia-module-key",
+    "x-papaia-conversation",
+    "x-papaia-memory",
+)
+# The only headers of a client that go on to a provider.
+FORWARDED_HEADERS = (
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "accept",
+    "accept-encoding",
+)
+# Removed by name as well: the gateway sends every header on when the expression that
+# selects FORWARDED_HEADERS cannot be evaluated.
+REMOVED_HEADERS = (
+    *MEMORY_HEADERS,
+    "x-papaia-data-class",
+    "x-papaia-correlation-id",
+    "x-papaia-key-id",
+    "papaia_key_id",
+    "cookie",
+    "x-api-key",
+    "api-key",
+    "proxy-authorization",
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-forwarded-scheme",
+    "x-real-ip",
+    "origin",
+    "referer",
+)
+UNVERSIONED_PATHS = (
+    "/chat/completions",
+    "/embeddings",
+    "/rerank",
+    "/audio/transcriptions",
+    "/audio/speech",
+)
+# The management routes the manager may read, and nothing else of the admin interface.
+MANAGER_ROUTES = (
+    ("GET", "/api/runtime"),
+    ("GET", "/api/config/resources/llm.model"),
+    ("POST", "/api/logs/analytics/summary"),
+)
+KEY_ID_EXPRESSION = "sha256.encode(apiKey.key.unredacted())"
+# Providers of LiteLLM whose endpoint under `api_base` takes the same requests as
+# agentgateway sends: the local ones without Ollama, whose API is its own.
+TRANSLATED_PROVIDERS = hosted_model.LOCAL_PROVIDERS - {"ollama", "ollama_chat"}
+AUDIO_MODES = frozenset({"audio_transcription", "audio_speech"})
+# The api_key values of an endpoint without authentication.
+NO_KEY_VALUES = frozenset({"not-needed", hosted_model.NO_KEY})
+# Parameters of a model that are translated, or harmless to leave to the client.
+TRANSLATED_PARAMS = frozenset(
+    {"model", "api_base", "api_key", "custom_llm_provider", "response_format"})
+
+
+class AgentGatewayError(ValueError):
+    """What agentgateway needs cannot be written; the message never carries a key."""
+
+
+def enabled(config_dir: Path) -> bool:
+    return PROFILE in _profiles(config_dir)
+
+
+def _profiles(config_dir: Path) -> set[str]:
+    return common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
+
+
+# ── models ─────────────────────────────────────────────────────────────────
+
+
+def runs_processor(profiles: set[str]) -> bool:
+    """Whether the processor of the memory is part of the installation: it runs while both
+    profiles are on."""
+    return {PROFILE, memory_profile.PROFILE} <= profiles
+
+
+def _as_written(value: object) -> object:
+    """`value` as the gateway reads it back: it replaces `$NAME` anywhere in its
+    configuration file by a variable of its environment, and reads `$$` as one `$`."""
+    if isinstance(value, str):
+        return value.replace("$", "$$")
+    if isinstance(value, dict):
+        return {_as_written(k): _as_written(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_as_written(v) for v in value]
+    return value
+
+
+def translate(
+    config: Mapping, provider_env: Mapping[str, str], is_local: Callable[[dict], bool]
+) -> tuple[list[dict], dict[str, str], list[str]]:
+    """The models of agentgateway for LiteLLM's rendered configuration `config`, the
+    variables they name with their values from `provider_env`, and one warning for each
+    model or setting that is left out."""
+    models: list[dict] = []
+    variables: dict[str, str] = {}
+    warnings: list[str] = []
+    seen: set[str] = set()
+    repeated: set[str] = set()
+    for entry in config.get("model_list") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("model_name")
+        if not model_routes.is_model_name(name):
+            warnings.append(f"model {model_routes.shown(name)}: its name is not one "
+                            "agentgateway can list")
+            continue
+        if name in seen:
+            if name not in repeated:
+                repeated.add(name)
+                warnings.append(f"model {name}: agentgateway uses the first of its "
+                                "deployments only")
+            continue
+        model, used, left_out = _model(name, entry, provider_env, is_local)
+        if model is None:
+            warnings.append(f"model {name}: {left_out}")
+            continue
+        seen.add(name)
+        models.append(model)
+        variables.update(used)
+        if left_out:
+            warnings.append(f"model {name}: {left_out}")
+    for section in ("router_settings", "litellm_settings"):
+        values = config.get(section)
+        if not isinstance(values, dict):
+            continue
+        for key in (*model_routes._FALLBACK_KEYS, model_routes._DEFAULT_FALLBACKS,
+                    model_routes._GROUP_ALIAS):
+            if values.get(key):
+                warnings.append(f"{section}.{key} is not applied by agentgateway")
+    return models, variables, warnings
+
+
+def _model(
+    name: str, entry: dict, provider_env: Mapping[str, str], is_local: Callable[[dict], bool]
+) -> tuple[dict | None, dict[str, str], str]:
+    """(model, variables, note) of one entry; no model when the note says why."""
+    params = entry.get("litellm_params")
+    info = entry.get("model_info") if isinstance(entry.get("model_info"), dict) else {}
+    if not isinstance(params, dict) or not isinstance(params.get("model"), str):
+        return None, {}, "it names no model"
+    if not is_local(entry):
+        return None, {}, ("agentgateway reaches models inside the installation only; "
+                          "this one is served by LiteLLM alone")
+    # As LiteLLM reads it: with a provider of its own the name keeps every other prefix.
+    provider = params.get("custom_llm_provider")
+    if provider is None:
+        provider, _, upstream = params["model"].partition("/")
+    else:
+        upstream = params["model"].removeprefix(f"{provider}/")
+    if provider not in TRANSLATED_PROVIDERS:
+        return None, {}, f"the provider {model_routes.shown(provider)} is not translated"
+    base = params.get("api_base")
+    if not isinstance(base, str) or "$" in base or "$" in upstream or not upstream:
+        return None, {}, "its endpoint or model name cannot be written"
+    used: dict[str, str] = {}
+    key = params.get("api_key")
+    reference = hosted_model._ENV_REF.match(key) if isinstance(key, str) else None
+    if reference:
+        variable = reference.group(1)
+        value = provider_env.get(variable, "")
+        if variable == "SESSION_KEY" or not value or value.startswith("GENERATE_"):
+            return None, {}, f"the variable {variable} of its key is not set"
+        used[variable] = value
+        api_key = f"${variable}"
+    elif key in (None, "") or key in NO_KEY_VALUES:
+        # Never none at all: without a key of its own the client's one would be sent on.
+        api_key = "not-needed"
+    else:
+        return None, {}, "its key stands in the configuration; name a variable instead"
+    mode = info.get("mode")
+    kind = {"embedding": "embeddings", model_routes.RERANK_MODE: "rerank"}.get(mode, "completions")
+    model: dict = {
+        "name": name,
+        "provider": {"custom": {"formats": [{"type": kind}]}},
+        "params": {"model": upstream, "baseUrl": base, "apiKey": api_key},
+    }
+    if mode in AUDIO_MODES:
+        model["overrides"] = {"model": upstream}
+    if params.get("response_format") is not None:
+        # A default, as for LiteLLM: what the client asks for wins.
+        model["defaults"] = {"response_format": _as_written(params["response_format"])}
+    ignored = sorted(str(p) for p in set(params) - TRANSLATED_PARAMS)
+    note = f"not applied by agentgateway: {', '.join(ignored)}" if ignored else ""
+    return model, used, note
+
+
+def speech_models(config: Mapping, models: list[dict]) -> list[str]:
+    """The names of `models` that transcribe or speak."""
+    audio = {
+        e.get("model_name")
+        for e in config.get("model_list") or []
+        if isinstance(e, dict) and isinstance(e.get("model_info"), dict)
+        and e["model_info"].get("mode") in AUDIO_MODES
+    }
+    return sorted(m["name"] for m in models if m["name"] in audio)
+
+
+def chat_models(config: Mapping, models: list[dict]) -> list[str]:
+    """The names of `models` that serve conversations."""
+    audio = set(speech_models(config, models))
+    return sorted(
+        m["name"] for m in models
+        if m["name"] not in audio and m["provider"]["custom"]["formats"][0]["type"] == "completions"
+    )
+
+
+def context_sizes(config: Mapping, names: set[str]) -> dict[str, int]:
+    """Name -> the smallest context of its deployments; a name of which one deployment
+    states none is left out."""
+    sizes: dict[str, list[object]] = {}
+    for entry in config.get("model_list") or []:
+        if isinstance(entry, dict) and entry.get("model_name") in names:
+            info = entry.get("model_info") if isinstance(entry.get("model_info"), dict) else {}
+            sizes.setdefault(entry["model_name"], []).append(info.get(model_routes.CONTEXT_KEY))
+    return {
+        name: min(found)  # type: ignore[type-var]
+        for name, found in sorted(sizes.items())
+        if all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in found)
+    }
+
+
+# ── keys ───────────────────────────────────────────────────────────────────
+
+
+class _Keys:
+    """The keys of one render: what the gateway checks and what the guard knows."""
+
+    def __init__(self, names: set[str]):
+        self.names = names
+        self.gateway: list[dict] = []
+        self.guard: dict[str, dict] = {}
+
+    def add(self, label: str, module: str, key: str, allowed: list[str],
+            need_classes: dict[str, str], judged: bool) -> bool:
+        """Whether the key was taken: one without a model the gateway serves is not, because
+        an entry without `allowedModels` could use every model."""
+        models = sorted(set(allowed) & self.names)
+        key_id = model_gateway.key_id(key)
+        if not models or key_id in self.guard:
+            return False
+        self.gateway.append({
+            "keyHash": f"sha256:{key_id}",
+            "metadata": {"name": label, "group": f"module:{module}"},
+            "allowedModels": models,
+        })
+        self.guard[key_id] = {
+            "module": module, "need_classes": dict(sorted(need_classes.items())), "judged": judged,
+        }
+        return True
+
+
+def _memory_modules(config_dir: Path) -> set[str]:
+    """The modules whose key the memory knows (gateway/modules.json)."""
+    try:
+        doc = json.loads((config_dir / memory_profile.MODULE_KEYS_FILE).read_bytes())
+        return {m for m in doc["modules"].values() if isinstance(m, str)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return set()
+
+
+def _again_key(path: Path) -> str:
+    try:
+        key = path.read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        key = ""
+    return key if key.startswith("sk-") else "sk-" + secrets.token_urlsafe(32)
+
+
+def _keys(config_dir: Path, repo_root: Path, names: set[str], chat: list[str], memory: bool
+          ) -> tuple[_Keys, dict[str, str]]:
+    """The keys, and the files of the processor's second call (name -> key)."""
+    keys = _Keys(names)
+    grants = model_gateway.module_grants(config_dir, repo_root)
+    for module, key, aliases, classes in grants:
+        keys.add(module, module, key, aliases, classes, True)
+    again: dict[str, str] = {}
+    if not memory:
+        return keys, again
+    folder = config_dir / memory_profile.GATEWAY_DIR
+
+    def second(file: str, module: str, allowed: list[str], classes: dict, judged: bool) -> None:
+        key = _again_key(folder / file)
+        if keys.add(file.removesuffix("-key"), module, key, allowed, classes, judged):
+            again[file] = key
+
+    second(f"{AGAIN_PREFIX}chat-key", CHAT_MODULE, chat, {}, False)
+    listed = _memory_modules(config_dir)
+    for module, _key, aliases, classes in grants:
+        if module == WORK_MODULE:
+            second(f"{AGAIN_PREFIX}work-key", module, aliases, classes, True)
+        if module in listed:
+            second(f"{AGAIN_PREFIX}module-{module}-key", module, aliases, classes, True)
+    return keys, again
+
+
+# ── gateway configuration ──────────────────────────────────────────────────
+
+
+def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metrics_key: str,
+                   memory: bool) -> dict:
+    """The whole configuration of agentgateway. No gateway is named `default`: the
+    interface for management would attach to it."""
+    versioned = json.dumps(list(UNVERSIONED_PATHS))
+    policies: dict = {
+        "apiKey": {"mode": "strict", "keys": keys},
+        "extAuthz": {
+            "host": "model-guard:8000",
+            "includeRequestHeaders": [
+                "content-type", "content-encoding", "x-papaia-data-class",
+                "x-papaia-correlation-id",
+            ],
+            "includeRequestBody": {"maxRequestBytes": 33554432},
+            "policies": {"http": {"requestTimeout": "10s"}},
+            "protocol": {"http": {"addRequestHeaders": {"x-papaia-key-id": KEY_ID_EXPRESSION}}},
+        },
+        "transformations": {"request": {
+            "replace": f"request.headers.filterKeys(k, k in {json.dumps(list(FORWARDED_HEADERS))})",
+            "remove": list(REMOVED_HEADERS),
+        }},
+    }
+    if memory:
+        condition = " || ".join(f'"{h}" in request.headers' for h in MEMORY_HEADERS)
+        policies["extProc"] = {"conditional": [{
+            "condition": condition,
+            "host": f"{PROCESSOR}:9001",
+            "failureMode": "failOpen",
+            "requestAttributes": {"papaia_key_id": KEY_ID_EXPRESSION},
+            "policies": {"http": {"requestTimeout": "1s"}},
+        }]}
+
+    def only(key: str, name: str) -> dict:
+        return {"apiKey": {"mode": "strict", "keys": [
+            {"keyHash": f"sha256:{model_gateway.key_id(key)}", "metadata": {"name": name}}]}}
+
+    return {
+        "config": {
+            "session": {"key": "$SESSION_KEY"},
+            "adminAddr": "localhost:15000",
+            "statsAddr": "127.0.0.1:15020",
+        },
+        "gateways": {
+            "models": {"port": 4000, "transformations": {"request": {"set": {
+                ":path": f'request.path in {versioned} ? "/v1" + request.path : request.path',
+            }}}},
+            "manager": {"port": 15001},
+            "metrics": {"port": 15022},
+        },
+        "llm": {"gateways": ["models"], "policies": policies, "models": models},
+        "routes": [
+            {
+                "name": "manager-read",
+                "gateways": ["manager"],
+                "matches": [{"method": m, "path": {"exact": p}} for m, p in MANAGER_ROUTES],
+                "policies": only(manager_key, "manager"),
+                "backends": [{"internal": "forward"}],
+            },
+            {
+                "name": "metrics",
+                "gateways": ["metrics"],
+                "matches": [{"method": "GET", "path": {"exact": "/metrics"}}],
+                "policies": only(metrics_key, "prometheus"),
+                "backends": [{"host": "127.0.0.1:15020"}],
+            },
+        ],
+    }
+
+
+# ── render ─────────────────────────────────────────────────────────────────
+
+
+def _secret(config_dir: Path, rel: Path, make: Callable[[], str]) -> str:
+    path = config_dir / rel
+    try:
+        value = path.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        value = ""
+    except (OSError, ValueError) as exc:
+        raise AgentGatewayError(f"{rel.as_posix()} cannot be read "
+                                f"({type(exc).__name__})") from None
+    if value:
+        return value
+    value = make()
+    common.atomic_write(path, value, mode=0o600)
+    return value
+
+
+def _folder(path: Path, mode: int) -> None:
+    common.ensure_dir(path)
+    os.chmod(path, mode)
+
+
+def _stamp() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _write_keys(path: Path, keys: dict[str, dict]) -> None:
+    """The guard's key file, left as it is while its keys are the same."""
+    try:
+        before = json.loads(path.read_bytes())
+        if before["format"] == KEYS_FORMAT and before["keys"] == keys:
+            return
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    doc = {"format": KEYS_FORMAT, "generated_at": _stamp(), "keys": keys}
+    common.atomic_write(path, json.dumps(doc, indent=1, sort_keys=True) + "\n", mode=0o644)
+
+
+def _remove_again(folder: Path, keep: set[str]) -> None:
+    for path in folder.glob(f"{AGAIN_PREFIX}*"):
+        if path.name not in keep:
+            path.unlink(missing_ok=True)
+
+
+def _remove_memory_files(config_dir: Path) -> None:
+    (config_dir / FAILOVER_FILE).unlink(missing_ok=True)
+    (config_dir / CONTEXT_FILE).unlink(missing_ok=True)
+    _remove_again(config_dir / memory_profile.GATEWAY_DIR, set())
+
+
+def remove(config_dir: Path) -> None:
+    """What the gateway reads goes with the profile; its secrets stay for its return."""
+    config_dir = Path(config_dir)
+    for rel in (CONFIG_FILE, KEYS_FILE, OVERRIDE, METRICS_KEY_COPY):
+        (config_dir / rel).unlink(missing_ok=True)
+    _remove_memory_files(config_dir)
+
+
+def _literal(value: str) -> str:
+    """A value of a compose file that stands for itself."""
+    return value.replace("$", "$$")
+
+
+def _override(config_dir: Path, variables: Mapping[str, str], memory: bool) -> str:
+    try:
+        routes = (config_dir / model_routes.ROUTES_FILE).read_bytes()
+    except OSError:
+        raise AgentGatewayError(f"the route file {model_routes.ROUTES_FILE} is missing") from None
+    # Both read the route file as a single mounted file, which a new one does not replace:
+    # a changed class recreates them.
+    label = {HASH_LABEL: hashlib.sha256(routes).hexdigest()}
+    services: dict = {
+        "agentgateway": {
+            "environment": {k: _literal(v) for k, v in sorted(variables.items())},
+        },
+        "model-guard": {"labels": label},
+    }
+    if memory:
+        services[PROCESSOR] = {"profiles": [memory_profile.PROFILE], "labels": label}
+        services["papaia-memory"] = {"networks": [PROCESSOR_NETWORK]}
+    return common.generated_override_text({"services": services})
+
+
+def render(config_dir: Path, repo_root: Path) -> list[str]:
+    """Write everything agentgateway, model-guard and the processor read while the profile
+    is on, or remove it; returns what of LiteLLM's configuration agentgateway leaves out."""
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    if not enabled(config_dir):
+        remove(config_dir)
+        return []
+    profiles = _profiles(config_dir)
+    if topology.is_distributed(config_dir):
+        raise AgentGatewayError("the profile agentgateway is not available in a distributed "
+                                "installation; take it out of COMPOSE_PROFILES")
+    if model_routes.PROFILE not in profiles:
+        raise AgentGatewayError("the profile agentgateway needs the profile litellm")
+    memory = memory_profile.PROFILE in profiles
+    try:
+        config = model_routes.load_rendered(config_dir)
+        env = common.parse_env_file(config_dir / ".env")
+        stack = hosted_model.rendered_stack_names(config_dir, repo_root)
+        models, variables, warnings = translate(
+            config,
+            common.parse_env_file(config_dir / hosted_model.LITELLM_ENV),
+            lambda entry: hosted_model.is_local(entry, config_dir, env, stack),
+        )
+        names = {m["name"] for m in models}
+        chat = chat_models(config, models)
+        keys, again = _keys(config_dir, repo_root, names, chat, memory)
+    except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError) as exc:
+        raise AgentGatewayError(str(exc)) from None
+
+    for rel, mode in ((BASE_DIR, 0o700), (CONFIG_DIR, 0o755), (METRICS_DIR, 0o755),
+                      (SECRETS_DIR, 0o700), (GUARD_DIR, 0o700)):
+        _folder(config_dir / rel, mode)
+    session = _secret(config_dir, SESSION_KEY_FILE, lambda: secrets.token_hex(32))
+    manager = _secret(config_dir, MANAGER_KEY_FILE, lambda: "sk-" + secrets.token_hex(32))
+    metrics = _secret(config_dir, METRICS_KEY_FILE, lambda: "sk-" + secrets.token_hex(32))
+    common.write_if_changed(config_dir / METRICS_KEY_COPY, metrics, mode=0o644)
+    for label, rel, allowed in (("chat", CHAT_KEY_FILE, chat),
+                                ("chat-speech", CHAT_SPEECH_KEY_FILE,
+                                 speech_models(config, models))):
+        key = _secret(config_dir, rel, lambda: "sk-" + secrets.token_hex(32))
+        keys.add(label, CHAT_MODULE, key, allowed, {}, False)
+
+    # The files of the processor and the guard before the gateway's: a key it accepts is
+    # known to both by then.
+    if memory:
+        common.ensure_dir(config_dir / memory_profile.GATEWAY_DIR)
+        common.write_if_changed(
+            config_dir / FAILOVER_FILE,
+            json.dumps({"format": FAILOVER_FORMAT, "fallbacks": []}) + "\n", mode=0o644)
+        common.write_if_changed(
+            config_dir / CONTEXT_FILE,
+            json.dumps({"format": CONTEXT_FORMAT, "context": context_sizes(config, names)},
+                       sort_keys=True) + "\n", mode=0o644)
+        for file, key in again.items():
+            common.write_if_changed(config_dir / memory_profile.GATEWAY_DIR / file, key,
+                                    mode=0o644)
+        _remove_again(config_dir / memory_profile.GATEWAY_DIR, set(again))
+    else:
+        _remove_memory_files(config_dir)
+    _write_keys(config_dir / KEYS_FILE, keys.guard)
+    document = gateway_config(models, keys.gateway, manager, metrics, memory)
+    common.write_if_changed(
+        config_dir / CONFIG_FILE,
+        "# Generated by papaia-ctl render; do not edit.\n"
+        + yaml.safe_dump(document, sort_keys=False, width=4096),
+        mode=0o644,
+    )
+    # 0600: it carries the provider keys and the session key.
+    common.write_if_changed(
+        config_dir / OVERRIDE,
+        _override(config_dir, {**variables, "SESSION_KEY": session}, memory),
+        mode=0o600,
+    )
+    return warnings
+
+
+def refresh(config_dir: Path, repo_root: Path) -> bool:
+    """Write the files again after a module key changed. Returns False, with the reason on
+    stderr, when that fails: the gateway then keeps the keys it had."""
+    if not enabled(config_dir):
+        return True
+    try:
+        render(config_dir, repo_root)
+    except (AgentGatewayError, OSError) as exc:
+        print(f"WARNING: agentgateway: the keys cannot be written: {exc}. It keeps the keys it "
+              "had until the next 'papaia-ctl start'.", file=sys.stderr)
+        return False
+    return True

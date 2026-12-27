@@ -190,6 +190,22 @@ def own_event(
     return canonical.decode("utf-8")
 
 
+def parse_continue(document: object) -> tuple[str, int, str]:
+    """The request on stdin of `source-continue`, checked again inside the service."""
+    if not isinstance(document, dict) or set(document) != {"source", "source_seq", "reason"}:
+        raise ValueError("audit continue takes source, source_seq and reason")
+    source, source_seq, reason = document["source"], document["source_seq"], document["reason"]
+    if not isinstance(source, str) or not core.SOURCE_RE.fullmatch(source):
+        raise ValueError("audit continue needs a source name")
+    if type(source_seq) is not int or not 1 <= source_seq < 2**63:
+        raise ValueError("audit continue needs the refused source_seq, 1 or more")
+    if not isinstance(reason, str) or not 20 <= len(reason.strip()) <= 1000 or any(
+        (ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in reason.strip()
+    ):
+        raise ValueError("audit continue needs a reason (20 to 1000 characters)")
+    return source, source_seq, reason.strip()
+
+
 def changed_settings(current: dict[str, str], stored: dict[str, str]) -> list[str]:
     """Keys whose value differs from the one the store recorded (or that it lacks)."""
     return sorted(key for key, value in current.items() if stored.get(key) != value)

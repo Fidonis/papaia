@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import (
+    agentgateway,
     catalog,
     chat_optin,
     chat_relay,
@@ -453,6 +454,13 @@ def render(config_dir: Path, repo_root: Path) -> None:
         halt.ensure_dir(config_dir)
     except (halt.HaltError, OSError) as exc:
         raise RenderError(f"the folder of the platform halt: {exc}") from exc
+    # agentgateway, the second model gateway: after the gateway configuration, the route
+    # file and the folders its services mount.
+    try:
+        for warning in agentgateway.render(config_dir, repo_root):
+            logger.warning("agentgateway: %s", warning)
+    except (agentgateway.AgentGatewayError, OSError) as exc:
+        raise RenderError(f"agentgateway: {exc}") from exc
     # The status sync of the federation (security/idp.yaml): its key and the file
     # papaia-lifecycle reads, both in the folder the container mounts.
     try:
@@ -1788,6 +1796,8 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
     # The audience of every tool server the chat reaches from the catalog: the core is
     # the one writer of these mappers (V-10 step 13), the add-ons ship none.
     chat_servers.add_audience_mappers(realm, _chat_servers(config_dir, repo_root))
+    if memory_profile.PROFILE not in _active_profiles(config_dir):
+        memory_profile.without_chat_mappers(realm)
 
     # Realm settings of the security profile and the redirect URIs of the template's
     # sign-in clients from the configured hosts (realm_hardening); `realm sync` applies

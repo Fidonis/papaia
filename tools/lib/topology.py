@@ -231,6 +231,15 @@ CATALOGUE: dict[str, ServiceSpec] = {
             start_group=2,
         ),
         ServiceSpec(
+            "agentgateway",
+            "agentgateway (preview)",
+            # The second profile is the processor of the memory, which the generated
+            # override switches on (lib/agentgateway.py).
+            ("agentgateway", "papaia-memory-gateway"),
+            (),
+            start_group=1,
+        ),
+        ServiceSpec(
             "memory",
             "Memory (papaia-memory)",
             ("memory",),
@@ -320,7 +329,7 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # mcp-websearch the last three.
 CONTROLLER_ONLY = (
     "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect",
-    "web-search-mcp", "memory",
+    "web-search-mcp", "memory", "agentgateway",
 )
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.

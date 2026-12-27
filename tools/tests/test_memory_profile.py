@@ -19,6 +19,7 @@ import yaml
 from lib import (
     audit,
     catalog,
+    chat_servers,
     chat_tools,
     cli,
     compat,
@@ -57,7 +58,7 @@ def _mode(path: Path) -> int:
 def test_the_secrets_are_made_once_and_differ(tmp_path):
     memory_profile.ensure_files(tmp_path, ON)
     first = {rel: (tmp_path / rel).read_text() for rel in memory_profile.FILE_SECRETS}
-    assert len(set(first.values())) == len(first) == 8
+    assert len(set(first.values())) == len(first) == 9
     assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in first.values())
     assert _mode(tmp_path / memory_profile.SECRETS_DIR) == 0o700
     assert _mode(tmp_path / memory_profile.GATEWAY_DIR) == 0o700
@@ -100,15 +101,43 @@ def _settings(config: Path) -> dict:
 def test_the_switches_reach_the_service_in_the_form_it_reads(tmp_path):
     memory_profile.ensure_files(tmp_path, ON, four_eyes=False)
     service = SettingsFile(tmp_path / memory_profile.SETTINGS_FILE)
-    assert service() == Settings(True, True, True, False, False)
+    gather = {"gather_company": "review", "gather_teams": "review", "gather_consent": "opt_out"}
+    assert service() == Settings(True, True, True, False, False, True, **gather)
     overlay = tmp_path / memory_profile.OVERLAY
     overlay.parent.mkdir(parents=True)
-    overlay.write_text("learning: true\nteams: false\n")
+    overlay.write_text("learning: true\nteams: false\ngather_company: auto\ngather_min_team: 4\n")
     memory_profile.write_settings(tmp_path, four_eyes=True)
-    assert service() == Settings(True, False, True, True, True)
+    assert service() == Settings(True, False, True, True, True, True, **{
+        **gather, "gather_company": "auto", "gather_min_team": 4})
 
 
-@pytest.mark.parametrize("content", ["learning: maybe", "learn: false", "- learning", "a: [", "5"])
+@pytest.mark.parametrize(("name", "text", "value"), [
+    ("learning", "on", True), ("gather_teams", "auto", "auto"), ("gather_min_team", "5", 5),
+    ("gather_consent", "opt_in", "opt_in"), ("gather_teams", "off", "off"),
+    ("learning", "auto", None), ("gather_teams", "on", None), ("gather_min_team", "1", None),
+    ("gather_min_company", "101", None), ("gather_min_company", "\u00b2", None),
+])
+def test_a_setting_takes_only_its_own_values(name, text, value):
+    if value is None:
+        with pytest.raises(ValueError, match="the value must be"):
+            memory_profile.parse(name, text)
+    else:
+        assert memory_profile.parse(name, text) == value
+
+
+@pytest.mark.parametrize("line", [
+    "gather_min_team: 1", "gather_min_team: true", "gather_teams: on", "gather_teams: maybe",
+    "gather_consent: all"])
+def test_a_wrong_value_in_the_file_is_an_error_and_never_a_default(tmp_path, line):
+    path = tmp_path / memory_profile.OVERLAY
+    path.parent.mkdir(parents=True)
+    path.write_text(line + "\n")
+    with pytest.raises(memory_profile.MemoryProfileError):
+        memory_profile.stored_switches(tmp_path)
+
+
+@pytest.mark.parametrize("content", ["learning: maybe", "modules_off: flow", "modules_off: [true]",
+                                     "learn: false", "- learning", "a: [", "5"])
 def test_a_broken_overlay_stops_and_does_not_switch_the_memory_back_on(tmp_path, content):
     memory_profile.ensure_files(tmp_path, ON)
     overlay = tmp_path / memory_profile.OVERLAY
@@ -179,6 +208,44 @@ def test_the_scope_of_the_memory_keeps_its_groups_over_every_sync(tmp_path):
     assert _run(realm, plan) == []
 
 
+def _chat_mappers(profiles: str) -> set:
+    template = json.loads((REPO / "src/infra/keycloak/realm-import/papaia-realm.json.template")
+                          .read_text(encoding="utf-8"))
+    if memory_profile.PROFILE not in profiles.split(","):
+        memory_profile.without_chat_mappers(template)
+    chat = next(c for c in template["clients"] if c["clientId"] == "librechat")
+    return {m["name"] for m in chat["protocolMappers"]}
+
+
+def test_with_the_profile_off_nobody_reads_groups_with_a_token_of_the_chat(tmp_path):
+    both = set(memory_profile.CHAT_MAPPERS)
+    assert both <= _chat_mappers("librechat,memory")
+    assert not both & _chat_mappers("librechat") and _chat_mappers("librechat")
+
+    def plan(profiles: str):
+        (tmp_path / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+        return realm_sync.build_plan(
+            REGISTER, realm_sync.core_profile_modules(tmp_path, REPO), [])
+
+    realm = FakeRealm()
+    realm.call("POST", "/clients", {"clientId": "librechat", "publicClient": False})
+    chat = realm.by_client_id("librechat")
+    chat["protocolMappers"] = [
+        {"id": "1", **chat_servers.audience_mapper("papaia-memory")},
+        {"id": "2", **memory_profile.groups_mapper(access=False)},
+        {"id": "3", **chat_servers.audience_mapper("mcp-knowledge-map")}]
+
+    def names() -> list:
+        return [m["name"] for m in realm.by_client_id("librechat")["protocolMappers"]]
+
+    _run(realm, plan("librechat,memory"))
+    assert names() == [*memory_profile.CHAT_MAPPERS, "mcp-knowledge-map-audience"]
+    changes = _run(realm, plan("librechat"))
+    assert names() == ["mcp-knowledge-map-audience"]
+    assert [c.operation for c in changes if c.name == "librechat"] == ["remove_mapper"] * 2
+    assert _run(realm, plan("librechat")) == []
+
+
 def test_a_new_model_key_starts_nothing_again(tmp_path, monkeypatch, capsys):
     """The service reads the key at every call; `start` once took it for an add-on."""
     monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: None)
@@ -199,13 +266,71 @@ def test_a_switch_set_by_the_operator_reaches_the_service_and_the_audit(tmp_path
     assert (outcome.changed, outcome.at_once) == (True, True) and service().learning is True
     assert settings.set_value(tmp_path, REPO, "memory.learning", "on").changed is False
     assert settings.show(tmp_path)["memory"] == {
-        "installed": True, "company": "on", "teams": "on", "personal": "on", "learning": "on"}
+        "installed": True, "company": "on", "teams": "on", "personal": "on", "learning": "on",
+        "modules": "on", "modules_off": "none",
+        "gather_company": "review", "gather_teams": "review", "gather_min_company": "3",
+        "gather_min_team": "3", "gather_consent": "opt_out"}
     with pytest.raises(settings.SettingsError):
         settings.set_value(tmp_path, REPO, "memory.learning", "perhaps")
     assert settings.unset(tmp_path, REPO, "memory.learning").changed and not service().learning
     rows = [json.loads(line) for line in
             realm_sync.audit_path(tmp_path).read_text().splitlines()]
     assert [r["operation"] for r in rows] == ["settings.memory_switch_write"] * 2
+
+
+def test_the_operator_takes_the_memory_from_single_modules(tmp_path):
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=memory\n", encoding="utf-8")
+    memory_profile.ensure_files(tmp_path, ON)
+    service = SettingsFile(tmp_path / memory_profile.SETTINGS_FILE)
+    key = "memory.modules_off"
+    assert settings.set_value(tmp_path, REPO, key, "papaia-flow,assist").at_once
+    assert service().modules_off == ("assist", "papaia-flow") and service().modules
+    settings.set_value(tmp_path, REPO, "memory.modules", "off")
+    assert service().modules_off == ("assist", "papaia-flow") and not service().modules
+    assert settings.show(tmp_path)["memory"]["modules_off"] == "assist,papaia-flow"
+    for wrong in ("", "A", "a,", "a b", "on," + "x" * 65):
+        with pytest.raises(settings.SettingsError):
+            settings.set_value(tmp_path, REPO, key, wrong)
+    assert settings.set_value(tmp_path, REPO, key, "none").changed
+    assert service().modules_off == ()
+
+
+def test_the_gateway_learns_the_keys_of_modules_and_no_key_itself(tmp_path):
+    listed = tmp_path / memory_profile.MODULE_KEYS_FILE
+    model_gateway._write_key(tmp_path, "papaia-flow", "sk-flow")
+    assert not listed.exists()  # the profile is off
+    memory_profile.ensure_files(tmp_path, ON)
+    model_gateway._write_key(tmp_path, "papaia-flow", "sk-flow")
+    model_gateway._write_key(tmp_path, "assist", "sk-assist")
+    first = json.loads(listed.read_text())["modules"]
+    assert sorted(first.values()) == ["assist", "papaia-flow"]
+    for key in ("sk-flow", "sk-assist"):
+        assert key not in listed.read_text()
+        assert model_gateway.key_id(key) not in listed.read_text()  # it may open LiteLLM
+    model_gateway._write_key(tmp_path, "papaia-flow", "sk-new")
+    model_gateway._write_key(tmp_path, "assist", None)
+    now = json.loads(listed.read_text())["modules"]
+    assert list(now.values()) == ["papaia-flow"] and not set(now) & set(first)
+    memory_profile.ensure_files(tmp_path, OFF)
+    assert not listed.exists()
+
+
+def test_a_key_that_stays_is_listed_at_the_next_start(tmp_path):
+    """The profile may be switched on long after the keys were made."""
+    model_gateway._write_key(tmp_path, "papaia-flow", "sk-flow")
+    memory_profile.ensure_files(tmp_path, ON)
+    row = {"token": model_gateway.key_id("sk-flow"), "key_alias": "module-papaia-flow",
+           "models": ["papaia-chat"], "metadata": {model_gateway.NEED_CLASSES_KEY: {}},
+           "allowed_routes": list(model_gateway.MODULE_ROUTES)}
+
+    class Admin:
+        def call(self, method, path, body=None):
+            return 200, {"keys": [row]}
+
+    assert model_gateway.ensure_module_key(
+        tmp_path, REPO, "papaia-flow", ["papaia-chat"], Admin()) == "unchanged"
+    listed = json.loads((tmp_path / memory_profile.MODULE_KEYS_FILE).read_text())
+    assert list(listed["modules"].values()) == ["papaia-flow"]
 
 
 def test_the_model_key_lies_in_a_file_and_in_no_env(tmp_path):

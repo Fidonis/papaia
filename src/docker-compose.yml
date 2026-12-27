@@ -32,6 +32,7 @@ include:
   - path: ./services/searxng/docker-compose.yml
 
   # AI Services
+  - path: ./ai/agentgateway/docker-compose.yml
   - path: ./ai/librechat/docker-compose.yml
   - path: ./ai/litellm/docker-compose.yml
   - path: ./ai/localai/docker-compose.yml

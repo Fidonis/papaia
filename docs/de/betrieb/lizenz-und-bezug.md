@@ -68,7 +68,7 @@ Abschnitt 8.
 | Keycloak (`quay.io/keycloak/keycloak`) | Apache-2.0 | ja | nein | keine |
 | PostgreSQL (`postgres`) | PostgreSQL | ja | nein | keine |
 | pgvector (`pgvector/pgvector`) | PostgreSQL | ja | nein | keine |
-| Python (`python`) | PSF-2.0 | ja | nein | Basis der eigenen Images; Debian-Pakete mit Quellangebot (Abschnitt 6) |
+| Python (`python`) | PSF-2.0 | ja | nein | Basis der eigenen Images und Laufzeit von `model-guard`; Debian-Pakete mit Quellangebot (Abschnitt 6) |
 | Nginx Proxy Manager (`jc21/nginx-proxy-manager`) | MIT | ja | nein | keine |
 | oauth2-proxy (`quay.io/oauth2-proxy/oauth2-proxy`) | MIT | ja | nein | keine |
 | Postfix-Relay (`boky/postfix`) | MIT; enthält Postfix (IPL-1.0 oder EPL-2.0), OpenDKIM und rsyslog (GPL-3.0-or-later) | ja | nein | unverändert betreiben |
@@ -78,6 +78,7 @@ Abschnitt 8.
 | MongoDB (`mongo`) | SSPL-1.0 | ja | nein | nur als interne Datenbank von LibreChat, unverändert, kein Angebot als Dienst an Dritte |
 | Meilisearch (`getmeili/meilisearch`) | MIT; Enterprise-Teile BUSL-1.1 | ja | nein | nur die Community-Funktionen; Sharding bleibt aus |
 | LiteLLM (`ghcr.io/berriai/litellm`) | MIT außerhalb `enterprise/` | ja | nein | keine Enterprise-Funktion einschalten |
+| agentgateway (`ghcr.io/agentgateway/agentgateway`) | Apache-2.0 | ja | nein | nur mit dem Profil `agentgateway` (Vorschau) |
 | Prometheus (`prom/prometheus`) | Apache-2.0 | ja | nein | keine |
 | LocalAI (`localai/localai`) | MIT | ja | nein | Modelle nach Abschnitt 1.3 |
 | curl (`curlimages/curl`) | curl (MIT-artig) | ja | nein | keine |

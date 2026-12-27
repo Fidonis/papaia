@@ -49,25 +49,50 @@ to `$PAPAIA_CONFIG_DIR/platform/model-names.json`:
 
 ```json
 {"format": "papaia.model-names/1",
- "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false}}}
+ "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false,
+                            "target": "<64 hex digits>"}}}
 ```
 
 `models` is what the deployments of the alias call, and those of the models its requests can
 fall back to (`fallbacks`, `model_group_alias`), without LiteLLM's provider prefix. With
-several names, which model answers is not known in advance, and persons read the alias. An
-alias that can reach a deployment whose `model` is an `os.environ/` reference, a URL or an ARN
-is left out, and persons read the alias. `vision` is true when every one of these deployments
-declares `model_info.supports_vision: true`. The file holds no address and no key. A module
-key cannot ask the gateway for this (its information routes also return the addresses of the
-model servers), and a field in the platform catalog would make readers of an older kit refuse
-it.
+several names, which model answers is not known in advance, and persons read the alias. Where
+one of these deployments calls a URL or an ARN, `models` is empty and persons read the alias.
+`vision` is true when every one of these deployments declares
+`model_info.supports_vision: true`. The file holds no address and no key. A module key cannot
+ask the gateway for this (its information routes also return the addresses of the model
+servers), and a field in the platform catalog would make readers of an older kit refuse it.
+
+An alias is missing from the file, and persons read the alias, where the configuration does
+not say what answers: its requests can reach a model that `model_list` does not hold (one of
+LiteLLM's database, or one a wildcard entry serves), or a deployment without a model, with
+a wildcard as its model, or with a model or address taken from the environment
+(`os.environ/`).
+
+`target` is a digest of what answers behind the alias, for a module that has to notice
+another model or endpoint, for example to repeat a test it passed against a model. Compare it
+for equality only. It is made of `custom_llm_provider`, `model`, `api_base` and `order` of the
+deployments above, those of the alias itself told apart from the ones it falls back to. Keys,
+all further parameters, and the user info, query and fragment of a URL stay out. It changes
+when one of these values changes, and stays through restarts, renders and a reordered model
+list. It is an HMAC-SHA256 under a key of the installation
+(`$PAPAIA_CONFIG_DIR/security/model-names-hmac.key`, mode 0600), because the address of a
+model server is easy to guess and a plain hash would confirm a guess. The key belongs to the
+configuration directory and so to its backup. With a new key every digest changes, and the
+digests of two installations cannot be compared.
+
+A key file that cannot be used (damaged, unreadable) stops neither a render nor a start: the
+names are written without `target`, so that what answers is not known to a module, and the
+render warns with the path. The file is not replaced. Restore it from the backup, which
+brings the former digests back, or delete it for a new key.
 
 From papaia-work 0.6.0 on the workplace shows these names (`WORK_MODEL_NAMES_FILE`), notices
 that another embedding model stands behind `papaia-embed`, and knows which models see
-pictures. The file follows the rendered configuration: what the Admin UI or a running gateway
-changes is not in it, and a change between two models the file leaves out, or under one name,
-is not noticed. Requests, settings and the audit go on naming the alias. Every change of the
-file is one `catalog.model_names_write` row of the audit.
+pictures. It compares the names and not `target`: a change between two models the file leaves
+out, or lists with an empty `models`, it does not notice. The file follows the rendered
+configuration. What the Admin UI or a running gateway changes is not in it, and neither is a
+model server that answers with another model under the same name, such as a LocalAI model
+whose description points to other weights. Requests, settings and the audit go on naming the
+alias. Every change of the file is one `catalog.model_names_write` row of the audit.
 
 ## Default model
 
@@ -639,9 +664,14 @@ routes it, so a refused request reaches no model and leaves no content in the ga
 - **Routing fields.** A request goes where the configuration routes its model name; the
   caller does not choose. A body that names `fallbacks`, `context_window_fallbacks`,
   `content_policy_fallbacks`, `context_window_fallback_dict`, `silent_model`,
-  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider` or
-  `specific_deployment` is refused, whatever the value. Router settings stored with a key
-  or team are not part of the body and refuse nothing.
+  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider`,
+  `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name`, `region_name`,
+  `watsonx_region_name`, `watsonx_region`, `azure`, `use_litellm_proxy`, `text_completion`, `prompt_id`,
+  `litellm_credential_name`, `backend`, `extra_headers`, `organization`, `api_key`, `headers` or
+  `provider_specific_header` is refused, whatever the value. Names are compared without case,
+  `model` has to be spelled exactly so, and `extra_body` has to be an object that names neither a
+  model nor one of these fields. The query string names neither `model` nor one of these fields.
+  Router settings stored with a key or team are not part of the body and refuse nothing.
 - **Refusals**, before any backend call:
 
   | Case | Status | Code |
@@ -650,7 +680,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   | header above the module's declared class for the alias | 403 | `class_exceeded` |
   | header empty, a list, too long, not ASCII, with control characters or off the scale | 400 | `invalid_data_class` |
   | route file missing, unreadable or malformed; model name not in it | 503 | `route_class_unknown` |
-  | the body names a routing field (below) | 400 | `routing_field_refused` |
+  | the body or the query names a routing field (below) | 400 | `routing_field_refused` |
 
   While the platform halt is active, `503 platform_halt` comes first and the class is not
   judged. A request at or below both classes passes unchanged.
@@ -763,6 +793,91 @@ of the pinned LiteLLM limited to the deletion routes has been verified, so
 `papaia-replay` holds the master key (a copy in
 `$PAPAIA_CONFIG_DIR/security/replay/gateway-key`, mode 0600), named as a risk of its own;
 it calls three routes and refuses every other path.
+
+## agentgateway (preview)
+
+The profile `agentgateway` starts [agentgateway](https://agentgateway.dev) next to LiteLLM.
+LiteLLM stays the model gateway of the installation: every module keeps calling it, and
+nothing changes for them. The preview is for trying the second gateway with the same models
+and keys. To switch it on, add `agentgateway` to `COMPOSE_PROFILES` in
+`$PAPAIA_CONFIG_DIR/.env` and run `papaia-ctl start`; to switch it off, run
+`papaia-ctl stop`, take it out again and run `papaia-ctl start`. It needs the profile
+`litellm` and is not available in a distributed installation.
+
+| Service | What it does | Networks |
+|---|---|---|
+| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15022 metrics) and the three internal ones below |
+| `model-guard` | the platform halt and the class guard | `papaia-model-guard-net` (with the gateway alone), `papaia-audit-ingest-net` |
+| `model-gateway-prometheus` | collects the metrics | `papaia-model-metrics-net` (with the gateway alone) |
+| `papaia-memory-gateway` | the memory of a person, with the profile `memory` ([memory.md](memory.md#behind-agentgateway)) | `papaia-memory-gateway-net` (with the gateway), `papaia-memory-processor-net` (with `papaia-memory`) |
+
+No service publishes a host port, and no add-on may attach one of them.
+
+### Keys and models
+
+`render` writes the gateway's configuration from LiteLLM's rendered one, and the module
+keys are the ones `model-keys-sync` made: a module sends the same key to either gateway.
+The configuration holds the SHA-256 of each key, never the key; a provider key reaches the
+gateway as a variable of its container. Every key is limited to the models of its module,
+and the master key of LiteLLM is not a key of agentgateway. A key that is revoked or
+replaced counts at once, without a restart. When those files cannot be written again after a
+revocation or a rotation, the command warns, and the gateway keeps the keys it had until the
+next `papaia-ctl start`.
+
+`render` also makes two keys for the chat, one for conversations and one for speech
+(`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/chat-key` and `chat-speech-key`), so that each
+list of models holds only what it is for. LibreChat does not use them: it stays with
+LiteLLM.
+
+agentgateway serves the models that run inside the installation: LocalAI (also the native
+one of a Mac) and the voice engines. A model of a provider outside the installation, a
+declared inference host included, is served by LiteLLM alone; `render` names each model and
+setting agentgateway leaves out. Of a name with several deployments it uses the first one.
+Fallbacks, group aliases and per-model parameters such as rate limits are not applied. A
+`response_format` of a model is a default, as for LiteLLM: what the client asks for wins. A
+`$` in it, as in a JSON schema, stays a `$`.
+
+### Checks
+
+agentgateway asks `model-guard` before it sends a request on. It applies the platform halt
+([halt.md](halt.md)) and the class guard as described under
+[Refusal above the route class](#refusal-above-the-route-class), with the same audit rows,
+written into the same outbox as LiteLLM's. Its answer has the code in `error.code` and in
+the header `x-papaia-error-code`. Besides the codes of the class guard it refuses with:
+
+| Case | Status | Code |
+|---|---|---|
+| the key is not in the guard's key file | 403 | `unknown_key` |
+| the guard's key file is missing or unreadable | 503 | `key_file_unavailable` |
+| a method or path the key's module does not use | 403 | `route_refused` |
+| a body the guard cannot read, or a compressed one | 400 | `invalid_request` |
+| the check itself failed | 503 | `guard_unavailable` |
+
+A body over 32 MiB is refused by agentgateway itself with `413`, without a code; the
+guard's own limit of 64 MiB (`413 request_too_large`) is not reached behind it.
+
+A request that carries an unversioned path such as `/chat/completions` is rewritten to
+`/v1/...`; the query string is dropped on every route.
+
+### What reaches a provider
+
+Of a client's headers only `content-type`, `content-length`, `content-encoding`, `accept`
+and `accept-encoding` are sent on, and the gateway adds the provider's `authorization`. The
+headers of the memory, the class and correlation headers, cookies, further credentials and
+the `x-forwarded-*` headers are removed by name as well: that second list applies even
+where the first one cannot be evaluated.
+
+### Management and metrics
+
+Port 15001 answers three requests with the manager's read key
+(`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/manager-read-key`, sent as
+`Authorization: Bearer`): `GET /api/runtime`, `GET /api/config/resources/llm.model` and
+`POST /api/logs/analytics/summary`. Port 15022 answers `GET /metrics` with a key of its own,
+which `model-gateway-prometheus` uses. The administration interface of agentgateway listens
+inside its container only.
+
+The preview stores no requests: it has no database, so the analytics request answers with
+an error, and there is no usage page or sign-in to an interface of agentgateway.
 
 ## No stored contents
 
