@@ -257,3 +257,58 @@ def test_doctor_fails_without_the_database(monkeypatch, tmp_path):
 def test_doctor_names_a_log_left_behind_by_the_profile(monkeypatch, tmp_path, volume, status_):
     found = _check(monkeypatch, tmp_path, profiles="litellm", volume=volume)
     assert found.status == status_
+
+
+@pytest.mark.parametrize("profiles", ["agentgateway", "litellm"])
+def test_doctor_names_a_damaged_ledger_also_while_the_profile_is_off(
+    monkeypatch, tmp_path, profiles
+):
+    ledger = tmp_path / "config" / model_usage.LEDGER_FILE
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("{", encoding="utf-8")
+    answers = (SHAPE, AGE) if profiles == "agentgateway" else ()
+
+    found = _check(monkeypatch, tmp_path, *answers, profiles=profiles)
+
+    assert found.status == doctor.FAIL
+    assert model_usage.LEDGER_FILE.as_posix() in found.summary and "damaged" in found.summary
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 0)() == 0, reason="root reads anyway")
+def test_doctor_does_not_call_a_ledger_it_may_not_open_damaged(monkeypatch, tmp_path):
+    ledger = tmp_path / "config" / model_usage.LEDGER_FILE
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("{}", encoding="utf-8")
+    ledger.chmod(0)
+
+    found = _check(monkeypatch, tmp_path, SHAPE, AGE)
+
+    assert found.status == doctor.WARN and "damaged" not in found.summary
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 0)() == 0, reason="root reads anyway")
+def test_doctor_stays_quiet_about_a_ledger_folder_without_a_request_log(monkeypatch, tmp_path):
+    folder = tmp_path / "config" / model_usage.LEDGER_DIR
+    folder.mkdir(parents=True)
+    folder.chmod(0)
+    try:
+        found = _check(monkeypatch, tmp_path, profiles="litellm")
+    finally:
+        folder.chmod(0o700)
+
+    assert found.status == doctor.SKIP
+
+
+@pytest.mark.parametrize("profiles,noted", [
+    ("librechat,agentgateway", True), ("agentgateway", False), ("librechat,litellm", False),
+])
+def test_render_notes_a_chat_that_runs_beside_the_request_log(tmp_path, profiles, noted):
+    config = _config(tmp_path, profiles)
+
+    model_usage.ensure_ledger_dir(config)
+
+    assert model_usage.chat_ids_possible(config) is noted
+    # It stays when the chat goes.
+    (config / ".env").write_text("COMPOSE_PROFILES=agentgateway\n", encoding="utf-8")
+    model_usage.ensure_ledger_dir(config)
+    assert model_usage.chat_ids_possible(config) is noted
