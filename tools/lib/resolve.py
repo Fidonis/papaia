@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, ingress, me_profile, smtp
+from . import common, gateway_address, ingress, me_profile, smtp
 from .envtree import EnvTree
 
 _HOSTLIKE_NO_FQDN = {"localhost", "127.0.0.1", "host.docker.internal"}
@@ -39,6 +39,13 @@ class SetupArgs:
     librechat_host: str | None = None  # public LibreChat URL (DOMAIN_SERVER/DOMAIN_CLIENT)
     localai_host: str | None = None  # public LocalAI URL (LOCALAI_PUBLIC_URL)
     litellm_host: str | None = None  # public LiteLLM proxy URL (LITELLM_PUBLIC_URL)
+    # Which gateway serves the consumers: "agentgateway" | "litellm"; None = sticky, on a
+    # first setup agentgateway (resolve_model_gateway)
+    model_gateway: str | None = None
+    # LiteLLM (profile litellm); None = sticky, off on a first setup with agentgateway
+    enable_litellm: bool | None = None
+    # A distributed installation, which keeps LiteLLM
+    distributed: bool = False
     manager_host: str | None = None  # public papaia-manager URL (MANAGER_PUBLIC_URL)
     qdrant_host: str | None = None  # public Qdrant URL (QDRANT_PUBLIC_URL)
     npm_admin_host: str | None = None  # public NPM admin URL (NPM_ADMIN_HOST)
@@ -1516,6 +1523,65 @@ def resolve_memory(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_memory is None:
         return tree
     return _toggle_profile(tree, "memory", args.enable_memory)
+
+
+def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Which gateway serves the consumers (PAPAIA_MODEL_GATEWAY) and which of the profiles
+    `agentgateway` and `litellm` run.
+
+    A first setup chooses agentgateway and leaves LiteLLM off; `--model-gateway=litellm`
+    and `--enable-litellm=true` decide otherwise. An installation from before has no value
+    and keeps LiteLLM: a repeated setup changes nothing unless it is asked. Switching to
+    agentgateway adds its profile and keeps LiteLLM beside it until `--enable-litellm=false`;
+    switching back adds LiteLLM's profile and keeps agentgateway. A distributed
+    installation keeps LiteLLM."""
+    root = tree.setdefault("", {})
+    stored = str(root.get(gateway_address.SETTING) or "").strip()
+    if stored and stored not in gateway_address.GATEWAYS:
+        raise SetupError(
+            f"{gateway_address.SETTING} in $PAPAIA_CONFIG_DIR/.env is not a model gateway: "
+            f"it takes {' or '.join(gateway_address.GATEWAYS)}"
+        )
+    asked = args.model_gateway
+    agentgateway, litellm = gateway_address.AGENTGATEWAY, gateway_address.LITELLM
+    if args.distributed:
+        if asked == agentgateway or (stored == agentgateway and asked != litellm):
+            raise SetupError(
+                "agentgateway is not available in a distributed installation; use "
+                "--model-gateway=litellm"
+            )
+        if args.enable_litellm is False:
+            raise SetupError("A distributed installation needs LiteLLM")
+        gateway = litellm
+    else:
+        gateway = asked or stored or (agentgateway if args.fresh_init else "")
+
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if gateway == agentgateway:
+        if agentgateway not in profiles:
+            at = profiles.index(litellm) if litellm in profiles else (
+                profiles.index("nginx") if "nginx" in profiles else len(profiles))
+            profiles.insert(at, agentgateway)
+        wanted = args.enable_litellm
+        if wanted is None and args.fresh_init:
+            wanted = False
+        if wanted is False:
+            profiles = [p for p in profiles if p != litellm]
+    else:
+        wanted = True if asked == litellm else args.enable_litellm
+        if args.enable_litellm is False and (asked == litellm or litellm in profiles):
+            raise SetupError(
+                "LiteLLM serves the consumers and cannot be switched off; switch first "
+                "with --model-gateway=agentgateway"
+            )
+    if wanted is True and litellm not in profiles:
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, litellm)
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    if gateway:
+        root[gateway_address.SETTING] = gateway
+    root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    return tree
 
 
 # The settings of the profile `me` (src/infra/me/.env.example).

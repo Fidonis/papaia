@@ -86,6 +86,8 @@ FIXTURES: dict[str, list[str]] = {
         "--smtp-no-auth",
         "--smtp-from=noreply@example.org",
         "--smtp-from-name=papAIa",
+        # The one fixture on LiteLLM; the others are new installations on agentgateway.
+        "--model-gateway=litellm",
     ],
     # The default install with the connection registry on; `default` is the same install
     # with it off (ADR 0021). Mein Bereich is on in both: it is a mandatory component.
@@ -194,6 +196,7 @@ def _probes() -> Probes:
         smtp_probe=lambda *args: smtp.ProbeResult(True, "ok", login="ok"),
         dev_root=Path("/papaia-test-has-no-devices"),
         realm_check=lambda config_dir, repo_root: (0, "Realm check: ok (0 deviation(s)).\n"),
+        litellm_admins=lambda config_dir, repo_root: None,
         # Every platform host answers without a cookie; no request leaves the test.
         http_get=lambda address, url, ca_file: (200, [], None),
     )

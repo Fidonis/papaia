@@ -54,6 +54,8 @@ FULL = [
     "--smtp-security=starttls",
     "--smtp-no-auth",
     "--smtp-from=noreply@example.org",
+    # A distributed installation runs on LiteLLM.
+    "--model-gateway=litellm",
 ]
 
 ALL_PROFILES = [

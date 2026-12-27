@@ -39,6 +39,9 @@ services:
       MEILI_HOST: http://librechat-meilisearch:7700
       RAG_PORT: ${RAG_PORT:-8020}
       RAG_API_URL: http://librechat-ragapi:${RAG_PORT:-8020}
+      # The key of the speech and transcription calls (the fragment of the profile voice).
+      # At LiteLLM it is the chat's own; agentgateway gives the chat one for speech alone.
+      LITELLM_SPEECH_API_KEY: ${LITELLM_API_KEY:-}
       # Trust the locally-generated Keycloak CA so openid-client v6 can connect
       # to https://keycloak:8443 and https://host.docker.internal:8110 without
       # the allowInsecureRequests workaround.

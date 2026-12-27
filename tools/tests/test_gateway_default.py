@@ -1,0 +1,349 @@
+"""agentgateway as the default model gateway: which gateway a setup chooses, which names it
+answers to and which keys its consumers get (lib/gateway_address.py, lib/resolve.py)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from install_helpers import Installation, run_cli
+from test_agentgateway import _config, _override, _set, installation  # noqa: F401
+
+from lib import (
+    addon_master_key,
+    agentgateway,
+    cli,
+    common,
+    deployment,
+    doctor,
+    envtree,
+    gateway_address,
+    model_gateway,
+    model_usage,
+    person,
+)
+
+# ── providers outside the installation ──────────────────────────────────────
+
+OUTSIDE = {
+    "OPENAI": ("https://api.openai.com", "https://api.openai.com/v1"),
+    "MISTRAL": ("https://api.mistral.ai", "https://api.mistral.ai/v1"),
+    "AZURE": ("https://example-resource.openai.azure.com",
+              "https://example-resource.openai.azure.com/openai/v1"),
+}
+
+
+def test_a_provider_declared_as_inference_host_is_served(installation):  # noqa: F811
+    config = installation.config
+    _set(config / ".env",
+         PAPAIA_MODEL_TRUSTED_ENDPOINTS=",".join(host for host, _ in OUTSIDE.values()))
+    _set(config / "ai" / "litellm" / ".env",
+         **{f"INFERENCE_HOST_{name}": "fake" for name in OUTSIDE})
+    folder = config / "overlay" / "ai" / "model-gateway"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "models.yaml").write_text("models:\n" + "".join(
+        f"  - name: team-{name.lower()}\n    url: {url}\n    key: INFERENCE_HOST_{name}\n"
+        "    class: internal\n" for name, (_, url) in OUTSIDE.items()), encoding="utf-8")
+
+    run_cli(installation.repo, config, "render")
+
+    served = {model["name"]: model for model in _config(installation)["llm"]["models"]}
+    variables = _override(installation)["services"]["agentgateway"]["environment"]
+    for name, (_, url) in OUTSIDE.items():
+        model = served[f"team-{name.lower()}"]
+        assert model["params"]["baseUrl"] == url
+        assert model["params"]["apiKey"] == f"$INFERENCE_HOST_{name}"
+        assert "proxy" in model["backendTunnel"], "an outside model goes through the exit"
+        assert variables[f"INFERENCE_HOST_{name}"] == "fake"
+
+
+# ── which gateway a setup chooses ───────────────────────────────────────────
+
+FLAGS = ("--app-host=https://papaia.example.org",)
+# With a server of models: a key without a model the gateway serves is not taken.
+MODELS = ("--enable-local-ai=true", "--localai-variant=cpu")
+
+
+def _serve_models(inst: Installation) -> None:
+    """A model of each kind in the operator's model file."""
+    folder = inst.config / "overlay" / "ai" / "model-gateway"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "models.yaml").write_text("models:\n" + "".join(
+        f"  - name: team-{kind}\n    url: http://localai:8080/v1\n    key: LOCALAI_API_KEY\n"
+        f"    type: {kind}\n" for kind in ("chat", "embedding", "rerank")), encoding="utf-8")
+
+
+def _root(config: Path) -> dict[str, str]:
+    return common.parse_env_file(config / ".env")
+
+
+def _on(config: Path) -> set[str]:
+    return set(_root(config)["COMPOSE_PROFILES"].split(","))
+
+
+def _new(tmp_path: Path, *flags: str) -> Installation:
+    inst = Installation(tmp_path, [*FLAGS, *flags])
+    inst.setup(*FLAGS, *flags)
+    return inst
+
+
+def test_a_new_installation_runs_on_agentgateway_without_litellm(tmp_path):
+    inst = _new(tmp_path)
+
+    root = _root(inst.config)
+    assert root[gateway_address.SETTING] == "agentgateway"
+    assert "agentgateway" in _on(inst.config)
+    assert "litellm" not in _on(inst.config)
+    assert root[gateway_address.ALIAS_KEY] == gateway_address.STANDBY_ALIAS
+    before = dict(root)
+    inst.setup()
+    assert _root(inst.config)["COMPOSE_PROFILES"] == before["COMPOSE_PROFILES"]
+
+
+def test_a_new_installation_can_choose_litellm(tmp_path):
+    inst = _new(tmp_path, "--model-gateway=litellm")
+
+    assert _root(inst.config)[gateway_address.SETTING] == "litellm"
+    assert "litellm" in _on(inst.config)
+    assert "agentgateway" not in _on(inst.config)
+    assert _root(inst.config)[gateway_address.ALIAS_KEY] == gateway_address.NAME
+
+
+def test_an_installation_from_before_keeps_litellm_and_switches_both_ways(tmp_path):
+    inst = _new(tmp_path, "--model-gateway=litellm")
+    # As an installation from 1.15 is: no setting at all.
+    path = inst.config / ".env"
+    path.write_bytes(b"".join(
+        line for line in path.read_bytes().splitlines(keepends=True)
+        if not line.startswith(gateway_address.SETTING.encode() + b"=")))
+
+    inst.setup()
+    assert _root(inst.config).get(gateway_address.SETTING, "") == ""
+    assert "agentgateway" not in _on(inst.config)
+
+    inst.setup("--model-gateway=agentgateway")
+    assert _root(inst.config)[gateway_address.SETTING] == "agentgateway"
+    assert {"agentgateway", "litellm"} <= _on(inst.config)
+
+    inst.setup("--enable-litellm=false")
+    assert "litellm" not in _on(inst.config)
+
+    inst.setup("--model-gateway=litellm")
+    assert _root(inst.config)[gateway_address.SETTING] == "litellm"
+    assert {"agentgateway", "litellm"} <= _on(inst.config)
+    assert _root(inst.config)[gateway_address.ALIAS_KEY] == gateway_address.NAME
+
+
+def test_the_gateway_that_serves_cannot_be_switched_off(tmp_path, capsys):
+    inst = _new(tmp_path, "--model-gateway=litellm")
+    before = (inst.config / ".env").read_bytes()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--enable-litellm=false"])
+
+    assert code != 0
+    assert "--model-gateway=agentgateway" in capsys.readouterr().err
+    assert (inst.config / ".env").read_bytes() == before
+
+
+# ── the names of the gateway ────────────────────────────────────────────────
+
+
+def _resolved(inst: Installation) -> dict:
+    """`docker compose config` of the core as `start` assembles it, the override of
+    agentgateway among its files (lib/sh/lifecycle.sh)."""
+    if shutil.which("docker") is None:
+        pytest.skip("no docker CLI to resolve the compose project with")
+    envtree.materialize_core_env(inst.config, inst.repo)
+    files = ["-f", str(inst.repo / "src" / "docker-compose.yml")]
+    overrides = inst.config / "overrides"
+    for path in [*sorted(overrides.glob("docker-compose.*.override.yml")),
+                 inst.config / agentgateway.OVERRIDE]:
+        if path.is_file():
+            files += ["-f", str(path)]
+    done = subprocess.run(
+        ["docker", "compose", *files, "--env-file", str(inst.repo / "src" / ".env"),
+         "config", "--format", "json"],
+        capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _holders(document: dict, name: str) -> set[tuple[str, str]]:
+    return {
+        (service, network)
+        for service, body in document["services"].items()
+        for network, options in (body.get("networks") or {}).items()
+        if name in ((options or {}).get("aliases") or [])
+    }
+
+
+def _rendered(inst: Installation, *flags: str) -> dict:
+    inst.setup(*flags)
+    run_cli(inst.repo, inst.config, "render")
+    return _resolved(inst)
+
+
+def test_one_service_holds_each_name_in_every_arrangement(tmp_path):
+    inst = _new(tmp_path, "--model-gateway=litellm")
+    neutral, former = gateway_address.NAME, gateway_address.LITELLM
+    master = model_gateway.master_key(inst.config)
+
+    alone = _rendered(inst)
+    assert _holders(alone, neutral) == {("litellm", "papaia-net")}
+    assert "agentgateway" not in alone["services"]
+    assert alone["services"]["librechat"]["environment"]["LITELLM_API_KEY"] == master
+
+    beside = _rendered(inst, "--model-gateway=agentgateway")
+    assert _holders(beside, neutral) == {("agentgateway", "papaia-net")}
+    assert "litellm" in beside["services"], "LiteLLM keeps its own name"
+    assert _holders(beside, former) == set()
+
+    only = _rendered(inst, "--enable-litellm=false")
+    assert "litellm" not in only["services"]
+    assert _holders(only, neutral) == {("agentgateway", "papaia-net")}
+    assert _holders(only, former) == {("agentgateway", "papaia-net")}
+
+    back = _rendered(inst, "--model-gateway=litellm")
+    assert _holders(back, neutral) == {("litellm", "papaia-net")}
+    assert _holders(back, former) == set()
+    assert back["services"]["librechat"]["environment"]["LITELLM_API_KEY"] == master
+
+
+# ── the keys of the consumers ───────────────────────────────────────────────
+
+
+def _named_keys(inst: Installation) -> dict[str, list[str]]:
+    keys = _config(inst)["llm"]["policies"]["apiKey"]["keys"]
+    return {k["metadata"]["name"]: k["allowedModels"] for k in keys}
+
+
+def test_the_consumers_get_keys_of_their_own_where_agentgateway_serves(tmp_path):
+    inst = _new(tmp_path, *MODELS, "--enable-rag=true", "--enable-web-search=true")
+    _serve_models(inst)
+    master = model_gateway.master_key(inst.config)
+
+    services = _rendered(inst)["services"]
+
+    chat = services["librechat"]["environment"]
+    ragapi = services["librechat-ragapi"]["environment"]
+    held = {chat["LITELLM_API_KEY"], chat["LITELLM_SPEECH_API_KEY"], ragapi["OPENAI_API_KEY"],
+            services["jina-reranker-api"]["environment"]["RERANKER_API_KEY"]}
+    assert len(held) == 4 and master not in held
+    assert all(value.startswith("sk-") for value in held)
+    listed = {k["keyHash"] for k in _config(inst)["llm"]["policies"]["apiKey"]["keys"]}
+    # The speech key has no model: the profile voice is off.
+    assert {f"sha256:{model_gateway.key_id(value)}"
+            for value in held - {chat["LITELLM_SPEECH_API_KEY"]}} <= listed
+    assert f"sha256:{model_gateway.key_id(master)}" not in listed
+
+
+def _addon_holding(inst: Installation, name: str, key: str) -> None:
+    folder = inst.workspace / "addons" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    deployed = deployment.load(inst.config)
+    deployed["addons"] = [{"name": name, "path": str(folder), "active": True}]
+    deployment.save(inst.config, deployed)
+    env = inst.config / "addons" / name / ".env"
+    env.parent.mkdir(parents=True, exist_ok=True)
+    env.write_text(f"EMBEDDING_API_KEY={key}\n", encoding="utf-8")
+
+
+def test_the_master_key_counts_only_while_an_addon_holds_it(tmp_path):
+    inst = _new(tmp_path, *MODELS, "--enable-rag=true")
+    _serve_models(inst)
+    run_cli(inst.repo, inst.config, "render")
+    master = model_gateway.master_key(inst.config)
+    assert addon_master_key.LABEL not in _named_keys(inst)
+
+    _addon_holding(inst, "store", master)
+    agentgateway.render(inst.config, inst.repo)
+
+    allowed = _named_keys(inst)[addon_master_key.LABEL]
+    served = _config(inst)["llm"]["models"]
+    assert allowed == sorted({*agentgateway.models_of(served, "embeddings"),
+                              *agentgateway.models_of(served, "rerank")})
+    assert allowed and "papaia-chat" not in allowed
+    ctx = SimpleNamespace(files_dir=inst.config, repo_root=inst.repo)
+    assert any("store" in finding for finding in doctor._gateway_findings(ctx))
+
+    _addon_holding(inst, "store", "sk-another-value")
+    agentgateway.render(inst.config, inst.repo)
+    assert addon_master_key.LABEL not in _named_keys(inst)
+    assert doctor._gateway_findings(ctx) == []
+
+
+def test_an_addon_of_an_earlier_generation_is_named_while_litellm_runs(tmp_path):
+    inst = _new(tmp_path, "--model-gateway=litellm")
+    inst.setup("--model-gateway=agentgateway")
+    _addon_holding(inst, "store", "sk-another-value")
+    env = inst.config / "addons" / "store" / ".env"
+    env.write_text("EMBEDDING_API_URL=http://litellm:4000/v1\n", encoding="utf-8")
+    ctx = SimpleNamespace(files_dir=inst.config, repo_root=inst.repo)
+
+    findings = doctor._gateway_findings(ctx)
+
+    assert len(findings) == 1 and "store" in findings[0] and "LiteLLM" in findings[0]
+    env.write_text("# EMBEDDING_API_URL=http://litellm:4000/v1\n"
+                   "EMBEDDING_API_URL=http://model-gateway:4000/v1\n", encoding="utf-8")
+    assert doctor._gateway_findings(ctx) == []
+
+
+# ── records left in LiteLLM ─────────────────────────────────────────────────
+
+
+def _person_rows(inst: Installation) -> set[str]:
+    return {row[1] for row in person.collect(inst.config, inst.repo)[1]}
+
+
+def test_an_erasure_names_what_litellm_keeps_after_it_was_switched_off(tmp_path):
+    inst = _new(tmp_path, "--model-gateway=litellm")
+    run_cli(inst.repo, inst.config, "render")
+    assert not _person_rows(inst) & {"litellm-chat-ids"}
+
+    inst.setup("--model-gateway=agentgateway")
+    inst.setup("--enable-litellm=false")
+    run_cli(inst.repo, inst.config, "render")
+
+    rows = [row for row in person.collect(inst.config, inst.repo)[1] if row[1] == "litellm"]
+    assert len(rows) == 1 and rows[0][2] and rows[0][3] and rows[0][4] is None
+
+    inst.setup("--enable-librechat=false")
+    assert "litellm-chat-ids" in _person_rows(inst)
+
+
+def test_an_installation_that_never_had_litellm_names_nothing_of_it(tmp_path):
+    inst = _new(tmp_path)
+    run_cli(inst.repo, inst.config, "render")
+
+    assert not (inst.config / model_usage.LITELLM_SEEN_FILE).exists()
+    assert not _person_rows(inst) & {"litellm", "litellm-chat-ids"}
+
+
+# ── before a switch ─────────────────────────────────────────────────────────
+
+
+def test_a_switch_that_loses_the_model_of_a_core_module_is_refused(tmp_path, capsys):
+    inst = _new(tmp_path, "--model-gateway=litellm")
+    overlay = inst.config / "overlay" / "ai" / "litellm"
+    overlay.mkdir(parents=True, exist_ok=True)
+    (overlay / "config.yaml").write_text(
+        "model_list:\n  - model_name: team-llama\n    litellm_params:\n"
+        "      model: ollama_chat/llama3\n      api_base: http://localai:8080\n",
+        encoding="utf-8")
+    _set(inst.config / ".env", PAPAIA_DEFAULT_MODEL="team-llama")
+    run_cli(inst.repo, inst.config, "render")
+    before = (inst.config / ".env").read_bytes()
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"])
+
+    said = capsys.readouterr()
+    assert code != 0
+    assert "papaia-chat" in said.err and "models.yaml" in said.err
+    assert (inst.config / ".env").read_bytes() == before

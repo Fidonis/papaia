@@ -64,6 +64,7 @@ def probes(**overrides) -> Probes:
         "launchd_host": lambda: False,
         # No request leaves the test: every platform host answers without a cookie.
         "http_get": lambda address, url, ca_file: (200, [], None),
+        "litellm_admins": lambda config_dir, repo_root: None,
     }
     values.update(overrides)
     return Probes(**values)

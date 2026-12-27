@@ -202,11 +202,21 @@ def generate_override(
 
 
 def _write_override(name: str, override: dict, config_dir: Path) -> Path:
-    # The model gateway answers to its neutral name (addon_api 32) on every network it
-    # joins here, whichever of the two names the manifest used.
-    gateway = override["services"].get(gateway_address.SERVICE)
-    if gateway:
-        gateway["networks"] = gateway_address.aliased(gateway["networks"])
+    # Which gateway joins where the manifest names one, and under which names, follows the
+    # installation: the one that serves the consumers answers to the neutral name
+    # (addon_api 32) on the add-on's network, whichever of the two names the manifest used.
+    if gateway_address.LITELLM in override["services"]:
+        root = common.parse_env_file(config_dir / ".env")
+        services: dict = {}
+        for service, body in override["services"].items():
+            if service != gateway_address.LITELLM:
+                services[service] = body
+                continue
+            for gateway in gateway_address.running(root):
+                services[gateway] = {
+                    "networks": gateway_address.on_networks(gateway, root, body["networks"])
+                }
+        override["services"] = services
     out_path = override_path(config_dir, name)
     common.atomic_write(
         out_path, common.generated_override_text(override)

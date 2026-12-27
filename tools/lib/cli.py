@@ -73,6 +73,7 @@ from . import (
     events,
     external_proxy,
     federation,
+    gateway_address,
     gen_override,
     gpu_detect,
     halt,
@@ -86,6 +87,7 @@ from . import (
     migrations,
     model_names,
     model_routes,
+    model_usage,
     module_actions,
     module_offer,
     modules,
@@ -399,6 +401,50 @@ def cmd_subnet_pool_check(args: argparse.Namespace) -> int:
     return 2 if problems else 0
 
 
+# What agentgateway does not have, printed when an installation is switched to it.
+_SWITCH_NOTE = (
+    "Switching to agentgateway. LiteLLM keeps running beside it until "
+    "'setup --enable-litellm=false', and '--model-gateway=litellm' switches back. "
+    "agentgateway does not read what LiteLLM keeps in its database: models added in its "
+    "Admin UI ('papaia-ctl model-gateway migrate-report' lists them), keys made there, "
+    "teams, users, budgets and the usage history. It has no budgets, and its UI changes "
+    "no model."
+)
+
+
+def _check_gateway_switch(config_dir: Path, repo_root: Path, stored: dict[str, str],
+                          wanted: dict[str, str]) -> bool:
+    """Name what switching an installation to agentgateway loses. True when it must not be
+    switched: a model an active core module uses would no longer be served."""
+    from . import agentgateway
+
+    switching = (
+        stored.get("PAPAIA_VERSION")
+        and stored.get(gateway_address.SETTING) != gateway_address.AGENTGATEWAY
+        and wanted.get(gateway_address.SETTING) == gateway_address.AGENTGATEWAY
+    )
+    if not switching:
+        return False
+    try:
+        lost, left_out = agentgateway.switch_check(config_dir, repo_root)
+    except agentgateway.AgentGatewayError as exc:
+        print(f"ERROR: the move to agentgateway cannot be checked: {exc}", file=sys.stderr)
+        return True
+    for warning in left_out:
+        print(f"WARNING: agentgateway: {warning}", file=sys.stderr)
+    if lost:
+        print(
+            f"ERROR: agentgateway would not serve {', '.join(lost)}, which LiteLLM serves "
+            "now. Declare the model in $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/"
+            "models.yaml (docs/model-gateway.md), run 'papaia-ctl render' and switch again. "
+            "Nothing has been changed.",
+            file=sys.stderr,
+        )
+        return True
+    print(_SWITCH_NOTE)
+    return False
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     config_dir = Path(args.config_dir)
@@ -467,6 +513,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         auth_host=args.auth_host,
         librechat_host=args.librechat_host,
         litellm_host=args.litellm_host,
+        model_gateway=args.model_gateway or None,
+        enable_litellm=common.tristate(args.enable_litellm),
+        distributed=(requested_topology.distributed if requested_topology is not None
+                     else topology.is_distributed(config_dir)),
         localai_host=args.localai_host,
         manager_host=args.manager_host,
         qdrant_host=args.qdrant_host,
@@ -551,6 +601,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
             tree.setdefault("", {}).update(pool_request)
         if round_record is not None:
             tree.setdefault("", {}).update(setup_answers.root_env(round_record["answers"]))
+        # After every module is switched: which gateway serves them.
+        tree = resolve.resolve_model_gateway(tree, setup_args)
         # After the profiles, the relay and the addresses.
         tree = resolve.resolve_me(tree, setup_args)
         tree = resolve.resolve_work(tree)
@@ -602,6 +654,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(f"ERROR: {message}", file=sys.stderr)
         return SETUP_REFUSED
 
+    # A move to agentgateway: what it would lose is named before anything is written.
+    if _check_gateway_switch(config_dir, repo_root, stored_before, tree.get("", {})):
+        return SETUP_REFUSED
+
     tree = envtree.stamp_platform_version(tree, repo_root)
     tree = envtree.stamp_config_dir(tree, config_dir)
     tree = envtree.stamp_workspace_dir(tree, repo_root)
@@ -630,6 +686,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
         repo_root,
         before_root=lambda: resolve.store_smtp_password(setup_args),
     )
+    # Also when this run switches LiteLLM off: its database stays (lib/person.py).
+    model_usage.note_litellm(config_dir, {
+        *stored_before.get("COMPOSE_PROFILES", "").split(","),
+        *tree.get("", {}).get("COMPOSE_PROFILES", "").split(","),
+    })
     # The platform version follows the render below: a render the release refuses (an
     # overlay setting it no longer accepts) leaves the version the configuration is at, so
     # `upgrade --version=<target>` can be run again once the cause is fixed.
@@ -5193,6 +5254,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--auth-host")
     p_setup.add_argument("--librechat-host")
     p_setup.add_argument("--litellm-host")
+    p_setup.add_argument(
+        "--model-gateway", choices=list(gateway_address.GATEWAYS), default=None,
+        help="the gateway that serves the modules (default: agentgateway on a new "
+             "installation, else as it is)")
+    p_setup.add_argument("--enable-litellm", choices=["true", "false"], default=None)
     p_setup.add_argument("--localai-host")
     p_setup.add_argument("--manager-host")
     p_setup.add_argument("--qdrant-host")

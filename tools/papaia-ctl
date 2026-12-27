@@ -12,6 +12,7 @@
 #   papaia-ctl setup    [--config-dir=PATH] [--env=NAME] [--host-ip=IP]
 #                       [--app-host=URL] [--auth-host=URL] [--librechat-host=URL]
 #                       [--litellm-host=URL] [--npm-admin-host=URL]
+#                       [--model-gateway=agentgateway|litellm] [--enable-litellm=true|false]
 #                       [--auth-provider=internal_keycloak|external_oidc]
 #                       [--oidc-issuer=URL]
 #                       [--reverse-proxy-provider=internal_nginx|external_proxy|no_proxy]

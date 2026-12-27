@@ -39,15 +39,20 @@ _remote, _render_code, _served = (
     standalone._remote, standalone._render_code, standalone._served)
 
 
-@pytest.mark.parametrize(("pairs", "stated"), [
-    ("", "internal"),
-    ("m=public", "public"),
-    ("m=confidential", "internal"),
-    ("m=no-class", "internal"),
+@pytest.mark.parametrize(("pairs", "maximum", "stated"), [
+    ("", "", "internal"),
+    ("m=public", "", "public"),
+    ("m=confidential", "", "internal"),
+    ("m=no-class", "", "internal"),
+    # Never above what the installation gives its other routes.
+    ("", "public", "public"),
+    ("m=confidential", "public", "public"),
+    ("", "confidential", "internal"),
 ])
-def test_the_report_states_the_class_of_every_model(tmp_path, pairs, stated):
+def test_the_report_states_the_class_of_every_model(tmp_path, pairs, maximum, stated):
     (tmp_path / ".env").write_text(
-        f"PAPAIA_MODEL_DATABASE_ROUTES={pairs}\n", encoding="utf-8")
+        f"PAPAIA_MODEL_DATABASE_ROUTES={pairs}\n"
+        + (f"PAPAIA_MODEL_MAX_CLASS={maximum}\n" if maximum else ""), encoding="utf-8")
     text = model_migration.report(tmp_path, DatabaseLiteLLM(_stored("m")))
     assert [item["class"] for item in yaml.safe_load(text)["models"]] == [stated]
 

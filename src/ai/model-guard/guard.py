@@ -142,6 +142,10 @@ AUDIO_ROUTES = frozenset(
 # as module_routes() there gives them.
 VOICE_MODULE = "papaia-work"
 VOICE_ALIASES = frozenset({"voice-stt", "voice-tts"})
+# The entry of LiteLLM's master key while an add-on still holds it (lib/addon_master_key.py
+# of the tools): embeddings and reranking, whatever its list of models says.
+SHARED_KEY_MODULE = "addon-shared-key"
+SHARED_KEY_ROUTES = LISTING_ROUTES | {("POST", "/v1/embeddings"), ("POST", "/v1/rerank")}
 # The routes whose body is multipart form data; every other body is JSON.
 FORM_PATHS = ("/v1/audio/transcriptions",)
 # The fields of which a body may hold one, in any spelling.
@@ -333,7 +337,7 @@ class _Key:
         routes = LISTING_ROUTES | MODEL_ROUTES
         if not judged or (module == VOICE_MODULE and VOICE_ALIASES & set(need_classes)):
             routes |= AUDIO_ROUTES
-        self.routes = routes
+        self.routes = SHARED_KEY_ROUTES if module == SHARED_KEY_MODULE else routes
 
 
 def parse_keys(data):

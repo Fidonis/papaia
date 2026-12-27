@@ -113,11 +113,13 @@ services:
     # No host port: served by the edge proxy (or an external one, papaia-ctl proxy list).
     networks:
       papaia-net:
-        # The neutral name the consumers use (docs/model-gateway.md, "The name of the
-        # gateway"). Every other network where a consumer reaches the gateway gets it
-        # from the generated override.
+        # The neutral name the consumers use, while LiteLLM serves them
+        # (docs/model-gateway.md, "The name of the gateway"). With agentgateway in its
+        # place setup and render set PAPAIA_LITELLM_ALIAS to a name nobody calls, and
+        # agentgateway takes this one. Every other network where a consumer reaches the
+        # gateway gets it from the generated override.
         aliases:
-          - model-gateway
+          - ${PAPAIA_LITELLM_ALIAS:-model-gateway}
       # papaia-replay: usage per end user and keys, for the core start gate (docs/replay.md).
       papaia-replay-gw-net: {}
       # papaia-audit-ingest-net: only for papaia-audit:8443, the delivery of its outbox.

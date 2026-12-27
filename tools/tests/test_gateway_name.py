@@ -12,11 +12,13 @@ from install_helpers import Installation
 
 from lib import (
     addon_core_env,
+    addon_upgrade,
     common,
     compat,
     gateway_address,
     gen_override,
     memory_profile,
+    module_health,
     rag_chat,
     rag_network,
     render_core,
@@ -75,7 +77,9 @@ def test_only_litellm_answers_to_the_neutral_name_in_the_compose_files():
             if not isinstance(networks, dict):
                 continue
             for network, options in networks.items():
-                if NEUTRAL in ((options or {}).get("aliases") or []):
+                # LiteLLM's holds it unless agentgateway serves (lib/gateway_address.py).
+                if {NEUTRAL, f"${{PAPAIA_LITELLM_ALIAS:-{NEUTRAL}}}"} & set(
+                        (options or {}).get("aliases") or []):
                     holders[name] = network
     assert holders == {"litellm": "papaia-net"}
 
@@ -106,6 +110,30 @@ def test_both_names_on_one_isolated_network_are_one_service_twice():
 def test_placement_sees_the_gateway_under_its_neutral_name():
     manifest = {"networks": {"attach": [NEUTRAL]}}
     assert topology.attached_services(REPO, manifest) == ["litellm"]
+
+
+def test_an_update_to_the_neutral_name_removes_no_attached_service(tmp_path):
+    old = {"name": "reader", "networks": {"attach": ["keycloak", "litellm"]}}
+    new = {"name": "reader", "networks": {"attach": ["keycloak", NEUTRAL]}}
+    candidate = addon_upgrade.Candidate(
+        name="reader", entry={"name": "reader", "path": "/srv/v1/reader", "active": True},
+        current_path=Path("/srv/v1/reader"), current_manifest=old,
+        new_path=Path("/srv/v2/reader"), new_manifest=new)
+    plan = addon_upgrade.plan_upgrade(
+        candidate, current_example={}, new_example={}, bundle_env={}, core_env={})
+    assert plan["manifest"]["attach"] == {"added": [], "removed": []}
+
+
+def test_doctor_looks_for_the_gateway_under_the_name_of_its_service(tmp_path):
+    path = _addon(tmp_path)
+    (path / "papaia-app.yaml").write_text(
+        yaml.safe_dump(_manifest(NEUTRAL, NEUTRAL)), encoding="utf-8")
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "deployment.yaml").write_text(yaml.safe_dump(
+        {"addons": [{"name": "reader", "path": str(path), "active": True}]}), encoding="utf-8")
+    (found,) = module_health.active_addons(config, tmp_path)
+    assert found.attach == ("keycloak", "litellm")
 
 
 def test_the_network_of_the_rag_system_carries_the_name(tmp_path):

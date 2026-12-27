@@ -59,6 +59,7 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_master_key,
     audit_outbox,
     backup,
     catalog,
@@ -79,6 +80,7 @@ from . import (
     envtree,
     erasure_journal,
     federation,
+    gateway_address,
     gen_override,
     gpu_detect,
     halt,
@@ -416,6 +418,20 @@ def _kernel_clock_synchronized() -> bool | None:
     return state.maxerror < KERNEL_CLOCK_SYNCED_MAXERROR_US
 
 
+# The accounts that may sign in to LiteLLM's Admin UI: the role itself and the composite
+# that carries it (realm import).
+LITELLM_ADMIN_ROLES = ("litellm-admin", "papaia-admin")
+# More holders than this are named: LiteLLM's Admin UI is for the few who run the gateway.
+LITELLM_ADMINS_MAX = 5
+
+
+def _litellm_admins(config_dir: Path, repo_root: Path) -> int | None:
+    from . import keycloak_role_sync
+
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    return keycloak_role_sync.role_holders(tree, config_dir, LITELLM_ADMIN_ROLES)
+
+
 def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
     """`realm sync --check`: (exit code, what it printed). It reads the realm with the
     sync account and the master admin and writes nothing; in this process, or on the host
@@ -466,6 +482,8 @@ class Probes:
     launchd_host: Callable[[], bool] = lambda: localai_native.launchd_host()[0]
     # `realm sync --check`: (config_dir, repo_root) -> (exit code, printed lines).
     realm_check: Callable[[Path, Path], tuple[int, str]] = _realm_check
+    # How many accounts may sign in to LiteLLM's Admin UI: (config_dir, repo_root) -> count.
+    litellm_admins: Callable[[Path, Path], int | None] = _litellm_admins
     # (edge address, URL, CA file) -> (status, Set-Cookie headers, Location); one GET.
     http_get: Callable[..., edge_guard.Answer] = edge_guard.http_get
     # The state of the timer that runs `papaia-ctl checks run` (lib/checks_timer.py).
@@ -4586,6 +4604,31 @@ _GATEWAY_PROBE = (
     "'messages':[{'role':'user','content':'ping'}]},MODEL_TIMEOUT)\n"
     "print(json.dumps(out))\n"
 )
+# The same two questions while agentgateway serves the consumers. Its image has no
+# interpreter, so they are asked from model-guard, which shares a network with it; the key
+# of the probe is a variable of that container (lib/agentgateway.py) and never leaves it.
+_AGENTGATEWAY_PROBE = (
+    "import json,os,sys,time,urllib.error,urllib.request\n"
+    "m=sys.argv[1] if len(sys.argv)>1 else ''\n"
+    "o=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+    "def ask(u,b,t,h):\n"
+    "    q=urllib.request.Request(u,headers=h,"
+    "data=None if b is None else json.dumps(b).encode(),method='GET' if b is None else 'POST')\n"
+    "    s=time.monotonic()\n"
+    "    try:\n"
+    "        with o.open(q,timeout=t) as r: r.read(65536); c=r.status\n"
+    "    except urllib.error.HTTPError as e: c=e.code\n"
+    "    except OSError: c=0\n"
+    "    return c,round(time.monotonic()-s,1)\n"
+    "out={'ready':ask('http://agentgateway:15021/healthz/ready',None,10,{})[0]}\n"
+    "if m and out['ready']==200:\n"
+    "    h={'Authorization':'Bearer '+os.environ.get('PAPAIA_PROBE_KEY',''),"
+    "'Content-Type':'application/json'}\n"
+    "    out['model'],out['seconds']=ask('http://agentgateway:4000/v1/chat/completions',"
+    "{'model':m,'max_tokens':1,'messages':[{'role':'user','content':'ping'}]},"
+    "MODEL_TIMEOUT,h)\n"
+    "print(json.dumps(out))\n"
+)
 # BE-26: one request with one token per default model, bounded at 30 s.
 MODEL_READY_TIMEOUT_SECONDS = 30
 GATEWAY_PROBE_TIMEOUT_SECONDS = 50.0
@@ -4598,11 +4641,30 @@ def _gateway_container(ctx: Context) -> tuple[str | None, str | None] | None:
     return _core_container(ctx, model_gateway.SERVICE)
 
 
-def _gateway_probe(ctx: Context, container: str, alias: str = "") -> dict[str, Any] | None:
+def _serving_gateway(ctx: Context) -> tuple[str, tuple[str | None, str | None] | None, str]:
+    """(product name, container, probe) of the gateway that serves the consumers. The
+    container is the one the questions are asked in: LiteLLM's own, or model-guard's next
+    to agentgateway. None when the installation has no such gateway."""
+    if gateway_address.active(ctx.env) != gateway_address.AGENTGATEWAY:
+        return "LiteLLM", _gateway_container(ctx), _GATEWAY_PROBE
+    gateway = _core_container(ctx, gateway_address.AGENTGATEWAY)
+    if gateway is not None and gateway[1] == "running":
+        gateway = _core_container(ctx, "model-guard")
+    return "agentgateway", gateway, _AGENTGATEWAY_PROBE
+
+
+def _no_answer(product: str) -> str:
+    if product == "LiteLLM":
+        return "LiteLLM does not answer inside its container"
+    return f"{product} could not be asked from model-guard"
+
+
+def _gateway_probe(ctx: Context, container: str, alias: str = "",
+                   probe: str = _GATEWAY_PROBE) -> dict[str, Any] | None:
     """The probe's answer, validated: {"ready": int, "model"?: int, "seconds"?: float}."""
     if alias and not _ALIAS_RE.fullmatch(alias):
         raise ValueError(f"{alias!r} is not a model alias")
-    script = _GATEWAY_PROBE.replace("MODEL_TIMEOUT", str(MODEL_READY_TIMEOUT_SECONDS))
+    script = probe.replace("MODEL_TIMEOUT", str(MODEL_READY_TIMEOUT_SECONDS))
     argv = ["docker", "exec", container, "python", "-I", "-c", script]
     if alias:
         argv.append(alias)
@@ -4627,38 +4689,108 @@ def _gateway_probe(ctx: Context, container: str, alias: str = "") -> dict[str, A
     return answer
 
 
+# How an add-on of an earlier generation addresses the gateway.
+_LITELLM_ADDRESS_RE = re.compile(r"//litellm(?=[:/}\s\"']|$)", re.MULTILINE)
+
+
+def _addons_naming_litellm(ctx: Context) -> list[str]:
+    """The active add-ons whose settings or compose files address the gateway as `litellm`."""
+    found = []
+    deployed = deployment.load(ctx.files_dir) or {}
+    for entry in deployment.active_addons(deployed):
+        name = str(entry.get("name"))
+        files = [ctx.files_dir / "addons" / name / ".env",
+                 *sorted(deployment.resolve_addon_path(entry, ctx.repo_root)
+                         .glob("docker-compose*.yml"))]
+        for path in files:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if _LITELLM_ADDRESS_RE.search(
+                    "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))):
+                found.append(name)
+                break
+    return sorted(found)
+
+
+def _gateway_findings(ctx: Context) -> list[str]:
+    """What is left to do on an installation whose consumers use agentgateway
+    (docs/model-gateway.md, "Add-ons and the move to agentgateway")."""
+    env = common.parse_env_file(ctx.files_dir / ".env")
+    if gateway_address.active(env) != gateway_address.AGENTGATEWAY:
+        return []
+    found = []
+    master = model_gateway.master_key(ctx.files_dir)
+    holders = addon_master_key.holders(ctx.files_dir, master) if master else []
+    if holders:
+        found.append(
+            f"add-on(s) {', '.join(holders)} still hold(s) the master key of LiteLLM: "
+            "agentgateway accepts it for embeddings and reranking only, from inside the "
+            "installation only, and only while an add-on holds it; this is a transition "
+            "until add-ons have keys of their own"
+        )
+    if gateway_address.LITELLM in common.cluster_profiles(env):
+        # An upgrade's switch is not checked before it is made (setup checks its own).
+        from . import agentgateway
+
+        try:
+            lost, _ = agentgateway.switch_check(ctx.files_dir, ctx.repo_root)
+        except agentgateway.AgentGatewayError:
+            lost = []  # doctor model_gateway_classes names the fault
+        if lost:
+            found.append(
+                f"agentgateway does not serve {', '.join(lost)}, which LiteLLM's "
+                "configuration has: declare the model in overlay/ai/model-gateway/models.yaml"
+            )
+        named = _addons_naming_litellm(ctx)
+        if named:
+            found.append(
+                f"add-on(s) {', '.join(named)} address(es) the gateway as 'litellm' and "
+                "keep(s) using LiteLLM while it runs; update the add-on before LiteLLM is "
+                "switched off"
+            )
+    return found
+
+
 def check_model_gateway(ctx: Context) -> CheckResult:
-    """LiteLLM runs and is ready (`doctor model_gateway`, BE-26, BE-29 no. 1): its
-    container state and `GET /health/readiness` asked inside its container."""
+    """The model gateway that serves the consumers runs and is ready (`doctor
+    model_gateway`, BE-26, BE-29 no. 1): its container state and its readiness, asked
+    inside LiteLLM's container or, for agentgateway, from model-guard."""
     name = "model_gateway"
     if not ctx.configured:
         return _not_set_up(name)
-    found = _gateway_container(ctx)
+    product, found, script = _serving_gateway(ctx)
     if found is None:
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     container, state = found
     details: dict[str, Any] = {"state": state or "not created"}
     if container is None or state != "running":
         return CheckResult(
-            name, FAIL, f"LiteLLM is {state or 'not created'}; no module can use a model", details
+            name, FAIL, f"{product} is {state or 'not created'}; no module can use a model",
+            details,
         )
-    probe = _gateway_probe(ctx, container)
+    probe = _gateway_probe(ctx, container, probe=script)
     if probe is None:
-        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+        return CheckResult(name, FAIL, _no_answer(product), details)
     details["readiness"] = probe["ready"]
     if probe["ready"] != 200:
         code = probe["ready"] or "no answer"
-        return CheckResult(name, FAIL, f"LiteLLM is not ready (readiness: {code})", details)
-    return CheckResult(name, PASS, "LiteLLM running and ready", details)
+        return CheckResult(name, FAIL, f"{product} is not ready (readiness: {code})", details)
+    findings = _gateway_findings(ctx)
+    if findings:
+        return CheckResult(name, WARN, "; ".join([f"{product} running and ready", *findings]),
+                           details)
+    return CheckResult(name, PASS, f"{product} running and ready", details)
 
 
 def check_model_ready(ctx: Context) -> CheckResult:
     """The default model answers (`doctor model_ready`, BE-26, BE-29 no. 2): one request
-    for one token through LiteLLM's alias `papaia-chat`, bounded at 30 s."""
+    for one token through the gateway's alias `papaia-chat`, bounded at 30 s."""
     name = "model_ready"
     if not ctx.configured:
         return _not_set_up(name)
-    found = _gateway_container(ctx)
+    product, found, script = _serving_gateway(ctx)
     if found is None:
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     container, state = found
@@ -4668,9 +4800,9 @@ def check_model_ready(ctx: Context) -> CheckResult:
     if not model or common.is_placeholder(model):
         return CheckResult(name, SKIP, f"no default model ({model_gateway.DEFAULT_MODEL_VAR})")
     details: dict[str, Any] = {"alias": MODEL_ALIAS, "model": model}
-    probe = _gateway_probe(ctx, container, MODEL_ALIAS)
+    probe = _gateway_probe(ctx, container, MODEL_ALIAS, script)
     if probe is None:
-        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+        return CheckResult(name, FAIL, _no_answer(product), details)
     if probe["ready"] != 200:
         return CheckResult(name, SKIP, "the model gateway is not ready (see model_gateway)",
                            details)
@@ -5983,6 +6115,15 @@ def check_realm(ctx: Context) -> CheckResult:
         "deviations": deviations[:REALM_DEVIATIONS_MAX], "count": len(deviations),
     }
     if code == 0:
+        if gateway_address.LITELLM in common.cluster_profiles(root):
+            admins = ctx.probes.litellm_admins(ctx.files_dir, ctx.repo_root)
+            if admins is not None and admins > LITELLM_ADMINS_MAX:
+                details["litellm_admins"] = admins
+                return CheckResult(
+                    name, WARN,
+                    f"the realm matches the declarations; {admins} accounts can sign in to "
+                    "LiteLLM's Admin UI (roles litellm-admin, papaia-admin): keep that to the "
+                    "few who run the gateway", details)
         return CheckResult(name, PASS, "the realm matches the declarations", details)
     if deviations:
         shown = "; ".join(d.removeprefix("fail: ") for d in deviations[:3])

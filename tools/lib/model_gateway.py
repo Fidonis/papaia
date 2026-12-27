@@ -1497,8 +1497,14 @@ def module_grants(config_dir: Path, repo_root: Path
     found = []
     for module, aliases, classes in needs:
         key = _current_key(config_dir, module)
-        if (key is not None and key != master and _MADE_KEY.fullmatch(key)
-                and key_id(key) not in gone):
+        if key is None or key == master:
+            continue
+        if not _MADE_KEY.fullmatch(key):
+            logger.warning(
+                "%s: its key setting holds a value that is too short to be a key, so "
+                "agentgateway does not accept it; empty the setting and run "
+                "'papaia-ctl start'", module)
+        elif key_id(key) not in gone:
             found.append((module, key, aliases, classes))
     return found
 
