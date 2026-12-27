@@ -1322,8 +1322,6 @@ cmd_catalog_render() {
     py_cli catalog-render --require-presets
 }
 
-# papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
-# catalog again (after a source was added or changed in papaia-manager); nothing restarts.
 cmd_model_migrate_report() {
     local config_dir="$DEFAULT_CONFIG_DIR"
     while [ $# -gt 0 ]; do
@@ -1339,6 +1337,8 @@ cmd_model_migrate_report() {
     py_cli model-migrate-report
 }
 
+# papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
+# catalog again (after a source was added or changed in papaia-manager); nothing restarts.
 cmd_rag_egress() {
     local config_dir="$DEFAULT_CONFIG_DIR"
     while [ $# -gt 0 ]; do

@@ -37,8 +37,8 @@ TYPES = {
 MODEL_FIELDS = frozenset(
     {"name", "url", "model", "key", "type", "class", "features", "context"})
 KEY_FIELDS = frozenset({"name", "models", "class"})
-# The variables a model's key may be named from (lib/agentgateway.py binds each to where it
-# may go).
+# The variables a model's key may be named from (hosted_model.may_take_key binds each to
+# where it may go).
 _KEY_VARIABLE = re.compile(
     r"^(?:(?:MODEL_KEY|INFERENCE_HOST|TEST_HOSTED)_[A-Z0-9_]{1,48}"
     r"|LOCALAI_API_KEY|VOICE_API_KEY)$")
@@ -53,14 +53,39 @@ class ModelFileError(ValueError):
     """A file of the operator that cannot be taken; the message never carries a value."""
 
 
+class _Repeated(Exception):
+    """A mapping that names a key twice; `line` is the line of the second one."""
+
+    def __init__(self, line: int):
+        super().__init__(line)
+        self.line = line
+
+
+class _Loader(yaml.SafeLoader):
+    """SafeLoader that refuses a key named twice in one mapping: the last one would count
+    and the others would be dropped without a word."""
+
+    def construct_mapping(self, node, deep=False):
+        seen: set[tuple[str, str]] = set()
+        for key, _ in node.value:
+            if isinstance(key, yaml.ScalarNode) and key.tag != "tag:yaml.org,2002:merge":
+                if (key.tag, key.value) in seen:
+                    raise _Repeated(key.start_mark.line + 1)
+                seen.add((key.tag, key.value))
+        return super().construct_mapping(node, deep)
+
+
 def _items(config_dir: Path, rel: str, field: str, allowed: frozenset[str]) -> list[dict]:
     """The list `field` of the file `rel`, each item a mapping of known fields; empty without
     the file."""
     path = Path(config_dir) / rel
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader)
     except FileNotFoundError:
         return []
+    except _Repeated as exc:
+        raise ModelFileError(
+            f"{rel}: line {exc.line} names a key its mapping already has") from None
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         raise ModelFileError(f"{rel} cannot be read as YAML") from None
     if data is None:

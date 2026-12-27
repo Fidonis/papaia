@@ -9,6 +9,7 @@ model can hold credentials.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,6 +23,15 @@ _TYPES = {mode: kind for kind, mode in model_file.TYPES.items() if mode} | {
     None: "chat", "chat": "chat"}
 _MOVED = frozenset({"model", "api_base", "custom_llm_provider"})
 _PAGE = 100
+# Stands for a part the report does not write; the render takes no file that holds it.
+_LEFT_OUT = "$LEFT-OUT"
+# The paths of an address that are written: the usual ones of a model API. Any other may carry
+# a key.
+_API_PATH = re.compile(
+    r"(?:/(?:api|inference|engines|compatible-mode|llm|v[0-9]{1,2}(?:beta)?))*/?")
+# A model name in the form of a key or of an address.
+_KEY_LIKE = re.compile(
+    r"(?:^|[/:=])(?:sk|hf|gsk)[-_][A-Za-z0-9_-]{16,}|[A-Za-z0-9]{32,}|://")
 
 
 def _shown(value: object) -> str:
@@ -65,13 +75,27 @@ def _proposal(entry: dict, classes: dict[str, str]) -> tuple[dict | None, list[s
     host = urlsplit(url).hostname
     if name.startswith("papaia-"):
         return None, ["names starting with 'papaia-' are the shipped aliases"]
-    item: dict = {"name": name, "url": url, "model": upstream, "type": _TYPES[mode]}
     notes = []
-    if name in classes:
-        item["class"] = classes[name]
+    parts = urlsplit(url)
+    if not _API_PATH.fullmatch(parts.path):
+        url = f"{parts.scheme}://{parts.netloc}/{_LEFT_OUT}"
+        notes.append(f"the path of its address is left out ({_LEFT_OUT}): put it in; the "
+                     "render does not take the file before")
+    if _KEY_LIKE.search(upstream):
+        upstream = _LEFT_OUT
+        notes.append(f"the name the server is asked for has the form of a key and is left out "
+                     f"({_LEFT_OUT}): put it in; the render does not take the file before")
+    item: dict = {"name": name, "url": url, "model": upstream, "type": _TYPES[mode]}
+    # A database model takes no class above the ceiling, and the file states what it takes.
+    ceiling = model_routes.DATABASE_CEILING
+    declared = classes.get(name)
+    if (declared in model_routes.scale()
+            and model_routes.rank(declared) <= model_routes.rank(ceiling)):
+        item["class"] = declared
     else:
-        notes.append(f"it has no class in {model_routes.DATABASE_VAR}; without `class` the "
-                     f"file gives it '{model_routes.DEFAULT_CLASS}': check that")
+        item["class"] = ceiling
+        notes.append(f"it has no class a database model takes in {model_routes.DATABASE_VAR}; "
+                     f"the list says '{ceiling}': check that")
     if "." in host or ":" in host:
         notes.append("if its address is outside the installation, declare the host in "
                      f"{hosted_model.TRUSTED_VAR}; its key is then INFERENCE_HOST_<NAME>")

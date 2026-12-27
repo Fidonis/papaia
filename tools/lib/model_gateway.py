@@ -269,6 +269,12 @@ JOURNAL_LOCAL_DIR = Path("state") / "erasure-journal"
 # How many keys one `/key/delete` takes and one page of `/key/list` holds.
 _REPLAY_BATCH = 100
 PENDING_FILE = Path("state") / "model-gateway" / "pending-revocations.json"
+# The ids of the revoked keys of the operator's key file. Unlike the pending revocations it is
+# never emptied, and `restore` leaves state/ as it is.
+REVOKED_FILE = Path("state") / "model-gateway" / "revoked-keys.json"
+# The shortest key LiteLLM makes: `sk-` and 16 random bytes. A shorter value in a module's
+# key setting is no key where papaia-ctl makes the module keys.
+_MADE_KEY = re.compile(r"sk-[A-Za-z0-9_-]{22,}")
 _LIFECYCLE = Path("src") / "infra" / "lifecycle" / "lifecycle.py"
 EXEC_TIMEOUT_SECONDS = 60
 DOCKER_TIMEOUT_SECONDS = 30
@@ -1182,11 +1188,45 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     return "replaced" if stale else "created"
 
 
-def _gone_ids(config_dir: Path, repo_root: Path) -> set[str]:
-    """The ids of the keys that are revoked: those the journal records and those LiteLLM
-    has still to delete."""
+def gone_ids(config_dir: Path, repo_root: Path) -> set[str]:
+    """The ids of the keys that are revoked: those the journal records, those LiteLLM has
+    still to delete and those of the operator's key file."""
     pending = {p["key_id"] for p in pending_revocations(config_dir)}
-    return pending | set(_revoked_ids(config_dir, repo_root))
+    return pending | set(_revoked_ids(config_dir, repo_root)) | _revoked_file_ids(config_dir)
+
+
+def _revoked_file_ids(config_dir: Path) -> set[str]:
+    path = Path(config_dir) / REVOKED_FILE
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        raise ModelGatewayError(f"{path} cannot be read: {exc}") from None
+    items = doc.get("key_ids") if isinstance(doc, dict) else None
+    if not isinstance(items, list) or not all(
+            isinstance(i, str) and _TOKEN_RE.fullmatch(i) for i in items):
+        raise ModelGatewayError(f"{path} is malformed")
+    return set(items)
+
+
+def revoke_file_key(config_dir: Path, repo_root: Path, label: str, path: Path, *,
+                    reason: str, correlation: str) -> None:
+    """Revoke the key that stands in the file `path` and remove the file. Its id is recorded
+    first (journal and REVOKED_FILE), so the same value is never accepted again."""
+    token = key_id(path.read_text(encoding="utf-8", errors="replace").strip())
+    place = None
+    known = _revoked_file_ids(config_dir)
+    if token not in known:
+        place = _journal_revocation(config_dir, repo_root, label, token, reason)
+        record = Path(config_dir) / REVOKED_FILE
+        record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        common.atomic_write(
+            record, json.dumps({"key_ids": sorted(known | {token})}) + "\n", mode=0o600)
+    path.unlink()
+    _audit(config_dir, "model_key_revoked",
+           {"key_alias": label, "key_id": token, "reason": reason, "journal": place},
+           correlation)
 
 
 def _virtual_key(config_dir: Path, value: str) -> bool:
@@ -1199,7 +1239,8 @@ def _ensure_own_key(config_dir: Path, repo_root: Path, module: str, wanted: list
     """ensure_module_key without LiteLLM. A key LiteLLM made stays: agentgateway knows a
     key by its SHA-256 alone."""
     if (current is not None and _virtual_key(config_dir, current)
-            and key_id(current) not in _gone_ids(config_dir, repo_root)):
+            and _MADE_KEY.fullmatch(current)
+            and key_id(current) not in gone_ids(config_dir, repo_root)):
         memory_profile.note_module_key(Path(config_dir), module, key_id(current))
         return "unchanged"
     key = "sk-" + stdlib_secrets.token_urlsafe(32)
@@ -1216,7 +1257,7 @@ def _revoke_own_key(config_dir: Path, repo_root: Path, module: str, current: str
     still holds a key it made, and takes it again should the profile return."""
     if current is None:
         return "none"
-    if _virtual_key(config_dir, current) and key_id(current) not in _gone_ids(
+    if _virtual_key(config_dir, current) and key_id(current) not in gone_ids(
             config_dir, repo_root):
         token = key_id(current)
         place = _journal_revocation(config_dir, repo_root, module, token, reason)
@@ -1424,12 +1465,13 @@ def module_grants(config_dir: Path, repo_root: Path
                   ) -> list[tuple[str, str, list[str], dict[str, str]]]:
     """(module, key, models, declared classes) of every active add-on and core module that
     holds a key of its own, with the models `sync` puts on that key. A key that is to be
-    revoked (kept while LiteLLM was down, or journaled as revoked) is left out, as is the
-    master key. A module whose declaration cannot be read is left out with a warning."""
+    revoked (kept while LiteLLM was down, or journaled as revoked) is left out, as are the
+    master key and a value too short to be a key the gateway made. A module
+    whose declaration cannot be read is left out with a warning."""
     from . import deployment
 
     config_dir, repo_root = Path(config_dir), Path(repo_root)
-    gone = _gone_ids(config_dir, repo_root)
+    gone = gone_ids(config_dir, repo_root)
     master = master_key(config_dir)
     needs: list[tuple[str, list[str], dict[str, str]]] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
@@ -1454,7 +1496,8 @@ def module_grants(config_dir: Path, repo_root: Path
     found = []
     for module, aliases, classes in needs:
         key = _current_key(config_dir, module)
-        if key is not None and key != master and key_id(key) not in gone:
+        if (key is not None and key != master and _MADE_KEY.fullmatch(key)
+                and key_id(key) not in gone):
             found.append((module, key, aliases, classes))
     return found
 

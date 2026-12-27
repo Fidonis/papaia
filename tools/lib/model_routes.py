@@ -63,6 +63,8 @@ DATABASE_CEILING = "internal"
 CLASS_KEY = "papaia_max_class"
 FEATURES_KEY = "papaia_features"
 CONTEXT_KEY = "papaia_context"
+# Set by the render on a model an add-on brings that names a variable as its key.
+ADDON_KEY = "papaia_addon_model"
 PROFILE = "litellm"
 AGENTGATEWAY_PROFILE = "agentgateway"
 DEFAULT_CLASS = "internal"

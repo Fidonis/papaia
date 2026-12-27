@@ -841,10 +841,16 @@ models:
     features: [tools]
 ```
 
-These are all the fields; another one stops the render. `key` is the **name** of a variable:
+These are all the fields; another one stops the render, and so does a key named twice in one
+mapping (of `keys.yaml` too). `key` is the **name** of a variable:
 `MODEL_KEY_<NAME>` for a model server inside the installation, `INFERENCE_HOST_<NAME>` for a
 [declared inference host](#an-inference-host-of-your-own), `TEST_HOSTED_<NAME>` for the hosted
-test model, and `LOCALAI_API_KEY` or `VOICE_API_KEY` for the stack's own servers. The render
+test model, and `LOCALAI_API_KEY` or `VOICE_API_KEY` for the stack's own servers. A variable
+goes only where it belongs, and the render stops for any other `url`, whichever gateway runs:
+`MODEL_KEY_<NAME>` to a server inside the installation, `INFERENCE_HOST_<NAME>` and
+`TEST_HOSTED_<NAME>` to one outside it, `LOCALAI_API_KEY` to LocalAI (`localai`, or
+`host.docker.internal` for the native one) while the profile `localai` runs, `VOICE_API_KEY`
+to `speaches` or `chatterbox` while the profile `voice` runs. The render
 treats an entry like one of the LiteLLM overlay: the data class, the aliases
 (`PAPAIA_DEFAULT_*`) and the rules of an outside route apply. A name is defined once: the
 render stops for a name the file holds twice, one another layer defines and one starting with
@@ -860,7 +866,12 @@ keys:
 
 A key of this file is one of **agentgateway** for a tool of your own. `papaia-ctl` makes it at
 the first render and writes it to `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/<name>`
-(mode 0600); removing the line revokes it. It is judged by the class guard like a module's key:
+(mode 0600). Removing the line and running `papaia-ctl start` (or `render`) revokes it, also
+while the profile `agentgateway` is off: its id is recorded in
+`$PAPAIA_CONFIG_DIR/state/model-gateway/revoked-keys.json`, which `restore` leaves as it is,
+and with the profile `lifecycle` in the [erasure journal](#revocation-and-the-erasure-journal).
+A revoked key is never accepted again; a name that returns gets a new one. It is judged by the
+class guard like a module's key:
 with `class`, a request above that class is refused; without it, a request counts as the
 highest class unless it names a lower one in `x-papaia-data-class`. It cannot call the speech
 and transcription routes, it has no budget, and agentgateway publishes no address of its own:
@@ -912,8 +923,8 @@ setting agentgateway leaves out. Of a name with several deployments it uses the 
 Fallbacks, group aliases and per-model parameters such as rate limits are not applied. A
 `response_format` of a model is a default, as for LiteLLM: what the client asks for wins. A
 `$` in it, as in a JSON schema, stays a `$`. A model takes its key from the variables listed
-for the model file only, and each only to where it belongs; a model that names another
-variable is left out.
+for the model file only, each only where it belongs as there. A model an add-on brings takes
+no key from a variable. A model that names a variable it may not take is left out.
 
 **Outside the installation.** A model of a declared inference host and the hosted test model
 are reached through `papaia-egress`, from an internal network of their own
@@ -927,7 +938,8 @@ Take `litellm` out of `COMPOSE_PROFILES` to run agentgateway alone. So far only 
 to [the name of the gateway](#the-name-of-the-gateway), so the modules reach **no** model
 gateway then: this is for trying agentgateway by itself, not for an installation in use.
 
-- `papaia-ctl` makes the module keys itself. A key LiteLLM made stays; LiteLLM deletes the
+- `papaia-ctl` makes the module keys itself. A key LiteLLM made stays (`sk-` and at least 22
+  characters; a shorter value in a module's key setting is replaced); LiteLLM deletes the
   ones revoked meanwhile when it runs again.
 - The models come from the rendered configuration, so the settings of
   `$PAPAIA_CONFIG_DIR/ai/litellm/` (provider keys included) and its overlay stay in use.
@@ -941,7 +953,10 @@ papaia-ctl model-gateway migrate-report > migrate-report.yaml
 ```
 
 The report is a proposal for the model file, with what cannot be moved and the keys made in
-the Admin UI in its comments. It changes nothing and holds no key.
+the Admin UI in its comments. It changes nothing, and LiteLLM gives it no key. Of an address
+it writes the host, the port and the usual paths of a model API; another path, and a model
+name in the form of a key, are left out as `$LEFT-OUT`, which you put in yourself. Read the
+report before you pass it on: names are written as they are stored.
 
 ### Checks
 

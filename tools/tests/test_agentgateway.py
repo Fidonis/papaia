@@ -35,9 +35,9 @@ FLAGS = (
     "--enable-rag=true",
 )
 # Synthetic values only.
-WORK_KEY = "sk-work-0123456789"
-SEARCH_KEY = "sk-search-0123456789"
-MEMORY_KEY = "sk-memory-0123456789"
+WORK_KEY = "sk-work-0123456789abcdefghij"
+SEARCH_KEY = "sk-search-0123456789abcdefghij"
+MEMORY_KEY = "sk-memory-0123456789abcdefghij"
 MODULE_KEYS = {"papaia-work": WORK_KEY, "papaia-rag-search": SEARCH_KEY,
                "papaia-memory": MEMORY_KEY}
 

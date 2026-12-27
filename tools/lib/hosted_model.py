@@ -65,7 +65,7 @@ import ipaddress
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
@@ -118,6 +118,8 @@ _ENV_REF = re.compile(r"^os\.environ/([A-Z][A-Z0-9_]{0,63})$")
 _KEY_VAR = re.compile(r"^TEST_HOSTED_[A-Z0-9_]{1,52}$")
 # The same for a declared inference host.
 _HOST_KEY_VAR = re.compile(r"^INFERENCE_HOST_[A-Z0-9_]{1,48}$")
+# A key of the operator for a model server inside the installation.
+_MODEL_KEY_VAR = re.compile(r"^MODEL_KEY_[A-Z0-9_]{1,54}$")
 # Proxy variables, in any spelling, that environment_variables of the configuration
 # may not set: LiteLLM exports them into its process, over the override's values.
 _PROXY_VARS = frozenset({"http_proxy", "https_proxy", "no_proxy", "all_proxy"})
@@ -454,6 +456,32 @@ def _destination(entry: object) -> tuple[str, int] | None:
     """Host and port of _target."""
     target = _target(entry)
     return None if target is None else (target[1], target[2])
+
+
+def _server_hosts(variable: str, env: Mapping[str, str]) -> frozenset[str]:
+    """The names under which the stack's own server of the key `variable` answers, while the
+    installation runs it; empty for any other variable."""
+    from . import localai_native  # imports gen_override, which imports egress
+
+    profiles = common.cluster_profiles(dict(env))
+    if variable == "LOCALAI_API_KEY" and "localai" in profiles:
+        native = localai_native.runtime(dict(env)) == localai_native.NATIVE
+        return frozenset({"host.docker.internal" if native else "localai"})
+    if variable == "VOICE_API_KEY" and "voice" in profiles:
+        return frozenset({"speaches", "chatterbox"})
+    return frozenset()
+
+
+def may_take_key(variable: str, base: str, local: bool, env: Mapping[str, str]) -> bool:
+    """Whether a model at `base` may take its key from `variable`. Outside the installation:
+    the key of an inference host or of the hosted test model. Inside it: a MODEL_KEY_ of the
+    operator, or the key of one of the stack's own servers for a model on that server.
+    `local` is is_local of the entry, `env` the root .env."""
+    if not local:
+        return bool(_HOST_KEY_VAR.fullmatch(variable) or _KEY_VAR.fullmatch(variable))
+    if _MODEL_KEY_VAR.fullmatch(variable):
+        return True
+    return urlsplit(base).hostname in _server_hosts(variable, env)
 
 
 def _env_references(value: object) -> Iterator[str]:

@@ -1442,6 +1442,39 @@ def check_extra_models(config_dir: Path, repo_root: Path) -> None:
         raise RenderError("; ".join(problems) + ". Nothing was rendered or started.")
 
 
+def _mark_addon_models(fragment: object) -> None:
+    """Mark the models of an add-on's fragment that take their key from a variable, so the
+    rendered configuration still tells them apart from the stack's and the operator's."""
+    entries = fragment.get("model_list") if isinstance(fragment, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        params = entry.get("litellm_params") if isinstance(entry, dict) else None
+        key = params.get("api_key") if isinstance(params, dict) else None
+        if isinstance(key, str) and key.startswith("os.environ/"):
+            info = entry.get("model_info")
+            entry["model_info"] = {
+                **(info if isinstance(info, dict) else {}), model_routes.ADDON_KEY: True}
+
+
+def _check_model_file_keys(own: list[dict], config_dir: Path, names: frozenset[str]) -> None:
+    """A model of the model file names a variable only where its key belongs
+    (hosted_model.may_take_key); this holds for every gateway that reads the render."""
+    env = common.parse_env_file(config_dir / ".env")
+    for entry in own:
+        params = entry["litellm_params"]
+        if not params["api_key"].startswith("os.environ/"):
+            continue
+        variable = params["api_key"].removeprefix("os.environ/")
+        local = hosted_model.is_local(entry, config_dir, env, names)
+        if not hosted_model.may_take_key(variable, params["api_base"], local, env):
+            raise RenderError(
+                f"{model_file.MODELS_FILE}: model {entry['model_name']}: {variable} is not a "
+                "key for its `url`. MODEL_KEY_<NAME> is for a model server inside the "
+                "installation, INFERENCE_HOST_<NAME> and TEST_HOSTED_<NAME> for one outside "
+                "it, LOCALAI_API_KEY and VOICE_API_KEY for the stack's own server of that key "
+                "while it runs"
+            )
+
+
 def _with_model_file(config_dir: Path, overlay) -> tuple[object, list[dict]]:
     """The LiteLLM overlay with the models of the operator's model file (model_file) after
     its own, and those alone."""
@@ -1502,7 +1535,10 @@ def _effective_text(
             frag_path = repo_root / addon["path"] / "integration" / rel_path
             if frag_path.is_file():
                 label = f"{addon['path']}/integration/{rel_path}"
-                merged = _merge_layer(merged, _load_structured(frag_path, label), label)
+                fragment = _load_structured(frag_path, label)
+                if rel_path == LITELLM_CONFIG and addon.get("name"):  # a profile has none
+                    _mark_addon_models(fragment)
+                merged = _merge_layer(merged, fragment, label)
         layer = None
         if overlay_text is _ON_DISK:
             if overlay_path.is_file():
@@ -1615,6 +1651,7 @@ def _effective_text(
                 )
             except hosted_model.HostedModelError as exc:
                 raise RenderError(str(exc)) from exc
+            _check_model_file_keys(own_models, config_dir, names)
             # The data class of every route, after the aliases and the hosted marks.
             try:
                 merged, reports = model_routes.apply(
