@@ -32,6 +32,13 @@
 #
 # The folder of the file is mounted read-only, as the folder of the halt is.
 #
+# The same folder holds `pseudonym-key`. For a request that passes and names a person in the
+# field `user` of its body, the answer carries `x-papaia-person`: the HMAC-SHA-256 of that
+# value under the key, in hex. The gateway records it with the request instead of the value
+# (docs/model-gateway.md, "agentgateway"). Without the key, or with a value that is no text,
+# the answer carries no such header; a request is never refused for it, and the value is
+# neither logged nor stored here.
+#
 # Which models a key may name is not checked here: an alias without a declared class counts
 # as the highest one and the header may lower it. The gateway has to hold each judged key to
 # its models with `allowedModels`; a key without that list is not limited by the gateway.
@@ -58,6 +65,8 @@
 # without the checks would let a request through them.
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -99,6 +108,13 @@ from fastapi import HTTPException  # noqa: E402
 KEYS_FILE = "/run/papaia-model-keys/model-keys.json"
 KEYS_FORMAT = "papaia.model-keys/1"
 KEYS_MAX_BYTES = 1024 * 1024
+# The key of the pseudonym a person is recorded under: its text, without the white space
+# around it, is the key (tools/lib/model_usage.py and src/infra/replay/replay.py compute
+# the same value).
+PSEUDONYM_KEY_FILE = "/run/papaia-model-keys/pseudonym-key"
+PSEUDONYM_KEY_MIN = 32
+PSEUDONYM_KEY_MAX = 512
+PERSON_HEADER = "x-papaia-person"
 PORT = 8000
 # The address the service listens on, or a name that resolves to it. The service sits in
 # more than one network; with the alias of the gateway's network here, a container of
@@ -239,36 +255,65 @@ def _form_fields(content_type, body):
 
 
 def read_body(path, content_type, body):
-    """(fields, model, repeated) of a request body. The fields are its names, each with None
-    but `extra_body` with a marker of what it names; they are None when the body cannot be
-    read or names one of ONCE_FIELDS twice (`repeated`). The model is None without one.
-    Nothing else of the body leaves this function."""
+    """(fields, model, repeated, user) of a request body. The fields are its names, each
+    with None but `extra_body` with a marker of what it names; they are None when the body
+    cannot be read or names one of ONCE_FIELDS twice (`repeated`). The model is None
+    without one, `user` is None unless the field `user` holds a text. Nothing else of the
+    body leaves this function."""
     try:
         if path in FORM_PATHS:
             fields = _form_fields(content_type, body)
             if fields is None:
-                return None, None, False
+                return None, None, False, None
             document = _Object(fields)
             model = document.get("model")
             model = model.decode("utf-8") if model is not None else None
+            user = document.get("user")
+            user = user.decode("utf-8", "replace") if user is not None else None
         else:
             # Decoded here: json.loads takes UTF-16 and UTF-32 bytes too.
             document = _top_object(body.decode("utf-8"))
             if document is None:
-                return None, None, False
+                return None, None, False, None
             model = document.get("model")
+            user = document.get("user")
     except (UnicodeDecodeError, ValueError, RecursionError):
-        return None, None, False
+        return None, None, False, None
     spellings = Counter(name.casefold() for name in document)
     twice = {name.casefold() for name in document.repeated}
     twice.update(name for name, count in spellings.items() if count > 1)
     if twice & ONCE_FIELDS:
-        return None, None, True
+        return None, None, True, None
     fields = dict.fromkeys(document)
     for name, value in document.items():
         if name.casefold() == "extra_body" and value is not None:
             fields[name] = value if isinstance(value, dict) else _NAMES_ROUTE
-    return fields, model if isinstance(model, str) else None, False
+    return (fields, model if isinstance(model, str) else None, False,
+            user if isinstance(user, str) else None)
+
+
+# ── the person ──────────────────────────────────────────────────────────────
+
+
+def pseudonym(key, user):
+    """The pseudonym of the person `user` under `key` (bytes), or None for no person."""
+    if not user:
+        return None
+    try:
+        return hmac.new(key, user.encode("utf-8"), hashlib.sha256).hexdigest()
+    except UnicodeEncodeError:
+        return None
+
+
+def read_pseudonym_key(path):
+    """The key of the file at `path` as bytes, or None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as fh:
+            key = fh.read(PSEUDONYM_KEY_MAX + 1).strip()
+    except OSError:
+        return None
+    return key if PSEUDONYM_KEY_MIN <= len(key) <= PSEUDONYM_KEY_MAX else None
 
 
 # ── the key file ────────────────────────────────────────────────────────────
@@ -334,10 +379,11 @@ def parse_keys(data):
 
 class Guard:
     def __init__(self, keys=KEYS_FILE, routes=hooks.ROUTES_FILE, outbox=hooks.OUTBOX_FILE,
-                 halt=hooks.HALT_FILE):
+                 halt=hooks.HALT_FILE, pseudonym_key=PSEUDONYM_KEY_FILE):
         # `outbox` is where the rows are written; the delivery that starts when the hooks
         # are loaded always reads hooks.OUTBOX_FILE.
         self._keys_file, self._outbox = keys, outbox
+        self._pseudonym_key = pseudonym_key
         self._halt = hooks._PlatformHalt(halt)
         self._classes = hooks._ClassGuard(routes=routes, outbox=outbox, halt=self._halt)
         self._identity, self._keys = None, None
@@ -367,10 +413,15 @@ class Guard:
             self._identity, self._keys = identity, keys
         return self._keys
 
+    def _person(self, user):
+        key = read_pseudonym_key(self._pseudonym_key) if user else None
+        return pseudonym(key, user) if key else None
+
     def check(self, method, path, headers, body):
-        """Returns when the request passes, else raises HTTPException with the answer.
-        `path` is the request target as it was sent; `headers` have lower-case names, a
-        repeated one has a list as its value."""
+        """Returns when the request passes, with the pseudonym of the person its body
+        names or None, else raises HTTPException with the answer. `path` is the request
+        target as it was sent; `headers` have lower-case names, a repeated one has a list
+        as its value."""
         target, path = path, path.partition("?")[0]
         with self._lock:
             asyncio.run(self._halt.async_pre_call_hook(None, None, {}, None))
@@ -385,18 +436,18 @@ class Guard:
             if (method, path) not in key.routes:
                 self._refuse(403, "route_refused", key, headers)
             if (method, path) in LISTING_ROUTES and not body:
-                return
+                return None
             encoding = headers.get("content-encoding", "identity")
             if not isinstance(encoding, str) or encoding.lower() != "identity":
                 self._refuse(400, "invalid_request", key, headers)
             # Read only for a key that may ask, and one body at a time: what reading one
             # takes beside its bytes is then held once.
-            fields, model, repeated = read_body(path, headers.get("content-type"), body)
+            fields, model, repeated, user = read_body(path, headers.get("content-type"), body)
             # For a key that is not judged, a JSON body must be readable as well: in one
             # that is not, a field named twice would go unseen. A form is read strictly
             # and only the gateway has to take it.
             if not key.judged and not repeated and (fields is not None or path in FORM_PATHS):
-                return
+                return self._person(user)
             data = {
                 "model": model,
                 "proxy_server_request": {
@@ -406,6 +457,7 @@ class Guard:
                 },
             }
             asyncio.run(self._classes.async_pre_call_hook(key, None, data, None))
+            return self._person(user)
 
     def _refuse(self, status, code, key, headers):
         """A refusal before the class guard: one audit row like those of the guard."""
@@ -488,11 +540,11 @@ class _Handler(BaseHTTPRequestHandler):
             # that drops a byte such as 0x85 from the end of the target.
             target = self.requestline.split(" ")[1]
             try:
-                self.server.guard.check(self.command, target, headers, body)
+                person = self.server.guard.check(self.command, target, headers, body)
             except HTTPException as refusal:
                 self._answer(refusal.status_code, refusal.detail["error"], refusal.headers)
             else:
-                self._answer(200)
+                self._answer(200, headers={PERSON_HEADER: person} if person else None)
         except Exception as error:  # noqa: BLE001 - whatever fails, the request is refused
             _log(f"guard_unavailable ({type(error).__name__})")
             self.close_connection = True

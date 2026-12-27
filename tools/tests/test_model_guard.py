@@ -558,7 +558,7 @@ def test_many_small_objects_are_not_kept_while_a_body_is_read(guard):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert read == ({"model": None, "messages": None}, "papaia-chat", False)
+    assert read == ({"model": None, "messages": None}, "papaia-chat", False, None)
     assert peak < 10 * len(body)
 
 
