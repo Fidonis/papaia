@@ -34,7 +34,7 @@ import live_names
 import pytest
 import yaml
 
-from lib import pki, replay_access
+from lib import host_restore, pki, replay_access
 from tests.test_lifecycle import lc
 
 REPO = Path(__file__).resolve().parents[2]
@@ -112,14 +112,12 @@ def test_the_service_has_three_networks_no_port_no_identity_key_and_is_hardened(
     assert "env_file" not in service
 
 
-def test_an_image_from_the_release_of_the_request_log_on_is_told_about_it():
-    """`restore` refuses the request log until the service gets `--usage-db`
-    (lib/host_restore.py). This keeps the re-pin of 1.16.0 from forgetting the option."""
+def test_the_shipped_replay_is_told_about_the_request_log():
+    """`restore` refuses the request log unless the service gets `--usage-db`
+    (lib/host_restore.py)."""
     service = _yaml("src/infra/replay/docker-compose.yml")["services"]["papaia-replay"]
-    tag = service["image"].split("@")[0].rsplit(":", 1)[1]
-    if tuple(int(part) for part in tag.split(".")) >= (1, 16, 0):
-        assert any(word.startswith("--usage-db") for word in service["command"]), (
-            "add --usage-db=agentgateway-db:5432 to the command of papaia-replay")
+    assert "--usage-db=agentgateway-db:5432" in service["command"]
+    assert host_restore.replay_knows_request_log(REPO)
 
 
 def test_lifecycle_reaches_replay_but_no_database_of_chat_or_gateway():
