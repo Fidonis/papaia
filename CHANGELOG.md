@@ -375,6 +375,10 @@ based on merged pull requests; this file mirrors the published releases.
   with Tika 4. Until now a parser took up to 18 % of the host's memory instead; a RAG catalog with
   very large files may need a higher value, with `QI_TIKA_MEM_LIMIT` raised along with it, as the
   heaps of the five JVMs together can exceed the container limit.
+- The core vendors papaia-kit 0.6.0, and the image of the web search is built with it. The
+  naming register of this release lists the names the core carried itself until now
+  (`mcp-websearch`, `papaia-memory`, `memory-editor`, `rag-user`, `svc-flow-knowledge`), so
+  the realm sync takes them from the register.
 
 ### Fixed
 

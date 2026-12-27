@@ -123,8 +123,8 @@ SOURCES = (
     # The model gateway: the refusals of its class guard (ADR 0031).
     "litellm",
     *AUDIENCE_SOURCES,
-    # The web search server of the workplace. Not in AUDIENCE_SOURCES: the naming register
-    # does not list the audience yet (realm_sync.PROFILE_ENTRIES), and no add-on may serve it.
+    # The web search server of the workplace. Not in AUDIENCE_SOURCES: a module of a core
+    # profile owns its audience (realm_sync.CORE_OWNERS), and no add-on may serve it.
     "mcp-websearch",
     "papaia-ctl",
 )
