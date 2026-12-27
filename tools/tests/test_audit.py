@@ -51,7 +51,8 @@ CHECK = core.SubmissionCheck()
 
 
 class FakeStore:
-    """`audit.append` in memory: one chain per source, repeats return their seq."""
+    """`audit.append` in memory: one chain per source, a repeat (the same event under the
+    same number) returns its seq."""
 
     def __init__(self) -> None:
         self.rows: dict[str, list[core.StoredRow]] = {}
@@ -60,11 +61,12 @@ class FakeStore:
         body = json.loads(canonical)
         rows = self.rows.setdefault(source, [])
         for row in rows:
-            if row.body["source_seq"] == body["source_seq"]:
+            if row.body == body:
                 return row.seq
         last_source_seq = rows[-1].body["source_seq"] if rows else 0
         if body["source_seq"] != last_source_seq + 1:
-            raise core.Refused(core.GAP)
+            raise core.Refused(core.CONFLICT if body["source_seq"] <= last_source_seq
+                               else core.GAP)
         prev = rows[-1].hash if rows else core.ZERO_HASH
         digest = hashlib.sha256(prev + canonical.encode("utf-8")).digest()
         rows.append(core.StoredRow(len(rows) + 1, prev, digest, core.derived_columns(body), body))
@@ -183,6 +185,52 @@ def test_the_rows_before_a_refused_row_are_stored_and_the_rest_is_not():
     assert result.acknowledged == [{"source_seq": 1, "seq": 1}]
     assert result.refused.code == core.INVALID
     assert len(store.rows["papaia-flow"]) == 1
+
+
+def test_a_repeat_is_the_same_event_however_it_is_written():
+    store = FakeStore()
+    _ingest(store, _event(1))
+    spaced = json.dumps(dict(reversed(list(_event(1).items()))), indent=None).encode("utf-8")
+
+    result = _ingest(store, spaced)
+
+    assert result.acknowledged == [{"source_seq": 1, "seq": 1}]
+    assert len(store.rows["papaia-flow"]) == 1
+
+
+@pytest.mark.parametrize("changes", [
+    {"correlation_id": "other"}, {"time": "2026-11-20T09:14:03.121Z"}, {"result": "denied"},
+])
+def test_another_event_under_a_stored_number_is_refused_with_its_own_code(changes):
+    store = FakeStore()
+    _ingest(store, _event(1), _event(2))
+
+    result = _ingest(store, _event(2, **changes))
+
+    assert result.acknowledged == []
+    assert (result.refused.status, result.refused.code) == (422, core.CONFLICT)
+    assert core.CONFLICT not in (core.INVALID, core.GAP, core.UNSUPPORTED)
+    assert len(store.rows["papaia-flow"]) == 2
+
+
+def test_the_repeats_before_another_event_are_acknowledged_and_it_is_not():
+    # A sender whose database was restored: its first rows are stored ones, the next is not.
+    store = FakeStore()
+    _ingest(store, _event(1), _event(2), _event(3))
+
+    result = _ingest(store, _event(2), _event(3, correlation_id="other"))
+
+    assert result.acknowledged == [{"source_seq": 2, "seq": 2}]
+    assert result.refused.code == core.CONFLICT
+
+
+def test_the_audit_writer_of_the_kit_holds_a_taken_number_and_never_quarantines_it():
+    # What the writers of the modules and of the Manager do with the answer (both kit
+    # writers decide with this function).
+    from papaia_kit.audit.outbox import refusal_action
+
+    assert refusal_action(422, core.CONFLICT) == "hold"
+    assert refusal_action(422, core.INVALID) == "quarantine"
 
 
 def test_a_gap_in_source_seq_is_refused_and_never_closed():

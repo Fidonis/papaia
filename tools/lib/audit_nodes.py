@@ -13,9 +13,9 @@ controller holds the certificate of the source `papaia-ctl`. One run of `deliver
      and the writer stay), followed by one row of the controller that names the node and
      the count. A node has no source_seq of its own at papaia-audit: two hosts that write
      as `papaia-ctl` would otherwise collide, and a node that is set up again under the
-     same name starts counting at 1, which papaia-audit would take for a repeat and
-     acknowledge without storing. Rows that follow on a node's last one only by a gap, or
-     by a restart of its counter, are preceded by one row that says so;
+     same name starts counting at 1, which papaia-audit would refuse as numbers that are
+     taken. Rows that follow on a node's last one only by a gap, or by a restart of its
+     counter, are preceded by one row that says so;
   3. delivers the controller's outbox (lib/audit_delivery.py);
   4. releases the rows of each node that papaia-audit has acknowledged: `audit-outbox-drop`
      removes exactly those lines, named by their count and SHA-256, from the node.

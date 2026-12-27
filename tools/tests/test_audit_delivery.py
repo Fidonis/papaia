@@ -258,6 +258,25 @@ def test_the_holds_are_the_ones_of_the_gateway(monkeypatch):
     assert audit_outbox._MAX_BYTES == hooks._QUARANTINE_MAX_BYTES
 
 
+def test_rows_under_numbers_that_are_taken_are_held_and_never_quarantined(tmp_path):
+    # papaia-audit holds the rows of an earlier installation of this source: the numbers of
+    # the new outbox start over.
+    ingest = Ingest()
+    _write(tmp_path, 2)
+    _deliver(tmp_path, ingest)
+    realm_sync.seq_path(realm_sync.audit_path(tmp_path)).unlink()
+    _write(tmp_path, 2)
+    held = _outbox(tmp_path)
+
+    result = _deliver(tmp_path, ingest)
+
+    assert result.error == f"rejected (status 422 {core.CONFLICT})"
+    assert result.acknowledged == 0
+    assert _outbox(tmp_path) == held
+    assert audit_outbox.quarantined(tmp_path, SOURCE) == []
+    assert len(ingest.stored()) == 2
+
+
 def test_a_format_papaia_audit_does_not_know_holds_the_rows(tmp_path):
     _write(tmp_path, 2)
     ingest = Ingest()
