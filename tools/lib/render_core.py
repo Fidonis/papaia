@@ -1553,15 +1553,18 @@ def _effective_text(
             generated_chat = _chat_layer(config_dir, repo_root)
             if generated_chat:
                 merged = _merge_layer(merged, generated_chat, "platform catalog (generated)")
-            if rag_chat.server_entry(merged) is not None:
-                # The route class of the chat for the RAG search server, below the overlay so
-                # the operator can set it; judged on the endpoints the overlay leaves.
+            search = rag_chat.search_servers(merged)
+            if search:
+                # The route class of the chat for the RAG search server, the profile's or an
+                # add-on's, below the overlay so the operator can set it; judged on the
+                # endpoints the overlay leaves.
                 whole = copy.deepcopy(merged)
                 if layer is not None:
                     whole = _merge_layer(whole, copy.deepcopy(layer), overlay_label)
                 computed = _chat_route_class(repo_root, config_dir, active_addons, whole)
                 merged = _merge_layer(
-                    merged, rag_chat.header_layer(computed), "route class of the chat (generated)"
+                    merged, rag_chat.header_layer(computed, search),
+                    "route class of the chat (generated)",
                 )
         if rel_path == LITELLM_CONFIG:
             generated = _localai_models(repo_root, config_dir, active_addons)
@@ -1591,9 +1594,9 @@ def _effective_text(
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))
-            if rag_chat.server_entry(merged) is not None:
+            for server in rag_chat.search_servers(merged):
                 try:
-                    rendered = rag_chat.check_rendered(merged)
+                    rendered = rag_chat.check_rendered(merged, server)
                 except rag_chat.RagChatError as exc:
                     raise RenderError(f"{rel_path}: {exc}") from exc
                 if computed is None:  # the overlay alone defines the server
@@ -1603,7 +1606,7 @@ def _effective_text(
                         "%s: the overlay sets %s of the MCP server %s to %s, above %s, the "
                         "lowest route class of the chat's models: the search server returns "
                         "collections up to %s to every model the chat offers (docs/rag.md)",
-                        rel_path, rag_chat.HEADER, rag_chat.SERVER, rendered, computed, rendered,
+                        rel_path, rag_chat.HEADER, server, rendered, computed, rendered,
                     )
             # What a new chat starts with (installation settings chat.default_tools and
             # chat.default_mcp_servers, the servers only where the model's class allows).
@@ -1615,9 +1618,7 @@ def _effective_text(
                     functools.partial(_gateway_routes, repo_root, config_dir, active_addons),
                 )
                 # No web tools by default beside the RAG search server (Fidonis/papaia#862).
-                separated = chat_tools.separate_web(
-                    merged, own, rag_chat.rendered_class(merged)
-                )
+                separated = chat_tools.separate_web(merged, own)
                 if separated and not quiet:
                     logger.info(
                         "%s: no web search or scraper by default in the model spec(s) %s, "
