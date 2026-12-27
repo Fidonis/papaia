@@ -101,6 +101,11 @@ KIT_BUILDS = {
         "commit": "b1e050e5be0a98992002c3eea83ae76ba0103dfd",
         "wheel_sha256": "53ae8de6f4a4b18e4a8cddf8e2ddbaa010357c13df9d8f1b5ee4d7cb34ca8ec2",
     },
+    "0.5.0": {
+        "version": "0.5.0",
+        "commit": "6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a",
+        "wheel_sha256": "8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef",
+    },
     KIT_RELEASE["version"]: {
         "version": KIT_RELEASE["version"],
         "commit": KIT_RELEASE["commit"],
