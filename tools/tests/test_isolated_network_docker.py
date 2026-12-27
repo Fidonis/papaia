@@ -77,11 +77,11 @@ _SERVER = (
 _PROBE = r"""
 import json, socket, sys, time, urllib.request
 
-def health():
+def health(host):
     deadline = time.time() + 30
     while True:
         try:
-            with urllib.request.urlopen("http://litellm:4000/health/liveliness", timeout=3) as r:
+            with urllib.request.urlopen(f"http://{host}:4000/health/liveliness", timeout=3) as r:
                 return {"status": r.status, "body": r.read().decode()}
         except OSError as exc:
             if time.time() > deadline:
@@ -95,7 +95,8 @@ def connect(host, port):
     except OSError as exc:
         return type(exc).__name__
 
-results = {"litellm": health(), "names": {}, "addresses": {}}
+gateway = {host: health(host) for host in ("litellm", "model-gateway")}
+results = {"gateway": gateway, "names": {}, "addresses": {}}
 for name in json.loads(sys.argv[1]):
     results["names"][name] = connect(name, 8080)
 for address in json.loads(sys.argv[2]):
@@ -133,12 +134,15 @@ def stack(tmp_path: Path):
     manifest = {
         "name": ADDON,
         "version": "1.0.0",
-        "requires": {"addon_api": [16]},
+        "requires": {"addon_api": [32]},
         "networks": {
             "app_network": "${PAPAIA_PROJECT:-papaia}-reader-net",
             "attach": list(APP_ATTACHED),
             "isolated": [
-                {"network": "${PAPAIA_PROJECT:-papaia}-reader-reader-net", "attach": ["litellm"]}
+                {
+                    "network": "${PAPAIA_PROJECT:-papaia}-reader-reader-net",
+                    "attach": ["model-gateway"],
+                }
             ],
         },
     }
@@ -164,7 +168,7 @@ def stack(tmp_path: Path):
 
     # The add-on passes the check the core runs before install and start.
     result = compat.evaluate_addon(
-        ADDON, manifest, compat.CoreTarget(addon_api=(1, 16)), addon_path=addon_dir
+        ADDON, manifest, compat.CoreTarget(addon_api=(1, 32)), addon_path=addon_dir
     )
     assert result.status == compat.STATUS_OK, result.reason
     override = gen_override.generate_override(manifest, config_dir, addon_dir)
@@ -226,7 +230,10 @@ def test_the_isolated_service_reaches_litellm_and_nothing_else(stack):
     )  # fmt: skip
     results = json.loads(probe.stdout)
 
-    assert results["litellm"] == {"status": 200, "body": "litellm"}
+    # Both names of the gateway answer (addon_api 32), and nothing else does.
+    assert results["gateway"] == {
+        host: {"status": 200, "body": "litellm"} for host in ("litellm", "model-gateway")
+    }
     for name in names:
         assert results["names"][name] != "reached", name
     for address, outcome in results["addresses"].items():

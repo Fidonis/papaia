@@ -18,9 +18,9 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import model_routes
+from . import gateway_address, model_routes
 
-FOLDER = "overlay/ai/model-gateway"
+FOLDER = f"overlay/ai/{gateway_address.NAME}"
 MODELS_FILE = f"{FOLDER}/models.yaml"
 KEYS_FILE = f"{FOLDER}/keys.yaml"
 

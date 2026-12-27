@@ -51,6 +51,7 @@ from . import (
     egress,
     erasure_journal,
     federation,
+    gateway_address,
     halt,
     hosted_model,
     keycloak_role_sync,
@@ -1545,6 +1546,10 @@ def _effective_text(
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
+            from . import topology  # it imports this module
+
+            if topology.is_distributed(config_dir):
+                merged = gateway_address.across_nodes(merged)
             # Every layer is in: a model spec may bind only the MCP servers they define.
             merged = memory_profile.chat_configuration(merged, _active_profiles(config_dir))
             problems = _model_spec_problems(merged)

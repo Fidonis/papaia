@@ -40,7 +40,7 @@ services:
   papaia-memory:
     logging: *papaia-logging
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml).
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:5e3c4f7502a5c88ce8d7fff682c4faaa554ad5dd8db931be23ace30c5c41e676
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:d9fdeab6de55c756eed66916ca328ffa9f4378634f53fba41be18edcc5f52337
     restart: unless-stopped
     command: ["serve"]
     user: "${UID:-1000}:${GID:-1000}"
@@ -56,7 +56,7 @@ services:
       MEMORY_AUDIT_URL: https://papaia-audit:8443/v1/ingest
       # Learning and the check of shared entries ask a model of the installation with the
       # module's own key, which papaia-ctl writes into the folder mounted below.
-      MEMORY_MODEL_URL: http://litellm:4000
+      MEMORY_MODEL_URL: ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}
       MEMORY_MODEL: papaia-structured
     secrets:
       - memory_person_password
@@ -105,7 +105,7 @@ services:
   # and puts papaia-memory on papaia-memory-processor-net.
   papaia-memory-gateway:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:5e3c4f7502a5c88ce8d7fff682c4faaa554ad5dd8db931be23ace30c5c41e676
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:d9fdeab6de55c756eed66916ca328ffa9f4378634f53fba41be18edcc5f52337
     restart: unless-stopped
     command: ["gateway"]
     user: "${UID:-1000}:${GID:-1000}"
@@ -141,7 +141,7 @@ services:
   # on the network of the database alone, and only as long as that command.
   papaia-memory-schema:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:5e3c4f7502a5c88ce8d7fff682c4faaa554ad5dd8db931be23ace30c5c41e676
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:d9fdeab6de55c756eed66916ca328ffa9f4378634f53fba41be18edcc5f52337
     restart: "no"
     command: ["schema"]
     user: "${UID:-1000}:${GID:-1000}"

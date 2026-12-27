@@ -24,7 +24,7 @@ from typing import Any
 
 import yaml
 
-from . import common
+from . import common, gateway_address
 
 PROFILE = "memory"
 MODULE = "papaia-memory"
@@ -103,7 +103,7 @@ PERSON_TOKEN = "{{LIBRECHAT_OPENID_ACCESS_TOKEN}}"
 # Where a learned entry comes from: the conversation, named by its id alone.
 CONVERSATION_HEADER = "x-papaia-conversation"
 CONVERSATION = "{{LIBRECHAT_BODY_CONVERSATIONID}}"
-GATEWAY_URLS = ("http://litellm:4000", "http://litellm:4000/v1")
+GATEWAY_URLS = tuple(url + path for url in gateway_address.URLS for path in ("", "/v1"))
 
 
 class MemoryProfileError(Exception):

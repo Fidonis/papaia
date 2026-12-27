@@ -39,7 +39,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import catalog, common, compat, deployment, gen_override, keycloak_admin_path, pki
+from . import (
+    catalog,
+    common,
+    compat,
+    deployment,
+    gateway_address,
+    gen_override,
+    keycloak_admin_path,
+    pki,
+)
 
 HEALTH_STATES = ("ok", "degraded", "down")
 HEALTHZ_LIMIT = 4096
@@ -265,8 +274,8 @@ def active_addons(config_dir: Path, repo_root: Path) -> list[Addon]:
             gen_override.resolve_app_network(raw, config_dir) if isinstance(raw, str) else None
         )
         network = network if network and _NETWORK.match(network) else None
-        services = tuple(s for s in attach if isinstance(s, str)) if isinstance(attach, list) \
-            else ()
+        services = tuple(gateway_address.services_of(s for s in attach if isinstance(s, str))) \
+            if isinstance(attach, list) else ()
         joined = {} if network is None else {
             s: gen_override.attach_network(str(entry["name"]), s, network, config_dir, path)
             for s in services

@@ -28,6 +28,7 @@ from . import (
     egress,
     erasure_journal,
     federation,
+    gateway_address,
     gpu_detect,
     hosted_model,
     images,
@@ -107,7 +108,7 @@ def generate_override(
     name = addon_manifest.get("name")
     networks = addon_manifest.get("networks") or {}
     app_network = networks.get("app_network")
-    attach = list(networks.get("attach") or [])
+    attach = gateway_address.services_of(networks.get("attach") or [])
     if _serves_ingress(addon_manifest, config_dir) and INGRESS_PROXY not in attach:
         # Generation 12: the bundled proxy reaches the interfaces of `integration.nginx`
         # on the add-on's network (lib/ingress.py), without the manifest attaching it.
@@ -201,6 +202,11 @@ def generate_override(
 
 
 def _write_override(name: str, override: dict, config_dir: Path) -> Path:
+    # The model gateway answers to its neutral name (addon_api 32) on every network it
+    # joins here, whichever of the two names the manifest used.
+    gateway = override["services"].get(gateway_address.SERVICE)
+    if gateway:
+        gateway["networks"] = gateway_address.aliased(gateway["networks"])
     out_path = override_path(config_dir, name)
     common.atomic_write(
         out_path, common.generated_override_text(override)
