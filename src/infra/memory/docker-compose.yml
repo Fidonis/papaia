@@ -56,7 +56,7 @@ services:
       MEMORY_AUDIT_URL: https://papaia-audit:8443/v1/ingest
       # Learning and the check of shared entries ask a model of the installation with the
       # module's own key, which papaia-ctl writes into the folder mounted below.
-      MEMORY_MODEL_URL: http://litellm:4000
+      MEMORY_MODEL_URL: ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}
       MEMORY_MODEL: papaia-structured
     secrets:
       - memory_person_password

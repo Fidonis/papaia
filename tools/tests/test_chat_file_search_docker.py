@@ -41,7 +41,7 @@ import live_names
 import pytest
 import yaml
 
-from lib import common
+from lib import common, gateway_address
 
 REPO = Path(__file__).resolve().parents[2]
 CHAT = REPO / "src" / "ai" / "librechat"
@@ -274,6 +274,8 @@ def _compose_file(tmp_path: Path, key: str, chat_config: Path) -> Path:
                 "093949194a65c365dfb1b0fe13a4fa5b",
                 "volumes": [f"{tmp_path / 'gateway.py'}:/gateway.py:ro"],
                 "command": ["python", "-I", "/gateway.py"],
+                # As LiteLLM's compose file has it: the shipped settings name the gateway.
+                "networks": {"default": {"aliases": [gateway_address.NAME]}},
             },
         },
         "networks": {
@@ -358,7 +360,7 @@ def test_the_chat_uploads_and_searches_through_the_gateway_only(file_search):
 
     log = _run(*base, "logs", "--no-color", RAG_API).stdout
     called = set(re.findall(r"HTTP Request: \w+ (\S+)", log))
-    assert called == {f"http://{GATEWAY}:4000/v1/embeddings"}
+    assert called == {f"{gateway_address.URL}/v1/embeddings"}
 
 
 def test_the_rag_api_answers_only_calls_with_a_token_of_the_chat(file_search):

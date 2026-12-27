@@ -759,7 +759,7 @@ def test_the_gateway_mounts_its_outbox_and_nothing_else_writable():
     assert "${PAPAIA_CONFIG_DIR}/infra/audit/clients/litellm:/run/papaia/audit:ro" in (
         service["volumes"]
     )
-    assert service["networks"] == [
+    assert list(service["networks"]) == [
         "papaia-net", "papaia-replay-gw-net", "papaia-audit-ingest-net"
     ]
     assert "ports" not in service

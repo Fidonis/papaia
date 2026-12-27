@@ -72,6 +72,7 @@ def test_the_core_owns_the_project_the_directories_the_profile_and_the_mode():
         "PAPAIA_PKI_DIR",
         "PAPAIA_SECURITY_PROFILE",
         "PAPAIA_MODE",
+        "PAPAIA_MODEL_GATEWAY_URL",
     )
 
 
@@ -82,6 +83,7 @@ def test_the_values_are_the_root_envs_and_the_mode_is_suite():
         "PAPAIA_PKI_DIR": "/srv/papaia/config/pki",
         "PAPAIA_SECURITY_PROFILE": "kritis",
         "PAPAIA_MODE": "suite",
+        "PAPAIA_MODEL_GATEWAY_URL": "http://model-gateway:4000",
     }
     # Every add-on runs in the suite; an operator who sets the mode in the root .env sets
     # it for all, and an empty one is the suite as well.

@@ -44,7 +44,7 @@ from pathlib import Path
 
 import yaml
 
-from . import client_addresses, decision_clients, exposes, revocations, semver
+from . import client_addresses, decision_clients, exposes, gateway_address, revocations, semver
 
 STATUS_OK = "OK"
 STATUS_INCOMPATIBLE = "INCOMPATIBLE"
@@ -180,6 +180,12 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " core below 31 ignores the block, so an add-on does not require 31 for it"
         " (docs/architecture.md)"
     ),
+    32: (
+        "`model-gateway`, the neutral name of the model gateway: `networks.attach` and"
+        " `networks.isolated` may name it, `http://model-gateway:4000` answers on every"
+        " network the gateway joins, and `PAPAIA_MODEL_GATEWAY_URL` carries its address"
+        " (ADR 0026 addendum, docs/model-gateway.md)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -233,6 +239,8 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 29 would start the add-on without putting papaia-audit on the network,
     # and the tool server's audit rows would wait in its outbox for good.
     "networks.audit": 29,
+    # A core below 32 has no service of that name and gives the gateway no such alias.
+    "networks.model-gateway": 32,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -396,7 +404,8 @@ NEVER_ATTACHABLE = frozenset(
 # runs there and must not reach the proxy, the identity provider, the audit store, the
 # mail relay or anything of the add-on. The set is closed on purpose: widening it is a
 # new contract generation with its own decision record.
-ISOLATED_ATTACHABLE = frozenset({"litellm"})
+# Generation 32 adds the gateway's neutral name (lib/gateway_address.py), not a service.
+ISOLATED_ATTACHABLE = frozenset({"litellm", gateway_address.NAME})
 
 # The one core service on an add-on's audit network (addon_api 29): the tool server
 # reaches papaia-audit there, and papaia-audit reaches nothing else of the add-on.
@@ -516,7 +525,9 @@ def isolated_networks(
             raise ValueError(f"{where}.attach must list at least one service")
         if not all(isinstance(service, str) for service in attach):
             raise ValueError(f"{where}.attach must list service names")
-        twice = sorted({service for service in attach if attach.count(service) > 1})
+        # The neutral name and the service behind it are one service.
+        resolved_names = [gateway_address.service_of(service) for service in attach]
+        twice = sorted({s for s in resolved_names if resolved_names.count(s) > 1})
         if twice:
             raise ValueError(f"{where}.attach names {', '.join(twice)} twice")
         sealed = [service for service in attach if service in NEVER_ATTACHABLE]
@@ -532,7 +543,7 @@ def isolated_networks(
                 + ", ".join(sorted(ISOLATED_ATTACHABLE)) + " may"
             )
         taken[resolved] = where
-        result.append((network, list(attach)))
+        result.append((network, resolved_names))
     return result
 
 
@@ -1063,6 +1074,16 @@ def _lists_persons(exposes: object) -> bool:
     return False
 
 
+def _names_the_neutral_gateway(networks: object) -> bool:
+    if not isinstance(networks, dict):
+        return False
+    lists = [networks.get("attach")]
+    isolated = networks.get("isolated")
+    if isinstance(isolated, list):
+        lists += [entry.get("attach") for entry in isolated if isinstance(entry, dict)]
+    return any(isinstance(names, list) and gateway_address.NAME in names for names in lists)
+
+
 def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     """The generation-gated keys a manifest uses, as (key, generation) in
     GENERATION_FEATURES order. Raises ValueError for a malformed
@@ -1101,6 +1122,8 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
         used.append(("networks.isolated", GENERATION_FEATURES["networks.isolated"]))
     if isinstance(networks, dict) and networks.get("audit") is not None:
         used.append(("networks.audit", GENERATION_FEATURES["networks.audit"]))
+    if _names_the_neutral_gateway(networks):
+        used.append(("networks.model-gateway", GENERATION_FEATURES["networks.model-gateway"]))
     joins = networks.get("join_addons") if isinstance(networks, dict) else None
     for index, entry in enumerate(joins if isinstance(joins, list) else ()):
         # Named per entry, so the generation gate names the entry it refuses.
@@ -1413,6 +1436,8 @@ def evaluate_addon(
     if audit:
         attach = [*attach, AUDIT_SERVICE]
     if attach and core.services is not None and status in (STATUS_OK, STATUS_UNKNOWN):
+        # The neutral name (generation 32) is no service of its own.
+        attach = gateway_address.services_of(attach)
         unknown = [service for service in attach if service not in core.services]
         sealed = [service for service in attach if service in NEVER_ATTACHABLE]
         if sealed:

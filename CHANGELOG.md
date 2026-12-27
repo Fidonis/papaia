@@ -14,6 +14,11 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **The model gateway answers to `model-gateway`** (add-on contract generation 32). The
+  services of the stack call `http://model-gateway:4000` (`PAPAIA_MODEL_GATEWAY_URL`), an
+  add-on may name `model-gateway` under `networks.attach` and `networks.isolated`, and
+  `litellm` keeps working. In a distributed installation the address stays
+  `http://litellm:4000` (`docs/model-gateway.md`, "The name of the gateway").
 - **agentgateway as a preview next to LiteLLM** (profile `agentgateway`, off by default).
   It serves the models inside the installation with the same module keys, behind `model-guard`
   (platform halt, class guard and its audit rows) and, with the profile `memory`, the new

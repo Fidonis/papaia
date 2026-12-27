@@ -8,7 +8,9 @@ services:
     - papaia-docs-net
   litellm:
     networks:
-    - papaia-docs-net
+      papaia-docs-net:
+        aliases:
+        - model-gateway
   papaia-audit:
     networks:
     - papaia-docs-net

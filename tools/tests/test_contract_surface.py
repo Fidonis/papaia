@@ -181,7 +181,10 @@ _SURFACE_CHANGED = (
 # (lib/work_presets.py). Unlike the keys of generation 7 on it is not in GENERATION_FEATURES,
 # like `knowledge` (6): an add-on runs the same without presets, so a core below 31 ignores
 # the block and the add-on stays installable there.
-ADDON_API_WINDOW = (1, 31)
+# Gen 32 (additive): `model-gateway`, the neutral name of the model gateway, in
+# `networks.attach` and `networks.isolated`, and PAPAIA_MODEL_GATEWAY_URL among the keys
+# the core owns (ADR 0026 addendum).
+ADDON_API_WINDOW = (1, 32)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -311,6 +314,12 @@ ADDON_API_GENERATIONS = {
         " core below 31 ignores the block, so an add-on does not require 31 for it"
         " (docs/architecture.md)"
     ),
+    32: (
+        "`model-gateway`, the neutral name of the model gateway: `networks.attach` and"
+        " `networks.isolated` may name it, `http://model-gateway:4000` answers on every"
+        " network the gateway joins, and `PAPAIA_MODEL_GATEWAY_URL` carries its address"
+        " (ADR 0026 addendum, docs/model-gateway.md)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -338,11 +347,12 @@ GENERATION_FEATURES = {
     "exposes.service_accounts.audiences.papaia-people": 28,
     "module_members": 28,
     "networks.audit": 29,
+    "networks.model-gateway": 32,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
 # Closed: widening it is a new generation and a new ADR (ADR 0026).
-ISOLATED_ATTACHABLE = frozenset({"litellm"})
+ISOLATED_ATTACHABLE = frozenset({"litellm", "model-gateway"})
 
 # Seam 1: core services an addon may attach to (and their profiles).
 ATTACHABLE_SERVICES = {
@@ -620,7 +630,8 @@ def test_generation_features_match_snapshot():
 def test_isolated_attachable_services_match_snapshot():
     assert compat.ISOLATED_ATTACHABLE == ISOLATED_ATTACHABLE, _SURFACE_CHANGED
     assert not ISOLATED_ATTACHABLE & compat.NEVER_ATTACHABLE, _SURFACE_CHANGED
-    assert ISOLATED_ATTACHABLE <= set(ATTACHABLE_SERVICES), _SURFACE_CHANGED
+    # `model-gateway` is the neutral name of `litellm`, no service of its own.
+    assert ISOLATED_ATTACHABLE - {"model-gateway"} <= set(ATTACHABLE_SERVICES), _SURFACE_CHANGED
 
 
 def test_attachable_services_match_snapshot():

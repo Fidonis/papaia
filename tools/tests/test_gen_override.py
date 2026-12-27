@@ -101,7 +101,10 @@ def test_generate_override_resolves_templated_app_network(config_dir, repo_root)
     assert out_path is not None
     override = yaml.safe_load(out_path.read_text(encoding="utf-8"))
     assert override["services"]["librechat"]["networks"] == ["papaia-dev-docs-net"]
-    assert override["services"]["litellm"]["networks"] == ["papaia-dev-docs-net"]
+    # LiteLLM answers to its neutral name there as well (addon_api 32).
+    assert override["services"]["litellm"]["networks"] == {
+        "papaia-dev-docs-net": {"aliases": ["model-gateway"]}
+    }
     assert override["networks"]["papaia-dev-docs-net"]["external"] is True
     # The start-up guard reads the resolved name back out of the file.
     assert gen_override.external_networks(out_path) == ["papaia-dev-docs-net"]

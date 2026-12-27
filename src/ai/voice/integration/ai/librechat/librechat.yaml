@@ -44,16 +44,18 @@ speech:
     # LibreChat refuses private upstream addresses unless they are listed here
     # (host:port, exactly as addressed).
     allowedAddresses:
+      - "model-gateway:4000"
       - "litellm:4000"
     openai:
-      url: "http://litellm:4000/v1/audio/transcriptions"
+      url: "http://model-gateway:4000/v1/audio/transcriptions"
       apiKey: "${LITELLM_API_KEY}"
       model: "voice-stt"
   tts:
     allowedAddresses:
+      - "model-gateway:4000"
       - "litellm:4000"
     openai:
-      url: "http://litellm:4000/v1/audio/speech"
+      url: "http://model-gateway:4000/v1/audio/speech"
       apiKey: "${LITELLM_API_KEY}"
       model: "voice-tts"
       # Server-side voice filenames of the TTS engine. The German clips the

@@ -28,6 +28,7 @@ from . import (
     compat,
     components,
     deployment,
+    gateway_address,
     keycloak_role_sync,
     semver,
 )
@@ -273,7 +274,8 @@ def _attached(manifest: dict) -> list:
     """The core services the manifest puts on the add-on's networks: `networks.attach`,
     and papaia-audit for `networks.audit`, so a move between the two is no removal."""
     networks = manifest.get("networks") or {}
-    found = _as_list(networks.get("attach"))
+    # Naming the gateway by its neutral name instead is no change of what is attached.
+    found = gateway_address.services_of(_as_list(networks.get("attach")))
     if isinstance(networks.get("audit"), dict) and compat.AUDIT_SERVICE not in found:
         found = [*found, compat.AUDIT_SERVICE]
     return found

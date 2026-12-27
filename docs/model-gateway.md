@@ -794,6 +794,33 @@ of the pinned LiteLLM limited to the deletion routes has been verified, so
 `$PAPAIA_CONFIG_DIR/security/replay/gateway-key`, mode 0600), named as a risk of its own;
 it calls three routes and refuses every other path.
 
+## The name of the gateway
+
+The services of the stack and the add-ons send their model calls to
+`http://model-gateway:4000`, a name that says what answers there and not which product
+(add-on contract generation 32). It is a network alias of the gateway's service, today
+`litellm`, so it resolves only where the core gives it: on `papaia-net`, on the network of
+the RAG system and on every add-on network the gateway joins (`networks.attach`,
+`networks.isolated`). The name `litellm` keeps resolving on the same networks, so settings
+and add-ons that use it work unchanged.
+
+Services take the address from `PAPAIA_MODEL_GATEWAY_URL` (root `.env`; commented out as
+shipped, which means `http://model-gateway:4000`). The core owns the key for add-ons
+([architecture.md](architecture.md#keys-the-core-owns)). The chat names the address in its
+own configuration, `ai/librechat/librechat.yaml`, and in the speech fragment of the profile
+`voice`; an endpoint of an overlay that uses either name counts as the gateway.
+
+**Distributed installations.** An alias does not reach another host. There the services keep
+`http://litellm:4000`, which the link between the nodes carries: the bundle of each node
+sets `PAPAIA_MODEL_GATEWAY_URL` to it, and the render writes it into the chat's
+configuration. A value of your own in the root `.env` is kept. An add-on that attaches the
+gateway runs on the gateway's node, as before, and reaches it there under both names; read
+the address from `PAPAIA_MODEL_GATEWAY_URL` rather than writing one into a compose file.
+
+What belongs to the product stays on `litellm`: the management API (module keys, erasure of
+usage records, the manager's Models & Usage page), its metrics and the public address of its
+admin interface.
+
 ## agentgateway (preview)
 
 The profile `agentgateway` starts [agentgateway](https://agentgateway.dev) next to LiteLLM.
