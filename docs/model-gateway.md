@@ -870,8 +870,9 @@ the first render and writes it to `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/op
 while the profile `agentgateway` is off: its id is recorded in
 `$PAPAIA_CONFIG_DIR/state/model-gateway/revoked-keys.json`, which `restore` leaves as it is,
 and with the profile `lifecycle` in the [erasure journal](#revocation-and-the-erasure-journal).
-A revoked key is never accepted again; a name that returns gets a new one. It is judged by the
-class guard like a module's key:
+A recorded key is not accepted again; a name that returns gets a new one. `state/` is in no
+backup: after the loss of the host without the erasure journal, a key file restored from an
+older backup holds its keys again. It is judged by the class guard like a module's key:
 with `class`, a request above that class is refused; without it, a request counts as the
 highest class unless it names a lower one in `x-papaia-data-class`. It cannot call the speech
 and transcription routes, it has no budget, and agentgateway publishes no address of its own:
@@ -941,6 +942,8 @@ gateway then: this is for trying agentgateway by itself, not for an installation
 - `papaia-ctl` makes the module keys itself. A key LiteLLM made stays (`sk-` and at least 22
   characters; a shorter value in a module's key setting is replaced); LiteLLM deletes the
   ones revoked meanwhile when it runs again.
+- [Person requests](person-requests.md) do not reach LiteLLM's database while it is off:
+  switch it on for them.
 - The models come from the rendered configuration, so the settings of
   `$PAPAIA_CONFIG_DIR/ai/litellm/` (provider keys included) and its overlay stay in use.
 - Models added in LiteLLM's Admin UI, the keys, teams and budgets made there and LiteLLM's

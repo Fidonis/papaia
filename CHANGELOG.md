@@ -38,8 +38,8 @@ based on merged pull requests; this file mirrors the published releases.
 - **A model file and a key file of the operator** under `overlay/ai/model-gateway/`: models
   with a fixed set of fields for both gateways, and keys of agentgateway for tools of your
   own. A model names a key variable only where that key belongs, and removing the line of a
-  key revokes it for good. `papaia-ctl model-gateway migrate-report` lists what LiteLLM holds
-  in its database (`docs/model-gateway.md`, "Models and keys of your own").
+  key revokes it. `papaia-ctl model-gateway migrate-report` lists what LiteLLM holds in its
+  database (`docs/model-gateway.md`, "Models and keys of your own").
 
 ### Upgrade notes
 

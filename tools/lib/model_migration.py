@@ -61,11 +61,14 @@ def _proposal(entry: dict, classes: dict[str, str]) -> tuple[dict | None, list[s
         return None, ["it names no model"]
     provider = params.get("custom_llm_provider")
     if provider is None:
-        provider, _, upstream = params["model"].partition("/")
+        provider, separator, upstream = params["model"].partition("/")
+        if not separator:  # the whole value would be quoted as the provider
+            return None, ["it names no provider"]
     else:
         upstream = params["model"].removeprefix(f"{provider}/")
     if not isinstance(provider, str) or provider not in _PROVIDERS:
-        return None, [f"the provider {_shown(provider)} is not one agentgateway is given"]
+        quoted = "" if _KEY_LIKE.search(str(provider)) else f" {_shown(provider)}"
+        return None, [f"the provider{quoted} is not one agentgateway is given"]
     mode = entry["model_info"].get("mode")
     if not (mode is None or isinstance(mode, str)) or mode not in _TYPES:
         return None, [f"the mode {_shown(mode)} is not one of the model file"]

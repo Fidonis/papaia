@@ -543,6 +543,18 @@ def test_the_report_leaves_out_a_model_name_in_the_form_of_a_key(tmp_path, upstr
     assert [item["model"] for item in yaml.safe_load(text)["models"]] == ["$LEFT-OUT"]
 
 
+@pytest.mark.parametrize(("params", "why"), [
+    ({"model": "sk-synthetic0123456789abcdef"}, "it names no provider"),
+    ({"model": "sk-synthetic0123456789abcdef/served"}, "is not one agentgateway is given"),
+    ({"model": "served", "custom_llm_provider": "sk-synthetic0123456789abcdef"},
+     "is not one agentgateway is given"),
+])
+def test_the_report_quotes_no_provider_that_has_the_form_of_a_key(tmp_path, params, why):
+    text = model_migration.report(tmp_path, DatabaseLiteLLM(_stored("m", **params)))
+    assert "synthetic" not in text
+    assert "# NOT MOVED 'm'" in text and why in text
+
+
 # ── where a key variable may go ────────────────────────────────────────────
 
 _ON = {"COMPOSE_PROFILES": "localai,voice"}
@@ -583,6 +595,9 @@ def _addon(inst: Installation, name: str, *entries: dict, services: tuple[str, .
     fragment = folder / "integration" / "ai" / "litellm" / "config.yaml"
     fragment.parent.mkdir(parents=True)
     fragment.write_text(yaml.safe_dump({"model_list": list(entries)}), encoding="utf-8")
+    (folder / "papaia-app.yaml").write_text(yaml.safe_dump(
+        {"name": name, "version": "0.1.0", "requires": {"addon_api": [7]},
+         "networks": {"app_network": f"{name}-net"}}), encoding="utf-8")
     if services:
         (folder / "docker-compose.yml").write_text(yaml.safe_dump(
             {"services": {s: {"image": "synthetic"} for s in services}}), encoding="utf-8")
@@ -641,7 +656,7 @@ def test_a_server_that_does_not_run_gets_no_key(installation):
         "environment"]
 
 
-def test_a_model_of_an_add_on_takes_no_key_at_agentgateway(installation, capsys):
+def test_a_model_of_an_add_on_takes_no_key_at_agentgateway(installation, caplog):
     _set(installation.config / "ai" / "litellm" / ".env", MODEL_KEY_OWN="synthetic-own-key")
     _set(installation.config / ".env", PAPAIA_DEFAULT_MODEL="brought-own")
     _addon(installation, "other",
@@ -649,9 +664,9 @@ def test_a_model_of_an_add_on_takes_no_key_at_agentgateway(installation, capsys)
            _remote("brought-stack", _LOCAL, "os.environ/LOCALAI_API_KEY"),
            _remote("brought-open", "http://other-server:8000/v1", "none"),
            services=("other-server",))
-    capsys.readouterr()
+    caplog.clear()
     run_cli(installation.repo, installation.config, "render")
-    assert "for a model of an add-on" in capsys.readouterr().err
+    assert "for a model of an add-on" in caplog.text
     served = _served(installation)
     assert "brought-open" in served
     assert not {"brought-own", "brought-stack", "papaia-chat"} & set(served)
@@ -670,7 +685,7 @@ def _tool(inst: Installation, *names: str) -> None:
               *({"name": n, "models": [_GENERATED]} for n in names))
 
 
-def test_a_revoked_key_of_the_key_file_is_not_taken_again(installation, capsys):
+def test_a_revoked_key_of_the_key_file_is_not_taken_again(installation, caplog):
     """Without the erasure journal and with LiteLLM, which empties its own waiting list."""
     path = installation.config / agentgateway.OWN_KEYS_DIR / "my-tool"
     _tool(installation, "my-tool")
@@ -682,9 +697,9 @@ def test_a_revoked_key_of_the_key_file_is_not_taken_again(installation, capsys):
 
     _tool(installation, "my-tool")
     path.write_text(old, encoding="ascii")
-    capsys.readouterr()
+    caplog.clear()
     run_cli(installation.repo, installation.config, "render")
-    assert "its former key is revoked" in capsys.readouterr().err
+    assert "its former key is revoked" in caplog.text
     new = path.read_text(encoding="ascii")
     assert new != old
     assert model_gateway.key_id(old) not in _guard_keys(installation)
@@ -712,15 +727,15 @@ def test_a_line_removed_while_the_profile_is_off_revokes_its_key(installation):
 
 
 def test_a_key_file_that_cannot_be_read_keeps_its_keys_while_the_profile_is_off(
-        installation, capsys):
+        installation, caplog):
     path = installation.config / agentgateway.OWN_KEYS_DIR / "my-tool"
     _tool(installation, "my-tool")
     run_cli(installation.repo, installation.config, "render")
     _profiles(installation.config, drop=("agentgateway",))
     (installation.config / model_file.KEYS_FILE).write_text("keys: [", encoding="utf-8")
-    capsys.readouterr()
+    caplog.clear()
     run_cli(installation.repo, installation.config, "render")
-    assert "once the file can be read" in capsys.readouterr().err
+    assert "once the file can be read" in caplog.text
     assert path.is_file()
 
 
