@@ -163,11 +163,12 @@ class Stack:
         raise AssertionError(f"{self.rows()} of {expected} rows")
 
     def call(self, body: object, *, key: str = WORK_KEY, path: str = "/v1/chat/completions",
-             headers: dict | None = None, port: int = 4000) -> tuple[int, bytes]:
+             headers: dict | None = None, port: int = 4000,
+             method: str = "POST") -> tuple[int, bytes]:
         for attempt in range(60):
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", self.port(port), timeout=30)
-                conn.request("POST", path, json.dumps(body), {
+                conn.request(method, path, json.dumps(body), {
                     "Authorization": f"Bearer {key}", "Content-Type": "application/json",
                     # The workplace's key may send this class to the chat alias.
                     "x-papaia-data-class": "public", **(headers or {})})
@@ -221,6 +222,10 @@ def _chat(model: str, text: str, user: str | None = None, **more: object) -> dic
     return body
 
 
+def _chat_key(stack: Stack) -> str:
+    return (stack.inst.config / agentgateway.CHAT_KEY_FILE).read_text("utf-8").strip()
+
+
 @pytest.fixture(scope="module")
 def traffic(stack: Stack) -> dict:
     """Requests whose every text carries the mark, the good ones and the failing ones."""
@@ -247,6 +252,10 @@ def traffic(stack: Stack) -> dict:
         stack.call({"model": model, "messages": f"{MARK}-BADMESSAGES", "user": ANNA}),
         stack.call(_chat(model, "x", ANNA, temperature=f"{MARK}-BADTYPE")),
         stack.call(_chat(f"{MARK}-UNKNOWNMODEL", "x", ANNA)),
+        # The chat's key is not judged by class: a name of the caller's own passes
+        # model-guard and is refused by the gateway itself, which makes a row of it.
+        stack.call(_chat(f"{MARK}-UNLISTEDMODEL", "x", ANNA), key=_chat_key(stack)),
+        stack.call(_chat(model, "x", ANNA), method=f"{MARK}-METHOD"),
         stack.call(_chat(model, "please-fail", ANNA)),
         stack.call(_chat(model, "please-junk", ANNA)),
         stack.call(_chat(model, "please-mistype", ANNA)),
@@ -295,6 +304,10 @@ def test_the_table_has_the_columns_and_the_trigger_the_code_relies_on(stack, tra
     errors = set(stack.psql("SELECT error FROM public.request_logs "
                             "WHERE error IS NOT NULL;").splitlines())
     assert errors and all(e.isalpha() for e in errors), errors
+    # The request the gateway refused for its model is a row, without the name.
+    assert "Authorization" in errors, errors
+    assert stack.psql("SELECT count(*) FROM public.request_logs WHERE error = 'Authorization' "
+                      "AND attributes_json ? 'agw.ai.original_model';") == "0"
 
 
 def test_the_manager_reads_the_counts_and_no_single_request(stack, traffic):
