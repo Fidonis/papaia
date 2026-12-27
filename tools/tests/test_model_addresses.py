@@ -21,7 +21,8 @@ from lib import common, model_gateway, secrets
 
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src"
-GATEWAY = "litellm"
+# The neutral name every consumer dials (lib/gateway_address.py).
+GATEWAY = "model-gateway"
 
 # compose directory, service -> the variable its image reads the base address from.
 ADDRESS = {
@@ -42,7 +43,8 @@ OPTIONAL = {
 }
 
 _ADDRESS_NAME = re.compile(r"(OPENAI_|OLLAMA_|LLM_|EMBED|RERANK)[A-Z_]*(URL|BASE|ENDPOINT|HOST)")
-_REFERENCE = re.compile(r"\$\{([A-Z0-9_]+)(?::?-([^}]*))?\}")
+# The innermost reference first, so that `${A:-${B:-value}}` resolves like Compose does it.
+_REFERENCE = re.compile(r"\$\{([A-Z0-9_]+)(?::?-([^${}]*))?\}")
 
 
 def _services() -> dict[tuple[str, str], dict]:
@@ -62,9 +64,16 @@ def _environment(where: str, name: str) -> dict[str, str]:
     """The environment block, with the values a fresh `.env` gives its references."""
     shipped = common.parse_env_file(SRC / where / ".env.example")
     return {
-        key: _REFERENCE.sub(lambda m: shipped.get(m[1]) or m[2] or "", str(value))
+        key: _resolved(str(value), shipped)
         for key, value in (SERVICES[(where, name)].get("environment") or {}).items()
     }
+
+
+def _resolved(value: str, shipped: dict[str, str]) -> str:
+    found = 1
+    while found:
+        value, found = _REFERENCE.subn(lambda m: shipped.get(m[1]) or m[2] or "", value)
+    return value
 
 
 def _gateway_keys() -> set[tuple[str, str]]:
@@ -91,6 +100,15 @@ def _inside(url: str) -> bool:
 def test_the_address_the_image_reads_is_the_gateway(service, variable):
     environment = _environment(*service)
     assert _inside(environment.get(variable, "")), (service, variable, environment.get(variable))
+
+
+@pytest.mark.parametrize(("service", "variable"), sorted(ADDRESS.items()))
+def test_the_address_follows_the_setting_of_the_installation(service, variable):
+    """A node of a distributed installation sets it (lib/topology.py)."""
+    where, name = service
+    value = str(SERVICES[(where, name)]["environment"][variable])
+    elsewhere = _resolved(value, {"PAPAIA_MODEL_GATEWAY_URL": "http://elsewhere:4000"})
+    assert urlsplit(elsewhere).hostname == "elsewhere", (service, variable, value)
 
 
 def test_every_service_with_a_gateway_key_is_listed():
