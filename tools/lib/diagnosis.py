@@ -153,8 +153,9 @@ def container_causes(report: status.StatusReport | None) -> list[Cause]:
 
     for module, container in _down_containers(report):
         if container.role == GATEWAY_ROLE or container.service == "litellm":
+            product = "agentgateway" if container.service == "agentgateway" else "LiteLLM"
             add(Cause(
-                "Das Modell-Gateway (LiteLLM) läuft nicht; Module können keine Modelle nutzen.",
+                f"Das Modell-Gateway ({product}) läuft nicht; Module können keine Modelle nutzen.",
                 "S-1",
             ))
         elif container.role == IDENTITY_ROLE or container.service == "keycloak":
@@ -307,8 +308,9 @@ def explain(
             section = _FROM_CONTAINERS[check.name]
             causes = [c for c in from_containers if section is None or c.section == section]
             if not causes and section == "S-1":
+                product = "agentgateway" if "agentgateway" in check.summary else "LiteLLM"
                 causes = [Cause(
-                    "Das Modell-Gateway (LiteLLM) antwortet nicht; Module können keine "
+                    f"Das Modell-Gateway ({product}) antwortet nicht; Module können keine "
                     "Modelle nutzen.",
                     "S-1",
                 )]

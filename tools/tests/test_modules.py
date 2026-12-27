@@ -740,7 +740,7 @@ def test_operator_files_of_a_module_without_any_refuse_the_whole_request(
     assert docker.removed() == []
 
 
-@pytest.mark.parametrize("name", ["keycloak", "manager", "litellm", "../x"])
+@pytest.mark.parametrize("name", ["keycloak", "manager", "nginx", "../x"])
 def test_the_commands_only_know_the_optional_modules(real_repo, config_dir, name) -> None:
     _setup(real_repo, config_dir)
     with pytest.raises(SystemExit) as caught:

@@ -30,10 +30,10 @@ from lib import (
 # ── providers outside the installation ──────────────────────────────────────
 
 OUTSIDE = {
-    "OPENAI": ("https://api.openai.com", "https://api.openai.com/v1"),
     "MISTRAL": ("https://api.mistral.ai", "https://api.mistral.ai/v1"),
-    "AZURE": ("https://example-resource.openai.azure.com",
-              "https://example-resource.openai.azure.com/openai/v1"),
+    "TOGETHER": ("https://api.together.xyz", "https://api.together.xyz/v1"),
+    # A compatible endpoint under a path of its own, as a cloud provider offers one.
+    "CLOUD": ("https://models.example.com", "https://models.example.com/compatible/v1"),
 }
 
 
@@ -328,7 +328,7 @@ def test_an_installation_that_never_had_litellm_names_nothing_of_it(tmp_path):
 
 
 def test_a_switch_that_loses_the_model_of_a_core_module_is_refused(tmp_path, capsys):
-    inst = _new(tmp_path, "--model-gateway=litellm")
+    inst = _new(tmp_path, *MODELS, "--model-gateway=litellm")
     overlay = inst.config / "overlay" / "ai" / "litellm"
     overlay.mkdir(parents=True, exist_ok=True)
     (overlay / "config.yaml").write_text(

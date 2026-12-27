@@ -26,7 +26,7 @@ from stack_helpers import (
 )
 from test_doctor import QUEUE_TWO, enable_smtp, probes, set_env
 
-from lib import diagnosis, doctor, smtp
+from lib import diagnosis, doctor, smtp, status
 from lib.doctor import FAIL, PASS
 from lib.status import CommandResult
 
@@ -144,6 +144,17 @@ def test_fault_1_model_gateway_stopped(stack):
     assert_reported(report, "model_gateway", text, "S-1")
     assert check(report, "model_ready").status == "skip"
     assert docker.probes == [], "nothing is exec'd into a stopped container"
+
+
+def test_a_stopped_agentgateway_is_named_as_the_gateway():
+    container = status.Container(
+        "papaia-agentgateway-1", "agentgateway", diagnosis.GATEWAY_ROLE, "exited",
+        "Exited (1) 1 minute ago", status.Health.UNHEALTHY)
+    report = status.StatusReport(
+        "2026-12-01T10:00:00Z", "1.16.0", "papaia", status.DockerState(reachable=True),
+        core=[status.Module("agentgateway", "core", "papaia", [container])])
+    assert [c.text for c in diagnosis.container_causes(report)] == [
+        "Das Modell-Gateway (agentgateway) läuft nicht; Module können keine Modelle nutzen."]
 
 
 def test_fault_2_model_not_loaded(stack):

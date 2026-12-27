@@ -36,15 +36,15 @@ names such a model afterwards.
 
 ### A provider outside the installation
 
-agentgateway takes any provider with an OpenAI-compatible API, the compatible endpoint a
-provider offers beside its own included (Azure OpenAI is one example); a provider's native
-API is not translated. It goes into files, in four steps:
+agentgateway takes a provider that offers the common chat-completions API
+(`/v1/chat/completions`, `/v1/embeddings`), also where that is a compatible endpoint beside
+the provider's own; a provider's native API is not translated. It goes into files, in four steps:
 
 1. Declare the host in the root `.env`:
-   `PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://api.openai.com`
+   `PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://api.mistral.ai`
    ([an inference host](#an-inference-host-of-your-own); comma-separated for several).
 2. Put the provider's key into `$PAPAIA_CONFIG_DIR/ai/litellm/.env` as
-   `INFERENCE_HOST_<NAME>=...`.
+   `INFERENCE_HOST_<NAME>=...` (here `INFERENCE_HOST_TEAM`).
 3. Name the model in
    [`overlay/ai/model-gateway/models.yaml`](#models-and-keys-of-your-own), with the data class
    it may receive:
@@ -52,9 +52,9 @@ API is not translated. It goes into files, in four steps:
    ```yaml
    models:
      - name: team-chat
-       url: https://api.openai.com/v1
+       url: https://api.mistral.ai/v1
        model: <the provider's model name>
-       key: INFERENCE_HOST_OPENAI
+       key: INFERENCE_HOST_TEAM
        class: internal
    ```
 

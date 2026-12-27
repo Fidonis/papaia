@@ -79,7 +79,7 @@ Zugriff auf den Host hat.
 
 ## Anfrageprotokoll von agentgateway
 
-Nur mit dem Profil `agentgateway` (Vorschau). Das zweite Modell-Gateway hält je Anfrage eine
+Nur mit dem Profil `agentgateway`. Das Modell-Gateway agentgateway hält je Anfrage eine
 Zeile in einer eigenen Datenbank fest: Zeit, Dauer und Ergebnis, Modul und Schlüsselkennung,
 Modell, Tokenzahlen, die interne Adresse des aufrufenden Dienstes und bei einem Fehler den
 Fehlercode des Gateways. Eingaben, Antworten, Werkzeugargumente, Fehlertexte, Adressen der

@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from lib import halt, model_gateway, model_routes
+from lib import addon_master_key, halt, model_gateway, model_routes
 
 REPO = Path(__file__).resolve().parents[2]
 GUARD = REPO / "src" / "ai" / "model-guard" / "guard.py"
@@ -379,6 +379,21 @@ def test_the_routes_are_those_of_the_module_keys(guard):
             key = guard._Key(module, "0" * 64, dict.fromkeys(aliases, "public"))
             assert {path for _, path in key.routes} == (
                 set(model_gateway.module_routes(module, aliases)) - unversioned)
+
+
+def test_the_key_addons_share_reaches_embeddings_and_reranking_only(gw):
+    """LiteLLM's master key while an add-on holds it: the guard's own list, also where the
+    gateway's list of models said more."""
+    assert gw.module.SHARED_KEY_MODULE == addon_master_key.LABEL
+    shared = _key_id("shared")
+    gw.write_keys({shared: {"module": addon_master_key.LABEL, "judged": False,
+                            "need_classes": {}}})
+    for path in ("/v1/embeddings", "/v1/rerank"):
+        gw.passes(path=path, key=shared, model="local-model")
+    assert gw.ask(method="GET", path="/v1/models", body=None, key=shared)[0] == 200
+    for path in ("/v1/chat/completions", "/v1/audio/speech", "/v1/audio/transcriptions"):
+        status, _, document = gw.ask(path=path, key=shared)
+        assert (status, document["error"]["code"]) == (403, "route_refused")
 
 
 # ── the classes ────────────────────────────────────────────────────────────
