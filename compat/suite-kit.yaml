@@ -43,12 +43,12 @@ repos:
   - name: papaia
     role: core
     kit:
-      version: 0.5.0
+      version: 0.6.0
       renders_ui: false
     kit_build:
-      version: 0.5.0
-      commit: 6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a
-      wheel_sha256: 8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef
+      version: 0.6.0
+      commit: a4323c74623e9545e0b014f4bb838183bb75cb4e
+      wheel_sha256: 183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b
   - name: papaia-manager
     role: manager
     kit:
@@ -102,5 +102,5 @@ repos:
     role: mcp
   - name: papaia-kit
     role: kit
-    version: 0.5.0
-    commit: 6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a
+    version: 0.6.0
+    commit: a4323c74623e9545e0b014f4bb838183bb75cb4e

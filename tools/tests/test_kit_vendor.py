@@ -53,19 +53,19 @@ def _suite_kit() -> dict:
 # one commit; only commit and checksums tell the published build from superseded ones, so the
 # record is pinned here in full and `kit.lock` and the vendored files must equal it.
 KIT_RELEASE = {
-    "version": "0.5.0",
-    "commit": "6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a",
-    "source_date_epoch": 1797984482,
+    "version": "0.6.0",
+    "commit": "a4323c74623e9545e0b014f4bb838183bb75cb4e",
+    "source_date_epoch": 1798395509,
 }
 KIT_RELEASE_SHA256 = {
-    "papaia-kit-0.5.0.tgz": "840279da68c44f9ac57ec952e12f97fa65bf302f25a9e5018b6d0ff6fb874e4a",
-    "papaia-kit-refimg-0.5.0.tar.gz": (
-        "a6bb9fa4fcff5ed84ef2a58cf181a6c5b950e2162a6d3f2f0a45b67cf1f733e5"
+    "papaia-kit-0.6.0.tgz": "1bfccdf85206eee56368dba2475e4a649e94142bec5ab40403c92641a1f54d1e",
+    "papaia-kit-refimg-0.6.0.tar.gz": (
+        "0e2395dc89b4a93b23422fc8bda53cbc10657012618e1b06b7a8a968fcf058be"
     ),
-    "papaia_kit-0.5.0-py3-none-any.whl": (
-        "8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef"
+    "papaia_kit-0.6.0-py3-none-any.whl": (
+        "183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b"
     ),
-    "papaia_kit-0.5.0.tar.gz": "2e340645fed25834e0b07ae7570d55672684dce62d17f5caaf039b4ec3b32e41",
+    "papaia_kit-0.6.0.tar.gz": "2c3b1781344b8b3cb69d82bb1f938c3b07353f7d315586a97474ca8297095603",
 }
 # The release build records the other repos of the suite may vendor (version, commit and
 # sha256 of the wheel). A repo keeps the kit release it was built with until it vendors a
@@ -104,11 +104,11 @@ KIT_BUILDS = {
     KIT_RELEASE["version"]: {
         "version": KIT_RELEASE["version"],
         "commit": KIT_RELEASE["commit"],
-        "wheel_sha256": KIT_RELEASE_SHA256["papaia_kit-0.5.0-py3-none-any.whl"],
+        "wheel_sha256": KIT_RELEASE_SHA256["papaia_kit-0.6.0-py3-none-any.whl"],
     },
 }
 # The files of the release the core vendors: the wheel it installs and its source tarball.
-VENDORED = ("papaia_kit-0.5.0-py3-none-any.whl", "papaia_kit-0.5.0.tar.gz")
+VENDORED = ("papaia_kit-0.6.0-py3-none-any.whl", "papaia_kit-0.6.0.tar.gz")
 VENDOR = TOOLS / "vendor" / "papaia-kit"
 
 
