@@ -291,7 +291,7 @@ def test_export_and_erasure_act_on_the_rows_of_one_person(stack, traffic):
     ben = core._usage("export", {"ids": [BEN]})["data"]["requests"]
     assert len(anna) >= 2 and len(ben) == 1, (anna, ben)
     good = [r for r in anna if r["status"] == 200]
-    assert good[0]["module"] == "module:papaia-work" and good[0]["total_tokens"] == 12
+    assert good[0]["module"] == "papaia-work" and good[0]["total_tokens"] == 12
     assert good[0]["model"] == traffic["model"]
 
     assert core._usage("erase", {"ids": [ANNA]})["counts"] == {"gateway_usage_rows": len(anna)}

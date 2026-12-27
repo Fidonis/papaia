@@ -53,8 +53,9 @@ _DAYS_RE = re.compile(r"[1-9][0-9]{0,3}")
 # The columns of an export: what the row says about one request, no id of a session or a
 # connection.
 _EXPORT_ROW = (
-    "json_build_object('at', completed_at, 'status', http_status, 'module', "
-    "agentgateway_group, 'model', attributes_json->>'agw.ai.original_model', "
+    "json_build_object('at', completed_at, 'status', http_status, "
+    "'module', regexp_replace(agentgateway_group, '^module:', ''), "
+    "'model', attributes_json->>'agw.ai.original_model', "
     "'input_tokens', input_tokens, 'output_tokens', output_tokens, "
     "'total_tokens', total_tokens)"
 )
