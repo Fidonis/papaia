@@ -28,10 +28,10 @@ def _config(tmp_path: Path, profiles: str) -> Path:
     return config
 
 
-def test_the_guard_and_the_host_make_the_same_pseudonym(tmp_path):
+def test_the_guard_and_the_host_make_the_same_pseudonym(tmp_path, monkeypatch):
     config = _config(tmp_path, "agentgateway")
     assert model_usage.pseudonym(model_usage.read_key(config), ANNA) == ANNA_PSEUDONYM
-    guard = load_guard()
+    guard = load_guard(monkeypatch)
     assert guard.pseudonym(guard.read_pseudonym_key(config / model_usage.PSEUDONYM_KEY_FILE),
                            ANNA) == ANNA_PSEUDONYM
 

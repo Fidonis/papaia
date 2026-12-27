@@ -140,7 +140,7 @@ def test_the_secrets_of_the_request_log_survive_a_time_without_the_profile(insta
 
 
 def test_papaia_replay_gets_the_key_and_the_password_with_lifecycle_alone(installation):
-    folder = installation.config / replay_access.DIR
+    folder = installation.config / replay_access.SECRET_DIR
     names = (replay_access.USAGE_KEY, replay_access.USAGE_PASSWORD)
     _profiles(installation.config, "lifecycle")
     replay_access.render_usage(installation.config)

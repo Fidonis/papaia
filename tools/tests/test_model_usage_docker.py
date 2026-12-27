@@ -96,7 +96,7 @@ class Stack:
                 },
             },
             "networks": {
-                "papaia-net": {"ipam": {"config": [{"subnet": SUBNET}]}},
+                "papaia-net": {"ipam": {"config": [{"subnet": str(SUBNET)}]}},
                 "papaia-audit-ingest-net": {"internal": True},
             },
         }
