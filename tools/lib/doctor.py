@@ -4853,6 +4853,12 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
         details["plain_http"] = [
             f"{model} ({f'[{h}]:{p}' if ':' in h else f'{h}:{p}'})" for model, h, p in plain
         ]
+    from . import model_routes
+
+    if not model_routes.litellm_on(ctx.files_dir):
+        # agentgateway's image has no interpreter to ask from.
+        return CheckResult(name, SKIP, "the hosts are probed from LiteLLM, which is switched off",
+                           details)
     gateway = _gateway_container(ctx)
     if gateway is None or gateway[0] is None or gateway[1] != "running":
         return CheckResult(name, SKIP, "the model gateway does not run (see model_gateway)",
@@ -4876,8 +4882,6 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
     ]
     if problems:
         return CheckResult(name, FAIL, "; ".join(problems), details)
-    from . import model_routes
-
     answered = f"{', '.join(targets)} answer(s) through papaia-egress"
     if plain:
         return CheckResult(

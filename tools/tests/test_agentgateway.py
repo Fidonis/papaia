@@ -35,9 +35,9 @@ FLAGS = (
     "--enable-rag=true",
 )
 # Synthetic values only.
-WORK_KEY = "sk-work-0123456789"
-SEARCH_KEY = "sk-search-0123456789"
-MEMORY_KEY = "sk-memory-0123456789"
+WORK_KEY = "sk-work-0123456789abcdefghij"
+SEARCH_KEY = "sk-search-0123456789abcdefghij"
+MEMORY_KEY = "sk-memory-0123456789abcdefghij"
 MODULE_KEYS = {"papaia-work": WORK_KEY, "papaia-rag-search": SEARCH_KEY,
                "papaia-memory": MEMORY_KEY}
 
@@ -80,6 +80,14 @@ def _config(inst: Installation) -> dict:
 
 def _guard_keys(inst: Installation) -> dict:
     return json.loads((inst.config / agentgateway.KEYS_FILE).read_bytes())["keys"]
+
+
+def _memory_ids(inst: Installation) -> set[str]:
+    """The key ids of the modules the memory knows, as the guard names them."""
+    listed = json.loads((inst.config / memory_profile.MODULE_KEYS_FILE).read_bytes())["modules"]
+    return {key_id for key_id in _guard_keys(inst)
+            if hashlib.sha256(memory_profile._MODULE_KEY_DOMAIN + key_id.encode()).hexdigest()
+            in listed}
 
 
 def _keys_by_name(config: dict) -> dict[str, dict]:
@@ -345,13 +353,6 @@ def test_every_render_makes_the_folder_of_the_erasure_ledger(tmp_path):
     assert (inst.config / model_usage.LEDGER_DIR).is_dir()
 
 
-def test_without_litellm_nothing_is_written(installation):
-    _profiles(installation.config, drop=("litellm",))
-    with pytest.raises(agentgateway.AgentGatewayError, match="needs the profile litellm"):
-        agentgateway.render(installation.config, installation.repo)
-    assert agentgateway.refresh(installation.config, installation.repo) is False
-
-
 @pytest.mark.parametrize("failure", [False, True])
 def test_model_keys_sync_writes_the_keys_again(installation, monkeypatch, failure):
     """Also after a sync that stopped half way: a revocation it did counts at once."""
@@ -382,20 +383,20 @@ def _entry(name: str, model: str, *, key=None, base="http://localai:8080/v1", **
 
 def _translate(*entries, env=None, local=lambda entry: True, **sections):
     return agentgateway.translate(
-        {"model_list": list(entries), **sections}, env or {"LOCAL_KEY": "v"}, local)
+        {"model_list": list(entries), **sections}, env or {"MODEL_KEY_LOCAL": "v"}, local)
 
 
 def test_a_model_is_translated_by_its_kind():
     models, variables, warnings = _translate(
-        _entry("chat", "hosted_vllm/org/model", key="os.environ/LOCAL_KEY"),
+        _entry("chat", "hosted_vllm/org/model", key="os.environ/MODEL_KEY_LOCAL"),
         _entry("embed", "hosted_vllm/bge", key="not-needed", mode="embedding"),
         _entry("rank", "hosted_vllm/reranker", mode="rerank"),
         _entry("voice-tts", "hosted_vllm/tts-1", mode="audio_speech"),
     )
-    assert not warnings and variables == {"LOCAL_KEY": "v"}
+    assert not warnings and variables == {"MODEL_KEY_LOCAL": "v"}
     found = {m["name"]: m for m in models}
     assert found["chat"]["params"] == {
-        "model": "org/model", "baseUrl": "http://localai:8080/v1", "apiKey": "$LOCAL_KEY"}
+        "model": "org/model", "baseUrl": "http://localai:8080/v1", "apiKey": "$MODEL_KEY_LOCAL"}
     assert [found[n]["provider"]["custom"]["formats"][0]["type"]
             for n in ("chat", "embed", "rank", "voice-tts")] == [
         "completions", "embeddings", "rerank", "completions"]
@@ -431,8 +432,8 @@ def test_a_provider_given_apart_keeps_the_name_of_the_model(model, upstream):
 
 @pytest.mark.parametrize(("entry", "why"), [
     (_entry("a", "hosted_vllm/x", key="sk-literal"), "names a variable"),
-    (_entry("a", "hosted_vllm/x", key="os.environ/UNSET"), "UNSET of its key is not set"),
-    (_entry("a", "hosted_vllm/x", key="os.environ/SESSION_KEY"), "is not set"),
+    (_entry("a", "hosted_vllm/x", key="os.environ/MODEL_KEY_UNSET"), "of its key is not set"),
+    (_entry("a", "hosted_vllm/x", key="os.environ/SESSION_KEY"), "no key from SESSION_KEY;"),
     (_entry("a", "ollama/x"), "the provider ollama is not translated"),
     (_entry("a", "hosted_vllm/x", base="http://localai:8080/$HOME"), "cannot be written"),
     (_entry("a/*", "hosted_vllm/*"), "not one agentgateway can list"),
@@ -446,7 +447,7 @@ def test_a_model_that_cannot_be_written_safely_is_left_out(entry, why):
 
 def test_a_model_outside_the_installation_is_left_out():
     models, _, warnings = _translate(_entry("cloud", "hosted_vllm/x"), local=lambda entry: False)
-    assert models == [] and "inside the installation only" in warnings[0]
+    assert models == [] and "declared inference host" in warnings[0]
 
 
 def test_what_agentgateway_does_not_do_is_said():

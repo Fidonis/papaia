@@ -38,8 +38,10 @@ import yaml
 
 from . import (
     common,
+    egress,
     hosted_model,
     memory_profile,
+    model_file,
     model_gateway,
     model_routes,
     model_usage,
@@ -47,7 +49,7 @@ from . import (
     topology,
 )
 
-PROFILE = "agentgateway"
+PROFILE = model_routes.AGENTGATEWAY_PROFILE
 BASE_DIR = Path("ai/agentgateway")
 CONFIG_DIR = BASE_DIR / "config"
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
@@ -61,6 +63,9 @@ CHAT_KEY_FILE = SECRETS_DIR / "chat-key"
 CHAT_SPEECH_KEY_FILE = SECRETS_DIR / "chat-speech-key"
 # The passwords of the gateway's database: of its owner and of papaia-replay's role.
 DB_PASSWORD_FILE = SECRETS_DIR / "db-password"
+# The keys of the operator's key file (model_file), one file each, made once.
+OWN_KEYS_DIR = SECRETS_DIR / "operator"
+OWN_KEY_PREFIX = "operator-"
 # The copy of the metrics key Prometheus reads, alone in the folder it mounts.
 METRICS_DIR = BASE_DIR / "metrics"
 METRICS_KEY_COPY = METRICS_DIR / "key"
@@ -153,6 +158,11 @@ TRANSLATED_PROVIDERS = hosted_model.LOCAL_PROVIDERS - {"ollama", "ollama_chat"}
 AUDIO_MODES = frozenset({"audio_transcription", "audio_speech"})
 # The api_key values of an endpoint without authentication.
 NO_KEY_VALUES = frozenset({"not-needed", hosted_model.NO_KEY})
+# Where each of the stack's own keys is made (lib/secrets.py).
+SERVER_KEY_FILES = {"LOCALAI_API_KEY": "ai/localai/.env", "VOICE_API_KEY": "ai/voice/.env"}
+# The folder of the trust bundle, as the gateway sees it. agentgateway reads the certificates
+# of SSL_CERT_DIR besides the public ones of its image (SSL_CERT_FILE would replace them).
+TRUST_DIR = "/certs/trust"
 # Parameters of a model that are translated, or harmless to leave to the client.
 TRANSLATED_PARAMS = frozenset(
     {"model", "api_base", "api_key", "custom_llm_provider", "response_format"})
@@ -191,12 +201,33 @@ def _as_written(value: object) -> object:
     return value
 
 
+def provider_variables(config_dir: Path) -> dict[str, str]:
+    """The values of the variables a model may name: ai/litellm/.env, where the operator
+    keeps the keys of providers; the key of LocalAI and of the voice engines from where it is
+    made while that file holds none."""
+    found = common.parse_env_file(config_dir / hosted_model.LITELLM_ENV)
+    for variable, rel in SERVER_KEY_FILES.items():
+        if not found.get(variable) or found[variable].startswith("GENERATE_"):
+            value = common.parse_env_file(config_dir / rel).get(variable)
+            if value:
+                found[variable] = value
+    return found
+
+
 def translate(
-    config: Mapping, provider_env: Mapping[str, str], is_local: Callable[[dict], bool]
+    config: Mapping,
+    provider_env: Mapping[str, str],
+    is_local: Callable[[dict], bool],
+    through_exit: Callable[[dict], bool] = lambda _: False,
+    host_env: Mapping[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[list[dict], dict[str, str], list[str]]:
     """The models of agentgateway for LiteLLM's rendered configuration `config`, the
     variables they name with their values from `provider_env`, and one warning for each
-    model or setting that is left out."""
+    model or setting that is left out. `through_exit` holds for a model outside the
+    installation that the render allows (hosted_model.outside_entries); `host_env` is the
+    file of the hosted test model's key, which the container reads itself, and `env` the root
+    .env: which of the stack's own model servers run."""
     models: list[dict] = []
     variables: dict[str, str] = {}
     warnings: list[str] = []
@@ -216,7 +247,13 @@ def translate(
                 warnings.append(f"model {name}: agentgateway uses the first of its "
                                 "deployments only")
             continue
-        model, used, left_out = _model(name, entry, provider_env, is_local)
+        local = is_local(entry)
+        if not local and not through_exit(entry):
+            warnings.append(f"model {name}: it leaves the installation and is no route of a "
+                            "declared inference host; agentgateway does not serve it")
+            continue
+        model, used, left_out = _model(
+            name, entry, provider_env, local, host_env or {}, env or {})
         if model is None:
             warnings.append(f"model {name}: {left_out}")
             continue
@@ -237,16 +274,14 @@ def translate(
 
 
 def _model(
-    name: str, entry: dict, provider_env: Mapping[str, str], is_local: Callable[[dict], bool]
+    name: str, entry: dict, provider_env: Mapping[str, str], local: bool,
+    host_env: Mapping[str, str], env: Mapping[str, str],
 ) -> tuple[dict | None, dict[str, str], str]:
     """(model, variables, note) of one entry; no model when the note says why."""
     params = entry.get("litellm_params")
     info = entry.get("model_info") if isinstance(entry.get("model_info"), dict) else {}
     if not isinstance(params, dict) or not isinstance(params.get("model"), str):
         return None, {}, "it names no model"
-    if not is_local(entry):
-        return None, {}, ("agentgateway reaches models inside the installation only; "
-                          "this one is served by LiteLLM alone")
     # As LiteLLM reads it: with a provider of its own the name keeps every other prefix.
     provider = params.get("custom_llm_provider")
     if provider is None:
@@ -263,10 +298,18 @@ def _model(
     reference = hosted_model._ENV_REF.match(key) if isinstance(key, str) else None
     if reference:
         variable = reference.group(1)
-        value = provider_env.get(variable, "")
-        if variable == "SESSION_KEY" or not value or value.startswith("GENERATE_"):
+        if local and info.get(model_routes.ADDON_KEY) is True:
+            return None, {}, (f"agentgateway takes no key from {variable} for a model of an "
+                              "add-on")
+        if not hosted_model.may_take_key(variable, base, local, env):
+            return None, {}, (f"agentgateway takes no key from {variable}; name it "
+                              "MODEL_KEY_<NAME>")
+        from_file = bool(hosted_model._KEY_VAR.fullmatch(variable))
+        value = (host_env if from_file else provider_env).get(variable, "")
+        if not value or value.startswith("GENERATE_"):
             return None, {}, f"the variable {variable} of its key is not set"
-        used[variable] = value
+        if not from_file:
+            used[variable] = value
         api_key = f"${variable}"
     elif key in (None, "") or key in NO_KEY_VALUES:
         # Never none at all: without a key of its own the client's one would be sent on.
@@ -280,12 +323,19 @@ def _model(
         "provider": {"custom": {"formats": [{"type": kind}]}},
         "params": {"model": upstream, "baseUrl": base, "apiKey": api_key},
     }
+    if not local:
+        proxy = f"{egress.alias(hosted_model.AGENTGATEWAY_SOURCE)}:{egress.PORT}"
+        model["backendTunnel"] = {"proxy": {"host": proxy}}
+        if base.startswith("http://"):
+            # By default agentgateway asks the proxy for a plain-HTTP URL without its port.
+            model["backendTunnel"]["mode"] = "connect"
     if mode in AUDIO_MODES:
         model["overrides"] = {"model": upstream}
     if params.get("response_format") is not None:
         # A default, as for LiteLLM: what the client asks for wins.
         model["defaults"] = {"response_format": _as_written(params["response_format"])}
-    ignored = sorted(str(p) for p in set(params) - TRANSLATED_PARAMS)
+    ignored = sorted(str(p) for p in set(params) - TRANSLATED_PARAMS
+                     if not (p == "ssl_verify" and params[p] is True))
     note = f"not applied by agentgateway: {', '.join(ignored)}" if ignored else ""
     return model, used, note
 
@@ -370,6 +420,71 @@ def _again_key(path: Path) -> str:
     except (OSError, ValueError):
         key = ""
     return key if key.startswith("sk-") else "sk-" + secrets.token_urlsafe(32)
+
+
+def _operator_keys(config_dir: Path, repo_root: Path, keys: _Keys, audio: set[str]
+                   ) -> list[str]:
+    """Take the keys of the operator's key file, each made at its first render. A revoked
+    key is never taken again: its name gets a new one. Returns the warnings: a new key in
+    place of a revoked one, a key without a model the gateway serves, and one that names a
+    model for speech, which model-guard opens to the modules' keys only."""
+    wanted = model_file.keys(config_dir)
+    folder = config_dir / OWN_KEYS_DIR
+    gone = model_gateway.gone_ids(config_dir, repo_root) if wanted else set()
+    correlation = model_gateway.new_correlation()
+    warnings = []
+    if wanted:
+        _folder(folder, 0o700)
+    for name, allowed, classes in wanted:
+        def new_key() -> str:
+            return "sk-" + secrets.token_urlsafe(32)
+
+        made = not (folder / name).is_file()
+        key = _secret(config_dir, OWN_KEYS_DIR / name, new_key)
+        if model_gateway.key_id(key) in gone:
+            (folder / name).unlink()
+            key, made = _secret(config_dir, OWN_KEYS_DIR / name, new_key), True
+            warnings.append(f"key {name} of {model_file.KEYS_FILE}: its former key is revoked; "
+                            "the tool takes the new one from $PAPAIA_CONFIG_DIR/"
+                            f"{(OWN_KEYS_DIR / name).as_posix()}")
+        label = OWN_KEY_PREFIX + name
+        if made:
+            model_gateway.audit_key(config_dir, "model_key_created", label, key, allowed,
+                                    correlation)
+        if not keys.add(label, label, key, allowed, classes, True):
+            warnings.append(f"key {name} of {model_file.KEYS_FILE}: the gateway serves none "
+                            "of its models, so it is not taken")
+        elif audio & set(allowed):
+            warnings.append(f"key {name} of {model_file.KEYS_FILE}: a key of this file cannot "
+                            "call the speech and transcription routes")
+    return warnings
+
+
+def _drop_operator_keys(config_dir: Path, repo_root: Path) -> None:
+    """Revoke every key that left the operator's key file and remove its file, so the name
+    gets a new key should it return. Called once the gateway no longer accepts it."""
+    files = sorted(p for p in (config_dir / OWN_KEYS_DIR).glob("*") if p.is_file())
+    if not files:
+        return
+    wanted = {name for name, _, _ in model_file.keys(config_dir)}
+    correlation = model_gateway.new_correlation()
+    for path in files:
+        if path.name not in wanted:
+            model_gateway.revoke_file_key(
+                config_dir, repo_root, OWN_KEY_PREFIX + path.name, path,
+                reason="operator_key_removed", correlation=correlation)
+
+
+def _drop_while_off(config_dir: Path, repo_root: Path) -> list[str]:
+    """A key whose line left the key file is revoked while the profile is off too. Returns
+    a warning for a key file that cannot be read: nothing accepts its keys meanwhile."""
+    try:
+        _drop_operator_keys(config_dir, repo_root)
+    except model_file.ModelFileError as exc:
+        return [f"{exc}; the keys of removed lines are revoked once the file can be read"]
+    except model_gateway.ModelGatewayError as exc:
+        raise AgentGatewayError(str(exc)) from None
+    return []
 
 
 def _keys(config_dir: Path, repo_root: Path, names: set[str], chat: list[str], memory: bool
@@ -549,8 +664,39 @@ def _literal(value: str) -> str:
     return value.replace("$", "$$")
 
 
-def _override(config_dir: Path, variables: Mapping[str, str], memory: bool,
-              replay: bool) -> str:
+def _way_out(config_dir: Path, document: dict, models: list[dict]) -> None:
+    """Put the gateway behind papaia-egress while one of its models is outside the
+    installation: an internal network of its own with the exit, the certificates of the
+    trust bundle for a declared host and the key file of the hosted test model."""
+    outside = [m for m in models if "backendTunnel" in m]
+    if not outside:
+        return
+    env = common.parse_env_file(config_dir / ".env")
+    source = hosted_model.AGENTGATEWAY_SOURCE
+    net = hosted_model.network(env, source)
+    gateway = document["services"]["agentgateway"]
+    gateway["networks"] = {net: {}}
+    hosted = [m for m in outside if m["params"]["apiKey"].startswith("$TEST_HOSTED_")]
+    if hosted:
+        gateway["env_file"] = [
+            {"path": f"${{PAPAIA_CONFIG_DIR}}/{hosted_model.KEY_FILE}", "required": True}]
+    if len(hosted) < len(outside):
+        from . import pki  # needs fcntl
+
+        # Mounted also while it is still empty: `start` writes the bundle after this render.
+        _folder(pki.trust_bundle_path(config_dir).parent, 0o755)
+        gateway["environment"]["SSL_CERT_DIR"] = TRUST_DIR
+        gateway["volumes"] = [{
+            "type": "bind", "source": "${PAPAIA_CONFIG_DIR}/certs/trust", "target": TRUST_DIR,
+            "read_only": True, "bind": {"create_host_path": False},
+        }]
+    document["services"][egress.SERVICE] = {"networks": {
+        egress.EGRESS_NETWORK: {}, net: {"aliases": [egress.alias(source)]}}}
+    document["networks"] = {net: {"name": net, "internal": True}}
+
+
+def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict],
+              memory: bool, replay: bool) -> str:
     try:
         routes = (config_dir / model_routes.ROUTES_FILE).read_bytes()
     except OSError:
@@ -569,7 +715,9 @@ def _override(config_dir: Path, variables: Mapping[str, str], memory: bool,
         services["papaia-memory"] = {"networks": [PROCESSOR_NETWORK]}
     if replay:
         services["papaia-replay"] = {"networks": [REPLAY_NETWORK]}
-    return common.generated_override_text({"services": services})
+    document: dict = {"services": services}
+    _way_out(config_dir, document, models)
+    return common.generated_override_text(document)
 
 
 def render(config_dir: Path, repo_root: Path) -> list[str]:
@@ -578,13 +726,11 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
     config_dir, repo_root = Path(config_dir), Path(repo_root)
     if not enabled(config_dir):
         remove(config_dir)
-        return []
+        return _drop_while_off(config_dir, repo_root)
     profiles = _profiles(config_dir)
     if topology.is_distributed(config_dir):
         raise AgentGatewayError("the profile agentgateway is not available in a distributed "
                                 "installation; take it out of COMPOSE_PROFILES")
-    if model_routes.PROFILE not in profiles:
-        raise AgentGatewayError("the profile agentgateway needs the profile litellm")
     memory = memory_profile.PROFILE in profiles
     try:
         # Before anything is written: the job that deletes old rows would not start.
@@ -592,16 +738,20 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         config = model_routes.load_rendered(config_dir)
         env = common.parse_env_file(config_dir / ".env")
         stack = hosted_model.rendered_stack_names(config_dir, repo_root)
+        outside = hosted_model.outside_entries(config_dir, stack)
         models, variables, warnings = translate(
             config,
-            common.parse_env_file(config_dir / hosted_model.LITELLM_ENV),
+            provider_variables(config_dir),
             lambda entry: hosted_model.is_local(entry, config_dir, env, stack),
+            lambda entry: entry in outside,
+            common.parse_env_file(config_dir / hosted_model.KEY_FILE),
+            env,
         )
         names = {m["name"] for m in models}
         chat = chat_models(config, models)
         keys, again = _keys(config_dir, repo_root, names, chat, memory)
     except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError,
-            model_usage.ModelUsageError) as exc:
+            model_usage.ModelUsageError, hosted_model.HostedModelError) as exc:
         raise AgentGatewayError(str(exc)) from None
 
     for rel, mode in ((BASE_DIR, 0o700), (CONFIG_DIR, 0o755), (METRICS_DIR, 0o755),
@@ -620,6 +770,11 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
                                  speech_models(config, models))):
         key = _secret(config_dir, rel, lambda: "sk-" + secrets.token_hex(32))
         keys.add(label, CHAT_MODULE, key, allowed, {}, False)
+    try:
+        warnings += _operator_keys(
+            config_dir, repo_root, keys, set(speech_models(config, models)))
+    except (model_file.ModelFileError, model_gateway.ModelGatewayError) as exc:
+        raise AgentGatewayError(str(exc)) from None
 
     # The files of the processor and the guard before the gateway's: a key it accepts is
     # known to both by then.
@@ -651,10 +806,14 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         config_dir / OVERRIDE,
         _override(config_dir,
                   {**variables, "SESSION_KEY": session, "AGW_DB_PASSWORD": database},
-                  memory, "lifecycle" in profiles),
+                  models, memory, "lifecycle" in profiles),
         mode=0o600,
     )
     (config_dir / FORMER_OVERRIDE).unlink(missing_ok=True)
+    try:
+        _drop_operator_keys(config_dir, repo_root)
+    except (model_file.ModelFileError, model_gateway.ModelGatewayError) as exc:
+        raise AgentGatewayError(str(exc)) from None
     return warnings
 
 
