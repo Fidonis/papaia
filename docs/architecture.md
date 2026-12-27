@@ -1622,7 +1622,8 @@ read-only; the core is their only writer.
   `link_target` are checked by the kit's manifest check, not by the core. A widget that fails
   one of these rules is left out of the catalog with a warning and does not stop anything,
   since releases that did not render widgets accepted it; `addon check` names it, and
-  `addon install` of a new version and `addon upgrade` refuse it. The catalog carries each
+  `addon install` of a new version and `addon upgrade` refuse it, `upgrade --addon-path` before
+  anything changes. The catalog carries each
   widget with `input` and `refresh` filled with their defaults and both languages of the
   title; it is part of the entry's `content_hash`. A reader with a papaia-kit before 0.4.0
   refuses the whole catalog for a widget, so no widget is rendered while such a reader is

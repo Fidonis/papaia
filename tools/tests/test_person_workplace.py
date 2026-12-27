@@ -208,6 +208,20 @@ def test_without_the_profile_there_is_no_step_and_no_note(tmp_path, signer):  # 
     assert not [n for n in report.notes if "core:work" in n]
 
 
+@pytest.mark.parametrize("was_on", [True, False])
+def test_a_memory_that_was_switched_off_is_named(tmp_path, signer, was_on):  # noqa: F811
+    install = make_install(tmp_path, CORE_PROFILES)
+    if was_on:
+        (install["config"] / "infra/memory/secrets").mkdir(parents=True)
+    modules = Modules(install)
+    report = _erase(install, make_desk(install, signer), modules)
+
+    assert not [s for s in modules.steps if s.addon == "core:memory"]
+    named = [r for r in report.rows if r.module == "core:memory"]
+    assert [(r.entry, r.included) for r in named] == ([("papaia-memory", False)] if was_on else [])
+    assert all("turn the profile on" in r.reason for r in named)
+
+
 # The shell runs the workplace with the core's compose files. `docker compose` is stood in
 # for; every other docker call keeps going to the fake of the person tests.
 _CORE_STUB = """source "@LIFECYCLE@"

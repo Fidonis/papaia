@@ -12,6 +12,7 @@
 #   papaia-memory-schema  One shot before the service: creates the store and sets the
 #                         passwords of the service roles. The only holder of the owner's
 #                         password besides the database.
+#   papaia-memory-gateway The memory behind agentgateway, while both profiles are on.
 #   papaia-memory-db      PostgreSQL, on papaia-memory-db-net only (internal); no add-on
 #                         may attach it (compat.NEVER_ATTACHABLE).
 #
@@ -39,7 +40,7 @@ services:
   papaia-memory:
     logging: *papaia-logging
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml).
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:0a0a1e0b986184fcb042640bf0e28bb3a0dcf119173668e0459297b69f23f85b
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:5e3c4f7502a5c88ce8d7fff682c4faaa554ad5dd8db931be23ace30c5c41e676
     restart: unless-stopped
     command: ["serve"]
     user: "${UID:-1000}:${GID:-1000}"
@@ -60,6 +61,7 @@ services:
     secrets:
       - memory_person_password
       - memory_editor_password
+      - memory_gather_password
       - memory_audit_password
       - memory_gateway_key
     volumes:
@@ -96,11 +98,50 @@ services:
       de.fidonis.role:   service
     profiles: [memory]
 
+  # The memory of a person behind agentgateway (docs/memory.md, "Behind agentgateway"):
+  # the gateway hands it each request that carries a header of the memory, and it asks
+  # papaia-memory as LiteLLM's hook does. No profile of an installation switches it on by
+  # itself; the generated override of agentgateway adds `memory` while both profiles are on,
+  # and puts papaia-memory on papaia-memory-processor-net.
+  papaia-memory-gateway:
+    logging: *papaia-logging
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:5e3c4f7502a5c88ce8d7fff682c4faaa554ad5dd8db931be23ace30c5c41e676
+    restart: unless-stopped
+    command: ["gateway"]
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      PAPAIA_MEMORY_URL: http://papaia-memory:8080
+      # The gateway itself, for the second call of an answer it holds back.
+      PAPAIA_MODEL_GATEWAY_URL: http://agentgateway:4000
+    volumes:
+      # The folders and the file LiteLLM's memory hook reads.
+      - ${PAPAIA_CONFIG_DIR}/infra/memory/gateway:/run/papaia-memory:ro
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/ai/litellm/model-routes.json
+        target: /app/model-routes.json
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    # On these two networks only, never on papaia-net: the gateway and papaia-memory reach
+    # it (docs/memory.md).
+    networks:
+      - papaia-memory-gateway-net
+      - papaia-memory-processor-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 600
+    mem_limit: 512m
+    labels:
+      de.fidonis.module: papaia-memory
+      de.fidonis.role:   service
+    profiles: [papaia-memory-gateway]
+
   # Also what `papaia-ctl person export|erase` runs for a person whose account is gone:
   # on the network of the database alone, and only as long as that command.
   papaia-memory-schema:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:0a0a1e0b986184fcb042640bf0e28bb3a0dcf119173668e0459297b69f23f85b
+    image: ghcr.io/fidonis/papaia-memory:1.15.0@sha256:5e3c4f7502a5c88ce8d7fff682c4faaa554ad5dd8db931be23ace30c5c41e676
     restart: "no"
     command: ["schema"]
     user: "${UID:-1000}:${GID:-1000}"
@@ -111,6 +152,7 @@ services:
       - memory_owner_password
       - memory_person_password
       - memory_editor_password
+      - memory_gather_password
       - memory_lifecycle_password
       - memory_audit_password
     read_only: true
@@ -158,6 +200,8 @@ secrets:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_person_password
   memory_editor_password:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_editor_password
+  memory_gather_password:
+    file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_gather_password
   memory_lifecycle_password:
     file: ${PAPAIA_CONFIG_DIR}/infra/memory/secrets/memory_lifecycle_password
   memory_audit_password:

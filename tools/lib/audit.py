@@ -667,6 +667,8 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "connect": ("papaia-connect",),
     "memory": ("papaia-memory",),
     "litellm": ("litellm",),
+    # model-guard writes into the same outbox and delivers its rows as the same source.
+    "agentgateway": ("litellm",),
     "manager": ("papaia-manager",),
     # The search server of the profile rag delivers as the source of the audience it serves
     # (src/ai/rag/exposes.yaml). While the profile is on no add-on owns that audience
@@ -1268,6 +1270,26 @@ def siem_skip_command(source: str, until: str, reason: str,
         raise AuditError("audit siem skip --target needs a target as 'doctor siem' shows it.")
     request = {"source": source, "until": int(until), "reason": text, "target": target}
     return ["siem-skip"], json.dumps(request)
+
+
+def continue_command(source: str, at: str, reason: str) -> tuple[list[str], str]:
+    """`source-continue` and its request on stdin; the service checks everything again."""
+    text = (reason or "").strip()
+    if not SKIP_REASON_MIN <= len(text) <= SKIP_REASON_MAX or any(
+        (ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in text
+    ):
+        raise AuditError(
+            "audit continue needs --reason, 20 to 1000 characters: why the numbering of this "
+            "source started over."
+        )
+    if not _SOURCE_RE.fullmatch(source or ""):
+        raise AuditError(f"'{source}' is not a source name.")
+    if not at.isascii() or not at.isdigit() or len(at) > 18 or int(at) < 1:
+        raise AuditError(
+            "audit continue needs --at=<source_seq>, the refused number 'doctor siem' names."
+        )
+    request = {"source": source, "source_seq": int(at), "reason": text}
+    return ["source-continue"], json.dumps(request)
 
 
 def idmap_command(ticket: str, token: str, *, pseud: str | None = None,

@@ -1,0 +1,205 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# papAIa — agentgateway · second model gateway
+# by Fidonis GmbH · https://fidonis.de
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Core profile `agentgateway`, off by default and next to LiteLLM, which stays the gateway
+# of every module (docs/model-gateway.md, "agentgateway"):
+#   COMPOSE_PROFILES=...,litellm,agentgateway
+#
+#   agentgateway              Checks the key of a request, asks model-guard and sends the
+#                             request to the model. Port 4000 on papaia-net for models,
+#                             15001 for the three read-only management routes, 15022 for
+#                             its metrics.
+#   model-guard               The class guard and the platform halt, asked for every
+#                             request (src/ai/model-guard/guard.py).
+#   model-gateway-prometheus  Collects the metrics, on the network of the metrics alone.
+#
+# With the profile `memory` the processor papaia-memory-gateway (infra/memory) runs besides;
+# the generated override docker-compose.agentgateway.override.yml switches it on.
+#
+# Safety:
+#   - No service publishes a host port.
+#   - model-guard, the processor and Prometheus reach the gateway on networks of their own
+#     (internal); only the gateway reaches model-guard, and only the gateway and
+#     papaia-memory reach the processor.
+#
+# Variable paths (docs/configuration.md): ${VAR} below resolves from src/.env.
+x-papaia-logging: &papaia-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+
+  agentgateway:
+    logging: *papaia-logging
+    image: ghcr.io/agentgateway/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+    restart: unless-stopped
+    command: ["-f", "/etc/agentgateway/config.yaml"]
+    # The image's own user. Its variables (the session key and the keys of the providers)
+    # come from the generated override.
+    user: "65532:65532"
+    depends_on:
+      - model-guard
+    volumes:
+      # The folder, not the file: the gateway reads a replaced file again. `render` makes it.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/ai/agentgateway/config
+        target: /etc/agentgateway
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - papaia-net
+      - papaia-model-guard-net
+      - papaia-memory-gateway-net
+      - papaia-model-metrics-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-agentgateway
+      de.fidonis.role:   llm-proxy
+    profiles: [agentgateway]
+
+  model-guard:
+    logging: *papaia-logging
+    image: python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    restart: unless-stopped
+    entrypoint: ["python", "-I", "/app/model-guard/guard.py"]
+    command: []
+    # Root for the files LiteLLM shares with it, which belong to whoever started the stack:
+    # the audit outbox and the client key of the audit source litellm (0600). DAC_OVERRIDE
+    # is the one capability it keeps.
+    user: "0:0"
+    environment:
+      # A name of the network only the gateway and model-guard are on: the service does not
+      # listen on the audit network it also joins.
+      MODEL_GUARD_BIND: model-guard-check
+      PAPAIA_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+    volumes:
+      # Code, not operator config, hence mounted from the repo and not rendered.
+      - type: bind
+        source: ./../model-guard/guard.py
+        target: /app/model-guard/guard.py
+        read_only: true
+      - type: bind
+        source: ./../litellm/papaia_hooks.py
+        target: /app/litellm/papaia_hooks.py
+        read_only: true
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/ai/litellm/model-routes.json
+        target: /app/model-routes.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # The folder: a new key file counts at once.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/ai/model-guard
+        target: /run/papaia-model-keys
+        read_only: true
+        bind:
+          create_host_path: false
+      # The audit outbox of the model gateway, shared with LiteLLM under one lock.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.jsonl
+        target: /run/papaia-audit/litellm.jsonl
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.seq
+        target: /run/papaia-audit/litellm.seq
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/audit/outbox/litellm.quarantine.jsonl
+        target: /run/papaia-audit/litellm.quarantine.jsonl
+        bind:
+          create_host_path: false
+      - ${PAPAIA_CONFIG_DIR}/infra/audit/clients/litellm:/run/papaia/audit:ro
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/state
+        target: /run/papaia-halt
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    healthcheck:
+      # Any request would be judged; a connection is enough to know that it listens.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('model-guard-check', 8000), 2).close()"
+      interval: 15s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    networks:
+      papaia-model-guard-net:
+        aliases: [model-guard-check]
+      papaia-audit-ingest-net:
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    # A body is read whole to be judged: some twelve times its size in memory.
+    mem_limit: 1g
+    labels:
+      de.fidonis.module: papaia-agentgateway
+      de.fidonis.role:   service
+    profiles: [agentgateway]
+
+  model-gateway-prometheus:
+    logging: *papaia-logging
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+    volumes:
+      - model-gateway-prometheus:/prometheus
+      - type: bind
+        source: ./prometheus.yml
+        target: /etc/prometheus/prometheus.yml
+        read_only: true
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/ai/agentgateway/metrics
+        target: /run/papaia-metrics
+        read_only: true
+        bind:
+          create_host_path: false
+    # Port not exposed; the network reaches the gateway and nothing else.
+    networks:
+      - papaia-model-metrics-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-agentgateway
+      de.fidonis.role:   metrics
+    profiles: [agentgateway]
+
+networks:
+  # The gateway and model-guard.
+  papaia-model-guard-net:
+    driver: bridge
+    internal: true
+  # The gateway and the memory processor, which also reaches the gateway for its second call.
+  papaia-memory-gateway-net:
+    driver: bridge
+    internal: true
+  # The memory processor and papaia-memory.
+  papaia-memory-processor-net:
+    driver: bridge
+    internal: true
+  # The gateway and Prometheus.
+  papaia-model-metrics-net:
+    driver: bridge
+    internal: true
+
+volumes:
+  model-gateway-prometheus:

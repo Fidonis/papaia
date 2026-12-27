@@ -2356,7 +2356,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     them again. Exit 1 when LiteLLM cannot be reached or the key of an add-on could not be
     checked (the other add-ons are still served); nothing to do without the litellm
     profile."""
-    from . import model_gateway
+    from . import agentgateway, model_gateway
 
     config_dir = Path(args.config_dir)
     env = common.parse_env_file(config_dir / ".env")
@@ -2371,6 +2371,9 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     except model_gateway.ModelGatewayError as exc:
         print(f"ERROR: module keys: {exc}", file=sys.stderr)
         return 1
+    finally:
+        # agentgateway takes the same keys, also after a sync that stopped half way.
+        agentgateway.refresh(config_dir, Path(args.repo_root))
     # The same warning as at `addon start`, for the workplace: its key is judged by the
     # classes it declares, so a route below them refuses every request.
     cli_addon.report_core_route_classes(config_dir, Path(args.repo_root))
@@ -4831,6 +4834,16 @@ def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
         return 2
 
 
+def cmd_audit_continue(args: argparse.Namespace) -> int:
+    """`audit continue`: store the rows of a source whose numbering started over."""
+    try:
+        argv, stdin = audit.continue_command(args.source, args.at, args.reason)
+        return audit.run_in_service(Path(args.config_dir), argv, stdin)
+    except audit.AuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
 def cmd_audit_idmap(args: argparse.Namespace) -> int:
     """`audit idmap`: one person, one direction, with a confirmed person filter. The token
     of the auditor comes from PAPAIA_AUDIT_TOKEN, never from the command line."""
@@ -6215,6 +6228,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_siem_skip.add_argument("--reason", default="")
     p_audit_siem_skip.add_argument("--target", default=None)
     p_audit_siem_skip.set_defaults(func=cmd_audit_siem_skip)
+    p_audit_continue = sub.add_parser("audit-continue")
+    p_audit_continue.add_argument("--source", required=True)
+    p_audit_continue.add_argument("--at", default="")
+    p_audit_continue.add_argument("--reason", default="")
+    p_audit_continue.set_defaults(func=cmd_audit_continue)
     p_audit_deliver = sub.add_parser("audit-deliver")
     p_audit_deliver.add_argument("--wait", type=float, default=0.0)
     p_audit_deliver.add_argument("--quiet", action="store_true")

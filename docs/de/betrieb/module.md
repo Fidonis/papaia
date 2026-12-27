@@ -56,7 +56,16 @@ Master-Schlüssel; die Klassenprüfung des Gateways beurteilt also jeden Aufruf.
 `papaia-chat` können Sie ihm [weitere Modelle](#weitere-modelle-für-den-arbeitsplatz)
 geben (`WORK_EXTRA_MODELS`). Ab papaia-work 0.6.0 zeigt er statt des Alias den Namen des
 Modells, das dahinter steht; der Core schreibt ihn in
-`$PAPAIA_CONFIG_DIR/platform/model-names.json`.
+`$PAPAIA_CONFIG_DIR/platform/model-names.json`. Kann eine Anfrage an den Alias ein Modell
+erreichen, das die Modellliste des Gateways nicht nennt (eines aus der Datenbank von LiteLLM
+oder eines, das ein Platzhaltereintrag bedient), liest die Person den Alias. Dieselbe Datei
+nennt je Alias unter `target` einen Fingerabdruck dessen, was hinter ihm antwortet: Er ändert
+sich mit dem Modell oder der Adresse und bleibt über Neustarts gleich. Gebildet wird er mit
+einem Schlüssel der Installation (`$PAPAIA_CONFIG_DIR/security/model-names-hmac.key`, Teil
+der Sicherung); Adressen und Schlüssel stehen nicht in der Datei. Ist die Schlüsseldatei
+unbrauchbar, fehlt `target`, das Rendern warnt mit ihrem Pfad, und der Start läuft weiter:
+Stellen Sie die Datei aus der Sicherung wieder her oder löschen Sie sie für einen neuen
+Schlüssel ([Names persons read](../../model-gateway.md#names-persons-read)).
 
 Mit dem Profil `rag` zeigt die Startseite des Arbeitsplatzes das Widget „Meine Dokumente“, die
 Zahl der eigenen Dokumente in der Wissensbasis (höchstens 1000), nur Personen mit der Rolle
@@ -894,7 +903,13 @@ höchste Klasse (`professional_secret`). Das Gateway lehnt ab:
 Wohin eine Anfrage geht, legt allein die Konfiguration fest. Ein Body mit `fallbacks`,
 `context_window_fallbacks`, `content_policy_fallbacks`, `context_window_fallback_dict`,
 `silent_model`, `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`,
-`custom_llm_provider` oder `specific_deployment` wird abgelehnt, unabhängig vom Wert.
+`custom_llm_provider`, `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name`,
+`region_name`, `watsonx_region_name`, `watsonx_region`, `azure`, `use_litellm_proxy`, `text_completion`, `prompt_id`,
+`litellm_credential_name`, `backend`, `extra_headers`, `organization`, `api_key`, `headers` oder
+`provider_specific_header` wird abgelehnt, unabhängig vom Wert. Die Groß- und Kleinschreibung zählt
+dabei nicht; das Modell steht nur im Feld `model`, und `extra_body` muss ein Objekt sein, das weder
+ein Modell noch eines dieser Felder nennt. Auch die Query der URL nennt weder `model` noch eines
+dieser Felder.
 Router-Einstellungen, die an einem Schlüssel oder Team gespeichert sind, gehören nicht zum
 Body und führen nicht zur Ablehnung.
 
@@ -913,7 +928,8 @@ Docker darf sie nicht anlegen. Das Gateway liefert die Zeilen als Audit-Quelle `
 in die Quarantäne; eine Markerzeile übernimmt ihre `source_seq`, und
 `papaia-ctl doctor audit_outbox` warnt. Ein Format, das `papaia-audit` noch nicht kennt, ein
 laufendes Upgrade, drei Quarantänen innerhalb einer Stunde und eine volle Quarantäne halten
-die Zeilen stattdessen an. Bis 1.11 schrieb das Gateway für einen Schlüssel ohne Alias Zeilen
+die Zeilen stattdessen an. Sie warten auch, wenn `papaia-audit` unter ihrer Nummer schon ein
+anderes Ereignis gespeichert hat ([§S-11](stoerungen.md#s-11-audit-zeilen-einer-quelle-werden-abgelehnt)). Bis 1.11 schrieb das Gateway für einen Schlüssel ohne Alias Zeilen
 ohne Akteur, die `papaia-audit` ablehnt; nach dem Upgrade auf 1.12.0 kommen sie alle in die
 Quarantäne, als Altzeilen markiert und ohne für die drei je Stunde zu zählen, und die
 Zeilen dahinter folgen. `papaia-ctl audit quarantine --source=litellm` zeigt die Einträge;
@@ -1181,6 +1197,18 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Aufzeichnungen bleiben im Volume `knowledge-map-telemetry`, bis der Betreiber sie löscht
   (`docs/knowledge-map.md`). `knowledge-map/lints.yaml` nennt unter `telemetry` den Wert und
   seinen Grund.
+- **Wissenskarte ohne Fragetexte.** `KM_LEARNING_MODE` ist als Vorgabe `off` statt
+  `aggregate`, weil die Maskierung keine Namen erfasst. Wo weder `ai/knowledge-map/.env` noch
+  die Wurzel-`.env` einen Wert setzt, wechselt der Modus mit dem Update. Häufigkeiten,
+  Rückmeldungen und die Vorschläge ohne Text (führende Quelle, Beschreibung eines Servers)
+  bleiben. Die Vorschläge für Beispielfragen, Abgrenzungen und Testfragen sowie die Liste
+  unbeantworteter Fragen erhalten keine neuen Fragetexte. Neue Aufzeichnungen tragen den
+  vollen Zeitstempel statt nur den Tag und bleiben personenbezogen. Früher aufgezeichnete
+  Texte bleiben bis zum Ende der Aufbewahrung (30 Tage) gespeichert und sichtbar; sofort
+  löschen:
+  `docker compose -p <COMPOSE_PROJECT_NAME> exec knowledge-map-mcp sh -c 'rm -f /telemetry/routing-*.jsonl'`.
+  Sicherungen von vorher enthalten die Texte weiter. Wieder mit Texten:
+  `KM_LEARNING_MODE=aggregate` setzen, dann `papaia-ctl start`.
 - **Ausgelassene Listenpunkte.** Ein Eintrag in `overrides.yaml` ersetzt Listen ganz. Fehlt
   darin ein Punkt der Deklaration, meldet der Render das je Eintrag als Befund mit niedriger
   Stufe (`override_omits_declared`). Der Befund nennt die Punkte sowie Kennung und

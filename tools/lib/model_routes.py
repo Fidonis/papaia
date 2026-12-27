@@ -278,6 +278,23 @@ def _edges(config: dict, names: set[str], declared: Iterable[str] = ()) -> dict[
     return edges
 
 
+def targets(config: dict, names: set[str]) -> set[str]:
+    """Every model name the routing settings send requests to, held by `names` or not."""
+    return set().union(*_edges(config, names).values())
+
+
+def served_by(config: dict, name: str) -> str:
+    """The model name whose deployments take a request for `name` first: `model_group_alias`
+    may map it onto another. Call after `reach`, which refuses settings of another shape."""
+    for section in _FALLBACK_SECTIONS:
+        target = ((config.get(section) or {}).get(_GROUP_ALIAS) or {}).get(name)
+        if isinstance(target, dict):
+            target = target.get("model")
+        if target:
+            return target
+    return name
+
+
 def reach(
     config: dict, names: set[str], declared: Iterable[str] = ()
 ) -> dict[str, set[str]]:

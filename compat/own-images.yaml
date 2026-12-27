@@ -59,6 +59,7 @@ images:
       - src/infra/audit/papaia_audit/schema_siem.sql
       - src/infra/audit/papaia_audit/schema_person.sql
       - src/infra/audit/papaia_audit/schema_self_approval.sql
+      - src/infra/audit/papaia_audit/schema_numbering.sql
       - src/infra/audit/THIRD_PARTY_LICENSES.md
     services: [papaia-audit, papaia-audit-schema]
     license: MIT
@@ -117,9 +118,11 @@ images:
       - src/infra/memory/requirements.txt
       - src/infra/memory/papaia_memory/__init__.py
       - src/infra/memory/papaia_memory/__main__.py
+      - src/infra/memory/papaia_memory/audit.py
       - src/infra/memory/papaia_memory/auth.py
       - src/infra/memory/papaia_memory/context.py
       - src/infra/memory/papaia_memory/delivery.py
+      - src/infra/memory/papaia_memory/gather.py
       - src/infra/memory/papaia_memory/journal.py
       - src/infra/memory/papaia_memory/judge.py
       - src/infra/memory/papaia_memory/service.py
@@ -130,7 +133,22 @@ images:
       - src/infra/memory/papaia_memory/text.py
       - src/infra/memory/papaia_memory/schema.sql
       - src/infra/memory/papaia_memory/journal.sql
+      - src/infra/memory/papaia_memory/hook_adapter.py
+      - src/infra/memory/papaia_memory/exchange.py
+      - src/infra/memory/papaia_memory/extproc.py
+      - src/ai/litellm/papaia_hooks.py
       - src/infra/memory/THIRD_PARTY_LICENSES.md
-    services: [papaia-memory, papaia-memory-schema]
+      - src/infra/memory/texts/grpc-abseil.txt
+      - src/infra/memory/texts/grpc-address_sorting.txt
+      - src/infra/memory/texts/grpc-boringssl-fiat.txt
+      - src/infra/memory/texts/grpc-boringssl.txt
+      - src/infra/memory/texts/grpc-c-ares.txt
+      - src/infra/memory/texts/grpc-gcc-runtime-exception.txt
+      - src/infra/memory/texts/grpc-protobuf-upb.txt
+      - src/infra/memory/texts/grpc-re2.txt
+      - src/infra/memory/texts/grpc-utf8_range.txt
+      - src/infra/memory/texts/grpc-xxhash.txt
+      - src/infra/memory/texts/grpc-zlib.txt
+    services: [papaia-memory, papaia-memory-schema, papaia-memory-gateway]
     license: MIT
     license_class: P

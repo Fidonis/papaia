@@ -1704,9 +1704,10 @@ def _declared_identity(entries: list[dict], audience: str) -> list[str]:
 
 
 def _widget_roles(module: Module) -> set[str]:
-    """The roles named by the widgets of `module` that the catalog offers
-    (lib/catalog.py). A section the catalog refuses, or a widget it leaves out, names
-    none. Never raises: the sync does not fail over a widget."""
+    """The roles named by the widgets of `module` that pass the widget rules
+    (exposes.widget_faults). A section the catalog refuses, or a widget with a fault,
+    names none; whether a profile holds the widgets back does not matter here. Never
+    raises: the sync does not fail over a widget."""
     try:
         exposes.check(module.exposes, module.name)
     except exposes.ExposesError:
@@ -4024,6 +4025,7 @@ class _Reconciler(_Actions):
         self.undeclared_accounts(clients)
         self.never_audience()
         self.chat_relay_mapper(clients)
+        self.chat_memory_mappers(clients)
         self.chain_holder_mark()
         self.chat_relay_mark()
         # Policies before stale scopes: a policy may only name a scope that exists.
@@ -5407,6 +5409,28 @@ class _Reconciler(_Actions):
             chat = clients.get(client_id)
             if chat is not None:
                 self._chat_relay_mapper(client_id, chat)
+
+    def chat_memory_mappers(self, clients: dict[str, dict]) -> None:
+        """With the profile `memory` off the chat client carries none of its mappers, so
+        nobody who holds a chat token reads the groups of a person. With it on the role sync
+        makes them from the rendered realm (lib/render_core.py)."""
+        chat = clients.get(memory_profile.CHAT_CLIENT)
+        if chat is None or memory_profile.AUDIENCE in self.plan.clients:
+            return
+        for mapper in chat.get("protocolMappers") or []:
+            if mapper.get("name") in memory_profile.CHAT_MAPPERS:
+                self.do(
+                    Change(
+                        "client",
+                        memory_profile.CHAT_CLIENT,
+                        f"mapper {mapper['name']} removed (the profile memory is off)",
+                        "remove_mapper",
+                        "exchange_right_changed",
+                        "delete",
+                    ),
+                    "DELETE",
+                    f"/clients/{chat['id']}/protocol-mappers/models/{mapper['id']}",
+                )
 
     def _chat_relay_mapper(self, client_id: str, chat: dict) -> None:
         wanted = chat_servers.audience_mapper(chat_relay.RELAY)
