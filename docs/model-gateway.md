@@ -976,8 +976,9 @@ backup: after the loss of the host without the erasure journal, a key file resto
 older backup holds its keys again. It is judged by the class guard like a module's key:
 with `class`, a request above that class is refused; without it, a request counts as the
 highest class unless it names a lower one in `x-papaia-data-class`. It cannot call the speech
-and transcription routes, it has no budget, and agentgateway publishes no address of its own:
-a tool reaches port 4000 on `papaia-net`. LiteLLM does not know these keys.
+and transcription routes, and it has no budget. A tool inside the installation reaches port
+4000 on `papaia-net`; one outside uses [the public address](#the-public-address), while
+agentgateway serves the consumers. LiteLLM does not know these keys.
 
 ## agentgateway
 
