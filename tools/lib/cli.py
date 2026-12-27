@@ -2356,7 +2356,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     them again. Exit 1 when LiteLLM cannot be reached or the key of an add-on could not be
     checked (the other add-ons are still served); nothing to do without the litellm
     profile."""
-    from . import model_gateway
+    from . import agentgateway, model_gateway
 
     config_dir = Path(args.config_dir)
     env = common.parse_env_file(config_dir / ".env")
@@ -2371,6 +2371,9 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     except model_gateway.ModelGatewayError as exc:
         print(f"ERROR: module keys: {exc}", file=sys.stderr)
         return 1
+    finally:
+        # agentgateway takes the same keys, also after a sync that stopped half way.
+        agentgateway.refresh(config_dir, Path(args.repo_root))
     # The same warning as at `addon start`, for the workplace: its key is judged by the
     # classes it declares, so a route below them refuses every request.
     cli_addon.report_core_route_classes(config_dir, Path(args.repo_root))
@@ -3570,6 +3573,20 @@ def cmd_core_journal_replays(args: argparse.Namespace) -> int:
     return 0 if due else 1
 
 
+def cmd_core_journal_restore_mark(args: argparse.Namespace) -> int:
+    """Before a restore writes the database volume of a core module: record its replay due
+    (lib/core_journal.py). Exit 3 when it cannot be recorded."""
+    try:
+        core_journal.mark_before_restore(
+            Path(args.config_dir), Path(args.repo_root), args.volume, trigger=args.trigger,
+            restore_point=args.restore_point,
+            correlation_id=module_actions.env_correlation())
+    except (module_actions.ModuleActionError, images.ImageError, OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_core_journal_rollback_check(args: argparse.Namespace) -> int:
     """What a rollback loses of the core journals; standard input holds the target
     release's compose fragment of the workplace."""
@@ -3724,7 +3741,8 @@ def cmd_erasure_mirror(args: argparse.Namespace) -> int:
 
     show       `MIRROR\t<path|none>` and `OFFSITE_RETENTION_DAYS\t<n>`
     configure  set --erasure-mirror (none removes it) and/or --offsite-retention
-    union      before a replay: `NONE` without a mirror, else `ADDED\t<module>\t<n>`
+    union      before a replay: `NONE` without a mirror, else `ADDED\t<module>\t<n>`;
+               with --dry-run the same lines, nothing written
     sync       after a backup: copy to the mirror, then its retention run;
                `NONE`, or `COPIED`/`REMOVED\t<module>\t<n>` lines
     Exit 3 when a place cannot be read or written (the message names it)."""
@@ -3752,7 +3770,7 @@ def cmd_erasure_mirror(args: argparse.Namespace) -> int:
         target = _journal_target(config_dir, args.backup_dir)
         if args.action == "union":
             for module, added in erasure_mirror.union_into_target(
-                config_dir, target, settings.mirror
+                config_dir, target, settings.mirror, dry_run=args.dry_run
             ).items():
                 print(f"ADDED\t{module}\t{added}")
             return 0
@@ -4119,6 +4137,11 @@ def upgrade_preflight_findings(
             findings.append(str(exc))
     # Names installed add-ons hold that the target registers or reserves (ADR 0049).
     name_findings, name_warnings = addon_names.preflight_findings(config_dir, repo_root)
+    # What the target's erasure journal of the workplace needs from root (Fidonis/papaia#1015);
+    # like the checks above, this is the installed code reading the target tree.
+    held = core_journal.upgrade_warning(config_dir, repo_root)
+    if held:
+        warnings.append(held)
     findings.extend(name_findings)
     warnings.extend(name_warnings)
     return findings, warnings
@@ -4805,6 +4828,16 @@ def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
     """`audit siem skip`: release undelivered events of one source, with a reason."""
     try:
         argv, stdin = audit.siem_skip_command(args.source, args.until, args.reason, args.target)
+        return audit.run_in_service(Path(args.config_dir), argv, stdin)
+    except audit.AuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_audit_continue(args: argparse.Namespace) -> int:
+    """`audit continue`: store the rows of a source whose numbering started over."""
+    try:
+        argv, stdin = audit.continue_command(args.source, args.at, args.reason)
         return audit.run_in_service(Path(args.config_dir), argv, stdin)
     except audit.AuditError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -5845,6 +5878,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_project.add_argument("--name", required=True)
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
 
+    p_late_joins = sub.add_parser("addon-late-joins")
+    p_late_joins.add_argument("--name", required=True)
+    p_late_joins.set_defaults(func=cli_addon.cmd_addon_late_joins)
+
     p_addon_override_files = sub.add_parser("addon-override-files")
     p_addon_override_files.add_argument("--name", required=True)
     # For a verb that starts containers: leave out the join of a network an add-on offers
@@ -6039,6 +6076,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("core-journal-unsupported").set_defaults(
         func=cmd_core_journal_unsupported)
     sub.add_parser("core-journal-images").set_defaults(func=cmd_core_journal_images)
+    p_cj_mark = sub.add_parser("core-journal-restore-mark")
+    p_cj_mark.add_argument("--volume", required=True)
+    p_cj_mark.add_argument("--trigger", choices=module_actions.TRIGGERS, required=True)
+    p_cj_mark.add_argument("--restore-point", required=True)
+    p_cj_mark.set_defaults(func=cmd_core_journal_restore_mark)
     p_cj_rollback = sub.add_parser("core-journal-rollback-check")
     p_cj_rollback.add_argument("--replays", type=int, choices=[0, 1], required=True)
     p_cj_rollback.set_defaults(func=cmd_core_journal_rollback_check)
@@ -6066,6 +6108,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mirror.add_argument("--backup-dir", default=None)
     p_mirror.add_argument("--erasure-mirror", default=None)
     p_mirror.add_argument("--offsite-retention", default=None)
+    p_mirror.add_argument("--dry-run", action="store_true")
     p_mirror.set_defaults(func=cmd_erasure_mirror)
 
     p_epoch_confirm = sub.add_parser("state-epoch-confirm")
@@ -6185,6 +6228,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_siem_skip.add_argument("--reason", default="")
     p_audit_siem_skip.add_argument("--target", default=None)
     p_audit_siem_skip.set_defaults(func=cmd_audit_siem_skip)
+    p_audit_continue = sub.add_parser("audit-continue")
+    p_audit_continue.add_argument("--source", required=True)
+    p_audit_continue.add_argument("--at", default="")
+    p_audit_continue.add_argument("--reason", default="")
+    p_audit_continue.set_defaults(func=cmd_audit_continue)
     p_audit_deliver = sub.add_parser("audit-deliver")
     p_audit_deliver.add_argument("--wait", type=float, default=0.0)
     p_audit_deliver.add_argument("--quiet", action="store_true")

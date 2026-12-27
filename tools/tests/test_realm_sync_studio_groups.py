@@ -82,9 +82,11 @@ def _rows(path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def test_the_audiences_that_get_groups_are_registered_audiences_of_studio():
-    assert rs.GROUP_AUDIENCES == {STUDIO, BUILDER}
-    assert {REGISTER.audience(a).owner for a in rs.GROUP_AUDIENCES} == {"papaia-studio"}
+def test_the_audiences_that_get_groups_are_studios_and_the_search_server_of_rag():
+    # mcp-qdrant: tests/test_realm_sync_rag_groups.py (Fidonis/papaia#992)
+    assert rs.GROUP_AUDIENCES == {STUDIO, BUILDER, "mcp-qdrant"}
+    studio = rs.GROUP_AUDIENCES - {"mcp-qdrant"}
+    assert {REGISTER.audience(a).owner for a in studio} == {"papaia-studio"}
 
 
 def test_studios_exchange_scopes_name_the_groups_as_flows_console_does():

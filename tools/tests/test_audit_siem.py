@@ -695,6 +695,15 @@ def test_the_report_carries_the_age_of_the_last_verification():
     assert never["metrics"]["papaia_audit_verify_age_seconds"] is None
 
 
+def test_the_report_names_the_sources_refused_for_a_taken_number():
+    refused = [("papaia-connect", 1, T0 - timedelta(seconds=40))]
+
+    assert watch.report([], None, {}, T0, refused=refused)["refused_sources"] == [
+        {"source": "papaia-connect", "source_seq": 1, "age_seconds": 40}
+    ]
+    assert "refused_sources" not in watch.report([], None, {}, T0)
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # wiring
 # ─────────────────────────────────────────────────────────────────────────

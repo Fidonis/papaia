@@ -781,17 +781,20 @@ cmd_start() {
 
     # Before the core: an add-on's network has to exist before the core's overrides can
     # attach to it. One that fails is recorded and the next one starts.
+    local -a started_addons=()
     if [ "$addons" -eq 1 ]; then
         info "Starting active addons..."
         for addon_name in ${ready_addons[@]+"${ready_addons[@]}"}; do
             info "  addon $addon_name: starting"
             if addon_path="$(_addon_path "$addon_name")" \
                     && _addon_compose_up "$addon_name" "$addon_path"; then
+                started_addons+=("$addon_name")
                 continue
             fi
             error "Add-on $addon_name did not start; the core starts without it."
             failed_addons+=("$addon_name")
         done
+        _addon_join_late_networks ${started_addons[@]+"${started_addons[@]}"}
     fi
     # The list above counted the network of every active add-on as present. One that could
     # not be prepared or did not start has created none, and an override joining it would
@@ -874,6 +877,11 @@ cmd_start() {
     # The model keys of the modules, and the deletion of the revoked ones. Its outcome is
     # in the two variables below, not in errexit: it runs on the left of `||`.
     _model_keys_sync "$addons" || true
+    # An add-on started again just now may offer a network that was missing before.
+    if [ -n "$MODEL_KEYS_RESTARTED" ]; then
+        # shellcheck disable=SC2086  # the add-on names are single words
+        _addon_join_late_networks ${started_addons[@]+"${started_addons[@]}"} $MODEL_KEYS_RESTARTED
+    fi
     if [ "$MODEL_KEYS_UNCHECKED" -ne 0 ]; then
         failed_steps+=("Not every module key of LiteLLM could be checked; a revoked key may still be valid. Once LiteLLM is healthy and the add-on manifests are fixed, run 'papaia-ctl start --addons' again.")
     fi
@@ -1058,6 +1066,40 @@ _model_keys_sync() {
         done <<< "$changed"
     fi
     [ "$MODEL_KEYS_UNCHECKED" -eq 0 ] && [ -z "$MODEL_KEYS_NOT_RESTARTED" ]
+}
+
+# addon_api 17: an add-on that came up before the one whose offered network it joins runs
+# without that network (the join is left out while the network is missing), and two add-ons
+# that dock onto each other have no order that avoids it. Once the add-ons of a command are
+# up, the running services that lack one are recreated, and only they (`--no-deps`):
+# nothing stopped is started and no core service is touched. A failure only warns; the
+# add-on runs as before. One host only: a network does not span nodes.
+# $@ = the add-ons the command started
+_addon_join_late_networks() {
+    [ "$#" -gt 0 ] || return 0
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    local addon_name addon_path service
+    local -a services
+    for addon_name in "$@"; do
+        services=()
+        while IFS= read -r service; do
+            service="${service%$'\r'}"
+            # A service name, never an option of `docker compose up`.
+            case "$service" in ""|-*|*[!a-zA-Z0-9_.-]*) continue ;; esac
+            services+=("$service")
+        done < <(py_cli addon-late-joins --name="$addon_name")
+        [ "${#services[@]}" -gt 0 ] || continue
+        info "  addon $addon_name: joining the networks offered since it started: ${services[*]}"
+        if addon_path="$(_addon_path "$addon_name")" \
+                && _addon_compose up "$addon_name" "$addon_path" -d --no-deps \
+                    ${services[@]+"${services[@]}"}; then
+            continue
+        fi
+        warn "Add-on $addon_name stays off a network another add-on offers; run 'papaia-ctl addon start $addon_name'."
+    done
+    return 0
 }
 
 # What the native LocalAI step of `start` did (LOCALAI_NATIVE = off | skipped | installed |
@@ -1789,6 +1831,16 @@ _require_deletable_profiles() {
     done
 }
 
+# The compose files of the core for `stop` and `down`, in CORE_STOP_FILES. The processor of
+# the memory behind agentgateway joins an active profile in the generated override alone:
+# without that file `stop` would leave it running.
+CORE_STOP_FILES=()
+_core_stop_files() {
+    CORE_STOP_FILES=(-f "$COMPOSE_FILE")
+    local f="$CONFIG_DIR/overrides/docker-compose.agentgateway.override.yml"
+    [ ! -f "$f" ] || CORE_STOP_FILES+=(-f "$f")
+}
+
 cmd_stop() {
     local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node=""
     while [ $# -gt 0 ]; do
@@ -1838,6 +1890,8 @@ cmd_stop() {
         _require_profiles_resolve "$profiles" "$env_file" -f "$COMPOSE_FILE"
     fi
 
+    _core_stop_files
+
     local purge_native=0
     [ "$clean_up" -eq 1 ] && [ "$volumes" -eq 1 ] && purge_native=1
     _localai_native_stop "$profiles" "$purge_native"
@@ -1860,11 +1914,11 @@ cmd_stop() {
             # profiles only, anonymous ones included (a Redis or Postgres image declares one).
             # The profile set was resolved above: an unresolvable one would make compose
             # derive its targets from the project's running containers instead.
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down --volumes
+            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down --volumes
         elif [ -n "$profiles" ]; then
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         fi
         # As in uninstall: the core is attached to networks of its add-ons, so their `down`
         # above left those networks in place ("Resource is still in use"). With the core's
@@ -1876,9 +1930,9 @@ cmd_stop() {
         fi
     else
         if [ -n "$profiles" ]; then
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" stop
+            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" stop
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" stop
+            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" stop
         fi
     fi
     success "stop complete."
@@ -1962,7 +2016,8 @@ cmd_uninstall() {
         if [ "$clean_up" -eq 1 ]; then
             _uninstall_clean_up_core "$env_file" || exit 1
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            _core_stop_files
+            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         fi
         # The core is attached to networks of its add-ons, so the add-ons' `down` above
         # left those networks in place ("Resource is still in use"), and the core's own

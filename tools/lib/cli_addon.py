@@ -29,6 +29,7 @@ from . import (
     addon_names,
     addon_upgrade,
     addons,
+    agentgateway,
     audit,
     catalog,
     catalog_state,
@@ -480,7 +481,8 @@ def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
 
 def _widgets_refuse(name: str, addon_path: Path) -> bool:
     """Refuse a version that declares a widget no start page may offer. Only for a version
-    that is put in place anew (`addon install` of a new directory, `addon upgrade`): one
+    that is put in place anew (`addon install` of a new directory, `addon upgrade`,
+    `upgrade --addon-path`): one
     already registered keeps running and the catalog leaves the widget out. Not for
     `addon rollback`, which returns to a version an earlier release accepted. A manifest
     that cannot be read or whose section does not pass is left to the checks that say so."""
@@ -1524,6 +1526,7 @@ def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: di
         )
     elif outcome != "unchanged":
         print(f"Model key of addon '{name}': {outcome}")
+    agentgateway.refresh(config_dir, repo_root)
     return 0
 
 
@@ -1556,6 +1559,7 @@ def _revoke_model_key(config_dir: Path, repo_root: Path, name: str, entry: dict)
         )
     elif outcome == "revoked":
         print(f"Model key of addon '{name}' revoked")
+    agentgateway.refresh(config_dir, repo_root)
     return 0
 
 
@@ -2878,6 +2882,10 @@ def cmd_addon_names_stage(args: argparse.Namespace) -> int:
         if manifest is None:
             print(f"ERROR: addon '{name}': {reason}", file=sys.stderr)
             return 2
+        # `addon upgrade` would refuse it too, but only in its stage, after the core has
+        # already moved to the target release.
+        if _widgets_refuse(name, path):
+            return 2
         try:
             names = addon_names.review(
                 config_dir, repo_root, name, path, manifest,
@@ -2960,6 +2968,20 @@ def cmd_addon_project(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{args.name}' has no usable Compose project name.", file=sys.stderr)
         return 2
     print(project)
+    return 0
+
+
+def cmd_addon_late_joins(args: argparse.Namespace) -> int:
+    """Print the services of an add-on, one per line, whose running containers lack a network
+    another add-on offers and that exists by now (gen_override.late_joins): `start` and
+    `restore` recreate exactly those."""
+    config_dir = Path(args.config_dir)
+    project = deployment.addon_project_of(config_dir, Path(args.repo_root), args.name)
+    if project is None:
+        return 0
+    joins = gen_override.late_joins(config_dir, args.name, project)
+    for service in sorted({join["service"] for join in joins}):
+        print(service)
     return 0
 
 

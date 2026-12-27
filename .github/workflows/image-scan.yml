@@ -22,6 +22,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request ends the run of the one before. Every other run (a push to a
+# branch, a tag, the schedule) has a group of its own and is never ended.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   UV_VERSION: "0.13.6"
   PYTHON_VERSION: "3.12"
@@ -113,6 +119,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # The organisation has 20 jobs at a time for all its public repositories. Without a
+      # limit the scans of one change take all of them and every other check waits.
+      max-parallel: 5
       matrix:
         include: ${{ fromJson(needs.list-images.outputs.images) }}
     steps:

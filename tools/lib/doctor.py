@@ -2122,9 +2122,10 @@ def check_addon_compat(ctx: Context) -> CheckResult:
         )
 
     joins = _missing_offered_networks(ctx, deployed)
-    overall = _worst([*(i["status"] for i in items), *(WARN for _ in joins)])
+    late = _late_offered_joins(ctx, deployed)
+    overall = _worst([*(i["status"] for i in items), *(WARN for _ in (*joins, *late))])
     problems = [i for i in items if i["status"] != PASS]
-    if problems or joins:
+    if problems or joins or late:
         summary = "; ".join(
             [
                 f"{i['name']}: {i['compat_status']}"
@@ -2136,12 +2137,18 @@ def check_addon_compat(ctx: Context) -> CheckResult:
                 " not exist; the add-on runs without it"
                 for j in joins
             ]
+            + [
+                f"{j['addon']}: {j['service']} is not on the network {j['network']} that"
+                f" '{j['target']}' offers; run 'papaia-ctl addon start {j['addon']}'"
+                for j in late
+            ]
         )
     else:
         summary = f"{len(items)} add-on(s) compatible with core {core.platform_version or '?'}"
     return CheckResult(
-        name, overall, summary, {"mode": mode, "addons": items, "missing_joins": joins}
-    )
+        name, overall, summary,
+        {"mode": mode, "addons": items, "missing_joins": joins, "late_joins": late},
+    )  # fmt: skip
 
 
 def check_addon_data(ctx: Context) -> CheckResult:
@@ -2250,6 +2257,25 @@ def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, st
                 if found.returncode != 0:
                     missing.append({"addon": consumer, "target": target, "network": network})
     return missing
+
+
+def _late_offered_joins(ctx: Context, deployed: dict) -> list[dict[str, str]]:
+    """The running services of active add-ons that lack an offered network which exists by
+    now, also an optional one (addon_api 22): one {addon, service, network, target} each
+    (gen_override.late_joins)."""
+    found: list[dict[str, str]] = []
+    for addon in deployment.active_addons(deployed):
+        consumer = addon.get("name")
+        if not consumer or not addon.get("path"):
+            continue
+        project = deployment.addon_project(addon, ctx.repo_root)
+        found += [
+            {"addon": consumer, **join}
+            for join in gen_override.late_joins(
+                ctx.config_dir, consumer, project, ctx.run, DOCKER_PROBE_TIMEOUT_SECONDS
+            )
+        ]
+    return found
 
 
 _HEALTH_VERDICT = {
@@ -2632,6 +2658,20 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
     )
 
 
+def _refused_sources(text: str) -> list[dict[str, Any]]:
+    """The sources papaia-audit refuses for a taken number, from the same report; an image
+    without the key refuses none."""
+    refused = json.loads(status.first_line(text)).get("refused_sources", [])
+    if not isinstance(refused, list):
+        raise ValueError("refused sources")
+    for entry in refused:
+        if not (isinstance(entry, dict) and isinstance(entry.get("source"), str)):
+            raise ValueError("refused source")
+        _count_field(entry, "source_seq")
+        _count_field(entry, "age_seconds")
+    return refused
+
+
 def _siem_report(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     report = json.loads(status.first_line(text))
     targets, metrics = report["targets"], report["metrics"]
@@ -2668,13 +2708,17 @@ def _disk_percent(text: str) -> int | None:
 
 def check_siem(ctx: Context) -> CheckResult:
     """The SIEM export of papaia-audit (`doctor siem`, betrieb BE-28, governance GV-06).
+    It also reads what the same report says about the store: chains, fill level, refused
+    sources.
 
-    `fail` when a target has not taken events for more than 10 minutes (lag or failing
-    deliveries), a chain does not verify, the volume of papaia-audit-db is 95 % full or
-    more, or the service does not run; `warn` for more than 60 s behind, from 80 %, a
-    target no longer configured that still holds events back from retention, when no
-    target is set at all, when the hourly chain verification is missing or older than
-    2 h, and when an operations address is set without an active mail relay.
+    `fail` when the rows of a source are refused because their number holds another event
+    (the source started over, `audit continue`), when a target has not taken events for
+    more than 10 minutes (lag or failing deliveries), a chain does not verify, the volume
+    of papaia-audit-db is 95 % full or more, or the service does not run; `warn` for more
+    than 60 s behind, from 80 %, a target no longer configured that still holds events
+    back from retention, when no target is set at all, when the hourly chain verification
+    is missing or older than 2 h, and when an operations address is set without an active
+    mail relay.
 
     Gaps in `seq` per source (BE-28) are part of the chain verification: `seq` is gapless
     by construction (ingest refuses a `source_seq` gap, papaia-audit assigns `seq`), so a
@@ -2699,6 +2743,7 @@ def check_siem(ctx: Context) -> CheckResult:
     done = ctx.run(["docker", "exec", container, *SIEM_STATUS_COMMAND], SIEM_TIMEOUT_SECONDS)
     try:
         targets, metrics = _siem_report(done.stdout)
+        refused = _refused_sources(done.stdout)
     except (ValueError, TypeError, KeyError):
         return CheckResult(name, FAIL, "the SIEM report of papaia-audit cannot be read",
                            {"exit_code": done.returncode})
@@ -2711,6 +2756,16 @@ def check_siem(ctx: Context) -> CheckResult:
     details: dict[str, Any] = {"targets": targets, "metrics": metrics, "disk_percent": percent}
     failures: list[str] = []
     warnings: list[str] = []
+    if refused:
+        details["refused_sources"] = refused
+    for entry in refused:
+        failures.append(
+            f"papaia-audit refuses the rows of {entry['source']}: source_seq "
+            f"{entry['source_seq']} is taken or belongs to an earlier numbering (set up "
+            "again, or only its database restored); the rows wait in its outbox "
+            f"('papaia-ctl audit continue --source={entry['source']} "
+            f"--at={entry['source_seq']} --reason=...', docs/audit.md)"
+        )
     for target in targets:
         line = f"{target['target']} {target['text']}"
         if target["status"] == "fail":
@@ -4270,7 +4325,8 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     own, for a file that is a link, has a second name, belongs to another account or can
     be written by others, and for a journal holding a line of another module (planted;
     the kit does not replay it); `warn` for a module that can read journals not its own,
-    and for the workplace while its pinned version keeps no journal."""
+    and for the workplace while its pinned version keeps no journal, or while this
+    installation keeps none although the version does."""
     name = "erasure_journal"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4279,6 +4335,14 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     except erasure_journal.ErasureJournalError as exc:
         return CheckResult(name, FAIL, str(exc))
     if folder is None:
+        # The workplace says what that means for it, whatever else has no journal.
+        unkept = _core_journal_findings(ctx)
+        if unkept:
+            return CheckResult(
+                name, WARN, "; ".join(f"{f.subject}: {f.text}" for f in unkept),
+                {"findings": [{"subject": f.subject, "status": f.status, "text": f.text}
+                              for f in unkept]},
+            )
         return CheckResult(name, SKIP, "the lifecycle profile is off: no erasure journal")
     if not folder.is_dir():
         return CheckResult(
@@ -4381,24 +4445,32 @@ def _journal_mounts(
 
 def _core_journal_findings(ctx: Context) -> list[erasure_journal.Finding]:
     """The core modules with personal data whose journal is not kept by the pinned
-    version, cannot be used, or did not reach the running configuration."""
+    version, or by this installation although the version keeps one, cannot be used, or
+    did not reach the running configuration."""
     findings: list[erasure_journal.Finding] = []
-    if topology.is_distributed(ctx.config_dir):
-        return findings
     for core in core_journal.MODULES:
         if not core_journal.profile_on(ctx.config_dir, core):
             continue
         since = ".".join(map(str, core.since))
         problem = None
         status_of = FAIL
+        lost = ("restoring a restore point taken before an erasure or a deletion there "
+                "brings the data back")
+        unkept = core_journal.unkept(ctx.config_dir)
         if not core_journal.supported(ctx.repo_root, core):
+            if unkept is not None:
+                # An installation without the profile lifecycle, the default, would carry
+                # a warning that no setting clears.
+                continue
             status_of = WARN
             pinned = core_journal.pinned_version(ctx.repo_root, core)
             problem = (
                 f"the {core.title} keeps no erasure journal with {core.name} {pinned}: "
-                "restoring a restore point taken before an erasure or a deletion there "
-                f"brings the data back. It keeps one from {core.name} {since} on"
+                f"{lost}. It keeps one from {core.name} {since} on"
             )
+        elif unkept is not None:
+            status_of = WARN
+            problem = f"the {core.title} keeps no erasure journal {unkept}: {lost}"
         elif not core_journal.journals(ctx.config_dir, core.name):
             problem = (f"the {core.title} is not configured with its erasure journal yet; "
                        "run 'papaia-ctl start'")

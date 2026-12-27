@@ -80,14 +80,30 @@ def test_binding_counts_from_the_outside_in_and_the_rest_from_the_inside_out():
 
 
 def test_all_teams_together_have_one_limit_and_nothing_vanishes_silently():
-    far = [_team("Far", 1, "f" * 500) for _ in range(8)]
-    near = [_team("Near", 3, "n" * 500) for _ in range(6)]
+    far = [_team("Far", 1, "f" * 500) for _ in range(15)]
+    near = [_team("Near", 3, "n" * 500) for _ in range(10)]
     must = _team("Far", 1, "m" * 500, binding=True)
     kept, left_out = choose([*far, must, *near, PERSON], "personal")
     assert must in kept and PERSON in kept
-    assert sum(e.team == "Near" for e in kept) == 6
+    assert sum(e.team == "Near" for e in kept) == 10
     assert sum(len(e.text) for e in kept if e.level == "team") == MAX_TEAM_CHARS
-    assert len(kept) + len(left_out) == 16 and {e.team for e in left_out} == {"Far"}
+    assert len(kept) + len(left_out) == 27 and {e.team for e in left_out} == {"Far"}
+
+
+def test_a_small_model_loses_facts_before_rules_and_binding_rules_last():
+    def one(text, kind, **more):
+        return Entry(text * 100, kind, "company", "internal", **more)
+
+    must, rule, fact = one("m", "rule", binding=True), one("r", "rule"), one("f", "fact")
+    order = [fact, rule, must]
+    assert select(order, "internal", 300) == select(order, "internal") == [must, rule, fact]
+    assert select(order, "internal", 299) == [must, rule]
+    assert select(order, "internal", 150) == [must] and select(order, "internal", 0) == []
+    # What is too long leaves its place to something shorter.
+    short = Entry("s", "fact", "company", "internal")
+    kept, left_out = choose([*order, short], "internal", 201)
+    assert kept == [must, rule, short] and left_out == [fact]
+    assert render([fact], "internal", room=10) == ""
 
 
 def test_team_entries_need_no_personal_route():

@@ -379,6 +379,12 @@ NEVER_ATTACHABLE = frozenset(
         "papaia-extract",
         # The web search server of the workplace: the workplace alone calls it.
         "mcp-websearch",
+        # agentgateway and what serves it (docs/model-gateway.md): no add-on attaches to
+        # them.
+        "agentgateway",
+        "model-guard",
+        "model-gateway-prometheus",
+        "papaia-memory-gateway",
     }
 )
 

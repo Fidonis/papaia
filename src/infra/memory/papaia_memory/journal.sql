@@ -29,10 +29,13 @@ DECLARE
     v_count bigint := 0;
     v_rows  bigint;
 BEGIN
+    -- One after the other with whoever gathers: they touch the same rows.
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.gather', 0));
     FOR v IN
         WITH person(sub) AS (
             SELECT sub FROM memory.entry UNION SELECT sub FROM memory.person_setting
             UNION SELECT sub FROM memory.suggestion UNION SELECT sub FROM memory.team_editor
+            UNION SELECT sub FROM memory.observation
             UNION SELECT author FROM memory.shared_version WHERE author IS NOT NULL
             UNION SELECT approved_by FROM memory.shared_version WHERE approved_by IS NOT NULL)
         SELECT p.sub, l.object_ref, l.at
@@ -47,6 +50,11 @@ BEGIN
             DELETE FROM memory.suggestion g WHERE g.sub = v.sub AND g.created_at <= v.at;
             GET DIAGNOSTICS v_rows = ROW_COUNT;
             v_count := v_count + v_rows;
+        ELSIF v.object_ref LIKE 'contribution:%' THEN
+            DELETE FROM memory.observation o
+             WHERE o.sub = v.sub AND o.id = substr(v.object_ref, 14)::uuid;
+            GET DIAGNOSTICS v_rows = ROW_COUNT;
+            v_count := v_count + v_rows;
         ELSIF v.object_ref LIKE 'entry:%' THEN
             DELETE FROM memory.entry e
              WHERE e.sub = v.sub AND e.id = substr(v.object_ref, 7)::uuid;
@@ -57,8 +65,13 @@ BEGIN
              WHERE g.sub = v.sub AND g.id = substr(v.object_ref, 12)::uuid;
             GET DIAGNOSTICS v_rows = ROW_COUNT;
             v_count := v_count + v_rows;
-        ELSE
+        ELSIF v.object_ref <> 'contributions' THEN
             RAISE EXCEPTION 'unknown object of the erasure journal' USING ERRCODE = '22023';
+        END IF;
+        IF v.object_ref IN ('person', 'memory', 'contributions') THEN
+            DELETE FROM memory.observation o WHERE o.sub = v.sub AND o.created_at <= v.at;
+            GET DIAGNOSTICS v_rows = ROW_COUNT;
+            v_count := v_count + v_rows;
         END IF;
         -- The records of her earlier requests, which an erasure removes. That of her own
         -- erasure stays: without it, a repeated request would erase again.

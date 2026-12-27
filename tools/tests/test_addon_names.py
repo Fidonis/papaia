@@ -520,6 +520,31 @@ def test_the_stages_of_the_core_upgrade_are_confirmed_up_front(world, capsys):
     assert capsys.readouterr().out == f"ACCEPT\tacme={accepted}\n"
 
 
+def test_the_stages_refuse_a_new_checkout_with_a_faulty_widget_up_front(world, capsys):
+    """The add-on is upgraded in its stage, after the core has moved to the target release.
+    A widget that `addon upgrade` would refuse there is refused in stage 0, before anything
+    changes."""
+    _upgraded(world, capsys)
+    path = world["v2"] / "papaia-app.yaml"
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    manifest["exposes"][0]["widgets"] = [
+        {
+            "id": "latest",
+            "title": {"de": "Neueste Notizen", "en": "Latest notes"},
+            "operation": "write_note",
+            "input": {"text": "latest"},
+            "content_type": "list",
+            "visible_for_roles": ["acme-user"],
+        }
+    ]
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    capsys.readouterr()
+
+    stage = _args(world, addon_path=[f"acme={world['v2']}"])
+    assert cli_addon.cmd_addon_names_stage(stage) == 2
+    assert "ERROR: addon 'acme': exposes/0/widgets/0/operation" in capsys.readouterr().err
+
+
 def test_the_stages_are_judged_by_the_register_of_the_target_release(world, capsys):
     """A name the target release lists for a module is no name of its own, although the
     installed release does not know it."""
@@ -954,6 +979,7 @@ def test_a_restore_does_not_start_a_changed_add_on(tmp_path):
         f'_addon_path() {{ echo "{tmp_path.as_posix()}"; }}\n'
         '_split_list() { printf "%s\\n" ${1//,/ }; }\n'
         "_post_restore_before_modules() { :; }\n"
+        "_addon_join_late_networks() { :; }\n"
         '_verify_addon_images() { echo "verify $3"; }\n'
         '_addon_compose_up() { echo "up $1"; }\n'
         'py_cli() { [ "$*" != "addon-names-check --name=acme" ]; }\n'
@@ -972,6 +998,7 @@ def test_a_restore_makes_the_key_folders_before_it_starts_an_add_on(tmp_path):
         f'_addon_path() {{ echo "{tmp_path.as_posix()}"; }}\n'
         '_split_list() { printf "%s\\n" ${1//,/ }; }\n'
         "_post_restore_before_modules() { :; }\n"
+        "_addon_join_late_networks() { :; }\n"
         '_verify_addon_images() { echo "verify $3"; }\n'
         '_addon_compose_up() { echo "up $1"; }\n'
         'py_cli() { echo "py_cli $*"; [ "$*" != "addon-account-folders --name=acme" ]; }\n'

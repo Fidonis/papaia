@@ -7,7 +7,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from lib import addon_core_env, cli, common, envtree, paperless_gate
+from lib import addon_core_env, cli, common, envtree, model_names, paperless_gate
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -80,6 +80,10 @@ class Installation:
         gate = paperless_gate.read_proxy_secret(self.config)
         if gate:
             found.add(gate)
+        # The key of the digests in platform/model-names.json, a file of its own too.
+        digests = self.config / model_names.KEY_FILE
+        if digests.is_file():
+            found.add(digests.read_text(encoding="ascii").strip())
         return sorted(found, key=len, reverse=True)
 
     def normalise(self, text: str) -> str:
