@@ -37,9 +37,14 @@ and, outside the core, add-ons of the current releases.
 4. An add-on that still holds LiteLLM's master key is accepted at agentgateway for embedding
    and rerank models only, only while an active add-on's settings hold the value, only from
    inside the installation, and until add-ons have keys of their own. `doctor` names them.
-5. LiteLLM stays an optional module: it can be switched off, and its database purged. Its
+5. The public address of the models is the listener of the administration UI, under `/v1`,
+   while agentgateway serves. The reverse proxy and direct port access reach it as they are.
+   A key that is not judged by class is refused there: the gateway marks each request with the
+   listener it came in on, replacing what a client sends, and `model-guard` takes such a key
+   from the inner listener alone.
+6. LiteLLM stays an optional module: it can be switched off, and its database purged. Its
    Admin UI takes administrators only.
-6. A distributed installation keeps LiteLLM; agentgateway is refused there.
+7. A distributed installation keeps LiteLLM; agentgateway is refused there.
 
 ## Consequences
 
@@ -54,6 +59,9 @@ and, outside the core, add-ons of the current releases.
   included while it is off.
 
 ## Alternatives considered
+
+- **A location for `/v1` in the bundled reverse proxy.** It would leave installations behind
+  an external proxy or with direct port access without a public address.
 
 - **Switch every installation on upgrade.** Refused: it would drop models, keys and budgets
   an operator made in LiteLLM's Admin UI.

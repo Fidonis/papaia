@@ -20,7 +20,9 @@ based on merged pull requests; this file mirrors the published releases.
   switches back, and LiteLLM can be switched off and its database purged. The chat, the
   reranker and the knowledge map call agentgateway with keys of their own; an add-on that
   still holds LiteLLM's master key reaches embedding and rerank models there, from inside the
-  installation only. A distributed installation stays on LiteLLM
+  installation only. The public address of the models is `agentgateway.<domain>/v1` (port 8201
+  with direct port access), with a key per caller; the keys of the core's own consumers are
+  refused there. A distributed installation stays on LiteLLM
   (`docs/model-gateway.md`, "Which gateway serves the consumers",
   [#1009](https://github.com/Fidonis/papaia/issues/1009)).
 - **The model gateway answers to `model-gateway`** (add-on contract generation 32). The
@@ -57,7 +59,9 @@ based on merged pull requests; this file mirrors the published releases.
 - **This installation keeps LiteLLM unless the switch is chosen.** A script that runs a
   first `setup` and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read
   what agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's
-  database moves, and there are no budgets and no image generation. agentgateway takes six
+  database moves, and there are no budgets and no image generation. A tool or workflow that
+  calls `litellm.<domain>` with the master key moves to `agentgateway.<domain>/v1` with a key
+  of `keys.yaml` before LiteLLM is switched off. agentgateway takes six
   blocks of `PAPAIA_SUBNET_POOL` more than LiteLLM, so a new installation does not fit a pool
   of 16 blocks.
 - **LiteLLM's Admin UI takes administrators only.** A person without the role

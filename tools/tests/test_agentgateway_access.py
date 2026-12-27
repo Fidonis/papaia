@@ -25,6 +25,7 @@ from lib import (
     config_owner,
     direct_ports,
     ingress,
+    model_file,
 )
 
 SRC = REPO / "src"
@@ -288,10 +289,9 @@ def test_the_upkeep_runs_as_the_owner_of_the_configuration(installation):
         "user": f"{owner.st_uid}:{owner.st_gid}"}
 
 
-@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs Linux")
-def test_what_a_run_as_root_renders_goes_back_to_the_owner(installation, monkeypatch):
+def _as_root(monkeypatch) -> set[str]:
     """A test does not run as root: the account of the run and the owner are faked for
-    lib/config_owner.py alone."""
+    lib/config_owner.py alone. Returns the names of what is handed back."""
     handed: set[str] = set()
 
     def chown(path, uid, gid, *, dir_fd=None, follow_symlinks=True):
@@ -306,6 +306,12 @@ def test_what_a_run_as_root_renders_goes_back_to_the_owner(installation, monkeyp
     monkeypatch.setattr(config_owner, "os", as_root)
     monkeypatch.setattr(config_owner, "_ROOT_UID", os.getuid())
     monkeypatch.setattr(config_owner, "owner_of", lambda st: (4242, 4242))
+    return handed
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs Linux")
+def test_what_a_run_as_root_renders_goes_back_to_the_owner(installation, monkeypatch):
+    handed = _as_root(monkeypatch)
 
     agentgateway_access.write_keys(installation.config, KEY_SET)
     agentgateway.render(installation.config, installation.repo)
@@ -313,6 +319,29 @@ def test_what_a_run_as_root_renders_goes_back_to_the_owner(installation, monkeyp
     assert {"db-password", "server-db-password", "replay-db-password", "secrets", "config",
             "config.yaml", "ui-keys.json", "model-keys.json",
             agentgateway.OVERRIDE.name} <= handed, sorted(handed)
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs Linux")
+@pytest.mark.parametrize("hand_back_fails", [False, True])
+def test_what_a_failed_run_as_root_made_goes_back_too(installation, monkeypatch,
+                                                      hand_back_fails):
+    """The key file of the operator is read after the secrets are written."""
+    handed = _as_root(monkeypatch)
+    (installation.config / agentgateway.DB_PASSWORD_FILE).unlink()
+    target = installation.config / model_file.KEYS_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("keys: [\n", encoding="utf-8")
+    if hand_back_fails:
+        def refuse(*args, **kwargs):
+            raise OSError("not permitted")
+
+        monkeypatch.setattr(config_owner, "give_back", refuse)
+
+    # The failure of the run is the one reported, also when the hand-back fails too.
+    with pytest.raises(agentgateway.AgentGatewayError, match="keys.yaml"):
+        agentgateway.render(installation.config, installation.repo)
+
+    assert hand_back_fails or "db-password" in handed, sorted(handed)
 
 
 def _upkeep(tmp_path: Path, passwords: dict[str, str], setup_exit: int = 0):

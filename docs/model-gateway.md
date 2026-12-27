@@ -34,6 +34,25 @@ chat, embeddings, reranking and the speech routes only, so no image generation. 
 would not be by agentgateway; `upgrade` does not check before its switch, `papaia-ctl doctor`
 names such a model afterwards.
 
+### The public address
+
+While agentgateway serves, the address of its [administration UI](#administration-ui) takes
+model calls too, under `/v1`:
+
+| Installation | Base address |
+|---|---|
+| behind the edge or an external proxy | `https://agentgateway.<domain>/v1` (`AGENTGATEWAY_PUBLIC_URL` + `/v1`) |
+| direct port access | `PAPAIA_HOST` with `AGENTGATEWAY_EXT_PORT` (8201), then `/v1` |
+
+Every call needs a key: one of [`keys.yaml`](#models-and-keys-of-your-own) for a tool of your
+own, or the key of a module. The keys of the core's own consumers and LiteLLM's master key
+are for callers inside the installation and are refused there (403 `route_refused`). `/`,
+`/ui` and `/api` stay the UI behind its sign-in; a call of any other path is a model call and
+answers only the routes of a module key. The address takes model calls also while the UI is
+off, as with an external identity provider. A tool that calls `https://litellm.<domain>/v1`
+moves to this address, with a key of its own, before LiteLLM is switched off. On LiteLLM the
+address of agentgateway takes no model call.
+
 ### A provider outside the installation
 
 agentgateway takes a provider that offers the common chat-completions API
@@ -69,7 +88,7 @@ The consumers of the core get keys of their own on agentgateway. Add-ons keep wo
   writes that address into its settings keeps using it until the add-on is updated.
 - An add-on of the current releases still holds LiteLLM's **master key** in its settings.
   agentgateway accepts that value for **embeddings and reranking only**, only from inside
-  the installation (never on a public address), and only while an active add-on's
+  the installation (never on [the public address](#the-public-address)), and only while an active add-on's
   `$PAPAIA_CONFIG_DIR/addons/<name>/.env` holds it. This is a transition until add-ons have
   keys of their own; `papaia-ctl doctor` names the add-ons concerned.
 - A tool or workflow that calls a model with the master key for anything else, such as a
@@ -966,14 +985,14 @@ starts without the image check.
 
 | Service | What it does | Networks |
 |---|---|---|
-| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15002 administration UI, 15022 metrics), `papaia-model-db-net` and the three internal ones below |
+| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15002 administration UI and [the public address](#the-public-address), 15022 metrics), `papaia-model-db-net` and the three internal ones below |
 | `agentgateway-db` | PostgreSQL with the request log ([usage and personal data](#usage-and-personal-data)) | `papaia-model-db-net`, `papaia-replay-usage-net` (with `papaia-replay`) |
 | `agentgateway-db-maintenance` | keeps the roles of the database, deletes rows older than the retention | `papaia-model-db-net` |
 | `model-guard` | the platform halt and the class guard | `papaia-model-guard-net` (with the gateway alone), `papaia-audit-ingest-net` |
 | `model-gateway-prometheus` | collects the metrics | `papaia-model-metrics-net` (with the gateway alone) |
 | `papaia-memory-gateway` | the memory of a person, with the profile `memory` ([memory.md](memory.md#behind-agentgateway)) | `papaia-memory-gateway-net` (with the gateway), `papaia-memory-processor-net` (with `papaia-memory`) |
 
-Behind the edge no service publishes a host port; with direct port access the [administration UI](#administration-ui) alone has one. No add-on may attach one of these services.
+Behind the edge no service publishes a host port; with direct port access the port of the [administration UI](#administration-ui) alone is published, which is also [the public address](#the-public-address) of the models. No add-on may attach one of these services.
 
 The gateway signs in to its database with a role that `agentgateway-db-maintenance` sets up, so
 `start` waits for that service before the gateway. It does not depend on it beyond that: once
@@ -996,7 +1015,8 @@ next `papaia-ctl start`.
 `render` also makes keys for the consumers that used the master key: two for the chat, one
 for conversations and one for speech, one for the chat's file search, one for the reranker
 and one for the knowledge map (`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/`), each with
-only the models it is for. They are not judged by class, as the master key is not. The
+only the models it is for. They are not judged by class, as the master key is not, and are
+for callers inside the installation: [the public address](#the-public-address) refuses them. The
 services get them while agentgateway serves; on LiteLLM nothing changes for them.
 
 agentgateway serves the models LiteLLM's configuration holds, the
@@ -1088,7 +1108,8 @@ analytics request reads the request log below.
 
 Port 15002 serves the administration UI of agentgateway: its configuration, the request log
 and its analytics. It is read-only: the configuration is the one `render` writes, and neither
-the UI nor its API changes anything.
+the UI nor its API changes anything. While agentgateway serves the consumers, the same port
+takes model calls with a key ([the public address](#the-public-address)).
 
 | | |
 |---|---|

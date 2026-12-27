@@ -11,17 +11,21 @@ from types import SimpleNamespace
 
 import pytest
 from install_helpers import Installation, run_cli
-from test_agentgateway import _config, _override, _set, installation  # noqa: F401
+from test_agentgateway import _config, _override, _profiles, _set, installation  # noqa: F401
+from test_agentgateway_access import KEY_SET
 
 from lib import (
     addon_master_key,
     agentgateway,
+    agentgateway_access,
     cli,
     common,
     deployment,
+    direct_ports,
     doctor,
     envtree,
     gateway_address,
+    ingress,
     model_gateway,
     model_usage,
     person,
@@ -240,6 +244,40 @@ def test_the_consumers_get_keys_of_their_own_where_agentgateway_serves(tmp_path)
     assert {f"sha256:{model_gateway.key_id(value)}"
             for value in held - {chat["LITELLM_SPEECH_API_KEY"]}} <= listed
     assert f"sha256:{model_gateway.key_id(master)}" not in listed
+
+
+def test_the_public_address_takes_model_calls_only_where_agentgateway_serves(tmp_path):
+    inst = _new(tmp_path, *MODELS, "--enable-rag=true")
+    _serve_models(inst)
+    run_cli(inst.repo, inst.config, "render")
+
+    config = _config(inst)
+    gateways = config["gateways"]
+    inside = gateways["models"]["transformations"]["request"]["set"]
+    public = gateways["ui"]["transformations"]["request"]["set"]
+    assert config["llm"]["gateways"] == ["models", "ui"]
+    assert inside["x-papaia-entry"] == "'internal'" and public["x-papaia-entry"] == "'public'"
+    assert public[":path"] == inside[":path"]
+    assert "x-papaia-entry" in config["llm"]["policies"]["extAuthz"]["includeRequestHeaders"]
+    assert "x-papaia-entry" not in agentgateway.FORWARDED_HEADERS
+    # The proxy host and the direct port reach that listener.
+    port = gateways["ui"]["port"]
+    assert [spec[5] for spec in ingress.CORE_PROXY_HOSTS if spec[3] == "agentgateway"] == [port]
+    assert [p.target for p in direct_ports.CORE_DIRECT_PORTS
+            if p.service == "agentgateway"] == [port]
+
+    # With its signing keys the UI shares the listener.
+    agentgateway_access.write_keys(inst.config, KEY_SET)
+    agentgateway.render(inst.config, inst.repo)
+    config = _config(inst)
+    assert config["ui"]["gateways"] == ["ui"] and config["llm"]["gateways"] == ["models", "ui"]
+
+    inst.setup("--model-gateway=litellm", "--enable-litellm=true")
+    _profiles(inst.config, "agentgateway")
+    run_cli(inst.repo, inst.config, "render")
+    config = _config(inst)
+    assert config["llm"]["gateways"] == ["models"]
+    assert "transformations" not in config["gateways"]["ui"]
 
 
 def _addon_holding(inst: Installation, name: str, key: str) -> None:

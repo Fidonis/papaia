@@ -452,7 +452,10 @@ rows:
     to: agentgateway
     ports: [15002]
     protocol: tcp
-    purpose: the read-only administration UI of agentgateway, behind the sign-in of the realm
+    purpose: >-
+      the read-only administration UI of agentgateway, behind the sign-in of the realm, and,
+      while agentgateway serves the consumers, model calls under /v1 with a key
+      (docs/model-gateway.md, "The public address")
     when: profile agentgateway
     required: false
 

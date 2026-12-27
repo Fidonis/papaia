@@ -49,7 +49,7 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-32 | intern | `agentgateway` | `papaia-model-db-net` | `agentgateway-db` | 5432/tcp | Anfrageprotokoll, nur Metadaten | Profil `agentgateway` | wahlweise | – |
 | K-33 | intern | `agentgateway-db-maintenance` | `papaia-model-db-net` | `agentgateway-db` | 5432/tcp | Rollen der Datenbank und Aufbewahrungsfrist des Anfrageprotokolls | Profil `agentgateway` | wahlweise | – |
 | K-34 | intern | `papaia-replay` | `papaia-replay-usage-net` | `agentgateway-db` | 5432/tcp | nach einer Wiederherstellung die Löschungen von Personen im Anfrageprotokoll | Profile `agentgateway` und `lifecycle` | wahlweise | – |
-| K-35 | intern | Rand | `papaia-net` | `agentgateway` | 15002/tcp | die nur lesende Verwaltungsoberfläche von agentgateway, hinter der Anmeldung des Realms | Profil `agentgateway` | wahlweise | – |
+| K-35 | intern | Rand | `papaia-net` | `agentgateway` | 15002/tcp | die nur lesende Verwaltungsoberfläche von agentgateway, hinter der Anmeldung des Realms, und, solange agentgateway die Module bedient, Modellaufrufe unter `/v1` mit einem Schlüssel | Profil `agentgateway` | wahlweise | – |
 | K-36 | intern | `agentgateway` | `papaia-net` | `keycloak` | 8443/tcp | Token-Austausch bei der Anmeldung an der Verwaltungsoberfläche (TLS) | Profil `agentgateway` | wahlweise | – |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,

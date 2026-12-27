@@ -22,6 +22,8 @@
 #                            only after the check, so any but `identity` is refused
 #   x-papaia-data-class      as the client sent it
 #   x-papaia-correlation-id  as the client sent it
+#   x-papaia-entry           `internal` or `public`, the listener the request came in on,
+#                            set by the gateway itself
 #
 # The key file (format papaia.model-keys/1, read again when its file identity changes)
 # holds per key id what the metadata of a LiteLLM key holds today:
@@ -43,7 +45,9 @@
 # as the highest one and the header may lower it. The gateway has to hold each judged key to
 # its models with `allowedModels`; a key without that list is not limited by the gateway.
 #
-# `judged: false` is a key that is not judged by class, as the master key today. Every
+# `judged: false` is a key that is not judged by class, as the master key today. It is for
+# the callers inside the installation: it passes only with `x-papaia-entry: internal`, and
+# so not on the public address (403 route_refused). Every
 # request is checked in this order: the halt (503 platform_halt), the key (503
 # key_file_unavailable, 403 unknown_key), the route (403 route_refused), then, for a
 # judged key, the class guard, which reads the body's field names and the query. A body
@@ -121,6 +125,8 @@ PORT = 8000
 # another network does not reach it. Every address when unset.
 BIND_ENV = "MODEL_GUARD_BIND"
 KEY_ID_HEADER = "x-papaia-key-id"
+ENTRY_HEADER = "x-papaia-entry"
+INTERNAL_ENTRY = "internal"
 # The gateway sets it on every check: `false` for a whole body, `true` for only its start.
 PARTIAL_HEADER = "x-envoy-auth-partial-body"
 # Has to be at least the gateway's own limit for the body it sends along.
@@ -438,6 +444,10 @@ class Guard:
             if key is None:
                 self._refuse(403, "unknown_key", _Key(None, key_id, {}), headers)
             if (method, path) not in key.routes:
+                self._refuse(403, "route_refused", key, headers)
+            # Anything but the one value of the internal listener counts as public: a
+            # missing header and a repeated one too.
+            if not key.judged and headers.get(ENTRY_HEADER) != INTERNAL_ENTRY:
                 self._refuse(403, "route_refused", key, headers)
             if (method, path) in LISTING_ROUTES and not body:
                 return None

@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from lib import addon_master_key, halt, model_gateway, model_routes
+from lib import addon_master_key, agentgateway_access, halt, model_gateway, model_routes
 
 REPO = Path(__file__).resolve().parents[2]
 GUARD = REPO / "src" / "ai" / "model-guard" / "guard.py"
@@ -131,9 +131,10 @@ class Gateway:
 
     def ask(self, method="POST", path="/v1/chat/completions", body: object = ...,
             key: str | None = FLOW, headers: dict | None = None,
-            repeated: tuple = (), model="papaia-chat"):
+            repeated: tuple = (), model="papaia-chat", entry: str | None = "internal"):
         """(status, headers, document). `body` is a dict sent as JSON, bytes sent as they
-        are, or None; without one a chat request for `model`."""
+        are, or None; without one a chat request for `model`. `entry` is the listener the
+        gateway names, None to name none."""
         if body is ...:
             body = {"model": model,
                     "messages": [{"role": "user", "content": f"private note {MARKER}"}]}
@@ -144,6 +145,8 @@ class Gateway:
             sent = []
         if key is not None:
             sent.append(("x-papaia-key-id", key))
+        if entry is not None:
+            sent.append(("x-papaia-entry", entry))
         # As the gateway sends it with a whole body.
         sent.append(("x-envoy-auth-partial-body", "false"))
         sent += list((headers or {}).items()) + list(repeated)
@@ -394,6 +397,34 @@ def test_the_key_addons_share_reaches_embeddings_and_reranking_only(gw):
     for path in ("/v1/chat/completions", "/v1/audio/speech", "/v1/audio/transcriptions"):
         status, _, document = gw.ask(path=path, key=shared)
         assert (status, document["error"]["code"]) == (403, "route_refused")
+
+
+@pytest.mark.parametrize("entry", [None, "public", "Internal", "internal, public"])
+def test_a_key_that_is_not_judged_is_for_callers_inside(gw, entry):
+    shared = _key_id("shared")
+    gw.write_keys(KEYS | {shared: {"module": addon_master_key.LABEL, "judged": False,
+                                   "need_classes": {}}})
+    for key, path in ((CHAT, "/v1/chat/completions"), (shared, "/v1/embeddings")):
+        status, _, document = gw.ask(path=path, key=key, entry=entry, model="local-model")
+        assert (status, document["error"]["code"]) == (403, "route_refused"), path
+    # The control: the same requests on the listener inside.
+    assert gw.ask(path="/v1/embeddings", key=shared, model="local-model")[0] == 200
+    assert gw.ask(key=CHAT)[0] == 200
+
+
+def test_an_entry_named_twice_counts_as_public(gw):
+    status, _, document = gw.ask(key=CHAT, repeated=(("x-papaia-entry", "internal"),))
+    assert (status, document["error"]["code"]) == (403, "route_refused")
+
+
+def test_a_judged_key_passes_on_the_public_listener(gw):
+    gw.passes(entry="public")
+
+
+def test_the_gateway_names_the_entry_as_the_guard_reads_it(gw):
+    assert gw.module.ENTRY_HEADER == agentgateway_access.ENTRY_HEADER
+    assert gw.module.INTERNAL_ENTRY == agentgateway_access.INTERNAL
+    assert agentgateway_access.PUBLIC != gw.module.INTERNAL_ENTRY
 
 
 # ── the classes ────────────────────────────────────────────────────────────

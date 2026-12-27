@@ -4,8 +4,10 @@ engine.
 
 Needs Docker; skipped without it. It proves that the consumers reach agentgateway under both
 names of the gateway with the key `render` makes for the chat, that LiteLLM's master key
-opens embeddings and nothing else while an add-on holds it, and that `doctor`'s questions
-are answered from beside the gateway.
+opens embeddings and nothing else while an add-on holds it, that `doctor`'s questions are
+answered from beside the gateway, and that the public address takes a key of the operator's
+and neither the master key nor the chat's, with the administration UI behind its sign-in on
+the same port.
 """
 
 from __future__ import annotations
@@ -21,9 +23,10 @@ import live_names
 import pytest
 import yaml
 from install_helpers import Installation, run_cli
+from test_agentgateway_access import KEY_SET
 from test_gateway_default import FLAGS, MODELS, _addon_holding, _serve_models
 
-from lib import agentgateway, common, doctor, model_gateway
+from lib import agentgateway, agentgateway_access, common, doctor, model_file, model_gateway
 
 pytestmark = pytest.mark.skipif(
     shutil.which("docker") is None
@@ -68,16 +71,23 @@ http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
 '''
 
 # One request from a container on papaia-net; the key and the body come on standard input.
+# A request without a body is a GET, and no redirect is followed.
 _ASK = r'''
 import json, sys, urllib.error, urllib.request
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a): return None
 q = json.load(sys.stdin)
-request = urllib.request.Request(q["url"], data=q["body"].encode(), headers={
-    "Authorization": "Bearer " + q["key"], "Content-Type": q["type"]})
+headers = dict(q["headers"])
+if q["key"]:
+    headers["Authorization"] = "Bearer " + q["key"]
+data = None if q["body"] is None else q["body"].encode()
+request = urllib.request.Request(q["url"], data=data, headers=headers)
 try:
-    with urllib.request.urlopen(request, timeout=30) as answer:
-        print(answer.status, answer.read().decode())
+    answer = urllib.request.build_opener(Stay).open(request, timeout=30)
 except urllib.error.HTTPError as err:
-    print(err.code, err.read().decode())
+    answer = err
+print(json.dumps({"status": answer.status, "body": answer.read().decode(errors="replace"),
+                  "headers": {k.lower(): v for k, v in answer.headers.items()}}))
 '''
 
 
@@ -158,14 +168,23 @@ class Stack:
     def container(self, service: str) -> str:
         return f"{PROJECT}-{service}-1"
 
+    def request(self, url: str, key: str | None, body: str | None,
+                headers: dict[str, str]) -> dict:
+        question = {"url": url, "key": key, "body": body, "headers": headers}
+        return json.loads(_docker("exec", "-i", self.container("localai"), "python", "-I",
+                                  "-c", _ASK, stdin=json.dumps(question)))
+
     def ask(self, name: str, path: str, key: str, body: str,
             content_type: str = "application/json") -> tuple[int, str]:
-        question = {"url": f"http://{name}:4000{path}", "key": key, "body": body,
-                    "type": content_type}
-        said = _docker("exec", "-i", self.container("localai"), "python", "-I", "-c", _ASK,
-                       stdin=json.dumps(question))
-        status, _, text = said.partition(" ")
-        return int(status), text
+        said = self.request(f"http://{name}:4000{path}", key, body,
+                            {"Content-Type": content_type})
+        return said["status"], said["body"]
+
+    def outside(self, path: str, key: str | None, body: str | None = None,
+                **headers: str) -> dict:
+        """A request on the port the reverse proxy and direct port access reach."""
+        return self.request(f"http://agentgateway:15002{path}", key, body,
+                            {"Content-Type": "application/json"} | headers)
 
     def probe(self) -> dict:
         """The question of `doctor model_gateway` and `model_ready`, asked as it asks."""
@@ -191,6 +210,12 @@ def stack(tmp_path_factory) -> Stack:
     common.write_env_file(inst.config / ".env", NAMES)
     common.write_env_file(inst.repo / "src" / ".env", NAMES)
     _serve_models(inst)
+    own = inst.config / model_file.KEYS_FILE
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text("keys:\n  - name: tool\n    models: [team-embedding]\n    class: public\n",
+                   encoding="utf-8")
+    # The signing keys of a realm, so that the UI is on: no Keycloak is asked here.
+    agentgateway_access.write_keys(inst.config, KEY_SET)
     run_cli(inst.repo, inst.config, "render")
     # An add-on that holds the master key, registered after the render: it has settings only.
     _addon_holding(inst, "store", model_gateway.master_key(inst.config))
@@ -251,6 +276,40 @@ def test_doctor_is_answered_by_the_default_model(stack):
     said = stack.probe()
 
     assert (said["ready"], said["model"]) == (200, 200), said
+
+
+def test_the_public_address_takes_the_key_of_a_tool(stack):
+    tool = (stack.inst.config / agentgateway.OWN_KEYS_DIR / "tool").read_text("utf-8").strip()
+
+    said = stack.outside("/v1/embeddings", tool, _embed())
+
+    assert said["status"] == 200, said
+    # For the proxy in front: a streamed answer is passed on as it arrives.
+    assert said["headers"]["x-accel-buffering"] == "no", said["headers"]
+    listed = stack.outside("/v1/models", tool)
+    assert listed["status"] == 200, listed
+    assert [m["id"] for m in json.loads(listed["body"])["data"]] == ["team-embedding"]
+    assert stack.outside("/v1/embeddings", None, _embed())["status"] == 401
+
+
+def test_the_public_address_refuses_the_keys_for_callers_inside(stack):
+    """Also with the mark of the listener inside, which the gateway replaces."""
+    master = model_gateway.master_key(stack.inst.config)
+    for key in (master, _key(stack)):
+        for headers in ({}, {"x-papaia-entry": "internal"}):
+            said = stack.outside("/v1/embeddings", key, _embed(), **headers)
+            assert said["status"] == 403 and "route_refused" in said["body"], said
+    # The control: the same key and request inside.
+    assert stack.ask("litellm", "/v1/embeddings", master, _embed())[0] == 200
+
+
+def test_the_ui_stays_behind_the_sign_in_on_the_public_port(stack):
+    tool = (stack.inst.config / agentgateway.OWN_KEYS_DIR / "tool").read_text("utf-8").strip()
+    for path in ("/", "/ui", "/api/config", "/api/logs/search"):
+        for key in (None, tool):
+            said = stack.outside(path, key)
+            assert said["status"] == 302, (path, said["status"])
+            assert said["headers"]["location"].startswith("/ui/login"), said["headers"]
 
 
 def test_the_shared_key_is_refused_once_no_addon_holds_it(stack):

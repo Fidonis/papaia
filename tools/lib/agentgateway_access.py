@@ -3,6 +3,8 @@
   * its administration UI (port 15002), behind the sign-in of the realm and for the role
     `agentgateway-admin` alone. It changes nothing: the store of the gateway is read-only
     (here) and so is the UI (UI_READ_ONLY, src/ai/agentgateway/docker-compose.yml);
+  * while agentgateway is the model gateway, the public address of the models: `/v1/*` on the
+    same port, which the reverse proxy and direct port access reach (`serve_public`);
   * its own login to the request log, a role of the database that is not the superuser
     (db/setup.sql).
 
@@ -34,6 +36,11 @@ MOUNT = "/etc/agentgateway"
 # The folder of CA_FILE as the gateway sees it, one of SSL_CERT_DIR.
 CA_FOLDER = f"{MOUNT}/{CA_FILE.parent.name}"
 UI_PORT = 15002
+# Which listener a request came in on, for model-guard: the gateway sets it on each, which
+# replaces what a client sends under the name.
+ENTRY_HEADER = "x-papaia-entry"
+INTERNAL = "internal"
+PUBLIC = "public"
 CLIENT_ID = "agentgateway"
 ADMIN_ROLE = "agentgateway-admin"
 URL_KEY = "AGENTGATEWAY_PUBLIC_URL"
@@ -55,6 +62,20 @@ def apply(config_dir: Path, document: dict, variables: dict[str, str]) -> None:
     if off_reason(config_dir) is None:
         document["gateways"]["ui"] = {"port": UI_PORT}
         document["ui"] = _ui(common.parse_env_file(config_dir / ".env"))
+
+
+def serve_public(document: dict) -> None:
+    """Take model calls on the port of the UI too, each with a module key: the UI keeps `/`,
+    `/ui` and `/api`, every other path there is a model call. The keys that are not judged by
+    class are refused on it (model-guard)."""
+    models = document["gateways"]["models"]["transformations"]["request"]["set"]
+    front = document["gateways"].setdefault("ui", {"port": UI_PORT})
+    front["transformations"] = {
+        "request": {"set": {**models, ENTRY_HEADER: f"'{PUBLIC}'"}},
+        # The proxy in front passes a streamed answer on as it arrives.
+        "response": {"set": {"x-accel-buffering": "'no'"}},
+    }
+    document["llm"]["gateways"] = ["models", "ui"]
 
 
 def upkeep_user(config_dir: Path) -> str:
