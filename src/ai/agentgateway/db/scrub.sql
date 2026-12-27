@@ -8,7 +8,8 @@
 -- before it is stored:
 --   error            the reason code of the gateway ('InvalidRequest', ...), or 'error'
 --   user_agent_name  nothing: the header is the client's
---   attributes_json  the keys listed here and the token counts, nothing else
+--   attributes_json  the keys listed here and the token counts, nothing else, and of
+--                    http.method only a method of HTTP
 -- A person stands in it as `agentgateway_user`, a pseudonym (model-guard).
 --
 -- The role papaia-replay signs in with (maintain.sql makes it) gets its rights with them.
@@ -40,6 +41,11 @@ BEGIN
                             THEN NEW.attributes_json ELSE '{}'::jsonb END) AS e
       WHERE e.key = ANY (kept) OR e.key LIKE 'gen\_ai.usage.%'),
     '{}'::jsonb);
+  -- The method is whatever the client wrote: only a method of HTTP stays.
+  IF NEW.attributes_json->>'http.method' NOT IN
+     ('GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE') THEN
+    NEW.attributes_json := NEW.attributes_json - 'http.method';
+  END IF;
   RETURN NEW;
 END
 $scrub$;
