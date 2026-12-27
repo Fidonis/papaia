@@ -30,6 +30,7 @@ from lib import (
     model_usage,
     replay_access,
     status,
+    subnet_pool,
 )
 
 SRC = REPO / "src"
@@ -733,6 +734,8 @@ def test_a_declared_host_is_reached_through_the_exit(installation):
     [net] = override["networks"]
     assert net.endswith("-agentgateway-egress") and override["networks"][net]["internal"]
     assert gateway["networks"] == {net: {}}
+    # A pool of the operator places it like the other exits.
+    assert net in subnet_pool.core_keys(installation.config, installation.repo)
     assert override["services"]["papaia-egress"]["networks"][net] == {
         "aliases": ["egress-agentgateway"]}
     assert gateway["environment"]["SSL_CERT_DIR"] == "/certs/trust"

@@ -83,7 +83,7 @@ tools/papaia-ctl start
   Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu klein, lehnen `setup` und `start`
   ab und nennen beide Einstellungen; `doctor network` warnt, sobald kein Block mehr frei ist.
 - Die Netze des Kerns erhalten die ersten Blöcke in fester Reihenfolge, `papaia-net` den
-  ersten; ihre Adressen hängen nur vom Pool ab. Alle übrigen Netze (Ausgänge von LiteLLM,
+  ersten; ihre Adressen hängen nur vom Pool ab. Alle übrigen Netze (Ausgänge von LiteLLM und agentgateway,
   `papaia-audit` und `papaia-lifecycle`, Netze der aktiven Module ohne eigenen Bereich)
   erhalten einmal den nächsten freien Block und behalten ihn. Der Block eines Ausgangs wird
   frei, wenn er abgeschaltet wird, die Blöcke eines Moduls, wenn es aus `deployment.yaml`
