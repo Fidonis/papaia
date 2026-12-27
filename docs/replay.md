@@ -89,6 +89,13 @@ minimal client of the database's protocol.
 `key_revoke` deletes nothing here: agentgateway reads its keys from the rendered files,
 and a revoked key is not in them.
 
+`restore` puts the request log back only when the checkout's `papaia-replay` can apply the
+erasure journal to it, which the checkout states by passing `--usage-db` to the service.
+Without that option a restore point that holds the request log is refused, whatever the
+journals record, so that erased rows cannot come back unnoticed; `--only` with the other
+databases still works. The option is added together with an image that knows it; an older
+image refuses it and does not start.
+
 ## Its logins
 
 `render` (every `setup` and `start`) keeps `$PAPAIA_CONFIG_DIR/security/replay/` (mode

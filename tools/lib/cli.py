@@ -3369,12 +3369,13 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         if args.check_release or args.host_loss:
             warnings.extend(_check_release(entry, release, args))
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
+        restored = (selection.artifacts if selection is not None
+                    else backup.manifest_artifacts(manifest))
         # Before the confirmation and before anything is touched.
+        host_restore.check_request_log_can_be_erased(
+            config_dir, Path(args.repo_root), restored, whole=not args.only)
         warnings.extend(host_restore.check_erased_stay_erased(
-            config_dir, backup_dir, manifest,
-            selection.artifacts if selection is not None
-            else backup.manifest_artifacts(manifest),
-            whole=not args.only,
+            config_dir, backup_dir, manifest, restored, whole=not args.only,
         ))
         if selection is not None and args.check_release:
             warnings.extend(backup.moved_dir_notes(

@@ -112,6 +112,16 @@ def test_the_service_has_three_networks_no_port_no_identity_key_and_is_hardened(
     assert "env_file" not in service
 
 
+def test_an_image_from_the_release_of_the_request_log_on_is_told_about_it():
+    """`restore` refuses the request log until the service gets `--usage-db`
+    (lib/host_restore.py). This keeps the re-pin of 1.16.0 from forgetting the option."""
+    service = _yaml("src/infra/replay/docker-compose.yml")["services"]["papaia-replay"]
+    tag = service["image"].split("@")[0].rsplit(":", 1)[1]
+    if tuple(int(part) for part in tag.split(".")) >= (1, 16, 0):
+        assert any(word.startswith("--usage-db") for word in service["command"]), (
+            "add --usage-db=agentgateway-db:5432 to the command of papaia-replay")
+
+
 def test_lifecycle_reaches_replay_but_no_database_of_chat_or_gateway():
     service = _yaml("src/infra/lifecycle/docker-compose.yml")["services"]["papaia-lifecycle"]
     assert service["networks"] == ["papaia-lifecycle-net", "papaia-replay-net"]

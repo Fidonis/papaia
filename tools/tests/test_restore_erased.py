@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 from lib import backup, host_restore
 from tests import test_host_loss_restore as host
@@ -70,8 +71,36 @@ def test_a_chat_restore_without_keycloaks_database_is_refused_after_an_erasure(
     assert not any(c.startswith(("docker ", "start ", "compose")) for c in calls), calls
 
 
+def _replay_with_request_log(stack: dict) -> None:
+    """The checkout's papaia-replay says it applies erasures to the request log."""
+    path = stack["repo"] / "src" / "infra" / "docker-compose.yml"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "\nvolumes:\n",
+        "\n  papaia-replay:\n    image: stub\n    profiles: [lifecycle]\n"
+        "    command: [serve, --usage-db=agentgateway-db:5432]\n"
+        "volumes:\n",
+    ), encoding="utf-8")
+
+
+@pytest.mark.parametrize("only", ["", f"--only=volume:{USAGE},volume:{DATABASE}"])
+def test_the_request_log_is_not_restored_while_replay_cannot_erase_in_it(
+        tmp_path, installation, only):
+    _keycloak_profile(installation)
+    usage = _store(installation, USAGE, "agentgateway", "agentgateway")
+    host._backup(tmp_path, installation)
+    usage.write_text("rows-of-now", encoding="utf-8")
+
+    done, calls = _restart_clean(tmp_path, installation, only)
+
+    assert done.returncode == 2, done.stderr + done.stdout
+    assert "cannot apply erasures to the request log" in done.stderr
+    assert usage.read_text(encoding="utf-8") == "rows-of-now"
+    assert not any(c.startswith(("docker ", "start ", "compose")) for c in calls), calls
+
+
 def test_the_request_log_is_not_written_when_the_chats_database_was_not(tmp_path, installation):
     _keycloak_profile(installation)
+    _replay_with_request_log(installation)
     _chat(installation)
     usage = _store(installation, USAGE, "agentgateway", "agentgateway")
     host._backup(tmp_path, installation)
@@ -301,6 +330,78 @@ def test_with_the_profile_off_nothing_applies_the_erasures_to_the_request_log(pl
     _usage_log(places, "librechat")
     with pytest.raises(host_restore.ErasedDataError, match="without the profile agentgateway"):
         _check(places, DATABASE, CHAT, USAGE, manifest=_manifest(DATABASE, CHAT, USAGE))
+
+
+def _checkout(places: dict, command: object) -> Path:
+    """A checkout whose papaia-replay runs `command`, in an included compose file."""
+    src = places["root"] / "checkout" / "src"
+    (src / "infra" / "replay").mkdir(parents=True, exist_ok=True)
+    (src / "docker-compose.yml").write_text(
+        "include:\n  - infra/replay/docker-compose.yml\n", encoding="utf-8")
+    service = {"image": "ghcr.io/fidonis/papaia-replay:1.15.0"}
+    if command is not None:
+        service["command"] = command
+    (src / "infra" / "replay" / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"papaia-replay": service}}), encoding="utf-8")
+    return src.parent
+
+
+def _check_log(places: dict, repo: Path, *volumes: str, whole: bool = False) -> None:
+    artifacts = [backup.Artifact("volume", "a.tar.gz", v, "core", "papaia") for v in volumes]
+    host_restore.check_request_log_can_be_erased(
+        places["config"], repo, artifacts, whole=whole)
+
+
+@pytest.mark.parametrize("command", [
+    ["python3", "replay.py", "serve", "--usage-db=agentgateway-db:5432"],
+    ["serve", "--usage-db", "agentgateway-db:5432"],
+    "python3 replay.py serve --usage-db=agentgateway-db:5432",
+])
+def test_a_replay_that_is_given_the_request_log_may_have_it_restored(places, command):
+    _usage_log(places, "agentgateway")
+    _check_log(places, _checkout(places, command), USAGE, whole=True)
+
+
+@pytest.mark.parametrize("command", [
+    None, ["python3", "replay.py", "serve", "--gateway-url=http://litellm:4000"], 7,
+])
+@pytest.mark.parametrize("whole", [True, False])
+def test_the_request_log_is_refused_while_replay_cannot_erase_in_it(places, command, whole):
+    """Also without any erasure after the point: none may be skipped unnoticed later."""
+    _usage_log(places, "agentgateway")
+    (places["own"] / "erasure-journal" / "model-gateway.jsonl").unlink()
+    with pytest.raises(host_restore.ErasedDataError, match="cannot apply erasures"):
+        _check_log(places, _checkout(places, command), DATABASE, USAGE, whole=whole)
+    _check_log(places, _checkout(places, command), DATABASE, CHAT, whole=whole)
+
+
+def test_a_checkout_that_cannot_be_read_counts_as_not_able(places):
+    repo = _checkout(places, ["--usage-db=x:1"])
+    (repo / "src" / "infra" / "replay" / "docker-compose.yml").write_text(
+        "services: [", encoding="utf-8")
+    assert not host_restore.replay_knows_request_log(repo)
+    assert not host_restore.replay_knows_request_log(places["root"] / "nothing")
+
+
+def test_without_settings_the_request_log_is_refused(places):
+    """After the loss of a host there is no `.env` that could say the profile is off."""
+    (places["config"] / ".env").unlink()
+    repo = _checkout(places, ["serve"])
+    for whole in (True, False):
+        with pytest.raises(host_restore.ErasedDataError):
+            _check_log(places, repo, USAGE, whole=whole)
+
+
+@pytest.mark.parametrize("profiles", ["keycloak,lifecycle", "keycloak,agentgateway"])
+def test_a_whole_restore_brings_the_points_profiles(places, profiles):
+    """With the profile off now, or nothing that applies a journal, a selection is left to
+    the other check; a whole restore is still refused."""
+    (places["config"] / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+    repo = _checkout(places, ["serve"])
+    _check_log(places, repo, USAGE)
+    if "lifecycle" in profiles:
+        with pytest.raises(host_restore.ErasedDataError):
+            _check_log(places, repo, USAGE, whole=True)
 
 
 def test_other_data_is_not_looked_at(places):

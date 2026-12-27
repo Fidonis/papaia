@@ -478,6 +478,14 @@ def _compose(overrides: dict) -> tuple[dict, dict]:
     return services, networks
 
 
+def test_the_upkeep_of_the_request_log_keeps_no_volume():
+    """The postgres image declares its data directory a volume; without this the upkeep,
+    which stores nothing, would get an anonymous one with every new container."""
+    doc = yaml.safe_load((SRC / "ai" / "agentgateway" / "docker-compose.yml").read_text("utf-8"))
+    service = doc["services"]["agentgateway-db-maintenance"]
+    assert service["tmpfs"] == ["/var/lib/postgresql/data"]
+
+
 def test_only_their_peers_share_a_network_with_the_guard_and_the_processor(installation):
     services, networks = _compose(_override(installation)["services"])
     members = {

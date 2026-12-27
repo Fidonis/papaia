@@ -28,10 +28,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+import yaml
+
 from . import (
     backup,
     backup_crypt,
     common,
+    compat,
     core_journal,
     deployment,
     envtree,
@@ -344,6 +347,56 @@ def point_start(manifest: dict) -> datetime:
             "be ruled out that it brings erased data back. Restore it with Keycloak's database."
         )
     return min(times)
+
+
+# papaia-replay applies the journal `model-gateway` to the request log of agentgateway only
+# if its image can. A checkout says that the pinned image can by passing this option to the
+# service: an image without support for the request log refuses the option and does not
+# start, so the option cannot outrun the image.
+_REPLAY_SERVICE = "papaia-replay"
+_REPLAY_USAGE_OPTION = "--usage-db"
+
+
+def replay_knows_request_log(repo_root: Path) -> bool:
+    """Whether this checkout runs a papaia-replay that applies erasures to the request log.
+    Whatever cannot be read counts as not."""
+    try:
+        for path in compat.compose_files(Path(repo_root) / "src" / "docker-compose.yml"):
+            services = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("services")
+            body = (services or {}).get(_REPLAY_SERVICE)
+            if not isinstance(body, dict):
+                continue
+            command = body.get("command") or []
+            words = command.split() if isinstance(command, str) else [str(w) for w in command]
+            return any(w == _REPLAY_USAGE_OPTION or w.startswith(f"{_REPLAY_USAGE_OPTION}=")
+                       for w in words)
+    except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError):
+        return False
+    return False
+
+
+def check_request_log_can_be_erased(
+    config_dir: Path, repo_root: Path, artifacts: list, *, whole: bool = False
+) -> None:
+    """Refuse to restore the request log of agentgateway while papaia-replay cannot apply
+    erasures to it: the erased rows would come back and nothing would say so. It does not
+    depend on what the journals hold. Without the profile `lifecycle` no journal is applied
+    at all, which check_erased_stay_erased answers; a whole restore brings the point's own
+    profiles, so the current ones do not count for it."""
+    if not any(a.kind == "volume" and a.source.endswith(f"_{model_usage.VOLUME}")
+               for a in artifacts):
+        return
+    if replay_knows_request_log(repo_root):
+        return
+    profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
+    if profiles and not whole and not {"lifecycle", model_usage.PROFILE} <= profiles:
+        return
+    raise ErasedDataError(
+        "Restore refused: the papaia-replay of this release cannot apply erasures to the "
+        "request log of agentgateway, so restoring the request log could bring erased data "
+        "back unnoticed. Use a release whose papaia-replay handles the request log, or name "
+        "the other databases to restore with --only."
+    )
 
 
 def check_erased_stay_erased(

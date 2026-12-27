@@ -131,6 +131,9 @@ services:
         source: ./db
         target: /opt/papaia-db
         read_only: true
+    # The image declares its data directory as a volume. Nothing is stored there.
+    tmpfs:
+      - /var/lib/postgresql/data
     depends_on:
       agentgateway-db:
         condition: service_healthy

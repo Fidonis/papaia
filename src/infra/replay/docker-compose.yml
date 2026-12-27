@@ -40,6 +40,8 @@ services:
     # tools/build-images.
     image: ghcr.io/fidonis/papaia-replay:1.15.0@sha256:8452fd3834ebe13ba2c847f5ffd18012ed7175eda6542d45dc9a022ccae03005
     restart: unless-stopped
+    # `--usage-db` is added here together with an image that handles the request log of
+    # agentgateway: `restore` reads it as that statement (docs/replay.md).
     command:
       - python3
       - -I
