@@ -4,7 +4,8 @@
 # by Fidonis GmbH · https://fidonis.de
 # ═══════════════════════════════════════════════════════════════════════════
 # Runs maintain.sql against agentgateway-db: the retention of the request log
-# (PAPAIA_MODEL_USAGE_RETENTION_DAYS, default 90) and the role of papaia-replay. Once an
+# (PAPAIA_MODEL_USAGE_RETENTION_DAYS, default 90), the erasures of persons again and the role
+# of papaia-replay. Once an
 # hour; every 15 seconds until agentgateway has made its table, or after a failed run.
 set -eu
 

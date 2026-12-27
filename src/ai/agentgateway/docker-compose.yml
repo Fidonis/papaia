@@ -131,6 +131,14 @@ services:
         source: ./db
         target: /opt/papaia-db
         read_only: true
+      # The ledger of erasures of persons. The folder, not the file: a replaced file is read
+      # again. `render` makes it.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/state/model-usage
+        target: /run/papaia-erased
+        read_only: true
+        bind:
+          create_host_path: false
     # The image declares its data directory as a volume. Nothing is stored there.
     tmpfs:
       - /var/lib/postgresql/data

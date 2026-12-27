@@ -335,6 +335,15 @@ def test_switching_the_profile_off_removes_what_the_services_read(installation):
     assert (installation.config / agentgateway.SESSION_KEY_FILE).read_text() == secret
 
 
+def test_every_render_makes_the_folder_of_the_erasure_ledger(tmp_path):
+    """The upkeep mounts it, and a restore that switches the profile on leaves state/ alone."""
+    inst = Installation(tmp_path, list(FLAGS))
+    inst.setup(*FLAGS)
+    assert "agentgateway" not in (inst.config / ".env").read_text(encoding="utf-8")
+    run_cli(inst.repo, inst.config, "render")
+    assert (inst.config / model_usage.LEDGER_DIR).is_dir()
+
+
 def test_without_litellm_nothing_is_written(installation):
     _profiles(installation.config, drop=("litellm",))
     with pytest.raises(agentgateway.AgentGatewayError, match="needs the profile litellm"):

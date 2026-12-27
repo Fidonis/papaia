@@ -231,8 +231,24 @@ _KNOWLEDGE_NOT_JOURNALED = (
 )
 _USAGE_OFF = (
     "the profile agentgateway is off and its request log may still hold rows of the person "
-    "under a pseudonym: they are neither exported nor erased (an erasure notes the "
-    "pseudonyms); turn the profile on and file a new request"
+    "under a pseudonym"
+)
+# (reason for export, reason for erase). An erasure notes the pseudonyms through the step of
+# the model gateway, which there is with the profile litellm alone.
+_USAGE_OFF_NOTED = (
+    f"{_USAGE_OFF}: they are not exported; turn the profile on and file a new request",
+    f"{_USAGE_OFF}: they are not erased now; the erasure notes the pseudonyms, and the rows "
+    "are deleted once the profile is on again",
+)
+_USAGE_OFF_UNNOTED = (
+    f"{_USAGE_OFF}: with the profile litellm off as well they are neither exported nor "
+    "erased, and nothing is noted; turn both profiles on and file a new request",
+) * 2
+_USAGE_NO_CHAT_IDS = (
+    "the profile librechat is off, so the chat account ids of the person are not known: rows "
+    "of the request log of agentgateway under such an id, from a time the chat was on, are "
+    "not part of this request unless an earlier erasure noted the id; they go with "
+    "PAPAIA_MODEL_USAGE_RETENTION_DAYS"
 )
 _NO_LIFECYCLE = (
     "needs the lifecycle profile: the identity provider is reached as svc-papaia-lifecycle"
@@ -252,6 +268,12 @@ _USAGE_NOT_ERASED = {
     "reason": "the per-request usage rows (LiteLLM_SpendLogs) and the daily usage sums "
               "(LiteLLM_DailyEndUserSpend) keep the chat account id; no erase path for them "
               "is countersigned (MN-17)",
+}
+# The same for the request log of agentgateway without the chat: a count of 0 says nothing
+# about rows under a chat account id then.
+_CHAT_IDS_NOT_KNOWN = {
+    "module": pc.GATEWAY, "category": "usage_rows_of_chat_ids", "state": "not_erased",
+    "reason": _USAGE_NO_CHAT_IDS,
 }
 # Steps of the core paths in the queue of a run: [service, "core:<operation>"].
 CORE_STEP = "core:"
@@ -491,7 +513,12 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
     # old rows then.
     usage_key = config_dir / model_usage.PSEUDONYM_KEY_FILE
     if usage_key.exists() and model_usage.PROFILE not in profiles:
-        core.append(("core:model-gateway", "agentgateway", _USAGE_OFF, _USAGE_OFF, None))
+        export_reason, erase_reason = (
+            _USAGE_OFF_NOTED if "litellm" in profiles else _USAGE_OFF_UNNOTED)
+        core.append(("core:model-gateway", "agentgateway", export_reason, erase_reason, None))
+    if usage_key.exists() and "librechat" not in profiles:
+        core.append(("core:model-gateway", "agentgateway-chat-ids",
+                     _USAGE_NO_CHAT_IDS, _USAGE_NO_CHAT_IDS, None))
     was_on = (config_dir / memory_profile.SECRETS_DIR).exists()
     if was_on and memory_profile.PROFILE not in profiles:
         core.append(("core:memory", "papaia-memory", _MEMORY_OFF, _MEMORY_OFF, None))
@@ -1275,6 +1302,9 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
         # Of LiteLLM, whose erase is narrower than the record it keeps.
         if service == pc.GATEWAY and "gateway_end_users" in counts:
             state["proof"].append(dict(_USAGE_NOT_ERASED))
+        if service == pc.GATEWAY and "gateway_usage_rows" in counts and "librechat" not in \
+                common.cluster_profiles(common.parse_env_file(config_dir / ".env")):
+            state["proof"].append(dict(_CHAT_IDS_NOT_KNOWN))
         state["modules"][service] = "done"
 
 

@@ -448,36 +448,60 @@ class DockerCore:
         second = model_usage.PROFILE in profiles
         doc: dict = {"data": {}} if operation == "export" else {"counts": {}}
         key = "data" if operation == "export" else "counts"
-        # The request log first: it is the one that notes what it could not delete.
+        # Both are asked even when one fails: the chat account may be gone already, and a
+        # later request would not know its id.
+        failed: list[CoreError] = []
+        paths = []
         if second:
-            doc[key] |= self._usage(operation, request)[key]
+            paths.append(self._usage)
         elif operation == "erase" and (
             self.config_dir / model_usage.PSEUDONYM_KEY_FILE
         ).is_file():
-            self._usage_due(request)
+            try:
+                self._usage_note(request)
+            except CoreError as exc:
+                failed.append(exc)
         if "litellm" in profiles or not second:
-            doc[key] |= self._litellm(operation, request)[key]
+            paths.append(self._litellm)
+        for path in paths:
+            try:
+                doc[key] |= path(operation, request)[key]
+            except CoreError as exc:
+                failed.append(exc)
+        if failed:
+            raise failed[0]
         return doc
 
-    def _usage_names(self, request: dict) -> tuple[str, list[str]]:
-        """(the pseudonym of the `sub`, every pseudonym to look for)."""
+    def _usage_ids(self, request: dict) -> tuple[str, list[str]]:
+        """(the pseudonym of the person's `sub`, the pseudonyms of the request's ids)."""
         usage_key = model_usage.read_key(self.config_dir)
-        subject = model_usage.pseudonym(usage_key, request["ids"][0])
-        names = model_usage.pseudonyms(usage_key, request["ids"])
-        return subject, sorted({*names, *model_usage.due(self.config_dir, subject)})
+        return (model_usage.pseudonym(usage_key, request["ids"][0]),
+                model_usage.pseudonyms(usage_key, request["ids"]))
 
-    def _usage_due(self, request: dict) -> None:
+    def _usage_names(self, request: dict) -> tuple[str, list[str]]:
+        """The same, with every pseudonym an earlier erasure of the person noted."""
+        subject, names = self._usage_ids(request)
+        return subject, sorted({*names, *model_usage.noted(self.config_dir, subject)})
+
+    def _usage_note(self, request: dict) -> None:
         try:
-            model_usage.set_due(self.config_dir, *self._usage_names(request))
+            model_usage.note(self.config_dir, *self._usage_names(request))
         except (model_usage.ModelUsageError, OSError):
             raise CoreError("backend_failed") from None
 
     def _usage(self, operation: str, request: dict) -> dict:
+        unnoted = None
         if operation == "erase":
-            # Noted before the deletion, so that an interrupted one is found again.
-            self._usage_due(request)
+            # Noted before the deletion, so that one that fails or is interrupted is done
+            # by agentgateway-db-maintenance; the note stays for rows a restore brings back.
+            try:
+                self._usage_note(request)
+            except CoreError as exc:
+                unnoted = exc
         try:
-            subject, names = self._usage_names(request)
+            # An erasure that cannot be noted still deletes under the ids it was given: the
+            # chat account may be gone, and a later request would not know its id.
+            names = (self._usage_ids if unnoted else self._usage_names)(request)[1]
             sql = model_usage.person_sql(operation, names)
             done = self.runner(
                 model_usage.psql_command(self._container(model_usage.DB_SERVICE)),
@@ -486,10 +510,10 @@ class DockerCore:
             if done.returncode != 0:
                 raise CoreError("backend_failed")
             count, rows = model_usage.person_answer(operation, done.stdout or "")
-            if operation == "erase":
-                model_usage.set_due(self.config_dir, subject, [])
         except (model_usage.ModelUsageError, OSError):
             raise CoreError("backend_failed") from None
+        if unnoted:
+            raise unnoted
         if operation == "export":
             return {"data": {"requests": rows}}
         return {"counts": {"gateway_usage_rows": count}}

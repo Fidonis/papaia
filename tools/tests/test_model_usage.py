@@ -1,14 +1,18 @@
 """The request log of agentgateway as far as it concerns one person (lib/model_usage.py):
-the pseudonyms, the retention setting, the psql input and the note of what an erasure could
-not delete. The live run is test_model_usage_docker.py."""
+the pseudonyms, the retention setting, the psql input and the ledger of erasures. The live
+run is test_model_usage_docker.py."""
 
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 from test_model_guard import load_guard
 
 from lib import doctor, model_usage, person_core, status
@@ -80,32 +84,38 @@ def _core(config: Path, docker: Docker) -> person_core.DockerCore:
     return person_core.DockerCore(config, Path(__file__).resolve().parents[2], runner=docker)
 
 
-def test_an_erasure_that_fails_is_noted_and_the_next_one_finds_the_rows(tmp_path):
-    config = _config(tmp_path, "agentgateway")
-    sub, account = "8c7b6a50-0000-4000-8000-000000000001", ANNA
-    with pytest.raises(person_core.CoreError):
-        _core(config, Docker(code=2)).call(
-            person_core.GATEWAY, "erase", {"ids": [sub, account]})
-    note = (config / model_usage.DUE_FILE).read_text(encoding="utf-8")
-    assert ANNA_PSEUDONYM in note and sub not in note and account not in note
+SUB = "8c7b6a50-0000-4000-8000-000000000001"
+SUBJECT = model_usage.pseudonym(KEY, SUB)
 
-    # The chat account is gone by now: the next request knows the sub alone.
+
+def _noted(config: Path) -> list[str]:
+    return model_usage.noted(config, SUBJECT)
+
+
+def test_the_pseudonyms_of_an_erasure_stay_in_the_ledger(tmp_path):
+    config = _config(tmp_path, "agentgateway")
+    with pytest.raises(person_core.CoreError):
+        _core(config, Docker(code=2)).call(person_core.GATEWAY, "erase", {"ids": [SUB, ANNA]})
+    ledger = (config / model_usage.LEDGER_FILE).read_text(encoding="utf-8")
+    assert ANNA_PSEUDONYM in ledger and SUB not in ledger and ANNA not in ledger
+
+    # The chat account is gone by now: the next request knows the sub alone. It clears
+    # nothing, so a restore of a backup made in between is still covered.
     docker = Docker(deleted=3)
-    answer = _core(config, docker).call(person_core.GATEWAY, "erase", {"ids": [sub]})
+    answer = _core(config, docker).call(person_core.GATEWAY, "erase", {"ids": [SUB]})
     assert answer["counts"]["gateway_usage_rows"] == 3
     assert ANNA_PSEUDONYM in docker.statements[-1]
-    assert model_usage.due(config, model_usage.pseudonym(KEY, sub)) == []
+    assert _noted(config) == sorted([SUBJECT, ANNA_PSEUDONYM])
 
 
 def test_with_the_profile_off_an_erasure_notes_what_it_could_not_delete(tmp_path, monkeypatch):
     config = _config(tmp_path, "litellm")
     monkeypatch.setattr(person_core.DockerCore, "_litellm",
                         lambda self, operation, request: {"counts": {"gateway_end_users": 0}})
-    sub = "8c7b6a50-0000-4000-8000-000000000001"
     docker = Docker()
-    _core(config, docker).call(person_core.GATEWAY, "erase", {"ids": [sub, ANNA]})
+    _core(config, docker).call(person_core.GATEWAY, "erase", {"ids": [SUB, ANNA]})
     assert docker.statements == []
-    assert ANNA_PSEUDONYM in model_usage.due(config, model_usage.pseudonym(KEY, sub))
+    assert ANNA_PSEUDONYM in _noted(config)
 
 
 def test_without_a_request_log_nothing_is_noted(tmp_path, monkeypatch):
@@ -115,17 +125,78 @@ def test_without_a_request_log_nothing_is_noted(tmp_path, monkeypatch):
     monkeypatch.setattr(person_core.DockerCore, "_litellm",
                         lambda self, operation, request: {"counts": {"gateway_end_users": 0}})
     _core(config, Docker()).call(person_core.GATEWAY, "erase", {"ids": [ANNA]})
-    assert not (config / model_usage.DUE_FILE).exists()
+    assert not (config / model_usage.LEDGER_FILE).exists()
 
 
-def test_a_note_that_cannot_be_read_stops_the_erasure(tmp_path):
+@pytest.mark.parametrize("operation", ["export", "erase"])
+def test_a_request_log_that_does_not_answer_leaves_litellm_asked(
+    tmp_path, monkeypatch, operation
+):
+    config = _config(tmp_path, "litellm,agentgateway")
+    asked = []
+
+    def litellm(self, operation, request):
+        asked.append((operation, request["ids"]))
+        return {"data": {"end_users": []}} if operation == "export" else {
+            "counts": {"gateway_end_users": 1}}
+
+    monkeypatch.setattr(person_core.DockerCore, "_litellm", litellm)
+    with pytest.raises(person_core.CoreError):
+        _core(config, Docker(code=2)).call(person_core.GATEWAY, operation, {"ids": [SUB, ANNA]})
+    assert asked == [(operation, [SUB, ANNA])]
+
+
+@pytest.mark.parametrize("text", [
+    "{", "[]", '{"a": 1}', '{"a": {"x": "2026-01-01T00:00:00+00:00"}}',
+    '{"a": {"' + "0" * 64 + '": "yesterday"}}', '{"a": {"' + "0" * 64 + '": "2026-01-01"}}',
+])
+def test_a_ledger_that_cannot_be_read_fails_the_erasure_but_not_the_deletion(tmp_path, text):
     config = _config(tmp_path, "agentgateway")
-    (config / model_usage.DUE_FILE).parent.mkdir(parents=True)
-    (config / model_usage.DUE_FILE).write_text("{", encoding="utf-8")
+    (config / model_usage.LEDGER_DIR).mkdir(parents=True)
+    (config / model_usage.LEDGER_FILE).write_text(text, encoding="utf-8")
     docker = Docker()
     with pytest.raises(person_core.CoreError):
-        _core(config, docker).call(person_core.GATEWAY, "erase", {"ids": [ANNA]})
-    assert docker.statements == []
+        _core(config, docker).call(person_core.GATEWAY, "erase", {"ids": [SUB, ANNA]})
+    # The chat account may be gone: what the request knows is deleted now.
+    assert len(docker.statements) == 1 and ANNA_PSEUDONYM in docker.statements[0]
+    assert (config / model_usage.LEDGER_FILE).read_text(encoding="utf-8") == text
+
+
+def test_the_ledger_keeps_each_erasure_until_the_retention_has_passed(tmp_path):
+    config = _config(tmp_path, "agentgateway")
+    then = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    model_usage.note(config, "first", [ANNA_PSEUDONYM], now=then)
+    model_usage.note(config, "second", [SUBJECT], now=then + timedelta(days=89))
+    doc = json.loads((config / model_usage.LEDGER_FILE).read_bytes())
+    # Another erasure moves no time: rows completed later are not the earlier one's.
+    assert doc == {"first": {ANNA_PSEUDONYM: then.isoformat()},
+                   "second": {SUBJECT: (then + timedelta(days=89)).isoformat()}}
+    model_usage.note(config, "second", [SUBJECT], now=then + timedelta(days=91))
+    assert model_usage.noted(config, "first") == []
+    assert model_usage.noted(config, "second") == [SUBJECT]
+    if os.name != "nt":
+        assert stat.S_IMODE((config / model_usage.LEDGER_DIR).stat().st_mode) == 0o700
+        assert stat.S_IMODE((config / model_usage.LEDGER_FILE).stat().st_mode) == 0o600
+
+
+def test_the_upkeep_reads_the_ledger_where_the_host_writes_it():
+    folder = Path(__file__).resolve().parents[2] / "src" / "ai" / "agentgateway"
+    compose = yaml.safe_load((folder / "docker-compose.yml").read_text(encoding="utf-8"))
+    mounts = [v for v in compose["services"]["agentgateway-db-maintenance"]["volumes"]
+              if v["target"] == "/run/papaia-erased"]
+    assert mounts == [{
+        "type": "bind", "source": "${PAPAIA_CONFIG_DIR}/" + model_usage.LEDGER_DIR.as_posix(),
+        "target": "/run/papaia-erased", "read_only": True,
+        "bind": {"create_host_path": False},
+    }]
+    sql = (folder / "db" / "maintain.sql").read_text(encoding="utf-8")
+    assert f"/run/papaia-erased/{model_usage.LEDGER_FILE.name};" in sql
+    assert "r.completed_at <= gone.until" in sql
+
+
+def test_an_export_takes_every_column_of_a_row():
+    sql = model_usage.person_sql("export", [ANNA_PSEUDONYM])
+    assert "to_jsonb(r)" in sql and "json_build_object('at'" not in sql
 
 
 # ── doctor model_usage ─────────────────────────────────────────────────────

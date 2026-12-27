@@ -327,16 +327,22 @@ def test_export_and_erasure_act_on_the_rows_of_one_person(stack, traffic):
     anna = core._usage("export", {"ids": [ANNA]})["data"]["requests"]
     ben = core._usage("export", {"ids": [BEN]})["data"]["requests"]
     assert len(anna) >= 2 and len(ben) == 1, (anna, ben)
-    good = [r for r in anna if r["status"] == 200]
-    assert good[0]["module"] == "papaia-work" and good[0]["total_tokens"] == 12
-    assert good[0]["model"] == traffic["model"]
+    good = [r for r in anna if r["http_status"] == 200]
+    assert good[0]["agentgateway_group"] == "module:papaia-work"
+    assert good[0]["total_tokens"] == 12
+    assert good[0]["attributes_json"]["agw.ai.original_model"] == traffic["model"]
+    # Every column of a row, and in none of them a text of a request.
+    columns = set(stack.psql(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'request_logs' "
+        "AND table_schema = 'public';").splitlines())
+    assert all(set(row) == columns for row in anna), columns ^ set(anna[0])
+    assert MARK not in json.dumps([anna, ben])
 
     assert core._usage("erase", {"ids": [ANNA]})["counts"] == {"gateway_usage_rows": len(anna)}
     assert core._usage("check", {"ids": [ANNA]})["counts"] == {"gateway_usage_rows": 0}
     assert core._usage("export", {"ids": [BEN]})["data"]["requests"] == ben
-    assert model_usage.due(stack.inst.config,
-                           model_usage.pseudonym(model_usage.read_key(stack.inst.config),
-                                                 ANNA)) == []
+    pseudonym = model_usage.pseudonym(model_usage.read_key(stack.inst.config), ANNA)
+    assert model_usage.noted(stack.inst.config, pseudonym) == [pseudonym]
 
 
 def test_papaia_replay_signs_in_and_deletes_the_rows_of_a_sub(stack, traffic):
@@ -376,6 +382,8 @@ def test_the_role_of_papaia_replay_may_read_and_delete_rows_and_nothing_else(sta
 
 
 def test_the_upkeep_deletes_rows_older_than_the_retention(stack, traffic):
+    # Also on a host where nobody was erased yet.
+    (stack.inst.config / model_usage.LEDGER_FILE).unlink()
     before = stack.rows()
     stack.psql("UPDATE public.request_logs SET completed_at = now() - interval '100 days' "
                "WHERE id = (SELECT id FROM public.request_logs LIMIT 1);")
@@ -385,3 +393,49 @@ def test_the_upkeep_deletes_rows_older_than_the_retention(stack, traffic):
             break
         time.sleep(1)
     assert stack.rows() == before - 1
+
+
+def test_the_upkeep_deletes_again_what_an_erasure_deleted(stack, traffic):
+    """A restore brings erased rows back. A row completed after the erasure stays."""
+    sub, account = f"sub-{uuid.uuid4()}", "6a2e8c4b1f0d9a3355cd77ee"
+    key = model_usage.read_key(stack.inst.config)
+    named = f"agentgateway_user = '{model_usage.pseudonym(key, account)}'"
+    count = f"SELECT count(*) FROM public.request_logs WHERE {named};"
+    for _ in range(2):
+        assert stack.call(_chat(traffic["model"], "hello", account))[0] == 200
+    for _ in range(60):
+        if stack.psql(count) == "2":
+            break
+        time.sleep(0.5)
+    others = stack.rows() - 2
+    stack.psql(f"CREATE TABLE backup AS SELECT * FROM public.request_logs WHERE {named};")
+    core = person_core.DockerCore(stack.inst.config, stack.inst.repo)
+    assert core._usage("erase", {"ids": [sub, account]})["counts"] == {"gateway_usage_rows": 2}
+
+    # The restore; one of the two rows stands for a request made after the erasure.
+    stack.psql("INSERT INTO public.request_logs SELECT * FROM backup;")
+    stack.psql("UPDATE public.request_logs SET completed_at = now() + interval '1 hour' "
+               "WHERE id = (SELECT id FROM backup LIMIT 1);")
+    stack.psql("DROP TABLE backup;")
+    assert stack.psql(count) == "2"
+    maintenance = stack.container("agentgateway-db-maintenance")
+    _docker("restart", maintenance)
+    for _ in range(60):
+        if stack.psql(count) == "1":
+            break
+        time.sleep(1)
+    assert stack.psql(count) == "1"
+    assert stack.psql(f"SELECT completed_at > now() FROM public.request_logs WHERE {named};") == "t"
+    assert stack.rows() == others + 1
+
+    # A ledger that cannot be read is an error in the log of the upkeep, not a silent run.
+    ledger = stack.inst.config / model_usage.LEDGER_FILE
+    text = ledger.read_bytes()
+    ledger.write_bytes(b"{")
+    _docker("restart", maintenance)
+    for _ in range(30):
+        if "invalid input syntax for type json" in _docker("logs", maintenance):
+            break
+        time.sleep(1)
+    assert "invalid input syntax for type json" in _docker("logs", maintenance)
+    ledger.write_bytes(text)
