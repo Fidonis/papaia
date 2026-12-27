@@ -1061,7 +1061,8 @@ def test_render_merges_the_voice_fragments_only_while_the_profile_is_active(
     render_core.render(config_dir, repo_root)
 
     speech = _rendered_librechat(config_dir)["speech"]
-    assert speech["stt"]["openai"]["url"] == "http://litellm:4000/v1/audio/transcriptions"
+    urls = [engine["url"] for engine in speech["stt"].values() if "url" in engine]
+    assert urls == ["http://model-gateway:4000/v1/audio/transcriptions"]
     assert speech["tts"]["openai"]["voices"] == ["Karlsson.wav", "Hokuspokus.wav", "Emily.wav"]
     litellm = yaml.safe_load(
         (config_dir / "ai/litellm/config.yaml").read_text(encoding="utf-8")
