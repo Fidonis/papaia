@@ -40,6 +40,7 @@ import yaml
 
 from . import (
     agentgateway,
+    agentgateway_access,
     catalog,
     chat_optin,
     chat_relay,
@@ -1803,8 +1804,17 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
             raise RenderError(f"Realm template references undefined ${{env.{var}}}: {var}")
         return env[var]
 
+    # Without its secret the client of agentgateway's administration UI is left out, not
+    # the render refused: with an external identity provider `start` adds no new secret
+    # of the bundled Keycloak, and nothing imports this realm. `setup` makes the secret.
+    no_secret = not env.get(agentgateway_access.SECRET_KEY)
+    if no_secret:
+        env[agentgateway_access.SECRET_KEY] = ""
     resolved = re.sub(r"\$\{env\.([^}]+)\}", replace, template)
     realm = json.loads(resolved)  # validate the substitution didn't break the JSON
+    if no_secret:
+        realm["clients"] = [client for client in realm.get("clients", [])
+                            if client.get("clientId") != agentgateway_access.CLIENT_ID]
 
     # The audience of every tool server the chat reaches from the catalog: the core is
     # the one writer of these mappers (V-10 step 13), the add-ons ship none.

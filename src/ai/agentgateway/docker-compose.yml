@@ -67,9 +67,12 @@ services:
       # the trigger of db/scrub.sql is in place (the database runs it before it listens).
       agentgateway-db:
         condition: service_healthy
-      # Healthy once the gateway's own role can sign in and owns what it made.
+      # Healthy once the gateway's own role can sign in and owns what it made. Not required:
+      # the role stays in the database, so an upkeep that fails later must neither keep the
+      # models from being served nor end `up`. `doctor` reports it as unhealthy.
       agentgateway-db-maintenance:
         condition: service_healthy
+        required: false
     volumes:
       # The folder, not the file: the gateway reads a replaced file again. `render` makes it.
       - type: bind
@@ -132,7 +135,8 @@ services:
     restart: unless-stopped
     entrypoint: ["sh", "/opt/papaia-db/maintain.sh"]
     command: []
-    # The owner of the configuration directory, who owns the three password files (0600).
+    # The owner of the configuration directory, who owns the three password files (0600):
+    # the override of `render` names that account, whatever UID of src/.env says.
     user: "${UID:-1000}:${GID:-1000}"
     environment:
       PAPAIA_MODEL_USAGE_RETENTION_DAYS: ${PAPAIA_MODEL_USAGE_RETENTION_DAYS:-90}
@@ -157,6 +161,8 @@ services:
     # The image declares its data directory as a volume. Nothing is stored there.
     tmpfs:
       - /var/lib/postgresql/data
+      # For the mark of db/maintain.sh that the roles are set up, which db/ready.sh asks for.
+      - /tmp
     depends_on:
       agentgateway-db:
         condition: service_healthy

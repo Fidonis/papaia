@@ -39,6 +39,7 @@ import yaml
 from . import (
     agentgateway_access,
     common,
+    config_owner,
     hosted_model,
     memory_profile,
     model_gateway,
@@ -564,6 +565,7 @@ def _override(config_dir: Path, variables: Mapping[str, str], memory: bool,
             "environment": {k: _literal(v) for k, v in sorted(variables.items())},
         },
         "model-guard": {"labels": label},
+        "agentgateway-db-maintenance": {"user": agentgateway_access.upkeep_user(config_dir)},
     }
     if memory:
         services[PROCESSOR] = {"profiles": [memory_profile.PROFILE], "labels": label}
@@ -658,6 +660,11 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         mode=0o600,
     )
     (config_dir / FORMER_OVERRIDE).unlink(missing_ok=True)
+    # After a run as root: what it made belongs to the owner of the configuration again,
+    # who reads and replaces it in later runs and whom the database upkeep runs as. Not the
+    # memory's folder: its services run as `UID` of the root .env and read it (0700).
+    config_owner.give_back(config_dir, tuple(
+        place.as_posix() for place in (BASE_DIR, GUARD_DIR, OVERRIDE)))
     return warnings
 
 

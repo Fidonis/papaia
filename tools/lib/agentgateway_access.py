@@ -15,6 +15,7 @@ depends on Keycloak.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -52,6 +53,15 @@ def apply(config_dir: Path, document: dict, variables: dict[str, str]) -> None:
     if off_reason(config_dir) is None:
         document["gateways"]["ui"] = {"port": UI_PORT}
         document["ui"] = _ui(common.parse_env_file(config_dir / ".env"))
+
+
+def upkeep_user(config_dir: Path) -> str:
+    """The user agentgateway-db-maintenance runs as: the owner of the configuration
+    directory, who owns the password files it reads (0600). Not `UID` of the root .env,
+    which a setup run as root may set to 0: without capabilities root reads no file of
+    another account."""
+    st = os.stat(config_dir)
+    return f"{st.st_uid}:{st.st_gid}"
 
 
 def off_reason(config_dir: Path) -> str | None:
@@ -101,7 +111,9 @@ def _ui(env: dict[str, str]) -> dict:
                 # A browser's session alone: no bearer token of the realm opens the API.
                 "credentials": "session",
             },
-            "authorization": {"rules": [f'"{ADMIN_ROLE}" in jwt.roles']},
+            # Over a list alone: `in` would also find the role inside a longer string,
+            # should the claim ever be one string. A rule that fails to evaluate denies.
+            "authorization": {"rules": [f'jwt.roles.exists(r, r == "{ADMIN_ROLE}")']},
         },
     }
 

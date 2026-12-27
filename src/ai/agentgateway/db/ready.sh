@@ -3,9 +3,11 @@
 # papAIa — health of agentgateway-db-maintenance
 # by Fidonis GmbH · https://fidonis.de
 # ═══════════════════════════════════════════════════════════════════════════
-# The gateway starts only once it can sign in with its own role: setup.sql has made the
-# role, given it the password of the file and made it the owner of what the gateway made.
+# Healthy while the last run of setup.sql succeeded (the mark of maintain.sh) and the
+# gateway's own role can sign in with the password of the file and owns what it made.
 set -eu
+
+[ -e /tmp/papaia-roles-ready ]
 
 PGPASSWORD="$(cat /run/secrets/agentgateway_server_password)"
 export PGPASSWORD

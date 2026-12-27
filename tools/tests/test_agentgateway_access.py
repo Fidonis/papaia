@@ -6,14 +6,26 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from install_helpers import REPO, Installation, run_cli
 from test_agentgateway import FLAGS, _config, _give_keys, _override, _profiles, _set
 
-from lib import agentgateway, agentgateway_access, audit, common, direct_ports, ingress
+from lib import (
+    agentgateway,
+    agentgateway_access,
+    audit,
+    common,
+    config_owner,
+    direct_ports,
+    ingress,
+)
 
 SRC = REPO / "src"
 COMPOSE = yaml.safe_load(
@@ -77,7 +89,9 @@ def test_with_the_keys_the_ui_signs_in_at_the_realm_for_the_admin_role(installat
     assert config["ui"]["gateways"] == ["ui"]
     policies = config["ui"]["policies"]
     assert set(policies) == {"oidc", "authorization"}
-    assert policies["authorization"] == {"rules": ['"agentgateway-admin" in jwt.roles']}
+    # Over the list: `in` over one string would also find the role inside a longer one.
+    assert policies["authorization"] == {
+        "rules": ['jwt.roles.exists(r, r == "agentgateway-admin")']}
     url = env["AGENTGATEWAY_PUBLIC_URL"]
     assert url.startswith("https://agentgateway.")
     assert policies["oidc"] == {
@@ -157,8 +171,9 @@ def test_the_ui_and_its_api_change_nothing_and_the_gateway_waits_for_its_role():
         "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
         "SSL_CERT_DIR": f"{agentgateway_access.MOUNT}/{agentgateway_access.CA_FILE.parent.name}",
     }
+    # Waited for, not required: a failing upkeep keeps no model from being served.
     assert gateway["depends_on"]["agentgateway-db-maintenance"] == {
-        "condition": "service_healthy"}
+        "condition": "service_healthy", "required": False}
     upkeep = COMPOSE["services"]["agentgateway-db-maintenance"]
     assert upkeep["healthcheck"]["test"] == ["CMD", "sh", "/opt/papaia-db/ready.sh"]
     assert "agentgateway_server_password" in upkeep["secrets"]
@@ -220,8 +235,7 @@ def test_an_address_the_operator_chose_is_kept(tmp_path):
 
 
 def test_setting_up_again_gives_an_older_installation_the_secret_and_the_address(tmp_path):
-    """What `upgrade` does to an installation that has neither yet: the realm import names
-    the client's secret, so without it nothing would render."""
+    """What `upgrade` does to an installation that has neither yet."""
     inst = Installation(tmp_path, list(FLAGS))
     inst.setup(*FLAGS)
     for rel, key in ((".env", "AGENTGATEWAY_PUBLIC_URL"),
@@ -235,3 +249,124 @@ def test_setting_up_again_gives_an_older_installation_the_secret_and_the_address
     assert secret and not common.is_placeholder(secret)
     assert common.parse_env_file(inst.config / ".env")["AGENTGATEWAY_PUBLIC_URL"]
     run_cli(inst.repo, inst.config, "render")
+    assert "agentgateway" in _realm_clients(inst)
+
+
+def _realm_clients(inst: Installation) -> list[str]:
+    realm = json.loads((inst.config / "infra/keycloak/realm-import/papaia-realm.json")
+                       .read_text(encoding="utf-8"))
+    return [client["clientId"] for client in realm["clients"]]
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_a_missing_client_secret_leaves_the_client_out_and_renders(tmp_path, value):
+    """With an external identity provider `start` adds no new secret of the bundled Keycloak
+    to a checkout moved by hand."""
+    inst = Installation(tmp_path, list(FLAGS))
+    inst.setup(*FLAGS)
+    keycloak = inst.config / "infra/keycloak/.env"
+    key = agentgateway_access.SECRET_KEY
+    keycloak.write_bytes(b"".join(
+        line for line in keycloak.read_bytes().splitlines(keepends=True)
+        if not line.startswith(f"{key}=".encode()))
+        + (b"" if value is None else f"{key}={value}\n".encode()))
+    _set(inst.config / ".env", AUTH_PROVIDER="external_oidc")
+    run_cli(inst.repo, inst.config, "sync-env")
+    assert common.parse_env_file(keycloak).get(key) == value
+    run_cli(inst.repo, inst.config, "render")
+    clients = _realm_clients(inst)
+    assert "agentgateway" not in clients and "oauth2-proxy" in clients
+
+
+def test_the_upkeep_runs_as_the_owner_of_the_configuration(installation):
+    """Also when a setup run as root wrote UID=0: without capabilities root reads no
+    password file of another account."""
+    _set(installation.config / ".env", UID="0", GID="0")
+    run_cli(installation.repo, installation.config, "render")
+    owner = installation.config.stat()
+    assert _override(installation)["services"]["agentgateway-db-maintenance"] == {
+        "user": f"{owner.st_uid}:{owner.st_gid}"}
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs Linux")
+def test_what_a_run_as_root_renders_goes_back_to_the_owner(installation, monkeypatch):
+    """A test does not run as root: the account of the run and the owner are faked for
+    lib/config_owner.py alone."""
+    handed: set[str] = set()
+
+    def chown(path, uid, gid, *, dir_fd=None, follow_symlinks=True):
+        assert (uid, gid, follow_symlinks) == (4242, 4242, False)
+        handed.add(Path(path).name)
+
+    def fchown(fd, uid, gid):
+        handed.add(Path(os.readlink(f"/proc/self/fd/{fd}")).name)
+
+    as_root = SimpleNamespace(**{n: getattr(os, n) for n in dir(os) if not n.startswith("__")})
+    as_root.geteuid, as_root.chown, as_root.fchown = lambda: 0, chown, fchown
+    monkeypatch.setattr(config_owner, "os", as_root)
+    monkeypatch.setattr(config_owner, "_ROOT_UID", os.getuid())
+    monkeypatch.setattr(config_owner, "owner_of", lambda st: (4242, 4242))
+
+    agentgateway_access.write_keys(installation.config, KEY_SET)
+    agentgateway.render(installation.config, installation.repo)
+
+    assert {"db-password", "server-db-password", "replay-db-password", "secrets", "config",
+            "config.yaml", "ui-keys.json", "model-keys.json",
+            agentgateway.OVERRIDE.name} <= handed, sorted(handed)
+
+
+def _upkeep(tmp_path: Path, passwords: dict[str, str], setup_exit: int = 0):
+    """One round of db/maintain.sh with a stand-in for psql; whether the mark that
+    db/ready.sh asks for stands, and what psql was called with."""
+    script = (SRC / "ai" / "agentgateway" / "db" / "maintain.sh").read_text(encoding="utf-8")
+    mark, calls = tmp_path / "ready", tmp_path / "calls"
+    mark.write_text("left from before")
+    for folder in ("secrets", "bin"):
+        (tmp_path / folder).mkdir()
+    for name, value in passwords.items():
+        (tmp_path / "secrets" / name).write_text(value)
+    stand_ins = {
+        "psql": f'echo "$@" >> {calls}\ncase "$*" in *setup.sql*) exit {setup_exit} ;; esac\n'
+                'echo t\n',
+        # The pause after the round ends the script.
+        "sleep": 'kill -TERM "$PPID"\n',
+    }
+    for name, body in stand_ins.items():
+        (tmp_path / "bin" / name).write_text("#!/bin/sh\n" + body)
+        (tmp_path / "bin" / name).chmod(0o755)
+    script = script.replace("/run/secrets", str(tmp_path / "secrets"))
+    script = script.replace("/tmp/papaia-roles-ready", str(mark))
+    done = subprocess.run(
+        ["sh", "-c", script], capture_output=True, text=True, timeout=30, check=False,
+        env={**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+    assert done.returncode == 0, done.stderr
+    return mark.exists(), calls.read_text() if calls.exists() else ""
+
+
+PASSWORDS = {"agentgateway_db_password": "one", "agentgateway_server_password": "two",
+             "agentgateway_replay_password": "three"}
+posix_sh = pytest.mark.skipif(os.name == "nt" or shutil.which("sh") is None, reason="needs sh")
+
+
+@posix_sh
+def test_the_mark_of_the_upkeep_stands_after_a_setup_that_succeeded(tmp_path):
+    ready, calls = _upkeep(tmp_path, PASSWORDS)
+    assert ready and "setup.sql" in calls and "maintain.sql" in calls
+
+
+@posix_sh
+def test_a_setup_that_fails_takes_the_mark_away(tmp_path):
+    ready, calls = _upkeep(tmp_path, PASSWORDS, setup_exit=3)
+    assert not ready and "setup.sql" in calls and "maintain.sql" not in calls
+
+
+@posix_sh
+@pytest.mark.parametrize("name", list(PASSWORDS))
+@pytest.mark.parametrize("value", [None, ""])
+def test_a_password_that_cannot_be_read_reaches_no_statement(tmp_path, name, value):
+    """setup.sql would set an empty password for a role whose file it cannot read."""
+    passwords = {k: v for k, v in PASSWORDS.items() if k != name}
+    if value is not None:
+        passwords[name] = value
+    ready, calls = _upkeep(tmp_path, passwords)
+    assert not ready and not calls

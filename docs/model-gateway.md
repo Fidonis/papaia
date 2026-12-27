@@ -845,6 +845,13 @@ starts without the image check.
 
 Behind the edge no service publishes a host port; with direct port access the [administration UI](#administration-ui) alone has one. No add-on may attach one of these services.
 
+The gateway signs in to its database with a role that `agentgateway-db-maintenance` sets up, so
+`start` waits for that service before the gateway. It does not depend on it beyond that: once
+the role is set up, the gateway starts and serves models also while the service is unhealthy.
+`start` then takes a few minutes longer, `doctor container_health` reports the service, and rows
+are neither deleted after the retention nor deleted again after a restore.
+The service runs as the owner of the configuration directory, whatever `UID` names in `.env`.
+
 ### Keys and models
 
 `render` writes the gateway's configuration from LiteLLM's rendered one, and the module

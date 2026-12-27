@@ -84,7 +84,7 @@ $on_table$;
 
 DROP EVENT TRIGGER IF EXISTS papaia_scrub_attach;
 CREATE EVENT TRIGGER papaia_scrub_attach ON ddl_command_end
-  WHEN TAG IN ('CREATE TABLE', 'ALTER TABLE', 'DROP TRIGGER')
+  WHEN TAG IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO', 'ALTER TABLE', 'DROP TRIGGER')
   EXECUTE FUNCTION public.papaia_on_table();
 
 SELECT public.papaia_attach_scrub();

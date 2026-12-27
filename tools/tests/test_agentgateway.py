@@ -294,7 +294,7 @@ def test_the_processor_runs_with_the_memory_alone(installation):
     _profiles(installation.config, drop=("memory",))
     run_cli(installation.repo, installation.config, "render")
     services = _override(installation)["services"]
-    assert set(services) == {"agentgateway", "model-guard"}
+    assert set(services) == {"agentgateway", "agentgateway-db-maintenance", "model-guard"}
     assert "extProc" not in _config(installation)["llm"]["policies"]
     folder = installation.config / memory_profile.GATEWAY_DIR
     assert not list(folder.glob("again-*")) and not (folder / "failover.json").exists()
@@ -501,7 +501,7 @@ def test_the_upkeep_of_the_request_log_keeps_no_volume():
     which stores nothing, would get an anonymous one with every new container."""
     doc = yaml.safe_load((SRC / "ai" / "agentgateway" / "docker-compose.yml").read_text("utf-8"))
     service = doc["services"]["agentgateway-db-maintenance"]
-    assert service["tmpfs"] == ["/var/lib/postgresql/data"]
+    assert service["tmpfs"] == ["/var/lib/postgresql/data", "/tmp"]
 
 
 def test_only_their_peers_share_a_network_with_the_guard_and_the_processor(installation):

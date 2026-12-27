@@ -7,7 +7,9 @@
 # the trigger of the request log) and maintain.sql as the owner of the request log (its
 # retention, PAPAIA_MODEL_USAGE_RETENTION_DAYS, default 90, and the erasures of persons
 # again). Once an hour; every 15 seconds until agentgateway has made its table, or after a
-# failed run.
+# failed run. While the last run of setup.sql succeeded, the file of $ready_mark stands
+# (ready.sh). A password file that cannot be read is reported and read again: the script
+# does not end, and it never hands psql an empty password.
 set -eu
 
 days="${PAPAIA_MODEL_USAGE_RETENTION_DAYS:-90}"
@@ -17,8 +19,12 @@ case "$days" in
         exit 1
         ;;
 esac
-superuser="$(cat /run/secrets/agentgateway_db_password)"
-server="$(cat /run/secrets/agentgateway_server_password)"
+ready_mark=/tmp/papaia-roles-ready
+
+# secret NAME: the password of the file, or a failure when it is unreadable or empty.
+secret() {
+    value="$(cat "/run/secrets/$1" 2>/dev/null)" && [ -n "$value" ] && printf '%s' "$value"
+}
 
 # run USER PASSWORD FILE [psql arguments]
 run() {
@@ -29,20 +35,30 @@ run() {
 }
 
 trap 'exit 0' TERM INT
+rm -f "$ready_mark"
 said=""
 while :; do
-    if run agentgateway "$superuser" setup.sql >/dev/null \
-            && ready="$(run agentgateway_server "$server" maintain.sql -v days="$days")"; then
-        if [ "$ready" = t ]; then
+    pause=15
+    # setup.sql reads the other two files itself: an unreadable one would set an empty
+    # password.
+    if ! superuser="$(secret agentgateway_db_password)" \
+            || ! server="$(secret agentgateway_server_password)" \
+            || ! secret agentgateway_replay_password >/dev/null; then
+        rm -f "$ready_mark"
+        now="a password file cannot be read"
+    elif ! run agentgateway "$superuser" setup.sql >/dev/null; then
+        rm -f "$ready_mark"
+        now="the roles of the database were not set up"
+    else
+        : > "$ready_mark"
+        if ! ready="$(run agentgateway_server "$server" maintain.sql -v days="$days")"; then
+            now="the database was not maintained"
+        elif [ "$ready" = t ]; then
             pause=3600
             now="rows older than $days days are deleted"
         else
-            pause=15
             now="waiting for the request log"
         fi
-    else
-        pause=15
-        now="the database was not maintained"
     fi
     [ "$now" = "$said" ] || echo "model usage: $now"
     said="$now"
