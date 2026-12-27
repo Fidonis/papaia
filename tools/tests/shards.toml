@@ -162,8 +162,8 @@ files = [
   "test_librechat_optional.py",
   "test_catalog_older_readers.py",
   "test_agentgateway.py",
-  "test_agentgateway_access.py",
-  # Full setups like the others here; the catch-all shard is at its limit.
+  # Full setups like the others here. test_agentgateway_access.py is left to the catch-all
+  # shard: with it this one passed its 30 minutes.
   "test_gateway_default.py",
 ]
 
