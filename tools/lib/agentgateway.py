@@ -669,11 +669,11 @@ def _way_out(config_dir: Path, document: dict, models: list[dict]) -> None:
     if hosted:
         gateway["env_file"] = [
             {"path": f"${{PAPAIA_CONFIG_DIR}}/{hosted_model.KEY_FILE}", "required": True}]
-    from . import pki  # needs fcntl
+    if len(hosted) < len(outside):
+        from . import pki  # needs fcntl
 
-    bundle = pki.trust_bundle_path(config_dir)
-    if len(hosted) < len(outside) and bundle.is_file():
-        _folder(bundle.parent, 0o755)
+        # Mounted also while it is still empty: `start` writes the bundle after this render.
+        _folder(pki.trust_bundle_path(config_dir).parent, 0o755)
         gateway["environment"]["SSL_CERT_DIR"] = TRUST_DIR
         gateway["volumes"] = [{
             "type": "bind", "source": "${PAPAIA_CONFIG_DIR}/certs/trust", "target": TRUST_DIR,

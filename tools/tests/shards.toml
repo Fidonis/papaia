@@ -54,6 +54,8 @@ files = [
   "test_restore_journal_cli.py",
   "test_recover_snapshot_cli.py",
   "test_halt.py",
+  # Next to test_agentgateway.py of the setup shard, which had no room for them.
+  "test_agentgateway_standalone.py",
 ]
 
 # 168 s locally without HAProxy; test_link.py alone took about 150 s in CI with it.
