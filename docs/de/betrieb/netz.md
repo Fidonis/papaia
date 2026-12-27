@@ -46,6 +46,9 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-29 | intern | `papaia-memory-gateway` | `papaia-memory-gateway-net` | `agentgateway` | 4000/tcp | zweiter Modellaufruf einer Antwort, die zurückgehalten wird | Profile `agentgateway` und `memory` | wahlweise | – |
 | K-30 | intern | `papaia-memory-gateway` | `papaia-memory-processor-net` | `papaia-memory` | 8080/tcp | was einer Anfrage mitgegeben werden darf und was daraus gelernt wird | Profile `agentgateway` und `memory` | wahlweise | – |
 | K-31 | intern | `model-gateway-prometheus` | `papaia-model-metrics-net` | `agentgateway` | 15022/tcp | Metriken von agentgateway, mit eigenem Schlüssel | Profil `agentgateway` | wahlweise | – |
+| K-32 | intern | `agentgateway` | `papaia-model-db-net` | `agentgateway-db` | 5432/tcp | Anfrageprotokoll, nur Metadaten | Profil `agentgateway` | wahlweise | – |
+| K-33 | intern | `agentgateway-db-maintenance` | `papaia-model-db-net` | `agentgateway-db` | 5432/tcp | Aufbewahrungsfrist des Anfrageprotokolls | Profil `agentgateway` | wahlweise | – |
+| K-34 | intern | `papaia-replay` | `papaia-replay-usage-net` | `agentgateway-db` | 5432/tcp | nach einer Wiederherstellung die Löschungen von Personen im Anfrageprotokoll | Profile `agentgateway` und `lifecycle` | wahlweise | – |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
 SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`

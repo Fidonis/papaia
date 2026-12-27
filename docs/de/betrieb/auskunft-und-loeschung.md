@@ -53,8 +53,8 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    Die Ausgabe nennt je Zeile des Verzeichnisses der Verarbeitungstätigkeiten „included“ oder
    „not included“ mit Grund. Chat, Modell-Gateway (Nutzungssumme und Endnutzer-Einträge) und
    Anmeldedienst sind enthalten (für den Anmeldedienst muss das Profil `lifecycle` aktiv
-   sein). Die Nutzungszeilen des Modell-Gateways je Anfrage und die Tagessummen je
-   Endnutzer sind es nicht (siehe „Noch nicht enthalten“). Exit 1 heißt „teilweise“: ein Modul
+   sein), mit dem Profil `agentgateway` auch dessen Anfrageprotokoll. Die Nutzungszeilen des
+   Modell-Gateways je Anfrage und die Tagessummen je Endnutzer sind es nicht (siehe „Noch nicht enthalten“). Exit 1 heißt „teilweise“: ein Modul
    oder Kerndienst fehlt (Auskunft) oder eine Übergabe, Löschung oder der Abgleich scheiterte
    (Löschung). Nach Behebung einen neuen Antrag stellen.
 
@@ -110,6 +110,14 @@ Inhalte), mit der Antragskennung als Korrelationskennung.
 `doctor model_gateway_content` schlägt fehl, wenn das Modell-Gateway Inhalte von Anfragen
 oder Antworten speichern würde; die Nutzung, die Auskunft und Löschung erfassen, enthält
 dann keine Inhalte.
+
+**Anfrageprotokoll von agentgateway** (nur mit dem Profil `agentgateway`). Es hält je Anfrage
+nur Metadaten fest und die Person nur als Pseudonym
+([Protokollierung](../datenschutz/protokollierung.md#anfrageprotokoll-von-agentgateway)).
+`person run` rechnet die Kennungen der Person in Pseudonyme um, exportiert die Zeilen (Zeit,
+Status, Modul, Modell, Tokenzahlen) und löscht sie. Ist das Profil abgeschaltet und das
+Protokoll noch vorhanden, steht es als „not included“ da: Profil einschalten und einen neuen
+Antrag stellen.
 
 ## Namenssperre
 

@@ -408,3 +408,36 @@ rows:
     purpose: the metrics of agentgateway, with a key of their own
     when: profile agentgateway
     required: false
+
+  - id: K-32
+    direction: internal
+    from: agentgateway
+    from_network: papaia-model-db-net
+    to: agentgateway-db
+    ports: [5432]
+    protocol: tcp
+    purpose: the request log, metadata only
+    when: profile agentgateway
+    required: false
+
+  - id: K-33
+    direction: internal
+    from: agentgateway-db-maintenance
+    from_network: papaia-model-db-net
+    to: agentgateway-db
+    ports: [5432]
+    protocol: tcp
+    purpose: the retention of the request log
+    when: profile agentgateway
+    required: false
+
+  - id: K-34
+    direction: internal
+    from: papaia-replay
+    from_network: papaia-replay-usage-net
+    to: agentgateway-db
+    ports: [5432]
+    protocol: tcp
+    purpose: after a restore, the erasures of persons in the request log
+    when: profiles agentgateway and lifecycle
+    required: false

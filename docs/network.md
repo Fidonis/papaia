@@ -181,10 +181,10 @@ tools/papaia-ctl start
   networks, `papaia-chat-relay-net`, `papaia-docker-gate-net`, `papaia-prefs-db-net`, the two
   networks of the connection registry and `papaia-work-db-net`. A network of a profile
   (`papaia-extract-net` of `work` and `rag`, `papaia-rag-net` and `papaia-rag-extract-net` of
-  `rag`, and the four of `agentgateway`: `papaia-model-guard-net`, `papaia-memory-gateway-net`,
-  `papaia-memory-processor-net`, `papaia-model-metrics-net`) takes the next free block only
-  while its profile is on. Their addresses depend on the
-  pool alone and do not change from start to start.
+  `rag`, and the six of `agentgateway`: `papaia-model-guard-net`, `papaia-memory-gateway-net`,
+  `papaia-memory-processor-net`, `papaia-model-metrics-net`, `papaia-model-db-net`,
+  `papaia-replay-usage-net`) takes the next free block only while its profile is on. Their
+  addresses depend on the pool alone and do not change from start to start.
 - **Every other network** gets the next free block once and keeps it
   (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, papaia-audit and
   papaia-lifecycle while they are on, and every network an active add-on's compose file

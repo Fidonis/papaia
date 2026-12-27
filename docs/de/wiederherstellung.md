@@ -178,7 +178,10 @@ höchstens 60 Minuten.
   (Volume belegt, Archiv fehlt), schreibt `restore` auch die Chat- und Gateway-Daten nicht.
   Ohne das Profil `lifecycle` wendet nichts diese Löschungen erneut an: Eine Auswahl mit Chat-
   oder Gateway-Daten wird dann auch mit der Datenbank abgelehnt; das Zurücksichern des ganzen
-  Punkts läuft und warnt, die Löschungen sind danach von Hand zu wiederholen.
+  Punkts läuft und warnt, die Löschungen sind danach von Hand zu wiederholen. Das
+  Anfrageprotokoll von agentgateway (`agentgateway-postgresql`) nennt Personen nur als
+  Pseudonym der Chat-Konto-Kennung: Es braucht die Datenbank des Anmeldedienstes und, solange
+  das Profil `librechat` aktiv ist, auch die des Chats (`librechat-mongodb`).
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.

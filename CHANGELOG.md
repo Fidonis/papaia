@@ -21,6 +21,11 @@ based on merged pull requests; this file mirrors the published releases.
   `key_file_unavailable`, `route_refused`, `invalid_request`, `request_too_large` and
   `guard_unavailable`. LiteLLM stays the model gateway of every module
   (`docs/model-gateway.md`, "agentgateway").
+- **A request log for agentgateway** in its own PostgreSQL (profile `agentgateway`): metadata
+  only, the person as a pseudonym, kept `PAPAIA_MODEL_USAGE_RETENTION_DAYS` days (90).
+  `person export` and `person erase` cover it, a restore applies recorded erasures to it
+  again, `doctor model_usage` checks it and the manager's analytics request answers from it
+  (`docs/model-gateway.md`, "Usage and personal data").
 
 ### Upgrade notes
 

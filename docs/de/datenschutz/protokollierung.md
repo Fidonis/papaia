@@ -77,6 +77,27 @@ Fehlersuche, tragen keine Inhalte der Arbeit und keine Eingaben an das Modell (E
 werden von Docker mit Größenbegrenzung und Rotation gehalten (EXK-PLT-68-A1). Lesen kann sie nur, wer
 Zugriff auf den Host hat.
 
+## Anfrageprotokoll von agentgateway
+
+Nur mit dem Profil `agentgateway` (Vorschau). Das zweite Modell-Gateway hält je Anfrage eine
+Zeile in einer eigenen Datenbank fest: Zeit, Dauer und Ergebnis, Modul und Schlüsselkennung,
+Modell, Tokenzahlen, die interne Adresse des aufrufenden Dienstes und bei einem Fehler den
+Fehlercode des Gateways. Eingaben, Antworten, Werkzeugargumente, Fehlertexte, Adressen der
+Anfrage (URL) und die Kennung des Programms (`User-Agent`) stehen nicht darin; dafür sorgt
+auch ein Auslöser in der Datenbank selbst, und `papaia-ctl doctor model_usage` meldet, wenn
+er fehlt.
+
+Eine Person steht darin nur, wenn die Anfrage sie nennt (der Chat tut das), und nur als
+Pseudonym: ein Prüfwert (HMAC-SHA-256) der Chat-Konto-Kennung mit einem Schlüssel der
+Installation. Dasselbe Pseudonym steht im Betriebsprotokoll des Gateways (Rotation nach Größe).
+Wer den Schlüssel und Zugriff auf Host und Chat-Datenbank hat, kann es einer Person zuordnen
+([Restwege](keine-leistungskontrolle.md#restwege)).
+
+Die Zeilen werden nach `PAPAIA_MODEL_USAGE_RETENTION_DAYS` Tagen gelöscht (Vorgabe 90), solange
+das Profil eingeschaltet ist. Ist es abgeschaltet, bleibt die Datenbank stehen und nichts wird
+gelöscht. Auskunft und Löschung auf Antrag erfassen die Zeilen der Person
+([Auskunft und Löschung](../betrieb/auskunft-und-loeschung.md)).
+
 ## Messwerte
 
 Messwerte (zum Beispiel Zahl der Anfragen je Modul) tragen keine Personenkennung, keinen
