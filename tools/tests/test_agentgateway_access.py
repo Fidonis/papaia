@@ -169,7 +169,7 @@ def test_the_ui_and_its_api_change_nothing_and_the_gateway_waits_for_its_role():
         "UI_READ_ONLY": "true",
         # Public roots of the image and the installation's CA: either alone replaces.
         "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
-        "SSL_CERT_DIR": f"{agentgateway_access.MOUNT}/{agentgateway_access.CA_FILE.parent.name}",
+        "SSL_CERT_DIR": agentgateway_access.CA_FOLDER,
     }
     # Waited for, not required: a failing upkeep keeps no model from being served.
     assert gateway["depends_on"]["agentgateway-db-maintenance"] == {

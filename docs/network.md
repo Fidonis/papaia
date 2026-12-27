@@ -23,8 +23,8 @@ example, SMTP cannot be tunnelled through the exit, so the mail relay still send
 The file is checked strictly: unknown fields, a missing `via`, a direct route other than the
 three above or a malformed port stop every command that reads it.
 
-The operator's model server is row K-20: LiteLLM reaches a model server that papaia does not
-run only through the exit, and `setup` says so in its summary:
+The operator's model server is row K-20: a model gateway (LiteLLM, and agentgateway while it
+runs) reaches a model server that papaia does not run only through the exit, and `setup` says so in its summary:
 
 ```
 Model source: outside the installation (models.example.org:443).
@@ -186,8 +186,8 @@ tools/papaia-ctl start
   `papaia-replay-usage-net`) takes the next free block only while its profile is on. Their
   addresses depend on the pool alone and do not change from start to start.
 - **Every other network** gets the next free block once and keeps it
-  (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, papaia-audit and
-  papaia-lifecycle while they are on, and every network an active add-on's compose file
+  (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, agentgateway,
+  papaia-audit and papaia-lifecycle while they are on, and every network an active add-on's compose file
   creates without a range of its own (its app, egress, isolated and offered networks, its
   `default` network). The block of a core exit is freed again when it is switched off,
   the blocks of an add-on when it leaves `deployment.yaml`.

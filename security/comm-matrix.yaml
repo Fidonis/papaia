@@ -260,8 +260,8 @@ rows:
 
   - id: K-20
     direction: outbound
-    from: litellm
-    from_network: litellm-egress
+    from: litellm, agentgateway
+    from_network: litellm-egress, agentgateway-egress
     to: model server outside the installation
     ports: [443]
     protocol: tcp

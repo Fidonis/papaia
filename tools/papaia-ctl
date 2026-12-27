@@ -113,6 +113,9 @@
 #                            workplace presets (setup, start and addon do it too)
 #   papaia-ctl rag egress    [--config-dir=PATH] — the RAG ingester's allow list at
 #                            papaia-egress follows its job catalog (after a new source)
+#   papaia-ctl model-gateway migrate-report [--config-dir=PATH] — what LiteLLM holds in its
+#                            database that agentgateway does not read: the models, as a
+#                            proposal for the model file, and the keys made there
 #   papaia-ctl catalog ceiling list [--json] [--config-dir=PATH] — the ceilings that lower
 #                            the data class of a catalog entry (the catalog never raises
 #                            a declared class)
@@ -337,7 +340,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,330p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,333p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -516,6 +519,13 @@ case "$cmd" in
             ceiling)   cmd_catalog_ceiling "$@" ;;
             add|confirm|refresh|detach|list) cmd_catalog_attached "$sub" "$@" ;;
             *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling, add, confirm, refresh, detach, list."; exit 2 ;;
+        esac
+        ;;
+    model-gateway)
+        sub="${1:-}"; shift || true
+        case "$sub" in
+            migrate-report) cmd_model_migrate_report "$@" ;;
+            *) error "Unknown 'model-gateway' subcommand: '${sub:-<none>}'. Valid: migrate-report."; exit 2 ;;
         esac
         ;;
     rag)

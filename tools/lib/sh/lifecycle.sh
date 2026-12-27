@@ -900,7 +900,7 @@ cmd_start() {
         _addon_join_late_networks ${started_addons[@]+"${started_addons[@]}"} $MODEL_KEYS_RESTARTED
     fi
     if [ "$MODEL_KEYS_UNCHECKED" -ne 0 ]; then
-        failed_steps+=("Not every module key of LiteLLM could be checked; a revoked key may still be valid. Once LiteLLM is healthy and the add-on manifests are fixed, run 'papaia-ctl start --addons' again.")
+        failed_steps+=("Not every module key could be checked; a revoked key may still be valid. Once the model gateway is healthy and the add-on manifests are fixed, run 'papaia-ctl start --addons' again.")
     fi
     if [ -n "$MODEL_KEYS_NOT_RESTARTED" ]; then
         failed_steps+=("Add-on(s) with a new model key not started again, still running with the old key:${MODEL_KEYS_NOT_RESTARTED}. Fix the cause above, then run 'papaia-ctl start --addons' again.")
@@ -1326,6 +1326,21 @@ cmd_catalog_render() {
     CONFIG_DIR="$config_dir"
     _require_setup_done
     py_cli catalog-render --require-presets
+}
+
+cmd_model_migrate_report() {
+    local config_dir="$DEFAULT_CONFIG_DIR"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for model-gateway migrate-report: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    py_cli model-migrate-report
 }
 
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job

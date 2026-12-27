@@ -31,6 +31,8 @@ COOKIE_KEY_FILE = SECRETS_DIR / "ui-cookie-key"
 KEYS_FILE = CONFIG_DIR / "ui-keys.json"
 CA_FILE = CONFIG_DIR / "ca" / "local-ca.crt"
 MOUNT = "/etc/agentgateway"
+# The folder of CA_FILE as the gateway sees it, one of SSL_CERT_DIR.
+CA_FOLDER = f"{MOUNT}/{CA_FILE.parent.name}"
 UI_PORT = 15002
 CLIENT_ID = "agentgateway"
 ADMIN_ROLE = "agentgateway-admin"

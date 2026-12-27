@@ -249,9 +249,14 @@ TRUST_READERS = ("keycloak", "papaia-lifecycle")
 
 
 def _trust_readers(config_dir: Path) -> tuple[str, ...]:
-    """TRUST_READERS, and LiteLLM while an inference host is declared (lib/hosted_model.py)."""
-    declared = common.parse_env_file(config_dir / ".env").get(hosted_model.TRUSTED_VAR, "")
-    return (*TRUST_READERS, hosted_model.SERVICE) if declared.strip() else TRUST_READERS
+    """TRUST_READERS, and the model gateways while an inference host is declared
+    (lib/hosted_model.py)."""
+    env = common.parse_env_file(config_dir / ".env")
+    if not env.get(hosted_model.TRUSTED_VAR, "").strip():
+        return TRUST_READERS
+    profiles = common.cluster_profiles(env)
+    second = [hosted_model.AGENTGATEWAY_SOURCE] if "agentgateway" in profiles else []
+    return (*TRUST_READERS, hosted_model.SERVICE, *second)
 
 
 def _running_trust_readers(config_dir: Path) -> list[str]:
@@ -323,7 +328,7 @@ def cmd_pki_import_bundle(args: argparse.Namespace) -> int:
     print(f"  {count} company CA certificate(s) in {pki.trust_bundle_path(config_dir)}")
     print("  Keycloak and papaia-lifecycle read them at their next start.")
     if hosted_model.SERVICE in _trust_readers(config_dir):
-        print("  So does LiteLLM, for the declared inference hosts.")
+        print("  So do the model gateways, for the declared inference hosts.")
     running = _running_trust_readers(config_dir)
     if running:
         print(f"  They are running now; restart them: docker restart {' '.join(running)}")

@@ -121,7 +121,9 @@ The messages never repeat the value of `api_key`.
 
 - Each hosted entry gets `model_info.test_backend: true` in the rendered configuration.
 - `papaia-egress` gets one more source, `litellm`, whose allow list is the one host and port
-  ([egress.md](egress.md)). Each connection is one `papaia.audit/1` line of the exit.
+  ([egress.md](egress.md)). Each connection is one `papaia.audit/1` line of the exit. With the
+  profile `agentgateway`, the gateway of that profile gets a source `agentgateway` with the same
+  list, and loads the key file too ([model-gateway.md](model-gateway.md#agentgateway-preview)).
 - The override `$PAPAIA_CONFIG_DIR/overrides/docker-compose.litellm.hosted-model.override.yml`
   puts LiteLLM on the internal network `<project>-litellm-egress`, where `papaia-egress` answers
   as `egress-litellm:3128`, sets `HTTPS_PROXY` and `HTTP_PROXY` to it, lists in `NO_PROXY` the

@@ -31,6 +31,15 @@ based on merged pull requests; this file mirrors the published releases.
   `person export` and `person erase` cover it, erased rows are deleted again after a
   restore, `doctor model_usage` checks it and the manager's analytics request answers from it
   (`docs/model-gateway.md`, "Usage and personal data").
+- **agentgateway runs without LiteLLM** (still a preview; no module is pointed at it).
+  `papaia-ctl` then makes the module keys itself, and keys LiteLLM made stay valid. It also
+  serves declared inference hosts and the hosted test model, through `papaia-egress`
+  (`docs/model-gateway.md`, "Without LiteLLM").
+- **A model file and a key file of the operator** under `overlay/ai/model-gateway/`: models
+  with a fixed set of fields for both gateways, and keys of agentgateway for tools of your
+  own. A model names a key variable only where that key belongs, and removing the line of a
+  key revokes it. `papaia-ctl model-gateway migrate-report` lists what LiteLLM holds in its
+  database (`docs/model-gateway.md`, "Models and keys of your own").
 - **The administration UI of agentgateway behind the sign-in of the realm** (profile
   `agentgateway`): read-only, for the new realm role `agentgateway-admin`, part of
   `papaia-admin`, at `AGENTGATEWAY_PUBLIC_URL` (`agentgateway.<domain>`, or port 8201 with

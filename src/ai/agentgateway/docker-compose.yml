@@ -57,7 +57,8 @@ services:
       # `render` writes.
       UI_READ_ONLY: "true"
       # The public roots of the image and, besides them, the installation's CA, which signed
-      # the certificate of Keycloak: both variables, each alone would replace the roots.
+      # the certificate of Keycloak: both variables, each alone would replace the roots. For a
+      # declared inference host the override of `render` adds the trust bundle to the folders.
       SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
       SSL_CERT_DIR: /etc/agentgateway/ca
     depends_on:

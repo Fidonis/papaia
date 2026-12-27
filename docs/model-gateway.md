@@ -821,15 +821,72 @@ What belongs to the product stays on `litellm`: the management API (module keys,
 usage records, the manager's Models & Usage page), its metrics and the public address of its
 admin interface.
 
+## Models and keys of your own
+
+Besides the overlay of LiteLLM's configuration, two files under
+`$PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/` describe models and keys in a form both gateways
+take. `papaia-ctl start` (or `render`) reads them, and a backup carries them. Neither file
+holds a key.
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml
+models:
+  - name: team-chat                          # the name a key is limited to
+    url: https://inference.example.lan:8443/v1
+    model: org/model-name                    # what the server calls it; default: `name`
+    key: INFERENCE_HOST_API_KEY              # a variable of ai/litellm/.env, or left out
+    type: chat                               # chat, embedding, rerank, transcription, speech
+    class: confidential                      # the highest data class of the route
+    context: 32768
+    features: [tools]
+```
+
+These are all the fields; another one stops the render, and so does a key named twice in one
+mapping (of `keys.yaml` too). `key` is the **name** of a variable:
+`MODEL_KEY_<NAME>` for a model server inside the installation, `INFERENCE_HOST_<NAME>` for a
+[declared inference host](#an-inference-host-of-your-own), `TEST_HOSTED_<NAME>` for the hosted
+test model, and `LOCALAI_API_KEY` or `VOICE_API_KEY` for the stack's own servers. A variable
+goes only where it belongs, and the render stops for any other `url`, whichever gateway runs:
+`MODEL_KEY_<NAME>` to a server inside the installation, `INFERENCE_HOST_<NAME>` and
+`TEST_HOSTED_<NAME>` to one outside it, `LOCALAI_API_KEY` to LocalAI (`localai`, or
+`host.docker.internal` for the native one) while the profile `localai` runs, `VOICE_API_KEY`
+to `speaches` or `chatterbox` while the profile `voice` runs. The render
+treats an entry like one of the LiteLLM overlay: the data class, the aliases
+(`PAPAIA_DEFAULT_*`) and the rules of an outside route apply. A name is defined once: the
+render stops for a name the file holds twice, one another layer defines and one starting with
+`papaia-`. A model LocalAI's list generates gives way to an entry of the same name.
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/keys.yaml
+keys:
+  - name: report-tool                        # lower-case letters, digits, hyphens
+    models: [team-chat]
+    class: internal                          # optional
+```
+
+A key of this file is one of **agentgateway** for a tool of your own. `papaia-ctl` makes it at
+the first render and writes it to `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/<name>`
+(mode 0600). Removing the line and running `papaia-ctl start` (or `render`) revokes it, also
+while the profile `agentgateway` is off: its id is recorded in
+`$PAPAIA_CONFIG_DIR/state/model-gateway/revoked-keys.json`, which `restore` leaves as it is,
+and with the profile `lifecycle` in the [erasure journal](#revocation-and-the-erasure-journal).
+A recorded key is not accepted again; a name that returns gets a new one. `state/` is in no
+backup: after the loss of the host without the erasure journal, a key file restored from an
+older backup holds its keys again. It is judged by the class guard like a module's key:
+with `class`, a request above that class is refused; without it, a request counts as the
+highest class unless it names a lower one in `x-papaia-data-class`. It cannot call the speech
+and transcription routes, it has no budget, and agentgateway publishes no address of its own:
+a tool reaches port 4000 on `papaia-net`. LiteLLM does not know these keys.
+
 ## agentgateway (preview)
 
-The profile `agentgateway` starts [agentgateway](https://agentgateway.dev) next to LiteLLM.
-LiteLLM stays the model gateway of the installation: every module keeps calling it, and
-nothing changes for them. The preview is for trying the second gateway with the same models
+The profile `agentgateway` starts [agentgateway](https://agentgateway.dev), by default next to
+LiteLLM. LiteLLM stays the model gateway of the installation: every module keeps calling it,
+and nothing changes for them. The preview is for trying the second gateway with the same models
 and keys. To switch it on, add `agentgateway` to `COMPOSE_PROFILES` in
 `$PAPAIA_CONFIG_DIR/.env` and run `papaia-ctl start`; to switch it off, run
-`papaia-ctl stop`, take it out again and run `papaia-ctl start`. It needs the profile
-`litellm` and is not available in a distributed installation. In a checkout between two
+`papaia-ctl stop`, take it out again and run `papaia-ctl start`. It is not available in a
+distributed installation. In a checkout between two
 releases, whose bill of materials does not list the images of this profile yet, `start`
 refuses them ([compatibility.md](compatibility.md)); `papaia-ctl start --insecure-images`
 starts without the image check.
@@ -868,13 +925,48 @@ next `papaia-ctl start`.
 list of models holds only what it is for. LibreChat does not use them: it stays with
 LiteLLM.
 
-agentgateway serves the models that run inside the installation: LocalAI (also the native
-one of a Mac) and the voice engines. A model of a provider outside the installation, a
-declared inference host included, is served by LiteLLM alone; `render` names each model and
+agentgateway serves the models LiteLLM's configuration holds, the
+[files of your own](#models-and-keys-of-your-own) included. `render` names each model and
 setting agentgateway leaves out. Of a name with several deployments it uses the first one.
 Fallbacks, group aliases and per-model parameters such as rate limits are not applied. A
 `response_format` of a model is a default, as for LiteLLM: what the client asks for wins. A
-`$` in it, as in a JSON schema, stays a `$`.
+`$` in it, as in a JSON schema, stays a `$`. A model takes its key from the variables listed
+for the model file only, each only where it belongs as there. A model an add-on brings takes
+no key from a variable. A model that names a variable it may not take is left out.
+
+**Outside the installation.** A model of a declared inference host and the hosted test model
+are reached through `papaia-egress`, from an internal network of their own
+(`agentgateway-egress`); the internal targets opened for `litellm` count for agentgateway
+too. For a declared host agentgateway trusts the public roots and the company roots of the
+installation's trust bundle ([pki.md](pki.md)).
+
+### Without LiteLLM
+
+Take `litellm` out of `COMPOSE_PROFILES` to run agentgateway alone. So far only LiteLLM answers
+to [the name of the gateway](#the-name-of-the-gateway), so the modules reach **no** model
+gateway then: this is for trying agentgateway by itself, not for an installation in use.
+
+- `papaia-ctl` makes the module keys itself. A key LiteLLM made stays (`sk-` and at least 22
+  characters; a shorter value in a module's key setting is replaced); LiteLLM deletes the
+  ones revoked meanwhile when it runs again.
+- [Person requests](person-requests.md) do not reach LiteLLM's database while it is off:
+  switch it on for them.
+- The models come from the rendered configuration, so the settings of
+  `$PAPAIA_CONFIG_DIR/ai/litellm/` (provider keys included) and its overlay stay in use.
+- Models added in LiteLLM's Admin UI, the keys, teams and budgets made there and LiteLLM's
+  usage history are not taken over, and `PAPAIA_MODEL_DATABASE_ROUTES` lists no route.
+
+**Before** you switch LiteLLM off, ask it what it holds in its database:
+
+```
+papaia-ctl model-gateway migrate-report > migrate-report.yaml
+```
+
+The report is a proposal for the model file, with what cannot be moved and the keys made in
+the Admin UI in its comments. It changes nothing, and LiteLLM gives it no key. Of an address
+it writes the host, the port and the usual paths of a model API; another path, and a model
+name in the form of a key, are left out as `$LEFT-OUT`, which you put in yourself. Read the
+report before you pass it on: names are written as they are stored.
 
 ### Checks
 
