@@ -1226,6 +1226,21 @@ def _core_call(core, state: dict, service: str, operation: str) -> tuple[dict | 
     return answer, None
 
 
+def _recall(config_dir: Path, state: dict) -> str | None:
+    """Take in what is written down for the person by now: another run may have written ids
+    down since this one began, and deleted the accounts they came from. The error code when
+    the file cannot be read."""
+    try:
+        kept = chat_ids.load(config_dir, state["sub"])
+    except chat_ids.ChatIdsError:
+        return "ids_not_kept"
+    if kept is not None:
+        known = state["core"]
+        for name, values in (("accounts", kept.accounts), ("mails", kept.mails)):
+            known[name] += [v for v in values if v not in known[name]]
+    return None
+
+
 def _keep_ids(config_dir: Path, state: dict) -> str | None:
     """Write down the ids the model gateway has to erase under; the error code when that
     is not possible."""
@@ -1266,11 +1281,13 @@ def _forget_ids(config_dir: Path, state: dict, checked: dict[str, dict]) -> None
             or any(checked[service].values())
         ):
             return
+    # What the gateway was asked to erase, not what is known by now.
+    erased = state["core"].get("erased", {})
     try:
-        kept = chat_ids.load(config_dir, state["sub"])
-        # LiteLLM answered the check, when it is one of those that had to erase.
-        if kept is not None and (not kept.litellm or "gateway_end_users" in checked[pc.GATEWAY]):
-            chat_ids.forget(config_dir, state["sub"])
+        chat_ids.forget(config_dir, state["sub"], accounts=erased.get("accounts", ()),
+                        mails=erased.get("mails", ()),
+                        # LiteLLM answered the check, so it is on and took part.
+                        litellm="gateway_end_users" in checked[pc.GATEWAY])
     except (OSError, chat_ids.ChatIdsError):
         return  # the file stays, and the result names it
 
@@ -1308,9 +1325,15 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
             state["proof"].append({"module": service, "category": "account", "state": "held"})
             return
         catalog_id = pc.CATALOG_IDS[service]
-        if service == pc.CHAT and operation == "erase":
+        answer = None
+        error = _recall(config_dir, state) if service in (pc.CHAT, pc.GATEWAY) else None
+        if error is None and service == pc.CHAT and operation == "erase":
             answer, error = _erase_chat(config_dir, state, core)
-        else:
+        elif error is None:
+            if service == pc.GATEWAY and operation == "erase":
+                # What `_forget_ids` may take for erased.
+                state["core"]["erased"] = {
+                    name: list(state["core"][name]) for name in ("accounts", "mails")}
             answer, error = _core_call(core, state, service, operation)
         if operation == "export":
             data = None
@@ -1408,6 +1431,8 @@ def _reconcile(config_dir: Path, log: rs.AuditLog, state: dict, core) -> None:
     known = state["core"]
     findings: list[dict] = []
     checked: dict[str, dict] = {}
+    if _recall(config_dir, state) is not None:
+        findings.append({"place": chat_ids.relative(state["sub"]).as_posix(), "count": None})
     for service in known["paths"]:
         answer, error = _core_call(core, state, service, "check")
         if error is not None:

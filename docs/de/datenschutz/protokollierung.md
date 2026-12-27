@@ -103,8 +103,11 @@ erfassen die Zeilen der Person
 ## Gemerkte Kennungen während einer Löschung
 
 Bevor `person erase` die Chat-Konten einer Person löscht, hält der Host deren Kennungen und
-Mail-Adressen in einer Datei fest (`state/person-chat-ids/`, nur für das Konto des Betriebs
-lesbar, in keiner Sicherung). Die Datei wird entfernt, sobald Chat und Modell-Gateway gelöscht
+Mail-Adressen in einer Datei fest (`state/person-chat-ids/`, Ordner 0700, Datei 0600, in
+keiner Sicherung). Die Rechte halten andere Konten des Hosts fern, nicht aber jeden Dienst:
+Wer `state/` einbindet und als root läuft (LiteLLM, model-guard) oder als das Konto, dem das
+Konfigurationsverzeichnis gehört (`papaia-work-bff` mit Löschjournal), kann die Datei lesen.
+Die Datei wird entfernt, sobald Chat und Modell-Gateway gelöscht
 haben und der Abgleich dort nichts mehr findet. Scheitert ein Schritt, bleibt sie liegen:
 Ohne sie fände ein neuer Antrag die Einträge des Gateways nicht
 ([Auskunft und Löschung](../betrieb/auskunft-und-loeschung.md)). Zweck ist allein, die

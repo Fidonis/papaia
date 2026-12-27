@@ -182,11 +182,18 @@ erasure deletes under these ids, an export finds the usage under them and names 
 gateway have erased and the reconciliation finds nothing of the person in either; until then
 the output names it in a `note` line.
 
+The file's mode keeps other accounts of the host out, not every service: those that mount
+`state/` and run as root (LiteLLM, model-guard) or as the account that owns the configuration
+directory (`papaia-work-bff` with its erasure journal) can read it.
+
 * Was LiteLLM part of the installation when the ids were written and is the profile
   `litellm` off when the next erasure runs, that erasure erases everything else, keeps the
   account and the file and ends `partial`: LiteLLM's database still holds the records. Turn
   the profile on and file a new request. If that database was removed for good, delete the
   file named in the output first.
+* Two erasures of one person can run at the same time. Each reads the file again before every
+  step of chat and gateway, and removes it only when it holds no id and no address the run
+  did not erase under.
 * A file that cannot be read stops `person export` and `person erase` of this person before
   anything runs. Check its owner and mode, or repair it. Removing it is no repair: once it is
   gone and the chat accounts are deleted, no request finds the gateway's records under their

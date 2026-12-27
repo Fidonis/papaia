@@ -1178,6 +1178,84 @@ def test_a_finished_erasure_leaves_no_ids_behind(install, desk):
     assert list((install["config"] / chat_ids.FOLDER).glob("*")) == []
 
 
+# Two confirmed erasures of one person can run at the same time: the steps of one come
+# between those of the other.
+
+
+def _begun(install, desk, work: Path) -> str:
+    """A second erasure of the person, begun and not yet driven."""
+    request = tp._confirmed(install, desk, "erase")
+    work.mkdir(mode=0o700)
+    person.begin(install["config"], REPO, work, request=request, gate=_gate(desk))
+    return request
+
+
+def _finished(install, desk, work: Path, core: FakeCore):
+    person._drive(install["config"], REPO, work, Modules(install), core)
+    return person.finish(install["config"], REPO, work, gate=_gate(desk))
+
+
+def test_a_run_begun_before_another_erases_under_the_ids_that_one_wrote(
+    install, desk, tmp_path
+):
+    core = FakeCore(account=True)
+    _begun(install, desk, tmp_path / "second")
+    core.fail |= GATEWAY_DOWN
+    first, _ = _run(install, desk, "erase", core)
+    assert first.state == "partial" and core.chat_accounts == {} and CHAT_ID in core.usage
+    core.fail.clear()
+    core.calls.clear()
+
+    second = _finished(install, desk, tmp_path / "second", core)
+
+    assert second.state == "done", person.render(second)
+    assert set(_asked(core, person_core.GATEWAY, "erase")["ids"]) == {ANNA, CHAT_ID, MAIL}
+    assert set(core.usage) == {"someone-else"} and core.accounts == {}
+    assert not _kept(install).exists()
+
+
+@pytest.mark.parametrize("left", [True, False])
+def test_ids_written_after_the_gateway_erased_stay(install, desk, tmp_path, left):
+    other = "b" * 24
+
+    class Overtaken(FakeCore):
+        """Another run writes a further account down once this one has erased."""
+
+        def _answer(self, service, operation, request):
+            answer = super()._answer(service, operation, request)
+            if (service, operation) == (person_core.GATEWAY, "erase"):
+                chat_ids.keep(install["config"], ANNA, [other], [], litellm=True)
+                if left:
+                    self.usage[other] = 0.5
+            return answer
+
+    core = Overtaken()
+
+    report, _ = _run(install, desk, "erase", core)
+
+    assert other in _asked(core, person_core.GATEWAY, "check")["ids"]
+    assert report.state == ("partial" if left else "done"), person.render(report)
+    assert other in chat_ids.load(install["config"], ANNA).accounts
+    assert chat_ids.relative(ANNA).as_posix() in person.render(report)
+
+
+def test_a_file_damaged_while_the_run_goes_leaves_it_partial(install, desk):
+    class Damaged(FakeCore):
+        def _answer(self, service, operation, request):
+            answer = super()._answer(service, operation, request)
+            if (service, operation) == (person_core.CHAT, "erase"):
+                _kept(install).write_text("{")
+            return answer
+
+    core = Damaged(account=True)
+
+    report, _ = _run(install, desk, "erase", core)
+
+    assert report.state == "partial" and report.modules["model-gateway"] == "failed"
+    assert (person_core.GATEWAY, "erase") not in [(s, o) for s, o, _ in core.calls]
+    assert ANNA in core.accounts and _kept(install).read_text() == "{"
+
+
 def test_the_chat_lookup_reads_only_and_answers_ids_and_mails(install):
     docker = Docker({"mongosh": _chat_answer({"accounts": [CHAT_ID], "mails": [MAIL]})})
     core = person_core.DockerCore(install["config"], REPO, runner=docker)
