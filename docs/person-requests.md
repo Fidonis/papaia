@@ -183,8 +183,9 @@ gateway have erased and the reconciliation finds nothing of the person in either
 the output names it in a `note` line.
 
 The file's mode keeps other accounts of the host out, not every service: those that mount
-`state/` and run as root (LiteLLM, model-guard) or as the account that owns the configuration
-directory (`papaia-work-bff` with its erasure journal) can read it.
+`state/` or the whole configuration directory and run as root (LiteLLM, model-guard) or as the
+account that owns that directory (the manager, and `papaia-work-bff` with its erasure journal)
+can read it.
 
 * Was LiteLLM part of the installation when the ids were written and is the profile
   `litellm` off when the next erasure runs, that erasure erases everything else, keeps the

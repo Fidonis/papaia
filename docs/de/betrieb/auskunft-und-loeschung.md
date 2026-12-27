@@ -74,9 +74,9 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    Löschen im Chat fest, in
    `<config-dir>/state/person-chat-ids/<SHA-256 der Kennung>.json` (Ordner 0700, Datei 0600,
    Kennungen und Adressen im Klartext). Die Rechte halten andere Konten des Hosts fern;
-   Dienste, die `state/` einbinden und als root (LiteLLM, model-guard) oder als Eigentümer des
-   Konfigurationsverzeichnisses laufen (`papaia-work-bff` mit Löschjournal), können die Datei
-   lesen. Lässt sich die Datei nicht schreiben, wird im Chat
+   Dienste, die `state/` oder das ganze Konfigurationsverzeichnis einbinden und als root
+   (LiteLLM, model-guard) oder als dessen Eigentümer laufen (der Manager und `papaia-work-bff`
+   mit Löschjournal), können die Datei lesen. Lässt sich die Datei nicht schreiben, wird im Chat
    nichts gelöscht. Antwortet das Modell-Gateway nicht, bleibt die Datei liegen, die Ausgabe
    nennt sie in einer Zeile „note“, und der Antrag endet „teilweise“. Ein neuer Antrag löscht
    unter diesen Kennungen; eine Auskunft in der Zwischenzeit enthält die Nutzung darunter und
