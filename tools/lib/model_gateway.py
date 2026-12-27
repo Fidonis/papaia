@@ -1220,9 +1220,10 @@ def revoke_file_key(config_dir: Path, repo_root: Path, label: str, path: Path, *
     if token not in known:
         place = _journal_revocation(config_dir, repo_root, label, token, reason)
         record = Path(config_dir) / REVOKED_FILE
-        record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        common.atomic_write(
-            record, json.dumps({"key_ids": sorted(known | {token})}) + "\n", mode=0o600)
+        # The next run without sudo reads it too.
+        common.ensure_owned_dir(record.parent)
+        common.restrict(record.parent, 0o700)
+        common.write_env_text(record, json.dumps({"key_ids": sorted(known | {token})}) + "\n")
     path.unlink()
     _audit(config_dir, "model_key_revoked",
            {"key_alias": label, "key_id": token, "reason": reason, "journal": place},
