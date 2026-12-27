@@ -1704,9 +1704,10 @@ def _declared_identity(entries: list[dict], audience: str) -> list[str]:
 
 
 def _widget_roles(module: Module) -> set[str]:
-    """The roles named by the widgets of `module` that the catalog offers
-    (lib/catalog.py). A section the catalog refuses, or a widget it leaves out, names
-    none. Never raises: the sync does not fail over a widget."""
+    """The roles named by the widgets of `module` that pass the widget rules
+    (exposes.widget_faults). A section the catalog refuses, or a widget with a fault,
+    names none; whether a profile holds the widgets back does not matter here. Never
+    raises: the sync does not fail over a widget."""
     try:
         exposes.check(module.exposes, module.name)
     except exposes.ExposesError:
