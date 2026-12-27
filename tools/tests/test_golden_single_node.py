@@ -149,6 +149,11 @@ def _tree_digests(inst: Installation) -> dict[str, str]:
         if rel == "overrides/agentgateway.compose.yml":
             # The digest of the route file, which carries the time it was written.
             text = re.sub(r"(org\.papaia\.config-hash: )[0-9a-f]{64}", r"\1<DIGEST>", text)
+            # The upkeep runs as the owner of the configuration: the account of this run.
+            owner = inst.config.stat()
+            text, found = re.subn(rf"(\buser: )'?{owner.st_uid}:{owner.st_gid}'?$", r"\1<OWNER>",
+                                  text, flags=re.MULTILINE)
+            assert found == 1, "the user of the database upkeep"
         if rel == "platform/model-names.json":
             doc = json.loads(text)
             for entry in doc["models"].values():
