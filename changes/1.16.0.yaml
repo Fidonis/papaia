@@ -470,3 +470,44 @@ entries:
       (docs/memory.md). A model route that names no size in model_info.papaia_context gets
       at most 18,000 characters of it. A test installation that ran the profile before this
       release needs a new memory database.
+  - id: core.model-gateway-agentgateway
+    kind: optional_feature
+    title: Use agentgateway as the model gateway
+    applies_to:
+      profiles: [litellm]
+      topology: [single]
+    explanation: >
+      New installations use agentgateway as their model gateway. This one keeps LiteLLM unless
+      the answer is yes; nothing else changes without it. With yes, agentgateway serves the
+      modules and add-ons, and LiteLLM keeps running beside it until
+      `papaia-ctl setup --enable-litellm=false`; `papaia-ctl setup --model-gateway=litellm`
+      switches back. agentgateway does not read what LiteLLM keeps in its database: models
+      added in its Admin UI (run `papaia-ctl model-gateway migrate-report` first), keys made
+      there, teams, users, budgets and the usage history. It has no budgets, and its UI
+      changes no model. It serves no image generation. Models come from the overlay files
+      (docs/model-gateway.md). Tools and
+      workflows that use the public LiteLLM address with the master key need a key of their
+      own. Check `papaia-ctl doctor` after the upgrade.
+    sets:
+      env: {PAPAIA_MODEL_GATEWAY: agentgateway}
+      profiles: [agentgateway]
+    answer: {key: model-gateway-agentgateway, default: "no"}
+  - id: core.litellm-ui-administrators
+    kind: info
+    title: LiteLLM's Admin UI takes administrators only
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      From this release on, the sign-in to LiteLLM's Admin UI is refused to everyone without
+      the role litellm-admin (part of papaia-admin). Persons with the role user can no longer
+      sign in there and make keys of their own; keys they made before keep working.
+  - id: core.chat-endpoint-repeated-in-overlay
+    kind: info
+    title: An overlay that repeats the chat endpoint Private-LLM now adds a second one
+    applies_to:
+      profiles: [librechat]
+    explanation: >
+      The shipped endpoint Private-LLM now addresses http://model-gateway:4000. An entry of
+      the overlay that repeats the former shipped one, with http://litellm:4000, no longer
+      merges with it and shows a second endpoint of the same name: remove it from
+      $PAPAIA_CONFIG_DIR/overlay/ai/librechat/librechat.yaml, or change its address.

@@ -144,7 +144,7 @@ the next request, without a restart.
 ## Behind agentgateway
 
 With the profiles `memory` and `agentgateway` both on
-([model-gateway.md](model-gateway.md#agentgateway-preview)) the service
+([model-gateway.md](model-gateway.md#agentgateway)) the service
 `papaia-memory-gateway` does for agentgateway what the memory hook does inside LiteLLM. It
 runs from the image of `papaia-memory` (command `gateway`) and reads the same files. The
 gateway hands it every request that carries a header of the memory, over gRPC on port 9001.

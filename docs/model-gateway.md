@@ -1,9 +1,80 @@
 # Model gateway
 
-Modules reach language models through LiteLLM (profile `litellm`) and nothing else. They
-name a **model name of the gateway** (a shipped alias or a name the operator gives a model),
-never a provider, and each module calls with a **key of its own**. The gateway keeps usage counts per key and **stores no request or response
-contents**.
+Modules reach language models through the model gateway and nothing else:
+[agentgateway](#agentgateway) on a new installation, LiteLLM (profile `litellm`) on one that
+has not switched ([which gateway serves](#which-gateway-serves-the-consumers)). They name a
+**model name of the gateway** (a shipped alias or a name the operator gives a model), never a
+provider, and each module calls with a **key of its own**. The gateway keeps usage counts and
+**stores no request or response contents**.
+
+## Which gateway serves the consumers
+
+`PAPAIA_MODEL_GATEWAY` in `$PAPAIA_CONFIG_DIR/.env` is `agentgateway` or `litellm`; empty
+means `litellm`. A first `setup` chooses `agentgateway` and leaves LiteLLM off. An
+installation from before keeps LiteLLM: `upgrade` offers the switch and keeps it off without
+a yes, and a repeated `setup` changes nothing on its own.
+
+| Command | Effect |
+|---|---|
+| `papaia-ctl setup --model-gateway=agentgateway` | agentgateway serves; LiteLLM keeps running beside it |
+| `papaia-ctl setup --enable-litellm=false` | switches LiteLLM off; refused while it serves |
+| `papaia-ctl setup --model-gateway=litellm` | switches back; LiteLLM is switched on again |
+
+Each takes effect with `papaia-ctl start`. A first setup takes the same flags
+(`--model-gateway=litellm` for an installation on LiteLLM). LiteLLM that is switched off
+keeps its database; `papaia-ctl module-purge --module=litellm --data` deletes it, and with
+it the models, keys and usage history made there. A distributed installation runs on LiteLLM.
+
+**What agentgateway does not have.** It reads nothing from LiteLLM's database: models added
+in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usage history.
+It has no budgets and no interface that changes a model; models come from files. It serves
+chat, embeddings, reranking and the speech routes only, so no image generation. Run
+`papaia-ctl model-gateway migrate-report` ([below](#without-litellm)) before the switch.
+`setup` refuses the switch while a model an active core module uses is served by LiteLLM and
+would not be by agentgateway; `upgrade` does not check before its switch, `papaia-ctl doctor`
+names such a model afterwards.
+
+### A provider outside the installation
+
+agentgateway takes any provider with an OpenAI-compatible API, the compatible endpoint a
+provider offers beside its own included (Azure OpenAI is one example); a provider's native
+API is not translated. It goes into files, in four steps:
+
+1. Declare the host in the root `.env`:
+   `PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://api.openai.com`
+   ([an inference host](#an-inference-host-of-your-own); comma-separated for several).
+2. Put the provider's key into `$PAPAIA_CONFIG_DIR/ai/litellm/.env` as
+   `INFERENCE_HOST_<NAME>=...`.
+3. Name the model in
+   [`overlay/ai/model-gateway/models.yaml`](#models-and-keys-of-your-own), with the data class
+   it may receive:
+
+   ```yaml
+   models:
+     - name: team-chat
+       url: https://api.openai.com/v1
+       model: <the provider's model name>
+       key: INFERENCE_HOST_OPENAI
+       class: internal
+   ```
+
+4. Run `papaia-ctl start`. To make it the default model, set `PAPAIA_DEFAULT_MODEL=team-chat`.
+
+### Add-ons and the move
+
+The consumers of the core get keys of their own on agentgateway. Add-ons keep working:
+
+- The name `litellm` keeps resolving where the name of the gateway does, while LiteLLM is
+  off. While LiteLLM runs beside agentgateway, `litellm` is LiteLLM itself: an add-on that
+  writes that address into its settings keeps using it until the add-on is updated.
+- An add-on of the current releases still holds LiteLLM's **master key** in its settings.
+  agentgateway accepts that value for **embeddings and reranking only**, only from inside
+  the installation (never on a public address), and only while an active add-on's
+  `$PAPAIA_CONFIG_DIR/addons/<name>/.env` holds it. This is a transition until add-ons have
+  keys of their own; `papaia-ctl doctor` names the add-ons concerned.
+- A tool or workflow that calls a model with the master key for anything else, such as a
+  chat completion, is refused: give it a key of
+  [`keys.yaml`](#models-and-keys-of-your-own).
 
 ## Aliases
 
@@ -798,11 +869,12 @@ it calls three routes and refuses every other path.
 
 The services of the stack and the add-ons send their model calls to
 `http://model-gateway:4000`, a name that says what answers there and not which product
-(add-on contract generation 32). It is a network alias of the gateway's service, today
-`litellm`, so it resolves only where the core gives it: on `papaia-net`, on the network of
-the RAG system and on every add-on network the gateway joins (`networks.attach`,
-`networks.isolated`). The name `litellm` keeps resolving on the same networks, so settings
-and add-ons that use it work unchanged.
+(add-on contract generation 32). It is a network alias of the service of
+[the gateway that serves](#which-gateway-serves-the-consumers), so it resolves only where the
+core gives it: on `papaia-net`, on the network of the RAG system and on the add-on networks
+the core attaches the gateway to (`networks.attach`, `networks.isolated`). One service holds
+it at a time. The name `litellm` resolves on the same networks: to LiteLLM while it runs, else
+to agentgateway.
 
 Services take the address from `PAPAIA_MODEL_GATEWAY_URL` (root `.env`; commented out as
 shipped, which means `http://model-gateway:4000`). The core owns the key for add-ons
@@ -870,7 +942,9 @@ the first render and writes it to `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/op
 while the profile `agentgateway` is off: its id is recorded in
 `$PAPAIA_CONFIG_DIR/state/model-gateway/revoked-keys.json`, which `restore` leaves as it is,
 and with the profile `lifecycle` in the [erasure journal](#revocation-and-the-erasure-journal).
-A recorded key is not accepted again; a name that returns gets a new one. `state/` is in no
+A recorded key is not accepted again; a name that returns gets a new one. A file that is
+missing altogether revokes nothing: the gateway accepts none of its keys until it is back, and
+the render says so; to revoke all of them, leave the file with `keys: []`. `state/` is in no
 backup: after the loss of the host without the erasure journal, a key file restored from an
 older backup holds its keys again. It is judged by the class guard like a module's key:
 with `class`, a request above that class is refused; without it, a request counts as the
@@ -878,15 +952,14 @@ highest class unless it names a lower one in `x-papaia-data-class`. It cannot ca
 and transcription routes, it has no budget, and agentgateway publishes no address of its own:
 a tool reaches port 4000 on `papaia-net`. LiteLLM does not know these keys.
 
-## agentgateway (preview)
+## agentgateway
 
-The profile `agentgateway` starts [agentgateway](https://agentgateway.dev), by default next to
-LiteLLM. LiteLLM stays the model gateway of the installation: every module keeps calling it,
-and nothing changes for them. The preview is for trying the second gateway with the same models
-and keys. To switch it on, add `agentgateway` to `COMPOSE_PROFILES` in
-`$PAPAIA_CONFIG_DIR/.env` and run `papaia-ctl start`; to switch it off, run
-`papaia-ctl stop`, take it out again and run `papaia-ctl start`. It is not available in a
-distributed installation. In a checkout between two
+The profile `agentgateway` starts [agentgateway](https://agentgateway.dev). `setup` adds it
+where agentgateway [serves the consumers](#which-gateway-serves-the-consumers). On an
+installation on LiteLLM it can also run beside it without serving anyone, to try it with the
+same models and keys: add `agentgateway` to `COMPOSE_PROFILES` in `$PAPAIA_CONFIG_DIR/.env`
+and run `papaia-ctl start`; to stop that, run `papaia-ctl stop`, take it out again and run
+`papaia-ctl start`. It is not available in a distributed installation. In a checkout between two
 releases, whose bill of materials does not list the images of this profile yet, `start`
 refuses them ([compatibility.md](compatibility.md)); `papaia-ctl start --insecure-images`
 starts without the image check.
@@ -913,10 +986,11 @@ replaced counts at once, without a restart. When those files cannot be written a
 revocation or a rotation, the command warns, and the gateway keeps the keys it had until the
 next `papaia-ctl start`.
 
-`render` also makes two keys for the chat, one for conversations and one for speech
-(`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/chat-key` and `chat-speech-key`), so that each
-list of models holds only what it is for. LibreChat does not use them: it stays with
-LiteLLM.
+`render` also makes keys for the consumers that used the master key: two for the chat, one
+for conversations and one for speech, one for the chat's file search, one for the reranker
+and one for the knowledge map (`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/`), each with
+only the models it is for. They are not judged by class, as the master key is not. The
+services get them while agentgateway serves; on LiteLLM nothing changes for them.
 
 agentgateway serves the models LiteLLM's configuration holds, the
 [files of your own](#models-and-keys-of-your-own) included. `render` names each model and
@@ -935,9 +1009,8 @@ installation's trust bundle ([pki.md](pki.md)).
 
 ### Without LiteLLM
 
-Take `litellm` out of `COMPOSE_PROFILES` to run agentgateway alone. So far only LiteLLM answers
-to [the name of the gateway](#the-name-of-the-gateway), so the modules reach **no** model
-gateway then: this is for trying agentgateway by itself, not for an installation in use.
+The arrangement of a new installation; `setup --enable-litellm=false` makes it on one that
+switched.
 
 - `papaia-ctl` makes the module keys itself. A key LiteLLM made stays (`sk-` and at least 22
   characters; a shorter value in a module's key setting is replaced); LiteLLM deletes the
