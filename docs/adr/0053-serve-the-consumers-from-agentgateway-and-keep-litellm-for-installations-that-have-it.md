@@ -39,9 +39,11 @@ and, outside the core, add-ons of the current releases.
    inside the installation, and until add-ons have keys of their own. `doctor` names them.
 5. The public address of the models is the listener of the administration UI, under `/v1`,
    while agentgateway serves. The reverse proxy and direct port access reach it as they are.
-   A key that is not judged by class is refused there: the gateway marks each request with the
-   listener it came in on, replacing what a client sends, and `model-guard` takes such a key
-   from the inner listener alone.
+   A key that is not judged by class is refused there: the gateway marks each request as from
+   inside or outside, replacing what a client sends, and `model-guard` takes such a key only
+   from inside. On the inner listener a request with the headers of a reverse proxy, or one
+   that asks by another name than an inner one, counts as outside, because a forward to
+   `litellm:4000` of an earlier installation reaches it.
 6. LiteLLM stays an optional module: it can be switched off, and its database purged. Its
    Admin UI takes administrators only.
 7. A distributed installation keeps LiteLLM; agentgateway is refused there.

@@ -303,6 +303,29 @@ def test_the_public_address_refuses_the_keys_for_callers_inside(stack):
     assert stack.ask("litellm", "/v1/embeddings", master, _embed())[0] == 200
 
 
+@pytest.mark.parametrize("headers", [{"X-Forwarded-For": "203.0.113.9"},
+                                     {"X-Forwarded-Proto": "https"},
+                                     {"Forwarded": "for=203.0.113.9"},
+                                     {"Host": "litellm.example.org"}])
+def test_a_proxy_that_still_forwards_to_litellm_is_outside(stack, headers):
+    """A forward to `litellm:4000` reaches the listener inside, by the name agentgateway
+    keeps: what a proxy passes on counts as public there."""
+    said = stack.request("http://litellm:4000/v1/embeddings",
+                         model_gateway.master_key(stack.inst.config), _embed(),
+                         {"Content-Type": "application/json"} | headers)
+    assert said["status"] == 403 and "route_refused" in said["body"], said
+
+    said = stack.request("http://model-gateway:4000/v1/chat/completions", _key(stack),
+                         _chat("papaia-chat"), {"Content-Type": "application/json"} | headers)
+    assert said["status"] == 403 and "route_refused" in said["body"], said
+
+    # A key that is judged by class is answered there as on the public address.
+    tool = (stack.inst.config / agentgateway.OWN_KEYS_DIR / "tool").read_text("utf-8").strip()
+    said = stack.request("http://litellm:4000/v1/embeddings", tool, _embed(),
+                         {"Content-Type": "application/json"} | headers)
+    assert said["status"] == 200, said
+
+
 def test_the_ui_stays_behind_the_sign_in_on_the_public_port(stack):
     tool = (stack.inst.config / agentgateway.OWN_KEYS_DIR / "tool").read_text("utf-8").strip()
     for path in ("/", "/ui", "/api/config", "/api/logs/search"):

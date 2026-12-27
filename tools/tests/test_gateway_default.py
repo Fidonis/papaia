@@ -256,7 +256,11 @@ def test_the_public_address_takes_model_calls_only_where_agentgateway_serves(tmp
     inside = gateways["models"]["transformations"]["request"]["set"]
     public = gateways["ui"]["transformations"]["request"]["set"]
     assert config["llm"]["gateways"] == ["models", "ui"]
-    assert inside["x-papaia-entry"] == "'internal'" and public["x-papaia-entry"] == "'public'"
+    assert public["x-papaia-entry"] == "'public'"
+    assert inside["x-papaia-entry"] == agentgateway_access.inner_entry()
+    for part in ('"^(model-gateway|litellm|agentgateway)(:4000)?$"', '"x-forwarded-for"',
+                 '? "internal" : "public"'):
+        assert part in inside["x-papaia-entry"], part
     assert public[":path"] == inside[":path"]
     assert "x-papaia-entry" in config["llm"]["policies"]["extAuthz"]["includeRequestHeaders"]
     assert "x-papaia-entry" not in agentgateway.FORWARDED_HEADERS

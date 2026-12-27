@@ -49,9 +49,17 @@ own, or the key of a module. The keys of the core's own consumers and LiteLLM's 
 are for callers inside the installation and are refused there (403 `route_refused`). `/`,
 `/ui` and `/api` stay the UI behind its sign-in; a call of any other path is a model call and
 answers only the routes of a module key. The address takes model calls also while the UI is
-off, as with an external identity provider. A tool that calls `https://litellm.<domain>/v1`
-moves to this address, with a key of its own, before LiteLLM is switched off. On LiteLLM the
-address of agentgateway takes no model call.
+off, as with an external identity provider. On LiteLLM the address of agentgateway takes
+no model call.
+
+**Before LiteLLM is switched off.** A tool that calls `https://litellm.<domain>/v1` moves to
+this address, with a key of its own. The bundled proxy then drops its `litellm` host at the
+next `start`; a forward of an external proxy to `litellm:4000` is yours to remove, because
+that name then reaches agentgateway. agentgateway takes such a call as one from outside when
+it carries a header a proxy adds (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`,
+`X-Real-IP`, `Forwarded`) or asks by another name than an inner one. A proxy that adds none
+of them and passes `litellm:4000` as the name is not told apart from a caller inside, so the
+forward has to go.
 
 ### A provider outside the installation
 

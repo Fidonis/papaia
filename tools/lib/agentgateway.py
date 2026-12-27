@@ -609,7 +609,7 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
         "gateways": {
             "models": {"port": 4000, "transformations": {"request": {"set": {
                 ":path": f'request.path in {versioned} ? "/v1" + request.path : request.path',
-                agentgateway_access.ENTRY_HEADER: f"'{agentgateway_access.INTERNAL}'",
+                agentgateway_access.ENTRY_HEADER: agentgateway_access.inner_entry(),
             }}}},
             "manager": {"port": 15001},
             "metrics": {"port": 15022},

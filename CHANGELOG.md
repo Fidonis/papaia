@@ -61,7 +61,8 @@ based on merged pull requests; this file mirrors the published releases.
   what agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's
   database moves, and there are no budgets and no image generation. A tool or workflow that
   calls `litellm.<domain>` with the master key moves to `agentgateway.<domain>/v1` with a key
-  of `keys.yaml` before LiteLLM is switched off. agentgateway takes six
+  of `keys.yaml` before LiteLLM is switched off, and a forward of an external proxy to
+  `litellm:4000` is removed then. agentgateway takes six
   blocks of `PAPAIA_SUBNET_POOL` more than LiteLLM, so a new installation does not fit a pool
   of 16 blocks.
 - **LiteLLM's Admin UI takes administrators only.** A person without the role

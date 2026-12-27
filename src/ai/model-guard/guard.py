@@ -22,8 +22,8 @@
 #                            only after the check, so any but `identity` is refused
 #   x-papaia-data-class      as the client sent it
 #   x-papaia-correlation-id  as the client sent it
-#   x-papaia-entry           `internal` or `public`, the listener the request came in on,
-#                            set by the gateway itself
+#   x-papaia-entry           `internal` or `public`: whether the request comes from inside
+#                            the installation, set by the gateway itself
 #
 # The key file (format papaia.model-keys/1, read again when its file identity changes)
 # holds per key id what the metadata of a LiteLLM key holds today:
@@ -445,8 +445,8 @@ class Guard:
                 self._refuse(403, "unknown_key", _Key(None, key_id, {}), headers)
             if (method, path) not in key.routes:
                 self._refuse(403, "route_refused", key, headers)
-            # Anything but the one value of the internal listener counts as public: a
-            # missing header and a repeated one too.
+            # Anything but the one value for a caller inside counts as public: a missing
+            # header and a repeated one too.
             if not key.judged and headers.get(ENTRY_HEADER) != INTERNAL_ENTRY:
                 self._refuse(403, "route_refused", key, headers)
             if (method, path) in LISTING_ROUTES and not body:

@@ -36,11 +36,16 @@ MOUNT = "/etc/agentgateway"
 # The folder of CA_FILE as the gateway sees it, one of SSL_CERT_DIR.
 CA_FOLDER = f"{MOUNT}/{CA_FILE.parent.name}"
 UI_PORT = 15002
-# Which listener a request came in on, for model-guard: the gateway sets it on each, which
-# replaces what a client sends under the name.
+# Whether a request comes from inside the installation, for model-guard: the gateway sets it
+# on each listener, which replaces what a client sends under the name.
 ENTRY_HEADER = "x-papaia-entry"
 INTERNAL = "internal"
 PUBLIC = "public"
+# The names a caller inside asks the gateway by, and what a reverse proxy adds to a request
+# it passes on.
+INSIDE_HOSTS = ("model-gateway", "litellm", "agentgateway")
+PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
+                 "forwarded")
 CLIENT_ID = "agentgateway"
 ADMIN_ROLE = "agentgateway-admin"
 URL_KEY = "AGENTGATEWAY_PUBLIC_URL"
@@ -62,6 +67,18 @@ def apply(config_dir: Path, document: dict, variables: dict[str, str]) -> None:
     if off_reason(config_dir) is None:
         document["gateways"]["ui"] = {"port": UI_PORT}
         document["ui"] = _ui(common.parse_env_file(config_dir / ".env"))
+
+
+def inner_entry() -> str:
+    """What the listener inside marks a request with, as an expression of the gateway. A
+    reverse proxy can reach that listener too, by the name `litellm` a forward of an earlier
+    installation still names: a request with one of its headers, or one that asks by another
+    name than an inner one, counts as public. A proxy that passes the name of its upstream
+    on and adds no header is not told apart."""
+    hosts = "|".join(INSIDE_HOSTS)
+    return (f'request.host.matches("^({hosts})(:4000)?$") && '
+            f'!{json.dumps(list(PROXY_HEADERS))}.exists(h, h in request.headers) '
+            f'? "{INTERNAL}" : "{PUBLIC}"')
 
 
 def serve_public(document: dict) -> None:

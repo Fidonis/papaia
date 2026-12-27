@@ -256,8 +256,10 @@ def traffic(stack: Stack) -> dict:
         stack.call(_chat(model, "x", ANNA, temperature=f"{MARK}-BADTYPE")),
         stack.call(_chat(f"{MARK}-UNKNOWNMODEL", "x", ANNA)),
         # The chat's key is not judged by class: a name of the caller's own passes
-        # model-guard and is refused by the gateway itself, which makes a row of it.
-        stack.call(_chat(f"{MARK}-UNLISTEDMODEL", "x", ANNA), key=_chat_key(stack)),
+        # model-guard and is refused by the gateway itself, which makes a row of it. Asked
+        # by an inner name, as the chat asks: such a key counts only from inside.
+        stack.call(_chat(f"{MARK}-UNLISTEDMODEL", "x", ANNA), key=_chat_key(stack),
+                   headers={"Host": "model-gateway:4000"}),
         stack.call(_chat(model, "x", ANNA), method=f"{MARK}-METHOD"),
         stack.call(_chat(model, "x", ANNA), path=f"/v1/chat/completions/{MARK}-PATH"),
         stack.call(_chat(model, "please-fail", ANNA)),
