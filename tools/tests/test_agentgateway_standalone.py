@@ -666,7 +666,6 @@ def test_a_model_of_an_add_on_takes_no_key_at_agentgateway(installation, caplog)
            services=("other-server",))
     caplog.clear()
     run_cli(installation.repo, installation.config, "render")
-    assert "for a model of an add-on" in caplog.text
     served = _served(installation)
     assert "brought-open" in served
     assert not {"brought-own", "brought-stack", "papaia-chat"} & set(served)
@@ -675,6 +674,7 @@ def test_a_model_of_an_add_on_takes_no_key_at_agentgateway(installation, caplog)
     litellm = {e["model_name"]: e for e in _litellm(installation)}
     assert {"brought-own", "brought-stack", "brought-open"} <= set(litellm)
     assert litellm["papaia-chat"]["model_info"][model_routes.ADDON_KEY] is True
+    assert "for a model of an add-on" in caplog.text
 
 
 # ── revoked keys of the key file ───────────────────────────────────────────
@@ -699,12 +699,12 @@ def test_a_revoked_key_of_the_key_file_is_not_taken_again(installation, caplog):
     path.write_text(old, encoding="ascii")
     caplog.clear()
     run_cli(installation.repo, installation.config, "render")
-    assert "its former key is revoked" in caplog.text
     new = path.read_text(encoding="ascii")
     assert new != old
     assert model_gateway.key_id(old) not in _guard_keys(installation)
     assert model_gateway.key_id(new) in _guard_keys(installation)
     assert old not in (installation.config / model_gateway.REVOKED_FILE).read_text("utf-8")
+    assert "its former key is revoked" in caplog.text
 
 
 def test_a_line_removed_while_the_profile_is_off_revokes_its_key(installation):
@@ -747,7 +747,7 @@ def test_the_erasure_journal_records_a_revoked_key_of_the_key_file(tmp_path):
         f"COMPOSE_PROFILES=lifecycle\nPAPAIA_BACKUP_DIR={backup}\n", encoding="utf-8")
     render_core.ensure_lifecycle_journal(config)
     path = config / "a-key"
-    key = "sk-synthetic0123456789abcdef"
+    key = "sk-" + "a1" * 12
     for _ in range(2):
         path.write_text(key, encoding="ascii")
         model_gateway.revoke_file_key(
