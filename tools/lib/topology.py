@@ -76,6 +76,7 @@ from . import (
     common,
     compat,
     envtree,
+    gateway_address,
     hosted_model,
     keycloak_role_sync,
     memory_profile,
@@ -1344,7 +1345,7 @@ def attached_services(repo_root: Path, manifest: dict) -> list[str]:
     have are left to the compatibility check, which reports them."""
     networks = (manifest or {}).get("networks") or {}
     attach = networks.get("attach") or []
-    attach = list(attach) if isinstance(attach, list) else []
+    attach = gateway_address.services_of(attach) if isinstance(attach, list) else []
     if isinstance(networks.get("audit"), dict):
         attach.append(compat.AUDIT_SERVICE)
     by_name = {s.name: s for s in compose_services(repo_root)}
@@ -1584,6 +1585,10 @@ def project_node(
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     root[ACTIVE_MODULES_KEY] = ",".join(cluster_profiles)
     root["PAPAIA_NODE"] = node.name
+    # An alias does not reach another host: across nodes the consumers dial the gateway's
+    # service, which the link gateway carries (lib/gateway_address.py).
+    if str(root.get(gateway_address.KEY) or "").rstrip("/") in ("", gateway_address.URL):
+        root[gateway_address.KEY] = gateway_address.ACROSS_NODES_URL
     root["HOST_IP"] = _bind_ip(node, cluster_profiles)
     root["INGRESS_HOST_IP"] = _ingress_bind_ip(node, services)
     if topo.multi_proxy:

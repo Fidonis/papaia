@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from . import model_routes
+from . import gateway_address, model_routes
 
 HEADER = "X-Papaia-Route-Class"
 # The MCP entry of the search server in the fragment of the profile rag.
@@ -33,8 +33,6 @@ PROFILE = "rag"
 # (RBAC_DEFAULT_ROUTE_CLASS of qdrant-mcp in src/ai/rag/docker-compose.yml): a missing
 # header does not mean `public`.
 SERVER_DEFAULT_CLASS = "internal"
-# The address of the gateway as the chat's custom endpoint names it.
-GATEWAY_BASE = "http://litellm:4000"
 # A section of `endpoints` other than `custom` is a model provider of its own when it names
 # a key, an address or models; sections that only configure the chat name none of these.
 # `custom` entries are judged by their address.
@@ -55,7 +53,11 @@ def _gateway_endpoint(entry: object) -> bool:
     if not isinstance(entry, dict):
         return False
     base = entry.get("baseURL")
-    return isinstance(base, str) and (base == GATEWAY_BASE or base.startswith(GATEWAY_BASE + "/"))
+    # The two names of the gateway, never a setting: whatever a variable holds is not
+    # inside the installation.
+    return isinstance(base, str) and any(
+        base == url or base.startswith(url + "/") for url in gateway_address.URLS
+    )
 
 
 def gateway_endpoints(librechat: object) -> set[str]:

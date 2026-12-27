@@ -19,7 +19,8 @@ services:
       - ./.env
     environment:
       API_KEY:           ${JINAAI_RERANKER_API_KEY}
-      RERANKER_BASE_URL: ${LITELLM_BASE_URL}
+      # The model gateway, unless the .env of this service names another address.
+      RERANKER_BASE_URL: ${LITELLM_BASE_URL:-${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}}
       RERANKER_API_KEY:  ${LITELLM_API_KEY}
       RERANKER_MODEL:    ${RERANKER_MODEL}
     networks:
