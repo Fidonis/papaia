@@ -1134,6 +1134,20 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_model_migrate_report(args: argparse.Namespace) -> int:
+    """`papaia-ctl model-gateway migrate-report`: what LiteLLM holds in its database and
+    agentgateway does not read, on stdout (lib/model_migration.py). Changes nothing."""
+    from . import model_gateway, model_migration, model_routes
+
+    try:
+        print(model_migration.report(
+            Path(args.config_dir), model_gateway.connect(Path(args.config_dir))), end="")
+    except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError) as exc:
+        print(f"ERROR: model gateway: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_rag_egress(args: argparse.Namespace) -> int:
     """`papaia-ctl rag egress`: the allow list of the RAG ingester at papaia-egress follows
     its job catalog again (lib/rag_network.py). The proxy reads the new list within
@@ -5678,6 +5692,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_model_keys = sub.add_parser("model-keys-sync")
     p_model_keys.add_argument("--timeout", type=int, default=120)
     p_model_keys.set_defaults(func=cmd_model_keys_sync)
+
+    p_migrate_report = sub.add_parser("model-migrate-report")
+    p_migrate_report.set_defaults(func=cmd_model_migrate_report)
 
     p_replay_chat = sub.add_parser("replay-chat-sync")
     p_replay_chat.set_defaults(func=cmd_replay_chat_sync)

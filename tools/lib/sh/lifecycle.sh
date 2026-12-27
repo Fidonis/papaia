@@ -1324,6 +1324,21 @@ cmd_catalog_render() {
 
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
 # catalog again (after a source was added or changed in papaia-manager); nothing restarts.
+cmd_model_migrate_report() {
+    local config_dir="$DEFAULT_CONFIG_DIR"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for model-gateway migrate-report: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    py_cli model-migrate-report
+}
+
 cmd_rag_egress() {
     local config_dir="$DEFAULT_CONFIG_DIR"
     while [ $# -gt 0 ]; do
