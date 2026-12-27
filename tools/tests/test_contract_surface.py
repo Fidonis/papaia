@@ -317,7 +317,8 @@ ADDON_API_GENERATIONS = {
     32: (
         "`model-gateway`, the neutral name of the model gateway: `networks.attach` and"
         " `networks.isolated` may name it, `http://model-gateway:4000` answers on every"
-        " network the gateway joins, and `PAPAIA_MODEL_GATEWAY_URL` carries its address"
+        " add-on network the core attaches the gateway to, and `PAPAIA_MODEL_GATEWAY_URL`"
+        " carries its address"
         " (ADR 0026 addendum, docs/model-gateway.md)"
     ),
 }

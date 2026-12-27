@@ -146,15 +146,23 @@ def test_fault_1_model_gateway_stopped(stack):
     assert docker.probes == [], "nothing is exec'd into a stopped container"
 
 
-def test_a_stopped_agentgateway_is_named_as_the_gateway():
-    container = status.Container(
-        "papaia-agentgateway-1", "agentgateway", diagnosis.GATEWAY_ROLE, "exited",
-        "Exited (1) 1 minute ago", status.Health.UNHEALTHY)
-    report = status.StatusReport(
-        "2026-12-01T10:00:00Z", "1.16.0", "papaia", status.DockerState(reachable=True),
-        core=[status.Module("agentgateway", "core", "papaia", [container])])
-    assert [c.text for c in diagnosis.container_causes(report)] == [
-        "Das Modell-Gateway (agentgateway) läuft nicht; Module können keine Modelle nutzen."]
+@pytest.mark.parametrize(("serving", "name", "standby"), [
+    ("agentgateway", "agentgateway", "litellm"),
+    ("litellm", "LiteLLM", "agentgateway"),
+])
+def test_only_the_gateway_that_serves_is_named_when_both_stopped_or_one(serving, name, standby):
+    def stopped(*services):
+        containers = [status.Container(
+            f"papaia-{s}-1", s, diagnosis.GATEWAY_ROLE, "exited", "Exited (1) 1 minute ago",
+            status.Health.UNHEALTHY) for s in services]
+        return status.StatusReport(
+            "2026-12-01T10:00:00Z", "1.16.0", "papaia", status.DockerState(reachable=True),
+            core=[status.Module("gateways", "core", "papaia", containers)])
+
+    text = f"Das Modell-Gateway ({name}) läuft nicht; Module können keine Modelle nutzen."
+    both = diagnosis.container_causes(stopped(serving, standby), serving)
+    assert [c.text for c in both] == [text]
+    assert diagnosis.container_causes(stopped(standby), serving) == []
 
 
 def test_fault_2_model_not_loaded(stack):

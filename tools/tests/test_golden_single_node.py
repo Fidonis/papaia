@@ -140,6 +140,15 @@ def _tree_digests(inst: Installation) -> dict[str, str]:
             doc = json.loads(text)
             doc["generated_at"] = "<TIME>"
             text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+        if rel == "ai/model-guard/model-keys.json":
+            # Listed by the digest of the key, which differs on every run.
+            doc = json.loads(inst.normalise(text))
+            doc["generated_at"] = "<TIME>"
+            doc["keys"] = sorted(doc["keys"].values(), key=lambda e: json.dumps(e, sort_keys=True))
+            text = json.dumps(doc, indent=2, sort_keys=True) + "\n"
+        if rel == "overrides/agentgateway.compose.yml":
+            # The digest of the route file, which carries the time it was written.
+            text = re.sub(r"(org\.papaia\.config-hash: )[0-9a-f]{64}", r"\1<DIGEST>", text)
         if rel == "platform/model-names.json":
             doc = json.loads(text)
             for entry in doc["models"].values():

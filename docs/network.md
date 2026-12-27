@@ -173,7 +173,8 @@ tools/papaia-ctl start
   `papaia-rag-extract-net`, the ingester's exit and the network of the TLS bridges with the
   workplace; a fifth while the ingester is linked to the connection registry): a pool of 16
   blocks holds neither `rag` nor an add-on nor an exit. The
-  exits and the networks of add-ons need further blocks, so choose a pool of at least 32 blocks
+  exits and the networks of add-ons need further blocks, and agentgateway, the model gateway of
+  a new installation, takes six more than LiteLLM, so choose a pool of at least 32 blocks
   (/19 for blocks of /24, /23 for blocks of /28). When the pool is too small, `setup` and `start`
   refuse and name both settings; `doctor network` warns once no block is left.
 - **The core networks** take the first blocks in a fixed order: `papaia-net` the first, then

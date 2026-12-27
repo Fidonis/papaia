@@ -217,7 +217,9 @@ def _config(words: list[str]) -> dict:
 @pytest.mark.skipif(not _compose_available(), reason="docker compose is not available")
 def test_keycloak_alone_and_start_define_every_network_of_keycloak_alike(tmp_path):
     inst = Installation(tmp_path / "inst", [APP_HOST])
-    inst.setup(APP_HOST, f"--subnet-pool={POOL}", f"--subnet-block={BLOCK}")
+    # The pool holds 16 blocks: an installation on agentgateway needs more.
+    inst.setup(APP_HOST, "--model-gateway=litellm", f"--subnet-pool={POOL}",
+               f"--subnet-block={BLOCK}")
     run_cli(inst.repo, inst.config, "materialize-core")
     run_cli(inst.repo, inst.config, "render")
     assert (inst.config / "overrides" / subnet_pool.OVERRIDE).is_file()

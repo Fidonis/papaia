@@ -758,8 +758,6 @@ def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict]
         },
         # `doctor` asks the gateway from here (PAPAIA_PROBE_KEY, lib/doctor.py).
         "model-guard": {"labels": label, "environment": {"PAPAIA_PROBE_KEY": probe_key}},
-        # The manager reads the models and the usage on the gateway's management listener.
-        "papaia-manager": {"environment": {"AGENTGATEWAY_MANAGER_READ_KEY": manager_key}},
     }
     if memory:
         services[PROCESSOR] = {"profiles": [memory_profile.PROFILE], "labels": label}
@@ -769,6 +767,9 @@ def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict]
     document: dict = {"services": services}
     _way_out(config_dir, document, models)
     if consumers is not None:
+        # The manager reads the models and the usage on the gateway's management listener.
+        services["papaia-manager"] = {
+            "environment": {"AGENTGATEWAY_MANAGER_READ_KEY": manager_key}}
         _serve_consumers(config_dir, services, consumers)
     return common.generated_override_text(document)
 

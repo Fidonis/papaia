@@ -142,7 +142,14 @@ def _is_database(container: status.Container) -> bool:
     return container.role == DATABASE_ROLE or bool(_DATABASE_SERVICE.search(container.service))
 
 
-def container_causes(report: status.StatusReport | None) -> list[Cause]:
+def _gateway_name(serving: str) -> str:
+    return "agentgateway" if serving == "agentgateway" else "LiteLLM"
+
+
+def container_causes(report: status.StatusReport | None, serving: str = "litellm") -> list[Cause]:
+    """The causes the stopped containers name. `serving` is the gateway that serves the
+    consumers (lib/gateway_address.py): the other one may run beside it, and its stop
+    takes no model away."""
     causes: list[Cause] = []
     seen: set[str] = set()
 
@@ -153,11 +160,12 @@ def container_causes(report: status.StatusReport | None) -> list[Cause]:
 
     for module, container in _down_containers(report):
         if container.role == GATEWAY_ROLE or container.service == "litellm":
-            product = "agentgateway" if container.service == "agentgateway" else "LiteLLM"
-            add(Cause(
-                f"Das Modell-Gateway ({product}) läuft nicht; Module können keine Modelle nutzen.",
-                "S-1",
-            ))
+            if container.service == serving:
+                add(Cause(
+                    f"Das Modell-Gateway ({_gateway_name(serving)}) läuft nicht; Module können "
+                    "keine Modelle nutzen.",
+                    "S-1",
+                ))
         elif container.role == IDENTITY_ROLE or container.service == "keycloak":
             add(Cause(
                 "Der Anmeldedienst (Keycloak) ist nicht erreichbar; niemand kann sich anmelden.",
@@ -292,10 +300,10 @@ def general(name: str) -> Cause:
 
 
 def explain(
-    checks: Iterable[Any], report: status.StatusReport | None
+    checks: Iterable[Any], report: status.StatusReport | None, serving: str = "litellm"
 ) -> dict[str, list[Cause]]:
     """{check name: causes} for every failing check; a failing check always has one."""
-    from_containers = container_causes(report)
+    from_containers = container_causes(report, serving)
     out: dict[str, list[Cause]] = {}
     for check in checks:
         if check.status != "fail":
@@ -308,10 +316,9 @@ def explain(
             section = _FROM_CONTAINERS[check.name]
             causes = [c for c in from_containers if section is None or c.section == section]
             if not causes and section == "S-1":
-                product = "agentgateway" if "agentgateway" in check.summary else "LiteLLM"
                 causes = [Cause(
-                    f"Das Modell-Gateway ({product}) antwortet nicht; Module können keine "
-                    "Modelle nutzen.",
+                    f"Das Modell-Gateway ({_gateway_name(serving)}) antwortet nicht; Module "
+                    "können keine Modelle nutzen.",
                     "S-1",
                 )]
         out[check.name] = causes or [general(check.name)]

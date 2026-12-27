@@ -487,7 +487,8 @@ entries:
       changes no model. It serves no image generation. Models come from the overlay files
       (docs/model-gateway.md). Tools and
       workflows that use the public LiteLLM address with the master key need a key of their
-      own. Check `papaia-ctl doctor` after the upgrade.
+      own. Where `PAPAIA_SUBNET_POOL` is set, agentgateway takes six more blocks of it: enlarge
+      the pool before the upgrade. Check `papaia-ctl doctor` after the upgrade.
     sets:
       env: {PAPAIA_MODEL_GATEWAY: agentgateway}
       profiles: [agentgateway]

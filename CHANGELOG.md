@@ -52,7 +52,9 @@ based on merged pull requests; this file mirrors the published releases.
 - **This installation keeps LiteLLM unless the switch is chosen.** A script that runs a
   first `setup` and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read
   what agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's
-  database moves, and there are no budgets and no image generation.
+  database moves, and there are no budgets and no image generation. agentgateway takes six
+  blocks of `PAPAIA_SUBNET_POOL` more than LiteLLM, so a new installation does not fit a pool
+  of 16 blocks.
 - **LiteLLM's Admin UI takes administrators only.** A person without the role
   `litellm-admin` or `papaia-admin` can no longer sign in to it.
 - **A copy of the chat endpoint `Private-LLM` in an overlay** that repeats the former shipped

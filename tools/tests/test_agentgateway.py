@@ -299,7 +299,7 @@ def test_the_processor_runs_with_the_memory_alone(installation):
     _profiles(installation.config, drop=("memory",))
     run_cli(installation.repo, installation.config, "render")
     services = _override(installation)["services"]
-    assert set(services) == {"agentgateway", "model-guard", "papaia-manager"}
+    assert set(services) == {"agentgateway", "model-guard"}
     assert "extProc" not in _config(installation)["llm"]["policies"]
     folder = installation.config / memory_profile.GATEWAY_DIR
     assert not list(folder.glob("again-*")) and not (folder / "failover.json").exists()

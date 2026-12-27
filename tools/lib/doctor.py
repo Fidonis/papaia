@@ -6337,7 +6337,7 @@ def run_checks(
         generated_at=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         platform_version=envtree.resolve_platform_version(repo_root),
         checks=results,
-        causes=diagnosis.explain(failing, report),
+        causes=diagnosis.explain(failing, report, gateway_address.active(ctx.env)),
     )
 
 
