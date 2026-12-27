@@ -64,6 +64,7 @@ from . import (
     backup,
     catalog,
     change_manifest,
+    chat_servers,
     cli_addon,
     common,
     compat,
@@ -5331,9 +5332,10 @@ def _rag_collection_findings(ctx: Context) -> tuple[list[str], list[str], dict[s
 
 
 def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
-    """(warnings, details): the route class the chat hands to the search server
-    (lib/rag_chat.py). Warns when the overlay set it above the lowest route class of the
-    chat's models, and while the chat's web tools run beside a class above `public`."""
+    """(warnings, details): the route class the chat hands to the search server, of the
+    profile rag or of an add-on (lib/rag_chat.py). Warns when the overlay set it above the
+    lowest route class of the chat's models, and while the chat's web tools run beside a
+    class above `public`. Empty while the chat has no entry of a search server."""
     from . import model_routes, rag_chat
 
     path = ctx.files_dir / render_core.LIBRECHAT_CONFIG
@@ -5341,7 +5343,8 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
         librechat = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return [], {}
-    if rag_chat.server_entry(librechat) is None:
+    servers = rag_chat.search_servers(librechat)
+    if not servers:
         return [], {}
     gateway = None
     if model_routes.gateway_on(ctx.files_dir):
@@ -5352,27 +5355,37 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
     computed = rag_chat.chat_route_class(
         librechat, gateway, common.parse_env_file(ctx.files_dir / ".env")
     )
-    rendered = rag_chat.rendered_class(librechat)
+    classes = {server: rag_chat.rendered_class(librechat, server) for server in servers}
     web = rag_chat.web_tools(librechat, ctx.installation_profiles)
     warns: list[str] = []
-    if rendered is None:
-        warns.append(
-            f"the chat's MCP server {rag_chat.SERVER} has no {rag_chat.HEADER} header, so the "
-            "search server takes its default route class; run 'papaia-ctl start' to render it"
-        )
-    elif rag_chat.raised_by_overlay(rendered, computed):
-        warns.append(
-            f"the overlay sets {rag_chat.HEADER} of the chat to {rendered}, above {computed}, "
-            "the lowest route class of the chat's models: collections up to "
-            f"{rendered} reach every model the chat offers"
-        )
-    shown = rendered or rag_chat.SERVER_DEFAULT_CLASS
+    for server, rendered in classes.items():
+        if rendered is None:
+            warns.append(
+                f"the chat's MCP server {server} has no {rag_chat.HEADER} header, so the "
+                "search server takes its default route class; run 'papaia-ctl start' to "
+                "render it"
+            )
+        elif rag_chat.raised_by_overlay(rendered, computed):
+            warns.append(
+                f"the overlay sets {rag_chat.HEADER} of the chat's MCP server {server} to "
+                f"{rendered}, above {computed}, the lowest route class of the chat's models: "
+                f"collections up to {rendered} reach every model the chat offers"
+            )
+    # The widest class any entry of the search server is answered with.
+    shown = max(
+        (value or rag_chat.SERVER_DEFAULT_CLASS for value in classes.values()),
+        key=model_routes.rank,
+    )
     if web and model_routes.rank(shown) > model_routes.rank("public"):
         warns.append(
             f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "
             "a conversation can combine both (docs/rag.md)"
         )
-    return warns, {"chat_route_class": rendered, "chat_lowest_route_class": computed,
+    highest = max(
+        (value for value in classes.values() if value is not None),
+        key=model_routes.rank, default=None,
+    )
+    return warns, {"chat_route_class": highest, "chat_lowest_route_class": computed,
                    "chat_web_tools": web}
 
 
@@ -5397,15 +5410,34 @@ def _rag_map_findings(ctx: Context) -> tuple[list[str], str, dict[str, Any]]:
     return [], "", details
 
 
+def _rag_without_profile(ctx: Context) -> CheckResult:
+    """`doctor rag` while the profile is off: an add-on may bring the search server, and the
+    chat hands it the route class all the same (lib/rag_chat.py). The add-ons run without
+    the chat too; its file then keeps their entry, which nothing reads."""
+    chat = chat_servers.chat_on(common.parse_env_file(ctx.files_dir / ".env"))
+    warns, details = _rag_chat_findings(ctx) if chat else ([], {})
+    if not details:
+        return CheckResult("rag", SKIP, "the rag profile is off")
+    if warns:
+        return CheckResult("rag", WARN, "the rag profile is off; " + "; ".join(warns), details)
+    return CheckResult(
+        "rag", PASS,
+        "the rag profile is off; the chat hands the search server it reaches the route class "
+        f"{details['chat_route_class']}",
+        details,
+    )
+
+
 def check_rag(ctx: Context) -> CheckResult:
     """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
     of the host, its servers call the gateway with keys of their own, and every collection
-    embeds with a model those keys hold."""
+    embeds with a model those keys hold. While the profile is off, only the route class the
+    chat, if it is on, hands to the search server of an add-on."""
     name = "rag"
     if not ctx.configured:
         return _not_set_up(name)
     if RAG_PROFILE not in ctx.installation_profiles:
-        return CheckResult(name, SKIP, "the rag profile is off")
+        return _rag_without_profile(ctx)
     if ctx.not_here(RAG_PROFILE):
         return CheckResult(name, SKIP, "the rag profile runs on another node")
     fails, warns, details = _rag_extractor_findings(ctx)
