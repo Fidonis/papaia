@@ -15,7 +15,17 @@ import yaml
 from install_helpers import REPO, Installation, run_cli
 from test_model_guard import load_guard
 
-from lib import agentgateway, cli, common, compat, memory_profile, model_gateway, status
+from lib import (
+    agentgateway,
+    cli,
+    common,
+    compat,
+    memory_profile,
+    model_gateway,
+    model_usage,
+    replay_access,
+    status,
+)
 
 SRC = REPO / "src"
 FLAGS = (
@@ -94,13 +104,59 @@ def test_every_key_is_limited_to_models_the_gateway_serves(installation):
     assert config["llm"]["policies"]["apiKey"]["mode"] == "strict"
 
 
-def test_no_gateway_is_named_default_and_nothing_stores_requests(installation):
+def test_no_gateway_is_named_default_and_the_interface_stays_inside(installation):
     config = _config(installation)
     assert "default" not in config["gateways"]
     assert config["llm"]["gateways"] == ["models"]
-    assert "ui" not in config and "database" not in config["config"]
+    assert "ui" not in config
     assert config["config"]["adminAddr"].startswith("localhost:")
     assert config["config"]["statsAddr"].startswith("127.0.0.1:")
+
+
+def test_the_request_log_holds_metadata_and_no_log_line_quotes_a_request(installation):
+    config = _config(installation)
+    log = config["frontendPolicies"]["accessLog"]
+    assert log["database"] == {"llm": "metadata"}
+    assert {"error", "http.path", "user_agent.name"} <= set(log["remove"])
+    # agent_llm warns with the whole answer of a model it cannot read.
+    assert config["config"]["logging"]["level"] == "info,agent_llm=off"
+    url = config["config"]["logging"]["database"]["url"]
+    assert url == "postgres://agentgateway:$AGW_DB_PASSWORD@agentgateway-db:5432/agentgateway"
+    assert config["config"]["standardAttributes"] == {"user": "extauthz.person"}
+    assert "x-papaia-person" in config["llm"]["policies"]["transformations"]["request"]["remove"]
+
+
+def test_the_secrets_of_the_request_log_survive_a_time_without_the_profile(installation):
+    """The database keeps the password it was made with, and its rows their pseudonyms."""
+    files = (agentgateway.DB_PASSWORD_FILE, model_usage.REPLAY_PASSWORD_FILE,
+             model_usage.PSEUDONYM_KEY_FILE)
+    before = {rel: (installation.config / rel).read_bytes() for rel in files}
+    assert all(len(value.strip()) >= 32 for value in before.values())
+    _profiles(installation.config, drop=("agentgateway",))
+    run_cli(installation.repo, installation.config, "render")
+    _profiles(installation.config, "agentgateway")
+    run_cli(installation.repo, installation.config, "render")
+    assert {rel: (installation.config / rel).read_bytes() for rel in files} == before
+
+
+def test_papaia_replay_gets_the_key_and_the_password_with_lifecycle_alone(installation):
+    folder = installation.config / replay_access.DIR
+    names = (replay_access.USAGE_KEY, replay_access.USAGE_PASSWORD)
+    _profiles(installation.config, "lifecycle")
+    replay_access.render_usage(installation.config)
+    assert all((folder / name).is_file() for name in names)
+    assert (folder / replay_access.USAGE_KEY).read_bytes().strip() == (
+        installation.config / model_usage.PSEUDONYM_KEY_FILE).read_bytes().strip()
+    _profiles(installation.config, drop=("lifecycle",))
+    replay_access.render_usage(installation.config)
+    assert not any((folder / name).exists() for name in names)
+
+
+@pytest.mark.parametrize("value", ["0", "a week"])
+def test_a_retention_that_is_no_number_of_days_stops_the_render(installation, value):
+    _set(installation.config / ".env", PAPAIA_MODEL_USAGE_RETENTION_DAYS=value)
+    with pytest.raises(agentgateway.AgentGatewayError, match=model_usage.RETENTION_VAR):
+        agentgateway.render(installation.config, installation.repo)
 
 
 def test_the_path_rewrite_drops_the_query(installation):
@@ -156,7 +212,7 @@ def test_the_gateway_gets_the_variables_its_models_name_and_no_other(installatio
     environment = _override(installation)["services"]["agentgateway"]["environment"]
     models = _config(installation)["llm"]["models"]
     named = {m["params"]["apiKey"][1:] for m in models if m["params"]["apiKey"].startswith("$")}
-    assert set(environment) == named | {"SESSION_KEY"}
+    assert set(environment) == named | {"SESSION_KEY", "AGW_DB_PASSWORD"}
     assert "LITELLM_MASTER_KEY" not in environment
     if os.name == "posix":
         assert (installation.config / agentgateway.OVERRIDE).stat().st_mode & 0o777 == 0o600
@@ -427,19 +483,24 @@ def test_only_their_peers_share_a_network_with_the_guard_and_the_processor(insta
     members = {
         name: {s for s, joined in services.items() if name in joined}
         for name in ("papaia-model-guard-net", "papaia-memory-gateway-net",
-                     "papaia-memory-processor-net", "papaia-model-metrics-net")
+                     "papaia-memory-processor-net", "papaia-model-metrics-net",
+                     "papaia-model-db-net")
     }
     assert members == {
         "papaia-model-guard-net": {"agentgateway", "model-guard"},
         "papaia-memory-gateway-net": {"agentgateway", "papaia-memory-gateway"},
         "papaia-memory-processor-net": {"papaia-memory-gateway", "papaia-memory"},
         "papaia-model-metrics-net": {"agentgateway", "model-gateway-prometheus"},
+        "papaia-model-db-net": {"agentgateway", "agentgateway-db", "agentgateway-db-maintenance"},
     }
     assert all(networks[name].get("internal") is True for name in members)
     assert services["papaia-memory-gateway"] == {
         "papaia-memory-gateway-net", "papaia-memory-processor-net"}
     assert services["model-guard"] == {"papaia-model-guard-net", "papaia-audit-ingest-net"}
     assert services["model-gateway-prometheus"] == {"papaia-model-metrics-net"}
+    assert services["agentgateway-db"] == {"papaia-model-db-net", "papaia-replay-usage-net"}
+    assert services["agentgateway-db-maintenance"] == {"papaia-model-db-net"}
+    assert networks["papaia-replay-usage-net"].get("internal") is True
 
 
 def test_the_guard_listens_on_the_network_of_the_gateway_alone():
@@ -469,8 +530,8 @@ def test_the_processor_runs_the_image_of_papaia_memory():
 
 
 def test_no_add_on_may_attach_the_gateway_or_what_serves_it():
-    assert {"agentgateway", "model-guard", "model-gateway-prometheus",
-            "papaia-memory-gateway"} <= compat.NEVER_ATTACHABLE
+    assert {"agentgateway", "agentgateway-db", "agentgateway-db-maintenance", "model-guard",
+            "model-gateway-prometheus", "papaia-memory-gateway"} <= compat.NEVER_ATTACHABLE
 
 
 def test_a_dollar_of_a_response_format_stays_a_dollar():

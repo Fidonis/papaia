@@ -18,24 +18,33 @@ from tests.test_startgate_seed import installation as installation  # noqa: F401
 CHAT = "papaia_librechat-mongodb"
 GATEWAY = "papaia_litellm-postgresql"
 DATABASE = "papaia_keycloak-postgresql"
+USAGE = "papaia_agentgateway-postgresql"
 CHAT_ONLY = f"--only=volume:{CHAT}"
+
+
+def _store(stack: dict, volume_name: str, service: str, profile: str) -> Path:
+    """A database volume in a profile of its own (before the backup); its data file."""
+    path = stack["repo"] / "src" / "infra" / "docker-compose.yml"
+    key = volume_name.removeprefix("papaia_")
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "\nvolumes:\n",
+        f"\n  {service}:\n    image: stub\n    profiles: [{profile}]\n"
+        f"    volumes: [{key}:/data]\n"
+        f"volumes:\n  {key}:\n",
+    ), encoding="utf-8")
+    volume = stack["volumes"] / volume_name
+    volume.mkdir()
+    (volume / "data").write_text(f"{service}-at-the-point", encoding="utf-8")
+    with open(stack["volumes"].parent / "volume-list.tsv", "a", encoding="utf-8") as fh:
+        fh.write(f"papaia\t{volume_name}\n")
+    return volume / "data"
 
 
 def _chat(stack: dict) -> Path:
     """The chat's database in a profile of its own (before the backup); its data file."""
-    path = stack["repo"] / "src" / "infra" / "docker-compose.yml"
-    path.write_text(path.read_text(encoding="utf-8").replace(
-        "volumes:\n  keycloak-postgresql:\n",
-        "  mongo:\n    image: stub\n    profiles: [librechat]\n"
-        "    volumes: [librechat-mongodb:/data]\n"
-        "volumes:\n  librechat-mongodb:\n  keycloak-postgresql:\n",
-    ), encoding="utf-8")
-    volume = stack["volumes"] / CHAT
-    volume.mkdir()
-    (volume / "data").write_text("chats-at-the-point", encoding="utf-8")
-    with open(stack["volumes"].parent / "volume-list.tsv", "a", encoding="utf-8") as fh:
-        fh.write(f"papaia\t{CHAT}\n")
-    return volume / "data"
+    data = _store(stack, CHAT, "mongo", "librechat")
+    data.write_text("chats-at-the-point", encoding="utf-8")
+    return data
 
 
 def _point_of_chat(tmp_path: Path, stack: dict) -> Path:
@@ -59,6 +68,21 @@ def test_a_chat_restore_without_keycloaks_database_is_refused_after_an_erasure(
     assert data.read_text(encoding="utf-8") == "chats-after-the-erasure"
     # Refused while the point is resolved: nothing was stopped, emptied or written.
     assert not any(c.startswith(("docker ", "start ", "compose")) for c in calls), calls
+
+
+def test_the_request_log_is_not_written_when_the_chats_database_was_not(tmp_path, installation):
+    _keycloak_profile(installation)
+    _chat(installation)
+    usage = _store(installation, USAGE, "agentgateway", "agentgateway")
+    host._backup(tmp_path, installation)
+    usage.write_text("rows-after-the-erasure", encoding="utf-8")
+    (tmp_path / "in-use.tsv").write_text(f"{CHAT}\tother-1\n", encoding="utf-8")
+
+    done, _calls = _restart_clean(
+        tmp_path, installation, f"{CHAT_ONLY},volume:{USAGE},volume:{DATABASE}")
+
+    assert f"skipped {USAGE}: the chat's database was not restored" in done.stderr
+    assert usage.read_text(encoding="utf-8") == "rows-after-the-erasure"
 
 
 @pytest.mark.parametrize("case", ["with keycloak", "erased before", "revoked key only"])
@@ -244,6 +268,39 @@ def test_a_point_without_keycloaks_database_names_another_way_out(places):
         _check(places, CHAT, manifest=_manifest(CHAT))
     assert "holds no copy of Keycloak's database" in str(refused.value)
     assert f"volume:{DATABASE}" not in str(refused.value)
+
+
+def _usage_log(places: dict, profiles: str) -> None:
+    (places["config"] / ".env").write_text(
+        f"COMPOSE_PROFILES=keycloak,lifecycle,{profiles}\nPAPAIA_BACKUP_DIR={places['own']}\n",
+        encoding="utf-8")
+    _entry(places["own"] / "erasure-journal", "model-gateway", at=at(12))
+
+
+def test_the_request_log_needs_the_chats_database_as_well(places):
+    """Its rows name a pseudonym of the chat account id, which only that database holds."""
+    _usage_log(places, "librechat,agentgateway")
+    manifest = _manifest(DATABASE, CHAT, USAGE)
+    with pytest.raises(host_restore.ErasedDataError, match="without the chat's database") as e:
+        _check(places, DATABASE, USAGE, manifest=manifest)
+    assert f"Add 'volume:{CHAT}' to --only" in str(e.value)
+    with pytest.raises(host_restore.ErasedDataError) as e:
+        _check(places, USAGE, manifest=manifest)
+    assert f"'volume:{DATABASE}' and 'volume:{CHAT}'" in str(e.value)
+    _check(places, DATABASE, CHAT, USAGE, manifest=manifest)
+
+
+def test_without_the_chat_the_request_log_needs_keycloaks_database_alone(places):
+    _usage_log(places, "agentgateway")
+    with pytest.raises(host_restore.ErasedDataError, match="the request log of agentgateway"):
+        _check(places, USAGE, manifest=_manifest(DATABASE, USAGE))
+    _check(places, DATABASE, USAGE, manifest=_manifest(DATABASE, USAGE))
+
+
+def test_with_the_profile_off_nothing_applies_the_erasures_to_the_request_log(places):
+    _usage_log(places, "librechat")
+    with pytest.raises(host_restore.ErasedDataError, match="without the profile agentgateway"):
+        _check(places, DATABASE, CHAT, USAGE, manifest=_manifest(DATABASE, CHAT, USAGE))
 
 
 def test_other_data_is_not_looked_at(places):
