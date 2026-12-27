@@ -479,7 +479,7 @@ def test_a_dollar_of_a_response_format_stays_a_dollar():
     schema = {"$defs": {"a": {"type": "string"}}, "properties": {"x": {"$ref": "#/$defs/a"}},
               "description": "$SESSION_KEY", "examples": ["${LOCALAI_API_KEY}"]}
     entry = {"model_name": "schema", "litellm_params": {
-        "model": "openai/m", "api_base": "http://localai:8080/v1",
+        "model": "hosted_vllm/m", "api_base": "http://localai:8080/v1",
         "response_format": {"type": "json_schema", "json_schema": {"schema": schema}}}}
     models, _, _ = agentgateway.translate({"model_list": [entry]}, {}, lambda e: True)
     written = json.dumps(models[0]["defaults"])
