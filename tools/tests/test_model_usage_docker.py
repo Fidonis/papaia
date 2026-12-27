@@ -240,7 +240,7 @@ def traffic(stack: Stack) -> dict:
         stack.call(_chat(model, f"{MARK}-PROMPT again", ANNA)),
         stack.call(_chat(model, f"{MARK}-PROMPT of another", BEN),
                    path=f"/v1/chat/completions?q={MARK}-QUERY",
-                   headers={"User-Agent": f"{MARK}-AGENT"}),
+                   headers={"User-Agent": f"{MARK}-CLIENTNAME"}),
         stack.call(_chat(model, f"{MARK}-PROMPT of nobody")),
     ]
     bad = [
