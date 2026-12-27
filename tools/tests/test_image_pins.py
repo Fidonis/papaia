@@ -779,7 +779,7 @@ def _shipped_copy(tmp_path: Path) -> Path:
     return root
 
 
-def test_repin_of_postgres_16_16_in_the_shipped_tree_moves_only_litellm_db(tmp_path):
+def test_repin_of_postgres_16_16_in_the_shipped_tree_moves_the_databases_on_it(tmp_path):
     root = _shipped_copy(tmp_path)
     before = _files(root)
     postgres = [p for p in image_pins.collect(root)
@@ -788,17 +788,24 @@ def test_repin_of_postgres_16_16_in_the_shipped_tree_moves_only_litellm_db(tmp_p
 
     changed = image_pins.repin(root, f"postgres:16.16-trixie@{D_NEW}")
 
-    # The line of the pin, found rather than written down: a change above it moves it.
-    compose = (root / "src/ai/litellm/docker-compose.yml").read_text(encoding="utf-8")
-    line = next(number for number, text in enumerate(compose.splitlines(), start=1)
-                if text.strip().startswith("image: postgres:16.16-trixie@"))
-    assert changed == [f"src/ai/litellm/docker-compose.yml:{line}: services.litellm-db.image"]
+    # The services on this pin: litellm's database, and agentgateway's with its upkeep.
+    pinned = {"src/ai/agentgateway/docker-compose.yml": ("agentgateway-db",
+                                                         "agentgateway-db-maintenance"),
+              "src/ai/litellm/docker-compose.yml": ("litellm-db",)}
     after = _files(root)
-    assert [name for name in after if after[name] != before[name]] == [
-        "src/ai/litellm/docker-compose.yml"]
-    old = before["src/ai/litellm/docker-compose.yml"].splitlines(keepends=True)
-    new = after["src/ai/litellm/docker-compose.yml"].splitlines(keepends=True)
-    assert [i + 1 for i, (a, b) in enumerate(zip(old, new, strict=True)) if a != b] == [line]
+    assert [name for name in after if after[name] != before[name]] == list(pinned)
+    expected = []
+    for name, services in pinned.items():
+        # The lines of the pin, found rather than written down: a change above moves them.
+        compose = (root / name).read_text(encoding="utf-8")
+        lines = [number for number, text in enumerate(compose.splitlines(), start=1)
+                 if text.strip().startswith("image: postgres:16.16-trixie@")]
+        old = before[name].splitlines(keepends=True)
+        new = after[name].splitlines(keepends=True)
+        assert [i + 1 for i, (a, b) in enumerate(zip(old, new, strict=True)) if a != b] == lines
+        expected += [f"{name}:{line}: services.{service}.image"
+                     for line, service in zip(lines, services, strict=True)]
+    assert changed == expected
     assert [(p.location, images.parse_ref(p.ref).tag) for p in image_pins.collect(root)
             if images.parse_ref(p.ref).repository == "library/postgres"] == [
         (p.location, images.parse_ref(p.ref).tag) for p in postgres]

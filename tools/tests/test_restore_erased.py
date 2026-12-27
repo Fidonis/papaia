@@ -86,6 +86,13 @@ def _replay_with_request_log(stack: dict) -> None:
 def test_the_request_log_is_not_restored_while_replay_cannot_erase_in_it(
         tmp_path, installation, only):
     _keycloak_profile(installation)
+    # The profiles that make the request log and replay part of the installation.
+    env = installation["config"] / ".env"
+    text = env.read_text(encoding="utf-8")
+    assert "COMPOSE_PROFILES=keycloak,lifecycle\n" in text
+    env.write_text(text.replace("COMPOSE_PROFILES=keycloak,lifecycle\n",
+                                "COMPOSE_PROFILES=keycloak,lifecycle,agentgateway\n"),
+                   encoding="utf-8")
     usage = _store(installation, USAGE, "agentgateway", "agentgateway")
     host._backup(tmp_path, installation)
     usage.write_text("rows-of-now", encoding="utf-8")

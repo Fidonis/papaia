@@ -91,9 +91,10 @@ and a revoked key is not in them.
 
 `restore` puts the request log back only when the checkout's `papaia-replay` can apply the
 erasure journal to it, which the checkout states by passing `--usage-db` to the service.
-Without that option a restore point that holds the request log is refused, whatever the
-journals record, so that erased rows cannot come back unnoticed; `--only` with the other
-databases still works. The option is added together with an image that knows it; an older
+Without that option `restore` refuses a whole restore of a point that holds the request log,
+and one with `--only` that names it while the profiles `lifecycle` and `agentgateway` are
+on, whatever the journals record, so that erased rows cannot come back unnoticed; `--only`
+with the other databases still works. The option is added together with an image that knows it; an older
 image refuses it and does not start.
 
 ## Its logins

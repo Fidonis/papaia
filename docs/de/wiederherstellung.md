@@ -183,9 +183,10 @@ höchstens 60 Minuten.
   Pseudonym der Chat-Konto-Kennung: Es braucht die Datenbank des Anmeldedienstes und, solange
   das Profil `librechat` aktiv ist, auch die des Chats (`librechat-mongodb`). Zurückgesichert
   wird es nur, wenn `papaia-replay` dieses Stands Löschungen darauf anwenden kann (der Dienst
-  bekommt dann `--usage-db`). Sonst lehnt `restore` jede Auswahl mit diesem Volume ab, auch
-  den ganzen Punkt und unabhängig vom Inhalt der Löschjournale; `--only` mit den anderen
-  Datenbanken bleibt möglich.
+  bekommt dann `--usage-db`). Sonst lehnt `restore` den ganzen Punkt ab, und mit `--only` jede
+  Auswahl mit diesem Volume, solange die Profile `lifecycle` und `agentgateway` aktiv sind,
+  jeweils unabhängig vom Inhalt der Löschjournale; `--only` mit den anderen Datenbanken
+  bleibt möglich.
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.
