@@ -64,6 +64,7 @@ CLASS_KEY = "papaia_max_class"
 FEATURES_KEY = "papaia_features"
 CONTEXT_KEY = "papaia_context"
 PROFILE = "litellm"
+AGENTGATEWAY_PROFILE = "agentgateway"
 DEFAULT_CLASS = "internal"
 # A hosted test backend sees synthetic data only (M-04, docs/hosted-test-model.md).
 TEST_BACKEND_CEILING = "internal"
@@ -497,9 +498,25 @@ def load_rendered(config_dir: Path) -> dict:
     return config
 
 
+def _active(config_dir: Path) -> set[str]:
+    return set(common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env")))
+
+
 def gateway_on(config_dir: Path) -> bool:
-    env = common.parse_env_file(Path(config_dir) / ".env")
-    return PROFILE in common.cluster_profiles(env)
+    """Whether the installation runs a model gateway: the routes, their classes and the
+    module keys then exist."""
+    return bool(_active(config_dir) & {PROFILE, AGENTGATEWAY_PROFILE})
+
+
+def litellm_on(config_dir: Path) -> bool:
+    return PROFILE in _active(config_dir)
+
+
+def issues_own_keys(config_dir: Path) -> bool:
+    """Whether papaia-ctl makes the module keys itself: agentgateway runs without LiteLLM.
+    While LiteLLM runs it makes them, and agentgateway takes the same ones."""
+    active = _active(config_dir)
+    return AGENTGATEWAY_PROFILE in active and PROFILE not in active
 
 
 # ── route file ─────────────────────────────────────────────────────────────

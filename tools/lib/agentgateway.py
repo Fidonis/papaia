@@ -47,7 +47,7 @@ from . import (
     topology,
 )
 
-PROFILE = "agentgateway"
+PROFILE = model_routes.AGENTGATEWAY_PROFILE
 BASE_DIR = Path("ai/agentgateway")
 CONFIG_DIR = BASE_DIR / "config"
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
@@ -583,8 +583,6 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
     if topology.is_distributed(config_dir):
         raise AgentGatewayError("the profile agentgateway is not available in a distributed "
                                 "installation; take it out of COMPOSE_PROFILES")
-    if model_routes.PROFILE not in profiles:
-        raise AgentGatewayError("the profile agentgateway needs the profile litellm")
     memory = memory_profile.PROFILE in profiles
     try:
         # Before anything is written: the job that deletes old rows would not start.

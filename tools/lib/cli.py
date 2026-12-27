@@ -2354,17 +2354,21 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     active module the key its model needs call for (docs/model-gateway.md). Prints one
     `MODEL_KEY_CHANGED=<add-on>` line per add-on whose key changed, for `start` to start
     them again. Exit 1 when LiteLLM cannot be reached or the key of an add-on could not be
-    checked (the other add-ons are still served); nothing to do without the litellm
-    profile."""
-    from . import agentgateway, model_gateway
+    checked (the other add-ons are still served); nothing to do without a model gateway.
+    Without LiteLLM, agentgateway's configuration is the only place a key counts: exit 1
+    as well when it cannot be written."""
+    from . import agentgateway, model_gateway, model_routes
 
     config_dir = Path(args.config_dir)
-    env = common.parse_env_file(config_dir / ".env")
-    if "litellm" not in common.cluster_profiles(env):
+    if not model_routes.gateway_on(config_dir):
         return 0
+    own = model_routes.issues_own_keys(config_dir)
+    written = True
     try:
-        admin = model_gateway.connect(config_dir)
-        model_gateway.wait_ready(admin, timeout=args.timeout)
+        admin = None
+        if not own:
+            admin = model_gateway.connect(config_dir)
+            model_gateway.wait_ready(admin, timeout=args.timeout)
         changed, failed = model_gateway.sync(
             config_dir, Path(args.repo_root), admin, correlation=model_gateway.new_correlation()
         )
@@ -2373,7 +2377,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
         return 1
     finally:
         # agentgateway takes the same keys, also after a sync that stopped half way.
-        agentgateway.refresh(config_dir, Path(args.repo_root))
+        written = agentgateway.refresh(config_dir, Path(args.repo_root))
     # The same warning as at `addon start`, for the workplace: its key is judged by the
     # classes it declares, so a route below them refuses every request.
     cli_addon.report_core_route_classes(config_dir, Path(args.repo_root))
@@ -2387,7 +2391,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     for name in failed:
         print(f"ERROR: module keys: addon '{name}': its model key could not be checked "
               "(see the log above)", file=sys.stderr)
-    return 1 if failed else 0
+    return 1 if failed or (own and not written) else 0
 
 
 def cmd_replay_chat_sync(args: argparse.Namespace) -> int:

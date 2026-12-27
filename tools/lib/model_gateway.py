@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import re
+import secrets as stdlib_secrets
 import stat
 import subprocess
 import sys
@@ -743,6 +744,12 @@ def admin_for(config_dir: Path):
         return Offline(str(exc))
 
 
+def issuer_for(config_dir: Path):
+    """Who makes the module keys, as `admin` of the key functions: None when papaia-ctl
+    does (model_routes.issues_own_keys), else the management connection of LiteLLM."""
+    return None if model_routes.issues_own_keys(config_dir) else admin_for(config_dir)
+
+
 def wait_ready(admin, timeout: int = 120) -> None:
     """Wait until LiteLLM answers its readiness check (database connected)."""
     deadline = time.monotonic() + timeout
@@ -1115,7 +1122,11 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     (LiteLLM does not answer). With `unavailable` the `.env` keeps its key, unless LiteLLM
     stopped after old keys were deleted: then the key leaves the `.env`, so no add-on
     starts with a deleted key (a key cannot be made before the old one goes, since LiteLLM
-    keeps key aliases unique)."""
+    keeps key aliases unique).
+
+    With `admin` None papaia-ctl makes the key (issuer_for): the `.env` is the record of
+    it, the models and classes of a key are read from the declaration at every render, so a
+    key stays when the needs change."""
     module = _check_module(module)
     correlation = new_correlation(correlation)
     for alias in aliases:
@@ -1130,6 +1141,8 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
             return "none"
         return revoke_module_key(config_dir, repo_root, module, admin,
                                  reason="model_need_removed", correlation=correlation)
+    if admin is None:
+        return _ensure_own_key(config_dir, repo_root, module, wanted, current, correlation)
     stale: list[str] = []
     try:
         rows = _listed(admin, module)
@@ -1160,6 +1173,54 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     return "replaced" if stale else "created"
 
 
+def _gone_ids(config_dir: Path, repo_root: Path) -> set[str]:
+    """The ids of the keys that are revoked: those the journal records and those LiteLLM
+    has still to delete."""
+    pending = {p["key_id"] for p in pending_revocations(config_dir)}
+    return pending | set(_revoked_ids(config_dir, repo_root))
+
+
+def _virtual_key(config_dir: Path, value: str) -> bool:
+    """Whether a value has the form of a key of a module: not the master key."""
+    return value.startswith("sk-") and value != master_key(config_dir)
+
+
+def _ensure_own_key(config_dir: Path, repo_root: Path, module: str, wanted: list[str],
+                    current: str | None, correlation: str) -> str:
+    """ensure_module_key without LiteLLM. A key LiteLLM made stays: agentgateway knows a
+    key by its SHA-256 alone."""
+    if (current is not None and _virtual_key(config_dir, current)
+            and key_id(current) not in _gone_ids(config_dir, repo_root)):
+        memory_profile.note_module_key(Path(config_dir), module, key_id(current))
+        return "unchanged"
+    key = "sk-" + stdlib_secrets.token_urlsafe(32)
+    _write_key(config_dir, module, key)
+    _audit(config_dir, "model_key_created",
+           {"module": module, "key_alias": key_alias(module), "key_id": key_id(key),
+            "models": wanted}, correlation)
+    return "replaced" if current else "created"
+
+
+def _revoke_own_key(config_dir: Path, repo_root: Path, module: str, current: str | None,
+                    reason: str, correlation: str) -> str:
+    """revoke_module_key without LiteLLM. The id is kept for LiteLLM as well: its database
+    still holds a key it made, and takes it again should the profile return."""
+    if current is None:
+        return "none"
+    if _virtual_key(config_dir, current) and key_id(current) not in _gone_ids(
+            config_dir, repo_root):
+        token = key_id(current)
+        place = _journal_revocation(config_dir, repo_root, module, token, reason)
+        _save_pending(
+            config_dir, pending_revocations(config_dir) + [{"key_id": token, "module": module}]
+        )
+        _audit(config_dir, "model_key_revoked",
+               {"module": module, "key_alias": key_alias(module), "key_id": token,
+                "reason": reason, "journal": place}, correlation)
+    _write_key(config_dir, module, None)
+    return "revoked"
+
+
 def _pending_item(item: object) -> bool:
     return (
         isinstance(item, dict)
@@ -1173,7 +1234,8 @@ def _pending_item(item: object) -> bool:
 
 
 def pending_revocations(config_dir: Path) -> list[dict[str, str]]:
-    """The revocations kept while LiteLLM was down: `{key_id, module}` each."""
+    """The revocations LiteLLM has still to carry out, kept while it was down or switched
+    off: `{key_id, module}` each."""
     path = Path(config_dir) / PENDING_FILE
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1202,10 +1264,13 @@ def revoke_module_key(config_dir: Path, repo_root: Path, module: str, admin, *, 
                       correlation: str | None = None) -> str:
     """Revoke the key of `module` (journal entry first, then the deletion) and take it out
     of the `.env`. Returns `none` (it has none), `revoked`, or `pending` when LiteLLM does
-    not answer: the entry is journaled and the deletion is done by the next `sync`."""
+    not answer: the entry is journaled and the deletion is done by the next `sync`. With
+    `admin` None (issuer_for) the key goes at once."""
     module = _check_module(module)
     correlation = new_correlation(correlation)
     current = _current_key(config_dir, module)
+    if admin is None:
+        return _revoke_own_key(config_dir, repo_root, module, current, reason, correlation)
     tokens = [key_id(current)] if current else []
     try:
         rows = _listed(admin, module)
@@ -1241,7 +1306,9 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
     from . import deployment
 
     correlation = new_correlation(correlation)
-    pending = pending_revocations(config_dir)
+    # Without LiteLLM (`admin` None) nothing is deleted: the lists stay for its return,
+    # and a revoked key is left out of agentgateway's keys (module_grants).
+    pending = pending_revocations(config_dir) if admin is not None else []
     if pending:
         _delete(admin, [p["key_id"] for p in pending])
         for item in pending:
@@ -1249,7 +1316,8 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
                    {"module": item["module"], "key_alias": key_alias(item["module"]),
                     "key_id": item["key_id"], "reason": "pending_revocation"}, correlation)
         _save_pending(config_dir, [])
-    replay_revocations(config_dir, repo_root, admin, correlation)
+    if admin is not None:
+        replay_revocations(config_dir, repo_root, admin, correlation)
     changed: list[str] = []
     failed: list[str] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
@@ -1352,8 +1420,7 @@ def module_grants(config_dir: Path, repo_root: Path
     from . import deployment
 
     config_dir, repo_root = Path(config_dir), Path(repo_root)
-    gone = {p["key_id"] for p in pending_revocations(config_dir)}
-    gone |= set(_revoked_ids(config_dir, repo_root))
+    gone = _gone_ids(config_dir, repo_root)
     master = master_key(config_dir)
     needs: list[tuple[str, list[str], dict[str, str]]] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):

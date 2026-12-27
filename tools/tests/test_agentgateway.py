@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 from install_helpers import REPO, Installation, run_cli
+from test_model_gateway import FakeLiteLLM
 from test_model_guard import load_guard
 
 from lib import (
@@ -22,6 +23,7 @@ from lib import (
     compat,
     memory_profile,
     model_gateway,
+    model_routes,
     model_usage,
     replay_access,
     status,
@@ -80,6 +82,14 @@ def _config(inst: Installation) -> dict:
 
 def _guard_keys(inst: Installation) -> dict:
     return json.loads((inst.config / agentgateway.KEYS_FILE).read_bytes())["keys"]
+
+
+def _memory_ids(inst: Installation) -> set[str]:
+    """The key ids of the modules the memory knows, as the guard names them."""
+    listed = json.loads((inst.config / memory_profile.MODULE_KEYS_FILE).read_bytes())["modules"]
+    return {key_id for key_id in _guard_keys(inst)
+            if hashlib.sha256(memory_profile._MODULE_KEY_DOMAIN + key_id.encode()).hexdigest()
+            in listed}
 
 
 def _keys_by_name(config: dict) -> dict[str, dict]:
@@ -345,13 +355,6 @@ def test_every_render_makes_the_folder_of_the_erasure_ledger(tmp_path):
     assert (inst.config / model_usage.LEDGER_DIR).is_dir()
 
 
-def test_without_litellm_nothing_is_written(installation):
-    _profiles(installation.config, drop=("litellm",))
-    with pytest.raises(agentgateway.AgentGatewayError, match="needs the profile litellm"):
-        agentgateway.render(installation.config, installation.repo)
-    assert agentgateway.refresh(installation.config, installation.repo) is False
-
-
 @pytest.mark.parametrize("failure", [False, True])
 def test_model_keys_sync_writes_the_keys_again(installation, monkeypatch, failure):
     """Also after a sync that stopped half way: a revocation it did counts at once."""
@@ -584,3 +587,98 @@ def test_every_down_of_the_core_knows_the_processor(script):
     text = (REPO / "tools" / "lib" / "sh" / script).read_text(encoding="utf-8")
     assert not re.findall(r'docker compose -f "\$COMPOSE_FILE" --env-file "\$env_file" '
                           r'(?:down|stop)', text)
+
+
+# ── without LiteLLM ────────────────────────────────────────────────────────
+
+
+def _standalone(inst: Installation) -> None:
+    _profiles(inst.config, drop=("litellm",))
+    run_cli(inst.repo, inst.config, "render")
+
+
+def _keys_sync(inst: Installation, monkeypatch) -> int:
+    def no_litellm(*args, **kwargs):
+        raise AssertionError("LiteLLM is switched off")
+
+    monkeypatch.setattr(model_gateway, "connect", no_litellm)
+    return cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "model-keys-sync"])
+
+
+def _key(inst: Installation, module: str) -> str | None:
+    return model_gateway._current_key(inst.config, module)
+
+
+def test_agentgateway_runs_without_litellm(installation):
+    for rel in (model_routes.ROUTES_FILE, "audit/outbox/litellm.jsonl"):
+        (installation.config / rel).unlink()
+    _standalone(installation)
+    served = {m["name"] for m in _config(installation)["llm"]["models"]}
+    assert "papaia-chat" in served
+    routes = model_routes.read_route_file(installation.config)
+    assert served <= set(routes)
+    assert (installation.config / "audit" / "outbox" / "litellm.jsonl").is_file()
+    assert model_gateway.key_id(WORK_KEY) in _guard_keys(installation)
+
+
+def test_a_key_litellm_made_stays_without_it(installation, monkeypatch):
+    _standalone(installation)
+    assert _keys_sync(installation, monkeypatch) == 0
+    for module, key in MODULE_KEYS.items():
+        assert _key(installation, module) == key
+    assert model_gateway.key_id(WORK_KEY) in _guard_keys(installation)
+
+
+def test_papaia_ctl_makes_the_key_a_module_lacks(installation, monkeypatch):
+    _standalone(installation)
+    _set(installation.config / "infra" / "work" / ".env", WORK_LITELLM_API_KEY="")
+    assert _keys_sync(installation, monkeypatch) == 0
+    key = _key(installation, "papaia-work")
+    assert key and key.startswith("sk-") and key != WORK_KEY
+    assert model_gateway.key_id(key) in _guard_keys(installation)
+    assert model_gateway.key_id(key) in _memory_ids(installation)
+    # A second run keeps it.
+    assert _keys_sync(installation, monkeypatch) == 0
+    assert _key(installation, "papaia-work") == key
+
+
+def test_a_key_revoked_without_litellm_is_deleted_there_when_it_returns(installation):
+    _standalone(installation)
+    gone = model_gateway.key_id(SEARCH_KEY)
+    assert model_gateway.revoke_module_key(
+        installation.config, installation.repo, "papaia-rag-search", None,
+        reason="addon_uninstall") == "revoked"
+    assert _key(installation, "papaia-rag-search") is None
+    assert model_gateway.pending_revocations(installation.config) == [
+        {"key_id": gone, "module": "papaia-rag-search"}]
+    # A restored .env brings the value back: it stays revoked and is replaced.
+    _set(installation.config / "ai" / "rag" / ".env", QDRANT_MCP_EMBEDDING_API_KEY=SEARCH_KEY)
+    assert agentgateway.refresh(installation.config, installation.repo)
+    assert gone not in _guard_keys(installation)
+    assert model_gateway.ensure_module_key(
+        installation.config, installation.repo, "papaia-rag-search", ["papaia-embed"],
+        None) == "replaced"
+    assert _key(installation, "papaia-rag-search") != SEARCH_KEY
+
+    litellm = FakeLiteLLM()
+    litellm.keys[gone] = {"token": gone, "key_alias": "module-papaia-rag-search"}
+    _profiles(installation.config, "litellm")
+    model_gateway.sync(installation.config, installation.repo, litellm)
+    assert gone not in litellm.keys
+    assert model_gateway.pending_revocations(installation.config) == []
+
+
+def test_the_sync_without_litellm_keeps_what_waits_for_it(installation, monkeypatch):
+    waiting = [{"key_id": model_gateway.key_id("sk-old"), "module": "papaia-work"}]
+    model_gateway._save_pending(installation.config, waiting)
+    _standalone(installation)
+    assert _keys_sync(installation, monkeypatch) == 0
+    assert model_gateway.pending_revocations(installation.config) == waiting
+
+
+def test_without_litellm_a_gateway_that_cannot_be_written_fails_the_sync(
+        installation, monkeypatch):
+    _standalone(installation)
+    monkeypatch.setattr(agentgateway, "refresh", lambda *_: False)
+    assert _keys_sync(installation, monkeypatch) == 1
