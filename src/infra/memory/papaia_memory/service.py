@@ -157,7 +157,9 @@ def _item(row: dict[str, Any], replaced: dict[Any, str] | None = None) -> dict[s
                        "created_by": by},
             **({"expires": row["valid_until"].astimezone(timezone.utc).strftime("%Y-%m-%d")}
                if row["valid_until"] else {}),
-            **({"instead_of": replaced[row["replaces"]]}
+            # Saving a proposal as it is replaces the entry it names, or removes it (`ends`):
+            # the field says which, so that a page can ask before something is deleted.
+            **({"removes" if row["ends"] else "instead_of": replaced[row["replaces"]]}
                if replaced and row["replaces"] in replaced else {}),
         },
         "operations": ["update", "delete"],
@@ -190,7 +192,7 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
         raise Problem(400, "malformed_request")
     errors: list[tuple[str, str]] = []
     for name in body:
-        if name in ("origin", "expires", "instead_of"):
+        if name in ("origin", "expires", "instead_of", "removes"):
             errors.append((f"/{name}", "read_only"))
         elif name not in ("text", "kind", "scope"):
             errors.append((unknown(name), "unknown_key"))

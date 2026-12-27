@@ -117,6 +117,12 @@ personal_settings:
             content: true
             editable: false
             title: {de: "Tritt an die Stelle von", en: "Takes the place of"}
+          - key: removes
+            type: multiline_text
+            max_length: 500
+            content: true
+            editable: false
+            title: {de: "Wird beim Bestätigen gelöscht", en: "Deleted when you confirm"}
       operations: [update, delete]
       delete_all: true
       empty_hint:
