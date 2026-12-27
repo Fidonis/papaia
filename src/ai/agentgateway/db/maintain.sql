@@ -27,7 +27,7 @@ SELECT to_regclass('public.request_logs') IS NOT NULL AS ready \gset
   -- The erasures of persons, which papaia-ctl keeps in its ledger (tools/lib/model_usage.py):
   -- rows under an erased pseudonym that were completed up to the erasure go again, also
   -- those a restore brought back. A ledger that cannot be read fails the run.
-  \set erased `f=/run/papaia-erased/erased.json; if [ -e "$f" ]; then cat "$f"; else echo '{}'; fi`
+  \set erased `f=/run/papaia-erased/erased.json; if [ -e "$f" ]; then cat "$f"; elif [ -r /run/papaia-erased ] && [ -x /run/papaia-erased ]; then echo '{}'; fi`
   DELETE FROM public.request_logs AS r
    USING (SELECT e.key AS name, e.value::timestamptz AS until
             FROM jsonb_each(:'erased'::jsonb) AS s, jsonb_each_text(s.value) AS e) AS gone
