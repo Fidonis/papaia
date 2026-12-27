@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import (
+    agentgateway,
     catalog,
     chat_optin,
     chat_relay,
@@ -453,6 +454,13 @@ def render(config_dir: Path, repo_root: Path) -> None:
         halt.ensure_dir(config_dir)
     except (halt.HaltError, OSError) as exc:
         raise RenderError(f"the folder of the platform halt: {exc}") from exc
+    # agentgateway, the second model gateway: after the gateway configuration, the route
+    # file and the folders its services mount.
+    try:
+        for warning in agentgateway.render(config_dir, repo_root):
+            logger.warning("agentgateway: %s", warning)
+    except (agentgateway.AgentGatewayError, OSError) as exc:
+        raise RenderError(f"agentgateway: {exc}") from exc
     # The status sync of the federation (security/idp.yaml): its key and the file
     # papaia-lifecycle reads, both in the folder the container mounts.
     try:

@@ -53,9 +53,11 @@ their images there; the table below covers the Core only.
 | `getmeili/meilisearch` | v1.35.1 | MIT | `ai/librechat` | MIT core; BUSL-1.1 covers Enterprise Edition components |
 | `pgvector/pgvector` | 1.0.0-pg15-trixie | PostgreSQL License | `ai/librechat` | |
 | `ghcr.io/librechat-ai/librechat-rag-api-dev-lite` | v0.9.2 | MIT | `ai/librechat` | |
+| `ghcr.io/agentgateway/agentgateway` | v1.8.1 (digest-pinned) | Apache-2.0 | `ai/agentgateway` | second model gateway (profile `agentgateway`) |
+| `python` | 3.12.16-alpine3.24 (digest-pinned) | PSF-2.0 | `ai/agentgateway` | runs `model-guard` from the sources of this repository |
 | `ghcr.io/berriai/litellm` | 1.114.2 | MIT | `ai/litellm` | |
 | `postgres` | 16 | PostgreSQL License | `ai/litellm` | LiteLLM database |
-| `prom/prometheus` | v3.17.0 | Apache-2.0 | `ai/litellm` | |
+| `prom/prometheus` | v3.17.0 | Apache-2.0 | `ai/litellm`, `ai/agentgateway` | |
 | `localai/localai` | v5.2.0 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
 | `curlimages/curl` | 8.24.0 | MIT | `ai/localai`, `ai/voice` | model-init helpers |
 | `ghcr.io/fidonis/jina-reranker-api` | 0.1.4 | Apache-2.0 | `ai/jinaai` | Fidonis-maintained wrapper; Jina AI reranker base is Apache-2.0 |

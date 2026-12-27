@@ -12,6 +12,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- **agentgateway as a preview next to LiteLLM** (profile `agentgateway`, off by default).
+  It serves the models inside the installation with the same module keys, behind `model-guard`
+  (platform halt, class guard and its audit rows) and, with the profile `memory`, the new
+  processor `papaia-memory-gateway`. Six refusal codes come with the guard: `unknown_key`,
+  `key_file_unavailable`, `route_refused`, `invalid_request`, `request_too_large` and
+  `guard_unavailable`. LiteLLM stays the model gateway of every module
+  (`docs/model-gateway.md`, "agentgateway").
+
 ### Upgrade notes
 
 - **The knowledge map records no question texts by default.** `KM_LEARNING_MODE` now defaults

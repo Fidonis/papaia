@@ -1295,11 +1295,7 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             # Its services still hold the value until they are started again.
             dropped = drop_foreign_key(config_dir, module) and profile in profiles
             if profile in profiles:
-                manifest = core_manifest_for(config_dir, Path(repo_root), module)
-                aliases, classes = module_aliases(manifest), module_need_classes(manifest)
-                # The operator's further models carry no declared class: a request that
-                # names none is judged as the highest one, and the route decides.
-                aliases = sorted({*aliases, *key_extra_models(config_dir, module)})
+                aliases, classes = core_key_needs(config_dir, Path(repo_root), module)
                 hidden = hidden_extra_models(config_dir, module)
                 if hidden:
                     logger.warning("%s", hidden)
@@ -1334,6 +1330,57 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
         if dropped or renamed or outcome in ("created", "replaced", "revoked"):
             changed.append(module)
     return changed, failed
+
+
+def core_key_needs(config_dir: Path, repo_root: Path, module: str
+                   ) -> tuple[list[str], dict[str, str]]:
+    """The models on the key of an active core module and its declared classes: the needs
+    of its declaration and the operator's further models."""
+    manifest = core_manifest_for(config_dir, repo_root, module)
+    # The further models carry no declared class: a request that names none is judged as
+    # the highest one, and the route decides.
+    aliases = sorted({*module_aliases(manifest), *key_extra_models(config_dir, module)})
+    return aliases, module_need_classes(manifest)
+
+
+def module_grants(config_dir: Path, repo_root: Path
+                  ) -> list[tuple[str, str, list[str], dict[str, str]]]:
+    """(module, key, models, declared classes) of every active add-on and core module that
+    holds a key of its own, with the models `sync` puts on that key. A key that is to be
+    revoked (kept while LiteLLM was down, or journaled as revoked) is left out, as is the
+    master key. A module whose declaration cannot be read is left out with a warning."""
+    from . import deployment
+
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    gone = {p["key_id"] for p in pending_revocations(config_dir)}
+    gone |= set(_revoked_ids(config_dir, repo_root))
+    master = master_key(config_dir)
+    needs: list[tuple[str, list[str], dict[str, str]]] = []
+    for addon in deployment.active_addons(deployment.load(config_dir) or {}):
+        name = str(addon.get("name"))
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(addon, repo_root)
+        )
+        if manifest is None:
+            continue  # `sync` names it
+        try:
+            needs.append((name, module_aliases(manifest), module_need_classes(manifest)))
+        except ModelGatewayError as exc:
+            logger.warning("add-on %s: no key for agentgateway: %s", name, exc)
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for module, (profile, *_rest) in CORE_MODULES.items():
+        if profile not in profiles:
+            continue
+        try:
+            needs.append((module, *core_key_needs(config_dir, repo_root, module)))
+        except ModelGatewayError as exc:
+            logger.warning("core module %s: no key for agentgateway: %s", module, exc)
+    found = []
+    for module, aliases, classes in needs:
+        key = _current_key(config_dir, module)
+        if key is not None and key != master and key_id(key) not in gone:
+            found.append((module, key, aliases, classes))
+    return found
 
 
 def voice_models(config_dir: Path) -> dict[str, str]:

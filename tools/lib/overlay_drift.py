@@ -597,6 +597,7 @@ def _fixed_core_names() -> frozenset[str]:
     """The names of the core overrides the generators write, read from the generators, so the
     list cannot fall behind them."""
     from . import (
+        agentgateway,
         direct_ports,
         edge_reach,
         gen_override,
@@ -616,6 +617,7 @@ def _fixed_core_names() -> frozenset[str]:
             me_connect.OVERRIDE, module_tls.OVERRIDE, subnet_pool.OVERRIDE,
             node_shell.RUNTIME_OVERRIDE, localai_native.OVERRIDE_NAME,
             gen_override.LOCALAI_RUNTIME_OVERRIDE, gen_override.IMAGE_MIRROR_OVERRIDE,
+            agentgateway.OVERRIDE.name,
         }
     )
     names.update(
