@@ -816,15 +816,15 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         mode=0o600,
     )
     (config_dir / FORMER_OVERRIDE).unlink(missing_ok=True)
-    try:
-        _drop_operator_keys(config_dir, repo_root)
-    except (model_file.ModelFileError, model_gateway.ModelGatewayError) as exc:
-        raise AgentGatewayError(str(exc)) from None
     # After a run as root: what it made belongs to the owner of the configuration again,
     # who reads and replaces it in later runs and whom the database upkeep runs as. Not the
     # memory's folder: its services run as `UID` of the root .env and read it (0700).
     config_owner.give_back(config_dir, tuple(
         place.as_posix() for place in (BASE_DIR, GUARD_DIR, OVERRIDE)))
+    try:
+        _drop_operator_keys(config_dir, repo_root)
+    except (model_file.ModelFileError, model_gateway.ModelGatewayError) as exc:
+        raise AgentGatewayError(str(exc)) from None
     return warnings
 
 
