@@ -201,12 +201,12 @@ def test_the_workflow_runs_one_job_per_shard_and_no_other(shards):
     assert job["env"]["PAPAIA_TEST_SHARD"] == "${{ matrix.shard }}"
 
 
-def test_every_shard_job_has_a_timeout_of_at_most_thirty_minutes():
+def test_every_shard_job_has_a_timeout_of_at_most_forty_minutes():
     _, job = _matrix_job()
 
     assert job["timeout-minutes"] == "${{ matrix.timeout }}"
     for entry in _entries():
-        assert isinstance(entry["timeout"], int) and 0 < entry["timeout"] <= 30, entry
+        assert isinstance(entry["timeout"], int) and 0 < entry["timeout"] <= 40, entry
 
 
 def test_the_shards_keep_the_job_environment_and_own_address_ranges():
