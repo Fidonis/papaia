@@ -1,0 +1,473 @@
+"""agentgateway next to LiteLLM (lib/agentgateway.py, src/ai/agentgateway): what `render`
+writes for the gateway, model-guard and the memory processor, and who shares a network
+with whom. The files are read back with the parsers of the services themselves."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+from install_helpers import REPO, Installation, run_cli
+from test_model_guard import load_guard
+
+from lib import agentgateway, cli, common, compat, memory_profile, model_gateway
+
+SRC = REPO / "src"
+FLAGS = (
+    "--app-host=https://papaia.example.org",
+    "--enable-local-ai=true",
+    "--localai-variant=cpu",
+    "--enable-rag=true",
+)
+# Synthetic values only.
+WORK_KEY = "sk-work-0123456789"
+SEARCH_KEY = "sk-search-0123456789"
+MEMORY_KEY = "sk-memory-0123456789"
+MODULE_KEYS = {"papaia-work": WORK_KEY, "papaia-rag-search": SEARCH_KEY,
+               "papaia-memory": MEMORY_KEY}
+
+
+def _set(path: Path, **values: str) -> None:
+    common.write_env_file(path, values)
+
+
+def _profiles(config: Path, *add: str, drop: tuple[str, ...] = ()) -> None:
+    current = common.parse_env_file(config / ".env")["COMPOSE_PROFILES"].split(",")
+    wanted = [p for p in current if p not in drop] + [p for p in add if p not in current]
+    _set(config / ".env", COMPOSE_PROFILES=",".join(wanted))
+
+
+def _give_keys(config: Path) -> None:
+    """What `model-keys-sync` leaves behind."""
+    _set(config / "infra" / "work" / ".env", WORK_LITELLM_API_KEY=WORK_KEY)
+    _set(config / "ai" / "rag" / ".env", QDRANT_MCP_EMBEDDING_API_KEY=SEARCH_KEY)
+    target = config / memory_profile.MODEL_KEY_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(MEMORY_KEY, encoding="utf-8")
+    for module, key in MODULE_KEYS.items():
+        memory_profile.note_module_key(config, module, model_gateway.key_id(key))
+
+
+@pytest.fixture
+def installation(tmp_path: Path) -> Installation:
+    inst = Installation(tmp_path, list(FLAGS))
+    inst.setup(*FLAGS)
+    _profiles(inst.config, "memory", "agentgateway")
+    run_cli(inst.repo, inst.config, "render")
+    _give_keys(inst.config)
+    run_cli(inst.repo, inst.config, "render")
+    return inst
+
+
+def _config(inst: Installation) -> dict:
+    return yaml.safe_load((inst.config / agentgateway.CONFIG_FILE).read_text(encoding="utf-8"))
+
+
+def _guard_keys(inst: Installation) -> dict:
+    return json.loads((inst.config / agentgateway.KEYS_FILE).read_bytes())["keys"]
+
+
+def _keys_by_name(config: dict) -> dict[str, dict]:
+    return {k["metadata"]["name"]: k for k in config["llm"]["policies"]["apiKey"]["keys"]}
+
+
+def _override(inst: Installation) -> dict:
+    return yaml.safe_load((inst.config / agentgateway.OVERRIDE).read_text(encoding="utf-8"))
+
+
+# ── the gateway configuration ──────────────────────────────────────────────
+
+
+def test_every_key_is_limited_to_models_the_gateway_serves(installation):
+    config = _config(installation)
+    served = {m["name"] for m in config["llm"]["models"]}
+    keys = config["llm"]["policies"]["apiKey"]["keys"]
+    assert keys and served
+    for key in keys:
+        assert key["allowedModels"], key["metadata"]
+        assert set(key["allowedModels"]) <= served, key["metadata"]
+    assert config["llm"]["policies"]["apiKey"]["mode"] == "strict"
+
+
+def test_no_gateway_is_named_default_and_nothing_stores_requests(installation):
+    config = _config(installation)
+    assert "default" not in config["gateways"]
+    assert config["llm"]["gateways"] == ["models"]
+    assert "ui" not in config and "database" not in config["config"]
+    assert config["config"]["adminAddr"].startswith("localhost:")
+    assert config["config"]["statsAddr"].startswith("127.0.0.1:")
+
+
+def test_the_path_rewrite_drops_the_query(installation):
+    """model-guard judges the body; a query must reach neither it nor a provider."""
+    rewrite = _config(installation)["gateways"]["models"]["transformations"]["request"]["set"]
+    assert rewrite[":path"].endswith('? "/v1" + request.path : request.path')
+    assert "pathAndQuery" not in rewrite[":path"]
+
+
+def test_headers_of_a_client_stay_at_the_gateway(installation):
+    request = _config(installation)["llm"]["policies"]["transformations"]["request"]
+    assert set(request["remove"]) >= {*agentgateway.MEMORY_HEADERS, "x-papaia-data-class",
+                                      "x-papaia-correlation-id", "x-papaia-key-id", "cookie"}
+    assert request["replace"].startswith("request.headers.filterKeys(k, k in [")
+    assert "authorization" not in agentgateway.FORWARDED_HEADERS
+
+
+def test_the_manager_reads_three_routes_and_the_metrics_have_their_own_key(installation):
+    routes = {r["name"]: r for r in _config(installation)["routes"]}
+    assert [(m["method"], m["path"]) for m in routes["manager-read"]["matches"]] == [
+        ("GET", {"exact": "/api/runtime"}),
+        ("GET", {"exact": "/api/config/resources/llm.model"}),
+        ("POST", {"exact": "/api/logs/analytics/summary"}),
+    ]
+    for name, file in (("manager-read", agentgateway.MANAGER_KEY_FILE),
+                       ("metrics", agentgateway.METRICS_KEY_FILE)):
+        policy = routes[name]["policies"]["apiKey"]
+        secret = (installation.config / file).read_text(encoding="ascii")
+        assert policy["mode"] == "strict"
+        assert [k["keyHash"] for k in policy["keys"]] == [
+            f"sha256:{hashlib.sha256(secret.encode()).hexdigest()}"]
+    copy = (installation.config / agentgateway.METRICS_KEY_COPY).read_text(encoding="ascii")
+    assert copy == (installation.config / agentgateway.METRICS_KEY_FILE).read_text("ascii")
+
+
+def test_no_key_stands_in_a_rendered_file(installation):
+    provider = common.parse_env_file(
+        installation.config / "ai" / "litellm" / ".env")["LOCALAI_API_KEY"]
+    master = model_gateway.master_key(installation.config)
+    for rel in (agentgateway.CONFIG_FILE, agentgateway.KEYS_FILE):
+        text = (installation.config / rel).read_text(encoding="utf-8")
+        for secret in (*MODULE_KEYS.values(), provider, master):
+            assert secret and secret not in text, rel
+
+
+def test_a_provider_key_is_only_ever_a_reference(installation):
+    """The route of management that lists the models returns a key as it is written."""
+    keys = [m["params"]["apiKey"] for m in _config(installation)["llm"]["models"]]
+    assert keys and all(re.fullmatch(r"\$[A-Z0-9_]+|not-needed", key) for key in keys), keys
+
+
+def test_the_gateway_gets_the_variables_its_models_name_and_no_other(installation):
+    environment = _override(installation)["services"]["agentgateway"]["environment"]
+    models = _config(installation)["llm"]["models"]
+    named = {m["params"]["apiKey"][1:] for m in models if m["params"]["apiKey"].startswith("$")}
+    assert set(environment) == named | {"SESSION_KEY"}
+    assert "LITELLM_MASTER_KEY" not in environment
+    if os.name == "posix":
+        assert (installation.config / agentgateway.OVERRIDE).stat().st_mode & 0o777 == 0o600
+
+
+# ── model-guard and the processor read what is written ─────────────────────
+
+
+def test_the_guard_takes_the_key_file(installation, monkeypatch):
+    guard = load_guard(monkeypatch)
+    parsed = guard.parse_keys((installation.config / agentgateway.KEYS_FILE).read_bytes())
+    keys = _guard_keys(installation)
+    assert set(parsed) == set(keys)
+    hashes = {k["keyHash"].removeprefix("sha256:")
+              for k in _config(installation)["llm"]["policies"]["apiKey"]["keys"]}
+    assert hashes == set(keys)
+    work = keys[model_gateway.key_id(WORK_KEY)]
+    assert work["module"] == "papaia-work" and work["judged"] is True and work["need_classes"]
+
+
+def test_the_second_call_has_a_key_of_its_own(installation):
+    folder = installation.config / memory_profile.GATEWAY_DIR
+    keys = _guard_keys(installation)
+    named = _keys_by_name(_config(installation))
+    expected = {"again-chat": ("librechat", False), "again-work": ("papaia-work", True),
+                **{f"again-module-{m}": (m, True) for m in MODULE_KEYS}}
+    for name, (module, judged) in expected.items():
+        key = (folder / f"{name}-key").read_text(encoding="ascii")
+        entry = keys[model_gateway.key_id(key)]
+        assert (entry["module"], entry["judged"]) == (module, judged), name
+        assert key not in MODULE_KEYS.values()
+        if module in MODULE_KEYS:
+            assert named[name]["allowedModels"] == named[module]["allowedModels"]
+            assert entry["need_classes"] == keys[model_gateway.key_id(MODULE_KEYS[module])][
+                "need_classes"]
+    before = {p.name: p.read_text() for p in folder.glob("again-*")}
+    run_cli(installation.repo, installation.config, "render")
+    assert {p.name: p.read_text() for p in folder.glob("again-*")} == before
+
+
+def test_the_chat_has_a_key_for_conversations_and_one_for_speech(installation):
+    keys, named = _guard_keys(installation), _keys_by_name(_config(installation))
+    for name, rel in (("chat", agentgateway.CHAT_KEY_FILE),):
+        key = (installation.config / rel).read_text(encoding="ascii")
+        entry = keys[model_gateway.key_id(key)]
+        assert (entry["module"], entry["judged"]) == ("librechat", False)
+        assert named[name]["allowedModels"] == named["again-chat"]["allowedModels"]
+    before = (installation.config / agentgateway.CHAT_KEY_FILE).read_text(encoding="ascii")
+    run_cli(installation.repo, installation.config, "render")
+    assert (installation.config / agentgateway.CHAT_KEY_FILE).read_text(
+        encoding="ascii") == before
+    # Without a speech model there is no key that could use every model instead.
+    assert "chat-speech" not in named
+
+
+def test_the_processor_reads_its_failover_and_context_files(installation):
+    folder = installation.config / memory_profile.GATEWAY_DIR
+    failover = json.loads((folder / "failover.json").read_bytes())
+    assert failover == {"format": "papaia.model-failover/1", "fallbacks": []}
+    context = json.loads((folder / "model-context.json").read_bytes())
+    assert context["format"] == "papaia.model-context/1"
+    assert set(context["context"]) <= {m["name"] for m in _config(installation)["llm"]["models"]}
+
+
+def test_the_processor_runs_with_the_memory_alone(installation):
+    services = _override(installation)["services"]
+    assert services["papaia-memory-gateway"]["profiles"] == ["memory"]
+    assert services["papaia-memory"]["networks"] == ["papaia-memory-processor-net"]
+    assert "extProc" in _config(installation)["llm"]["policies"]
+
+    _profiles(installation.config, drop=("memory",))
+    run_cli(installation.repo, installation.config, "render")
+    services = _override(installation)["services"]
+    assert set(services) == {"agentgateway", "model-guard"}
+    assert "extProc" not in _config(installation)["llm"]["policies"]
+    folder = installation.config / memory_profile.GATEWAY_DIR
+    assert not list(folder.glob("again-*")) and not (folder / "failover.json").exists()
+    assert not (folder / "model-context.json").exists()
+
+
+# ── keys that go away ──────────────────────────────────────────────────────
+
+
+def test_a_key_that_left_its_module_leaves_the_gateway(installation):
+    _set(installation.config / "infra" / "work" / ".env", WORK_LITELLM_API_KEY="")
+    assert agentgateway.refresh(installation.config, installation.repo)
+    gone = model_gateway.key_id(WORK_KEY)
+    assert gone not in _guard_keys(installation)
+    assert not {"papaia-work", "again-work"} & set(_keys_by_name(_config(installation)))
+    assert not (installation.config / memory_profile.GATEWAY_DIR / "again-work-key").exists()
+
+
+def test_a_revocation_that_waits_for_litellm_counts_at_once(installation):
+    model_gateway._save_pending(installation.config, [
+        {"key_id": model_gateway.key_id(SEARCH_KEY), "module": "papaia-rag-search"}])
+    assert agentgateway.refresh(installation.config, installation.repo)
+    assert model_gateway.key_id(SEARCH_KEY) not in _guard_keys(installation)
+    assert model_gateway.key_id(WORK_KEY) in _guard_keys(installation)
+
+
+def test_the_master_key_is_no_module_key(installation):
+    _set(installation.config / "infra" / "work" / ".env",
+         WORK_LITELLM_API_KEY=model_gateway.master_key(installation.config))
+    assert agentgateway.refresh(installation.config, installation.repo)
+    master = model_gateway.key_id(model_gateway.master_key(installation.config))
+    assert master not in _guard_keys(installation)
+
+
+def test_switching_the_profile_off_removes_what_the_services_read(installation):
+    secret = (installation.config / agentgateway.SESSION_KEY_FILE).read_text()
+    _profiles(installation.config, drop=("agentgateway",))
+    run_cli(installation.repo, installation.config, "render")
+    for rel in (agentgateway.CONFIG_FILE, agentgateway.KEYS_FILE, agentgateway.OVERRIDE,
+                agentgateway.METRICS_KEY_COPY, agentgateway.FAILOVER_FILE):
+        assert not (installation.config / rel).exists(), rel
+    assert not list((installation.config / memory_profile.GATEWAY_DIR).glob("again-*"))
+    assert (installation.config / agentgateway.SESSION_KEY_FILE).read_text() == secret
+
+
+def test_without_litellm_nothing_is_written(installation):
+    _profiles(installation.config, drop=("litellm",))
+    with pytest.raises(agentgateway.AgentGatewayError, match="needs the profile litellm"):
+        agentgateway.render(installation.config, installation.repo)
+    assert agentgateway.refresh(installation.config, installation.repo) is False
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_model_keys_sync_writes_the_keys_again(installation, monkeypatch, failure):
+    """Also after a sync that stopped half way: a revocation it did counts at once."""
+    def sync(config_dir, repo_root, admin, **_):
+        _set(config_dir / "infra" / "work" / ".env", WORK_LITELLM_API_KEY="")
+        if failure:
+            raise model_gateway.Unavailable("LiteLLM stopped answering")
+        return [], []
+
+    monkeypatch.setattr(model_gateway, "connect", lambda config_dir: object())
+    monkeypatch.setattr(model_gateway, "wait_ready", lambda admin, **_: None)
+    monkeypatch.setattr(model_gateway, "sync", sync)
+    code = cli.main(["--repo-root", str(installation.repo), "--config-dir",
+                     str(installation.config), "model-keys-sync"])
+    assert code == (1 if failure else 0)
+    assert model_gateway.key_id(WORK_KEY) not in _guard_keys(installation)
+
+
+# ── translation of the models ──────────────────────────────────────────────
+
+
+def _entry(name: str, model: str, *, key=None, base="http://localai:8080/v1", **info):
+    params = {"model": model, "api_base": base}
+    if key is not None:
+        params["api_key"] = key
+    return {"model_name": name, "litellm_params": params, "model_info": info}
+
+
+def _translate(*entries, env=None, local=lambda entry: True, **sections):
+    return agentgateway.translate(
+        {"model_list": list(entries), **sections}, env or {"LOCAL_KEY": "v"}, local)
+
+
+def test_a_model_is_translated_by_its_kind():
+    models, variables, warnings = _translate(
+        _entry("chat", "hosted_vllm/org/model", key="os.environ/LOCAL_KEY"),
+        _entry("embed", "hosted_vllm/bge", key="not-needed", mode="embedding"),
+        _entry("rank", "hosted_vllm/reranker", mode="rerank"),
+        _entry("voice-tts", "hosted_vllm/tts-1", mode="audio_speech"),
+    )
+    assert not warnings and variables == {"LOCAL_KEY": "v"}
+    found = {m["name"]: m for m in models}
+    assert found["chat"]["params"] == {
+        "model": "org/model", "baseUrl": "http://localai:8080/v1", "apiKey": "$LOCAL_KEY"}
+    assert [found[n]["provider"]["custom"]["formats"][0]["type"]
+            for n in ("chat", "embed", "rank", "voice-tts")] == [
+        "completions", "embeddings", "rerank", "completions"]
+    # Never without a key: the gateway would send the one of the client on.
+    assert {found[n]["params"]["apiKey"] for n in ("embed", "rank", "voice-tts")} == {
+        "not-needed"}
+    assert found["voice-tts"]["overrides"] == {"model": "tts-1"}
+    assert not any("defaults" in m for m in models)
+    assert agentgateway.speech_models(
+        {"model_list": [_entry("voice-tts", "hosted_vllm/tts-1", mode="audio_speech")]},
+        models) == ["voice-tts"]
+
+
+def test_a_response_format_is_a_default_the_client_can_replace():
+    entry = _entry("voice-tts", "hosted_vllm/tts-1", mode="audio_speech")
+    entry["litellm_params"]["response_format"] = "mp3"
+    models, _, warnings = _translate(entry)
+    assert not warnings
+    assert models[0]["defaults"] == {"response_format": "mp3"}
+    assert models[0]["overrides"] == {"model": "tts-1"}
+
+
+@pytest.mark.parametrize(("model", "upstream"), [
+    ("org/name", "org/name"), ("name", "name"), ("hosted_vllm/org/name", "org/name"),
+])
+def test_a_provider_given_apart_keeps_the_name_of_the_model(model, upstream):
+    entry = _entry("a", model)
+    entry["litellm_params"]["custom_llm_provider"] = "hosted_vllm"
+    models, _, warnings = _translate(entry)
+    assert not warnings
+    assert models[0]["params"]["model"] == upstream
+
+
+@pytest.mark.parametrize(("entry", "why"), [
+    (_entry("a", "hosted_vllm/x", key="sk-literal"), "names a variable"),
+    (_entry("a", "hosted_vllm/x", key="os.environ/UNSET"), "UNSET of its key is not set"),
+    (_entry("a", "hosted_vllm/x", key="os.environ/SESSION_KEY"), "is not set"),
+    (_entry("a", "ollama/x"), "the provider ollama is not translated"),
+    (_entry("a", "hosted_vllm/x", base="http://localai:8080/$HOME"), "cannot be written"),
+    (_entry("a/*", "hosted_vllm/*"), "not one agentgateway can list"),
+])
+def test_a_model_that_cannot_be_written_safely_is_left_out(entry, why):
+    models, variables, warnings = _translate(entry, env={"SESSION_KEY": "x"})
+    assert models == [] and variables == {}
+    assert len(warnings) == 1 and why.split()[-1] in warnings[0]
+    assert "sk-literal" not in warnings[0]
+
+
+def test_a_model_outside_the_installation_is_left_out():
+    models, _, warnings = _translate(_entry("cloud", "hosted_vllm/x"), local=lambda entry: False)
+    assert models == [] and "inside the installation only" in warnings[0]
+
+
+def test_what_agentgateway_does_not_do_is_said():
+    first = _entry("chat", "hosted_vllm/a")
+    first["litellm_params"]["rpm"] = 5
+    models, _, warnings = _translate(
+        first, _entry("chat", "hosted_vllm/b"),
+        router_settings={"fallbacks": [{"chat": ["other"]}], "model_group_alias": {}},
+    )
+    assert [m["params"]["model"] for m in models] == ["a"]
+    assert warnings == [
+        "model chat: not applied by agentgateway: rpm",
+        "model chat: agentgateway uses the first of its deployments only",
+        "router_settings.fallbacks is not applied by agentgateway",
+    ]
+
+
+def test_the_context_of_a_name_is_its_smallest_and_needs_every_deployment():
+    config = {"model_list": [
+        _entry("a", "hosted_vllm/1", papaia_context=8000),
+        _entry("a", "hosted_vllm/2", papaia_context=4096),
+        _entry("b", "hosted_vllm/1", papaia_context=8000),
+        _entry("b", "hosted_vllm/2"),
+    ]}
+    assert agentgateway.context_sizes(config, {"a", "b"}) == {"a": 4096}
+
+
+# ── networks ───────────────────────────────────────────────────────────────
+
+
+def _compose(overrides: dict) -> tuple[dict, dict]:
+    """(service -> its networks, network -> definition) of the core with `overrides`."""
+    services: dict[str, set[str]] = {}
+    networks: dict[str, dict] = {}
+    for path in compat.compose_files(SRC / "docker-compose.yml"):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        networks.update({k: v or {} for k, v in (doc.get("networks") or {}).items()})
+        for name, body in (doc.get("services") or {}).items():
+            services.setdefault(name, set()).update(body.get("networks") or [])
+    for name, body in overrides.items():
+        services[name].update(body.get("networks") or [])
+    return services, networks
+
+
+def test_only_their_peers_share_a_network_with_the_guard_and_the_processor(installation):
+    services, networks = _compose(_override(installation)["services"])
+    members = {
+        name: {s for s, joined in services.items() if name in joined}
+        for name in ("papaia-model-guard-net", "papaia-memory-gateway-net",
+                     "papaia-memory-processor-net", "papaia-model-metrics-net")
+    }
+    assert members == {
+        "papaia-model-guard-net": {"agentgateway", "model-guard"},
+        "papaia-memory-gateway-net": {"agentgateway", "papaia-memory-gateway"},
+        "papaia-memory-processor-net": {"papaia-memory-gateway", "papaia-memory"},
+        "papaia-model-metrics-net": {"agentgateway", "model-gateway-prometheus"},
+    }
+    assert all(networks[name].get("internal") is True for name in members)
+    assert services["papaia-memory-gateway"] == {
+        "papaia-memory-gateway-net", "papaia-memory-processor-net"}
+    assert services["model-guard"] == {"papaia-model-guard-net", "papaia-audit-ingest-net"}
+    assert services["model-gateway-prometheus"] == {"papaia-model-metrics-net"}
+
+
+def test_the_guard_listens_on_the_network_of_the_gateway_alone():
+    doc = yaml.safe_load((SRC / "ai/agentgateway/docker-compose.yml").read_text("utf-8"))
+    guard = doc["services"]["model-guard"]
+    name = guard["environment"]["MODEL_GUARD_BIND"]
+    assert guard["networks"]["papaia-model-guard-net"]["aliases"] == [name]
+    assert not guard["networks"]["papaia-audit-ingest-net"]
+    assert f"'{name}', 8000" in guard["healthcheck"]["test"][-1]
+
+
+def test_no_service_of_the_gateway_takes_the_name_of_litellm():
+    """While LiteLLM runs, a second answer to its name would get half the requests."""
+    doc = yaml.safe_load((SRC / "ai/agentgateway/docker-compose.yml").read_text("utf-8"))
+    for body in doc["services"].values():
+        networks = body.get("networks")
+        if isinstance(networks, dict):
+            for settings in networks.values():
+                assert "litellm" not in (settings or {}).get("aliases", [])
+        assert "ports" not in body
+
+
+def test_the_processor_runs_the_image_of_papaia_memory():
+    doc = yaml.safe_load((SRC / "infra/memory/docker-compose.yml").read_text("utf-8"))
+    services = doc["services"]
+    assert services["papaia-memory-gateway"]["image"] == services["papaia-memory"]["image"]
+
+
+def test_no_add_on_may_attach_the_gateway_or_what_serves_it():
+    assert {"agentgateway", "model-guard", "model-gateway-prometheus",
+            "papaia-memory-gateway"} <= compat.NEVER_ATTACHABLE

@@ -54,6 +54,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | Web search | `web-search` | — | SearXNG (metasearch) and Firecrawl (crawler), for the chat (with the Firecrawl MCP bridge and the Jina reranker, profile `librechat-websearch`) and for persons of the workplace (`mcp-websearch`, profile `web-search-mcp`). All internal-only. See [docs/web-search.md](docs/web-search.md). |
 | RAG system | `rag` | 6333 / 8300 | Qdrant vector database, an OIDC + RBAC MCP server for LibreChat, and a scheduled document ingester, managed in papaia-manager. Not LibreChat's built-in file search — see [RAG system](#rag-system). |
 | Mail relay | `smtp` | — | One internal SMTP relay that forwards to your mail server, so Keycloak can send password-reset mails and add-ons can attach it. No published port — see [Outbound mail](#outbound-mail). |
+| agentgateway (preview) | `agentgateway` | — | A second model gateway next to LiteLLM, which stays the gateway of every module: [agentgateway](https://agentgateway.dev) with the platform's class guard (`model-guard`), its own metrics and, with `memory`, the processor of the memory. Off by default, not in a distributed installation. No published port — see [docs/model-gateway.md](docs/model-gateway.md#agentgateway-preview). |
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, for dictation and reading aloud in the workplace and LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
 | Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. papaia-knowledge-map 0.3.1: persons only, tokens of the audience `mcp-knowledge-map` from the chat or a client of its azp allow list (`security/knowledge-map/`), connected servers from the platform catalog; needs an https issuer. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
@@ -2799,8 +2800,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 63 core services; with every core profile on, the core's logs therefore
-stay below 3150 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 67 core services; with every core profile on, the core's logs therefore
+stay below 3350 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.

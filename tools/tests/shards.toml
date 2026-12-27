@@ -154,6 +154,7 @@ files = [
   "test_connect_profile.py",
   "test_librechat_optional.py",
   "test_catalog_older_readers.py",
+  "test_agentgateway.py",
 ]
 
 # The catch-all shard: every other file (about 950 s of test time in CI run 52019217810

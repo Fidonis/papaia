@@ -327,3 +327,82 @@ rows:
       backend and the two TLS bridges alone and has no route out
     when: profiles rag and work
     required: true
+
+  - id: K-25
+    direction: internal
+    from: containers on papaia-net
+    from_network: papaia-net
+    to: agentgateway
+    ports: [4000]
+    protocol: tcp
+    purpose: >-
+      model calls with a module key, to try the preview; no module calls it by itself, the
+      model gateway stays litellm (docs/model-gateway.md)
+    when: profile agentgateway
+    required: false
+
+  - id: K-26
+    direction: internal
+    from: agentgateway
+    from_network: papaia-net
+    to: localai, speaches, chatterbox (or the native LocalAI on host.docker.internal)
+    ports: [8080, 8000, 8004]
+    protocol: tcp
+    purpose: the local model and the voice engines
+    when: profile agentgateway
+    required: false
+
+  - id: K-27
+    direction: internal
+    from: agentgateway
+    from_network: papaia-model-guard-net
+    to: model-guard
+    ports: [8000]
+    protocol: tcp
+    purpose: every request is checked before it goes to a model
+    when: profile agentgateway
+    required: false
+
+  - id: K-28
+    direction: internal
+    from: agentgateway
+    from_network: papaia-memory-gateway-net
+    to: papaia-memory-gateway
+    ports: [9001]
+    protocol: tcp
+    purpose: the memory of a person, for requests that carry its headers
+    when: profiles agentgateway and memory
+    required: false
+
+  - id: K-29
+    direction: internal
+    from: papaia-memory-gateway
+    from_network: papaia-memory-gateway-net
+    to: agentgateway
+    ports: [4000]
+    protocol: tcp
+    purpose: the second model call of an answer the processor holds back
+    when: profiles agentgateway and memory
+    required: false
+
+  - id: K-30
+    direction: internal
+    from: papaia-memory-gateway
+    from_network: papaia-memory-processor-net
+    to: papaia-memory
+    ports: [8080]
+    protocol: tcp
+    purpose: the entries a request may be told and what is learned from it
+    when: profiles agentgateway and memory
+    required: false
+
+  - id: K-31
+    direction: internal
+    from: model-gateway-prometheus
+    from_network: papaia-model-metrics-net
+    to: agentgateway
+    ports: [15022]
+    protocol: tcp
+    purpose: the metrics of agentgateway, with a key of their own
+    when: profile agentgateway
+    required: false

@@ -39,6 +39,13 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-22 | intern | `papaia-work-bff` | `papaia-extract-net` | `papaia-extract` | 8000/tcp | Text eines Dokuments oder Bildes, das dem Arbeitsplatz übergeben wird; das Netz hat keinen Weg nach außen | immer (Profil `work`) | Pflicht | – |
 | K-23 | intern | `papaia-extract` | `papaia-extract-net` | `qdrant-ingest-tika` | 9998/tcp | Lesen und OCR dieser Datei durch den Apache-Tika-Server der Plattform | immer (Profil `work`) | Pflicht | – |
 | K-24 | intern | `papaia-work-bff` | `papaia-rag-work` | `qdrant-mcp-tls`, `qdrant-ingest-tls` | 8443/tcp | Werkzeugserver des RAG-Systems, mit dem Token der Person über TLS an den Adressen aus dem Plattform-Katalog; in dem Netz sind nur das Backend des Arbeitsplatzes und die beiden TLS-Brücken, ohne Weg nach außen | Profile `rag` und `work` | Pflicht | – |
+| K-25 | intern | Container in `papaia-net` | `papaia-net` | `agentgateway` | 4000/tcp | Modellaufrufe mit einem Modulschlüssel zum Erproben der Vorschau; kein Modul ruft es von sich aus auf, Modell-Gateway bleibt LiteLLM | Profil `agentgateway` | wahlweise | – |
+| K-26 | intern | `agentgateway` | `papaia-net` | `localai`, `speaches`, `chatterbox` (oder natives LocalAI auf `host.docker.internal`) | 8080, 8000, 8004/tcp | lokales Modell und Sprachdienste | Profil `agentgateway` | wahlweise | – |
+| K-27 | intern | `agentgateway` | `papaia-model-guard-net` | `model-guard` | 8000/tcp | jede Anfrage wird geprüft, bevor sie an ein Modell geht | Profil `agentgateway` | wahlweise | – |
+| K-28 | intern | `agentgateway` | `papaia-memory-gateway-net` | `papaia-memory-gateway` | 9001/tcp | Gedächtnis einer Person, für Anfragen mit dessen Kopfzeilen | Profile `agentgateway` und `memory` | wahlweise | – |
+| K-29 | intern | `papaia-memory-gateway` | `papaia-memory-gateway-net` | `agentgateway` | 4000/tcp | zweiter Modellaufruf einer Antwort, die zurückgehalten wird | Profile `agentgateway` und `memory` | wahlweise | – |
+| K-30 | intern | `papaia-memory-gateway` | `papaia-memory-processor-net` | `papaia-memory` | 8080/tcp | was einer Anfrage mitgegeben werden darf und was daraus gelernt wird | Profile `agentgateway` und `memory` | wahlweise | – |
+| K-31 | intern | `model-gateway-prometheus` | `papaia-model-metrics-net` | `agentgateway` | 15022/tcp | Metriken von agentgateway, mit eigenem Schlüssel | Profil `agentgateway` | wahlweise | – |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
 SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`
@@ -66,6 +73,8 @@ tools/papaia-ctl start
   (`papaia-extract-net`) und das Profil `rag`, solange es an ist, vier weitere (`papaia-rag-net`,
   `papaia-rag-extract-net`, den Ausgang des Ingesters und das Netz der TLS-Brücken mit dem
   Arbeitsplatz; einen fünften, solange der Ingester mit dem Verbindungsregister verbunden ist):
+  Das Profil `agentgateway` belegt, solange es an ist, vier weitere (`papaia-model-guard-net`,
+  `papaia-memory-gateway-net`, `papaia-memory-processor-net`, `papaia-model-metrics-net`):
   ein Pool mit 16 Blöcken reicht weder für `rag` noch für
   ein Modul oder einen Ausgang. Für die Ausgänge und die Netze der Module braucht es mindestens 32
   Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu klein, lehnen `setup` und `start`

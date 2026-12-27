@@ -100,6 +100,10 @@ KEYS_FILE = "/run/papaia-model-keys/model-keys.json"
 KEYS_FORMAT = "papaia.model-keys/1"
 KEYS_MAX_BYTES = 1024 * 1024
 PORT = 8000
+# The address the service listens on, or a name that resolves to it. The service sits in
+# more than one network; with the alias of the gateway's network here, a container of
+# another network does not reach it. Every address when unset.
+BIND_ENV = "MODEL_GUARD_BIND"
 KEY_ID_HEADER = "x-papaia-key-id"
 # The gateway sets it on every check: `false` for a whole body, `true` for only its start.
 PARTIAL_HEADER = "x-envoy-auth-partial-body"
@@ -518,9 +522,14 @@ class Server(ThreadingHTTPServer):
         _log(f"connection_failed ({sys.exc_info()[0].__name__})")
 
 
+def bind_address():
+    return os.environ.get(BIND_ENV) or "0.0.0.0"
+
+
 def main():
-    with Server(("0.0.0.0", PORT), Guard()) as server:
-        _log(f"listening on port {PORT}")
+    address = bind_address()
+    with Server((address, PORT), Guard()) as server:
+        _log(f"listening on {address} port {PORT}")
         server.serve_forever()
 
 

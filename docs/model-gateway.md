@@ -794,6 +794,88 @@ of the pinned LiteLLM limited to the deletion routes has been verified, so
 `$PAPAIA_CONFIG_DIR/security/replay/gateway-key`, mode 0600), named as a risk of its own;
 it calls three routes and refuses every other path.
 
+## agentgateway (preview)
+
+The profile `agentgateway` starts [agentgateway](https://agentgateway.dev) next to LiteLLM.
+LiteLLM stays the model gateway of the installation: every module keeps calling it, and
+nothing changes for them. The preview is for trying the second gateway with the same models
+and keys. To switch it on, add `agentgateway` to `COMPOSE_PROFILES` in
+`$PAPAIA_CONFIG_DIR/.env` and run `papaia-ctl start`; to switch it off, run
+`papaia-ctl stop`, take it out again and run `papaia-ctl start`. It needs the profile
+`litellm` and is not available in a distributed installation.
+
+| Service | What it does | Networks |
+|---|---|---|
+| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15022 metrics) and the three internal ones below |
+| `model-guard` | the platform halt and the class guard | `papaia-model-guard-net` (with the gateway alone), `papaia-audit-ingest-net` |
+| `model-gateway-prometheus` | collects the metrics | `papaia-model-metrics-net` (with the gateway alone) |
+| `papaia-memory-gateway` | the memory of a person, with the profile `memory` ([memory.md](memory.md#behind-agentgateway)) | `papaia-memory-gateway-net` (with the gateway), `papaia-memory-processor-net` (with `papaia-memory`) |
+
+No service publishes a host port, and no add-on may attach one of them.
+
+### Keys and models
+
+`render` writes the gateway's configuration from LiteLLM's rendered one, and the module
+keys are the ones `model-keys-sync` made: a module sends the same key to either gateway.
+The configuration holds the SHA-256 of each key, never the key; a provider key reaches the
+gateway as a variable of its container. Every key is limited to the models of its module,
+and the master key of LiteLLM is not a key of agentgateway. A key that is revoked or
+replaced counts at once, without a restart.
+
+`render` also makes two keys for the chat, one for conversations and one for speech
+(`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/chat-key` and `chat-speech-key`), so that each
+list of models holds only what it is for. LibreChat does not use them: it stays with
+LiteLLM.
+
+agentgateway serves the models that run inside the installation: LocalAI (also the native
+one of a Mac) and the voice engines. A model of a provider outside the installation, a
+declared inference host included, is served by LiteLLM alone; `render` names each model and
+setting agentgateway leaves out. Of a name with several deployments it uses the first one.
+Fallbacks, group aliases and per-model parameters such as rate limits are not applied. A
+`response_format` of a model is a default, as for LiteLLM: what the client asks for wins.
+
+### Checks
+
+agentgateway asks `model-guard` before it sends a request on. It applies the platform halt
+([halt.md](halt.md)) and the class guard as described under
+[Refusal above the route class](#refusal-above-the-route-class), with the same audit rows,
+written into the same outbox as LiteLLM's. Its answer has the code in `error.code` and in
+the header `x-papaia-error-code`. Besides the codes of the class guard it refuses with:
+
+| Case | Status | Code |
+|---|---|---|
+| the key is not in the guard's key file | 403 | `unknown_key` |
+| the guard's key file is missing or unreadable | 503 | `key_file_unavailable` |
+| a method or path the key's module does not use | 403 | `route_refused` |
+| a body the guard cannot read, or a compressed one | 400 | `invalid_request` |
+| the check itself failed | 503 | `guard_unavailable` |
+
+A body over 32 MiB is refused by agentgateway itself with `413`, without a code; the
+guard's own limit of 64 MiB (`413 request_too_large`) is not reached behind it.
+
+A request that carries an unversioned path such as `/chat/completions` is rewritten to
+`/v1/...`; the query string is dropped on every route.
+
+### What reaches a provider
+
+Of a client's headers only `content-type`, `content-length`, `content-encoding`, `accept`
+and `accept-encoding` are sent on, and the gateway adds the provider's `authorization`. The
+headers of the memory, the class and correlation headers, cookies, further credentials and
+the `x-forwarded-*` headers are removed by name as well: that second list applies even
+where the first one cannot be evaluated.
+
+### Management and metrics
+
+Port 15001 answers three requests with the manager's read key
+(`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/manager-read-key`, sent as
+`Authorization: Bearer`): `GET /api/runtime`, `GET /api/config/resources/llm.model` and
+`POST /api/logs/analytics/summary`. Port 15022 answers `GET /metrics` with a key of its own,
+which `model-gateway-prometheus` uses. The administration interface of agentgateway listens
+inside its container only.
+
+The preview stores no requests: it has no database, so the analytics request answers with
+an error, and there is no usage page or sign-in to an interface of agentgateway.
+
 ## No stored contents
 
 The shipped configuration, and every render, carries:
