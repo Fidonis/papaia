@@ -12,14 +12,15 @@
 --                    http.method only a method of HTTP
 -- A person stands in it as `agentgateway_user`, a pseudonym (model-guard).
 --
--- The role papaia-replay signs in with (maintain.sql makes it) gets its rights with them.
+-- The role papaia-replay signs in with (setup.sql makes it) gets its rights with them.
 --
 -- Applied when the database is made (docker-entrypoint-initdb.d) and by every run of
--- maintain.sql. The event trigger attaches the trigger as soon as agentgateway creates the
--- table, so no row is stored without it.
+-- setup.sql. The event trigger attaches the trigger as soon as agentgateway creates the
+-- table, so no row is stored without it, and again when the table is altered or a trigger
+-- is dropped: agentgateway owns its table and could switch the trigger off.
 
 CREATE OR REPLACE FUNCTION public.papaia_scrub() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, public AS $scrub$
+LANGUAGE plpgsql SET search_path = pg_catalog AS $scrub$
 DECLARE
   kept constant text[] := ARRAY[
     'gateway', 'listener', 'route', 'endpoint', 'protocol', 'duration', 'reason',
@@ -51,11 +52,16 @@ END
 $scrub$;
 
 CREATE OR REPLACE FUNCTION public.papaia_attach_scrub() RETURNS void
-LANGUAGE plpgsql SET search_path = pg_catalog, public AS $attach$
+LANGUAGE plpgsql SET search_path = pg_catalog AS $attach$
 BEGIN
   IF to_regclass('public.request_logs') IS NOT NULL THEN
     CREATE OR REPLACE TRIGGER papaia_scrub BEFORE INSERT OR UPDATE ON public.request_logs
       FOR EACH ROW EXECUTE FUNCTION public.papaia_scrub();
+    -- Only when it is off: the statement is itself one that runs this function.
+    IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'papaia_scrub' AND tgenabled <> 'O'
+                AND tgrelid = 'public.request_logs'::regclass) THEN
+      ALTER TABLE public.request_logs ENABLE TRIGGER papaia_scrub;
+    END IF;
     -- Here as well as in maintain.sql, so that papaia-replay may delete as soon as the
     -- table is there.
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'papaia_replay') THEN
@@ -66,9 +72,10 @@ END
 $attach$;
 
 CREATE OR REPLACE FUNCTION public.papaia_on_table() RETURNS event_trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, public AS $on_table$
+LANGUAGE plpgsql SET search_path = pg_catalog AS $on_table$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands()
+  -- A dropped trigger is not listed among the commands.
+  IF tg_tag = 'DROP TRIGGER' OR EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands()
               WHERE object_identity = 'public.request_logs') THEN
     PERFORM public.papaia_attach_scrub();
   END IF;
@@ -77,7 +84,7 @@ $on_table$;
 
 DROP EVENT TRIGGER IF EXISTS papaia_scrub_attach;
 CREATE EVENT TRIGGER papaia_scrub_attach ON ddl_command_end
-  WHEN TAG IN ('CREATE TABLE', 'ALTER TABLE')
+  WHEN TAG IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO', 'ALTER TABLE', 'DROP TRIGGER')
   EXECUTE FUNCTION public.papaia_on_table();
 
 SELECT public.papaia_attach_scrub();

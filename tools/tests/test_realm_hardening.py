@@ -433,6 +433,7 @@ def _bake(tmp_path: Path, env: dict, librechat: dict, keycloak: dict | None = No
             "KC_LIBRECHAT_CLIENT_SECRET",
             "KC_LITELLM_CLIENT_SECRET",
             "KC_OAUTH2_PROXY_CLIENT_SECRET",
+            "KC_AGENTGATEWAY_CLIENT_SECRET",
             "KC_LOCALAI_CLIENT_SECRET",
             "KC_MANAGER_CLIENT_SECRET",
             rh.REALM_ADMIN_PASSWORD_KEY,

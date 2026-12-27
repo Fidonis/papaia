@@ -43,6 +43,7 @@ the `papaia` realm or is routed through oauth2-proxy by an Nginx fragment.
 | LocalAI | native OIDC | role-restricted via custom browser flow (`localai-access` required) |
 | papaia-manager | native OIDC | role-restricted via `MANAGER_ADMIN_ROLE` / `MANAGER_USER_ROLE` (default `manager-admin` / `user`); the Users page via `MANAGER_IDENTITY_ADMIN_ROLE` (default `papaia-admin`) |
 | LiteLLM UI | generic OIDC | admin UI only (`litellm-admin` → `proxy_admin`); API key for programmatic access |
+| agentgateway UI (preview) | OIDC authorization code with PKCE | read-only; `agentgateway-admin` alone gets in |
 | NPM admin UI | oauth2-proxy forward auth | sidecar in `src/infra/nginx/docker-compose.yml`; restricted to `npm-admin` via `--allowed-group` |
 
 ---
@@ -175,10 +176,11 @@ those built-in roles) and names a member that was taken out in a note. Without t
 
 | Role | Description |
 |------|-------------|
-| `papaia-admin` | Composite: `librechat-admin`, `litellm-admin`, `manager-admin`, `npm-admin`, `localai-access`, `qdrant-admin`, `qdrant-ingest-operator`, and the `realm-management` client roles `manage-users`, `view-users`, `query-users`, `view-realm`, `manage-realm` (Keycloak's user and role administration rights), `query-clients` and `view-clients` (reading clients and their offline sessions) |
+| `papaia-admin` | Composite: `librechat-admin`, `litellm-admin`, `agentgateway-admin`, `manager-admin`, `npm-admin`, `localai-access`, `qdrant-admin`, `qdrant-ingest-operator`, and the `realm-management` client roles `manage-users`, `view-users`, `query-users`, `view-realm`, `manage-realm` (Keycloak's user and role administration rights), `query-clients` and `view-clients` (reading clients and their offline sessions) |
 | `librechat-admin` | LibreChat administrator (composite: `librechat-user`) — grants LibreChat's internal ADMIN role |
 | `librechat-user` | Required to sign in to LibreChat at all |
 | `litellm-admin` | LiteLLM proxy administrator (Admin UI: models, teams, keys) |
+| `agentgateway-admin` | agentgateway's read-only administration UI (preview, profile `agentgateway`) |
 | `manager-admin` | papaia-manager administrator (add-ons, catalogues, services, backup, jobs) |
 | `npm-admin` | Nginx Proxy Manager administrator |
 | `user` | Regular user (default for all new accounts) |

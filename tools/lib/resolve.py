@@ -574,6 +574,39 @@ def _work_public_url(
     return current[0] if derived and current else stored
 
 
+def _agentgateway_public_url(
+    root: dict[str, str],
+    args: SetupArgs,
+    edge: ingress.HostScheme | None,
+    app_host: str,
+    sticky_app_host: str,
+) -> str:
+    """AGENTGATEWAY_PUBLIC_URL, the browser-facing address of agentgateway's administration
+    UI (profile agentgateway): `agentgateway.<domain>` on the edge and behind an external
+    proxy, the browser host with AGENTGATEWAY_EXT_PORT with direct port access. A value the
+    operator chose is kept."""
+    port = root.get("AGENTGATEWAY_EXT_PORT", "8201")
+    hosts = (app_host, sticky_app_host)
+    direct = _legacy(lambda h, p: f"{browser_host(h)}:{p}", port, *hosts)
+    stored = "" if args.fresh_init else root.get("AGENTGATEWAY_PUBLIC_URL", "")
+    if common.is_placeholder(stored):
+        stored = ""
+    if edge is not None:
+        return _edge_default(edge, "agentgateway", stored, direct) or stored
+    external = _external_proxy_url(root, "agentgateway", *hosts)
+    derived = (
+        not stored
+        or is_edge_derivation(stored, "agentgateway")
+        or stored.rstrip("/") in (*direct, *external)
+    )
+    if not derived:
+        return stored
+    if args.allow_direct_port_access or _effective_proxy_provider(root, args) == "no_proxy":
+        return f"{browser_host(app_host)}:{port}"
+    current = _external_proxy_url(root, "agentgateway", app_host)
+    return current[0] if current else stored
+
+
 def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     root = tree.setdefault("", {})
     keycloak = tree.setdefault("infra/keycloak", {})
@@ -838,6 +871,11 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
 
     # --- Workplace public URL (host name only, see _work_public_url) ---
     root["WORK_PUBLIC_URL"] = _work_public_url(root, args, edge, app_host, sticky_app_host)
+
+    # --- agentgateway's administration UI (see _agentgateway_public_url) ---
+    root["AGENTGATEWAY_PUBLIC_URL"] = _agentgateway_public_url(
+        root, args, edge, app_host, sticky_app_host
+    )
 
     # --- Domain of the frame cookies pk_ui and pk_sidebar (see cookie_domain) ---
     root[COOKIE_DOMAIN_KEY] = cookie_domain(root)

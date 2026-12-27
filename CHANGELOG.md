@@ -46,6 +46,11 @@ based on merged pull requests; this file mirrors the published releases.
   own. A model names a key variable only where that key belongs, and removing the line of a
   key revokes it. `papaia-ctl model-gateway migrate-report` lists what LiteLLM holds in its
   database (`docs/model-gateway.md`, "Models and keys of your own").
+- **The administration UI of agentgateway behind the sign-in of the realm** (profile
+  `agentgateway`): read-only, for the new realm role `agentgateway-admin`, part of
+  `papaia-admin`, at `AGENTGATEWAY_PUBLIC_URL` (`agentgateway.<domain>`, or port 8201 with
+  direct port access). The gateway signs in to its database with a role of its own instead of
+  the superuser (`docs/model-gateway.md`, "Administration UI").
 
 ### Upgrade notes
 
