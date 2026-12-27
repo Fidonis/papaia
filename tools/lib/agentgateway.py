@@ -28,16 +28,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
 from . import (
     common,
+    egress,
     hosted_model,
     memory_profile,
     model_gateway,
@@ -153,6 +156,20 @@ TRANSLATED_PROVIDERS = hosted_model.LOCAL_PROVIDERS - {"ollama", "ollama_chat"}
 AUDIO_MODES = frozenset({"audio_transcription", "audio_speech"})
 # The api_key values of an endpoint without authentication.
 NO_KEY_VALUES = frozenset({"not-needed", hosted_model.NO_KEY})
+# The variables a model's key may be named from. agentgateway replaces `$NAME` by whatever its
+# environment holds, its session key and database password included, so no other name is
+# written. The keys of the stack's own model servers go to those servers alone; MODEL_KEY_ is
+# the operator's own, and a model outside the installation takes its host's (hosted_model).
+SERVER_KEY_VARS = {
+    "LOCALAI_API_KEY": frozenset({"localai", "host.docker.internal"}),
+    "VOICE_API_KEY": frozenset({"speaches", "chatterbox"}),
+}
+_MODEL_KEY_VAR = re.compile(r"^MODEL_KEY_[A-Z0-9_]{1,54}$")
+# Where each of the stack's own keys is made (lib/secrets.py).
+SERVER_KEY_FILES = {"LOCALAI_API_KEY": "ai/localai/.env", "VOICE_API_KEY": "ai/voice/.env"}
+# The folder of the trust bundle, as the gateway sees it. agentgateway reads the certificates
+# of SSL_CERT_DIR besides the public ones of its image (SSL_CERT_FILE would replace them).
+TRUST_DIR = "/certs/trust"
 # Parameters of a model that are translated, or harmless to leave to the client.
 TRANSLATED_PARAMS = frozenset(
     {"model", "api_base", "api_key", "custom_llm_provider", "response_format"})
@@ -191,12 +208,31 @@ def _as_written(value: object) -> object:
     return value
 
 
+def provider_variables(config_dir: Path) -> dict[str, str]:
+    """The values of the variables a model may name: ai/litellm/.env, where the operator
+    keeps the keys of providers; the key of LocalAI and of the voice engines from where it is
+    made while that file holds none."""
+    found = common.parse_env_file(config_dir / hosted_model.LITELLM_ENV)
+    for variable, rel in SERVER_KEY_FILES.items():
+        if not found.get(variable) or found[variable].startswith("GENERATE_"):
+            value = common.parse_env_file(config_dir / rel).get(variable)
+            if value:
+                found[variable] = value
+    return found
+
+
 def translate(
-    config: Mapping, provider_env: Mapping[str, str], is_local: Callable[[dict], bool]
+    config: Mapping,
+    provider_env: Mapping[str, str],
+    is_local: Callable[[dict], bool],
+    through_exit: Callable[[dict], bool] = lambda _: False,
+    host_env: Mapping[str, str] | None = None,
 ) -> tuple[list[dict], dict[str, str], list[str]]:
     """The models of agentgateway for LiteLLM's rendered configuration `config`, the
     variables they name with their values from `provider_env`, and one warning for each
-    model or setting that is left out."""
+    model or setting that is left out. `through_exit` holds for a model outside the
+    installation that the render allows (hosted_model.outside_entries); `host_env` is the
+    file of the hosted test model's key, which the container reads itself."""
     models: list[dict] = []
     variables: dict[str, str] = {}
     warnings: list[str] = []
@@ -216,7 +252,12 @@ def translate(
                 warnings.append(f"model {name}: agentgateway uses the first of its "
                                 "deployments only")
             continue
-        model, used, left_out = _model(name, entry, provider_env, is_local)
+        local = is_local(entry)
+        if not local and not through_exit(entry):
+            warnings.append(f"model {name}: it leaves the installation and is no route of a "
+                            "declared inference host; agentgateway does not serve it")
+            continue
+        model, used, left_out = _model(name, entry, provider_env, local, host_env or {})
         if model is None:
             warnings.append(f"model {name}: {left_out}")
             continue
@@ -236,17 +277,25 @@ def translate(
     return models, variables, warnings
 
 
+def _may_name(variable: str, base: str, local: bool) -> bool:
+    """Whether a model may take its key from `variable` (SERVER_KEY_VARS)."""
+    if not local:
+        return bool(hosted_model._HOST_KEY_VAR.fullmatch(variable)
+                    or hosted_model._KEY_VAR.fullmatch(variable))
+    if _MODEL_KEY_VAR.fullmatch(variable):
+        return True
+    return urlsplit(base).hostname in SERVER_KEY_VARS.get(variable, ())
+
+
 def _model(
-    name: str, entry: dict, provider_env: Mapping[str, str], is_local: Callable[[dict], bool]
+    name: str, entry: dict, provider_env: Mapping[str, str], local: bool,
+    host_env: Mapping[str, str],
 ) -> tuple[dict | None, dict[str, str], str]:
     """(model, variables, note) of one entry; no model when the note says why."""
     params = entry.get("litellm_params")
     info = entry.get("model_info") if isinstance(entry.get("model_info"), dict) else {}
     if not isinstance(params, dict) or not isinstance(params.get("model"), str):
         return None, {}, "it names no model"
-    if not is_local(entry):
-        return None, {}, ("agentgateway reaches models inside the installation only; "
-                          "this one is served by LiteLLM alone")
     # As LiteLLM reads it: with a provider of its own the name keeps every other prefix.
     provider = params.get("custom_llm_provider")
     if provider is None:
@@ -263,10 +312,15 @@ def _model(
     reference = hosted_model._ENV_REF.match(key) if isinstance(key, str) else None
     if reference:
         variable = reference.group(1)
-        value = provider_env.get(variable, "")
-        if variable == "SESSION_KEY" or not value or value.startswith("GENERATE_"):
+        if not _may_name(variable, base, local):
+            return None, {}, (f"agentgateway takes no key from {variable}; name it "
+                              "MODEL_KEY_<NAME>")
+        from_file = bool(hosted_model._KEY_VAR.fullmatch(variable))
+        value = (host_env if from_file else provider_env).get(variable, "")
+        if not value or value.startswith("GENERATE_"):
             return None, {}, f"the variable {variable} of its key is not set"
-        used[variable] = value
+        if not from_file:
+            used[variable] = value
         api_key = f"${variable}"
     elif key in (None, "") or key in NO_KEY_VALUES:
         # Never none at all: without a key of its own the client's one would be sent on.
@@ -280,12 +334,19 @@ def _model(
         "provider": {"custom": {"formats": [{"type": kind}]}},
         "params": {"model": upstream, "baseUrl": base, "apiKey": api_key},
     }
+    if not local:
+        proxy = f"{egress.alias(hosted_model.AGENTGATEWAY_SOURCE)}:{egress.PORT}"
+        model["backendTunnel"] = {"proxy": {"host": proxy}}
+        if base.startswith("http://"):
+            # By default agentgateway asks the proxy for a plain-HTTP URL without its port.
+            model["backendTunnel"]["mode"] = "connect"
     if mode in AUDIO_MODES:
         model["overrides"] = {"model": upstream}
     if params.get("response_format") is not None:
         # A default, as for LiteLLM: what the client asks for wins.
         model["defaults"] = {"response_format": _as_written(params["response_format"])}
-    ignored = sorted(str(p) for p in set(params) - TRANSLATED_PARAMS)
+    ignored = sorted(str(p) for p in set(params) - TRANSLATED_PARAMS
+                     if not (p == "ssl_verify" and params[p] is True))
     note = f"not applied by agentgateway: {', '.join(ignored)}" if ignored else ""
     return model, used, note
 
@@ -549,8 +610,39 @@ def _literal(value: str) -> str:
     return value.replace("$", "$$")
 
 
-def _override(config_dir: Path, variables: Mapping[str, str], memory: bool,
-              replay: bool) -> str:
+def _way_out(config_dir: Path, document: dict, models: list[dict]) -> None:
+    """Put the gateway behind papaia-egress while one of its models is outside the
+    installation: an internal network of its own with the exit, the certificates of the
+    trust bundle for a declared host and the key file of the hosted test model."""
+    outside = [m for m in models if "backendTunnel" in m]
+    if not outside:
+        return
+    env = common.parse_env_file(config_dir / ".env")
+    source = hosted_model.AGENTGATEWAY_SOURCE
+    net = hosted_model.network(env, source)
+    gateway = document["services"]["agentgateway"]
+    gateway["networks"] = {net: {}}
+    hosted = [m for m in outside if m["params"]["apiKey"].startswith("$TEST_HOSTED_")]
+    if hosted:
+        gateway["env_file"] = [
+            {"path": f"${{PAPAIA_CONFIG_DIR}}/{hosted_model.KEY_FILE}", "required": True}]
+    from . import pki  # needs fcntl
+
+    bundle = pki.trust_bundle_path(config_dir)
+    if len(hosted) < len(outside) and bundle.is_file():
+        _folder(bundle.parent, 0o755)
+        gateway["environment"]["SSL_CERT_DIR"] = TRUST_DIR
+        gateway["volumes"] = [{
+            "type": "bind", "source": "${PAPAIA_CONFIG_DIR}/certs/trust", "target": TRUST_DIR,
+            "read_only": True, "bind": {"create_host_path": False},
+        }]
+    document["services"][egress.SERVICE] = {"networks": {
+        egress.EGRESS_NETWORK: {}, net: {"aliases": [egress.alias(source)]}}}
+    document["networks"] = {net: {"name": net, "internal": True}}
+
+
+def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict],
+              memory: bool, replay: bool) -> str:
     try:
         routes = (config_dir / model_routes.ROUTES_FILE).read_bytes()
     except OSError:
@@ -569,7 +661,9 @@ def _override(config_dir: Path, variables: Mapping[str, str], memory: bool,
         services["papaia-memory"] = {"networks": [PROCESSOR_NETWORK]}
     if replay:
         services["papaia-replay"] = {"networks": [REPLAY_NETWORK]}
-    return common.generated_override_text({"services": services})
+    document: dict = {"services": services}
+    _way_out(config_dir, document, models)
+    return common.generated_override_text(document)
 
 
 def render(config_dir: Path, repo_root: Path) -> list[str]:
@@ -590,16 +684,19 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         config = model_routes.load_rendered(config_dir)
         env = common.parse_env_file(config_dir / ".env")
         stack = hosted_model.rendered_stack_names(config_dir, repo_root)
+        outside = hosted_model.outside_entries(config_dir, stack)
         models, variables, warnings = translate(
             config,
-            common.parse_env_file(config_dir / hosted_model.LITELLM_ENV),
+            provider_variables(config_dir),
             lambda entry: hosted_model.is_local(entry, config_dir, env, stack),
+            lambda entry: entry in outside,
+            common.parse_env_file(config_dir / hosted_model.KEY_FILE),
         )
         names = {m["name"] for m in models}
         chat = chat_models(config, models)
         keys, again = _keys(config_dir, repo_root, names, chat, memory)
     except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError,
-            model_usage.ModelUsageError) as exc:
+            model_usage.ModelUsageError, hosted_model.HostedModelError) as exc:
         raise AgentGatewayError(str(exc)) from None
 
     for rel, mode in ((BASE_DIR, 0o700), (CONFIG_DIR, 0o755), (METRICS_DIR, 0o755),
@@ -649,7 +746,7 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         config_dir / OVERRIDE,
         _override(config_dir,
                   {**variables, "SESSION_KEY": session, "AGW_DB_PASSWORD": database},
-                  memory, "lifecycle" in profiles),
+                  models, memory, "lifecycle" in profiles),
         mode=0o600,
     )
     (config_dir / FORMER_OVERRIDE).unlink(missing_ok=True)

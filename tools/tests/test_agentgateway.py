@@ -21,6 +21,7 @@ from lib import (
     cli,
     common,
     compat,
+    hosted_model,
     memory_profile,
     model_gateway,
     model_routes,
@@ -385,20 +386,20 @@ def _entry(name: str, model: str, *, key=None, base="http://localai:8080/v1", **
 
 def _translate(*entries, env=None, local=lambda entry: True, **sections):
     return agentgateway.translate(
-        {"model_list": list(entries), **sections}, env or {"LOCAL_KEY": "v"}, local)
+        {"model_list": list(entries), **sections}, env or {"MODEL_KEY_LOCAL": "v"}, local)
 
 
 def test_a_model_is_translated_by_its_kind():
     models, variables, warnings = _translate(
-        _entry("chat", "hosted_vllm/org/model", key="os.environ/LOCAL_KEY"),
+        _entry("chat", "hosted_vllm/org/model", key="os.environ/MODEL_KEY_LOCAL"),
         _entry("embed", "hosted_vllm/bge", key="not-needed", mode="embedding"),
         _entry("rank", "hosted_vllm/reranker", mode="rerank"),
         _entry("voice-tts", "hosted_vllm/tts-1", mode="audio_speech"),
     )
-    assert not warnings and variables == {"LOCAL_KEY": "v"}
+    assert not warnings and variables == {"MODEL_KEY_LOCAL": "v"}
     found = {m["name"]: m for m in models}
     assert found["chat"]["params"] == {
-        "model": "org/model", "baseUrl": "http://localai:8080/v1", "apiKey": "$LOCAL_KEY"}
+        "model": "org/model", "baseUrl": "http://localai:8080/v1", "apiKey": "$MODEL_KEY_LOCAL"}
     assert [found[n]["provider"]["custom"]["formats"][0]["type"]
             for n in ("chat", "embed", "rank", "voice-tts")] == [
         "completions", "embeddings", "rerank", "completions"]
@@ -434,8 +435,8 @@ def test_a_provider_given_apart_keeps_the_name_of_the_model(model, upstream):
 
 @pytest.mark.parametrize(("entry", "why"), [
     (_entry("a", "hosted_vllm/x", key="sk-literal"), "names a variable"),
-    (_entry("a", "hosted_vllm/x", key="os.environ/UNSET"), "UNSET of its key is not set"),
-    (_entry("a", "hosted_vllm/x", key="os.environ/SESSION_KEY"), "is not set"),
+    (_entry("a", "hosted_vllm/x", key="os.environ/MODEL_KEY_UNSET"), "of its key is not set"),
+    (_entry("a", "hosted_vllm/x", key="os.environ/SESSION_KEY"), "no key from SESSION_KEY;"),
     (_entry("a", "ollama/x"), "the provider ollama is not translated"),
     (_entry("a", "hosted_vllm/x", base="http://localai:8080/$HOME"), "cannot be written"),
     (_entry("a/*", "hosted_vllm/*"), "not one agentgateway can list"),
@@ -449,7 +450,7 @@ def test_a_model_that_cannot_be_written_safely_is_left_out(entry, why):
 
 def test_a_model_outside_the_installation_is_left_out():
     models, _, warnings = _translate(_entry("cloud", "hosted_vllm/x"), local=lambda entry: False)
-    assert models == [] and "inside the installation only" in warnings[0]
+    assert models == [] and "declared inference host" in warnings[0]
 
 
 def test_what_agentgateway_does_not_do_is_said():
@@ -682,3 +683,110 @@ def test_without_litellm_a_gateway_that_cannot_be_written_fails_the_sync(
     _standalone(installation)
     monkeypatch.setattr(agentgateway, "refresh", lambda *_: False)
     assert _keys_sync(installation, monkeypatch) == 1
+
+
+# ── models outside the installation ────────────────────────────────────────
+
+_HOST = "inference.example.lan"
+
+
+def _outside(inst: Installation, *entries: dict, hosted_key: str = "",
+             **root: str) -> None:
+    """Declare the inference host (or switch the test model on), add the entries to the
+    operator's overlay with their keys and render."""
+    _set(inst.config / ".env", **root)
+    keys = inst.config / "ai" / "litellm" / ".env"
+    _set(keys, INFERENCE_HOST_KEY="synthetic-host-key")
+    if hosted_key:
+        path = inst.config / "ai" / "litellm" / "test-hosted.env"
+        path.write_text(f"TEST_HOSTED_API_KEY={hosted_key}\n", encoding="utf-8")
+        path.chmod(0o600)
+    overlay = inst.config / "overlay" / "ai" / "litellm" / "config.yaml"
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text(yaml.safe_dump({"model_list": list(entries)}), encoding="utf-8")
+    run_cli(inst.repo, inst.config, "render")
+
+
+def _remote(name: str, base: str, key: str) -> dict:
+    return {"model_name": name, "litellm_params": {
+        "model": "openai/served", "api_base": base, "api_key": key}}
+
+
+def _served(inst: Installation) -> dict[str, dict]:
+    return {m["name"]: m for m in _config(inst)["llm"]["models"]}
+
+
+def test_a_declared_host_is_reached_through_the_exit(installation):
+    _outside(installation,
+             _remote("lan-chat", f"https://{_HOST}:8443/v1", "os.environ/INFERENCE_HOST_KEY"),
+             PAPAIA_MODEL_TRUSTED_ENDPOINTS=f"https://{_HOST}:8443")
+    model = _served(installation)["lan-chat"]
+    assert model["backendTunnel"] == {"proxy": {"host": "egress-agentgateway:3128"}}
+    assert model["params"]["apiKey"] == "$INFERENCE_HOST_KEY"
+    assert all("backendTunnel" not in m for n, m in _served(installation).items()
+               if n != "lan-chat")
+
+    override = _override(installation)
+    gateway = override["services"]["agentgateway"]
+    [net] = override["networks"]
+    assert net.endswith("-agentgateway-egress") and override["networks"][net]["internal"]
+    assert gateway["networks"] == {net: {}}
+    assert override["services"]["papaia-egress"]["networks"][net] == {
+        "aliases": ["egress-agentgateway"]}
+    assert gateway["environment"]["SSL_CERT_DIR"] == "/certs/trust"
+    assert [v["target"] for v in gateway["volumes"]] == ["/certs/trust"]
+    assert "env_file" not in gateway
+
+    sources = {s["name"]: s for s in json.loads(
+        (installation.config / "infra" / "egress" / "egress.json").read_bytes())["sources"]}
+    assert sources["agentgateway"]["allow"] == sources["litellm"]["allow"] == [
+        {"host": _HOST, "ports": [8443]}]
+    assert sources["agentgateway"]["alias"] == "egress-agentgateway"
+
+
+def test_a_declared_host_without_litellm_has_one_source(installation):
+    _profiles(installation.config, drop=("litellm",))
+    _outside(installation,
+             _remote("lan-chat", "http://192.168.10.5:8000/v1", "none"),
+             PAPAIA_MODEL_TRUSTED_ENDPOINTS="http://192.168.10.5:8000")
+    model = _served(installation)["lan-chat"]
+    assert model["backendTunnel"] == {
+        "proxy": {"host": "egress-agentgateway:3128"}, "mode": "connect"}
+    assert model["params"]["apiKey"] == "not-needed"
+    sources = json.loads(
+        (installation.config / "infra" / "egress" / "egress.json").read_bytes())["sources"]
+    assert [s["name"] for s in sources] == ["agentgateway"]
+    assert not hosted_model.override_path(installation.config).exists()
+    assert model_routes.read_route_file(installation.config)["lan-chat"] == "internal"
+
+
+def test_the_key_of_the_test_model_stays_in_its_file(installation):
+    _outside(installation,
+             _remote("test-remote", "https://api.example.org/v1",
+                     "os.environ/TEST_HOSTED_API_KEY"),
+             hosted_key="synthetic-hosted-key", PAPAIA_TEST_EXTERNAL_MODEL="1")
+    assert _served(installation)["test-remote"]["params"]["apiKey"] == "$TEST_HOSTED_API_KEY"
+    gateway = _override(installation)["services"]["agentgateway"]
+    assert gateway["env_file"] == [{
+        "path": "${PAPAIA_CONFIG_DIR}/ai/litellm/test-hosted.env", "required": True}]
+    assert "SSL_CERT_DIR" not in gateway["environment"]
+    for rel in (agentgateway.OVERRIDE, agentgateway.CONFIG_FILE, agentgateway.KEYS_FILE):
+        assert "synthetic-hosted-key" not in (installation.config / rel).read_text("utf-8")
+
+
+@pytest.mark.parametrize(("base", "variable", "served"), [
+    ("http://localai:8080/v1", "LOCALAI_API_KEY", True),
+    ("http://localai:8080/v1", "MODEL_KEY_OWN", True),
+    ("http://speaches:8000/v1", "LOCALAI_API_KEY", False),
+    ("http://localai:8080/v1", "LITELLM_MASTER_KEY", False),
+    ("http://localai:8080/v1", "SESSION_KEY", False),
+    ("http://localai:8080/v1", "AGW_DB_PASSWORD", False),
+    ("http://localai:8080/v1", "INFERENCE_HOST_KEY", False),
+])
+def test_a_model_takes_its_key_from_the_named_variables_only(base, variable, served):
+    config = {"model_list": [_remote("m", base, f"os.environ/{variable}")]}
+    models, variables, warnings = agentgateway.translate(
+        config, {variable: "synthetic"}, lambda _: True)
+    assert [m["name"] for m in models] == (["m"] if served else [])
+    assert list(variables) == ([variable] if served else [])
+    assert bool(warnings) != served

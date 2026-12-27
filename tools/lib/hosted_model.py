@@ -105,8 +105,12 @@ LITELLM_ENV = "ai/litellm/.env"
 LITELLM_CONFIG = "ai/litellm/config.yaml"
 SERVICE = "litellm"
 # The source name of the gateway at papaia-egress; an add-on cannot take it while LiteLLM
-# has a route outside the stack.
+# has a route outside the stack. agentgateway reaches the same routes as a source of its own
+# (lib/agentgateway.py writes its side of the override).
 SOURCE = "litellm"
+AGENTGATEWAY_SOURCE = "agentgateway"
+# The gateway profiles and their sources.
+GATEWAY_SOURCES = (("litellm", SOURCE), ("agentgateway", AGENTGATEWAY_SOURCE))
 MARK = "test_backend"
 _ENV_REF = re.compile(r"^os\.environ/([A-Z][A-Z0-9_]{0,63})$")
 # The namespace of the hosted key: no variable the LiteLLM container sets itself
@@ -787,6 +791,16 @@ def _outside(
     return trusted, hosted
 
 
+def outside_entries(config_dir: Path, names: frozenset[str]) -> list[dict]:
+    """The rendered entries that leave the stack through papaia-egress."""
+    trusted, hosted = _outside(config_dir, names, _root_env(config_dir))
+    return trusted + hosted
+
+
+def _gateway_profiles(env: dict[str, str]) -> set[str]:
+    return set(common.cluster_profiles(env))
+
+
 def declared_routes(config_dir: Path, names: frozenset[str]) -> list[tuple[str, int]]:
     """Those routes of the rendered configuration that go to a declared inference host."""
     trusted, _ = _outside(config_dir, names, _root_env(config_dir))
@@ -815,9 +829,9 @@ def routes(config_dir: Path, names: frozenset[str]) -> list[tuple[str, int]]:
     return sorted({_destination(e) for e in trusted} | test)
 
 
-def network(env: dict[str, str]) -> str:
+def network(env: dict[str, str], source: str = SOURCE) -> str:
     project = env.get("PAPAIA_PROJECT") or env.get("COMPOSE_PROJECT_NAME") or "papaia"
-    return f"{project}-{SOURCE}-egress"
+    return f"{project}-{source}-egress"
 
 
 def override_path(config_dir: Path) -> Path:
@@ -877,7 +891,7 @@ def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path |
     out = override_path(config_dir)
     names = rendered_stack_names(config_dir, repo_root)
     found = routes(config_dir, names)
-    if not found:
+    if not found or "litellm" not in _gateway_profiles(_root_env(config_dir)):
         out.unlink(missing_ok=True)
         return None
     env = _root_env(config_dir)
@@ -921,16 +935,17 @@ def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path |
     return out
 
 
-def egress_source(config_dir: Path, repo_root: Path | None = None) -> dict | None:
-    """The source of LiteLLM at papaia-egress while a route leaves the stack. A declared
-    inference host named by a private address is opened as exactly that address; a name
-    that resolves to one needs security/egress-internal-targets.yaml."""
+def egress_sources(config_dir: Path, repo_root: Path | None = None) -> list[dict]:
+    """The sources of the model gateways at papaia-egress while a route leaves the stack,
+    one for each gateway that runs, with the same allow list. A declared inference host
+    named by a private address is opened as exactly that address; a name that resolves to
+    one needs security/egress-internal-targets.yaml."""
     from . import egress
 
     names = rendered_stack_names(config_dir, repo_root)
     found = routes(config_dir, names)
     if not found:
-        return None
+        return []
     ports: dict[str, list[int]] = {}
     for host, port in found:
         ports.setdefault(host, []).append(port)
@@ -946,8 +961,6 @@ def egress_source(config_dir: Path, repo_root: Path | None = None) -> dict | Non
         if address is not None and not address.is_global:
             internal.append(f"{address}/{address.max_prefixlen}")
     source = {
-        "name": SOURCE,
-        "alias": egress.alias(SOURCE),
         "allow": [{"host": host, "ports": ports[host]} for host in sorted(ports)],
         "internal": internal,
     }
@@ -955,4 +968,6 @@ def egress_source(config_dir: Path, repo_root: Path | None = None) -> dict | Non
         # The targets papaia-egress forwards plain-HTTP requests to; only while one exists,
         # so the configuration stays readable for a proxy without that support.
         source["http"] = [{"host": host, "ports": sorted(plain[host])} for host in sorted(plain)]
-    return source
+    profiles = _gateway_profiles(_root_env(config_dir))
+    return [{"name": name, "alias": egress.alias(name), **source}
+            for profile, name in GATEWAY_SOURCES if profile in profiles]
