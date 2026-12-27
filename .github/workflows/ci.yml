@@ -202,8 +202,9 @@ jobs:
             haproxy: false
             gitleaks: false
           # Split off unit at 1686 s of tests; about 540 s of them.
+          # It grew to 15 to 17 minutes and was cut off at 20 in CI run 52123675012, hence 30.
           - shard: setup
-            timeout: 20
+            timeout: 30
             subnets: 10.251.0.0/16
             compose: true
             haproxy: false
