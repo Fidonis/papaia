@@ -1457,13 +1457,6 @@ def _with_model_file(config_dir: Path, overlay) -> tuple[object, list[dict]]:
     return {**overlay, "model_list": [*(overlay.get("model_list") or []), *own]}, own
 
 
-def _group_aliases(config) -> set:
-    """The names `router_settings.model_group_alias` sends to another model."""
-    settings = config.get("router_settings") if isinstance(config, dict) else None
-    aliases = settings.get("model_group_alias") if isinstance(settings, dict) else None
-    return set(aliases) if isinstance(aliases, dict) else set()
-
-
 def _refuse_defined_twice(own: list[dict], below: list, base, overlay) -> None:
     """A model of the model file under a name the LiteLLM layers define as well would be
     served by either. A model LocalAI's list generates gives way to it instead."""
@@ -1471,7 +1464,7 @@ def _refuse_defined_twice(own: list[dict], below: list, base, overlay) -> None:
         return
     others = overlay["model_list"][: -len(own)]
     taken = {e.get("model_name") for e in [*below, *others] if isinstance(e, dict)}
-    taken |= _group_aliases(base) | _group_aliases(overlay)
+    taken |= model_routes.group_aliases(base) | model_routes.group_aliases(overlay)
     repeated = sorted(e["model_name"] for e in own if e["model_name"] in taken)
     if repeated:
         raise RenderError(

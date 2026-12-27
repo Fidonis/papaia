@@ -868,6 +868,18 @@ def test_a_name_of_the_overlay_is_not_defined_again(installation, capsys):
     assert "keep one definition" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("section", ["router_settings", "litellm_settings"])
+def test_a_group_alias_is_not_defined_as_a_model(installation, capsys, section):
+    overlay = installation.config / "overlay" / "ai" / "litellm" / "config.yaml"
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text(yaml.safe_dump(
+        {section: {"model_group_alias": {"grouped": _GENERATED}}}), encoding="utf-8")
+    _own_file(installation.config, model_file.MODELS_FILE, "models",
+              {"name": "grouped", "url": _LOCAL})
+    assert _render_code(installation) != 0
+    assert "keep one definition" in capsys.readouterr().err
+
+
 def test_a_model_of_the_model_file_outside_needs_a_declared_host(installation, capsys):
     _own_file(installation.config, model_file.MODELS_FILE, "models",
               {"name": "own-remote", "url": f"https://{_HOST}:8443/v1"})

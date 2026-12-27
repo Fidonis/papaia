@@ -284,6 +284,17 @@ def targets(config: dict, names: set[str]) -> set[str]:
     return set().union(*_edges(config, names).values())
 
 
+def group_aliases(config: object) -> set[str]:
+    """Every name a `model_group_alias` of the routing settings sends to another model."""
+    found: set[str] = set()
+    for section in _FALLBACK_SECTIONS:
+        part = config.get(section) if isinstance(config, dict) else None
+        aliases = part.get(_GROUP_ALIAS) if isinstance(part, dict) else None
+        if isinstance(aliases, dict):
+            found.update(aliases)
+    return found
+
+
 def served_by(config: dict, name: str) -> str:
     """The model name whose deployments take a request for `name` first: `model_group_alias`
     may map it onto another. Call after `reach`, which refuses settings of another shape."""
