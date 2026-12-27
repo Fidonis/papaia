@@ -1545,9 +1545,7 @@ def _effective_text(
                     functools.partial(_gateway_routes, repo_root, config_dir, active_addons),
                 )
                 # No web tools by default beside the RAG search server (Fidonis/papaia#862).
-                separated = chat_tools.separate_web(
-                    merged, own, rag_chat.rendered_class(merged)
-                )
+                separated = chat_tools.separate_web(merged, own)
                 if separated and not quiet:
                     logger.info(
                         "%s: no web search or scraper by default in the model spec(s) %s, "

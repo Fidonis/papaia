@@ -100,7 +100,9 @@ entries:
       class of the chat's models, as the entry Qdrant of the profile rag does. From
       qdrant-mcp-rbac 0.7.0 on the search server returns only collections up to that class:
       with a model route at public the chat finds only public collections; where every route
-      is above internal, it also finds collections above internal. To set the value yourself,
+      is above internal, it also finds collections above internal. While that class is above
+      public, a model spec that names mcp-qdrant starts without web search and scraper unless
+      it sets them itself. To set the value yourself,
       add the header under mcpServers.mcp-qdrant in the overlay of
       ai/librechat/librechat.yaml; `papaia-ctl doctor rag` reports a value above the computed
       one.

@@ -97,7 +97,10 @@ based on merged pull requests; this file mirrors the published releases.
   `Qdrant` of the profile `rag` does; until now the chat named none for it. From
   qdrant-mcp-rbac 0.7.0 on the server reads it: where a model route is `public`, the chat then
   finds only `public` collections; where every route is above `internal`, it also finds the
-  collections above `internal` up to that class. To keep another value, set the header under
+  collections above `internal` up to that class. The default of
+  [#862](https://github.com/Fidonis/papaia/issues/862) covers this entry as well: while that
+  class is above `public`, a model spec that names `mcp-qdrant` starts without web search
+  and scraper unless it sets them itself. To keep another value, set the header under
   `mcpServers.mcp-qdrant` in the overlay of `ai/librechat/librechat.yaml`; the render and
   `doctor rag` report a value above the computed one ([docs/rag.md](docs/rag.md#route-class-of-the-chat),
   [#860](https://github.com/Fidonis/papaia/issues/860)).

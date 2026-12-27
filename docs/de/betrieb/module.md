@@ -1139,8 +1139,8 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Kopf nicht.
 - **Websuche.** Laufen Websuche oder Scraper des Chats (Profil `librechat-websearch`) neben
   einer Routenklasse über `public`, warnt `doctor rag`. Ein neuer Chat hält beides getrennt
-  (Fidonis/papaia#862): Ein Model-Spec, der den Suchserver `Qdrant` nennt, selbst oder über
-  `chat.default_mcp_servers`, bekommt dann keine Websuche und keinen Scraper aus den Vorgaben
+  (Fidonis/papaia#862): Ein Model-Spec, der den Suchserver nennt (`Qdrant`, beim Add-on
+  `mcp-qdrant`), selbst oder über `chat.default_mcp_servers`, bekommt dann keine Websuche und keinen Scraper aus den Vorgaben
   der Installation; ohne den Kopf gilt die Standardklasse `internal` des Suchservers, also
   ebenso. Setzt ein Model-Spec `webSearch: true` oder nennt er `FirecrawlMCP` selbst, bleiben
   beide, und die Warnung bleibt. Das ist eine Vorauswahl, keine Sperre: Im Chat lässt sich die

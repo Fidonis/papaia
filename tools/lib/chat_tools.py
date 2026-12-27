@@ -348,26 +348,31 @@ def own_settings(merged: object) -> list[Own]:
     return found
 
 
-def separate_web(merged: object, own: list[Own], rag_class: str | None) -> list[str]:
-    """Keep the web tools out of a model spec that starts with the RAG search server
-    (Fidonis/papaia#862). A spec that names the search server, itself or by
-    `chat.default_mcp_servers`, gets no web search and no scraper by default while the
-    search server returns collections above `public` (`rag_class`, the route class header
-    of the chat; None, a missing header, counts as the search server's default class).
+def separate_web(merged: object, own: list[Own]) -> list[str]:
+    """Keep the web tools out of a model spec that starts with the RAG search server, of
+    the profile rag or of an add-on (Fidonis/papaia#862, lib/rag_chat.py). A spec that
+    names the search server, itself or by `chat.default_mcp_servers`, gets no web search
+    and no scraper by default while that entry returns collections above `public` (its
+    route class header; a missing header counts as the search server's default class).
     What the spec sets itself stays: `webSearch: true` in the spec, or the scraper among
     its own servers, keeps the combination, and `doctor rag` reports it. Returns the names
     of the specs it changed."""
-    if rag_chat.server_entry(merged) is None:
-        # No search server in this configuration: nothing to keep the web tools from.
-        return []
-    effective = rag_class or rag_chat.SERVER_DEFAULT_CLASS
-    if model_routes.rank(effective) <= model_routes.rank("public"):
+    wide = {
+        name
+        for name in rag_chat.search_servers(merged)
+        if model_routes.rank(
+            rag_chat.rendered_class(merged, name) or rag_chat.SERVER_DEFAULT_CLASS
+        )
+        > model_routes.rank("public")
+    }
+    if not wide:
+        # No search server, or none that returns more than `public` collections.
         return []
     changed = []
     for index, spec in enumerate(_specs(merged)):
         servers = spec.get("mcpServers")
         names = [str(n) for n in servers] if isinstance(servers, list) else []
-        if rag_chat.SERVER not in names:
+        if wide.isdisjoint(names):
             continue
         mine = own[index] if index < len(own) else Own(False, frozenset())
         kept = [n for n in names if n not in rag_chat.WEB_TOOL_SERVERS or n in mine.servers]
