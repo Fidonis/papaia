@@ -88,6 +88,7 @@ from . import (
     erasure_journal,
     exposes,
     memory_profile,
+    model_usage,
     topology,
 )
 from . import person_core as pc
@@ -161,6 +162,8 @@ CORE_SERVICES = (
     ("litellm", "core:model-gateway", "litellm", pc.GATEWAY),
     ("litellm", "core:model-gateway", "litellm-usage", None),
     ("litellm", "core:model-gateway", "litellm-logs", None),
+    ("agentgateway", "core:model-gateway", "agentgateway", pc.GATEWAY),
+    ("agentgateway", "core:model-gateway", "agentgateway-logs", None),
     ("keycloak", "core:identity", "keycloak", pc.IDENTITY),
     ("lifecycle", "core:lifecycle", "papaia-lifecycle", None),
     ("audit", "core:audit", "papaia-audit", None),
@@ -187,6 +190,12 @@ _CORE_REASONS = {
         "(MN-17); retention: as long as the gateway database, no retention period is set "
         "(counts and cost, never content)",
     ),
+    "agentgateway-logs": (
+        "the second model gateway logs a request with the pseudonym of the person in its "
+        "container log (never the id, never content); no path for one person; retention: "
+        "the log rotates by size (5 x 10 MiB per container, no period) and goes with the "
+        "container (GV-24)",
+    ) * 2,
     "librechat-logs": (
         "the chat logs the sub, user name and mail at sign-in: in the container log and in "
         "its log files on the volume librechat-logs; no path for one person; retention: the "
@@ -219,6 +228,11 @@ _KNOWLEDGE_NOT_JOURNALED = (
     "the person's own documents in the search server are erased without an entry in the "
     "erasure journal: a restore of a backup of Qdrant from before this erasure brings them "
     "back, and the erasure must then be run again (Fidonis/papaia#866)"
+)
+_USAGE_OFF = (
+    "the profile agentgateway is off and its request log may still hold rows of the person "
+    "under a pseudonym: they are neither exported nor erased (an erasure notes the "
+    "pseudonyms); turn the profile on and file a new request"
 )
 _NO_LIFECYCLE = (
     "needs the lifecycle profile: the identity provider is reached as svc-papaia-lifecycle"
@@ -473,6 +487,11 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     modules += [_profile_module(config_dir, repo_root, p, "lifecycle" in profiles)
                 for p in CORE_ACTIONS if p in profiles]
+    # The request log stays on its volume while the profile is off, and nothing deletes
+    # old rows then.
+    usage_key = config_dir / model_usage.PSEUDONYM_KEY_FILE
+    if usage_key.exists() and model_usage.PROFILE not in profiles:
+        core.append(("core:model-gateway", "agentgateway", _USAGE_OFF, _USAGE_OFF, None))
     was_on = (config_dir / memory_profile.SECRETS_DIR).exists()
     if was_on and memory_profile.PROFILE not in profiles:
         core.append(("core:memory", "papaia-memory", _MEMORY_OFF, _MEMORY_OFF, None))
@@ -1253,7 +1272,8 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
                     | ({"kind": "erase_subject", "seq": seq} if seq is not None else {}))
             state["proof"].append({"module": service, "category": name, "state": "done",
                                    "deleted": count, "journal": journal})
-        if service == pc.GATEWAY:
+        # Of LiteLLM, whose erase is narrower than the record it keeps.
+        if service == pc.GATEWAY and "gateway_end_users" in counts:
             state["proof"].append(dict(_USAGE_NOT_ERASED))
         state["modules"][service] = "done"
 

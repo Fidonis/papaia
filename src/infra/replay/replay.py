@@ -27,6 +27,12 @@ with the person's `sub`; it never reads a conversation or a message.
 Gateway: the management routes `/customer/info`, `/customer/delete` and `/key/delete` on
 the gateway's own network with the key in `gateway-key` (docs/replay.md, residual risk).
 
+Request log of agentgateway: `erase_subject` also deletes the rows that carry a pseudonym
+of the person (the HMAC-SHA-256 of the `sub` or of a chat account id under `usage-key`)
+from agentgateway's database, signed in as the role `papaia_replay` with the password in
+`usage-db-password`; the role may read and delete rows of that table only. The client
+below speaks PostgreSQL's wire protocol (SCRAM-SHA-256) with the standard library alone.
+
 The service holds no `erasure-hmac`: papaia-lifecycle resolves journal entries to the
 `sub` and sends that.
 """
@@ -315,10 +321,12 @@ def read_op_msg(recv) -> dict:
 class Scram:
     """The client side of SCRAM-SHA-256 (RFC 5802, RFC 7677)."""
 
-    def __init__(self, user: str, password: str, nonce: str | None = None) -> None:
+    def __init__(self, user: str, password: str, nonce: str | None = None,
+                 peer: str = "chat database") -> None:
         if not password.isascii() or not password.isprintable():
             # SASLprep is the identity for printable ASCII; nothing else is accepted.
-            raise ReplayError("the chat password must be printable ASCII")
+            raise ReplayError(f"the password of the {peer} must be printable ASCII")
+        self.peer = peer
         self.user = user.replace("=", "=3D").replace(",", "=2C")
         self.password = password.encode()
         self.nonce = nonce or base64.b64encode(secrets.token_bytes(24)).decode()
@@ -332,10 +340,10 @@ class Scram:
         text = server_first.decode()
         fields = dict(part.split("=", 1) for part in text.split(",") if "=" in part)
         if not fields.get("r", "").startswith(self.nonce) or "s" not in fields:
-            raise ReplayError("chat database: SCRAM nonce mismatch")
+            raise ReplayError(f"{self.peer}: SCRAM nonce mismatch")
         iterations = int(fields.get("i", "0"))
         if not 4096 <= iterations <= 1_000_000:
-            raise ReplayError("chat database: SCRAM iteration count refused")
+            raise ReplayError(f"{self.peer}: SCRAM iteration count refused")
         salted = hashlib.pbkdf2_hmac(
             "sha256", self.password, base64.b64decode(fields["s"]), iterations
         )
@@ -354,7 +362,7 @@ class Scram:
         if not text.startswith("v=") or not hmac.compare_digest(
             base64.b64decode(text[2:]), self.server_signature
         ):
-            raise ReplayError("chat database: the server signature does not verify")
+            raise ReplayError(f"{self.peer}: the server signature does not verify")
 
 
 class Mongo:
@@ -558,16 +566,168 @@ class Gateway:
 
 
 # ─────────────────────────────────────────────────────────────────────────
+# request log of agentgateway
+# ─────────────────────────────────────────────────────────────────────────
+
+USAGE_DATABASE = "agentgateway"
+USAGE_LOGIN = "papaia_replay"
+_USAGE_PEER = "usage database"
+MAX_PG_MESSAGE = 1 << 20
+PG_PROTOCOL = 3 << 16
+
+
+def pg_message(kind: bytes, body: bytes) -> bytes:
+    return kind + struct.pack("!i", len(body) + 4) + body
+
+
+class Postgres:
+    """One connection to agentgateway's database, opened per job: a password sign-in and
+    simple queries, nothing else of the protocol."""
+
+    def __init__(self, host: str, port: int, password: str, *, timeout: float = 15) -> None:
+        self.host, self.port, self.password, self.timeout = host, port, password, timeout
+        self._sock: socket.socket | None = None
+
+    def _recv(self, n: int) -> bytes:
+        data = b""
+        while len(data) < n:
+            chunk = self._sock.recv(n - len(data))
+            if not chunk:
+                raise ReplayError(f"{_USAGE_PEER}: the connection was closed")
+            data += chunk
+        return data
+
+    def _read(self) -> tuple[bytes, bytes]:
+        head = self._recv(5)
+        length = struct.unpack("!i", head[1:])[0]
+        if not 4 <= length <= MAX_PG_MESSAGE:
+            raise ReplayError(f"{_USAGE_PEER}: malformed answer")
+        body = self._recv(length - 4)
+        if head[:1] == b"E":
+            # The code of the error alone: a message could quote a value.
+            code = next((f[1:] for f in body.split(b"\x00") if f[:1] == b"C"), b"")
+            raise ReplayError(f"{_USAGE_PEER}: refused ({code.decode('ascii', 'replace')})")
+        return head[:1], body
+
+    def _auth(self) -> tuple[int, bytes]:
+        while True:
+            kind, body = self._read()
+            if kind == b"R" and len(body) >= 4:
+                return struct.unpack("!i", body[:4])[0], body[4:]
+            if kind != b"N":
+                raise ReplayError(f"{_USAGE_PEER}: unexpected answer to the sign-in")
+
+    def open(self) -> None:
+        try:
+            self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            params = b"".join(k + b"\x00" + v + b"\x00" for k, v in (
+                (b"user", USAGE_LOGIN.encode()), (b"database", USAGE_DATABASE.encode())))
+            startup = struct.pack("!i", PG_PROTOCOL) + params + b"\x00"
+            self._sock.sendall(struct.pack("!i", len(startup) + 4) + startup)
+            code, data = self._auth()
+            if code != 10 or b"SCRAM-SHA-256" not in data.split(b"\x00"):
+                raise ReplayError(f"{_USAGE_PEER}: does not offer SCRAM-SHA-256")
+            scram = Scram("", self.password, peer=_USAGE_PEER)
+            first = scram.first()
+            self._sock.sendall(pg_message(
+                b"p", b"SCRAM-SHA-256\x00" + struct.pack("!i", len(first)) + first))
+            code, data = self._auth()
+            if code != 11:
+                raise ReplayError(f"{_USAGE_PEER}: SCRAM broke off")
+            self._sock.sendall(pg_message(b"p", scram.final(data)))
+            code, data = self._auth()
+            if code != 12:
+                raise ReplayError(f"{_USAGE_PEER}: SCRAM broke off")
+            scram.verify(data)
+            if self._auth()[0] != 0:
+                raise ReplayError(f"{_USAGE_PEER}: the sign-in failed")
+            while self._read()[0] != b"Z":
+                pass
+        except OSError as exc:
+            raise ReplayError(f"{_USAGE_PEER} not reachable ({exc.__class__.__name__})") from None
+
+    def query(self, sql: str) -> tuple[list[list[str | None]], str]:
+        """(rows, command tag) of one statement."""
+        try:
+            self._sock.sendall(pg_message(b"Q", sql.encode("ascii") + b"\x00"))
+            rows: list[list[str | None]] = []
+            tag = ""
+            while True:
+                kind, body = self._read()
+                if kind == b"D":
+                    count, pos, row = struct.unpack("!h", body[:2])[0], 2, []
+                    for _ in range(count):
+                        size = struct.unpack("!i", body[pos:pos + 4])[0]
+                        pos += 4
+                        row.append(None if size < 0 else body[pos:pos + size].decode())
+                        pos += max(size, 0)
+                    rows.append(row)
+                elif kind == b"C":
+                    tag = body.rstrip(b"\x00").decode("ascii", "replace")
+                elif kind == b"Z":
+                    return rows, tag
+        except (OSError, struct.error, UnicodeDecodeError) as exc:
+            raise ReplayError(f"{_USAGE_PEER}: no answer ({exc.__class__.__name__})") from None
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.sendall(pg_message(b"X", b""))
+            except OSError:
+                pass
+            self._sock.close()
+            self._sock = None
+
+
+class UsageLog:
+    """The core adapter of agentgateway's request log: the rows of a person's pseudonyms."""
+
+    def __init__(self, host: str, port: int, password_file: Path, key_file: Path) -> None:
+        self.host, self.port = host, port
+        self.password_file, self.key_file = password_file, key_file
+
+    def _secret(self, path: Path) -> str:
+        try:
+            value = path.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            raise ReplayError(f"{_USAGE_PEER}: {path.name} cannot be read") from None
+        if not 32 <= len(value) <= 512:
+            raise ReplayError(f"{_USAGE_PEER}: {path.name} is malformed")
+        return value
+
+    def erase(self, ids: list[str]) -> dict[str, int]:
+        key = self._secret(self.key_file).encode("ascii")
+        # As model-guard and papaia-ctl compute them; hex only, so safe in the statement.
+        names = sorted({hmac.new(key, i.encode("utf-8"), hashlib.sha256).hexdigest()
+                        for i in ids})
+        db = Postgres(self.host, self.port, self._secret(self.password_file))
+        try:
+            db.open()
+            rows, _ = db.query("SELECT to_regclass('public.request_logs') IS NOT NULL")
+            if rows != [["t"]]:
+                return {"usage_rows": 0}
+            listed = ", ".join(f"'{n}'" for n in names)
+            _, tag = db.query("DELETE FROM public.request_logs "
+                              f"WHERE agentgateway_user IN ({listed})")
+        finally:
+            db.close()
+        verb, _, count = tag.partition(" ")
+        if verb != "DELETE" or not count.isdigit():
+            raise ReplayError(f"{_USAGE_PEER}: a delete answered without a count")
+        return {"usage_rows": int(count)}
+
+
+# ─────────────────────────────────────────────────────────────────────────
 # jobs, audit, server
 # ─────────────────────────────────────────────────────────────────────────
 
 
 class Replayer:
-    """Runs one job; `chat` and `gateway` are None where the installation has neither
-    (the profile is off): there is nothing of it to delete."""
+    """Runs one job; `chat`, `gateway` and `usage` are None where the installation has none
+    of it (the profile is off): there is nothing of it to delete."""
 
-    def __init__(self, chat_factory, gateway, out=None) -> None:
-        self.chat_factory, self.gateway = chat_factory, gateway
+    def __init__(self, chat_factory, gateway, out=None, usage=None) -> None:
+        self.chat_factory, self.gateway, self.usage = chat_factory, gateway, usage
         self.out = out or sys.stdout
 
     def run(self, job: dict) -> dict[str, int]:
@@ -584,9 +744,12 @@ class Replayer:
                     counts |= chat.reset_sessions()
                 return counts
             accounts = chat.accounts(job["sub"]) if chat is not None else []
-            # The gateway first: once the chat account is gone, its id is not known.
+            # The gateways first: once the chat account is gone, its id is not known.
+            ids = [job["sub"], *(a.hex() for a in accounts)]
             if self.gateway is not None:
-                counts |= self.gateway.erase([job["sub"], *(a.hex() for a in accounts)])
+                counts |= self.gateway.erase(ids)
+            if self.usage is not None:
+                counts |= self.usage.erase(ids)
             if chat is not None:
                 counts |= chat.erase(accounts)
             return counts
@@ -738,7 +901,7 @@ def _listen(value: str) -> tuple[str, int]:
 def _host_port(value: str) -> tuple[str, int]:
     host, _, port = value.rpartition(":")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host) or not port.isdigit():
-        raise argparse.ArgumentTypeError("--chat-db takes host:port")
+        raise argparse.ArgumentTypeError("--chat-db and --usage-db take host:port")
     return host, int(port)
 
 
@@ -751,6 +914,7 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--secret-dir", type=Path, required=True)
     serve.add_argument("--chat-db", type=_host_port, default=("librechat-mongodb", 27017))
     serve.add_argument("--gateway-url", default="http://litellm:4000")
+    serve.add_argument("--usage-db", type=_host_port, default=("agentgateway-db", 5432))
     args = parser.parse_args(argv)
 
     password = args.secret_dir / "chat-password"
@@ -764,8 +928,14 @@ def main(argv: list[str] | None = None) -> int:
             return Chat(Mongo(host, port, password))
 
     gateway = Gateway(args.gateway_url, key) if key.is_file() else None
-    _log(f"chat {'on' if chat_factory else 'off'}, gateway {'on' if gateway else 'off'}")
-    server = make_server(*args.listen, server_context(args.tls_dir), Replayer(chat_factory, gateway))
+    usage_key = args.secret_dir / "usage-key"
+    usage_password = args.secret_dir / "usage-db-password"
+    usage = (UsageLog(*args.usage_db, usage_password, usage_key)
+             if usage_key.is_file() and usage_password.is_file() else None)
+    _log(f"chat {'on' if chat_factory else 'off'}, gateway {'on' if gateway else 'off'}, "
+         f"usage log {'on' if usage else 'off'}")
+    server = make_server(*args.listen, server_context(args.tls_dir),
+                         Replayer(chat_factory, gateway, usage=usage))
     _log("running")
     try:
         server.serve_forever()
