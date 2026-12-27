@@ -465,8 +465,17 @@ after an administrator released it. Three steps, each by a different role:
 2. A workplace administrator approves the server `knowledge-map` and its tools
    (`/admin/integrations`).
 3. A person with the realm role `work-user` asks `find_knowledge_source`. The map answers
-   with what the person's realm roles allow, exactly as it does in the chat: the roles
-   come from the person's own token, which the exchange keeps.
+   with what the roles in the exchanged token allow. That token does not carry every realm
+   role of the person, unlike the one of the chat: it has the roles of the workplace, those
+   the installed modules name in `visible_for_roles`, `papaia-confirm`, and the roles the
+   pairing names. A role that only entries of the map ask for, such as a reader role created
+   for one collection, is named with the pairing; otherwise the map answers as if the person
+   did not hold it, although the chat shows the entry:
+
+       papaia-ctl pairing approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx --roles=<role>,<role>
+
+   A confirmed pairing keeps its roles: for other roles, run `papaia-ctl pairing revoke` and
+   approve it again ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)).
 
 LibreChat keeps its access: the entry's address is the one of the chat fragment, so the
 core generates no second server entry and no second audience mapper for the chat, and the

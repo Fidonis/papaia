@@ -111,8 +111,9 @@ def test_the_operations_are_the_tools_of_the_server_with_effect_and_class():
 
 def test_the_declaration_follows_the_pinned_image():
     """The declaration names the operations of papaia-knowledge-map 0.4.0. While the compose
-    file still pins an earlier release the test is skipped; from the pin on it holds the
-    declaration to the release, so a later pin decides the list again."""
+    file still pins an earlier release the test is skipped. With that pin it asks for the
+    three operations 0.4.0 adds, and a newer pin fails here so that the list is decided
+    again. It does not compare the declaration with the server's tool list."""
     compose = yaml.safe_load((SRC / "docker-compose.yml").read_text(encoding="utf-8"))
     (image,) = {
         service["image"]

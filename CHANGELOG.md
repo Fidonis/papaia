@@ -157,7 +157,8 @@ based on merged pull requests; this file mirrors the published releases.
   the profile off it is not listed. With that, an administrator can release the map for the workplace: `papaia-ctl pairing approve
   --client=papaia-work --audience=mcp-knowledge-map --effects=rx`, then `papaia-ctl start`, and
   a workplace administrator approves the server. A person then asks `find_knowledge_source`
-  there and sees what their roles allow, as in the chat. LibreChat keeps its direct path, its
+  there and sees what the roles in the exchanged token allow; a reader role that only entries of
+  the map ask for is named with the pairing (`--roles`). LibreChat keeps its direct path, its
   server entry and its allow-list entry. One default changes: `chat.default_mcp_servers` now
   treats `KnowledgeMap` as data class `internal`, as the catalog describes it, instead of
   `professional_secret`. The entry also declares `describe_access`, `check_access` and

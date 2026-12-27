@@ -201,7 +201,7 @@ telemetry in the record of processing by hand until the kit's contract can say s
 
 **The standard operations.** The schema demands `describe_access` and `check_access` of a
 tool server for persons, and the entry declares them. papaia-knowledge-map offers them, and
-`list_candidates`, from its release 0.4.0 (#19), the release the core pins. The entry was
+`list_candidates`, from its release 0.4.0 (Fidonis/papaia-knowledge-map#19), the release the core pins. The entry was
 reviewed and tested before that release, while the core still pinned 0.3.1, and names its
 operations for 0.4.0.
 
