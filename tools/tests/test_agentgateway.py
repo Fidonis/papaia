@@ -339,7 +339,8 @@ def test_every_render_makes_the_folder_of_the_erasure_ledger(tmp_path):
     """The upkeep mounts it, and a restore that switches the profile on leaves state/ alone."""
     inst = Installation(tmp_path, list(FLAGS))
     inst.setup(*FLAGS)
-    assert "agentgateway" not in (inst.config / ".env").read_text(encoding="utf-8")
+    env = common.parse_env_file(inst.config / ".env")
+    assert "agentgateway" not in common.cluster_profiles(env)
     run_cli(inst.repo, inst.config, "render")
     assert (inst.config / model_usage.LEDGER_DIR).is_dir()
 
