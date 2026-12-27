@@ -351,6 +351,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **`person erase` keeps the chat account ids until the model gateway has erased under
+  them.** When the gateway did not answer, the chat accounts were already gone, and a later
+  request reported done while the gateway kept its records under their ids. The ids are now
+  written to `state/person-chat-ids/` before the chat deletes, and removed once chat and
+  gateway have erased. Records left behind by a request affected before this change are not
+  found by a new request. A root run also hands `state/` to the owner of the configuration
+  directory, `doctor model_usage` names a damaged ledger of erasures, and the gap of chat ids
+  in the request log of agentgateway is named only where the chat ran beside the log
+  (`docs/person-requests.md`).
 - **The quick start says how to check a download and names the address pools before the first
   `setup`.** The release tags are not signed; the README now shows how to check the signature
   of the bill of materials and the files against the commit it names, with `openssl` and

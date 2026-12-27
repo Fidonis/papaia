@@ -51,6 +51,9 @@ OPERATIONS = ("export", "erase", "check")
 # A folder of its own: agentgateway-db-maintenance mounts it.
 LEDGER_DIR = Path("state/model-usage")
 LEDGER_FILE = LEDGER_DIR / "erased.json"
+# Written once the chat runs beside the request log, and backed up with the configuration
+# like the log itself: only then can rows carry the pseudonym of a chat account id.
+CHAT_SEEN_FILE = Path("ai/model-guard/chat-beside-request-log")
 # The columns of public.request_logs (agentgateway) that export, erasure, the trigger of
 # db/scrub.sql and the retention read or write.
 COLUMNS = ("agentgateway_user", "agentgateway_group", "attributes_json", "completed_at",
@@ -167,6 +170,33 @@ def _ledger(config_dir: Path) -> dict[str, dict[str, str]]:
     return doc
 
 
+def check_ledger(config_dir: Path) -> None:
+    """ModelUsageError when the ledger is damaged: export and erasure fail then.
+    PermissionError when this account may not open it."""
+    try:
+        with open(Path(config_dir) / LEDGER_FILE, "rb"):
+            pass
+    except FileNotFoundError:
+        return
+    _ledger(config_dir)
+
+
+def chat_ids_possible(config_dir: Path) -> bool:
+    """Whether the request log can hold rows under the id of a chat account: the chat ran
+    beside it at some time. True as well when that cannot be told."""
+    try:
+        return (Path(config_dir) / CHAT_SEEN_FILE).exists()
+    except OSError:
+        return True
+
+
+def _note_chat(config_dir: Path) -> None:
+    profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
+    path = Path(config_dir) / CHAT_SEEN_FILE
+    if PROFILE in profiles and "librechat" in profiles and not path.exists():
+        common.write_env_text(path, "")
+
+
 def noted(config_dir: Path, subject: str) -> list[str]:
     """The pseudonyms earlier erasures of this person worked on."""
     return sorted(_ledger(config_dir).get(subject, {}))
@@ -174,10 +204,20 @@ def noted(config_dir: Path, subject: str) -> list[str]:
 
 def ensure_ledger_dir(config_dir: Path) -> Path:
     """The folder of the ledger, for its owner alone; `render` makes it before `up`, because
-    Compose must not create it."""
+    Compose must not create it. Also notes that the chat runs beside the request log
+    (CHAT_SEEN_FILE)."""
+    from . import halt  # it imports the realm sync; POSIX only
+
+    try:
+        halt.ensure_dir(Path(config_dir))
+    except halt.HaltError as exc:
+        raise OSError(str(exc)) from None
     folder = Path(config_dir) / LEDGER_DIR
     common.ensure_owned_dir(folder)
     common.restrict(folder, 0o700)
+    # What an earlier root run may have left to root.
+    common.restrict(Path(config_dir) / LEDGER_FILE, 0o600)
+    _note_chat(Path(config_dir))
     return folder
 
 

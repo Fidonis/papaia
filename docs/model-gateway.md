@@ -946,7 +946,9 @@ is on. While it is off the database stays on its volume and nothing is deleted f
 column, and `person erase` deletes them, computing the pseudonyms of her `sub`, chat account
 ids and mail address ([person-requests.md](person-requests.md#the-core-services)). While the
 profile is off but the log exists, both name it as not covered. While `librechat` is off the
-chat account ids are not known, and both name the rows under them as not covered.
+chat account ids are not known; where the chat ran beside the log at some time (noted in
+`$PAPAIA_CONFIG_DIR/ai/model-guard/chat-beside-request-log`, written by `start` and part of
+a backup), both name the rows under them as not covered.
 
 **Ledger of erasures.** Each erasure keeps the pseudonyms it worked on, with its time, in
 `$PAPAIA_CONFIG_DIR/state/model-usage/erased.json` (folder 0700, file 0600; no id in clear).
@@ -955,7 +957,10 @@ once an hour after that, deletes the rows under such a pseudonym that were compl
 the erasure. That covers rows a restore brings back, a deletion that failed or could not run,
 and an erasure made while the profile was off (with `litellm` on): the rows go once the
 profile is on. Rows completed after the erasure stay. A later erasure drops entries older
-than the retention. `restore` leaves `state/` as it is.
+than the retention. `restore` leaves `state/` as it is. A damaged ledger fails `person
+export` and `person erase`, and `doctor model_usage` names the file, also while the profile
+is off. It is in no backup: repair it, or move it aside; the pseudonyms it held are then no
+longer deleted again after a restore.
 
 Its limit: the ledger is on the host and in no backup. After the loss of the host, erasures
 made after the restore point are applied by the start gate alone ([replay.md](replay.md)),
