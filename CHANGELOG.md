@@ -91,6 +91,16 @@ based on merged pull requests; this file mirrors the published releases.
   from the installation defaults. A person can still switch the web search on in a chat, and
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
+- **The chat names its route class to the search server of an add-on too.** With the add-on
+  `qdrant` or `qdrant-connect`, the chat's entry `mcp-qdrant` now carries
+  `X-Papaia-Route-Class` with the lowest route class of the chat's models, as the entry
+  `Qdrant` of the profile `rag` does; until now the chat named none for it. From
+  qdrant-mcp-rbac 0.7.0 on the server reads it: where a model route is `public`, the chat then
+  finds only `public` collections; where every route is above `internal`, it also finds the
+  collections above `internal` up to that class. To keep another value, set the header under
+  `mcpServers.mcp-qdrant` in the overlay of `ai/librechat/librechat.yaml`; the render and
+  `doctor rag` report a value above the computed one ([docs/rag.md](docs/rag.md#route-class-of-the-chat),
+  [#860](https://github.com/Fidonis/papaia/issues/860)).
 - **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
   so that Studio or the search server of `rag` sees the person's groups: the exchange scopes
   carry them now (below). The sync leaves such a mapper, Keycloak joins both in one claim, and

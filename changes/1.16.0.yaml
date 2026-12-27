@@ -90,6 +90,20 @@ entries:
       no web search and no scraper from the installation defaults. A person can still switch
       the web search on in a chat. A spec that sets `webSearch: true` or names FirecrawlMCP
       keeps them, and `papaia-ctl doctor rag` reports the combination.
+  - id: core.chat-route-class-addon-search
+    kind: info
+    title: The chat names its route class to the search server of an add-on too
+    applies_to:
+      addons: [qdrant, qdrant-connect]
+    explanation: >
+      The chat's tool server mcp-qdrant now sends X-Papaia-Route-Class with the lowest route
+      class of the chat's models, as the entry Qdrant of the profile rag does. From
+      qdrant-mcp-rbac 0.7.0 on the search server returns only collections up to that class:
+      with a model route at public the chat finds only public collections; where every route
+      is above internal, it also finds collections above internal. To set the value yourself,
+      add the header under mcpServers.mcp-qdrant in the overlay of
+      ai/librechat/librechat.yaml; `papaia-ctl doctor rag` reports a value above the computed
+      one.
   - id: core.catalog-widgets-older-readers
     kind: info
     title: No start page widgets while a reader of an older kit is installed
