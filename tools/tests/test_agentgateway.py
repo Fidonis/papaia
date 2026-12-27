@@ -117,7 +117,10 @@ def test_the_request_log_holds_metadata_and_no_log_line_quotes_a_request(install
     config = _config(installation)
     log = config["frontendPolicies"]["accessLog"]
     assert log["database"] == {"llm": "metadata"}
-    assert {"error", "http.path", "user_agent.name"} <= set(log["remove"])
+    assert {"error", "http.path", "http.method", "http.host", "user_agent.name"} <= set(
+        log["remove"])
+    # Nothing the client wrote comes back under another name.
+    assert "add" not in log
     # agent_llm warns with the whole answer of a model it cannot read.
     assert config["config"]["logging"]["level"] == "info,agent_llm=off"
     url = config["config"]["logging"]["database"]["url"]

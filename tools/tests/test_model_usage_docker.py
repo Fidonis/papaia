@@ -247,6 +247,7 @@ def traffic(stack: Stack) -> dict:
                    path=f"/v1/chat/completions?q={MARK}-QUERY",
                    headers={"User-Agent": f"{MARK}-CLIENTNAME"}),
         stack.call(_chat(model, f"{MARK}-PROMPT of nobody")),
+        stack.call(_chat(model, "x", ANNA), headers={"Host": f"{MARK}-HOSTNAME"}),
     ]
     bad = [
         stack.call({"model": model, "messages": f"{MARK}-BADMESSAGES", "user": ANNA}),
@@ -256,6 +257,7 @@ def traffic(stack: Stack) -> dict:
         # model-guard and is refused by the gateway itself, which makes a row of it.
         stack.call(_chat(f"{MARK}-UNLISTEDMODEL", "x", ANNA), key=_chat_key(stack)),
         stack.call(_chat(model, "x", ANNA), method=f"{MARK}-METHOD"),
+        stack.call(_chat(model, "x", ANNA), path=f"/v1/chat/completions/{MARK}-PATH"),
         stack.call(_chat(model, "please-fail", ANNA)),
         stack.call(_chat(model, "please-junk", ANNA)),
         stack.call(_chat(model, "please-mistype", ANNA)),

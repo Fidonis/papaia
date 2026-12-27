@@ -87,10 +87,11 @@ DATABASE_URL = (f"postgres://{model_usage.DB_USER}:$AGW_DB_PASSWORD@{model_usage
                 f":5432/{model_usage.DB_NAME}")
 # agent_llm writes a warning with the whole answer of a model it cannot read.
 LOG_LEVEL = "info,agent_llm=off"
-# Fields of the access log that can hold text of a request: the message of an error quotes
-# values of the body, the path its query. They leave the log of the container; in the
-# database, whose columns the access log settings do not reach, db/scrub.sql removes them.
-UNLOGGED_FIELDS = ("error", "http.path", "user_agent.name")
+# Fields of the access log that hold what the client wrote: the message of an error quotes
+# values of the body; path, method, Host and User-Agent are the client's own. They leave the
+# log of the container, and none of them is added under another name. The access log
+# settings do not reach the database: db/scrub.sql sees to that.
+UNLOGGED_FIELDS = ("error", "http.path", "http.method", "http.host", "user_agent.name")
 
 # The headers of the memory of a person: they call the processor and never reach a provider.
 MEMORY_HEADERS = (
@@ -451,7 +452,6 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
         },
         "frontendPolicies": {"accessLog": {
             "remove": list(UNLOGGED_FIELDS),
-            "add": {"url.path": "request.path"},
             # Never `full`: no prompt, completion or tool call is stored.
             "database": {"llm": "metadata"},
         }},
