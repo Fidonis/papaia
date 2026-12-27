@@ -481,7 +481,8 @@ def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
 
 def _widgets_refuse(name: str, addon_path: Path) -> bool:
     """Refuse a version that declares a widget no start page may offer. Only for a version
-    that is put in place anew (`addon install` of a new directory, `addon upgrade`): one
+    that is put in place anew (`addon install` of a new directory, `addon upgrade`,
+    `upgrade --addon-path`): one
     already registered keeps running and the catalog leaves the widget out. Not for
     `addon rollback`, which returns to a version an earlier release accepted. A manifest
     that cannot be read or whose section does not pass is left to the checks that say so."""
@@ -2880,6 +2881,10 @@ def cmd_addon_names_stage(args: argparse.Namespace) -> int:
         manifest, reason = deployment.load_addon_manifest(path)
         if manifest is None:
             print(f"ERROR: addon '{name}': {reason}", file=sys.stderr)
+            return 2
+        # `addon upgrade` would refuse it too, but only in its stage, with the stack
+        # already down and the checkout moved.
+        if _widgets_refuse(name, path):
             return 2
         try:
             names = addon_names.review(
