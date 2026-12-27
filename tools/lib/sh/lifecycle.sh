@@ -1914,11 +1914,11 @@ cmd_stop() {
             # profiles only, anonymous ones included (a Redis or Postgres image declares one).
             # The profile set was resolved above: an unresolvable one would make compose
             # derive its targets from the project's running containers instead.
-            COMPOSE_PROFILES="$profiles" docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" down --volumes
+            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down --volumes
         elif [ -n "$profiles" ]; then
-            COMPOSE_PROFILES="$profiles" docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" down
+            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         else
-            docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" down
+            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         fi
         # As in uninstall: the core is attached to networks of its add-ons, so their `down`
         # above left those networks in place ("Resource is still in use"). With the core's
@@ -1930,9 +1930,9 @@ cmd_stop() {
         fi
     else
         if [ -n "$profiles" ]; then
-            COMPOSE_PROFILES="$profiles" docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" stop
+            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" stop
         else
-            docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" stop
+            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" stop
         fi
     fi
     success "stop complete."
@@ -2017,7 +2017,7 @@ cmd_uninstall() {
             _uninstall_clean_up_core "$env_file" || exit 1
         else
             _core_stop_files
-            docker compose "${CORE_STOP_FILES[@]}" --env-file "$env_file" down
+            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         fi
         # The core is attached to networks of its add-ons, so the add-ons' `down` above
         # left those networks in place ("Resource is still in use"), and the core's own

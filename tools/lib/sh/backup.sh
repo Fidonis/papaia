@@ -1929,7 +1929,7 @@ _restore_teardown() {
     local -a files=(-f "$COMPOSE_FILE")
     local gateway="$CONFIG_DIR/overrides/docker-compose.agentgateway.override.yml"
     [ ! -f "$gateway" ] || files+=(-f "$gateway")
-    docker compose "${files[@]}" --env-file "$env_file" down ${extra[@]+"${extra[@]}"}
+    docker compose ${files[@]+"${files[@]}"} --env-file "$env_file" down ${extra[@]+"${extra[@]}"}
 }
 
 # The volumes `--restart-clean` left in place as an add-on's own copy of its erasure journal.
