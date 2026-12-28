@@ -66,7 +66,9 @@ based on merged pull requests; this file mirrors the published releases.
   blocks of `PAPAIA_SUBNET_POOL` more than LiteLLM, so a new installation does not fit a pool
   of 16 blocks.
 - **LiteLLM's Admin UI takes administrators only.** A person without the role
-  `litellm-admin` or `papaia-admin` can no longer sign in to it.
+  `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
+  personal keys. Keys made before keep working; a script that made keys with a person's own
+  key needs an administrator's.
 - **A copy of the chat endpoint `Private-LLM` in an overlay** that repeats the former shipped
   entry, with `http://litellm:4000`, now shows a second endpoint of that name: remove it from
   the overlay of `ai/librechat/librechat.yaml`, or change its address.

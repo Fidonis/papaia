@@ -95,6 +95,9 @@ def test_the_shipped_gateway_configuration_stores_no_contents():
     assert config["general_settings"]["store_prompts_in_spend_logs"] is False
     assert config["litellm_settings"]["turn_off_message_logging"] is True
     assert config["litellm_settings"]["redact_user_api_key_info"] is True
+    # Personal keys are made by administrators alone.
+    assert config["litellm_settings"]["key_generation_settings"] == {
+        "personal_key_generation": {"allowed_user_roles": ["proxy_admin"]}}
     assert set(config["litellm_settings"]["callbacks"]) <= model_gateway.ALLOWED_CALLBACKS
     for key in ("success_callback", "failure_callback", "service_callback"):
         assert key not in config["litellm_settings"]
