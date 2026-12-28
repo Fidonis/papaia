@@ -351,7 +351,8 @@ Modell-Gateway nur, wenn es mit ihnen auf dem Controller läuft
 bei jeder Prüfung, und der Zugang bleibt geschlossen; eine Wiederholung ändert daran nichts.
 Zwei Personen mit `papaia-admin` können ihn dann ohne diese Aufträge öffnen. Die Löschungen
 werden damit **nicht** ausgeführt; das Nötige erledigen Sie vorher von Hand. Auf einem
-Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht.
+Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht. Wo er nötig wird,
+weist `restore` vor der Bestätigung darauf hin.
 
 **Welche Administratoren.** Solange das Nachspielen fehlschlägt, kann jede Prüfung alle Konten
 erneut abmelden. Nach einem zurückgerollten Server-Abbild wendet sie außerdem das Löschjournal

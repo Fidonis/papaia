@@ -633,6 +633,25 @@ def test_the_operator_reads_what_follows_before_confirming(gated, capsys):
     assert any("administrators included" in n and "node 'edge'" in n for n in notes)
     assert not any(line.startswith(("compose", "startgate", "restore-put"))
                    for line in _lines(gated))
+    # Keycloak's node is not the controller: papaia-replay has no login there.
+    closed = [n for n in notes if "startgate open --unreplayed" in n]
+    assert len(closed) == 1
+    assert "stays closed after this restore: " in closed[0]
+    assert "the chat database" in closed[0]
+
+
+@pytest.mark.parametrize("gated", ["dmz-edge"], indirect=True)
+def test_the_restore_plan_says_when_only_the_gateway_is_out_of_reach(gated):
+    notes = cluster_data._closed_gate_note(load(gated["inst"]))
+    assert notes is not None
+    assert "if erasures or key revocations are recorded for it" in notes
+    assert "LiteLLM" in notes and "the chat database" not in notes
+
+
+@pytest.mark.parametrize("gated", ["dmz-edge"], indirect=True)
+def test_the_restore_plan_says_nothing_of_a_closed_gate_where_every_job_runs(gated):
+    write_topology(gated["inst"].config, two_nodes(nginx="edge", lifecycle="internal"))
+    assert cluster_data._closed_gate_note(load(gated["inst"])) is None
 
 
 def test_a_state_that_cannot_be_written_keeps_the_platform_closed_until_a_start_does_it(gated):

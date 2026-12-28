@@ -617,6 +617,39 @@ def _has_identity_database(artifacts: list[backup.Artifact]) -> bool:
                for a in artifacts)
 
 
+def _closed_gate_note(cluster: Cluster) -> str | None:
+    """Where a job of papaia-replay cannot run here: the restore ends with a closed start
+    gate that two persons have to open, and they are found before it is confirmed."""
+    reach = replay_access.unreachable_backends(cluster.topology, set(cluster.active))
+    if not reach:
+        return None
+    lost = {backend for backends in reach.values() for backend in backends}
+    what = " and ".join(
+        label
+        for backend, label in (
+            ("librechat", "the chat database"),
+            ("litellm", "LiteLLM"),
+            ("agentgateway", "the request log of agentgateway"),
+        )
+        if backend in lost
+    )
+    # The chat sessions are reset after every such restore; the other jobs follow what the
+    # journals hold.
+    when = (
+        ""
+        if "chat_sessions_reset" in reach
+        else " if erasures or key revocations are recorded for it"
+    )
+    return (
+        f"The platform stays closed after this restore{when}: papaia-replay cannot reach"
+        f" {what} in this installation (CORE-STARTGATE-REPLAY-FAILED). Only two different"
+        " persons with papaia-admin, both signed in within the last 5 minutes, can then open"
+        " it: 'papaia-ctl startgate open --unreplayed' on the controller (docs/lifecycle.md,"
+        " 'Jobs that cannot run in this installation'). Make sure both are available before"
+        " you confirm; an account the gate deactivates has to be enabled again first."
+    )
+
+
 def startgate_notes(cluster: Cluster, artifacts: list[backup.Artifact]) -> list[str]:
     """What an operator has to know before confirming a restore that replaces Keycloak's
     database: the core start gate acts on it before the platform opens."""
@@ -639,6 +672,9 @@ def startgate_notes(cluster: Cluster, artifacts: list[backup.Artifact]) -> list[
             "The start gate has not been set back for an earlier restore yet. The earlier of the"
             " two times counts, so accounts changed since that one are deactivated too."
         )
+    closed = _closed_gate_note(cluster)
+    if closed:
+        notes.append(closed)
     return notes
 
 

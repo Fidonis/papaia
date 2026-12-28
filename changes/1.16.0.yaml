@@ -674,5 +674,6 @@ entries:
       runs on another node than the controller, or chat or model gateway runs on another node
       than it. The start gate then stays closed for every address. Where a job cannot run in the installation at all, two
       administrators can open the gate without it after checking by hand, with
-      `papaia-ctl startgate open --unreplayed`; the deletions are then not made. Check the
+      `papaia-ctl startgate open --unreplayed`; the deletions are then not made. restore says so
+      before its confirmation. Check the
       placement before a restore: docs/replay.md, "Distributed installations".
