@@ -13,7 +13,9 @@ served to the chat layer by `knowledge-map-mcp` through these tools:
 | `list_topics()` | Compact role-trimmed index of all usable sources and agents. |
 | `plan_lookup(needs)` | Route the parts of a multi-subject question at once. |
 | `find_agent(task)` | Agents to delegate a whole task to. |
-| `report_outcome(need, source_id, outcome)` | Feedback after using a source; feeds the refinement suggestions. |
+| `report_outcome(need, source_id, outcome, better_source_id?)` | Feedback after using a source; feeds the refinement suggestions. |
+| `list_candidates(questions?, data_class?)` | Which tool servers may be offered to the person for a data class, ranked by up to three questions. From papaia-knowledge-map 0.4.0 on. |
+| `describe_access()`, `check_access(resources, right)` | The standard operations of a tool server for persons: what the person may do, and whether they may read named sources. From papaia-knowledge-map 0.4.0 on. |
 
 The server also offers the resource `knowledge-map://index` (the compact
 index for a system prompt), the prompt `navigator` (the working rules), and
@@ -476,6 +478,13 @@ after an administrator released it. Three steps, each by a different role:
 
    A confirmed pairing keeps its roles: for other roles, run `papaia-ctl pairing revoke` and
    approve it again ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)).
+
+The workplace offers `find_knowledge_source` and the map's other tools only while its
+knowledge map binding (`WORK_KNOWLEDGE_MAP_BINDING`, [configuration](configuration.md)) is
+off, which is the default. With the binding on, the workplace asks the map itself which tool
+servers it may offer, and the map's own tools are not offered to the model. In both cases the
+map's highest data class applies: a conversation above `internal`, for example (by default) one with an
+uploaded file, is not offered the map's tools.
 
 LibreChat keeps its access: the entry's address is the one of the chat fragment, so the
 core generates no second server entry and no second audience mapper for the chat, and the
