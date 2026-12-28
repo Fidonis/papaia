@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import catalog, common, envtree, render_core, resolve, secrets
+from lib import catalog, common, envtree, model_gateway, render_core, resolve, secrets
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 REAL_REPO = Path(__file__).resolve().parents[2]
@@ -542,7 +542,9 @@ def test_with_the_localai_profile_off_litellm_renders_as_the_base(repo_root, con
     render_core.render(config_dir, repo_root)
     base = (repo_root / "src/ai/litellm/config.yaml").read_text(encoding="utf-8")
     rendered = (config_dir / "ai/litellm/config.yaml").read_text(encoding="utf-8")
-    assert yaml.safe_load(rendered) == yaml.safe_load(base)
+    expected = yaml.safe_load(base)
+    model_gateway.register_memory_hook(expected["litellm_settings"])  # the render's own
+    assert yaml.safe_load(rendered) == expected
 
 
 def test_only_models_whose_file_is_downloaded_are_registered(repo_root, config_dir):
