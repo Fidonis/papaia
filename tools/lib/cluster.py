@@ -423,6 +423,15 @@ def start(
                     print(f"ERROR: add-on {addon} did not start on node '{name}' (exit {code});"
                           " the core starts without it.", file=sys.stderr, flush=True)
                     failed_addons.append(addon)
+    if {topology.LITELLM_SERVICE, topology.AGENTGATEWAY_SERVICE} & set(cluster.active):
+        # Also for a start of some profiles: the gateway that is switched off answers under
+        # the same name as the one that runs, so nothing starts beside it.
+        for name in names:
+            if _run(cluster, name, ["gateway-prune"]) != 0:
+                print(f"ERROR: node '{name}': the model gateway that is switched off could not"
+                      " be removed (see above), so nothing else was started. Run 'papaia-ctl"
+                      " start' again once this is solved.", file=sys.stderr, flush=True)
+                return 3
     if not profiles:
         # As on one host: a whole start runs exactly what is on. What a profile switched off
         # (or a service moved to another node) left running on a node goes now, its data

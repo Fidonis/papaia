@@ -9,6 +9,7 @@ import json
 import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -25,7 +26,9 @@ from lib import (
     cluster,
     cluster_data,
     common,
+    doctor,
     egress,
+    envtree,
     executor,
     gateway_address,
     hosted_model,
@@ -564,18 +567,19 @@ def test_replay_reaches_the_gateway_only_from_beside_it(tmp_path: Path, apart: b
         assert password.read_text().strip() == source.read_text().strip()
         assert not gateway_key.exists()
         return
-    for path in (usage_key, password, gateway_key):
+    for path in (usage_key, password):
         assert path.read_text().strip() == replay_access.UNREACHABLE
-    # With these files papaia-replay tries the gateway and fails, so the start gate stays
-    # closed. Port 9 stands for the names its node does not resolve.
+    assert not gateway_key.exists()
+    # With these files papaia-replay tries the request log and fails, so the start gate stays
+    # closed. Port 9 stands for the names its node does not resolve. A revoked key needs no
+    # job: the render keeps it out of the gateway's files.
     service = _service_module()
     replayer = service.Replayer(
-        None, service.Gateway("http://127.0.0.1:9", gateway_key), out=io.StringIO(),
+        None, None, out=io.StringIO(),
         usage=service.UsageLog("127.0.0.1", 9, password, usage_key))
-    for job in ({"kind": "erase_subject", "sub": "0b9c7b1e-1c1f-4e55-9a51-2f7c0c3d4e5f"},
-                {"kind": "key_revoke", "key_id": "a" * 64}):
-        with pytest.raises(service.ReplayError, match="not reachable"):
-            replayer.run(job)
+    with pytest.raises(service.ReplayError, match="not reachable"):
+        replayer.run({"kind": "erase_subject", "sub": "0b9c7b1e-1c1f-4e55-9a51-2f7c0c3d4e5f"})
+    assert replayer.run({"kind": "key_revoke", "key_id": "a" * 64}) == {}
 
 
 def test_a_gateway_node_that_does_not_answer_is_named(fake_nodes, monkeypatch):
@@ -587,3 +591,91 @@ def test_a_gateway_node_that_does_not_answer_is_named(fake_nodes, monkeypatch):
     monkeypatch.setattr(cluster, "push", unreachable)
     problem = cluster.push_gateway(cluster.load(inst.config, inst.repo))
     assert "edge" in problem and "keys it had" in problem
+
+
+@pytest.mark.parametrize("module", ["litellm", "agentgateway"])
+def test_the_data_of_a_gateway_on_another_node_is_not_reported_as_deleted(
+        tmp_path: Path, capsys, module):
+    other = "agentgateway" if module == "litellm" else "litellm"
+    topo = two_nodes(litellm="edge", agentgateway="edge", nginx="edge")
+    inst = installation(tmp_path, topo, f"--model-gateway={other}")
+    marker = inst.config / "ai/litellm/database-written"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("", encoding="utf-8")
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "module-purge", f"--module={module}", "--data"])
+
+    assert code == 3
+    err = capsys.readouterr().err
+    assert "on node 'edge'" in err and "docker volume rm papaia_" in err
+    assert marker.exists()
+
+
+_LOG = "papaia_agentgateway-postgresql"
+
+
+@pytest.mark.parametrize(("answer", "status_", "words"), [
+    (({"known": [_LOG], "volumes": [_LOG]}, ""), "warn", "is still on the volume"),
+    (({"known": [_LOG], "volumes": []}, ""), "skip", "profile is off"),
+    ((None, "no route to host"), "warn", "can still be on the volume"),
+])  # fmt: skip
+def test_doctor_asks_the_node_for_the_log_of_a_switched_off_gateway(
+        tmp_path: Path, monkeypatch, answer, status_, words):
+    topo = two_nodes(litellm="edge", agentgateway="edge", nginx="edge")
+    inst = installation(tmp_path, topo, "--model-gateway=litellm")
+    monkeypatch.setattr(cluster, "_node_json", lambda *a, **k: answer)
+    ctx = SimpleNamespace(files_dir=inst.config, repo_root=inst.repo)
+
+    found = doctor._request_log_on_a_node(ctx, "model_usage", _LOG)
+
+    assert (found.status, words in found.summary) == (status_, True), found.summary
+    assert status_ == "skip" or "node 'edge'" in found.summary
+
+
+@pytest.mark.parametrize(("state", "pushed", "warns"), [
+    ({}, False, False),  # nothing was handed to the node yet
+    ({"bundle_pushed_at": "x", "release": "CURRENT"}, True, False),
+    ({"bundle_pushed_at": "x", "release": "0.0.1"}, False, True),
+])  # fmt: skip
+def test_a_render_of_its_own_hands_the_gateway_node_its_files(
+        split, monkeypatch, capsys, state, pushed, warns):
+    version = envtree.resolve_platform_version(split.repo)
+    state = {k: version if v == "CURRENT" else v for k, v in state.items()}
+    monkeypatch.setattr(nodes, "read_state", lambda config, name: state)
+    handed = []
+    monkeypatch.setattr(cluster, "push_gateway", lambda loaded: handed.append(loaded))
+    command = ["--repo-root", str(split.repo), "--config-dir", str(split.config), "render"]
+    capsys.readouterr()
+
+    assert cli.main(command) == 0
+    assert bool(handed) == pushed
+    assert ("still has the keys it had" in capsys.readouterr().err) == warns
+    handed.clear()
+    # A command that hands the bundles itself asks for nothing here.
+    assert cli.main([*command, "--push-follows"]) == 0
+    assert handed == []
+
+
+def test_node_sync_records_what_the_gateway_node_was_handed(split, monkeypatch):
+    inst = split
+    done = executor.Result(0)
+    monkeypatch.setattr(nodes, "push_checkout", lambda *a: done)
+    monkeypatch.setattr(nodes, "push_bundle", lambda *a: done)
+    monkeypatch.setattr(nodes, "gateway_outdated", lambda *a: False)
+
+    assert cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "node-push", "--all"]) == 0
+
+    assert (nodes.read_state(inst.config, "edge")["agentgateway_files"]
+            == nodes.agentgateway_digest(inst.config, "edge"))
+
+
+def test_a_restore_bounces_no_gateway_that_is_switched_off(split):
+    # Its database stays on the node, so a selection can name it.
+    affected = {"edge": (["litellm", "agentgateway"], [])}
+
+    cluster_data._only_what_runs(cluster.load(split.config, split.repo), affected)
+
+    assert affected == {"edge": (["agentgateway"], [])}

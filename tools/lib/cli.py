@@ -1254,6 +1254,10 @@ def cmd_render(args: argparse.Namespace) -> int:
         print(f"WARNING: {runtime_problem}", file=sys.stderr)
     if _project_bundles(config_dir, repo_root) != 0:
         return 3
+    if not args.push_follows:
+        from . import agentgateway  # local: as elsewhere in this module
+
+        agentgateway.hand_over_after_render(config_dir, repo_root)
     print("Rendered.")
     return 0
 
@@ -2302,6 +2306,28 @@ def cmd_module_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refuse_data_elsewhere(config_dir: Path, repo_root: Path, module) -> None:
+    """A model gateway of a distributed installation can keep its database on another node,
+    where this command, which works on this host's Docker, would find nothing to delete."""
+    service = {"litellm": topology.LITELLM_SERVICE,
+               "agentgateway": topology.AGENTGATEWAY_SERVICE}.get(module.name)
+    if service is None or not topology.is_distributed(config_dir):
+        return
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError as exc:
+        raise modules.ModuleError(f"deployment.yaml: {exc}") from None
+    node = topo.node_of(service)
+    if topo.nodes[node].is_local:
+        return
+    project = common.parse_env_file(config_dir / ".env").get("COMPOSE_PROJECT_NAME") or "papaia"
+    volumes = " ".join(f"{project}_{key}" for key in modules.volume_keys(repo_root, module))
+    raise modules.ModuleError(
+        f"{module.name} keeps its data on node '{node}', where this command cannot delete it;"
+        f" nothing was changed. Delete it there with 'docker volume rm {volumes}'"
+    )
+
+
 def cmd_module_purge(args: argparse.Namespace) -> int:
     """Delete the data (volumes), reset the settings and/or delete the operator files of a
     module that is switched off.
@@ -2328,6 +2354,8 @@ def cmd_module_purge(args: argparse.Namespace) -> int:
         if args.operator_files and not module.operator_files:
             # Checked before anything is deleted, so a refused request changes nothing.
             raise modules.ModuleError(f"{module.name} keeps no operator files")
+        if args.data:
+            _refuse_data_elsewhere(config_dir, repo_root, module)
         removed = modules.purge_data(config_dir, repo_root, args.module) if args.data else []
         touched = modules.reset_config(config_dir, repo_root, args.module) if args.config else []
         operator = (
@@ -5456,6 +5484,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.set_defaults(func=cmd_setup)
 
     p_render = sub.add_parser("render")
+    # Set by the commands that hand the nodes their bundles right after.
+    p_render.add_argument("--push-follows", action="store_true")
     p_render.set_defaults(func=cmd_render)
 
     p_pool_check = sub.add_parser("subnet-pool-check")

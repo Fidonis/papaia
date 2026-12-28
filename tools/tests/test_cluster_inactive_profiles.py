@@ -168,3 +168,35 @@ def test_a_listing_that_exits_non_zero_raises(tmp_path):
 def test_a_listing_of_a_missing_program_raises():
     with pytest.raises(node_shell.Failed, match="not found on this node"):
         node_shell._listing(["papaia-no-such-program"])
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the model gateway that is switched off
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("profiles", [None, ["librechat"]])
+def test_a_gateway_that_cannot_be_removed_stops_the_start(
+        distributed, monkeypatch, capsys, profiles):
+    found, log = fake_cluster(distributed, monkeypatch, edge={"fail": {"gateway-prune"}})
+
+    assert cluster.start(found, profiles=profiles) == 3
+
+    assert "node 'edge': the model gateway that is switched off" in capsys.readouterr().err
+    started = [cmd for node, cmd in log if node != "push" and cmd[0] == "compose-up"]
+    assert all(cmd[1] == "link-gateway" or cmd[1].startswith("addon:") for cmd in started)
+
+
+def test_the_node_removes_only_the_gateway_that_is_switched_off(distributed, monkeypatch):
+    _listings(
+        monkeypatch,
+        declared=["agentgateway", "librechat", "litellm"],
+        active=["agentgateway", "agentgateway-db"],
+        running=["agentgateway", "librechat", "litellm", "litellm-db"],
+    )
+    ctx = controller_ctx(distributed, "edge")
+
+    assert run(ctx, "gateway-prune") == 0
+
+    argv = ctx.run.calls[-1]
+    assert argv[argv.index("rm"):] == ["rm", "--stop", "--force", "litellm"]

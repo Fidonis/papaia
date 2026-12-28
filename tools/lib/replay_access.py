@@ -19,9 +19,8 @@ login for each, as a file in `$PAPAIA_CONFIG_DIR/security/replay/` (folder 0700,
 
 A file whose profile is off is removed, so the container never holds a login it does
 not need. In a distributed installation that runs agentgateway on another node than
-papaia-replay, which then has no way to it, the three files of the gateway hold `UNREACHABLE`
-instead of a login. The jobs of the gateway still try it and fail, so the start gate stays
-closed. Without the files papaia-replay would report them done and delete nothing.
+papaia-replay, which then has no way to it, the two files of its request log hold
+`UNREACHABLE` instead of a login: the job that deletes there answers as failed.
 Nothing here prints a password or a key.
 """
 
@@ -40,8 +39,8 @@ CHAT_PASSWORD = "chat-password"
 GATEWAY_KEY = "gateway-key"
 USAGE_KEY = "usage-key"
 USAGE_PASSWORD = "usage-db-password"
-# What the files of the gateway hold where papaia-replay cannot reach it: no secret.
-UNREACHABLE = "no-secret-here-agentgateway-runs-on-another-node"
+# What a login file holds where papaia-replay has no way to the backend: no secret.
+UNREACHABLE = "no-login-here-the-backend-is-on-another-node"
 CHAT_SERVICE = "librechat-mongodb"
 CHAT_DATABASE = "LibreChat"
 CHAT_ROLE = "papaia-replay-chat"
@@ -128,8 +127,6 @@ def render(config_dir: Path) -> None:
     ).strip()
     if "litellm" in profiles and key not in _KEY_PLACEHOLDERS and not key.startswith("GENERATE"):
         _put(key_file, key)
-    elif model_usage.PROFILE in profiles and _apart(config_dir):
-        _put(key_file, UNREACHABLE)
     else:
         _remove(key_file)
 

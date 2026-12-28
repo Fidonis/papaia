@@ -573,6 +573,14 @@ def _affected(artifacts: list[backup.Artifact]) -> dict[str, tuple[list[str], li
     return found
 
 
+def _only_what_runs(cluster: Cluster, affected: dict[str, tuple[list[str], list[str]]]) -> None:
+    """Drop the services a node does not run: a switched-off model gateway keeps its database
+    there, and the node refuses to stop or start a service of no container."""
+    for node, (services, _addons) in affected.items():
+        running = _node_manifest(cluster, node).get("services") or []
+        services[:] = [s for s in services if s in running]
+
+
 def _put(cluster: Cluster, snapshot: Path, artifact: backup.Artifact) -> bool:
     path = snapshot / artifact.archive
     if not path.is_file():
@@ -753,6 +761,7 @@ def run_restore(
 
     if only:
         affected = _affected(node_artifacts)
+        _only_what_runs(cluster, affected)
         gate = _lifecycle_node(cluster) if database else None
         if gate is not None:
             # It holds its state open: down for the change, and up again with the others.

@@ -761,6 +761,18 @@ def verb_compose_prune(ctx: Context, args: list[str]) -> int:
     volumes stay. Every profile the files declare is set for the listing and the removal,
     so Compose finds a service whatever its profile, as `start` does on one host."""
     _no_args(args)
+    return _prune(ctx, None)
+
+
+def verb_gateway_prune(ctx: Context, args: list[str]) -> int:
+    """Remove the model gateway that is switched off, or placed elsewhere. It answers under
+    the name the other one takes (`litellm`), so `start` runs this before the core services
+    and stops when it fails."""
+    _no_args(args)
+    return _prune(ctx, (topology.LITELLM_SERVICE, topology.AGENTGATEWAY_SERVICE))
+
+
+def _prune(ctx: Context, only: tuple[str, ...] | None) -> int:
     materialize(ctx)
     declared = ",".join(_listing(compose_argv(ctx, "config", "--profiles")))
     if not declared:
@@ -768,7 +780,8 @@ def verb_compose_prune(ctx: Context, args: list[str]) -> int:
     active = set(_listing(compose_argv(ctx, "config", "--services")))
     env = {**os.environ, "COMPOSE_PROFILES": declared}
     running = _listing(compose_argv(ctx, "ps", "--all", "--format", "{{.Service}}"), env)
-    gone = [s for i, s in enumerate(running) if s not in active and s not in running[:i]]
+    gone = [s for i, s in enumerate(running) if s not in active and s not in running[:i]
+            and (only is None or s in only)]
     if not gone:
         return 0
     print(
@@ -1429,6 +1442,7 @@ VERBS: dict[str, Verb] = {
     "compose-down": verb_compose_down,
     "compose-stop": verb_compose_stop,
     "compose-prune": verb_compose_prune,
+    "gateway-prune": verb_gateway_prune,
     "compose-restart": verb_compose_restart,
     "gateway-reload": verb_gateway_reload,
     "compose-ps": verb_compose_ps,

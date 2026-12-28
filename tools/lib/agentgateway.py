@@ -1004,6 +1004,35 @@ def refresh(config_dir: Path, repo_root: Path) -> bool:
     return True
 
 
+def hand_over_after_render(config_dir: Path, repo_root: Path) -> None:
+    """For a `render` that no hand-over follows: give agentgateway's node the files it
+    rendered, so that a key removed from the operator's key file stops counting there. A
+    node that never got a bundle, or runs another release, is left to `start`."""
+    from . import cluster, envtree, nodes  # local: they build on what builds on this module
+
+    if not enabled(config_dir) or not topology.is_distributed(config_dir):
+        return
+    try:
+        loaded = cluster.load(config_dir, repo_root)
+    except (cluster.ClusterError, topology.TopologyError) as exc:
+        print(f"WARNING: agentgateway: its node did not get the new files: {exc}",
+              file=sys.stderr)
+        return
+    node = loaded.topology.node_of(topology.AGENTGATEWAY_SERVICE)
+    if loaded.topology.nodes[node].is_local:
+        return
+    state = nodes.read_state(config_dir, node)
+    if not state.get("bundle_pushed_at"):
+        return
+    if state.get("release") != envtree.resolve_platform_version(repo_root):
+        left = (f"agentgateway on node '{node}' still has the keys it had, since the node runs"
+                " another release than this checkout. 'papaia-ctl start' hands it the new ones.")
+    else:
+        left = cluster.push_gateway(loaded)
+    if left:
+        print(f"WARNING: {left}", file=sys.stderr)
+
+
 def _hand_to_node(config_dir: Path, repo_root: Path) -> str | None:
     from . import cluster  # local: cluster builds on what builds on this module
 

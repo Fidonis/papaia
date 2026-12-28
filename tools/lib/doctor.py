@@ -4913,6 +4913,33 @@ def check_model_usage(ctx: Context) -> CheckResult:
     return result
 
 
+def _request_log_on_a_node(ctx: Context, name: str, volume: str) -> CheckResult | None:
+    """The request log of a switched-off agentgateway that ran on another node than this
+    host, whose Docker says nothing about it. None where it is this host's, or the node
+    says it holds none."""
+    from . import cluster, topology  # local: only for a distributed installation
+
+    if not topology.is_distributed(ctx.files_dir):
+        return None
+    try:
+        loaded = cluster.load(ctx.files_dir, ctx.repo_root)
+        node = loaded.topology.node_of(topology.AGENTGATEWAY_SERVICE)
+        if loaded.topology.nodes[node].is_local:
+            return None
+        answer, _problem = cluster._node_json(loaded, node, "retained-volumes", timeout=30)
+    except (cluster.ClusterError, topology.TopologyError) as exc:
+        return CheckResult(name, WARN, "the profile agentgateway is off; whether a node still "
+                           f"holds its request log could not be checked: {exc}")
+    if answer is not None and volume in (answer.get("known") or []):
+        if volume not in (answer.get("volumes") or []):
+            return CheckResult(name, SKIP, "the agentgateway profile is off")
+        where = f"its request log is still on the volume {volume} of node '{node}'"
+    else:
+        where = f"its request log can still be on the volume {volume} of node '{node}'"
+    return CheckResult(name, WARN, f"the profile agentgateway is off and {where}: nothing "
+                       "deletes old rows there, and an erasure does not reach them")
+
+
 def _request_log_result(ctx: Context) -> CheckResult:
     """What `check_model_usage` finds apart from the ledger."""
     name = "model_usage"
@@ -4924,6 +4951,9 @@ def _request_log_result(ctx: Context) -> CheckResult:
         if not (ctx.files_dir / model_usage.PSEUDONYM_KEY_FILE).is_file():
             return off
         volume = f"{status.compose_project(ctx.config_dir)}_{model_usage.VOLUME}"
+        left = _request_log_on_a_node(ctx, name, volume)
+        if left is not None:
+            return left
         if ctx.run(["docker", "volume", "inspect", volume], USAGE_TIMEOUT_SECONDS).returncode:
             return off
         return CheckResult(name, WARN, "the profile agentgateway is off and its request log "

@@ -271,7 +271,8 @@ def cmd_node_push(args: argparse.Namespace) -> int:
                 raise nodes.NodeError(
                     f"node '{name}': bundle-put failed (exit {result.returncode})"
                 )
-            nodes.record_state(config_dir, name, bundle_pushed_at=_now())
+            nodes.record_state(config_dir, name, bundle_pushed_at=_now(),
+                               agentgateway_files=nodes.agentgateway_digest(config_dir, name))
         # Once every bundle is in place, the controller's own gateway included: a new link
         # CA only works when both ends of a link have it.
         for name in names:
