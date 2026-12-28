@@ -203,6 +203,15 @@ ALLOWED_CALLBACKS = frozenset({
     "papaia_hooks.papaia_platform_halt",
     "papaia_hooks.papaia_class_guard",
 })
+# The render registers the memory hook; src/ai/litellm/config.yaml does not list it.
+# Stage 0 of `upgrade` checks the target's shipped file with the allowlist of the installed
+# release, so a callback that 1.15.0 does not know would stop the upgrade from it.
+MEMORY_CALLBACK = "papaia_hooks.papaia_person_memory"
+# The hooks that refuse a request; the memory hook runs before them (ADR 0052).
+_REFUSING_CALLBACKS = (
+    "papaia_hooks.papaia_platform_halt",
+    "papaia_hooks.papaia_class_guard",
+)
 # The routes a module key may call (LiteLLM's `allowed_routes` of the key, ADR 0031): the
 # model calls the class guard judges, with their unversioned twins, and the listing, which
 # sends nothing to a model. Every other route is refused for a module key. The text
@@ -449,12 +458,26 @@ def _alias_entries(model_list: list, env: dict[str, str]) -> tuple[list[dict], l
     return added, warnings
 
 
+def register_memory_hook(settings: dict) -> None:
+    """Register the memory hook in `litellm_settings`, before the hooks that refuse.
+
+    Its place is the same whichever layer named it: the lists of the layers are appended
+    to each other, which would otherwise put a hook an overlay names behind them."""
+    value = settings.get("callbacks", [])
+    names = value if isinstance(value, list) else [value]
+    names = [n for n in names if n != MEMORY_CALLBACK]
+    at = next((i for i, n in enumerate(names) if n in _REFUSING_CALLBACKS), len(names))
+    names.insert(at, MEMORY_CALLBACK)
+    settings["callbacks"] = names
+
+
 def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
     """The merged LiteLLM configuration with the no-content settings checked and the
-    aliases added; returns it and the warnings for the operator."""
+    memory hook and the aliases added; returns it and the warnings for the operator."""
     if not isinstance(config, dict):
         raise ModelGatewayError("model gateway: the configuration must be a mapping")
     _check_no_contents(config)
+    register_memory_hook(config["litellm_settings"])
     model_list = config.get("model_list")
     if model_list is None:
         model_list = []

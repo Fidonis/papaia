@@ -170,6 +170,7 @@ def gateway(stack, tmp_path_factory) -> Iterator[Gateway]:  # noqa: F811
     import yaml
 
     config = yaml.safe_load((LITELLM / "config.yaml").read_text(encoding="utf-8"))
+    model_gateway.register_memory_hook(config["litellm_settings"])  # as the render does
     config["general_settings"] = {"store_prompts_in_spend_logs": False}
     config["litellm_settings"]["num_retries"] = 0
     config["model_list"] = [model("local", "local"), model("cloud", "cloud"),

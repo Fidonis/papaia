@@ -1269,6 +1269,10 @@ litellm_settings:
     - "papaia_hooks.papaia_class_guard"    # see "Refusal above the route class"
 ```
 
+The render registers `papaia_person_memory` itself, before the two hooks that refuse; the
+shipped `ai/litellm/config.yaml` lists the other four. `upgrade` checks that file with the
+allowlist of the installed release, which refuses a callback it does not know.
+
 The render refuses any layer (fragment or overlay) that changes one of these settings or
 registers another callback (`callbacks`, `success_callback`, `failure_callback`,
 `service_callback`, ...), since a logging callback would ship request contents to a third
