@@ -198,6 +198,57 @@ def test_a_layer_that_keeps_nothing_beyond_the_process_is_accepted(repo_root, co
     render_core.render(config_dir, repo_root)
 
 
+# What every render registers, whatever the layers name under `callbacks`.
+REGISTERED = [
+    "prometheus",
+    "papaia_hooks.papaia_listing_filter",
+    "papaia_hooks.papaia_person_memory",
+    "papaia_hooks.papaia_platform_halt",
+    "papaia_hooks.papaia_class_guard",
+]
+
+
+@pytest.mark.parametrize("overlay", [
+    {"litellm_settings": {"callbacks": "prometheus"}},
+    {"litellm_settings": {"callbacks": ["papaia_hooks.papaia_person_memory", "prometheus"]}},
+    {"litellm_settings": None},
+])
+def test_the_render_registers_the_gateway_callbacks_in_their_order(
+    repo_root, config_dir, overlay
+):
+    _setup(repo_root, config_dir)
+    _overlay(config_dir, overlay)
+
+    render_core.render(config_dir, repo_root)
+
+    assert _rendered(config_dir)["litellm_settings"]["callbacks"] == REGISTERED
+
+
+def test_an_addon_fragment_does_not_change_the_registered_callbacks(
+    tmp_path, repo_root, config_dir
+):
+    _setup(repo_root, config_dir)
+    addon = tmp_path / "addons" / "modelserver"
+    fragment = addon / "integration" / "ai" / "litellm" / "config.yaml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text(
+        yaml.safe_dump({"litellm_settings": {"callbacks": "prometheus"}}), encoding="utf-8"
+    )
+    (addon / "papaia-app.yaml").write_text(
+        yaml.safe_dump({"name": "modelserver", "version": "1.0.0"}), encoding="utf-8"
+    )
+    (addon / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"modelserver": {"image": "stub"}}}), encoding="utf-8"
+    )
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    deployed["addons"] = [{"name": "modelserver", "path": str(addon), "active": True}]
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed), encoding="utf-8")
+
+    render_core.render(config_dir, repo_root)
+
+    assert _rendered(config_dir)["litellm_settings"]["callbacks"] == REGISTERED
+
+
 def test_the_halt_hook_is_an_allowed_callback():
     # A pre-call hook that refuses requests while the platform halt is active; it logs nothing.
     assert "papaia_hooks.papaia_platform_halt" in model_gateway.ALLOWED_CALLBACKS

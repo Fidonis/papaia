@@ -192,26 +192,21 @@ NO_CONTENT_SETTINGS: tuple[tuple[str, str, bool], ...] = (
     ("litellm_settings", "turn_off_message_logging", True),
     ("litellm_settings", "redact_user_api_key_info", True),
 )
-# prometheus counts, the listing filter hides routes, the halt hook refuses requests while
-# the platform halt is active (docs/halt.md), the class guard refuses a module request
-# above the class of its route (ADR 0031), the memory hook hands the person's token to
-# papaia-memory (ADR 0052); none of them passes on a request body.
-ALLOWED_CALLBACKS = frozenset({
+# The gateway's callbacks in the order they run: prometheus counts, the listing filter
+# hides routes, the memory hook hands the person's token to papaia-memory (ADR 0052), the
+# halt hook refuses requests while the platform halt is active (docs/halt.md), the class
+# guard refuses a module request above the class of its route (ADR 0031); none of them
+# passes on a request body. Every render registers these. src/ai/litellm/config.yaml does
+# not name the memory hook: stage 0 of `upgrade` checks that file with the allowlist of the
+# installed release, and 1.15.0 does not know the hook.
+GATEWAY_CALLBACKS = (
     "prometheus",
     "papaia_hooks.papaia_listing_filter",
     "papaia_hooks.papaia_person_memory",
     "papaia_hooks.papaia_platform_halt",
     "papaia_hooks.papaia_class_guard",
-})
-# The render registers the memory hook; src/ai/litellm/config.yaml does not list it.
-# Stage 0 of `upgrade` checks the target's shipped file with the allowlist of the installed
-# release, so a callback that 1.15.0 does not know would stop the upgrade from it.
-MEMORY_CALLBACK = "papaia_hooks.papaia_person_memory"
-# The hooks that refuse a request; the memory hook runs before them (ADR 0052).
-_REFUSING_CALLBACKS = (
-    "papaia_hooks.papaia_platform_halt",
-    "papaia_hooks.papaia_class_guard",
 )
+ALLOWED_CALLBACKS = frozenset(GATEWAY_CALLBACKS)
 # The routes a module key may call (LiteLLM's `allowed_routes` of the key, ADR 0031): the
 # model calls the class guard judges, with their unversioned twins, and the listing, which
 # sends nothing to a model. Every other route is refused for a module key. The text
@@ -458,26 +453,18 @@ def _alias_entries(model_list: list, env: dict[str, str]) -> tuple[list[dict], l
     return added, warnings
 
 
-def register_memory_hook(settings: dict) -> None:
-    """Register the memory hook in `litellm_settings`, before the hooks that refuse.
-
-    Its place is the same whichever layer named it: the lists of the layers are appended
-    to each other, which would otherwise put a hook an overlay names behind them."""
-    value = settings.get("callbacks", [])
-    names = value if isinstance(value, list) else [value]
-    names = [n for n in names if n != MEMORY_CALLBACK]
-    at = next((i for i, n in enumerate(names) if n in _REFUSING_CALLBACKS), len(names))
-    names.insert(at, MEMORY_CALLBACK)
-    settings["callbacks"] = names
+def register_callbacks(settings: dict) -> None:
+    """Register the gateway's callbacks in `litellm_settings`, in their order."""
+    settings["callbacks"] = list(GATEWAY_CALLBACKS)
 
 
 def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
     """The merged LiteLLM configuration with the no-content settings checked and the
-    memory hook and the aliases added; returns it and the warnings for the operator."""
+    callbacks and the aliases added; returns it and the warnings for the operator."""
     if not isinstance(config, dict):
         raise ModelGatewayError("model gateway: the configuration must be a mapping")
     _check_no_contents(config)
-    register_memory_hook(config["litellm_settings"])
+    register_callbacks(config["litellm_settings"])
     model_list = config.get("model_list")
     if model_list is None:
         model_list = []
