@@ -89,6 +89,37 @@ def _remove(path: Path) -> None:
         pass
 
 
+# What each job of papaia-replay (src/infra/replay/replay.py) deletes in, by the profile
+# that brings the backend; the profile and the catalogue service share their name.
+JOB_BACKENDS: dict[str, tuple[str, ...]] = {
+    "erase_subject": ("librechat", "litellm", model_usage.PROFILE),
+    "chat_sessions_reset": ("librechat",),
+    "key_revoke": ("litellm",),
+}
+
+
+def unreachable_backends(topo, profiles: set[str]) -> dict[str, list[str]]:
+    """Per job kind, the backends of this installation that papaia-replay cannot reach
+    however often the job is repeated: it runs away from the controller, which alone holds
+    the logins, or the backend runs on another node, to which it has no route. A kind that
+    is not named can run. Empty on one host. Decided from the topology alone, never from a
+    failure: a backend that is merely down is in reach."""
+    if not topo.distributed or "lifecycle" not in profiles:
+        return {}
+    node = topo.node_of("lifecycle")  # papaia-replay runs with papaia-lifecycle
+    lost = {
+        backend
+        for backends in JOB_BACKENDS.values()
+        for backend in backends
+        if backend in profiles and (node != topo.controller or topo.node_of(backend) != node)
+    }
+    return {
+        kind: [b for b in backends if b in lost]
+        for kind, backends in JOB_BACKENDS.items()
+        if lost.intersection(backends)
+    }
+
+
 def write_node_files(staging: Path, profiles: set[str]) -> None:
     """The login files of a node bundle whose papaia-replay runs away from the controller:
     one for every backend the installation has, none for a backend it does not have."""

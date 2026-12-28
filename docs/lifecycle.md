@@ -642,12 +642,13 @@ options `--replay-url`, `--modules-file` (`{"modules": {name: "https://host:port
 (`pki/core/papaia-lifecycle`, mounted read-only); papaia-replay is its own service on
 `papaia-replay-net`, which the two share alone ([replay.md](replay.md)). This version does
 not set `--modules-file`: a backlog in a module keeps that module's host closed until it
-is configured. The override does not open a failed replay: its backlog is still due, and
-the next comparison would replay it again.
+is configured. `startgate open --unverified` does not open a failed replay: its backlog is
+still due, and the next comparison would replay it again. For jobs that cannot run in this
+installation see [below](#jobs-that-cannot-run-in-this-installation).
 
 **Override.** `papaia-ctl startgate open --unverified --reason=TEXT --requested-by=SUB
 --confirmed-by=SUB` opens a gate held closed by `unverified` (an unreachable backup
-target) only; it is refused for every other state. Both accounts hold `papaia-admin`
+target) only; it is refused for every other state, and in a distributed installation. Both accounts hold `papaia-admin`
 and are enabled; the confirming one signed in within the last 300 s (a `LOGIN` user
 event, for example by signing in at the proxy admin host, see above). One person is enough only with the four-eyes rule off
 and never in the profile `kritis`. papaia-ctl writes `startgate.startgate_override`
@@ -671,7 +672,9 @@ relay (`--mail-relay`, `--alert-to`, `--alert-from`; today set with the federati
 otherwise they are `ALERT` lines in the service's log. `papaia-ctl doctor startgate`
 shows every state with its id (`CORE-STARTGATE-CHECK`, `-BEHIND`, `-UNVERIFIED`,
 `-REPLAY-FAILED`, `-OVERRIDE`, `-CREDENTIAL-REPLAY`, `-ROLE-REPLAY`,
-`-OVERRIDE-REVOKED-ACTOR`).
+`-OVERRIDE-REVOKED-ACTOR`, `-UNREPLAYED`, `-UNREPLAYED-UNREADABLE`). In a distributed
+installation where `papaia-lifecycle` runs on another node, `doctor` on the controller shows
+that node's result.
 
 **After the gate: `recover-snapshot`.** The gate replays the core's own journals; the
 add-ons' data and the realm-wide not-before are left to `papaia-ctl recover-snapshot`
@@ -685,9 +688,65 @@ snapshot is visible until `recover-snapshot` ran. The command does not raise the
 generation itself: a raise would make the gate compare and replay again on its next start.
 
 **Deviations.** papaia.audit/1 1.4.0 has no events `startgate_override`,
-`startgate_override_revoked_actor` and `startgate_override_acknowledged`; they are
-written as event `operation` with those operations. The realm-wide not-before is not used: the logout per account and the
+`startgate_override_revoked_actor`, `startgate_override_acknowledged` and
+`startgate_override_settled`; they are written as event `operation` with those
+operations. The realm-wide not-before is not used: the logout per account and the
 consent removal reach the same sessions with the service's narrow permission.
+
+### Jobs that cannot run in this installation
+
+In a distributed installation `papaia-replay` may have no way to the chat database or the
+model gateway ([replay.md](replay.md#distributed-installations)). The jobs for them fail at
+every comparison, so the gate stays closed however often they are repeated. After checking
+by hand, two administrators can open it without these jobs. Nothing is deleted by that, and
+no login moves to another node.
+
+```sh
+# on the controller: lists the open jobs, what to check and how, and a code; changes nothing
+papaia-ctl startgate open --unreplayed
+
+# opens the gate without exactly those jobs
+papaia-ctl startgate open --unreplayed --checked=CODE --reason=TEXT \
+  --requested-by=SUB --confirmed-by=SUB
+
+# records that the checks by hand were done
+papaia-ctl startgate acknowledge --unreplayed --reason=TEXT --by=SUB
+```
+
+The second command is refused:
+
+- where every backend is in reach, which is always so on one host;
+- while a job is open that can run in this installation, or while the replay in Keycloak has
+  failed: a failure that a repeat can solve is repeated;
+- when the open jobs are no longer those the code was made for;
+- unless the two persons are different, both hold `papaia-admin`, are enabled and signed in
+  within the last 300 s. The four-eyes setting does not change that. The sign-in shows that
+  the account is in use at that moment; that the person agrees rests on the two working
+  together, as for `startgate open --unverified`.
+
+Which jobs cannot run is decided from the placement alone, never from a failure.
+`papaia-lifecycle` then repeats the comparison once. Listed jobs that still fail are recorded
+as not replayed, in `startgate-unreplayed.json` in its volume, and the gate opens; if
+anything else fails, it stays closed and nothing is taken over. The request is used up in
+either case, and a restart drops it. A later backlog closes the gate again and needs a new
+confirmation. The two persons are watched like those of an override
+(`CORE-STARTGATE-OVERRIDE-REVOKED-ACTOR`, `startgate acknowledge`).
+
+`doctor startgate` warns (`CORE-STARTGATE-UNREPLAYED`) until `acknowledge --unreplayed`, by
+one person with `papaia-admin` signed in within the last 300 s. A record that cannot be read
+is reported as a failure, and nothing is taken over while it is like that.
+
+Audit: papaia-ctl writes `startgate.startgate_override` (with the number of jobs),
+`startgate.startgate_override_requested_by` and `…_confirmed_by` (the object is the person),
+`startgate.startgate_override_not_replayed` per job (`denied`, `not_replayed`) and
+`startgate.startgate_override_settled`. The service writes `lifecycle.startgate_override`
+with `{requested_by, confirmed_by, reason, single_person, not_replayed}`, one
+`lifecycle.startgate_replay` row per job (`denied`, `not_replayed`) and
+`lifecycle.startgate_override_settled`, and mails the operations address.
+
+The commands reach the node of `papaia-lifecycle` through its node shell, where the persons
+are checked. The image of `papaia-lifecycle` has to know the request: an older one refuses it
+and the gate stays closed.
 
 ## Name index and tombstones
 

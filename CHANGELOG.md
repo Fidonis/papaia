@@ -16,11 +16,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 - **Core start gate on distributed installations.** Where `papaia-replay` cannot reach or sign
   in to a backend the installation has (chat database or model gateway), its job answers as
-  failed and the start gate stays closed (`replay_failed`), which has no override. This is the
-  case on another node than the controller, and on the controller for a backend that runs
-  elsewhere. A backend the installation does not have is reported with nothing deleted. With
-  the profile `lifecycle`, see `docs/replay.md`, "Distributed installations", before a
-  restore. Single-host installations are not affected.
+  failed and the start gate stays closed (`replay_failed`). This is the case on another node
+  than the controller, and on the controller for a backend that runs elsewhere. A backend the
+  installation does not have is reported with nothing deleted. Where a job cannot run in the
+  installation at all, two administrators can open the gate without it after checking by hand
+  (`papaia-ctl startgate open --unreplayed`); `doctor startgate` warns until the checks are
+  acknowledged. With the profile `lifecycle`, see `docs/replay.md`, "Distributed
+  installations", before a restore. Single-host installations are not affected.
 
 ### Added
 

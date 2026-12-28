@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -851,6 +852,48 @@ def check_links(
     )
 
 
+def _startgate_of_node(
+    cluster: Cluster,
+    report: doctor.DoctorReport,
+    answers: dict[str, dict | None],
+    reasons: dict[str, str],
+    ask: Callable[[str], None],
+) -> None:
+    """Where papaia-lifecycle runs on another node than the controller, the controller's
+    `startgate` check has nothing to look at: the one of that node takes its place, with
+    the node named. A result of the controller's own (a restore that has not set the gate
+    back) stays."""
+    node = cluster.topology.node_of("lifecycle")
+    here = next((c for c in report.checks if c.name == "startgate"), None)
+    if (
+        here is None
+        or here.status != doctor.SKIP
+        or "lifecycle" not in cluster.active
+        or node == cluster.topology.controller
+    ):
+        return
+    if node not in answers:
+        ask(node)
+    answer = answers.get(node)
+    if answer is None:
+        found = doctor.CheckResult(
+            "startgate", doctor.FAIL,
+            f"node {node} is unreachable ({reasons.get(node)}): the start gate is not known",
+        )  # fmt: skip
+    else:
+        checks = (answer.get("doctor") or {}).get("checks") or []
+        theirs = next((c for c in checks if c.get("name") == "startgate"), None)
+        if theirs is None or theirs.get("status") not in (
+            doctor.PASS, doctor.WARN, doctor.FAIL,
+        ):  # fmt: skip
+            return
+        found = doctor.CheckResult(
+            "startgate", theirs["status"], f"node {node}: {theirs.get('summary')}",
+            theirs.get("details") or {},
+        )  # fmt: skip
+    report.checks[report.checks.index(here)] = found
+
+
 def run_doctor(
     cluster: Cluster, *, skip: list[str] | None = None, now: datetime | None = None
 ) -> doctor.DoctorReport:
@@ -868,15 +911,21 @@ def run_doctor(
     )
     answers: dict[str, dict | None] = {}
     reasons: dict[str, str] = {}
+
+    def ask(name: str) -> None:
+        asked = datetime.now(timezone.utc).timestamp()
+        answer, reason = _node_json(cluster, name, "doctor", timeout=300)
+        answered = datetime.now(timezone.utc).timestamp()
+        if answer is not None and isinstance(answer.get("time"), (int, float)):
+            answer["clock_offset"] = round(answer["time"] - (asked + answered) / 2, 3)
+        answers[name] = answer
+        reasons[name] = reason
+
     if not {"nodes", "links"} <= skipped:
         for name in cluster.topology.nodes:
-            asked = datetime.now(timezone.utc).timestamp()
-            answer, reason = _node_json(cluster, name, "doctor", timeout=300)
-            answered = datetime.now(timezone.utc).timestamp()
-            if answer is not None and isinstance(answer.get("time"), (int, float)):
-                answer["clock_offset"] = round(answer["time"] - (asked + answered) / 2, 3)
-            answers[name] = answer
-            reasons[name] = reason
+            ask(name)
+    if "startgate" not in skipped:
+        _startgate_of_node(cluster, report, answers, reasons, ask)
     for name, check in (("nodes", check_nodes), ("links", check_links)):
         if name in skipped:
             report.checks.append(doctor.CheckResult(name, doctor.SKIP, "skipped (--skip)"))

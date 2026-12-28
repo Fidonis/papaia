@@ -116,6 +116,7 @@ def test_the_allowlist_is_exactly_the_documented_verbs():
         "backup-stream",
         "restore-put",
         "startgate-state",
+        "startgate",
         "upgrade-step",
     }
 
@@ -266,6 +267,35 @@ def test_a_remote_keycloak_node_has_what_papaia_lifecycle_mounts(tmp_path: Path)
 
 def test_a_node_without_the_service_refuses_its_state(projected, gate_docker):
     assert run(_gate_ctx(projected, services=["librechat"]), "startgate-state get") == 2
+
+
+def test_a_start_gate_request_reaches_the_command_of_the_node_on_stdin(projected):
+    ctx = _gate_ctx(projected)
+    received = {}
+    ctx.run = lambda argv, **kwargs: received.update(argv=argv, **kwargs) or 0
+    request = b'{"action": "settle", "reason": "a; b $(c)", "by": "x"}'
+
+    assert run(ctx, "startgate", stdin=request) == 0
+    # Nothing a person typed is a word of the command.
+    assert received["argv"][-1] == "startgate-node"
+    assert received["input"] == request
+
+
+@pytest.mark.parametrize(
+    "command, services, stdin",
+    [
+        ("startgate open", ("keycloak", "lifecycle"), b'{"action": "list"}'),
+        ("startgate", ("librechat",), b'{"action": "list"}'),
+        ("startgate", ("keycloak", "lifecycle"), b"not json"),
+        ("startgate", ("keycloak", "lifecycle"), b'["list"]'),
+        ("startgate", ("keycloak", "lifecycle"), b'{"action": 1}'),
+        ("startgate", ("keycloak", "lifecycle"), b'{"action": "' + b"x" * 9000 + b'"}'),
+    ],
+)
+def test_nothing_else_is_taken_as_a_start_gate_request(projected, command, services, stdin):
+    ctx = _gate_ctx(projected, services=services)
+    assert run(ctx, command, stdin=stdin) == 2
+    assert ctx.run.calls == []
 
 
 def test_the_node_writes_the_state_as_one_host_does():

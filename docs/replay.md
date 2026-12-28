@@ -141,12 +141,14 @@ Where one of the two is lacking, a job for a backend the installation has answer
 and a backend the installation does not have is reported with nothing deleted.
 
 After a restored snapshot, and after a restore that leaves entries to apply again, the start
-gate then stays closed for every address (`CORE-STARTGATE-REPLAY-FAILED`). A failed replay
-has no override ([lifecycle](lifecycle.md#core-start-gate)), and this version has neither a
-route between the nodes nor a way to hand a node the logins. The jobs can succeed where
-`keycloak` (and with it `lifecycle` and `papaia-replay`), the chat and the model gateway run
-on the controller. Choose that placement when the installation is set up: it does not change
-for a running one ([distributed](distributed.md#limits)).
+gate then stays closed for every address (`CORE-STARTGATE-REPLAY-FAILED`). This version has
+neither a route between the nodes nor a way to hand a node the logins. After checking by
+hand, two administrators can open the gate without the jobs that cannot run
+([lifecycle](lifecycle.md#jobs-that-cannot-run-in-this-installation)); the deletions are then
+not made. The jobs can succeed where `keycloak` (and with it `lifecycle` and
+`papaia-replay`), the chat and the model gateway run on the controller. Choose that
+placement when the installation is set up: it does not change for a running one
+([distributed](distributed.md#limits)).
 
 ## Residual risk
 
