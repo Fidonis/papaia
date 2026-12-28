@@ -98,9 +98,13 @@ def _open_request(stack, **over) -> dict:
         "requested_by": ADMIN,
         "confirmed_by": SECOND_ADMIN,
         "kinds": ALL_KINDS,
-        "checked": lc.job_code(jobs) if jobs else "0" * 16,
+        "checked": _code(stack, jobs) if jobs else "0" * 16,
     }
     return {**request, **over}
+
+
+def _code(stack, jobs) -> str:
+    return lc.job_code(jobs, lc.read_unreplayed(stack.key_dir)["start"])
 
 
 def _record(stack, request) -> str:
@@ -314,7 +318,7 @@ def test_the_command_refuses_a_malformed_request(stack, monkeypatch, capsys, tex
     _running(stack, PERSON)
     code, _ = _run(stack, monkeypatch, capsys, text)
     assert code == 2
-    assert not (stack.key_dir / lc.GATE_UNREPLAYED_FILE).exists()
+    assert lc.read_unreplayed(stack.key_dir)["request"] is None
 
 
 def test_the_command_reports_a_refusal(stack, monkeypatch, capsys):
@@ -327,8 +331,8 @@ def test_the_command_reports_a_refusal(stack, monkeypatch, capsys):
     "content",
     [
         b"not json",
-        b'{"format":"papaia.startgate-unreplayed/2","request":null,"last":null,"records":[]}',
-        b'{"format":"papaia.startgate-unreplayed/1","request":null,"last":null,"records":[{}]}',
+        b'{"format":"papaia.startgate-unreplayed/2","start":null,"request":null,"last":null,"records":[]}',
+        b'{"format":"papaia.startgate-unreplayed/1","start":null,"request":null,"last":null,"records":[{}]}',
     ],
 )
 def test_an_unreadable_file_takes_nothing_over(stack, tmp_path, content):
@@ -439,8 +443,9 @@ NOW = 1_800_000_000
 class Realm:
     """The admin calls of the check of a person: enabled, papaia-admin, last sign-in."""
 
-    def __init__(self, ages=None) -> None:
+    def __init__(self, ages=None, plain=()) -> None:
         self.ages = ages or {ADMIN: 60, SECOND_ADMIN: 60}
+        self.plain = set(plain)  # accounts without papaia-admin
 
     def call(self, method: str, path: str, body=None):
         assert method == "GET", path
@@ -451,29 +456,35 @@ class Realm:
             return [{"time": (NOW - self.ages[uid]) * 1000, "type": "LOGIN", "userId": uid}]
         if len(parts) == 2:
             return {"id": parts[1], "enabled": True}
-        return [{"name": "papaia-admin"}]
+        return [] if parts[1] in self.plain else [{"name": "papaia-admin"}]
 
 
 class Service:
     """`lifecycle.py startgate-unreplayed` as `docker exec` reaches it."""
 
-    def __init__(self, jobs=None, code: int = 0, later: str | None = None) -> None:
+    def __init__(self, jobs=None, code: int = 0, later: str | None = None,
+                 taken=None, status: str = "replay_failed") -> None:
         self.jobs = [{"kind": "chat_sessions_reset", "sub": None, "key_id": None,
                       "service": "core-chat"},
                      {"kind": "erase_subject", "sub": PERSON, "key_id": None,
                       "service": "core-chat"}] if jobs is None else jobs  # fmt: skip
         self.code = code
         self.later = later  # the outcome `list` names once a request is recorded
+        self.taken = self.jobs if taken is None else taken  # recorded as not replayed
+        self.status = status
         self.args: list[list[str]] = []
 
     def __call__(self, args: list[str]) -> subprocess.CompletedProcess:
         self.args.append(args)
         if "--action=list" in args:
-            last = None
-            if self.later and any("--action=list" not in call for call in self.args):
-                last = {"correlation_id": "c", "outcome": self.later}
-            answer = {"status": "replay_failed", "failed": ["core-chat"], "jobs": self.jobs,
-                      "code": "a" * 16, "waiting": [], "last": last}  # fmt: skip
+            last, waiting = None, []
+            if any("--action=list" not in call for call in self.args):
+                if self.later:
+                    last = {"correlation_id": "c", "outcome": self.later}
+                if self.taken:
+                    waiting = [{"correlation_id": "c", "jobs": self.taken}]
+            answer = {"status": self.status, "failed": ["core-chat"], "jobs": self.jobs,
+                      "code": "a" * 16, "waiting": waiting, "last": last}  # fmt: skip
             return subprocess.CompletedProcess(args, 0, json.dumps(answer) + "\n", "")
         return subprocess.CompletedProcess(
             args, self.code, json.dumps({"correlation_id": "c"}) + "\n", ""
@@ -503,8 +514,8 @@ def test_the_rows_name_both_persons_and_what_was_not_done(tmp_path, capsys):
     code, rows = _open(tmp_path, Realm(), service)
 
     assert code == 0
-    assert "--action=open" in service.args[-1]
-    assert f"--requested-by={ADMIN}" in service.args[-1]
+    (request,) = [call for call in service.args if "--action=open" in call]
+    assert f"--requested-by={ADMIN}" in request
     by_operation: dict[str, list[dict]] = {}
     for row in rows:
         by_operation.setdefault(row["operation"], []).append(row)
@@ -842,3 +853,137 @@ def test_an_unreachable_node_is_not_a_passed_gate():
 def test_the_result_of_the_controller_stays(status, node):
     (check,) = _controller_report(status, node, _node_answer(doctor.PASS)).checks
     assert (check.status, check.summary) == (status, "from the controller")
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# long comparisons, restarts, jobs that run after all
+# ─────────────────────────────────────────────────────────────────────────
+
+
+class SlowReplay(PartReplay):
+    """papaia-replay whose failing jobs take longer than the time between comparisons."""
+
+    def __init__(self, stack) -> None:
+        super().__init__()
+        self.stack = stack
+        self.calls = 0
+
+    def run(self, kind: str, correlation: str, *, sub=None, key_id=None) -> dict:
+        self.calls += 1
+        self.stack.clock.now += 90
+        return super().run(kind, correlation, sub=sub, key_id=key_id)
+
+
+def test_a_long_comparison_leaves_its_result_in_view(stack, tmp_path, monkeypatch, capsys):
+    replay = SlowReplay(stack)
+    _behind(stack, tmp_path, replay)
+    calls = replay.calls
+    assert calls
+
+    stack.clock.now += 1
+    stack.service.step()
+
+    assert replay.calls == calls
+    code, answer = _run(stack, monkeypatch, capsys, {"action": "list"})
+    assert (code, answer["status"]) == (0, "replay_failed")
+    assert answer["jobs"] and answer["code"]
+
+    # A minute after it ended, the next one is due.
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    assert replay.calls > calls
+
+
+def test_a_request_during_a_comparison_says_so(stack, tmp_path):
+    _behind(stack, tmp_path)
+    request = _open_request(stack)
+    with stack.gate.store.locked():
+        state = stack.gate.store.load()
+        state["status"] = "behind"
+        stack.gate.store.save(state)
+
+    with pytest.raises(lc.OverrideDenied, match="a comparison is running"):
+        _record(stack, request)
+
+
+def test_the_code_holds_through_comparisons_and_not_past_a_start(stack, tmp_path, monkeypatch,
+                                                                 capsys):  # fmt: skip
+    gate = _behind(stack, tmp_path)
+    first = _run(stack, monkeypatch, capsys, {"action": "list"})[1]["code"]
+
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    assert _run(stack, monkeypatch, capsys, {"action": "list"})[1]["code"] == first
+
+    stale = _open_request(stack, checked=first)
+    gate.begin()
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+
+    assert _run(stack, monkeypatch, capsys, {"action": "list"})[1]["code"] != first
+    with pytest.raises(lc.OverrideDenied, match="restarted since"):
+        _record(stack, stale)
+
+
+@pytest.mark.parametrize("still_failing", [(), ("chat_sessions_reset",)])
+def test_only_the_jobs_that_fail_again_are_taken_over(stack, tmp_path, still_failing):
+    replay = PartReplay()
+    _behind(stack, tmp_path, replay)
+    request = _open_request(stack)
+    replay.failing = set(still_failing)
+
+    assert _apply(stack, request) == "applied"
+
+    assert not _closed(stack)
+    records = lc.read_unreplayed(stack.key_dir)["records"]
+    assert [j["kind"] for r in records for j in r["jobs"]] == list(still_failing)
+    last = _ops(stack.out, "startgate_override")[-1]
+    if still_failing:
+        assert last["result"] == "allowed"
+    else:
+        assert last["error_code"] == "not_needed"
+
+
+@pytest.mark.parametrize("taken", [[], [{"kind": "chat_sessions_reset", "sub": None,
+                                         "key_id": None, "service": "core-chat"}]])  # fmt: skip
+def test_the_rows_name_only_what_was_taken_over(tmp_path, capsys, taken):
+    code, rows = _open(tmp_path, Realm(), Service(taken=taken))
+
+    assert code == 0
+    skipped = [r["object_ref"]["id"] for r in rows
+               if r["operation"] == "startgate.startgate_override_not_replayed"]  # fmt: skip
+    assert skipped == [j["kind"] for j in taken]
+    (done,) = [r for r in rows if r["operation"] == "startgate.startgate_override"]
+    assert done["detail"]["count"] == len(taken)
+    assert ("none was taken over" in capsys.readouterr().out) is not bool(taken)
+
+
+@pytest.mark.parametrize("plain", [ADMIN, SECOND_ADMIN])
+def test_both_persons_need_papaia_admin(tmp_path, plain):
+    service = Service()
+    code, rows = _open(tmp_path, Realm(plain=[plain]), service)
+
+    assert code == 2
+    assert not any("--action=open" in call for call in service.args)
+    assert rows[-1]["result"] == "denied" and rows[-1]["object_ref"]["id"] == plain
+
+
+def test_settling_needs_papaia_admin(tmp_path):
+    service = Service()
+    path = tmp_path / "outbox" / "papaia-ctl.jsonl"
+    path.parent.mkdir()
+    with rs.AuditLog(path, rs.new_correlation_id(), writer=startgate.WRITER) as audit:
+        code = startgate_unreplayed.settle(
+            Realm(plain=[ADMIN]).call, service, audit, reason="checked", by=ADMIN, now=NOW
+        )
+
+    assert code == 2 and service.args == []
+
+
+def test_the_command_refuses_while_a_comparison_runs(tmp_path, capsys):
+    service = Service(jobs=[], status="behind")
+    code, _rows = _open(tmp_path, Realm(), service)
+
+    assert code == 2
+    assert "a comparison is running" in capsys.readouterr().err
+    assert not any("--action=open" in call for call in service.args)

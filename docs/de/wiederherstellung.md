@@ -349,6 +349,20 @@ Zwei Personen mit `papaia-admin` können ihn dann ohne diese Aufträge öffnen. 
 werden damit **nicht** ausgeführt; das Nötige erledigen Sie vorher von Hand. Auf einem
 Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht.
 
+**Welche Administratoren.** Solange das Nachspielen fehlschlägt, wendet jede Prüfung das
+Löschjournal der Konten erneut an und meldet alle Konten ab. Ein Konto, das seit dem
+zurückgespielten Stand deaktiviert wurde, neue Zugangsdaten erhalten oder eine Rolle oder
+Gruppe verloren hat, wird deshalb bei jeder Prüfung wieder geändert, auch das eines
+Administrators. Wählen Sie zwei Personen, auf die nichts davon zutrifft. `doctor startgate`
+nennt nur die Konten, die wegen geänderter Zugangsdaten oder wegen einer nicht benannten
+Rolle deaktiviert sind, nicht die schlicht deaktivierten und nicht die mit entzogener Gruppe.
+Die Anmeldung über den Verwaltungsweg zählt auch nach der Abmeldung. Ein Konto vor dem Öffnen
+wieder zu aktivieren hält nicht: Die nächste Prüfung deaktiviert es erneut. Aktivieren Sie die
+Konten erst, wenn der Zugang offen ist, bei geänderten Zugangsdaten mit neuem Kennwort (Befehle:
+[Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)). Trifft es alle
+Administratoren, geben Sie über das Konto `admin` des Realm `master` einem Konto ohne solchen
+Eintrag die Rolle `papaia-admin`.
+
 1. Auf dem Controller die offenen Aufträge ansehen. Der Befehl ändert nichts. Er nennt, was
    offen ist, was zu prüfen ist, die Befehle dafür und einen Code für genau diese Aufträge:
 
@@ -367,7 +381,9 @@ Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht.
      vorhanden sein; der Befehl nennt die Konten und das Skript für die Chat-Datenbank.
      Zeilen im Anfrageprotokoll von agentgateway laufen mit der Aufbewahrungsfrist aus.
 3. Beide Personen melden sich frisch über den Verwaltungsweg an (wie oben beschrieben).
-   Innerhalb von 5 Minuten danach, mit dem Code aus Schritt 1:
+   Die frische Anmeldung zeigt, dass das Konto gerade benutzt wird, nicht, dass die Person
+   zustimmt; dafür müssen beide tatsächlich zusammenwirken. Innerhalb von 5 Minuten danach,
+   mit dem Code aus Schritt 1:
 
    ```sh
    papaia-ctl startgate open --unreplayed --checked=<Code> --reason="<Grund>" \
@@ -375,8 +391,11 @@ Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht.
    ```
 
    Es sind immer zwei verschiedene Personen nötig, auch bei ausgeschaltetem
-   Vier-Augen-Prinzip. Scheitert bei dieser Prüfung etwas anderes oder sind inzwischen andere
-   Aufträge offen, bleibt der Zugang geschlossen, und nichts wird übernommen.
+   Vier-Augen-Prinzip. Scheitert bei dieser Prüfung etwas anderes im Kern, sind inzwischen
+   andere Aufträge offen oder läuft gerade eine Prüfung, bleibt der Zugang geschlossen, und
+   nichts wird übernommen. Scheitert das Nachspielen eines Moduls, bleibt nur dessen Adresse
+   geschlossen; die Aufträge werden trotzdem übernommen. Der Code gilt bis zum nächsten Start
+   von `papaia-lifecycle`: Nach einem Neustart oder Zurücksetzen mit Schritt 1 beginnen.
 4. `papaia-ctl doctor startgate` warnt mit `CORE-STARTGATE-UNREPLAYED`, bis eine Person mit
    `papaia-admin` nach frischer Anmeldung bestätigt, dass die Prüfungen erledigt sind:
 

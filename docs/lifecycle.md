@@ -612,9 +612,11 @@ clients (`flow-engine`, `assist-gate`) are removed, and `global_since` is set to
 papaia-replay deletes in chat and model gateway (`chat_sessions_reset`, `erase_subject`
 for entries of `core-chat` and `model-gateway`, `key_revoke`); every module whose seq is
 higher gets `POST /internal/lifecycle` `erasure-replay` (its answer must report the
-seq) and then `post-restore`. Each finished step is kept; a failure repeats only what is
-left. The generation rises to max(own, epoch) + 1; the own state is saved before
-`epoch`. Accounts disabled by the replay leave the lists of `doctor startgate` once the
+seq) and then `post-restore`. While a part of the core has failed, the gate stays behind the
+journal, so every comparison applies all of it again: the entries in Keycloak, the logout of
+every account and the jobs. Once the core is done, only the modules that failed are
+repeated. The next comparison starts 60 s after the one before it ended. The generation
+rises to max(own, epoch) + 1; the own state is saved before `epoch`. Accounts disabled by the replay leave the lists of `doctor startgate` once the
 administration activates them.
 
 **After a restore into an empty volume** (`restore --restart-clean`, `rollback`, a lost host)
@@ -716,9 +718,11 @@ papaia-ctl startgate acknowledge --unreplayed --reason=TEXT --by=SUB
 The second command is refused:
 
 - where every backend is in reach, which is always so on one host;
-- while a job is open that can run in this installation, or while the replay in Keycloak has
-  failed: a failure that a repeat can solve is repeated;
-- when the open jobs are no longer those the code was made for;
+- while a comparison is running, while a job is open that can run in this installation, or
+  while the replay in Keycloak has failed: a failure that a repeat can solve is repeated;
+- when the open jobs are no longer those the code was made for, or `papaia-lifecycle` was
+  restarted since: the code holds for one start of the service, so a code from before a
+  restart, a restore or a rolled-back snapshot is not taken;
 - unless the two persons are different, both hold `papaia-admin`, are enabled and signed in
   within the last 300 s. The four-eyes setting does not change that. The sign-in shows that
   the account is in use at that moment; that the person agrees rests on the two working
@@ -726,13 +730,29 @@ The second command is refused:
 
 Which jobs cannot run is decided from the placement alone, never from a failure.
 `papaia-lifecycle` then repeats the comparison once. Listed jobs that still fail are recorded
-as not replayed, in `startgate-unreplayed.json` in its volume, and the gate opens; if
-anything else fails, it stays closed and nothing is taken over. The request is used up in
-either case; a restart drops it, and so does a service that could not take it up within
+as not replayed, in `startgate-unreplayed.json` in its volume, and the gate opens; when all
+of them succeed, it opens and nothing is taken over. If anything else of the core fails, it
+stays closed and nothing is taken over. A module that fails keeps only its own address
+closed, as always, and the jobs are still taken over. The request is used up in either
+case; a restart drops it, and so does a service that could not take it up within
 300 s. A comparison that takes long is waited for, so that the audit trail says what became
 of the request. A later backlog closes the gate again and needs a new confirmation. The two
 persons are watched like those of an override (`CORE-STARTGATE-OVERRIDE-REVOKED-ACTOR`,
 `startgate acknowledge`).
+
+**Which administrators.** While the gate is `replay_failed`, every comparison applies the
+journal `identity` again and logs every account out. An account that was deactivated, got a
+new credential or lost a role or group since the restored state is therefore changed again
+at every comparison, an administrator's account too. Choose two administrators without such
+an entry. `doctor startgate` names the accounts deactivated for a changed credential or an
+unnamed role, not those deactivated by an `account_disable` entry and not those that lost a
+group. A sign-in at the proxy admin host still counts after the logout. Enabling an account
+while the gate is closed does not last: the next comparison deactivates it again. Enable the
+accounts once the gate is open, with new credentials where theirs were changed
+(German guide, commands:
+[Konten nach dem Rückweg freigeben](de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben)).
+If no administrator is without such an entry, give `papaia-admin` to an account that has
+none, in Keycloak with the administrator of the realm `master`.
 
 `doctor startgate` warns (`CORE-STARTGATE-UNREPLAYED`) until `acknowledge --unreplayed`, by
 one person with `papaia-admin` signed in within the last 300 s. A record that cannot be read

@@ -324,9 +324,10 @@ def keycloak_node(tmp_path: Path, monkeypatch):
 
     def service(args):
         sent.append(args)
-        answer = {"status": "replay_failed", "jobs": [
-            {"kind": "chat_sessions_reset", "sub": None, "key_id": None,
-             "service": "core-chat"}], "code": "a" * 16, "last": None}  # fmt: skip
+        job = {"kind": "chat_sessions_reset", "sub": None, "key_id": None,
+               "service": "core-chat"}  # fmt: skip
+        answer = {"status": "replay_failed", "jobs": [job], "code": "a" * 16, "last": None,
+                  "correlation_id": "c", "waiting": [{"correlation_id": "c", "jobs": [job]}]}
         return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
 
     monkeypatch.setattr(kcs, "_wait_for_keycloak", lambda *a, **k: None)
@@ -348,7 +349,7 @@ def test_the_node_of_keycloak_takes_the_start_gate_requests(keycloak_node, capsy
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["project"]
     assert ask(action="open", reason="checked", requested_by=ADMIN, confirmed_by=SECOND_ADMIN,
                checked="a" * 16, kinds=["chat_sessions_reset"]) == 0  # fmt: skip
-    assert "--action=open" in sent[-1]
+    assert any("--action=open" in call for call in sent)
     assert ask(action="settle", reason="done", by=ADMIN) == 0
     assert "--action=settle" in sent[-1]
     assert ask(action="open", reason="x", requested_by=ADMIN, confirmed_by=SECOND_ADMIN,

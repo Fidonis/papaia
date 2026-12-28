@@ -284,11 +284,18 @@ def open_unreplayed(
         return 2
     found = listing(run)
     jobs = found["jobs"]
+    if found["status"] in ("checking", "behind"):
+        _row(audit, "user", requested_by, operation, "denied", "not_applicable")
+        print("Refused: a comparison is running. Try again once it has ended "
+              "('papaia-ctl doctor startgate'). The gate stays closed.",
+              file=sys.stderr)  # fmt: skip
+        return 2
     if not jobs or found.get("code") != checked or any(j["kind"] not in kinds for j in jobs):
         _row(audit, "user", requested_by, operation, "denied", "not_applicable")
-        print("Refused: the open jobs are not the ones that were checked, or one of them can "
-              "run here. Run 'papaia-ctl startgate open --unreplayed' again. The gate stays "
-              "closed.", file=sys.stderr)  # fmt: skip
+        print("Refused: the open jobs are not the ones that were checked, one of them can "
+              "run here, or papaia-lifecycle was restarted since. Run 'papaia-ctl startgate "
+              "open --unreplayed' again. The gate stays closed.",
+              file=sys.stderr)  # fmt: skip
         return 2
     refused = _check_persons(call, audit, [requested_by, confirmed_by], operation, now)
     if refused:
@@ -314,13 +321,30 @@ def open_unreplayed(
               f"{answer.get('correlation_id')}). Look with 'papaia-ctl doctor startgate'.",
               file=sys.stderr)  # fmt: skip
         return 1
-    for job in jobs:
+    skipped = _taken_over(run, answer.get("correlation_id"), jobs)
+    for job in skipped:
         _row(audit, "replay_job", _job_name(job), "startgate_override_not_replayed",
              "denied", "not_replayed")  # fmt: skip
-    _row(audit, "startgate", "startgate.json", operation, detail={"count": len(jobs)})
-    print(f"Opened without {len(jobs)} job(s). 'papaia-ctl doctor startgate' warns until "
+    _row(audit, "startgate", "startgate.json", operation, detail={"count": len(skipped)})
+    if not skipped:
+        print("The gate is open. Every job ran at this comparison, so none was taken over.")
+        return 0
+    print(f"Opened without {len(skipped)} job(s). 'papaia-ctl doctor startgate' warns until "
           "'papaia-ctl startgate acknowledge --unreplayed --reason=TEXT --by=SUB'.")
     return 0
+
+
+def _taken_over(run, cid: object, confirmed: list[dict]) -> list[dict]:
+    """The jobs the service recorded as not replayed for the request `cid`: the confirmed
+    ones without those that ran at its comparison. When the service cannot be asked, the
+    confirmed ones."""
+    try:
+        waiting = listing(run).get("waiting")
+        found = [r["jobs"] for r in waiting if r.get("correlation_id") == cid]
+    except (startgate.StartgateError, OSError, subprocess.SubprocessError, KeyError,
+            TypeError, AttributeError):  # fmt: skip
+        return confirmed
+    return found[0] if found else []
 
 
 def settle(call, run, audit, *, reason: str, by: str, now: int | None = None) -> int:
@@ -512,13 +536,18 @@ def main(
         failed = ", ".join(found.get("failed") or []) or "nothing"
         print(f"Nothing to take over: the gate is '{status}' (failed: {failed}). Only failed "
               "jobs of chat or model gateway can be taken over, once everything else of the "
-              "core is done; a comparison that is running ends within a minute.")
+              "core is done. While a comparison is running, wait until it has ended and look "
+              "again.")
         return 2
     runnable = sorted({job["kind"] for job in jobs if job["kind"] not in reach})
     if runnable:
         print(f"Nothing to take over: {', '.join(runnable)} can run in this installation. Fix "
               "its cause first ('papaia-ctl doctor'); the job is repeated every minute.")
         return 2
+    if not found.get("code"):
+        print("ERROR: papaia-lifecycle has no code for these jobs; restart it and look "
+              "again.", file=sys.stderr)  # fmt: skip
+        return 1
     revoked, erasures = _journals(config_dir, repo_root)
     print("The core start gate stays closed. These jobs of papaia-replay cannot run in this "
           "installation:")

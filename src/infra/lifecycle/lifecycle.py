@@ -84,6 +84,7 @@ import json
 import math
 import os
 import re
+import secrets
 import signal
 import smtplib
 import ssl
@@ -2848,6 +2849,7 @@ MAX_UNREPLAYED_SETTLED = 20
 # persons showed with their sign-in is that old by then.
 MAX_UNREPLAYED_WAIT_SECONDS = 300
 _JOB_CODE_RE = re.compile(r"\A[0-9a-f]{16}\Z")
+_START_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 GATE_LEASE_SECONDS = 90
 GATE_RENEW_SECONDS = 30
 GATE_CHECK_SECONDS = 60
@@ -3513,7 +3515,7 @@ class StartGate:
         """At every start, before anything else: `closed`. A request about jobs that cannot
         run that was recorded before this start is not taken."""
         self._lease(None)
-        self._drop_unreplayed_request()
+        self._begin_unreplayed()
         try:
             with self.store.locked():
                 st = self.store.load()
@@ -3570,7 +3572,14 @@ class StartGate:
 
     # comparison -------------------------------------------------------
     def check(self) -> None:
-        self._next_check = self.clock() + GATE_CHECK_SECONDS
+        """One comparison. The next one is due GATE_CHECK_SECONDS after this one ends, so
+        that a long one leaves what it found in view for that time."""
+        try:
+            self._check_once()
+        finally:
+            self._next_check = self.clock() + GATE_CHECK_SECONDS
+
+    def _check_once(self) -> None:
         now = int(self.clock())
         try:
             with self.store.locked():
@@ -4058,23 +4067,27 @@ class StartGate:
         )
         self._lease(st)
 
-    def _drop_unreplayed_request(self) -> None:
-        key_dir = self.store.key_dir
-        if not os.path.lexists(key_dir / GATE_UNREPLAYED_FILE):
-            return
+    def _begin_unreplayed(self) -> None:
+        """A new value for the code of the open jobs at every start, which a rolled-back
+        snapshot and a restore of Keycloak's database go through, so that no code outlives
+        one; a request recorded before the start is dropped. A file that cannot be read
+        stays as it is."""
         try:
             with self.store.locked():
-                doc = read_unreplayed(key_dir)
+                doc = read_unreplayed(self.store.key_dir)
                 request = doc["request"]
-                if request is None:
-                    return
-                doc["request"] = None
-                doc["last"] = {"correlation_id": request["correlation_id"], "outcome": "refused"}
-                _write_unreplayed(key_dir, doc)
+                if request is not None:
+                    doc["request"] = None
+                    doc["last"] = {
+                        "correlation_id": request["correlation_id"], "outcome": "refused",
+                    }  # fmt: skip
+                doc["start"] = secrets.token_hex(16)
+                _write_unreplayed(self.store.key_dir, doc)
         except (LifecycleError, OSError) as exc:
             _log(f"start gate: {exc}; nothing is taken over")
             return
-        _log("start gate: a request recorded before this start is dropped")
+        if request is not None:
+            _log("start gate: a request recorded before this start is dropped")
 
     def _take_unreplayed(self) -> None:
         """Apply a recorded request of `request_unreplayed`, once: one comparison runs with
@@ -4111,7 +4124,8 @@ class StartGate:
         jobs = _open_jobs(st)
         if (
             jobs is None
-            or job_code(jobs) != request["checked"]
+            or doc["start"] is None
+            or job_code(jobs, doc["start"]) != request["checked"]
             or any(job["kind"] not in request["kinds"] for job in jobs)
         ):
             self._audit(
@@ -4126,12 +4140,19 @@ class StartGate:
             self._accepted = None
         with self.store.locked():
             records = read_unreplayed(key_dir)["records"]
-        applied = any(record["correlation_id"] == cid for record in records)
-        with self.store.locked():
-            applied = applied and self.store.load()["status"] in ("open", "replay_failed")
+            st = self.store.load()
+        # Open for the core: with the listed jobs taken over, or because every one of them
+        # ran at this comparison. A module that failed keeps its own host closed only.
+        applied = st["status"] == "open" or (
+            st["status"] == "replay_failed" and not set(st["failed"]) & set(CORE_SOURCES)
+        )
         if not applied:
             self._audit(
                 "startgate_override", "write", "operation", cid, ref, "denied", "still_closed",
+            )  # fmt: skip
+        elif not any(record["correlation_id"] == cid for record in records):
+            self._audit(
+                "startgate_override", "write", "operation", cid, ref, "denied", "not_needed",
             )  # fmt: skip
         self._outcome(cid, "applied" if applied else "still_closed")
 
@@ -4277,10 +4298,13 @@ _UNREPLAYED_REQUEST_KEYS = {
 _UNREPLAYED_OUTCOMES = ("running", "applied", "refused", "still_closed")
 
 
-def job_code(jobs: list[dict]) -> str:
-    """A short name of exactly these open jobs: what two persons confirm, so that a job
-    that joined after they looked is not taken over with the others."""
-    return hashlib.sha256(canonical(sorted(jobs, key=canonical))).hexdigest()[:16]
+def job_code(jobs: list[dict], start: str) -> str:
+    """A short name of exactly these open jobs since this start of the service: what two
+    persons confirm, so that a job that joined after they looked is not taken over with the
+    others, and no code from before a restart or a restore is taken. The comparisons in
+    between leave it as it is."""
+    named = {"start": start, "jobs": sorted(jobs, key=canonical)}
+    return hashlib.sha256(canonical(named)).hexdigest()[:16]
 
 
 def _open_jobs(st: dict) -> list[dict] | None:
@@ -4367,9 +4391,10 @@ def _check_unreplayed_record(record: object) -> None:
 def _check_unreplayed(doc: object) -> dict:
     if (
         not isinstance(doc, dict)
-        or set(doc) != {"format", "request", "last", "records"}
+        or set(doc) != {"format", "start", "request", "last", "records"}
         or doc["format"] != GATE_UNREPLAYED_FORMAT
         or not isinstance(doc["records"], list)
+        or not (doc["start"] is None or _matches(doc["start"], _START_RE))
     ):
         raise LifecycleError("startgate unreplayed: unknown format or fields")
     if doc["request"] is not None:
@@ -4392,7 +4417,10 @@ def read_unreplayed(key_dir: Path) -> dict:
     cannot be read or is not what this service writes: nothing is then taken over."""
     path = Path(key_dir) / GATE_UNREPLAYED_FILE
     if not os.path.lexists(path):
-        return {"format": GATE_UNREPLAYED_FORMAT, "request": None, "last": None, "records": []}
+        return {
+            "format": GATE_UNREPLAYED_FORMAT, "start": None, "request": None, "last": None,
+            "records": [],
+        }  # fmt: skip
     raw = _read_private(path, MAX_UNREPLAYED_BYTES + 1)
     if len(raw) > MAX_UNREPLAYED_BYTES:
         raise LifecycleError("startgate unreplayed: the file is too large")
@@ -4430,6 +4458,8 @@ def request_unreplayed(store: GateStore, request: object, now: int | None = None
             if len(persons) != 2:
                 raise OverrideDenied("two different persons with papaia-admin are needed")
             jobs = _open_jobs(st)
+            if st["status"] in ("checking", "behind"):
+                raise OverrideDenied("a comparison is running; try again once it has ended")
             if jobs is None:
                 raise OverrideDenied(
                     f"the gate is {st['status']}: only jobs of chat or model gateway that "
@@ -4437,8 +4467,11 @@ def request_unreplayed(store: GateStore, request: object, now: int | None = None
                 )
             if any(job["kind"] not in request["kinds"] for job in jobs):
                 raise OverrideDenied("a job is open that can run in this installation")
-            if job_code(jobs) != request["checked"]:
-                raise OverrideDenied("the open jobs are not the ones that were checked")
+            if doc["start"] is None or job_code(jobs, doc["start"]) != request["checked"]:
+                raise OverrideDenied(
+                    "the open jobs are not the ones that were checked, or the service was "
+                    "restarted since"
+                )
         else:
             persons = {request["by"]}
             if not any(record["settled"] is None for record in doc["records"]):
@@ -5012,7 +5045,7 @@ def _startgate_unreplayed(args) -> int:
             jobs = _open_jobs(st)
             print(json.dumps({
                 "status": st["status"], "failed": st["failed"], "jobs": jobs or [],
-                "code": job_code(jobs) if jobs else None,
+                "code": job_code(jobs, doc["start"]) if jobs and doc["start"] else None,
                 "waiting": [r for r in records if r["settled"] is None], "last": last,
             }, sort_keys=True))  # fmt: skip
             return 0
