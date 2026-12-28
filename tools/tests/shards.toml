@@ -140,9 +140,8 @@ files = [
   "test_restore_addon_folders.py",
   "test_cluster_inactive_profiles.py",
   "test_model_keys_distributed.py",
-  # Not beside test_agentgateway.py in the setup shard, which is near its limit; this shard
-  # has the longest one.
-  "test_agentgateway_standalone.py",
+  # test_agentgateway_standalone.py is left to the catch-all shard: with it this one passed
+  # its 30 minutes, and the setup shard is near its own.
   "test_agentgateway_distributed.py",
 ]
 
