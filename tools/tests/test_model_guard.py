@@ -417,6 +417,19 @@ def test_an_entry_named_twice_counts_as_public(gw):
     assert (status, document["error"]["code"]) == (403, "route_refused")
 
 
+@pytest.mark.parametrize("header", agentgateway_access.PROXY_HEADERS)
+@pytest.mark.parametrize("value", ["203.0.113.9", "\xff", ""])
+def test_a_proxy_header_counts_as_public_whatever_its_value(gw, header, value):
+    """The gateway does not see a value that is not UTF-8 and marks such a request as one
+    from inside."""
+    status, _, document = gw.ask(key=CHAT, headers={header: value})
+
+    assert (status, document["error"]["code"]) == (403, "route_refused")
+    # The control: the same request without it, and a judged key with it.
+    assert gw.ask(key=CHAT)[0] == 200
+    assert gw.ask(headers={header: value})[0] == 200
+
+
 def test_a_judged_key_passes_on_the_public_listener(gw):
     gw.passes(entry="public")
 
@@ -425,6 +438,7 @@ def test_the_gateway_names_the_entry_as_the_guard_reads_it(gw):
     assert gw.module.ENTRY_HEADER == agentgateway_access.ENTRY_HEADER
     assert gw.module.INTERNAL_ENTRY == agentgateway_access.INTERNAL
     assert agentgateway_access.PUBLIC != gw.module.INTERNAL_ENTRY
+    assert gw.module.PROXY_HEADERS == agentgateway_access.PROXY_HEADERS
 
 
 # ── the classes ────────────────────────────────────────────────────────────

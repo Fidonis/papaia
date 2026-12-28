@@ -12,18 +12,21 @@ the same port.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
 import subprocess
 import time
+import urllib.parse
 from pathlib import Path
 
 import live_names
 import pytest
 import yaml
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from install_helpers import Installation, run_cli
-from test_agentgateway_access import KEY_SET
 from test_gateway_default import FLAGS, MODELS, _addon_holding, _serve_models
 
 from lib import agentgateway, agentgateway_access, common, doctor, model_file, model_gateway
@@ -46,13 +49,24 @@ SERVICES = ("agentgateway", "agentgateway-db", "agentgateway-db-maintenance", "m
 PY = ("python:3.12.16-alpine3.24"
       "@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89")
 
+# The model engine, and the token endpoint of the realm: `/_token` sets what it answers. A
+# GET answers with every request target a model call arrived with.
 _UPSTREAM = r'''
 import http.server, json
+TOKEN, SEEN = {}, []
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def do_GET(self):
+        self.send(SEEN)
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path.endswith("/embeddings"):
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/_token":
+            TOKEN.update(json.loads(raw))
+            return self.send({})
+        if self.path == "/token":
+            return self.send(TOKEN)
+        SEEN.append(self.path)
+        if self.path.split("?")[0].endswith("/embeddings"):
             answer = {"object": "list", "model": "stand-in", "usage": {
                 "prompt_tokens": 1, "total_tokens": 1},
                 "data": [{"object": "embedding", "index": 0, "embedding": [0.0, 1.0]}]}
@@ -61,6 +75,8 @@ class H(http.server.BaseHTTPRequestHandler):
                       "choices": [{"index": 0, "finish_reason": "stop", "message": {
                           "role": "assistant", "content": "yes"}}],
                       "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+        self.send(answer)
+    def send(self, answer):
         raw = json.dumps(answer).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -87,7 +103,8 @@ try:
 except urllib.error.HTTPError as err:
     answer = err
 print(json.dumps({"status": answer.status, "body": answer.read().decode(errors="replace"),
-                  "headers": {k.lower(): v for k, v in answer.headers.items()}}))
+                  "headers": {k.lower(): v for k, v in answer.headers.items()},
+                  "cookies": answer.headers.get_all("set-cookie") or []}))
 '''
 
 
@@ -100,10 +117,33 @@ def _docker(*args: str, stdin: str | None = None, check: bool = True) -> str:
     return done.stdout
 
 
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+class Realm:
+    """The signing key of a realm, and the ID tokens it makes."""
+
+    def __init__(self):
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        numbers = self.key.public_key().public_numbers()
+        self.jwks = {"keys": [{
+            "kty": "RSA", "kid": "test", "use": "sig", "alg": "RS256",
+            "n": _b64(numbers.n.to_bytes(256, "big")),
+            "e": _b64(numbers.e.to_bytes(3, "big"))}]}
+
+    def token(self, claims: dict) -> str:
+        head = {"alg": "RS256", "typ": "JWT", "kid": "test"}
+        signed = ".".join(_b64(json.dumps(part).encode()) for part in (head, claims))
+        signature = self.key.sign(signed.encode(), padding.PKCS1v15(), hashes.SHA256())
+        return f"{signed}.{_b64(signature)}"
+
+
 class Stack:
-    def __init__(self, inst: Installation, folder: Path):
+    def __init__(self, inst: Installation, folder: Path, realm: Realm):
         self.inst = inst
         self.folder = folder
+        self.realm = realm
         (folder / "upstream.py").write_text(_UPSTREAM, encoding="utf-8")
         override = {
             "services": {
@@ -214,13 +254,17 @@ def stack(tmp_path_factory) -> Stack:
     own.parent.mkdir(parents=True, exist_ok=True)
     own.write_text("keys:\n  - name: tool\n    models: [team-embedding]\n    class: public\n",
                    encoding="utf-8")
-    # The signing keys of a realm, so that the UI is on: no Keycloak is asked here.
-    agentgateway_access.write_keys(inst.config, KEY_SET)
+    # The signing keys of a realm, so that the UI is on, and the stand-in as its token
+    # endpoint: no Keycloak is asked here.
+    realm = Realm()
+    agentgateway_access.write_keys(inst.config, realm.jwks)
+    common.write_env_file(inst.config / ".env",
+                          {"OIDC_TOKEN_URL": "http://localai:8080/token"})
     run_cli(inst.repo, inst.config, "render")
     # An add-on that holds the master key, registered after the render: it has settings only.
     _addon_holding(inst, "store", model_gateway.master_key(inst.config))
     agentgateway.render(inst.config, inst.repo)
-    running = Stack(inst, folder)
+    running = Stack(inst, folder, realm)
     # Outside the `try`: `down -v` must not run for names that are not this run's own.
     running.check_isolated()
     try:
@@ -333,6 +377,62 @@ def test_the_ui_stays_behind_the_sign_in_on_the_public_port(stack):
             said = stack.outside(path, key)
             assert said["status"] == 302, (path, said["status"])
             assert said["headers"]["location"].startswith("/ui/login"), said["headers"]
+
+
+def test_the_sign_in_of_the_ui_completes(stack):
+    """The callback brings `code` and `state` in its query, and the listener takes model
+    calls too: the query has to reach the sign-in."""
+    begun = stack.outside("/api/auth/login", None)
+    assert begun["status"] == 302, begun
+    asked = dict(urllib.parse.parse_qsl(
+        urllib.parse.urlsplit(begun["headers"]["location"]).query))
+    env = common.parse_env_file(stack.inst.config / ".env")
+    now = int(time.time())
+    claims = {"iss": env["OIDC_ISSUER"], "aud": "agentgateway", "azp": "agentgateway",
+              "sub": "someone", "nonce": asked["nonce"], "iat": now, "exp": now + 300,
+              "roles": ["agentgateway-admin"]}
+    stack.request("http://localai:8080/_token", None, json.dumps(
+        {"access_token": "unused", "token_type": "Bearer", "expires_in": 300,
+         "id_token": stack.realm.token(claims)}), {"Content-Type": "application/json"})
+    cookie = "; ".join(c.split(";")[0] for c in begun["cookies"])
+
+    back = stack.outside(
+        "/api/auth/callback?" + urllib.parse.urlencode({"code": "c", "state": asked["state"]}),
+        None, Cookie=cookie)
+
+    assert back["status"] == 302, back
+    assert not back["headers"]["location"].startswith("/ui/login"), back["headers"]
+    session = "; ".join(c.split(";")[0] for c in back["cookies"] if "Max-Age=0" not in c)
+    said = stack.outside("/api/me?detail=1", None, Cookie=session)
+    assert said["status"] == 200, said
+
+
+def test_a_query_of_a_model_call_reaches_no_provider(stack):
+    tool = (stack.inst.config / agentgateway.OWN_KEYS_DIR / "tool").read_text("utf-8").strip()
+
+    for path in ("/v1/embeddings?api-version=1", "/embeddings?api-version=1"):
+        said = stack.outside(path, tool, _embed())
+        assert said["status"] == 200, (path, said)
+    status, text = stack.ask("litellm", "/embeddings?api-version=1", tool, _embed())
+    assert status == 200, text
+
+    seen = json.loads(stack.request("http://localai:8080/", None, None, {})["body"])
+    assert seen and not [target for target in seen if "?" in target], seen
+
+
+def test_a_proxy_header_counts_as_outside_whatever_its_value(stack):
+    """The gateway's own expression does not see a value that is not UTF-8."""
+    master = model_gateway.master_key(stack.inst.config)
+    taken = []
+    for name in agentgateway_access.PROXY_HEADERS:
+        for value in ("203.0.113.9", "\xff", ""):
+            said = stack.request("http://litellm:4000/v1/embeddings", master, _embed(),
+                                 {"Content-Type": "application/json", name: value})
+            if said["status"] != 403 or "route_refused" not in said["body"]:
+                taken.append((name, value, said["status"]))
+    assert not taken
+    # The control: the same request without any of them.
+    assert stack.ask("litellm", "/v1/embeddings", master, _embed())[0] == 200
 
 
 def test_the_shared_key_is_refused_once_no_addon_holds_it(stack):

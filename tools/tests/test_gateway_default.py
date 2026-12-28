@@ -261,8 +261,14 @@ def test_the_public_address_takes_model_calls_only_where_agentgateway_serves(tmp
     for part in ('"^(model-gateway|litellm|agentgateway)(:4000)?$"', '"x-forwarded-for"',
                  '? "internal" : "public"'):
         assert part in inside["x-papaia-entry"], part
-    assert public[":path"] == inside[":path"]
-    assert "x-papaia-entry" in config["llm"]["policies"]["extAuthz"]["includeRequestHeaders"]
+    # The same rewrite for a model call; what else comes to that port keeps its query,
+    # which the sign-in of the UI reads.
+    assert public[":path"] != inside[":path"]
+    assert public[":path"].startswith(inside[":path"].removesuffix("request.path"))
+    assert public[":path"].endswith(
+        '(request.path.startsWith("/v1/") ? request.path : request.pathAndQuery)')
+    asked = config["llm"]["policies"]["extAuthz"]["includeRequestHeaders"]
+    assert {"x-papaia-entry", *agentgateway_access.PROXY_HEADERS} <= set(asked)
     assert "x-papaia-entry" not in agentgateway.FORWARDED_HEADERS
     # The proxy host and the direct port reach that listener.
     port = gateways["ui"]["port"]
