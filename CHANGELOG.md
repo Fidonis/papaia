@@ -22,10 +22,11 @@ based on merged pull requests; this file mirrors the published releases.
   still holds LiteLLM's master key reaches embedding and rerank models there, from inside the
   installation only. The public address of the models is `agentgateway.<domain>/v1` (port 8201
   with direct port access), with a key per caller; the keys of the core's own consumers are
-  refused there. A distributed installation stays on LiteLLM
-  unless it is switched (`docs/model-gateway.md`, "Which gateway serves the consumers",
+  refused there. This holds for a new distributed installation too; one from before keeps
+  LiteLLM until it is switched (`docs/model-gateway.md`, "Which gateway serves the consumers",
   [#1009](https://github.com/Fidonis/papaia/issues/1009)).
-- **agentgateway in a distributed installation.** It takes LiteLLM's node unless placed
+- **agentgateway in a distributed installation.** A first `setup` of one chooses it
+  (`--model-gateway=litellm` decides otherwise). It takes LiteLLM's node unless placed
   itself, the other nodes keep calling `http://litellm:4000` through the link, and restore
   points keep the database of the switched-off gateway. A distributed installation runs one
   of the two gateways, never both: the next `start` after a switch removes the containers of
@@ -62,8 +63,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **Distributed installations: copy the gateway's waiting audit rows first.** Where LiteLLM
+  runs on another node than the controller, rows that earlier installs of the bundle replaced
+  are readable only in its running container, and the upgrade removes it. Copy them before the
+  next `start` on the earlier release and before the upgrade
+  (`docs/audit.md`, "Rows of other nodes").
 - **This installation keeps LiteLLM unless the switch is chosen.** A script that runs a first
-  `setup` and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read what
+  `setup`, on one host or distributed, and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read what
   agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's database
   moves, there are no budgets and no image generation, and Ollama's own API is not served. An
   upgrade whose switch cannot be made keeps LiteLLM and says why. A tool or workflow that
@@ -414,6 +420,11 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **The model gateway's waiting audit rows stay on their node.** In a distributed installation
+  whose gateway runs on another node than the controller, each install of that node's bundle
+  (every `start`) replaced the rows of refused requests that waited there with empty files.
+  Releases 1.10.0 to 1.15.0 are affected. The rows stay on the node now; they are still not
+  delivered to `papaia-audit` from there.
 - **`person erase` keeps the chat account ids until the model gateway has erased under
   them.** When the gateway did not answer, the chat accounts were already gone, and a later
   request reported done while the gateway kept its records under their ids. The ids are now

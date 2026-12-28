@@ -46,7 +46,7 @@ class SetupArgs:
     enable_litellm: bool | None = None
     # The operator's word about the forwards of an own reverse proxy (gateway_address)
     gateway_forwards_removed: bool = False
-    # A distributed installation, which runs one gateway: LiteLLM unless asked
+    # A distributed installation, which runs one of the two gateways only
     distributed: bool = False
     manager_host: str | None = None  # public papaia-manager URL (MANAGER_PUBLIC_URL)
     qdrant_host: str | None = None  # public Qdrant URL (QDRANT_PUBLIC_URL)
@@ -1577,7 +1577,7 @@ def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
 
     A distributed installation runs one of the two, since both answer to the same address
     across nodes: a switch takes the other profile out, and its database stays. A first
-    setup of one keeps LiteLLM unless asked."""
+    setup of one chooses as above, so `--enable-litellm=true` there means LiteLLM."""
     root = tree.setdefault("", {})
     stored = str(root.get(gateway_address.SETTING) or "").strip()
     if stored and stored not in gateway_address.GATEWAYS:
@@ -1588,7 +1588,8 @@ def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
     asked = args.model_gateway
     agentgateway, litellm = gateway_address.AGENTGATEWAY, gateway_address.LITELLM
     if args.distributed:
-        gateway = asked or stored or litellm
+        first = litellm if args.enable_litellm is True else agentgateway
+        gateway = asked or stored or (first if args.fresh_init else litellm)
         if gateway == agentgateway and args.enable_litellm is True:
             raise SetupError(
                 "LiteLLM and agentgateway do not run side by side on a distributed "

@@ -50,7 +50,8 @@ and, outside the core, add-ons of the current releases.
 7. A distributed installation runs one of the two gateways, never both, since the consumers on
    other nodes reach either under `http://litellm:4000`. agentgateway takes LiteLLM's node
    unless placed itself, and the database of the switched-off gateway stays in the restore
-   points. Such an installation keeps LiteLLM until it is switched.
+   points. A new distributed installation gets agentgateway like any new one; one from
+   before keeps LiteLLM until it is switched.
 
 ## Consequences
 

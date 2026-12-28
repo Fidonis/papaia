@@ -16,6 +16,7 @@ from install_helpers import REPO, Installation, run_cli
 from test_cluster import NODE_FLAGS, FakeNode
 from test_hosted_model import _overlay, _set_root
 from test_model_endpoints import ENDPOINT, KEY_VALUE, _entry, _gateway_key
+from test_replay import _service_module
 from test_topology import FULL, dmz_split, two_nodes, write_topology
 
 from lib import (
@@ -30,6 +31,7 @@ from lib import (
     hosted_model,
     link,
     model_file,
+    model_usage,
     node_shell,
     nodes,
     replay_access,
@@ -99,6 +101,69 @@ def test_a_distributed_setup_runs_agentgateway_alone(tmp_path: Path):
     topo = topology.load_config(inst.config)
     # The preset places LiteLLM on the edge; agentgateway stands in its place.
     assert topo.node_of("agentgateway") == "edge"
+
+
+@pytest.mark.parametrize(
+    ("flags", "gateway"),
+    [((), "agentgateway"), (("--enable-litellm=false",), "agentgateway"),
+     (("--enable-litellm=true",), "litellm"), (("--model-gateway=litellm",), "litellm")],
+    ids=["default", "litellm-off", "litellm-on", "asked-litellm"])
+def test_a_first_distributed_setup_chooses_agentgateway_unless_told_otherwise(
+        tmp_path: Path, flags: tuple[str, ...], gateway: str):
+    bare = [f for f in FULL if not f.startswith("--model-gateway")]
+    inst = Installation(tmp_path, bare)
+    inst.setup(*bare, *NODE_FLAGS, *flags)
+    other = {"litellm", "agentgateway"} - {gateway}
+    assert gateway in profiles(inst) and not other & set(profiles(inst))
+    # A repeated setup changes nothing.
+    inst.setup()
+    assert gateway in profiles(inst) and not other & set(profiles(inst))
+
+
+def test_a_distributed_installation_from_before_keeps_litellm(tmp_path: Path):
+    inst = Installation(tmp_path, FULL)
+    inst.setup(*FULL, *NODE_FLAGS)
+    # What an earlier release left: no gateway setting.
+    path = inst.config / ".env"
+    setting = f"{gateway_address.SETTING}=".encode()
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(line for line in lines if not line.startswith(setting)))
+    inst.setup("--env-only")
+    assert "litellm" in profiles(inst) and "agentgateway" not in profiles(inst)
+
+
+@pytest.mark.parametrize("proxy", ["internal_nginx", "external_proxy"])
+@pytest.mark.parametrize("preset", ["dmz-split", "dmz-edge"])
+def test_the_default_of_a_first_setup_gives_its_node_everything(
+        tmp_path: Path, preset: str, proxy: str):
+    bare = [f for f in FULL if not f.startswith("--model-gateway")]
+    flags = [*NODE_FLAGS[:3], f"--preset={preset}", f"--reverse-proxy-provider={proxy}"]
+    if proxy == "external_proxy":
+        flags.append("--gateway-forwards-removed")
+    inst = Installation(tmp_path, bare)
+    inst.setup(*bare, *flags)
+    run_cli(inst.repo, inst.config, "render")
+    node = topology.load_config(inst.config).node_of("agentgateway")
+    assert "agentgateway" in manifest(inst, node)["compose_services"]
+    assert _missing(inst, node) == []
+    for rel in (*SECRET_FILES, "ai/agentgateway/config/config.yaml"):
+        assert (bundle(inst, node) / rel).is_file()
+
+
+@pytest.mark.parametrize("preset", ["dmz-split", "dmz-edge"])
+def test_a_first_distributed_setup_behind_an_own_proxy_is_confirmed(
+        tmp_path: Path, preset: str, capsys):
+    bare = [f for f in FULL if not f.startswith("--model-gateway")]
+    nodes_flags = [*NODE_FLAGS[:3], f"--preset={preset}",
+                   "--reverse-proxy-provider=external_proxy"]
+    inst = Installation(tmp_path, bare)
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", *bare, *nodes_flags])
+    assert code == cli.SETUP_REFUSED
+    err = capsys.readouterr().err
+    assert "--gateway-forwards-removed" in err and "--model-gateway=litellm" in err
+    inst.setup(*bare, *nodes_flags, "--gateway-forwards-removed")
+    assert "agentgateway" in profiles(inst) and "litellm" not in profiles(inst)
 
 
 def test_the_two_gateways_do_not_run_side_by_side(split: Installation, capsys):
@@ -497,7 +562,7 @@ def test_the_signing_keys_are_fetched_for_the_gateways_nodes_only(split: Install
 
 
 @pytest.mark.parametrize("apart", [True, False])
-def test_the_usage_log_is_read_only_beside_the_gateway(tmp_path: Path, apart: bool):
+def test_replay_reaches_the_gateway_only_from_beside_it(tmp_path: Path, apart: bool):
     # papaia-replay runs with papaia-lifecycle, on Keycloak's node.
     topo = (two_nodes(keycloak="edge", lifecycle="edge", agentgateway="internal") if apart
             else two_nodes(**topology.preset_placement("dmz-split", "edge"), lifecycle="edge"))
@@ -506,8 +571,28 @@ def test_the_usage_log_is_read_only_beside_the_gateway(tmp_path: Path, apart: bo
     common.write_env_file(inst.config / ".env",
                           {"COMPOSE_PROFILES": ",".join([*profiles(inst), "lifecycle"])})
     run_cli(inst.repo, inst.config, "render")
-    present = (inst.config / replay_access.SECRET_DIR / replay_access.USAGE_PASSWORD).is_file()
-    assert present != apart
+    # What the node of papaia-replay is given.
+    shipped = bundle(inst, "edge") / replay_access.SECRET_DIR
+    usage_key, password, gateway_key = (
+        shipped / name for name in (replay_access.USAGE_KEY, replay_access.USAGE_PASSWORD,
+                                    replay_access.GATEWAY_KEY))
+    if not apart:
+        source = inst.config / model_usage.REPLAY_PASSWORD_FILE
+        assert password.read_text().strip() == source.read_text().strip()
+        assert not gateway_key.exists()
+        return
+    for path in (usage_key, password, gateway_key):
+        assert path.read_text().strip() == replay_access.UNREACHABLE
+    # With these files papaia-replay tries the gateway and fails, so the start gate stays
+    # closed. Port 9 stands for the names its node does not resolve.
+    service = _service_module()
+    replayer = service.Replayer(
+        None, service.Gateway("http://127.0.0.1:9", gateway_key), out=io.StringIO(),
+        usage=service.UsageLog("127.0.0.1", 9, password, usage_key))
+    for job in ({"kind": "erase_subject", "sub": "0b9c7b1e-1c1f-4e55-9a51-2f7c0c3d4e5f"},
+                {"kind": "key_revoke", "key_id": "a" * 64}):
+        with pytest.raises(service.ReplayError, match="not reachable"):
+            replayer.run(job)
 
 
 def test_a_gateway_node_that_does_not_answer_is_named(fake_nodes, monkeypatch):

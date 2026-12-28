@@ -24,7 +24,8 @@ Each takes effect with `papaia-ctl start`. A first setup takes the same flags
 (`--model-gateway=litellm` for an installation on LiteLLM). LiteLLM that is switched off
 keeps its database; `papaia-ctl module-purge --module=litellm --data` deletes it, and with
 it the models, keys and usage history made there. A
-[distributed installation](distributed.md#the-model-gateway) runs one gateway at a time.
+[distributed installation](distributed.md#the-model-gateway) runs one gateway at a time; a
+first `setup` of one chooses agentgateway too.
 
 **What agentgateway does not have.** It reads nothing from LiteLLM's database: models added
 in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usage history.
