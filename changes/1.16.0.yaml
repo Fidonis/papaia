@@ -562,3 +562,16 @@ entries:
       the overlay that repeats the former shipped one, with http://litellm:4000, no longer
       merges with it and shows a second endpoint of the same name: remove it from
       $PAPAIA_CONFIG_DIR/overlay/ai/librechat/librechat.yaml, or change its address.
+  - id: core.replay-distributed
+    kind: info
+    title: Where a replay cannot reach chat or model gateway, the platform stays closed
+    applies_to:
+      topology: [distributed]
+    explanation: >
+      Concerns a distributed installation with the profile lifecycle. After a restored server
+      snapshot, and after a restore that leaves entries to apply again, papaia-replay deletes
+      in the chat database and the model gateway. From this release on, a job answers as
+      failed where papaia-replay cannot reach or sign in to one of them: it runs on another
+      node than the controller, or chat or model gateway runs on another node than it. The
+      start gate then stays closed for every address, and a failed replay has no override.
+      Check the placement before a restore: docs/replay.md, "Distributed installations".

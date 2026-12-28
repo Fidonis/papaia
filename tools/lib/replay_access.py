@@ -18,7 +18,10 @@ login for each, as a file in `$PAPAIA_CONFIG_DIR/security/replay/` (folder 0700,
   master key: a named residual risk (docs/replay.md).
 
 A file whose profile is off is removed, so the container never holds a login it does
-not need. Nothing here prints a password or a key.
+not need. In a distributed installation no login is handed to a node: where papaia-replay
+runs on another node than the controller, the files of the backends the installation has
+hold `UNREACHABLE` there (`write_node_files`), so a job for such a backend is tried and
+answers as failed. Nothing here prints a password or a key.
 """
 
 from __future__ import annotations
@@ -36,6 +39,9 @@ CHAT_PASSWORD = "chat-password"
 GATEWAY_KEY = "gateway-key"
 USAGE_KEY = "usage-key"
 USAGE_PASSWORD = "usage-db-password"
+SERVICE = "papaia-replay"
+# What a login file holds where papaia-replay has no way to the backend: no secret.
+UNREACHABLE = "no-login-here-the-backend-is-on-another-node"
 CHAT_SERVICE = "librechat-mongodb"
 CHAT_DATABASE = "LibreChat"
 CHAT_ROLE = "papaia-replay-chat"
@@ -81,6 +87,20 @@ def _remove(path: Path) -> None:
         path.unlink()
     except FileNotFoundError:
         pass
+
+
+def write_node_files(staging: Path, profiles: set[str]) -> None:
+    """The login files of a node bundle whose papaia-replay runs away from the controller:
+    one for every backend the installation has, none for a backend it does not have."""
+    names = [name for profile, files in (
+        ("librechat", (CHAT_PASSWORD,)),
+        ("litellm", (GATEWAY_KEY,)),
+        (model_usage.PROFILE, (USAGE_KEY, USAGE_PASSWORD)),
+    ) if profile in profiles for name in files]
+    folder = staging / SECRET_DIR
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in names:
+        common.atomic_write_private(folder / name, UNREACHABLE + "\n")
 
 
 def render(config_dir: Path) -> None:

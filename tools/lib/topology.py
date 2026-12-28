@@ -82,6 +82,7 @@ from . import (
     memory_profile,
     paperless_gate,
     render_core,
+    replay_access,
 )
 from . import deployment as deployment_module
 
@@ -1643,6 +1644,8 @@ def project_node(
                 continue
             if not controller:
                 _copy_path(source, staging / rel)
+    if not controller and any(s.name == replay_access.SERVICE for s in own):
+        replay_access.write_node_files(staging, set(cluster_profiles))
     certs = ["local-ca.crt"] + [c for name in services for c in CATALOGUE[name].certs]
     for cert in certs:
         source = config_dir / "certs" / cert

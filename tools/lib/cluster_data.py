@@ -51,6 +51,7 @@ from . import (
     host_restore,
     migrations,
     nodes,
+    replay_access,
     restore_compare,
     topology,
 )
@@ -136,6 +137,8 @@ def build_plan(
                 if rel == halt.STATE_DIR:
                     # The platform halt: a restore point neither lifts nor sets it.
                     continue
+                if rel == replay_access.SECRET_DIR.as_posix():
+                    continue  # comes with every bundle (`_is_bundled`)
                 mounting = [
                     s
                     for s in topology.services_of(cluster.repo_root, manifest.get("services") or [])
@@ -467,6 +470,12 @@ def _restore_config_dir(cluster: Cluster, snapshot: Path, archive: str) -> bool:
     return done.returncode == 0
 
 
+def _is_bundled(artifact: backup.Artifact) -> bool:
+    """A node folder that the bundle fills, not the node: papaia-replay's login files. A
+    restore point of an earlier release holds it, and putting it back would empty it."""
+    return artifact.kind == NODESTATE and artifact.services == [replay_access.SERVICE]
+
+
 def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only: str | None):
     """(entry, snapshot dir, manifest, artifacts to restore)."""
     entry, warnings = backup.resolve_restore_point(backup_dir, restore_point, whole_stack=not only)
@@ -480,7 +489,7 @@ def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only:
             " is distributed. Restore it into a single-host installation."
         )
     backup.require_plain(manifest)
-    artifacts = backup.manifest_artifacts(manifest)
+    artifacts = [a for a in backup.manifest_artifacts(manifest) if not _is_bundled(a)]
     if only:
         parsed = backup.parse_selectors(only, DISTRIBUTED_SELECTOR_KINDS)
         chosen = [

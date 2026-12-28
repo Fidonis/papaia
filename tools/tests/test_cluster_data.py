@@ -32,6 +32,7 @@ from lib import (
     migrations,
     node_shell,
     nodes,
+    replay_access,
     startgate_seed,
     topology,
 )
@@ -195,6 +196,46 @@ def test_the_halt_folder_of_a_remote_node_is_created_there_but_never_backed_up(
     plan = cluster_data.build_plan(cluster, tmp_path / "backups")
     states = [a for a in plan.artifacts if a.kind == cluster_data.NODESTATE]
     assert all("litellm" not in a.services for a in states)
+
+
+def test_the_node_of_papaia_replay_gets_a_file_for_each_of_its_backends(gated):
+    # dmz-split: papaia-replay runs with papaia-lifecycle on the edge node.
+    config = gated["inst"].config
+    folder = topology.bundle_dir(config, "edge") / replay_access.SECRET_DIR
+    assert sorted(p.name for p in folder.iterdir()) == ["chat-password", "gateway-key"]
+    assert {p.read_text() for p in folder.iterdir()} == {replay_access.UNREACHABLE + "\n"}
+    # The folder keeps its place among the node's state folders, and no restore point
+    # takes what every bundle brings.
+    cluster = load(gated["inst"])
+    assert "security/replay" in cluster_data._node_manifest(cluster, "edge")["state_dirs"]
+    plan = cluster_data.build_plan(cluster, gated["backup_dir"])
+    states = [a for a in plan.artifacts if a.kind == cluster_data.NODESTATE]
+    assert states and all("papaia-replay" not in a.services for a in states)
+
+
+def test_a_restore_leaves_the_login_files_of_a_node_to_its_bundle(gated):
+    # A restore point of an earlier release holds the folder as state of the node.
+    cluster = load(gated["inst"])
+    index = cluster_data._node_manifest(cluster, "edge")["state_dirs"].index("security/replay")
+    path = gated["backup_dir"] / gated["id"] / backup.MANIFEST_NAME
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    manifest["artifacts"].append({
+        "kind": cluster_data.NODESTATE, "archive": f"nodes/edge/state-{index}.tar.gz",
+        "target": str(index), "owner": "core", "project": "papaia",
+        "services": ["papaia-replay"], "profiles": ["lifecycle"], "node": "edge"})
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    for only in (None, "node:edge"):
+        artifacts = cluster_data.resolve(cluster, gated["backup_dir"], gated["id"], only)[3]
+        states = [a for a in artifacts if a.kind == cluster_data.NODESTATE]
+        assert states and all("papaia-replay" not in a.services for a in states)
+
+
+@pytest.mark.parametrize("gated", ["dmz-edge"], indirect=True)
+def test_papaia_replay_on_the_controller_reads_the_controllers_logins(gated):
+    folder = gated["inst"].config / replay_access.SECRET_DIR
+    assert (folder / "gateway-key").read_text().strip() != replay_access.UNREACHABLE
+    assert not (topology.bundle_dir(gated["inst"].config, "edge")
+                / replay_access.SECRET_DIR).exists()
 
 
 def test_a_node_selector_takes_that_node_alone(distributed, tmp_path):

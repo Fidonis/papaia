@@ -12,6 +12,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Changed
+
+- **Core start gate on distributed installations.** Where `papaia-replay` cannot reach or sign
+  in to a backend the installation has (chat database or model gateway), its job answers as
+  failed and the start gate stays closed (`replay_failed`), which has no override. This is the
+  case on another node than the controller, and on the controller for a backend that runs
+  elsewhere. A backend the installation does not have is reported with nothing deleted. With
+  the profile `lifecycle`, see `docs/replay.md`, "Distributed installations", before a
+  restore. Single-host installations are not affected.
+
 ### Added
 
 - **agentgateway is the model gateway of a new installation** (`PAPAIA_MODEL_GATEWAY`). A
@@ -390,9 +400,6 @@ based on merged pull requests; this file mirrors the published releases.
   the endpoint and stays through restarts and renders. It is keyed with a new key of the
   installation (`security/model-names-hmac.key`, part of the backup). An alias whose requests can
   reach a model the model list does not hold is left out of the file, and persons read the alias.
-
-### Changed
-
 - **The render registers the model gateway's callbacks itself**, the same ones in the same
   order on every installation (`docs/model-gateway.md`, "No stored contents").
 - `papaia-chat` lists `json_schema` and `json_object` in the platform catalog while

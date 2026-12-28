@@ -135,10 +135,18 @@ row per job (`lifecycle.startgate_replay`). `papaia-ctl replay-chat-sync` writes
 `papaia-replay` belongs to the profile `lifecycle` and runs with `papaia-lifecycle` on
 Keycloak's node. Its three networks are networks of that node (agentgateway, and with it
 the fourth, is not available there). It reaches the chat
-database and the model gateway only when they run there too. Otherwise its jobs fail,
-and the start gate keeps chat and gateway closed after a restored snapshot
-(`CORE-STARTGATE-REPLAY-FAILED`). Placing them on other nodes needs a route between
-the nodes. This version does not provide one.
+database and the model gateway only when they run there too, and it has its logins only on
+the controller: on another node the files it mounts hold a fixed text that is no login.
+Where one of the two is lacking, a job for a backend the installation has answers as failed,
+and a backend the installation does not have is reported with nothing deleted.
+
+After a restored snapshot, and after a restore that leaves entries to apply again, the start
+gate then stays closed for every address (`CORE-STARTGATE-REPLAY-FAILED`). A failed replay
+has no override ([lifecycle](lifecycle.md#core-start-gate)), and this version has neither a
+route between the nodes nor a way to hand a node the logins. The jobs can succeed where
+`keycloak` (and with it `lifecycle` and `papaia-replay`), the chat and the model gateway run
+on the controller. Choose that placement when the installation is set up: it does not change
+for a running one ([distributed](distributed.md#limits)).
 
 ## Residual risk
 
