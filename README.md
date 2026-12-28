@@ -917,7 +917,7 @@ link gateways last). `--node=NAME` stops one node; `--volumes` is not available 
 `--volumes` (only together with `--clean-up` and `--profiles`) also deletes the data of those
 profiles: `docker compose down --volumes` removes the named volumes of their services and the
 anonymous volumes of their containers (a Redis or Postgres image declares one). It is limited to
-the optional modules (`librechat`, `localai`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`, and the profiles that follow from web search, `web-search-mcp` and `librechat-websearch`); the always-on services, the
+the optional modules (`librechat`, `litellm`, `localai`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`, and the profiles that follow from web search, `web-search-mcp` and `librechat-websearch`); the always-on services, the
 mandatory component Mein Bereich (`me`) and the manager keep their data, and any other profile is refused before anything runs. A volume that
 a service of another profile still mounts is left in place by Compose.
 
