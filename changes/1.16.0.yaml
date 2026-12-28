@@ -512,7 +512,7 @@ entries:
     answer: {key: model-gateway-agentgateway-no-proxy, default: "no"}
   - id: core.model-gateway-agentgateway-own-proxy
     kind: optional_feature
-    title: Use agentgateway, and confirm that your reverse proxy does not forward to it
+    title: Use agentgateway, and confirm that no proxy forward reaches its port 4000
     applies_to:
       profiles: [litellm]
       topology: [single]
@@ -524,7 +524,8 @@ entries:
       can count as calls from inside, where the master key works for embeddings and reranking:
       a plain `proxy_pass` to one of them, an `upstream litellm {}` block, a proxy that adds
       only `Via` or `X-Forwarded-Port`, `-Scheme` or `-Server`, and one that only sets
-      `proxy_set_header Host $host;` while the client sends `Host: litellm`. agentgateway reads
+      `proxy_set_header Host $host;` while the client sends `Host: litellm`. The forward for
+      `agentgateway.<domain>` stays. agentgateway reads
       nothing LiteLLM keeps in its database (models added in its Admin UI, keys, teams, users,
       budgets, usage history; run `papaia-ctl model-gateway migrate-report` first), has no
       budgets, no image generation and no Ollama route (declare the server's `/v1` address in

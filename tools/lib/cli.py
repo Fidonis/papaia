@@ -453,7 +453,8 @@ def _gateway_obstacles(config_dir: Path, repo_root: Path, wanted: dict[str, str]
             "your own reverse proxy may still forward to the gateway inside the installation, "
             "where such a call is taken as one from inside. Remove every such forward "
             f"({gateway_address.FORWARDS}; docs/model-gateway.md) and confirm it with "
-            f"{gateway_address.FORWARDS_FLAG}")
+            f"{gateway_address.FORWARDS_FLAG} (the forward for the public address of agentgateway "
+            "stays)")
     return problems, left_out
 
 
