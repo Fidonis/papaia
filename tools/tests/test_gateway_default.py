@@ -623,11 +623,14 @@ def test_an_upgrade_behind_an_own_proxy_stays_without_the_word(on_litellm, capsy
     _stayed(inst)
 
 
+@pytest.mark.parametrize("shape", ["single", "distributed"])
 @pytest.mark.parametrize("provider", ["internal_nginx", "no_proxy", "external_proxy"])
-def test_the_upgrade_asks_behind_an_own_proxy_for_the_word_with_the_switch(provider):
+def test_the_upgrade_asks_behind_an_own_proxy_for_the_word_with_the_switch(provider, shape):
     """Walked by the release that upgrades: its own code over this release's manifest."""
     entries = [e for e in change_manifest.load_manifest(
-        REPO / "changes" / "1.16.0.yaml", "core") if "model-gateway-agentgateway" in e.id]
+        REPO / "changes" / "1.16.0.yaml", "core")
+        if "model-gateway-agentgateway" in e.id and e.applies_to["topology"] == [shape]]
+    assert len(entries) == 3
     env = {"core": {"REVERSE_PROXY_PROVIDER": provider}}
     ctx = SimpleNamespace(env=env)
 

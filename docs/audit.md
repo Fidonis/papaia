@@ -979,6 +979,17 @@ why the row after a batch names the node.
 `doctor audit_outbox` on a node warns as before, and `doctor` on the controller names that
 warning in the summary of the check `nodes`.
 
+**The model gateway's rows.** The outbox of the gateway (`litellm.jsonl` and its quarantine
+`litellm.quarantine.jsonl`) on another node than the controller is not taken over: its rows
+wait on that node. Up to 1.15.0, from 1.10.0 on, every install of the node's bundle (every
+`start`) replaced these files with empty ones. The gateway container that was running keeps
+the replaced files until it is stopped, restarted or removed, which an upgrade does. Rows lost
+that way cannot be restored. To keep the waiting rows, copy them before the next `start` on the
+earlier release and before the upgrade, on the gateway's node: from the running container
+(`docker ps --filter label=com.docker.compose.service=litellm` names it) with
+`docker exec NAME cat /run/papaia-audit/litellm.jsonl`, and the same for the quarantine; where
+it is not running, the files `<node root>/config/audit/outbox/litellm.*`.
+
 `start` (on one host and in a distributed installation) issues the certificate of each
 source of an enabled core profile itself, after the audit store's own material and before
 the first container: `papaia-me` for the profile `me`, `papaia-work` for `work`,

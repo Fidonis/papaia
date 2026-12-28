@@ -453,6 +453,29 @@ def _link_digest(config_dir: Path, name: str) -> str:
     return digest.hexdigest()
 
 
+# What agentgateway, its guard and the memory processor read from their node's bundle.
+_AGENTGATEWAY_INPUTS = (
+    "ai/agentgateway/config",
+    "ai/model-guard",
+    "infra/memory/gateway",
+    "ai/litellm/model-routes.json",
+    f"overrides/{topology.AGENTGATEWAY_NODE_OVERRIDE}",
+)
+
+
+def agentgateway_digest(config_dir: Path, name: str) -> str:
+    """The digest of those files in the node's bundle, as `push` records it."""
+    bundle = topology.bundle_dir(config_dir, name)
+    digest = hashlib.sha256()
+    for rel in _AGENTGATEWAY_INPUTS:
+        path = bundle / rel
+        files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        for file in files:
+            digest.update(file.relative_to(bundle).as_posix().encode())
+            digest.update(file.read_bytes() if file.is_file() else b"")
+    return digest.hexdigest()
+
+
 def gateway_outdated(config_dir: Path, name: str) -> bool:
     """Whether the node's bundle holds link files its gateway has not loaded. HAProxy reads
     them once, at start, and `compose up -d` sees no change in the service, so until a

@@ -54,7 +54,7 @@ FULL = [
     "--smtp-security=starttls",
     "--smtp-no-auth",
     "--smtp-from=noreply@example.org",
-    # A distributed installation runs on LiteLLM.
+    # The tests of a distributed installation that predate agentgateway run LiteLLM.
     "--model-gateway=litellm",
 ]
 

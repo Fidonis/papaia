@@ -693,7 +693,7 @@ cmd_start() {
     info "Rendering current configuration..."
     # The exit is explicit: the upgrade calls `start` where errexit is off, and a refused
     # render (an unknown model in WORK_EXTRA_MODELS) must not go on to start anything.
-    py_cli render || exit $?
+    py_cli render --push-follows || exit $?
 
     # With PAPAIA_SUBNET_POOL: no network of another stack in the pool and none of this
     # installation outside it, before the first container (docs/network.md).
@@ -1746,7 +1746,7 @@ _start_distributed() {
     fi
     py_cli sync-env
     info "Rendering the configuration and the node bundles..."
-    py_cli render || exit $?
+    py_cli render --push-follows || exit $?
     py_cli audit-prepare
     # Mein Bereich and the connection registry run on the controller only (topology.py),
     # so the folders filled here are the ones their services mount. Unlike `up` on one host,
@@ -1772,6 +1772,12 @@ _start_distributed() {
     # the controller's own to papaia-audit once it answers (lib/audit_nodes.py). Rows that
     # do not go now wait; `doctor audit_outbox` of the node warns.
     py_cli audit-deliver --wait=60 --quiet || true
+    # The realm's signing keys for the sign-in of agentgateway's administration UI, with
+    # the profile agentgateway, from the public address as the keys below.
+    local -a ui_flags=()
+    [ -n "$node" ] && ui_flags+=(--node="$node")
+    local ui_failed=0
+    py_cli agentgateway-ui-keys ${ui_flags[@]+"${ui_flags[@]}"} || ui_failed=1
     # The realm's signing keys for papaia-audit's read API (service/token-keys.json) on the
     # controller, where papaia-audit runs, from the realm's public address: the controller
     # does not reach Keycloak's admin port on another node. Only when this start took in
@@ -1780,6 +1786,10 @@ _start_distributed() {
     [ -n "$node" ] && key_flags+=(--node="$node")
     if ! py_cli audit-token-keys ${key_flags[@]+"${key_flags[@]}"}; then
         error "start did not complete: the realm's signing keys for papaia-audit (service/token-keys.json) could not be written, so its read API refuses every token and person requests cannot be confirmed. Once Keycloak answers at its public address, run 'papaia-ctl audit token-keys --from-issuer' to retry."
+        exit 3
+    fi
+    if [ "$ui_failed" -ne 0 ]; then
+        error "start did not complete: the realm's signing keys for agentgateway could not be written, so its administration UI may be off or refuse the sign-in. Once Keycloak answers at its public address, run 'papaia-ctl start' again."
         exit 3
     fi
     success "start complete."

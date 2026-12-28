@@ -134,24 +134,25 @@ it writes `replay_chat_role` (or `replay_chat_role_failed`) to the host's audit 
 ## Distributed installations
 
 `papaia-replay` belongs to the profile `lifecycle` and runs with `papaia-lifecycle` on
-Keycloak's node. Its three networks are networks of that node (agentgateway, and with it
-the fourth, is not available there). It reaches the chat
-database and the model gateway only when they run there too, and it has its logins only on
-the controller: on another node the files it mounts hold a fixed text that is no login.
-Where one of the two is lacking, a job for a backend the installation has answers as failed,
-and a backend the installation does not have is reported with nothing deleted.
+Keycloak's node. Its networks are networks of that node. It reaches the chat database and the
+model gateway (LiteLLM, or agentgateway with its request log) only when they run there too, and
+it has its logins only on the controller: on another node the files it mounts hold a fixed
+text that is no login. With `papaia-replay` on the controller and agentgateway on another node,
+`usage-key` and `usage-db-password` hold that text as well. Where one of the two is lacking, a
+job for a backend the installation has answers as failed, and a backend the installation does
+not have is reported with nothing deleted. With agentgateway, `key_revoke` has nothing to
+delete: the gateway's configuration leaves revoked keys out.
 
 The start gate runs the jobs after a restored snapshot and after a `restore` that replaces
 Keycloak's database: the reset of the chat sessions, and the erasures and gateway key
 revocations its journals hold. Where one cannot run, it stays closed for every address
 (`CORE-STARTGATE-REPLAY-FAILED`). Where the chat or the model gateway is out of reach, this
 follows every such restore that has a job for it, also when nothing was erased since the
-restore point. This version has
-neither a route between the nodes nor a way to hand a node the logins. After checking by
-hand, two administrators can open the gate without the jobs that cannot run
-([lifecycle](lifecycle.md#jobs-that-cannot-run-in-this-installation)); the deletions are then
-not made. The jobs can succeed where `keycloak` (and with it `lifecycle` and
-`papaia-replay`), the chat and the model gateway run on the controller. Choose that
+restore point. This version has neither a route between the nodes nor a way to hand a node
+the logins. After checking by hand, two administrators can open the gate without the jobs
+that cannot run ([lifecycle](lifecycle.md#jobs-that-cannot-run-in-this-installation)); the
+deletions are then not made. The jobs can succeed where `keycloak` (and with it `lifecycle`
+and `papaia-replay`), the chat and the model gateway run on the controller. Choose that
 placement when the installation is set up: it does not change for a running one
 ([distributed](distributed.md#limits)).
 

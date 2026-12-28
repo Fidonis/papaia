@@ -665,8 +665,9 @@ def _check_settings(config: object) -> None:
 
 def _require_gateway_on_controller(config_dir: Path) -> None:
     """A declared inference host in a distributed installation: papaia-egress and the
-    internal network LiteLLM reaches it over are on the controller, so LiteLLM must be too."""
-    from . import topology
+    internal network the model gateway reaches it over are on the controller, so the
+    gateway must be too."""
+    from . import gateway_address, topology
 
     if not topology.is_distributed(config_dir):
         return
@@ -676,12 +677,15 @@ def _require_gateway_on_controller(config_dir: Path) -> None:
         raise HostedModelError(
             f"a declared inference host: the topology of deployment.yaml is unusable: {exc}"
         ) from exc
-    node = topo.node_of(SERVICE)
+    gateway = gateway_address.active(_root_env(config_dir))
+    label = "agentgateway" if gateway == gateway_address.AGENTGATEWAY else "LiteLLM"
+    node = topo.node_of(gateway)
     if node != topo.controller:
         raise HostedModelError(
-            f"a declared inference host needs LiteLLM on the controller node '{topo.controller}',"
-            f" where papaia-egress runs; this topology places it on node '{node}'. An inference"
-            " host for a LiteLLM on another node is not supported (docs/model-gateway.md)"
+            f"a declared inference host needs {label} on the controller node"
+            f" '{topo.controller}', where papaia-egress runs; this topology places it on node"
+            f" '{node}'. An inference host for a gateway on another node is not supported"
+            " (docs/model-gateway.md)"
         )
 
 

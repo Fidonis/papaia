@@ -113,6 +113,7 @@ def test_the_allowlist_is_exactly_the_documented_verbs():
         "compose-down",
         "compose-stop",
         "compose-prune",
+        "gateway-prune",
         "compose-restart",
         "gateway-reload",
         "links",
@@ -124,6 +125,7 @@ def test_the_allowlist_is_exactly_the_documented_verbs():
         "image-load",
         "hook",
         "audit-outbox-read",
+        "retained-volumes",
         "audit-outbox-drop",
         "model-admin",
         "backup-stream",
@@ -684,6 +686,23 @@ def test_a_new_bundle_removes_what_the_old_one_had(tmp_path: Path):
     assert not (ctx.config_dir / "ai/litellm/config.yaml").exists()
     # State the bundle never shipped is never touched.
     assert (ctx.config_dir / "infra/nginx/nginx-data/database.sqlite").read_text() == "state"
+
+
+def test_the_audit_outbox_written_on_the_node_stays(tmp_path: Path):
+    ctx = remote_node(tmp_path)
+    empty = [(f"audit/outbox/litellm.{end}", b"", 0o600) for end in ("jsonl", "seq")]
+    assert run(ctx, "bundle-put", bundle_tar(extra=empty)) == 0
+    outbox = ctx.config_dir / "audit" / "outbox"
+    (outbox / "litellm.jsonl").write_bytes(b'{"row": 1}\n')
+    held = (outbox / "litellm.jsonl").stat().st_ino
+
+    assert run(ctx, "bundle-put", bundle_tar(extra=empty)) == 0
+    # The same file, not only the same content: a running container holds it by its inode.
+    assert (outbox / "litellm.jsonl").read_bytes() == b'{"row": 1}\n'
+    assert (outbox / "litellm.jsonl").stat().st_ino == held
+
+    assert run(ctx, "bundle-put", bundle_tar()) == 0
+    assert (outbox / "litellm.jsonl").read_bytes() == b'{"row": 1}\n'
 
 
 def test_a_failed_bundle_install_keeps_the_previous_bundle(tmp_path: Path, monkeypatch, capsys):

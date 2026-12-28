@@ -1053,7 +1053,7 @@ def test_the_issued_folders_are_where_their_services_run():
     # node; there it reaches no papaia-audit, its key never leaves the controller
     # (test_topology.py) and its rows wait in that node's outbox (docs/model-gateway.md).
     for profile in audit.PROFILE_SOURCES:
-        if profile == "litellm":
+        if profile in ("litellm", "agentgateway"):
             assert profile not in topology.CONTROLLER_ONLY
             continue
         assert profile in topology.CONTROLLER_ONLY

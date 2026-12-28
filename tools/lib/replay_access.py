@@ -18,10 +18,11 @@ login for each, as a file in `$PAPAIA_CONFIG_DIR/security/replay/` (folder 0700,
   master key: a named residual risk (docs/replay.md).
 
 A file whose profile is off is removed, so the container never holds a login it does
-not need. In a distributed installation no login is handed to a node: where papaia-replay
-runs on another node than the controller, the files of the backends the installation has
-hold `UNREACHABLE` there (`write_node_files`), so a job for such a backend is tried and
-answers as failed. Nothing here prints a password or a key.
+not need. In a distributed installation papaia-replay gets no login on a node: where it runs
+on another node than the controller, the files of the backends the installation has hold
+`UNREACHABLE` there (`write_node_files`). On the controller the two files of the request
+log of agentgateway hold it while that gateway runs on another node (`render_usage`). A job
+for such a backend is tried and answers as failed. Nothing here prints a password or a key.
 """
 
 from __future__ import annotations
@@ -134,6 +135,15 @@ def write_node_files(staging: Path, profiles: set[str]) -> None:
         common.atomic_write_private(folder / name, UNREACHABLE + "\n")
 
 
+def _put(path: Path, value: str) -> None:
+    try:
+        current = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        current = None
+    if current != value:
+        common.atomic_write_private(path, value + "\n")
+
+
 def render(config_dir: Path) -> None:
     """With the `lifecycle` profile: the folder papaia-replay mounts (Compose must not make
     it), the chat password once, and the gateway key as LiteLLM's own environment holds
@@ -163,14 +173,23 @@ def render(config_dir: Path) -> None:
         "LITELLM_MASTER_KEY", ""
     ).strip()
     if "litellm" in profiles and key not in _KEY_PLACEHOLDERS and not key.startswith("GENERATE"):
-        try:
-            current = key_file.read_text(encoding="ascii").strip()
-        except (OSError, UnicodeDecodeError):
-            current = None
-        if current != key:
-            common.atomic_write_private(key_file, key + "\n")
+        _put(key_file, key)
     else:
         _remove(key_file)
+
+
+def _apart(config_dir: Path) -> bool:
+    """Whether agentgateway and its database run on another node than papaia-replay, which
+    then has no way to them (module docstring)."""
+    from . import topology  # local: topology builds on the render
+
+    if not topology.is_distributed(config_dir):
+        return False
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError:
+        return True  # `validate` names the fault
+    return topo.node_of(topology.AGENTGATEWAY_SERVICE) != topo.node_of("lifecycle")
 
 
 def render_usage(config_dir: Path) -> None:
@@ -186,19 +205,18 @@ def render_usage(config_dir: Path) -> None:
         for name in sources:
             _remove(folder / name)
         return
+    apart = _apart(config_dir)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
     for name, source in sources.items():
+        if apart:
+            _put(folder / name, UNREACHABLE)
+            continue
         try:
             value = source.read_text(encoding="ascii").strip()
         except (OSError, UnicodeDecodeError):
             raise ReplayAccessError(f"{source} cannot be read") from None
-        try:
-            current = (folder / name).read_text(encoding="ascii").strip()
-        except (OSError, UnicodeDecodeError):
-            current = None
-        if current != value:
-            common.atomic_write_private(folder / name, value + "\n")
+        _put(folder / name, value)
 
 
 def _check_private(path: Path) -> None:
