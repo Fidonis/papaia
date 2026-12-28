@@ -39,11 +39,11 @@ entries:
     explanation: >
       Operations and events below a confirmed data class ceiling now carry
       data_class_declared in platform/services.json. It is left out while the profile
-      knowledge-map or an add-on with a papaia-kit before 0.4.0 is installed (Assist, Data,
-      Studio before 0.3.0, Flow before 0.2.0), because such a reader refuses the whole
-      catalog for a field it does not know. The effective class is the same either way.
-      The content hash of an entry below a ceiling changes with the field: a module that
-      bound an approval to that hash asks for it again.
+      knowledge-map or an add-on with a papaia-kit before 0.4.0 is installed (Data, Assist
+      before 0.2.0, Studio before 0.3.0, Flow before 0.2.0), because such a reader refuses the
+      whole catalog for a field it does not know. The effective class is the same either way.
+      The content hash of an entry below a ceiling changes with the field: a module that bound
+      an approval to that hash asks for it again.
   - id: core.knowledge-map-role-lists
     kind: info
     title: required_roles of a knowledge map entry is a list of role names
@@ -112,9 +112,9 @@ entries:
     explanation: >
       The platform catalog carries the widgets add-ons and core profiles declare. A module
       with a papaia-kit before 0.4.0 refuses the whole catalog for a widget, so no widget is
-      written while the profile knowledge-map is on or one of these add-ons is active:
-      Assist, Data, Studio before 0.3.0, Flow before 0.2.0. The render warns and names it;
-      an installation without one keeps its widgets. The content hash of an entry with
+      written while the profile knowledge-map is on or one of these add-ons is active: Data,
+      Assist before 0.2.0, Studio before 0.3.0, Flow before 0.2.0. The render warns and names
+      it; an installation without one keeps its widgets. The content hash of an entry with
       widgets changes when such a module is installed or removed: a module that bound an
       approval to that hash asks for it again.
   - id: core.addon-dropped-roles

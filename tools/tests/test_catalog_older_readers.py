@@ -96,8 +96,9 @@ def test_the_declared_class_stays_out_while_an_old_profile_is_on(tmp_path, caplo
     ("name", "version", "marked"),
     [
         ("papaia-assist", "0.1.0", False),
-        ("papaia-assist", "9.0.0", False),
+        ("papaia-assist", "0.2.0", True),
         ("papaia-data", "0.1.0", False),
+        ("papaia-data", "9.0.0", False),
         ("papaia-studio", "0.2.0", False),
         ("papaia-studio", "0.3.0", True),
         ("papaia-flow", "0.1.0", False),
@@ -142,6 +143,7 @@ def _rendered(config_dir: Path) -> dict:
     ("name", "version", "shown"),
     [
         ("papaia-assist", "0.1.0", False),
+        ("papaia-assist", "0.2.0", True),
         ("papaia-data", "0.1.0", False),
         ("papaia-studio", "0.2.0", False),
         ("papaia-studio", "0.3.0", True),
