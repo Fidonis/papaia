@@ -216,6 +216,9 @@ class Context:
                         (config / ".env").read_text(encoding="utf-8").splitlines())
         self.answers, self.volume = list(answers), volume
 
+    def elsewhere(self, profile: str) -> bool:
+        return False  # one host
+
     def run(self, argv, timeout):
         if argv[1:3] == ["volume", "inspect"]:
             return status.CommandResult(0 if self.volume else 1, "", "")

@@ -4914,6 +4914,33 @@ def check_model_usage(ctx: Context) -> CheckResult:
     return result
 
 
+def _request_log_on_a_node(ctx: Context, name: str, volume: str) -> CheckResult | None:
+    """The request log of a switched-off agentgateway that ran on another node than this
+    host, whose Docker says nothing about it. None where it is this host's, or the node
+    says it holds none."""
+    from . import cluster, topology  # local: only for a distributed installation
+
+    if not topology.is_distributed(ctx.files_dir):
+        return None
+    try:
+        loaded = cluster.load(ctx.files_dir, ctx.repo_root)
+        node = loaded.topology.node_of(topology.AGENTGATEWAY_SERVICE)
+        if loaded.topology.nodes[node].is_local:
+            return None
+        answer, _problem = cluster._node_json(loaded, node, "retained-volumes", timeout=30)
+    except (cluster.ClusterError, topology.TopologyError) as exc:
+        return CheckResult(name, WARN, "the profile agentgateway is off; whether a node still "
+                           f"holds its request log could not be checked: {exc}")
+    if answer is not None and volume in (answer.get("known") or []):
+        if volume not in (answer.get("volumes") or []):
+            return CheckResult(name, SKIP, "the agentgateway profile is off")
+        where = f"its request log is still on the volume {volume} of node '{node}'"
+    else:
+        where = f"its request log can still be on the volume {volume} of node '{node}'"
+    return CheckResult(name, WARN, f"the profile agentgateway is off and {where}: nothing "
+                       "deletes old rows there, and an erasure does not reach them")
+
+
 def _request_log_result(ctx: Context) -> CheckResult:
     """What `check_model_usage` finds apart from the ledger."""
     name = "model_usage"
@@ -4925,11 +4952,16 @@ def _request_log_result(ctx: Context) -> CheckResult:
         if not (ctx.files_dir / model_usage.PSEUDONYM_KEY_FILE).is_file():
             return off
         volume = f"{status.compose_project(ctx.config_dir)}_{model_usage.VOLUME}"
+        left = _request_log_on_a_node(ctx, name, volume)
+        if left is not None:
+            return left
         if ctx.run(["docker", "volume", "inspect", volume], USAGE_TIMEOUT_SECONDS).returncode:
             return off
         return CheckResult(name, WARN, "the profile agentgateway is off and its request log "
                            f"is still on the volume {volume}: nothing deletes old rows, and "
                            "an erasure does not reach them")
+    if ctx.elsewhere(model_usage.PROFILE):
+        return CheckResult(name, SKIP, "the model gateway runs on another node")
     try:
         days = model_usage.retention_days(ctx.env)
         model_usage.read_key(ctx.files_dir)
@@ -4976,12 +5008,26 @@ def check_agentgateway_ui(ctx: Context) -> CheckResult:
         return _not_set_up(name)
     if model_usage.PROFILE not in common.cluster_profiles(ctx.env):
         return CheckResult(name, SKIP, "the agentgateway profile is off")
+    # A node without Keycloak has no copy of the client's secret.
+    if ctx.not_here("keycloak"):
+        return CheckResult(name, SKIP, "checked on the controller")
     reason = agentgateway_access.off_reason(ctx.files_dir)
     if reason:
         return CheckResult(name, WARN, f"the administration UI of agentgateway is off: {reason}")
     url = ctx.env.get(agentgateway_access.URL_KEY)
     return CheckResult(name, PASS, f"the administration UI is at {url} for the role "
                        f"{agentgateway_access.ADMIN_ROLE}")
+
+
+def _gateway_files_elsewhere(ctx: Context) -> str:
+    """Why this host lacks the files the model gateway's configuration is checked in, or
+    nothing when it holds them."""
+    if gateway_address.active(ctx.env) == gateway_address.AGENTGATEWAY:
+        # agentgateway takes its models from LiteLLM's rendered configuration, which only
+        # the controller holds then, also while the gateway runs here; the exit's profile
+        # is the controller's.
+        return "checked on the controller" if ctx.not_here(egress.PROFILE) else ""
+    return "the model gateway runs on another node" if ctx.not_here(model_gateway.SERVICE) else ""
 
 
 def check_model_endpoints(ctx: Context) -> CheckResult:
@@ -4993,8 +5039,8 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
         return _not_set_up(name)
     if not ctx.env.get(hosted_model.TRUSTED_VAR, "").strip():
         return CheckResult(name, SKIP, "no inference host declared")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult(name, SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult(name, SKIP, elsewhere)
     try:
         names = hosted_model.rendered_stack_names(ctx.files_dir, ctx.repo_root)
         found = hosted_model.declared_routes(ctx.files_dir, names)
@@ -5114,8 +5160,8 @@ def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
 def check_model_gateway_content(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_content")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult("model_gateway_content", SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult("model_gateway_content", SKIP, elsewhere)
     return check_model_gateway_content_file(ctx.files_dir)
 
 
@@ -5251,8 +5297,8 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
 def check_model_gateway_classes(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_classes")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult("model_gateway_classes", SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult("model_gateway_classes", SKIP, elsewhere)
     return check_model_gateway_classes_file(ctx.files_dir, ctx.repo_root)
 
 

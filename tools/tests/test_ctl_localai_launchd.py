@@ -139,7 +139,7 @@ def _up(calls: list[str]) -> int:
 def test_start_installs_before_up_and_starts_the_job_after_it(bash, tmp_path):
     done, calls = _run(bash, tmp_path, "cmd_start", install=installed())
     assert done.returncode == 0, done.stdout + done.stderr
-    assert calls.index("py_cli render") < calls.index("py_cli localai-native-install")
+    assert _index(calls, "py_cli render") < calls.index("py_cli localai-native-install")
     assert calls.index("py_cli localai-native-install") < _up(calls)
     assert _up(calls) < _index(calls, "py_cli localai-native-start")
     # The provisioning steps follow; the module keys of the model gateway come last.

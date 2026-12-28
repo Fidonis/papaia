@@ -22,8 +22,27 @@ a yes, and a repeated `setup` changes nothing on its own.
 
 Each takes effect with `papaia-ctl start`. A first setup takes the same flags
 (`--model-gateway=litellm` for an installation on LiteLLM). LiteLLM that is switched off
-keeps its database; `papaia-ctl module-purge --module=litellm --data` deletes it, and with
-it the models, keys and usage history made there. A distributed installation runs on LiteLLM.
+keeps its database. A
+[distributed installation](distributed.md#the-model-gateway) runs one gateway at a time; a
+first `setup` of one chooses agentgateway too.
+
+**Deleting LiteLLM's database** removes the models, keys and usage history made there.
+
+- With the manager, on one host: **Settings > Modules**, switch LiteLLM off and choose to
+  delete its data. The choice is part of switching it off, which needs agentgateway to be the
+  active gateway; for a LiteLLM that is off already, switch it on and off again.
+- Without the manager, on one host, with LiteLLM switched off:
+  `tools/papaia-ctl stop --clean-up --profiles=litellm --volumes`.
+- On a distributed installation neither deletes: the manager keeps the data there and
+  `stop --volumes` is refused. After a `start` of the whole installation has removed
+  LiteLLM's containers, run
+  `docker volume rm <project>_litellm-postgresql <project>_litellm-prometheus` on the node
+  LiteLLM ran on (`<project>` is `COMPOSE_PROJECT_NAME`, `papaia` unless it is set).
+
+After the second or third way, once `docker volume ls` no longer lists the database, delete
+`$PAPAIA_CONFIG_DIR/ai/litellm/database-written` (on a distributed installation on the
+controller): [person requests](person-requests.md) name the database for as long as that file
+is there. The manager removes it itself.
 
 **What agentgateway does not have.** It reads nothing from LiteLLM's database: models added
 in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usage history.
@@ -590,11 +609,11 @@ request never goes through the corporate proxy.
 
 - `https`, or `http` to a private address of the LAN with the class cap above; nothing else
   passes `papaia-egress`.
-- In a distributed installation the route needs LiteLLM on the controller node, where
-  `papaia-egress` runs: the controller's bundle then starts LiteLLM behind the exit, `topology
+- In a distributed installation the route needs the model gateway on the controller node,
+  where `papaia-egress` runs: the controller's bundle then starts it behind the exit, `topology
   firewall` lists the connection from the controller, and `doctor` asks the host from there.
-  With LiteLLM on another node the render refuses the route. Both presets, `dmz-split` and
-  `dmz-edge`, place LiteLLM at the edge; a [topology file](distributed.md#the-topology-file)
+  With the gateway on another node the render refuses the route. Both presets, `dmz-split` and
+  `dmz-edge`, place it at the edge; a [topology file](distributed.md#the-topology-file)
   without that placement keeps it on the controller.
 - The content of the requests leaves the host. Processing agreement and transfer are the
   operator's matter.
@@ -1039,7 +1058,8 @@ where agentgateway [serves the consumers](#which-gateway-serves-the-consumers). 
 installation on LiteLLM it can also run beside it without serving anyone, to try it with the
 same models and keys: add `agentgateway` to `COMPOSE_PROFILES` in `$PAPAIA_CONFIG_DIR/.env`
 and run `papaia-ctl start`; to stop that, run `papaia-ctl stop`, take it out again and run
-`papaia-ctl start`. It is not available in a distributed installation. In a checkout between two
+`papaia-ctl start`. A [distributed installation](distributed.md#the-model-gateway) runs one of
+the two, never both. In a checkout between two
 releases, whose bill of materials does not list the images of this profile yet, `start`
 refuses them ([compatibility.md](compatibility.md)); `papaia-ctl start --insecure-images`
 starts without the image check.
@@ -1071,7 +1091,11 @@ gateway as a variable of its container. Every key is limited to the models of it
 and the master key of LiteLLM is not a key of agentgateway. A key that is revoked or
 replaced counts at once, without a restart. When those files cannot be written again after a
 revocation or a rotation, the command warns, and the gateway keeps the keys it had until the
-next `papaia-ctl start`.
+next `papaia-ctl start`. On a distributed installation with agentgateway on another node than
+the controller, `start`, `node sync`, the commands that make or revoke a key and a `render`
+on its own hand the node the new files, and so does a `start --node` of another node. Where the
+node cannot take them, a `render` on its own and such a `start` warn and name the node, which
+accepts the keys it had until `papaia-ctl node sync <node>` or `start`.
 
 `render` also makes keys for the consumers that used the master key: two for the chat, one
 for conversations and one for speech, one for the chat's file search, one for the reranker

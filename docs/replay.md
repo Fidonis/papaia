@@ -133,12 +133,13 @@ row per job (`lifecycle.startgate_replay`). `papaia-ctl replay-chat-sync` writes
 ## Distributed installations
 
 `papaia-replay` belongs to the profile `lifecycle` and runs with `papaia-lifecycle` on
-Keycloak's node. Its three networks are networks of that node (agentgateway, and with it
-the fourth, is not available there). It reaches the chat
-database and the model gateway only when they run there too. Otherwise its jobs fail,
-and the start gate keeps chat and gateway closed after a restored snapshot
-(`CORE-STARTGATE-REPLAY-FAILED`). Placing them on other nodes needs a route between
-the nodes. This version does not provide one.
+Keycloak's node. Its networks are networks of that node. It reaches the chat database and
+the model gateway only when they run there too. Otherwise its jobs fail, and the start gate
+keeps chat and gateway closed after a restored snapshot (`CORE-STARTGATE-REPLAY-FAILED`).
+With `papaia-replay` on the controller and agentgateway on another node, `usage-key` and
+`usage-db-password` hold a fixed text that is no login, so `erase_subject` answers as failed.
+Placing them on other nodes needs a route between the nodes. This version does not
+provide one.
 
 ## Residual risk
 
