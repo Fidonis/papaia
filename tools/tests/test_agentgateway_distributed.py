@@ -583,6 +583,18 @@ def test_replay_reaches_the_gateway_only_from_beside_it(tmp_path: Path, apart: b
     assert replayer.run({"kind": "key_revoke", "key_id": "a" * 64}) == {}
 
 
+def test_the_restore_note_names_no_key_revocation_for_agentgateway(tmp_path: Path):
+    inst = installation(tmp_path, two_nodes(**topology.preset_placement("dmz-edge", "edge")))
+    (inst.workspace / "backup").mkdir(exist_ok=True)
+    common.write_env_file(inst.config / ".env",
+                          {"COMPOSE_PROFILES": ",".join([*profiles(inst), "lifecycle"])})
+    note = cluster_data._closed_gate_note(cluster.load(inst.config, inst.repo))
+    assert note is not None
+    assert "after this restore if erasures are recorded for it: " in note
+    assert "the request log of agentgateway" in note
+    assert "key revocations" not in note and "the chat database" not in note
+
+
 def test_replay_beside_the_gateway_away_from_the_controller_gets_no_login(tmp_path: Path):
     # The preset dmz-split: the gateway is on Keycloak's node, and so is papaia-replay.
     topo = two_nodes(**topology.preset_placement("dmz-split", "edge"), lifecycle="edge")

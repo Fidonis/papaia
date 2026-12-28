@@ -704,7 +704,7 @@ In a distributed installation `papaia-replay` may have no way to the chat databa
 model gateway ([replay.md](replay.md#distributed-installations)). The jobs for them fail at
 every comparison, so the gate stays closed however often they are repeated. After checking
 by hand, two administrators can open it without these jobs. Nothing is deleted by that, and
-no login moves to another node.
+no login moves to another node. Where this applies, `restore` says so before its confirmation.
 
 ```sh
 # on the controller: lists the open jobs, what to check and how, and a code; changes nothing

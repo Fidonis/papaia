@@ -413,7 +413,7 @@ based on merged pull requests; this file mirrors the published releases.
   role of `papaia-replay` there too, where both run on the controller. Where a job cannot run in
   the installation at all, two administrators can open the gate without it after checking by hand
   (`papaia-ctl startgate open --unreplayed`); `doctor startgate` warns until the checks are
-  acknowledged. With the profile `lifecycle`, see `docs/replay.md`, "Distributed
+  acknowledged. Where this applies, `restore` says so before its confirmation. With the profile `lifecycle`, see `docs/replay.md`, "Distributed
   installations", before a restore. Single-host installations are not affected.
 - **The render registers the model gateway's callbacks itself**, the same ones in the same
   order on every installation (`docs/model-gateway.md`, "No stored contents").
