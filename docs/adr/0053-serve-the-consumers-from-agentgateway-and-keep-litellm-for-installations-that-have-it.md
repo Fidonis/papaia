@@ -46,7 +46,10 @@ and, outside the core, add-ons of the current releases.
    `litellm:4000` of an earlier installation reaches it.
 6. LiteLLM stays an optional module: it can be switched off, and its database purged. Its
    Admin UI takes administrators only.
-7. A distributed installation keeps LiteLLM; agentgateway is refused there.
+7. A distributed installation runs one of the two gateways, never both, since the consumers on
+   other nodes reach either under `http://litellm:4000`. agentgateway takes LiteLLM's node
+   unless placed itself, and the database of the switched-off gateway stays in the restore
+   points. Such an installation keeps LiteLLM until it is switched.
 
 ## Consequences
 

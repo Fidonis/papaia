@@ -2078,7 +2078,8 @@ accepts only an allowlist of verbs and checks every name against the node's bund
 `ping`, `version`, `status`, `doctor`, `compose-up|down|stop|restart|ps|pull|logs`,
 `bundle-put`, `checkout-put`, `image-load`, `hook`, `startgate-state` (the state of the core
 start gate after a restore, [`lifecycle.md`](lifecycle.md)), `audit-outbox-read` and
-`audit-outbox-drop` (the audit rows of a node, [`audit.md`](audit.md#rows-of-other-nodes)). Bundles and releases travel as archives
+`audit-outbox-drop` (the audit rows of a node, [`audit.md`](audit.md#rows-of-other-nodes)) and
+`retained-volumes` (the volumes of a switched-off model gateway, for `backup`). Bundles and releases travel as archives
 over the same channel, and the node needs neither Git nor access to GitHub. The controller
 runs its own node through the same shim (the `local` executor).
 

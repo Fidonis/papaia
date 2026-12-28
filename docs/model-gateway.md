@@ -23,7 +23,8 @@ a yes, and a repeated `setup` changes nothing on its own.
 Each takes effect with `papaia-ctl start`. A first setup takes the same flags
 (`--model-gateway=litellm` for an installation on LiteLLM). LiteLLM that is switched off
 keeps its database; `papaia-ctl module-purge --module=litellm --data` deletes it, and with
-it the models, keys and usage history made there. A distributed installation runs on LiteLLM.
+it the models, keys and usage history made there. A
+[distributed installation](distributed.md#the-model-gateway) runs one gateway at a time.
 
 **What agentgateway does not have.** It reads nothing from LiteLLM's database: models added
 in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usage history.
@@ -539,11 +540,11 @@ request never goes through the corporate proxy.
 
 - `https`, or `http` to a private address of the LAN with the class cap above; nothing else
   passes `papaia-egress`.
-- In a distributed installation the route needs LiteLLM on the controller node, where
-  `papaia-egress` runs: the controller's bundle then starts LiteLLM behind the exit, `topology
+- In a distributed installation the route needs the model gateway on the controller node,
+  where `papaia-egress` runs: the controller's bundle then starts it behind the exit, `topology
   firewall` lists the connection from the controller, and `doctor` asks the host from there.
-  With LiteLLM on another node the render refuses the route. Both presets, `dmz-split` and
-  `dmz-edge`, place LiteLLM at the edge; a [topology file](distributed.md#the-topology-file)
+  With the gateway on another node the render refuses the route. Both presets, `dmz-split` and
+  `dmz-edge`, place it at the edge; a [topology file](distributed.md#the-topology-file)
   without that placement keeps it on the controller.
 - The content of the requests leaves the host. Processing agreement and transfer are the
   operator's matter.
@@ -987,7 +988,8 @@ where agentgateway [serves the consumers](#which-gateway-serves-the-consumers). 
 installation on LiteLLM it can also run beside it without serving anyone, to try it with the
 same models and keys: add `agentgateway` to `COMPOSE_PROFILES` in `$PAPAIA_CONFIG_DIR/.env`
 and run `papaia-ctl start`; to stop that, run `papaia-ctl stop`, take it out again and run
-`papaia-ctl start`. It is not available in a distributed installation. In a checkout between two
+`papaia-ctl start`. A [distributed installation](distributed.md#the-model-gateway) runs one of
+the two, never both. In a checkout between two
 releases, whose bill of materials does not list the images of this profile yet, `start`
 refuses them ([compatibility.md](compatibility.md)); `papaia-ctl start --insecure-images`
 starts without the image check.

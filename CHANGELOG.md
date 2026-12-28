@@ -23,8 +23,14 @@ based on merged pull requests; this file mirrors the published releases.
   installation only. The public address of the models is `agentgateway.<domain>/v1` (port 8201
   with direct port access), with a key per caller; the keys of the core's own consumers are
   refused there. A distributed installation stays on LiteLLM
-  (`docs/model-gateway.md`, "Which gateway serves the consumers",
+  unless it is switched (`docs/model-gateway.md`, "Which gateway serves the consumers",
   [#1009](https://github.com/Fidonis/papaia/issues/1009)).
+- **agentgateway in a distributed installation.** It takes LiteLLM's node unless placed
+  itself, the other nodes keep calling `http://litellm:4000` through the link, and restore
+  points keep the database of the switched-off gateway. A distributed installation runs one
+  of the two gateways, never both: the next `start` after a switch removes the containers of
+  the other one, its database and keys stay. Run `model-gateway migrate-report` before the
+  switch (`docs/distributed.md`, "The model gateway").
 - **The model gateway answers to `model-gateway`** (add-on contract generation 32). The
   services of the stack call `http://model-gateway:4000` (`PAPAIA_MODEL_GATEWAY_URL`), an
   add-on may name `model-gateway` under `networks.attach` and `networks.isolated`, and
