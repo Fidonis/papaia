@@ -14,6 +14,8 @@ than the erasure journal at the backup target. This module holds what papaia-ctl
   is one audit row as well. The confirming person signs in over the administration
   path: the proxy admin host, whose sign-in at the identity provider passes the closed
   gate.
+- `papaia-ctl startgate open --unreplayed`: jobs of papaia-replay that cannot run in a
+  distributed installation (lib/startgate_unreplayed.py).
 - `papaia-ctl startgate acknowledge --reason=<text> --by=<sub>`: an administrator,
   freshly signed in, reviewed an override whose persons a later journal entry locked;
   `doctor startgate` no longer fails for it.

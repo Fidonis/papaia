@@ -10,8 +10,10 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import types
+from pathlib import Path
 
 import pytest
 
@@ -101,9 +103,14 @@ def _open_request(stack, **over) -> dict:
     return {**request, **over}
 
 
+def _record(stack, request) -> str:
+    """Record a request at the time of the service's clock."""
+    return lc.request_unreplayed(stack.gate.store, request, now=int(stack.clock.now))
+
+
 def _apply(stack, request) -> str:
     """Record a request and let the service take it; its outcome."""
-    cid = lc.request_unreplayed(stack.gate.store, request)
+    cid = _record(stack, request)
     stack.clock.now += 1
     stack.service.step()
     last = lc.read_unreplayed(stack.key_dir)["last"]
@@ -186,11 +193,40 @@ def test_the_confirmation_does_not_stand_for_a_later_backlog(stack, tmp_path):
     assert gate.status()["status"] == "replay_failed" and _closed(stack)
 
 
+def test_a_restart_drops_a_recorded_request(stack, tmp_path):
+    """The service stopped before it took the request: the next start does not take it, also
+    where the open jobs are the same again."""
+    gate = _behind(stack, tmp_path)
+    cid = _record(stack, _open_request(stack))
+    gate = _gate(stack, replay=PartReplay())
+    stack.service.start()
+    stack.clock.now += 1
+    stack.service.step()
+
+    doc = lc.read_unreplayed(stack.key_dir)
+    assert doc["request"] is None and doc["records"] == []
+    assert doc["last"] == {"correlation_id": cid, "outcome": "refused"}
+    assert gate.status()["status"] == "replay_failed" and _closed(stack)
+
+
+def test_a_request_that_waited_too_long_is_not_taken(stack, tmp_path):
+    _behind(stack, tmp_path)
+    _record(stack, _open_request(stack))
+    stack.clock.now += lc.MAX_UNREPLAYED_WAIT_SECONDS + 1
+    stack.service.step()
+
+    assert lc.read_unreplayed(stack.key_dir)["last"]["outcome"] == "refused"
+    assert lc.read_unreplayed(stack.key_dir)["records"] == []
+    assert _closed(stack)
+    (row,) = [r for r in _ops(stack.out, "startgate_override") if r["result"] == "denied"]
+    assert row["error_code"] == "expired"
+
+
 def test_a_job_that_joined_after_the_look_keeps_the_gate_closed(stack, tmp_path):
     """An entry that arrives between the request and the comparison is not one the two
     persons saw: nothing is taken over."""
     gate = _behind(stack, tmp_path)
-    lc.request_unreplayed(gate.store, _open_request(stack))
+    _record(stack, _open_request(stack))
     _journal(stack, "core-chat", "chat-local").record(
         "erase_subject", object_ref="person", sub=PERSON, reason="art17"
     )
@@ -227,9 +263,8 @@ def test_the_jobs_that_can_run_are_done_before(stack, tmp_path):
 
 
 def test_a_failed_identity_replay_keeps_the_gate_closed(stack, tmp_path):
-    gate = _behind(stack, tmp_path)
-    request = _open_request(stack)
-    lc.request_unreplayed(gate.store, request)
+    _behind(stack, tmp_path)
+    _record(stack, _open_request(stack))
     stack.keycloak.users_error = lc.HttpError(503)
     stack.clock.now += 1
     stack.service.step()
@@ -315,7 +350,8 @@ def test_an_unreadable_file_takes_nothing_over(stack, tmp_path, content):
 def test_a_request_of_one_person_written_into_the_file_is_not_taken(stack, tmp_path):
     gate = _behind(stack, tmp_path)
     request = {**_open_request(stack), "confirmed_by": ADMIN,
-               "correlation_id": "0190f0c8-0000-7000-8000-000000000001"}  # fmt: skip
+               "correlation_id": "0190f0c8-0000-7000-8000-000000000001",
+               "at": int(stack.clock.now)}  # fmt: skip
     doc = {"format": lc.GATE_UNREPLAYED_FORMAT, "request": request, "last": None, "records": []}
     path = stack.key_dir / lc.GATE_UNREPLAYED_FILE
     path.write_bytes(lc.canonical(doc))
@@ -421,19 +457,23 @@ class Realm:
 class Service:
     """`lifecycle.py startgate-unreplayed` as `docker exec` reaches it."""
 
-    def __init__(self, jobs=None, code: int = 0) -> None:
+    def __init__(self, jobs=None, code: int = 0, later: str | None = None) -> None:
         self.jobs = [{"kind": "chat_sessions_reset", "sub": None, "key_id": None,
                       "service": "core-chat"},
                      {"kind": "erase_subject", "sub": PERSON, "key_id": None,
                       "service": "core-chat"}] if jobs is None else jobs  # fmt: skip
         self.code = code
+        self.later = later  # the outcome `list` names once a request is recorded
         self.args: list[list[str]] = []
 
     def __call__(self, args: list[str]) -> subprocess.CompletedProcess:
         self.args.append(args)
         if "--action=list" in args:
+            last = None
+            if self.later and any("--action=list" not in call for call in self.args):
+                last = {"correlation_id": "c", "outcome": self.later}
             answer = {"status": "replay_failed", "failed": ["core-chat"], "jobs": self.jobs,
-                      "code": "a" * 16, "waiting": []}  # fmt: skip
+                      "code": "a" * 16, "waiting": [], "last": last}  # fmt: skip
             return subprocess.CompletedProcess(args, 0, json.dumps(answer) + "\n", "")
         return subprocess.CompletedProcess(
             args, self.code, json.dumps({"correlation_id": "c"}) + "\n", ""
@@ -512,10 +552,29 @@ def test_jobs_that_were_not_checked_are_not_handed_to_the_service(tmp_path, caps
 
 
 @pytest.mark.parametrize("exit_code, expected", [(2, 2), (3, 2), (4, 1)])
-def test_the_answer_of_the_service_is_the_result(tmp_path, capsys, exit_code, expected):
+def test_the_answer_of_the_service_is_the_result(
+    tmp_path, capsys, monkeypatch, exit_code, expected
+):
+    monkeypatch.setattr(startgate_unreplayed, "_FOLLOW_SECONDS", 0.05)
+    monkeypatch.setattr(startgate_unreplayed, "_FOLLOW_STEP", 0.01)
     code, rows = _open(tmp_path, Realm(), Service(code=exit_code))
     assert code == expected
     assert not any(r["operation"] == "startgate.startgate_override_not_replayed" for r in rows)
+
+
+@pytest.mark.parametrize(
+    "outcome, expected", [("applied", 0), ("still_closed", 2), ("refused", 2)]
+)
+def test_a_comparison_that_takes_longer_is_waited_for(
+    tmp_path, capsys, monkeypatch, outcome, expected
+):
+    """The rows naming what was not done are written from the outcome, also when the
+    service had not finished within the call that recorded the request."""
+    monkeypatch.setattr(startgate_unreplayed, "_FOLLOW_STEP", 0.01)
+    code, rows = _open(tmp_path, Realm(), Service(code=4, later=outcome))
+    assert code == expected
+    skipped = [r for r in rows if r["operation"] == "startgate.startgate_override_not_replayed"]
+    assert len(skipped) == (2 if outcome == "applied" else 0)
 
 
 def test_a_service_of_an_older_release_is_named():
@@ -532,6 +591,95 @@ def test_a_request_on_stdin_is_bounded():
     }
     assert startgate_unreplayed.read_request(io.StringIO("x")) is None
     assert startgate_unreplayed.read_request(io.StringIO('"' + "x" * 9000 + '"')) is None
+
+
+def test_one_host_is_no_node_of_this_command(tmp_path, capsys):
+    (tmp_path / "deployment.yaml").write_text("customer: papaia\n", encoding="utf-8")
+    request = {"action": "open", "reason": "x", "requested_by": ADMIN,
+               "confirmed_by": SECOND_ADMIN, "checked": "a" * 16, "kinds": ALL_KINDS}  # fmt: skip
+    assert startgate_unreplayed.on_node({}, tmp_path, request) == 2
+    assert "not a node of a distributed installation" in capsys.readouterr().err
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# `papaia-ctl startgate` (lib/sh/report.sh)
+# ─────────────────────────────────────────────────────────────────────────
+
+_STUBS = """
+set -euo pipefail
+DEFAULT_CONFIG_DIR=/nowhere
+error() { echo "ERROR: $*" >&2; }
+usage() { echo usage; }
+_report_unknown() { echo "unknown: $*" >&2; exit 2; }
+_require_setup_done() { :; }
+_topology_mode() { echo "$MODE"; }
+py_cli() { printf 'py'; printf ' <%s>' "$@"; printf '\\n'; }
+source "$1"
+shift
+cmd_startgate "$@"
+"""
+
+
+def _ctl(mode: str, *args: str) -> subprocess.CompletedProcess:
+    library = Path(__file__).resolve().parents[1] / "lib" / "sh" / "report.sh"
+    return subprocess.run(
+        ["bash", "-c", _STUBS, "stubs", str(library), *args],
+        capture_output=True, text=True, env={**os.environ, "MODE": mode}, check=False,
+    )  # fmt: skip
+
+
+def _action(done: subprocess.CompletedProcess) -> str | None:
+    found = re.search(r"<startgate-unreplayed> <--action> <(\w+)>", done.stdout)
+    return found[1] if found else None
+
+
+OPEN = ("--reason=r", f"--requested-by={ADMIN}", f"--confirmed-by={SECOND_ADMIN}")
+
+
+@pytest.mark.parametrize(
+    "args, action",
+    [
+        (("open", "--unreplayed"), "list"),
+        (("open", "--unreplayed", f"--checked={'a' * 16}", *OPEN), "open"),
+        (("acknowledge", "--unreplayed", "--reason=r", f"--by={ADMIN}"), "settle"),
+        (("acknowledge", "--reason=r", f"--by={ADMIN}"), "acknowledge"),
+    ],
+)
+def test_the_commands_of_a_distributed_installation(args, action):
+    done = _ctl("distributed", *args)
+    assert done.returncode == 0, done.stderr
+    assert _action(done) == action
+    # The rows written on the node are delivered at once; `list` writes none.
+    assert ("<audit-deliver>" in done.stdout) == (action != "list")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("open", "--unreplayed", *OPEN),
+        ("open", "--unreplayed", f"--checked={'a' * 16}"),
+        ("open", "--unreplayed", "--unverified"),
+        ("open", "--unverified", f"--checked={'a' * 16}", *OPEN),
+        ("open", "--unverified", *OPEN),
+    ],
+)
+def test_nothing_else_reaches_the_command_of_a_distributed_installation(args):
+    done = _ctl("distributed", *args)
+    assert done.returncode == 2
+    assert done.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "args, command",
+    [
+        (("open", "--unverified", *OPEN), "startgate-open"),
+        (("acknowledge", "--reason=r", f"--by={ADMIN}"), "startgate-acknowledge"),
+    ],
+)
+def test_one_host_keeps_its_commands(args, command):
+    done = _ctl("single", *args)
+    assert done.returncode == 0, done.stderr
+    assert f"<{command}>" in done.stdout and "startgate-unreplayed" not in done.stdout
 
 
 # ─────────────────────────────────────────────────────────────────────────

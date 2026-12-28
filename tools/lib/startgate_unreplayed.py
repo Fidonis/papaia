@@ -21,12 +21,13 @@ provider and `docker exec` runs on the node of papaia-lifecycle, through its nod
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import common, replay_access, startgate
+from . import common, replay_access, startgate, topology
 from . import realm_sync as rs
 
 # (collection, field naming the account) of the chat, as CHAT_OBJECTS of
@@ -50,6 +51,10 @@ CHAT_OBJECTS: tuple[tuple[str, str], ...] = (
     ("sessions", "user"),
 )
 ACTIONS = ("list", "open", "settle", "acknowledge")
+# How long the node waits for a comparison that takes longer than the call which recorded
+# the request; with the wait for Keycloak before it, inside the controller's 600 s.
+_FOLLOW_SECONDS = 420
+_FOLLOW_STEP = 5
 # Longer lists of revoked keys are cut in the output, with their number.
 _SHOWN = 20
 _REQUEST_LIMIT = 8192
@@ -198,6 +203,24 @@ def listing(run) -> dict:
     return answer
 
 
+def _follow(run, cid: object) -> int:
+    """The exit code of a request the service had not finished: 0 applied, 3 refused or
+    still closed, 4 still not known after _FOLLOW_SECONDS. The rows of the audit trail are
+    written from this answer, so it is waited for."""
+    deadline = time.monotonic() + _FOLLOW_SECONDS
+    while isinstance(cid, str) and time.monotonic() < deadline:
+        time.sleep(_FOLLOW_STEP)
+        try:
+            last = listing(run).get("last")
+        except (startgate.StartgateError, OSError, subprocess.SubprocessError):
+            continue
+        if not isinstance(last, dict) or last.get("correlation_id") != cid:
+            continue
+        if last.get("outcome") != "running":
+            return 0 if last.get("outcome") == "applied" else 3
+    return 4
+
+
 def _row(audit, kind: str, name: str, operation: str, result: str = "allowed",
          code: str | None = None, detail: dict | None = None) -> None:
     """One audit row of papaia-ctl. A person is the object of the row, so that it names
@@ -270,6 +293,8 @@ def open_unreplayed(
         f"--confirmed-by={confirmed_by}", f"--kinds={','.join(sorted(kinds))}",
         f"--checked={checked}",
     ])  # fmt: skip
+    if code == 4:
+        code = _follow(run, answer.get("correlation_id"))
     if code not in (0, 4):
         _row(audit, "user", requested_by, operation, "error", "lifecycle_refused")
         print("papaia-lifecycle did not open the gate ('papaia-ctl doctor startgate'): a job "
@@ -302,7 +327,9 @@ def settle(call, run, audit, *, reason: str, by: str, now: int | None = None) ->
     refused = _check_persons(call, audit, [by], operation, now)
     if refused:
         return refused
-    code, _ = _service(run, ["--action=settle", f"--reason={reason}", f"--by={by}"])
+    code, answer = _service(run, ["--action=settle", f"--reason={reason}", f"--by={by}"])
+    if code == 4:
+        code = _follow(run, answer.get("correlation_id"))
     if code == 4:
         _row(audit, "user", by, operation, "error", "pending")
         print("Recorded, but papaia-lifecycle has not applied it yet; look with "
@@ -331,6 +358,14 @@ def on_node(tree: dict, config_dir: Path, request: object) -> int:
         action = request.get("action") if isinstance(request, dict) else None
         if action not in ACTIONS:
             raise startgate.StartgateError("unknown action")
+        # A node of a distributed installation holds its bundle's manifest; the controller's
+        # own directory names the topology. Anything else is one host, where every backend
+        # is in reach.
+        if not (
+            (config_dir / topology.NODE_MANIFEST).is_file()
+            or topology.is_distributed(config_dir)
+        ):
+            raise startgate.StartgateError("this is not a node of a distributed installation")
         run = startgate.lifecycle_runner(project)
         if action == "list":
             print(json.dumps({**listing(run), "project": project}, sort_keys=True))
@@ -422,7 +457,7 @@ def main(
     """`papaia-ctl startgate open --unreplayed`, `acknowledge --unreplayed` and, in a
     distributed installation, `acknowledge`. 0 done, 1 Keycloak or the node failed, 2
     refused."""
-    from . import cluster, executor, topology
+    from . import cluster, executor
 
     config_dir, repo_root = Path(config_dir), Path(repo_root)
     root_env = common.parse_env_file(config_dir / ".env")

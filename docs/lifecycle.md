@@ -728,8 +728,9 @@ Which jobs cannot run is decided from the placement alone, never from a failure.
 `papaia-lifecycle` then repeats the comparison once. Listed jobs that still fail are recorded
 as not replayed, in `startgate-unreplayed.json` in its volume, and the gate opens; if
 anything else fails, it stays closed and nothing is taken over. The request is used up in
-either case, and a restart drops it. A later backlog closes the gate again and needs a new
-confirmation. The two persons are watched like those of an override
+either case; a restart drops it, and so does a service that could not take it up within
+300 s. A comparison that takes long is waited for, so that the audit trail says what became
+of the request. A later backlog closes the gate again and needs a new confirmation. The two persons are watched like those of an override
 (`CORE-STARTGATE-OVERRIDE-REVOKED-ACTOR`, `startgate acknowledge`).
 
 `doctor startgate` warns (`CORE-STARTGATE-UNREPLAYED`) until `acknowledge --unreplayed`, by
