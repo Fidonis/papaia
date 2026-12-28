@@ -123,7 +123,7 @@ jobs:
       matrix:
         # One entry per shard of tools/tests/shards.toml (test_ci_shards.py checks both
         # ways). timeout: about twice the shard's measured duration including the setup
-        # steps, at most 40 minutes. subnets: the address pool of the shard's Docker live
+        # steps, at most 50 minutes. subnets: the address pool of the shard's Docker live
         # tests, one private /16 per shard. compose, haproxy, gitleaks: the tools of the
         # shared action .github/actions/test-tools the shard installs; Compose in every
         # shard, since any of them may run `docker compose`.
@@ -139,7 +139,7 @@ jobs:
         # unit took 1686 s of tests in CI run 52019217810, so setup was split off it and its
         # largest file on distributed deployments moved to distributed.
         # unit took 27:44 and cluster 23:37 in CI run 52162988563, close to their limits of 30 and
-        # 25, hence 40 and 35.
+        # 25, hence 40 and 35. unit took 36 minutes in CI run 52329852762, hence 50.
         include:
           - shard: cluster
             timeout: 35
@@ -190,7 +190,7 @@ jobs:
             haproxy: false
             gitleaks: false
           - shard: unit
-            timeout: 40
+            timeout: 50
             subnets: 10.249.0.0/16
             compose: true
             haproxy: false

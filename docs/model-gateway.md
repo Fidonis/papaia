@@ -580,8 +580,8 @@ at most `internal`: the render lowers a higher class of the overlay or of
 `PAPAIA_MODEL_MAX_CLASS` to `internal` and says so, and an alias that reaches the route
 (`PAPAIA_DEFAULT_MODEL`, a fallback) gets the lower class too. The gateway then refuses a
 request above `internal` on it ([Refusal above the route class](#refusal-above-the-route-class)),
-and a RAG collection above `internal` cannot embed with it. Every render (`papaia-ctl start`,
-`papaia-ctl render`) warns while such a route exists:
+and a RAG collection above `internal` cannot embed with it. Every render of the configuration,
+as in `papaia-ctl start`, warns while such a route exists:
 
 ```
 model 'lan-embed': its route goes to a declared inference host over plain http; its traffic
@@ -994,7 +994,7 @@ admin interface.
 
 Besides the overlay of LiteLLM's configuration, two files under
 `$PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/` describe models and keys in a form both gateways
-take. `papaia-ctl start` (or `render`) reads them, and a backup carries them. Neither file
+take. `papaia-ctl start` reads them, and a backup carries them. Neither file
 holds a key.
 
 ```yaml
@@ -1035,7 +1035,7 @@ keys:
 
 A key of this file is one of **agentgateway** for a tool of your own. `papaia-ctl` makes it at
 the first render and writes it to `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/<name>`
-(mode 0600). Removing the line and running `papaia-ctl start` (or `render`) revokes it, also
+(mode 0600). Removing the line and running `papaia-ctl start` revokes it, also
 while the profile `agentgateway` is off: its id is recorded in
 `$PAPAIA_CONFIG_DIR/state/model-gateway/revoked-keys.json`, which `restore` leaves as it is,
 and with the profile `lifecycle` in the [erasure journal](#revocation-and-the-erasure-journal).
@@ -1092,10 +1092,10 @@ and the master key of LiteLLM is not a key of agentgateway. A key that is revoke
 replaced counts at once, without a restart. When those files cannot be written again after a
 revocation or a rotation, the command warns, and the gateway keeps the keys it had until the
 next `papaia-ctl start`. On a distributed installation with agentgateway on another node than
-the controller, `start`, `node sync`, the commands that make or revoke a key and a `render`
-on its own hand the node the new files, and so does a `start --node` of another node. Where the
-node cannot take them, a `render` on its own and such a `start` warn and name the node, which
-accepts the keys it had until `papaia-ctl node sync <node>` or `start`.
+the controller, `start`, `node sync` and the commands that make or revoke a
+key hand the node the new files, and so does a `start --node` of another node. Where the node
+cannot take them, the command warns and names the node, which accepts the keys it had until
+`papaia-ctl node sync <node>` or `start`.
 
 `render` also makes keys for the consumers that used the master key: two for the chat, one
 for conversations and one for speech, one for the chat's file search, one for the reranker
