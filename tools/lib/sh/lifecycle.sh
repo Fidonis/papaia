@@ -1772,6 +1772,12 @@ _start_distributed() {
     # the controller's own to papaia-audit once it answers (lib/audit_nodes.py). Rows that
     # do not go now wait; `doctor audit_outbox` of the node warns.
     py_cli audit-deliver --wait=60 --quiet || true
+    # The realm's signing keys for the sign-in of agentgateway's administration UI, with
+    # the profile agentgateway, from the public address as the keys below.
+    local -a ui_flags=()
+    [ -n "$node" ] && ui_flags+=(--node="$node")
+    local ui_failed=0
+    py_cli agentgateway-ui-keys ${ui_flags[@]+"${ui_flags[@]}"} || ui_failed=1
     # The realm's signing keys for papaia-audit's read API (service/token-keys.json) on the
     # controller, where papaia-audit runs, from the realm's public address: the controller
     # does not reach Keycloak's admin port on another node. Only when this start took in
@@ -1780,6 +1786,10 @@ _start_distributed() {
     [ -n "$node" ] && key_flags+=(--node="$node")
     if ! py_cli audit-token-keys ${key_flags[@]+"${key_flags[@]}"}; then
         error "start did not complete: the realm's signing keys for papaia-audit (service/token-keys.json) could not be written, so its read API refuses every token and person requests cannot be confirmed. Once Keycloak answers at its public address, run 'papaia-ctl audit token-keys --from-issuer' to retry."
+        exit 3
+    fi
+    if [ "$ui_failed" -ne 0 ]; then
+        error "start did not complete: the realm's signing keys for agentgateway could not be written, so its administration UI may be off or refuse the sign-in. Once Keycloak answers at its public address, run 'papaia-ctl start' again."
         exit 3
     fi
     success "start complete."

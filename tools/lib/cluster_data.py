@@ -83,6 +83,24 @@ def _service_of_profiles(profiles: list[str]) -> str:
     return ""
 
 
+def _retained_volumes(cluster: Cluster, name: str, manifest: dict, project: str) -> list[str]:
+    """The volumes of a switched-off model gateway the node holds."""
+    if not manifest.get("retained_volumes"):
+        return []
+    from . import cluster as cluster_module
+
+    answer, problem = cluster_module._node_json(cluster, name, "retained-volumes")
+    if answer is None:
+        raise ClusterError(f"node '{name}' does not name its volumes: {problem}")
+    wanted = {f"{project}_{key}" for key in manifest["retained_volumes"]}
+    if not wanted <= set(answer.get("known") or []):
+        raise ClusterError(
+            f"node '{name}' does not know the database of the switched-off model gateway"
+            " yet, so a restore point would lack it. Run 'papaia-ctl start' first."
+        )
+    return [str(v) for v in answer.get("volumes") or []]
+
+
 def build_plan(
     cluster: Cluster, backup_dir: Path, *, only: str | None = None, now: datetime | None = None
 ) -> backup.BackupPlan:
@@ -128,6 +146,20 @@ def build_plan(
                     module=owner.modules[0] if owner.modules else "",
                     services=list(owner.services),
                     profiles=list(owner.profiles),
+                    node=name,
+                )
+            )
+        for volume in _retained_volumes(cluster, name, manifest, project):
+            owner = owners.get(volume.removeprefix(f"{project}_"), backup.VolumeOwner())
+            # No profiles: nothing is stopped or started for it, its services do not run.
+            plan.artifacts.append(
+                backup.Artifact(
+                    kind="volume",
+                    archive=f"volumes/{volume}{backup.ARCHIVE_SUFFIX}",
+                    source=volume,
+                    owner="core",
+                    project=project,
+                    module=owner.modules[0] if owner.modules else "",
                     node=name,
                 )
             )

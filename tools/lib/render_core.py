@@ -385,13 +385,6 @@ def ensure_gateway_alias(config_dir: Path, repo_root: Path) -> None:
             f"{gateway_address.SETTING}=agentgateway, but the profile agentgateway is off; "
             "run 'papaia-ctl setup --model-gateway=agentgateway'"
         )
-    from . import topology  # it imports this module
-
-    if value == gateway_address.AGENTGATEWAY and topology.is_distributed(config_dir):
-        raise RenderError(
-            "agentgateway is not available in a distributed installation; run "
-            "'papaia-ctl setup --model-gateway=litellm'"
-        )
     alias = gateway_address.litellm_alias(root)
     for path in (config_dir / ".env", repo_root / "src" / ".env"):
         if not path.is_file():

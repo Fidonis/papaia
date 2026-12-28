@@ -122,6 +122,20 @@ def render(config_dir: Path) -> None:
         _remove(key_file)
 
 
+def _apart(config_dir: Path) -> bool:
+    """Whether agentgateway and its database run on another node than papaia-replay, which
+    then has no way to them."""
+    from . import topology  # local: topology builds on the render
+
+    if not topology.is_distributed(config_dir):
+        return False
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError:
+        return True  # `validate` names the fault
+    return topo.node_of(topology.AGENTGATEWAY_SERVICE) != topo.node_of("lifecycle")
+
+
 def render_usage(config_dir: Path) -> None:
     """The two files of the request log of agentgateway. Called after lib/agentgateway.py
     made their sources, and when it removes its files."""
@@ -131,7 +145,7 @@ def render_usage(config_dir: Path) -> None:
         USAGE_KEY: config_dir / model_usage.PSEUDONYM_KEY_FILE,
         USAGE_PASSWORD: config_dir / model_usage.REPLAY_PASSWORD_FILE,
     }
-    if not {"lifecycle", model_usage.PROFILE} <= _profiles(config_dir):
+    if not {"lifecycle", model_usage.PROFILE} <= _profiles(config_dir) or _apart(config_dir):
         for name in sources:
             _remove(folder / name)
         return

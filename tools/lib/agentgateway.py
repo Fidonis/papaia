@@ -743,8 +743,11 @@ def _serve_consumers(config_dir: Path, services: dict, consumers: Mapping[str, s
             {variable: consumers[key] for variable, key in names.items()})
     reranker = common.parse_env_file(config_dir / "ai" / "jinaai" / ".env")
     if reranker.get("LITELLM_BASE_URL", "").strip().rstrip("/") == FORMER_RERANK_URL:
-        services["jina-reranker-api"]["environment"]["RERANKER_BASE_URL"] = (
-            env.get(gateway_address.KEY) or gateway_address.URL)
+        url = env.get(gateway_address.KEY) or gateway_address.URL
+        if topology.is_distributed(config_dir):
+            # As `render` writes it for the chat: an alias does not reach another node.
+            url = gateway_address.across_nodes(url)
+        services["jina-reranker-api"]["environment"]["RERANKER_BASE_URL"] = url
 
 
 def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict],
@@ -845,9 +848,6 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
 
 def _render(config_dir: Path, repo_root: Path) -> list[str]:
     profiles = _profiles(config_dir)
-    if topology.is_distributed(config_dir):
-        raise AgentGatewayError("the profile agentgateway is not available in a distributed "
-                                "installation; take it out of COMPOSE_PROFILES")
     memory = memory_profile.PROFILE in profiles
     try:
         # Before anything is written: the job that deletes old rows would not start.
@@ -953,8 +953,9 @@ def _render(config_dir: Path, repo_root: Path) -> list[str]:
 
 
 def refresh(config_dir: Path, repo_root: Path) -> bool:
-    """Write the files again after a module key changed. Returns False, with the reason on
-    stderr, when that fails: the gateway then keeps the keys it had."""
+    """Write the files again after a module key changed, and in a distributed installation
+    hand them to the gateway's node. Returns False, with the reason on stderr, when that
+    fails: the gateway then keeps the keys it had."""
     if not enabled(config_dir):
         return True
     try:
@@ -963,4 +964,19 @@ def refresh(config_dir: Path, repo_root: Path) -> bool:
         print(f"WARNING: agentgateway: the keys cannot be written: {exc}. It keeps the keys it "
               "had until the next 'papaia-ctl start'.", file=sys.stderr)
         return False
+    if topology.is_distributed(config_dir):
+        left = _hand_to_node(Path(config_dir), Path(repo_root))
+        if left:
+            print(f"WARNING: {left}", file=sys.stderr)
+            return False
     return True
+
+
+def _hand_to_node(config_dir: Path, repo_root: Path) -> str | None:
+    from . import cluster  # local: cluster builds on what builds on this module
+
+    try:
+        loaded = cluster.load(config_dir, repo_root)
+    except (cluster.ClusterError, topology.TopologyError) as exc:
+        return f"agentgateway: its node did not get the new files: {exc}"
+    return cluster.push_gateway(loaded)

@@ -234,7 +234,33 @@ def push(cluster: Cluster, names: list[str]) -> None:
             cluster.config_dir,
             name,
             bundle_pushed_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            agentgateway_files=nodes.agentgateway_digest(cluster.config_dir, name),
         )
+
+
+def push_gateway(cluster: Cluster) -> str | None:
+    """agentgateway reads its keys and models from files on its node. Where what it reads
+    there has changed since the last push, the node gets its bundle again; the running
+    gateway and its guard take up a new key without a restart. Returns what is left to do,
+    or None."""
+    service = topology.AGENTGATEWAY_SERVICE
+    if service not in cluster.active:
+        return None
+    node = cluster.topology.node_of(service)
+    try:
+        topology.project(cluster.config_dir, cluster.repo_root, cluster.topology)
+        if cluster.topology.nodes[node].is_local:
+            return None
+        pushed = nodes.read_state(cluster.config_dir, node).get("agentgateway_files")
+        if nodes.agentgateway_digest(cluster.config_dir, node) != pushed:
+            push(cluster, [node])
+    except (topology.TopologyError, ClusterError, link.LinkError, executor.ExecutorError,
+            nodes.NodeError, OSError) as exc:
+        return (
+            f"agentgateway on node '{node}' still has the keys it had: {exc}. Run"
+            " 'papaia-ctl start' once this is solved."
+        )
+    return None
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -268,30 +294,44 @@ MODEL_KEYS_TIMEOUT_SECONDS = 120
 
 def _model_keys(cluster: Cluster, names: list[str], *, addons: bool) -> str | None:
     """After `compose-up`, as `model-keys-sync` on one host (docs/model-gateway.md): every
-    module with model needs holds its own LiteLLM key. LiteLLM may run on any node, the
-    keys go into the controller's `.env` files, and a module whose key changed gets its
-    node's new bundle and is started again. Returns what is left to do, or None."""
-    from . import model_gateway
+    module with model needs holds its own model key. LiteLLM makes it where it runs, which
+    may be any node; with agentgateway papaia-ctl makes it and the gateway's node gets the
+    new files. The keys go into the controller's `.env` files, and a module whose key
+    changed gets its node's new bundle and is started again. Returns what is left to do,
+    or None."""
+    from . import agentgateway, model_gateway, model_routes
 
-    if "litellm" not in cluster.active:
+    if not model_routes.gateway_on(cluster.config_dir):
         return None
-    owner = cluster.topology.node_of("litellm")
+    own = model_routes.issues_own_keys(cluster.config_dir)
+    gateway = topology.AGENTGATEWAY_SERVICE if own else topology.LITELLM_SERVICE
+    owner = cluster.topology.node_of(gateway)
     if owner not in names and cluster.topology.controller not in names:
         return None
+    written = True
     try:
-        admin = model_gateway.connect(cluster.config_dir)
-        model_gateway.wait_ready(admin, timeout=MODEL_KEYS_TIMEOUT_SECONDS)
+        admin = None
+        if not own:
+            admin = model_gateway.connect(cluster.config_dir)
+            model_gateway.wait_ready(admin, timeout=MODEL_KEYS_TIMEOUT_SECONDS)
         changed, failed = model_gateway.sync(
             cluster.config_dir, cluster.repo_root, admin,
             correlation=model_gateway.new_correlation(),
         )
     except model_gateway.ModelGatewayError as exc:
         return (
-            f"the module keys of LiteLLM on node '{owner}' could not be checked: {exc}. The"
-            " workplace and add-ons without their key cannot use a model. Once LiteLLM is"
-            " healthy, run 'papaia-ctl start' again."
+            f"the module keys of {'agentgateway' if own else 'LiteLLM'} on node '{owner}'"
+            " could not be checked:"
+            f" {exc}. The workplace and add-ons without their key cannot use a model. Once"
+            " the gateway is healthy, run 'papaia-ctl start' again."
         )
+    finally:
+        # agentgateway takes the same keys, also after a sync that stopped half way.
+        if own:
+            written = agentgateway.refresh(cluster.config_dir, cluster.repo_root)
     problems = [f"the model key of '{name}' could not be checked (see above)" for name in failed]
+    if not written:
+        problems.append("agentgateway has not taken up the module keys (see above)")
     if changed:
         problems += _restart_for_new_keys(cluster, names, changed, addons=addons)
     return "; ".join(problems) if problems else None

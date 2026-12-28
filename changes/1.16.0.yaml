@@ -494,6 +494,34 @@ entries:
       env: {PAPAIA_MODEL_GATEWAY: agentgateway}
       profiles: [agentgateway]
     answer: {key: model-gateway-agentgateway, default: "no"}
+  - id: core.model-gateway-agentgateway-distributed
+    kind: optional_feature
+    title: Use agentgateway as the model gateway
+    applies_to:
+      profiles: [litellm]
+      topology: [distributed]
+    explanation: >
+      New installations on one host use agentgateway as their model gateway. This one keeps
+      LiteLLM unless the answer is yes; nothing else changes without it. A distributed
+      installation runs one of the two: with yes, agentgateway takes LiteLLM's place on its
+      node, the upgrade removes LiteLLM's containers there and keeps its database and keys,
+      and the public name `agentgateway.<domain>` has to resolve to the proxy and to the
+      controller. `papaia-ctl setup --model-gateway=litellm` switches back. agentgateway does
+      not read what LiteLLM keeps in its database: models added in its Admin UI (run
+      `papaia-ctl model-gateway migrate-report` before the upgrade, or answer no and switch
+      later with `papaia-ctl setup --model-gateway=agentgateway`), keys made there, teams,
+      users, budgets and the usage history. It has no budgets, and its UI changes no model.
+      It serves no image generation. Models come from the overlay files
+      (docs/model-gateway.md). Tools and workflows that use the public LiteLLM address with
+      the master key need a key of their own and move to `agentgateway.<domain>/v1`. Where
+      `PAPAIA_SUBNET_POOL` is set, agentgateway takes six more blocks of it on its node:
+      enlarge the pool before the upgrade. Check `papaia-ctl doctor` after the upgrade.
+    # No `profiles`: the release that is upgraded from applies a yes and then stops the
+    # nodes, which know no service of a new profile yet. The setup pass of this release adds
+    # the profile and takes LiteLLM's out.
+    sets:
+      env: {PAPAIA_MODEL_GATEWAY: agentgateway}
+    answer: {key: model-gateway-agentgateway-distributed, default: "no"}
   - id: core.litellm-ui-administrators
     kind: info
     title: LiteLLM's Admin UI takes administrators only

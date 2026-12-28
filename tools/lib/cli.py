@@ -410,6 +410,14 @@ _SWITCH_NOTE = (
     "teams, users, budgets and the usage history. It has no budgets, and its UI changes "
     "no model."
 )
+_SWITCH_NOTE_DISTRIBUTED = (
+    "Switching to agentgateway. A distributed installation does not run the two gateways "
+    "side by side: the next 'start' removes LiteLLM's containers and keeps its database "
+    "and keys, and '--model-gateway=litellm' switches back. Run 'papaia-ctl model-gateway "
+    "migrate-report' before that 'start'. agentgateway does not read what LiteLLM keeps "
+    "in its database: models added in its Admin UI, keys made there, teams, users, "
+    "budgets and the usage history. It has no budgets, and its UI changes no model."
+)
 
 
 def _check_gateway_switch(config_dir: Path, repo_root: Path, stored: dict[str, str],
@@ -441,7 +449,7 @@ def _check_gateway_switch(config_dir: Path, repo_root: Path, stored: dict[str, s
             file=sys.stderr,
         )
         return True
-    print(_SWITCH_NOTE)
+    print(_SWITCH_NOTE_DISTRIBUTED if topology.is_distributed(config_dir) else _SWITCH_NOTE)
     return False
 
 
@@ -4769,7 +4777,11 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
 def cmd_agentgateway_ui_keys(args: argparse.Namespace) -> int:
     """Fetch the realm's signing keys for the sign-in of agentgateway's administration UI
     and write its configuration again (every `start`, after the realm is in order). Nothing
-    happens without the profile or the bundled Keycloak."""
+    happens without the profile or the bundled Keycloak.
+
+    In a distributed installation the keys come from the realm's public address and the
+    gateway's node gets the new files, when `start` took in the controller or that node
+    (--node)."""
     from . import agentgateway, agentgateway_access
 
     config_dir = Path(args.config_dir)
@@ -4779,11 +4791,24 @@ def cmd_agentgateway_ui_keys(args: argparse.Namespace) -> int:
     root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         return 0
+    distributed = topology.is_distributed(config_dir)
     try:
-        _, jwks = _fetch_token_keys(config_dir, repo_root, root)
+        if distributed and args.node:
+            topo = topology.load_config(config_dir)
+            gateway = topo.node_of(topology.AGENTGATEWAY_SERVICE)
+            if args.node not in (topo.controller, gateway):
+                return 0
+        if distributed:
+            _, jwks = _fetch_token_keys_from_issuer(config_dir, root)
+        else:
+            _, jwks = _fetch_token_keys(config_dir, repo_root, root)
         agentgateway_access.write_keys(config_dir, jwks)
-        agentgateway.render(config_dir, repo_root)
-    except (audit.AuditError, agentgateway.AgentGatewayError, OSError) as exc:
+        if not distributed:
+            agentgateway.render(config_dir, repo_root)
+        elif not agentgateway.refresh(config_dir, repo_root):
+            return 1  # refresh named what is left to do
+    except (audit.AuditError, agentgateway.AgentGatewayError, topology.TopologyError,
+            OSError) as exc:
         print(f"ERROR: the signing keys of the realm for agentgateway: {exc}", file=sys.stderr)
         return 1
     return 0
@@ -6328,6 +6353,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_token_keys_fetch.set_defaults(func=cmd_audit_token_keys_fetch)
 
     p_agentgateway_ui_keys = sub.add_parser("agentgateway-ui-keys")
+    p_agentgateway_ui_keys.add_argument("--node", default=None)
     p_agentgateway_ui_keys.set_defaults(func=cmd_agentgateway_ui_keys)
 
     p_audit_heads = sub.add_parser("audit-heads")

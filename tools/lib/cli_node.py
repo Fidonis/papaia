@@ -20,6 +20,7 @@ from . import (
     envtree,
     executor,
     federation,
+    gateway_address,
     hosted_model,
     link,
     nodes,
@@ -372,8 +373,10 @@ def _model_host_rules(
     """The rows of the communication matrix for a model route outside the stack in a
     distributed installation: the model servers (K-20), which the controller's papaia-egress
     connects to, and the corporate proxy (K-18) where the exit reaches one through it."""
-    if topo.node_of(hosted_model.SERVICE) != topo.controller:
+    gateway = gateway_address.active(common.parse_env_file(config_dir / ".env"))
+    if topo.node_of(gateway) != topo.controller:
         return []  # such a route is refused by the render and by the projection
+    label = "agentgateway" if gateway == gateway_address.AGENTGATEWAY else "LiteLLM"
     names = hosted_model.rendered_stack_names(config_dir, repo_root)
     found = hosted_model.routes(config_dir, names)
     if not found:
@@ -397,7 +400,7 @@ def _model_host_rules(
             host,
             port,
             "tcp",
-            "K-20: LiteLLM to a declared inference host, through papaia-egress"
+            f"K-20: {label} to a declared inference host, through papaia-egress"
             + (" and the corporate proxy" if (host, port) in proxied else ""),
         )
         for host, port in found

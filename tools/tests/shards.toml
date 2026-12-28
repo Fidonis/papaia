@@ -143,6 +143,7 @@ files = [
   # Not beside test_agentgateway.py in the setup shard, which is near its limit; this shard
   # has the longest one.
   "test_agentgateway_standalone.py",
+  "test_agentgateway_distributed.py",
 ]
 
 # Setup, profiles and images, split off the catch-all shard when it came near the cap again.

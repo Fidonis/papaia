@@ -44,7 +44,7 @@ class SetupArgs:
     model_gateway: str | None = None
     # LiteLLM (profile litellm); None = sticky, off on a first setup with agentgateway
     enable_litellm: bool | None = None
-    # A distributed installation, which keeps LiteLLM
+    # A distributed installation, which runs one gateway: LiteLLM unless asked
     distributed: bool = False
     manager_host: str | None = None  # public papaia-manager URL (MANAGER_PUBLIC_URL)
     qdrant_host: str | None = None  # public Qdrant URL (QDRANT_PUBLIC_URL)
@@ -1571,8 +1571,11 @@ def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
     and `--enable-litellm=true` decide otherwise. An installation from before has no value
     and keeps LiteLLM: a repeated setup changes nothing unless it is asked. Switching to
     agentgateway adds its profile and keeps LiteLLM beside it until `--enable-litellm=false`;
-    switching back adds LiteLLM's profile and keeps agentgateway. A distributed
-    installation keeps LiteLLM."""
+    switching back adds LiteLLM's profile and keeps agentgateway.
+
+    A distributed installation runs one of the two, since both answer to the same address
+    across nodes: a switch takes the other profile out, and its database stays. A first
+    setup of one keeps LiteLLM unless asked."""
     root = tree.setdefault("", {})
     stored = str(root.get(gateway_address.SETTING) or "").strip()
     if stored and stored not in gateway_address.GATEWAYS:
@@ -1583,14 +1586,17 @@ def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
     asked = args.model_gateway
     agentgateway, litellm = gateway_address.AGENTGATEWAY, gateway_address.LITELLM
     if args.distributed:
-        if asked == agentgateway or (stored == agentgateway and asked != litellm):
+        gateway = asked or stored or litellm
+        if gateway == agentgateway and args.enable_litellm is True:
             raise SetupError(
-                "agentgateway is not available in a distributed installation; use "
-                "--model-gateway=litellm"
+                "LiteLLM and agentgateway do not run side by side on a distributed "
+                "installation; --model-gateway=litellm switches back"
             )
-        if args.enable_litellm is False:
-            raise SetupError("A distributed installation needs LiteLLM")
-        gateway = litellm
+        if gateway == litellm and args.enable_litellm is False:
+            raise SetupError(
+                "LiteLLM serves the consumers and cannot be switched off; switch first "
+                "with --model-gateway=agentgateway"
+            )
     else:
         gateway = asked or stored or (agentgateway if args.fresh_init else "")
 
@@ -1601,12 +1607,14 @@ def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
                 profiles.index("nginx") if "nginx" in profiles else len(profiles))
             profiles.insert(at, agentgateway)
         wanted = args.enable_litellm
-        if wanted is None and args.fresh_init:
+        if wanted is None and (args.fresh_init or args.distributed):
             wanted = False
         if wanted is False:
             profiles = [p for p in profiles if p != litellm]
     else:
         wanted = True if asked == litellm else args.enable_litellm
+        if args.distributed:
+            profiles = [p for p in profiles if p != agentgateway]
         if args.enable_litellm is False and (asked == litellm or litellm in profiles):
             raise SetupError(
                 "LiteLLM serves the consumers and cannot be switched off; switch first "
