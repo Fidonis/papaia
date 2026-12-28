@@ -634,12 +634,13 @@ def _closed_gate_note(cluster: Cluster) -> str | None:
         if backend in lost
     )
     # The chat sessions are reset after every such restore; the other jobs follow what the
-    # journals hold.
-    when = (
-        ""
-        if "chat_sessions_reset" in reach
-        else " if erasures or key revocations are recorded for it"
-    )
+    # journals hold. A revoked key is a job for LiteLLM only.
+    if "chat_sessions_reset" in reach:
+        when = ""
+    elif "key_revoke" in reach:
+        when = " if erasures or key revocations are recorded for it"
+    else:
+        when = " if erasures are recorded for it"
     return (
         f"The platform stays closed after this restore{when}: papaia-replay cannot reach"
         f" {what} in this installation (CORE-STARTGATE-REPLAY-FAILED). Only two different"
