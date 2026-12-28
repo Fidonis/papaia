@@ -148,7 +148,7 @@ def test_the_key_file_is_the_switch(memory, tmp_path):
 
 def test_the_hook_runs_before_the_ones_that_refuse():
     config = yaml.safe_load((HOOKS.parent / "config.yaml").read_text(encoding="utf-8"))
-    model_gateway.register_memory_hook(config["litellm_settings"])
+    model_gateway.register_callbacks(config["litellm_settings"])
     callbacks = config["litellm_settings"]["callbacks"]
     order = [callbacks.index(f"papaia_hooks.{n}") for n in (
         "papaia_person_memory", "papaia_platform_halt", "papaia_class_guard")]

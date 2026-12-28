@@ -543,7 +543,7 @@ def test_with_the_localai_profile_off_litellm_renders_as_the_base(repo_root, con
     base = (repo_root / "src/ai/litellm/config.yaml").read_text(encoding="utf-8")
     rendered = (config_dir / "ai/litellm/config.yaml").read_text(encoding="utf-8")
     expected = yaml.safe_load(base)
-    model_gateway.register_memory_hook(expected["litellm_settings"])  # the render's own
+    model_gateway.register_callbacks(expected["litellm_settings"])  # the render's own
     assert yaml.safe_load(rendered) == expected
 
 

@@ -732,33 +732,6 @@ def test_the_shipped_files_name_only_callbacks_the_previous_release_accepts():
             assert names <= CALLBACKS_OF_1_15_0, (path, key)
 
 
-@pytest.mark.parametrize("named", [
-    # nothing names the memory hook: the shipped file
-    ["prometheus", "papaia_hooks.papaia_platform_halt", "papaia_hooks.papaia_class_guard"],
-    # an overlay names it: its entry is appended behind the hooks that refuse
-    ["prometheus", "papaia_hooks.papaia_platform_halt", "papaia_hooks.papaia_class_guard",
-     "papaia_hooks.papaia_person_memory"],
-])
-def test_the_render_puts_the_memory_hook_before_the_ones_that_refuse(named):
-    settings = {"callbacks": list(named)}
-    model_gateway.register_memory_hook(settings)
-    assert settings["callbacks"] == [
-        "prometheus",
-        "papaia_hooks.papaia_person_memory",
-        "papaia_hooks.papaia_platform_halt",
-        "papaia_hooks.papaia_class_guard",
-    ]
-
-
-@pytest.mark.parametrize("settings, names", [
-    ({}, ["papaia_hooks.papaia_person_memory"]),
-    ({"callbacks": "prometheus"}, ["prometheus", "papaia_hooks.papaia_person_memory"]),
-])
-def test_the_memory_hook_is_registered_whatever_the_list_looked_like(settings, names):
-    model_gateway.register_memory_hook(settings)
-    assert settings["callbacks"] == names
-
-
 def test_the_allowed_callbacks_are_exactly_the_five():
     assert model_gateway.ALLOWED_CALLBACKS == {
         "prometheus",

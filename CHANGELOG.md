@@ -405,6 +405,8 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Changed
 
+- **The render registers the model gateway's callbacks itself**, the same ones in the same
+  order on every installation (`docs/model-gateway.md`, "No stored contents").
 - `papaia-chat` lists `json_schema` and `json_object` in the platform catalog while
   `papaia-structured` leads to the same deployments, so a module needs one alias for both.
 - The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
