@@ -855,7 +855,7 @@
           "output_schema": {
             "type": "object"
           },
-          "data_class_max": "confidential",
+          "data_class_max": "internal",
           "resource": {
             "type": "collection",
             "id_field": "collection"
@@ -972,7 +972,7 @@
           "output_schema": {
             "type": "object"
           },
-          "data_class_max": "confidential",
+          "data_class_max": "internal",
           "resource": {
             "type": "collection",
             "id_field": "collection"
@@ -1637,7 +1637,7 @@
           }
         }
       ],
-      "content_hash": "sha256:8a1524e2c53d0bf0f8e796512233936d734a09c62ebe224cc5b7cd20debdf9d8"
+      "content_hash": "sha256:21144292a72b0e447af23ee53b1621f0a83a83c892991e468af3e11dfa769313"
     },
     {
       "id": "qdrant.ingest",
