@@ -661,8 +661,8 @@ audited as `lifecycle.startgate_override_revoked_actor` and mailed; `doctor star
 fails until an administrator acknowledges the review:
 `papaia-ctl startgate acknowledge --reason=TEXT --by=SUB`. `by` holds `papaia-admin`,
 is enabled, signed in within the last 300 s and is not one of the locked persons.
-papaia-ctl writes `startgate.startgate_override_acknowledged`, the service
-`lifecycle.startgate_override_acknowledged` with `{by, reason, actors}`. A new override
+papaia-ctl writes `startgate.startgate_override_acknowledged` (the object is the person),
+the service `lifecycle.startgate_override_acknowledged` with `{by, reason, actors}`. A new override
 watches its own two persons; an earlier alarm stays until it is acknowledged.
 `papaia-ctl` writes its requests into the gate state from another process; the service
 keeps them when it saves a state it loaded before a comparison.

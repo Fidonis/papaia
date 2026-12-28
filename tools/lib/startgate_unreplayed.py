@@ -68,17 +68,23 @@ def _container(project: str, service: str) -> str:
 
 
 def chat_erase_script(sub: str) -> str:
-    """The mongosh script that removes one person's chat data by hand. `sub` is an account
-    id as the service sends it (letters, digits, `-`)."""
+    """The mongosh expression that removes one person's chat data by hand, as papaia-replay
+    does it. One line for `mongosh --eval`: mongosh reads piped input line by line. It holds
+    no single quote; `sub` is an account id as the service sends it (letters, digits, `-`).
+    Without a chat account it deletes nothing; the accounts go last, so a run that stops
+    half-way finds them again."""
     startgate._check_sub(sub, "sub")
     pairs = json.dumps([list(pair) for pair in CHAT_OBJECTS], separators=(",", ":"))
     return (
-        f'const a = db.users.find({{openidId: "{sub}"}}, {{_id: 1}}).toArray()\n'
-        "  .flatMap(d => [d._id, d._id.toString()]);\n"
-        'print("chat account ids: " + a.filter(i => typeof i === "string").join(" "));\n'
-        f"{pairs}.forEach(([c, f]) => printjson([c, db.getCollection(c)\n"
-        "  .deleteMany({[f]: {$in: a}}).deletedCount]));\n"
-        f'printjson(["users", db.users.deleteMany({{openidId: "{sub}"}}).deletedCount]);'
+        "(() => { "
+        f'const u = db.users.find({{openidId: "{sub}"}}, {{_id: 1}}).toArray().map(d => d._id); '
+        'if (!u.length) { print("no chat account"); return; } '
+        "const a = u.flatMap(i => [i, i.toString()]); "
+        'print("chat account ids: " + u.map(i => i.toString()).join(" ")); '
+        f"{pairs}.forEach(([c, f]) => printjson([c, db.getCollection(c)"
+        ".deleteMany({[f]: {$in: a}}).deletedCount])); "
+        'printjson(["users", db.users.deleteMany({_id: {$in: u}}).deletedCount]); '
+        "})()"
     )
 
 
@@ -97,9 +103,10 @@ def manual_checks(
     journals name."""
     lines: list[str] = []
     step = 0
+    mongo = (f"docker exec {_container(project, 'librechat-mongodb')} "
+             "mongosh --quiet --norc LibreChat")  # fmt: skip
     if "librechat" in profiles:
         step += 1
-        mongo = f"docker exec {_container(project, 'librechat-mongodb')} mongosh --quiet LibreChat"
         lines += [
             f"{step}. Ended chat sessions, on node '{node_of('librechat')}'. A restored chat "
             "database holds sessions that were ended. End all of them:",
@@ -140,12 +147,10 @@ def manual_checks(
     for sub in subs:
         lines.append(f"   Account {sub}:")
         if "librechat" in profiles:
-            lines.append(
-                f"   - chat, on node '{node_of('librechat')}': docker exec -i "
-                f"{_container(project, 'librechat-mongodb')} mongosh --quiet LibreChat, with "
-                "this input:"
-            )
-            lines += [f"       {line}" for line in chat_erase_script(sub).splitlines()]
+            lines += [
+                f"   - chat, on node '{node_of('librechat')}', one line:",
+                f"       {mongo} --eval '{chat_erase_script(sub)}'",
+            ]
         if "litellm" in profiles:
             lines.append(
                 f"   - LiteLLM, on node '{node_of('litellm')}': delete the customers of the "

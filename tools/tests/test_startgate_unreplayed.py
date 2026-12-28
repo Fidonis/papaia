@@ -720,6 +720,16 @@ def test_an_unreadable_gateway_journal_is_said():
     assert "cannot be read" in text
 
 
+def test_the_erase_script_is_one_line_for_eval():
+    """mongosh reads piped input line by line, so the printed command passes one
+    expression; the accounts are deleted after their data."""
+    script = startgate_unreplayed.chat_erase_script(PERSON)
+    assert "\n" not in script and "'" not in script
+    assert script.startswith("(() => {") and script.endswith("})()")
+    assert script.index("if (!u.length)") < script.index("deleteMany")
+    assert script.index('"sessions"') < script.index("db.users.deleteMany")
+
+
 def test_the_erase_script_takes_an_account_id_only():
     with pytest.raises(startgate.StartgateError):
         startgate_unreplayed.chat_erase_script('x"}); db.dropDatabase(); //')

@@ -185,18 +185,15 @@ def _refused(operation: str) -> rs.Change:
     return rs.Change("startgate", "startgate.json", "refused", operation, "operation")
 
 
-def _denied(audit, cid: str, code: str, detail: dict, operation: str = _OVERRIDE) -> int:
-    audit.write(_refused(operation), "denied", code, host=True, detail=detail)
-    if operation == _OVERRIDE:
-        print(message("CORE-STARTGATE-OVERRIDE-DENIED", cid), file=sys.stderr, flush=True)
-    else:
-        print(f"Refused ({code}). Kennung: {cid}", file=sys.stderr, flush=True)
+def _denied(audit, cid: str, code: str, detail: dict) -> int:
+    audit.write(_refused(_OVERRIDE), "denied", code, host=True, detail=detail)
+    print(message("CORE-STARTGATE-OVERRIDE-DENIED", cid), file=sys.stderr, flush=True)
     return 2
 
 
-def _keycloak_error(audit, detail: dict, operation: str) -> int:
+def _keycloak_error(audit, detail: dict) -> int:
     """Keycloak failed after the person was found: one audit row, exit 1."""
-    audit.write(_refused(operation), "error", "keycloak_error", host=True, detail=detail)
+    audit.write(_refused(_OVERRIDE), "error", "keycloak_error", host=True, detail=detail)
     print("Keycloak not reachable: the check of the person failed", file=sys.stderr, flush=True)
     return 1
 
@@ -263,7 +260,7 @@ def open_unverified(
     for sub, fresh in ((requested_by, single), (confirmed_by, True)):
         problem = _problem(call, sub, now, fresh=fresh)
         if problem == "keycloak_error":
-            return _keycloak_error(audit, {**detail, "person": sub}, _OVERRIDE)
+            return _keycloak_error(audit, {**detail, "person": sub})
         if problem is not None:
             return _denied(audit, cid, problem, {**detail, "person": sub})
     args = [
@@ -308,16 +305,21 @@ def acknowledge(
     _check_sub(by, "--by")
     now = int(time.time()) if now is None else now
     cid = rs.new_correlation_id()
-    detail = {"by": by}
+    # The person is the object of the row: papaia.audit/1 has no field of `detail` for them.
+    change = rs.Change("user", by, "acknowledged", _ACKNOWLEDGE, "operation")
     problem = _problem(call, by, now, fresh=True)
     if problem == "keycloak_error":
-        return _keycloak_error(audit, detail, _ACKNOWLEDGE)
+        audit.write(change, "error", "keycloak_error", host=True)
+        print("Keycloak not reachable: the check of the person failed", file=sys.stderr,
+              flush=True)  # fmt: skip
+        return 1
     if problem is not None:
-        return _denied(audit, cid, problem, detail, _ACKNOWLEDGE)
+        audit.write(change, "denied", problem, host=True)
+        print(f"Refused ({problem}). Kennung: {cid}", file=sys.stderr, flush=True)
+        return 2
     done = run(["startgate-acknowledge", f"--reason={reason}", f"--by={by}"])
-    change = rs.Change("startgate", "startgate.json", "acknowledged", _ACKNOWLEDGE, "operation")
     if done.returncode != 0:
-        audit.write(change, "error", "lifecycle_refused", host=True, detail=detail)
+        audit.write(change, "error", "lifecycle_refused", host=True)
         print(
             "papaia-lifecycle did not apply the acknowledgement: no override of a person "
             "locked afterwards is open, the person is one of them, or the service does not "
@@ -326,7 +328,7 @@ def acknowledge(
             flush=True,
         )
         return 2
-    audit.write(change, "allowed", host=True, detail=detail)
+    audit.write(change, "allowed", host=True)
     print("Acknowledged; 'papaia-ctl doctor startgate' no longer lists the override.", flush=True)
     return 0
 

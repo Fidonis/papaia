@@ -357,9 +357,6 @@ def test_the_node_of_keycloak_takes_the_start_gate_requests(keycloak_node, capsy
     assert "startgate_override_not_replayed" in rows
 
 
-# The row of `acknowledge` is the one a single host writes; the rows of the command above are
-# held to papaia.audit/1.
-@pytest.mark.refused_audit_rows
 def test_the_node_of_keycloak_takes_an_acknowledgement(keycloak_node):
     assert keycloak_node.ask(action="acknowledge", reason="seen", by=ADMIN) == 0
     assert keycloak_node.sent[-1][0] == "startgate-acknowledge"
