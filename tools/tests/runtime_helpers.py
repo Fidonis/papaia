@@ -20,8 +20,8 @@ REPO = TOOLS.parent
 
 # What a checkout copy leaves out: the repository, the tests and every local environment.
 _IGNORED = shutil.ignore_patterns(
-    ".git", ".venv", ".runtime", "__pycache__", ".pytest_cache", ".ruff_cache", "*.pyc",
-    "node_modules", ".env", "papaia-realm.json",
+    ".git", ".venv", ".runtime", ".runtime-container", "__pycache__", ".pytest_cache",
+    ".ruff_cache", "*.pyc", "node_modules", ".env", "papaia-realm.json",
 )
 
 

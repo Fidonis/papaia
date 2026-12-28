@@ -142,11 +142,29 @@ matter), and a second account, for example the one that approves pairings, needs
 access to the checkout. `doctor ctl_runtime` reports the environment.
 
 The management panel runs `papaia-ctl` in its own container against the mounted checkout,
-where the host's interpreter, on which the environment is built, does not exist. Only in that
-case (inside a container, and the environment's base interpreter is not there) `lib.cli`
-runs on the container's Python (`PAPAIA_PYTHON` or the first one on `PATH` at 3.12 or
-newer), which has to import the kit and PyYAML and pass the same ownership and write-bit
-checks as the environment. `tools/.runtime` stays as the host built it.
+where the host's interpreter, on which the environment is built, does not exist. In a
+container `setup`, `upgrade` and `rollback` therefore build an environment of their own in
+`tools/.runtime-container/`, and `tools/.runtime` stays as the host built it. The other
+commands use the container's environment there; without one that fits the checkout,
+`lib.cli` runs on the container's Python (`PAPAIA_PYTHON` or the first one on `PATH` at 3.12
+or newer), which has to import the kit and PyYAML and pass the same ownership and write-bit
+checks as the environment.
+
+After an upgrade in the panel the host may have no environment for the new release yet. The
+next `papaia-ctl` command on the host, whichever it is, then builds it as `setup` does, with
+the first Python of 3.12 or newer on `PATH` or `PAPAIA_PYTHON`, and goes on. It does so in
+two cases only: the environment is intact but was built on an interpreter this machine does
+not have (releases up to 1.15.0 put the panel's environment in the place of the host's), or a
+container moved the checkout to a release with another `runtime.lock`. An environment that is
+writable by others, owned by another account or changed is refused as before. The build needs
+the package index or a wheel directory (above) and write access to `tools/`; without either
+the command stops and names the one to run, `papaia-ctl doctor ctl_runtime`.
+
+**On 1.15.0 or older:** the host refuses every command that does not build the environment
+(`restore`, `status`, `doctor`, `backup`) after an upgrade in the panel that failed or was
+rolled back. Run `papaia-ctl setup -y` once on the host, then the command. After a
+`git checkout` back to such a release, before the `restore` that puts its configuration back,
+run `papaia-ctl setup --help` instead: it builds the environment and changes nothing else.
 
 #### macOS
 
@@ -1189,7 +1207,8 @@ finds it active accepts reads only and answers every write with "The installatio
 updated. Your change was not saved. Please try again once the update has finished." A lock
 file that cannot be read counts as active. When a stage fails, the lock stays, so going
 back to R0 loses no data. The failure output names the way back:
-`git checkout` of the previous tag, `restore --restore-point=R0`, then
+`git checkout` of the previous tag, `setup --help`, which only builds the runtime
+environment of that release, `restore --restore-point=R0`, then
 `upgrade --release-lock -y`, which ends the lock only when both the checkout and the
 configuration are back at the release the upgrade started from. The same in one command is
 `papaia-ctl rollback -y` (see [`rollback`](#rollback)). A retried
@@ -1233,7 +1252,7 @@ stays, or with `--force` is blocked) and runs stages 2 to 8 as usual; the upgrad
 when they pass. Upgrade the modules afterwards with `addon upgrade`. If the old phase ran
 with `--no-backup`, there is no R0: the second phase stops before any migration, with the
 stack stopped and the configuration unchanged, and names the way back (`git checkout` of
-the previous tag, `start --addons`); run the upgrade again without `--no-backup`. Every
+the previous tag, `setup --help`, `start --addons`); run the upgrade again without `--no-backup`. Every
 later upgrade runs all stages, the key check included, from its first phase.
 
 **Checks that act from the upgrade after the one that adds them.** The first phase is the
@@ -2689,7 +2708,7 @@ raw values behind its summary in `details`.
 | `halt` | The platform's emergency halt (`state/halt.json`, see `papaia-ctl halt`). | `fail` while the halt is set (every write, send and delete is stopped) and for a halt file that cannot be used, which every service treats as set; `skip` before the first start |
 | `edge_app_origin` | Studio app hosts at the edge (see [Studio app hosts at the edge](#studio-app-hosts-at-the-edge)): the bundled proxy holds the current refusal of writes from the app hosts in `http_top.conf` and `server_proxy.conf` (counting the refusals in its audit log), and no cookie an anonymous browser gets from a platform host, the sign-in included, carries a `Domain` that covers an app host. | `fail` for a missing or outdated refusal (run `npm-provision`), a covering cookie (named with its host, never its value) or an unusable app domain; `warn` for a host that could not be read, a proxy that does not run or an external proxy (it must refuse the writes itself); `skip` without a proxy, without host names or while the bundled proxy is not enabled |
 | `idp_console` | The window in which the bundled proxy serves Keycloak's admin console (see [Keycloak admin console window](#keycloak-admin-console-window)), from its record in `infra/keycloak/console-window.json`. | `warn` while a window is open (until when, by whom, why), for a record that cannot be read and for one the installation no longer allows; `pass` without an open window; `skip` where the installation has no windows (`KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` 0, `kritis`, another identity provider or proxy, distributed) |
-| `ctl_runtime` | The runtime environment `papaia-ctl` runs every command from (`tools/.runtime/current`): present, built for this checkout's `tools/runtime.lock`, writable by neither the group nor everyone and owned by root or the owner of `tools/` (the same for the base interpreter, standard library and shared Python library it runs on), its interpreter runs and imports the kit and PyYAML. `papaia-ctl doctor` builds a missing one first. | `fail` for a missing, stale or unsafe environment, with `papaia-ctl setup` as the fix; `skip` for a checkout without `runtime.lock` |
+| `ctl_runtime` | The runtime environment `papaia-ctl` runs every command from (`tools/.runtime/current`): present, built for this checkout's `tools/runtime.lock`, writable by neither the group nor everyone and owned by root or the owner of `tools/` (the same for the base interpreter, standard library and shared Python library it runs on), its interpreter runs and imports the kit and PyYAML. `papaia-ctl doctor` builds a missing one first, and one a container left unusable. In a container: the environment in `tools/.runtime-container`, or the container's Python. | `fail` for a missing, stale or unsafe environment, with `papaia-ctl setup` as the fix; `skip` for a checkout without `runtime.lock` |
 | `rendered_files` | The rendered files the containers mount (`infra/keycloak/keycloak.conf`, the realm import, the login theme, the LibreChat, LiteLLM, SearXNG and LocalAI configuration): everyone may read each file and list each folder, since Keycloak and the other services that do not run as root read them as an account of their own. `papaia-ctl` writes them with mode 644 (folders 755) whatever the umask of the shell that runs it; a render under `umask 077` before 1.13.0 left them 600 and 700. The realm import holds client secrets, so the folder `infra/keycloak` around it is 700; `.env` files are 600, no container reads them. | `fail` for each path a container cannot read, with `papaia-ctl start` (which renders again) as the fix; `skip` before the first render and on Windows |
 | `env_files` | The `.env` files of the core and of every active add-on, in `PAPAIA_CONFIG_DIR` and in the checkouts, and the folder `infra/keycloak`: they hold passwords and keys, and no container reads them (Compose passes the values as environment), so each file is 600 and the folder 700. | `fail` for a file or the folder the group or others may read or write, with `papaia-ctl start` (which narrows them) as the fix; `warn` for a file another account than the owner of its folder owns, which a run with sudo before 1.14.0 left to root (`sudo tools/papaia-ctl start` hands it back); `skip` on Windows |
 | `rag` | The [RAG system](#rag-system) while its profile is on ([docs/rag.md](docs/rag.md)): its text extractors (Tika) sit on internal networks only, so they cannot open a connection out of the host (read with `docker inspect` and `docker network inspect`), and the search server and the ingester call the model gateway with module keys of their own, not with its master key. | `fail` for an extractor on a network that is not internal, with `papaia-ctl start` as the fix; `warn` when the networks cannot be read and while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY` still holds the master key (`papaia-ctl start` replaces it); `skip` while the profile is off or runs on another node |

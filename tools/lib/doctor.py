@@ -5868,19 +5868,29 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     runs and imports the kit and PyYAML, and its base interpreter and standard library are
     as safe as the environment. On a checkout without the environment, `papaia-ctl doctor`
     builds it first (as hostnames, setup and restore do); called directly, a missing one
-    is a failure."""
+    is a failure. In a container the one a container built comes first, then the host's,
+    then the container's own Python, as in lib/sh/runtime.sh."""
     name = "ctl_runtime"
     tools = ctx.repo_root / "tools"
     if not (tools / ctl_runtime.LOCK_NAME).is_file():
         return CheckResult(name, SKIP, f"this checkout has no tools/{ctl_runtime.LOCK_NAME}")
     fix = "; run 'papaia-ctl setup' to build it"
-    runtime = tools / ctl_runtime.RUNTIME_NAME
-    link = runtime / ctl_runtime.CURRENT
-    target = os.readlink(link) if link.is_symlink() else ""
-    if not re.fullmatch(r"[0-9a-f]{64}", target) or not (runtime / target).is_dir():
+    in_container = common.in_container()
+    if in_container:
+        own = _ctl_environment(tools, ctl_runtime.CONTAINER_RUNTIME_NAME)
+        if own is not None:
+            problem, unsafe = _ctl_environment_problem(tools, own)
+            if problem is None:
+                return _ctl_environment_result(name, own, "environment of the container")
+            if unsafe and not ctl_runtime.built_elsewhere(str(own)):
+                return CheckResult(name, FAIL, f"the environment for containers {problem}; "
+                                   f"remove {own.parent} on the host")
+    env = _ctl_environment(tools, ctl_runtime.RUNTIME_NAME)
+    if env is None:
+        link = tools / ctl_runtime.RUNTIME_NAME / ctl_runtime.CURRENT
         return CheckResult(name, FAIL, f"the environment is missing ({link}){fix}")
-    env = runtime / target
-    if common.in_container() and ctl_runtime.built_elsewhere(str(env)):
+    target = env.name
+    if in_container and ctl_runtime.built_elsewhere(str(env)):
         # papaia-manager runs papaia-ctl in its own container against the host's checkout:
         # the environment there is built on the host's interpreter, which the image does
         # not have, and lib.cli runs on the image's own Python (lib/sh/runtime.sh).
@@ -5900,24 +5910,42 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
             {"lock_sha256": target, "python": version, "base": sys.executable,
              "in_container": True},
         )
+    problem, _ = _ctl_environment_problem(tools, env)
+    if problem:
+        return CheckResult(name, FAIL, f"the environment {problem}{fix}")
+    return _ctl_environment_result(name, env, "environment")
+
+
+def _ctl_environment(tools: Path, folder: str) -> Path | None:
+    """The environment `current` of tools/<folder> names, or None."""
+    link = tools / folder / ctl_runtime.CURRENT
+    target = os.readlink(link) if link.is_symlink() else ""
+    env = link.parent / target
+    return env if re.fullmatch(r"[0-9a-f]{64}", target) and env.is_dir() else None
+
+
+def _ctl_environment_problem(tools: Path, env: Path) -> tuple[str | None, bool]:
+    """(why the environment `env` cannot run lib.cli for `tools` or None, whether it is
+    unsafe to run at all)."""
     try:
         owners = ctl_runtime.allowed_owners(str(tools))
-        problem = (ctl_runtime.unsafe(str(runtime), owners, recursive=False)
+        problem = (ctl_runtime.unsafe(str(env.parent), owners, recursive=False)
                    or ctl_runtime.unsafe(str(env), owners)
                    or ctl_runtime.unsafe_base(str(env), owners))
         digest = ctl_runtime.lock_digest(str(tools))
     except (OSError, ctl_runtime.RuntimeEnvError) as exc:
-        return CheckResult(name, FAIL, f"the environment cannot be checked: {exc}")
+        return f"cannot be checked: {exc}", True
     if problem:
-        return CheckResult(name, FAIL, f"the environment is refused: {problem}{fix}")
-    problem = ctl_runtime.env_problem(str(env), digest)
-    if problem:
-        return CheckResult(name, FAIL, f"the environment {problem}{fix}")
+        return f"is refused: {problem}", True
+    return ctl_runtime.env_problem(str(env), digest), False
+
+
+def _ctl_environment_result(name: str, env: Path, label: str) -> CheckResult:
     marker = ctl_runtime.read_marker(str(env))
     return CheckResult(
         name, PASS,
-        f"environment {digest[:12]} on Python {marker.get('python', '?')}, kit and PyYAML import",
-        {"lock_sha256": digest, "python": marker.get("python"), "base": marker.get("base")},
+        f"{label} {env.name[:12]} on Python {marker.get('python', '?')}, kit and PyYAML import",
+        {"lock_sha256": env.name, "python": marker.get("python"), "base": marker.get("base")},
     )
 
 

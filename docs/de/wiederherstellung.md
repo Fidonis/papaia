@@ -51,7 +51,9 @@ bei gleicher Adresse).
    Schlüssel einfügen, dann Strg-D. Ein vorheriges `setup` ist nicht nötig: die Konfiguration
    kommt aus dem Punkt. Im neuen Checkout baut `restore` zuerst die Laufzeitumgebung von
    `papaia-ctl` (`tools/.runtime/`); dafür braucht es den Paketindex oder einen Spiegel
-   (`PIP_INDEX_URL`, `PIP_FIND_LINKS`). Fehlende Datenordner der installierten Add-ons, etwa die
+   (`PIP_INDEX_URL`, `PIP_FIND_LINKS`). Dasselbe gilt nach einem Upgrade über
+   papaia-manager für den ersten Befehl auf dem Host; bis 1.15.0 ist dort vorher einmal
+   `tools/papaia-ctl setup -y` nötig. Fehlende Datenordner der installierten Add-ons, etwa die
    Dokumente von Paperless, legt `restore` an und füllt sie. Lässt sich ein Ordner nicht anlegen,
    nennt `restore` ihn und endet mit `restore completed with errors`: den Ordner mit
    `sudo mkdir -p` anlegen, dann noch einmal wiederherstellen. Eigentümer und Rechte kommen aus
