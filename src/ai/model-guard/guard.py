@@ -130,8 +130,8 @@ BIND_ENV = "MODEL_GUARD_BIND"
 KEY_ID_HEADER = "x-papaia-key-id"
 ENTRY_HEADER = "x-papaia-entry"
 INTERNAL_ENTRY = "internal"
-# What a reverse proxy adds to a request it passes on. The gateway marks such a request as
-# public itself, but does not see a value that is not UTF-8.
+# What a reverse proxy adds to a request it passes on. The gateway marks a request as public
+# by them too, but does not see a value that is not UTF-8.
 PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
                  "forwarded")
 # The gateway sets it on every check: `false` for a whole body, `true` for only its start.

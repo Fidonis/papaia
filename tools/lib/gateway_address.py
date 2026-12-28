@@ -42,10 +42,10 @@ FORWARDS_FLAG = "--gateway-forwards-removed"
 FORWARDS = (
     "a plain proxy_pass to litellm:4000, model-gateway:4000 or agentgateway:4000, an "
     "`upstream litellm {}` block, a proxy that adds only Via or X-Forwarded-Port, -Scheme or "
-    "-Server, and one that only sets `proxy_set_header Host $host;` while a client sends the "
-    "host name litellm"
+    "-Server, one that only sets `proxy_set_header Host $host;` while a client sends one of "
+    "these three host names, and one that passes the client's `Connection` header on and "
+    "sends one of them"
 )
-
 
 def forwards_unconfirmed(root: Mapping[str, str]) -> bool:
     """Whether an own reverse proxy is in front and nobody has said that no forward to the

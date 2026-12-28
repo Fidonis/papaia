@@ -478,22 +478,23 @@ entries:
       topology: [single]
       env: {REVERSE_PROXY_PROVIDER: internal_nginx}
     explanation: &gateway-switch >
-      New installations use agentgateway as their model gateway. This one keeps LiteLLM unless
-      the answer is yes; nothing else changes without it. With yes, agentgateway serves the
-      modules and add-ons, and LiteLLM keeps running beside it until
-      `papaia-ctl setup --enable-litellm=false`; `papaia-ctl setup --model-gateway=litellm`
-      switches back. agentgateway does not read what LiteLLM keeps in its database: models
-      added in its Admin UI (run `papaia-ctl model-gateway migrate-report` first), keys made
-      there, teams, users, budgets and the usage history. It has no budgets, and its UI
-      changes no model. It serves no image generation. Models come from the overlay files
-      (docs/model-gateway.md). It serves no Ollama route (`ollama`, `ollama_chat`): declare the
-      server's `/v1` address in `overlay/ai/model-gateway/models.yaml` first. Where the switch
-      cannot be made (a model the core uses would not be served, or `PAPAIA_SUBNET_POOL` lacks
-      six free blocks), the upgrade keeps LiteLLM and says why. Tools and
-      workflows that use the public LiteLLM address with the master key need a key of their
-      own and move to `agentgateway.<domain>/v1` before LiteLLM is switched off. Enlarge
-      `PAPAIA_SUBNET_POOL` before the upgrade where it is set. Check `papaia-ctl doctor` after
-      the upgrade.
+      New installations use agentgateway as their model gateway. This one keeps LiteLLM unless the
+      answer is yes; nothing else changes without it. With yes, agentgateway serves the modules and
+      add-ons, and LiteLLM keeps running beside it until `papaia-ctl setup --enable-litellm=false`;
+      `papaia-ctl setup --model-gateway=litellm` switches back. agentgateway does not read what
+      LiteLLM keeps in its database: models added in its Admin UI (run `papaia-ctl model-gateway
+      migrate-report` first), keys made there, teams, users, budgets and the usage history. It has no
+      budgets, and its UI changes no model. It serves no image generation. Models come from the
+      overlay files (docs/model-gateway.md). It serves no Ollama route (`ollama`, `ollama_chat`): an
+      upgrade keeps LiteLLM where a model the core uses has such a route. Switch afterwards: declare
+      the server's `/v1` address in `overlay/ai/model-gateway/models.yaml`, take the entry of the same
+      name out of `overlay/ai/litellm/config.yaml`, run `papaia-ctl start`, then `papaia-ctl setup
+      --model-gateway=agentgateway`. Where the switch cannot be made (a model the core uses would not
+      be served, or `PAPAIA_SUBNET_POOL` lacks six free blocks), the upgrade keeps LiteLLM and says
+      why. Tools and workflows that use the public LiteLLM address with the master key need a key of
+      their own and move to `agentgateway.<domain>/v1` before LiteLLM is switched off. Enlarge
+      `PAPAIA_SUBNET_POOL` before the upgrade where it is set. Check `papaia-ctl doctor` after the
+      upgrade.
     sets:
       env: {PAPAIA_MODEL_GATEWAY: agentgateway}
       profiles: [agentgateway]
@@ -518,23 +519,26 @@ entries:
       topology: [single]
       env: {REVERSE_PROXY_PROVIDER: external_proxy}
     explanation: >
-      This installation keeps LiteLLM unless the answer is yes. A yes moves the modules and
-      add-ons to agentgateway and confirms that your reverse proxy no longer forwards to
-      `litellm:4000`, `model-gateway:4000` or `agentgateway:4000`. Calls through such a forward
-      can count as calls from inside, where the master key works for embeddings and reranking:
-      a plain `proxy_pass` to one of them, an `upstream litellm {}` block, a proxy that adds
-      only `Via` or `X-Forwarded-Port`, `-Scheme` or `-Server`, and one that only sets
-      `proxy_set_header Host $host;` while the client sends `Host: litellm`. The forward for
-      `agentgateway.<domain>` stays. agentgateway reads
+      This installation keeps LiteLLM unless the answer is yes. A yes moves the modules and add-ons to
+      agentgateway and confirms that your reverse proxy no longer forwards to port 4000 of `litellm`,
+      `model-gateway` or `agentgateway`. Calls through such a forward can count as calls from inside,
+      where the master key works for embeddings and reranking, for example: a plain `proxy_pass` to
+      one of them, an `upstream litellm {}` block, a proxy that adds only `Via` or `X-Forwarded-Port`,
+      `-Scheme` or `-Server`, one that only sets `proxy_set_header Host $host;` while the client sends
+      one of these names as the host, and one that passes the client's `Connection` header on and
+      sends one of these host names. The forward for `agentgateway.<domain>` stays. agentgateway reads
       nothing LiteLLM keeps in its database (models added in its Admin UI, keys, teams, users,
-      budgets, usage history; run `papaia-ctl model-gateway migrate-report` first), has no
-      budgets, no image generation and no Ollama route (declare the server's `/v1` address in
-      `overlay/ai/model-gateway/models.yaml`). Tools that use the public LiteLLM address with
-      the master key need a key of their own at `agentgateway.<domain>/v1` before LiteLLM is
-      switched off. LiteLLM keeps running until `papaia-ctl setup --enable-litellm=false`;
-      `--model-gateway=litellm` switches back. Enlarge `PAPAIA_SUBNET_POOL` (six further
-      blocks) before the upgrade where it is set. Where the switch cannot be made, the upgrade
-      keeps LiteLLM and says why. See docs/model-gateway.md.
+      budgets, usage history; run `papaia-ctl model-gateway migrate-report` first) and has no budgets
+      and no image generation. It serves no Ollama route (`ollama`, `ollama_chat`): an upgrade keeps
+      LiteLLM where a model the core uses has such a route. Switch afterwards: declare the server's
+      `/v1` address in `overlay/ai/model-gateway/models.yaml`, take the entry of the same name out of
+      `overlay/ai/litellm/config.yaml`, run `papaia-ctl start`, then `papaia-ctl setup
+      --model-gateway=agentgateway --gateway-forwards-removed`. Tools that use the public LiteLLM
+      address with the master key need a key of their own at `agentgateway.<domain>/v1` before LiteLLM
+      is switched off. LiteLLM keeps running until `papaia-ctl setup --enable-litellm=false`;
+      `--model-gateway=litellm` switches back. Enlarge `PAPAIA_SUBNET_POOL` (six further blocks)
+      before the upgrade where it is set. Where the switch cannot be made, the upgrade keeps LiteLLM
+      and says why. See docs/model-gateway.md.
     sets:
       env: {PAPAIA_MODEL_GATEWAY: agentgateway, PAPAIA_GATEWAY_FORWARDS_REMOVED: "true"}
       profiles: [agentgateway]

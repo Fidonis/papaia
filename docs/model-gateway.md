@@ -32,20 +32,26 @@ chat, embeddings, reranking and the speech routes only, so no image generation. 
 `papaia-ctl model-gateway migrate-report` ([below](#without-litellm)) before the switch.
 
 **Ollama.** agentgateway serves no route whose provider is `ollama` or `ollama_chat`: that
-is Ollama's own API. Ollama also answers the common chat completions API under `/v1`; declare
-that address in [`models.yaml`](#models-and-keys-of-your-own) before the switch, for example
-as the default model:
+is Ollama's own API. An upgrade keeps LiteLLM where a model the core uses has such a route.
+Ollama also answers the common chat completions API under `/v1`, so switch afterwards:
 
-```yaml
-# $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml
-models:
-  - name: team-llama
-    url: http://ollama.example.internal:11434/v1
-    model: llama3.1
-```
+1. Declare that address in [`models.yaml`](#models-and-keys-of-your-own), for example for
+   the default model:
 
-A name is defined once. Where `overlay/ai/litellm/config.yaml` already has a model of this
-name, take that entry out: `models.yaml` gives the model to LiteLLM as well.
+   ```yaml
+   # $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml
+   models:
+     - name: team-llama
+       url: http://ollama.example.internal:11434/v1
+       model: llama3.1
+   ```
+
+2. Take the entry of the same name out of `overlay/ai/litellm/config.yaml`. A name is
+   defined once, and `models.yaml` gives the model to LiteLLM as well.
+3. Run `papaia-ctl start`.
+4. Run `papaia-ctl setup --model-gateway=agentgateway`, with a reverse proxy of your own
+   also with `--gateway-forwards-removed` ([below](#the-public-address)), then
+   `papaia-ctl start`.
 
 **When a switch cannot be made**: a model an active core module uses would not be served any
 more, or `PAPAIA_SUBNET_POOL` lacks the further blocks agentgateway takes
@@ -55,7 +61,8 @@ more, or `PAPAIA_SUBNET_POOL` lacks the further blocks agentgateway takes
   another reason, the installation stays on LiteLLM and the command fails.
 - `upgrade` has stopped the stack before the new release can check, so it does not fail:
   it keeps LiteLLM, says why and how to switch later, and completes. The answer yes stays
-  recorded; switch with `setup --model-gateway=agentgateway` once the reason is settled.
+  recorded; switch with `setup --model-gateway=agentgateway` once the reason is settled
+  (with a reverse proxy of your own also `--gateway-forwards-removed`).
 
 `papaia-ctl doctor` names a model that agentgateway does not serve later on.
 
@@ -81,20 +88,22 @@ no model call.
 this address, with a key of its own. The bundled proxy then drops its `litellm` host at the
 next `start`.
 
-**With a reverse proxy of your own** (`external_proxy`): remove every forward to
-`litellm:4000`, `model-gateway:4000` or `agentgateway:4000` before the switch. Those names
-reach the listener of agentgateway for callers inside the installation. A request counts as
-one from outside there when it carries `X-Forwarded-For`, `X-Forwarded-Host`,
-`X-Forwarded-Proto`, `X-Real-IP` or `Forwarded`, or asks by another name than `model-gateway`,
-`litellm` or `agentgateway`. These hand-written forwards do neither, so their calls count as
-calls from inside, where LiteLLM's master key opens embeddings and reranking:
+**With a reverse proxy of your own** (`external_proxy`): remove every forward to port 4000 of
+`litellm`, `model-gateway` or `agentgateway` before the switch. Those names reach the listener
+of agentgateway for callers inside the installation. It recognises a call from outside there
+only in part, by headers a proxy usually adds (`X-Forwarded-For`, `X-Forwarded-Host`,
+`X-Forwarded-Proto`, `X-Real-IP`, `Forwarded`) and by a host name other than these three.
+Calls through the following forwards, for example, can count as calls from inside, where
+LiteLLM's master key opens embeddings and reranking:
 
 - a plain `proxy_pass http://litellm:4000;` (or to `model-gateway:4000`, `agentgateway:4000`);
 - an `upstream litellm { ... }` block, or one named after the other two;
 - a proxy that adds only `Via`, `X-Forwarded-Port`, `X-Forwarded-Scheme` or
   `X-Forwarded-Server`;
-- a proxy that only sets `proxy_set_header Host $host;`, when the client sends
-  `Host: litellm`.
+- a proxy that only sets `proxy_set_header Host $host;`, when the client sends one of the
+  three names as the host;
+- a proxy that passes the client's `Connection` header on and sends one of the three host
+  names.
 
 The forward for the public address `agentgateway.<domain>` (port 15002) stays.
 

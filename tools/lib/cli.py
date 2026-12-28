@@ -440,8 +440,9 @@ def _gateway_obstacles(config_dir: Path, repo_root: Path, wanted: dict[str, str]
     if lost:
         problems.append(
             f"agentgateway would not serve {', '.join(lost)}, which LiteLLM serves now. "
-            "Declare the model in $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml "
-            "(docs/model-gateway.md), run 'papaia-ctl render' and switch again")
+            "Declare the model in $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml, "
+            "in place of its entry in overlay/ai/litellm/config.yaml, run 'papaia-ctl start' "
+            "and switch again (docs/model-gateway.md)")
     try:
         found = subnet_pool.settings(wanted)
         if found:
@@ -451,10 +452,11 @@ def _gateway_obstacles(config_dir: Path, repo_root: Path, wanted: dict[str, str]
     if moving and gateway_address.forwards_unconfirmed(wanted):
         problems.append(
             "your own reverse proxy may still forward to the gateway inside the installation, "
-            "where such a call is taken as one from inside. Remove every such forward "
-            f"({gateway_address.FORWARDS}; docs/model-gateway.md) and confirm it with "
-            f"{gateway_address.FORWARDS_FLAG} (the forward for the public address of agentgateway "
-            "stays)")
+            "where such a call can be taken as one from inside. Remove every forward to port "
+            "4000 of litellm, model-gateway or agentgateway, for example "
+            f"{gateway_address.FORWARDS} (docs/model-gateway.md), and confirm it with "
+            f"{gateway_address.FORWARDS_FLAG} (the forward for the public address of "
+            "agentgateway stays)")
     return problems, left_out
 
 
@@ -463,7 +465,8 @@ def _stays_with_litellm(problems: list[str]) -> None:
           file=sys.stderr)
     for problem in problems:
         print(f"WARNING:   {problem}", file=sys.stderr)
-    print("WARNING: Once that is settled: papaia-ctl setup --model-gateway=agentgateway",
+    print("WARNING: Once that is settled: papaia-ctl setup --model-gateway=agentgateway "
+          f"(with a reverse proxy of your own also {gateway_address.FORWARDS_FLAG})",
           file=sys.stderr)
 
 

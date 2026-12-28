@@ -4726,10 +4726,11 @@ def _gateway_findings(ctx: Context) -> list[str]:
     if gateway_address.forwards_unconfirmed(env):
         found.append(
             "nobody has confirmed that your own reverse proxy no longer forwards to the "
-            f"gateway inside the installation ({gateway_address.FORWARDS}; "
-            "docs/model-gateway.md): remove such a forward (the one for the public address of "
-            "agentgateway stays) and run 'papaia-ctl setup "
-            f"{gateway_address.FORWARDS_FLAG}'")
+            "gateway inside the installation: remove every forward to port 4000 of litellm, "
+            f"model-gateway or agentgateway, for example {gateway_address.FORWARDS} "
+            "(docs/model-gateway.md), and run 'papaia-ctl setup "
+            f"{gateway_address.FORWARDS_FLAG}' (the forward for the public address of "
+            "agentgateway stays)")
     master = model_gateway.master_key(ctx.files_dir)
     holders = addon_master_key.holders(ctx.files_dir, master) if master else []
     if holders:
@@ -4750,7 +4751,8 @@ def _gateway_findings(ctx: Context) -> list[str]:
         if lost:
             found.append(
                 f"agentgateway does not serve {', '.join(lost)}, which LiteLLM's "
-                "configuration has: declare the model in overlay/ai/model-gateway/models.yaml"
+                "configuration has: declare the model in overlay/ai/model-gateway/models.yaml, "
+                "in place of its entry in overlay/ai/litellm/config.yaml"
             )
         named = _addons_naming_litellm(ctx)
         if named:
