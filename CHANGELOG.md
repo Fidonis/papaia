@@ -477,10 +477,10 @@ based on merged pull requests; this file mirrors the published releases.
   role changed in that time are deactivated; `restore` says so before the confirmation.
   The gate also resets the chat sessions and applies the erasures and key revocations of the
   chat and model gateway journals again, where `papaia-replay` can run these jobs. A restore of
-  the gateway data without Keycloak's database now deletes the revoked model keys again. The node's checkout has to be
-  of this release. A distributed restore still opens unencrypted restore points only, while a
-  distributed `backup` encrypts what it writes: this takes effect for points without
-  encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
+  the gateway data without Keycloak's database now deletes the revoked model keys again. The
+  node's checkout has to be of this release. A distributed restore still opens unencrypted
+  restore points only, while a distributed `backup` encrypts what it writes: this takes effect
+  for points without encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
 - **Audit rows of a source that started over are no longer lost.** `papaia-audit`
   acknowledged every `source_seq` it already held without comparing the event. A repeat is
   now the same event only; another event under a taken number is refused with

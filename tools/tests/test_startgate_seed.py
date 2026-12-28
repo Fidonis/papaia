@@ -196,8 +196,19 @@ def test_a_distributed_set_back_whose_jobs_cannot_run_stays_closed_until_two_per
 ):
     replay = FakeReplay()
     replay.fail = True
-    gate, _point_keycloak = _distributed_set_back(stack, tmp_path, replay)
+    gate, point = _distributed_set_back(stack, tmp_path, replay)
     assert gate.status()["status"] == "replay_failed" and not _open_for(stack, "core")
+
+    # `identity` was applied once: an account enabled again while the gate is closed stays
+    # so, though everyone is logged out at each comparison.
+    assert not _enabled(point)[OTHER]
+    point.users[OTHER]["enabled"] = True
+    logout = ("POST", f"/users/{OTHER}/logout")
+    logouts = point.calls.count(logout)
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
+    assert gate.status()["status"] == "replay_failed"
+    assert _enabled(point)[OTHER] and point.calls.count(logout) == logouts + 1
 
     assert _apply(stack, _open_request(stack)) == "applied"
     assert gate.status()["status"] == "open" and _open_for(stack, "core")

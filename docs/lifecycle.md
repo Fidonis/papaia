@@ -613,13 +613,14 @@ papaia-replay deletes in chat and model gateway (`chat_sessions_reset`, `erase_s
 for entries of `core-chat` and `model-gateway`, `key_revoke`); every module whose seq is
 higher gets `POST /internal/lifecycle` `erasure-replay` (its answer must report the
 seq) and then `post-restore`. While a part of the core has failed, every comparison tries
-again. As long as the journals are ahead of the gate's state (after a restored snapshot, and
-after a restore while they hold entries the gate has to count again) it applies all of it
-again: the entries in Keycloak, the logout of every account and the jobs. Otherwise only what
-is left is repeated, and once the core is done only the modules that failed. The next
-comparison starts 60 s after the one before it ended. The generation rises to
-max(own, epoch) + 1; the own state is saved before `epoch`. Accounts disabled by the replay
-leave the lists of `doctor startgate` once the administration activates them.
+again. Entries of `identity` after the position in the gate's state are applied again each
+time: after a rolled-back snapshot all that were recorded since; after a distributed restore
+that position stays, so its entries are applied once. The logout of every account and the jobs
+repeat while a journal of the core is ahead of the gate's state. Once the core is done, only
+the modules that failed are repeated. The next comparison starts 60 s after the one before it
+ended. The generation rises to max(own, epoch) + 1; the own state is saved before `epoch`.
+Accounts disabled by the replay leave the lists of `doctor startgate` once the administration
+activates them.
 
 **After a restore into an empty volume** (`restore --restart-clean`, `rollback`, a lost host)
 the service has no state of its own, and the whole journal `identity` would be its backlog,
@@ -742,16 +743,18 @@ of the request. A later backlog closes the gate again and needs a new confirmati
 persons are watched like those of an override (`CORE-STARTGATE-OVERRIDE-REVOKED-ACTOR`,
 `startgate acknowledge`).
 
-**Which administrators.** While the gate is `replay_failed`, the comparisons can apply the
-journal `identity` again each time and log every account out (see above). An account that was
-deactivated, got a new credential or lost a role or group since the restored state is then
-changed again every time, an administrator's account too. Choose two administrators without
-such an entry. `doctor startgate` names the accounts deactivated for a changed credential or an
-unnamed role, not those deactivated by an `account_disable` entry and not those that lost a
-group. A sign-in at the proxy admin host still counts after the logout. Enabling an account
-while the gate is closed may not last: the next comparison can deactivate it again. Enable the
-accounts once the gate is open, with new credentials where theirs were changed
-(German guide, commands:
+**Which administrators.** While the gate is `replay_failed`, a comparison can log every
+account out again (see above). After a rolled-back snapshot it also applies the journal
+`identity` since the snapshot again each time: an account that was deactivated, got a new
+credential or lost a role or group since then is changed again at every comparison, an
+administrator's account too. After a distributed restore these changes are applied once.
+Choose two administrators without such an entry. `doctor startgate` names the accounts
+deactivated for a changed credential or an unnamed role, not those deactivated by an
+`account_disable` entry and not those that lost a group. A sign-in at the proxy admin host
+still counts after the logout. After a rolled-back snapshot, enabling an account while the
+gate is closed does not last: enable the accounts once the gate is open. After a distributed
+restore an administrator can be enabled again before the gate is opened. Give new
+credentials where theirs were changed (German guide, commands:
 [Konten nach dem Rückweg freigeben](de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben)).
 If no administrator is without such an entry, give `papaia-admin` to an account that has
 none, in Keycloak with the administrator of the realm `master`.

@@ -353,18 +353,19 @@ Zwei Personen mit `papaia-admin` können ihn dann ohne diese Aufträge öffnen. 
 werden damit **nicht** ausgeführt; das Nötige erledigen Sie vorher von Hand. Auf einem
 Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht.
 
-**Welche Administratoren.** Solange das Nachspielen fehlschlägt, kann jede Prüfung das
-Löschjournal der Konten erneut anwenden und alle Konten abmelden: immer nach einem
-zurückgerollten Server-Abbild, nach einer Wiederherstellung, solange die Journale Einträge
-enthalten, die die Schranke erneut zählen muss. Ein Konto, das seit dem zurückgespielten Stand
-deaktiviert wurde, neue Zugangsdaten erhalten oder eine Rolle oder Gruppe verloren hat, wird
-dann jedes Mal wieder geändert, auch das eines Administrators. Wählen Sie zwei Personen, auf die nichts davon zutrifft. `doctor startgate`
-nennt nur die Konten, die wegen geänderter Zugangsdaten oder wegen einer nicht benannten
-Rolle deaktiviert sind, nicht die schlicht deaktivierten und nicht die mit entzogener Gruppe.
-Die Anmeldung über den Verwaltungsweg zählt auch nach der Abmeldung. Ein Konto vor dem Öffnen
-wieder zu aktivieren hält unter Umständen nicht: Die nächste Prüfung kann es erneut
-deaktivieren. Aktivieren Sie die
-Konten erst, wenn der Zugang offen ist, bei geänderten Zugangsdaten mit neuem Kennwort (Befehle:
+**Welche Administratoren.** Solange das Nachspielen fehlschlägt, kann jede Prüfung alle Konten
+erneut abmelden. Nach einem zurückgerollten Server-Abbild wendet sie außerdem das Löschjournal
+der Konten seit dem Abbild jedes Mal erneut an: Ein Konto, das seitdem deaktiviert wurde, neue
+Zugangsdaten erhalten oder eine Rolle oder Gruppe verloren hat, wird dann bei jeder Prüfung
+wieder geändert, auch das eines Administrators. Nach einer Wiederherstellung in einer verteilten
+Installation werden diese Änderungen einmal angewendet. Wählen Sie zwei Personen, auf die nichts
+davon zutrifft. `doctor startgate` nennt nur die Konten, die wegen geänderter Zugangsdaten oder
+wegen einer nicht benannten Rolle deaktiviert sind, nicht die schlicht deaktivierten und nicht
+die mit entzogener Gruppe. Die Anmeldung über den Verwaltungsweg zählt auch nach der Abmeldung.
+Nach einem zurückgerollten Server-Abbild hält es nicht, ein Konto vor dem Öffnen wieder zu
+aktivieren: Aktivieren Sie die Konten erst, wenn der Zugang offen ist. Nach einer
+Wiederherstellung können Sie einen Administrator schon vor dem Öffnen wieder aktivieren.
+Vergeben Sie bei geänderten Zugangsdaten ein neues Kennwort (Befehle:
 [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)). Trifft es alle
 Administratoren, geben Sie über das Konto `admin` des Realm `master` einem Konto ohne solchen
 Eintrag die Rolle `papaia-admin`.
