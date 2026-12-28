@@ -21,6 +21,7 @@ from test_replay import _service_module
 from test_topology import FULL, dmz_split, two_nodes, write_topology
 
 from lib import (
+    agentgateway,
     audit,
     cli,
     cluster,
@@ -634,16 +635,22 @@ def test_doctor_asks_the_node_for_the_log_of_a_switched_off_gateway(
     assert status_ == "skip" or "node 'edge'" in found.summary
 
 
-@pytest.mark.parametrize(("state", "pushed", "warns"), [
-    ({}, False, False),  # nothing was handed to the node yet
-    ({"bundle_pushed_at": "x", "release": "CURRENT"}, True, False),
-    ({"bundle_pushed_at": "x", "release": "0.0.1"}, False, True),
+@pytest.mark.parametrize(("state", "runs", "pushed", "warns"), [
+    ({}, "CURRENT", False, False),  # nothing was handed to the node yet
+    ({"bundle_pushed_at": "x", "release": "CURRENT"}, None, True, False),
+    # No record of a release: the node was joined with the one it runs.
+    ({"bundle_pushed_at": "x"}, "CURRENT", True, False),
+    ({"bundle_pushed_at": "x", "release": "0.0.1"}, "0.0.1", False, True),
+    ({"bundle_pushed_at": "x"}, None, False, True),  # the node does not answer
 ])  # fmt: skip
 def test_a_render_of_its_own_hands_the_gateway_node_its_files(
-        split, monkeypatch, capsys, state, pushed, warns):
+        split, monkeypatch, capsys, state, runs, pushed, warns):
     version = envtree.resolve_platform_version(split.repo)
     state = {k: version if v == "CURRENT" else v for k, v in state.items()}
+    runs = version if runs == "CURRENT" else runs
     monkeypatch.setattr(nodes, "read_state", lambda config, name: state)
+    monkeypatch.setattr(nodes, "node_version", lambda config, root, name: {
+        "reachable": runs is not None, "papaia_version": runs, "reason": "no route"})
     handed = []
     monkeypatch.setattr(cluster, "push_gateway", lambda loaded: handed.append(loaded))
     command = ["--repo-root", str(split.repo), "--config-dir", str(split.config), "render"]
@@ -679,3 +686,17 @@ def test_a_restore_bounces_no_gateway_that_is_switched_off(split):
     cluster_data._only_what_runs(cluster.load(split.config, split.repo), affected)
 
     assert affected == {"edge": (["agentgateway"], [])}
+
+
+@pytest.mark.parametrize(("only", "handed"), [("internal", True), ("edge", False), (None, False)])
+def test_a_start_of_another_node_hands_the_gateway_node_its_files_too(
+        fake_nodes, monkeypatch, only, handed):
+    inst, _log = fake_nodes
+    # The module keys exist before: a start of one node makes none for the other one.
+    assert cluster.start(cluster.load(inst.config, inst.repo)) == 0
+    asked: list = []
+    monkeypatch.setattr(agentgateway, "hand_over_after_render", lambda *a: asked.append(a))
+
+    assert cluster.start(cluster.load(inst.config, inst.repo), node=only) == 0
+
+    assert bool(asked) == handed

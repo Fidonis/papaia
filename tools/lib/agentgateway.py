@@ -1005,9 +1005,10 @@ def refresh(config_dir: Path, repo_root: Path) -> bool:
 
 
 def hand_over_after_render(config_dir: Path, repo_root: Path) -> None:
-    """For a `render` that no hand-over follows: give agentgateway's node the files it
-    rendered, so that a key removed from the operator's key file stops counting there. A
-    node that never got a bundle, or runs another release, is left to `start`."""
+    """For a `render` that no hand-over follows, and a `start` of another node: give
+    agentgateway's node the files that were rendered, so that a key removed from the
+    operator's key file stops counting there. A node that never got a bundle, or runs
+    another release, is left to `start`."""
     from . import cluster, envtree, nodes  # local: they build on what builds on this module
 
     if not enabled(config_dir) or not topology.is_distributed(config_dir):
@@ -1024,9 +1025,18 @@ def hand_over_after_render(config_dir: Path, repo_root: Path) -> None:
     state = nodes.read_state(config_dir, node)
     if not state.get("bundle_pushed_at"):
         return
-    if state.get("release") != envtree.resolve_platform_version(repo_root):
-        left = (f"agentgateway on node '{node}' still has the keys it had, since the node runs"
-                " another release than this checkout. 'papaia-ctl start' hands it the new ones.")
+    version = envtree.resolve_platform_version(repo_root)
+    why = ""
+    if state.get("release") != version:
+        # The record is written when a release is installed there; the node knows what runs.
+        running = nodes.node_version(config_dir, repo_root, node)
+        if not running.get("reachable"):
+            why = f"does not answer ({running.get('reason')})"
+        elif running.get("papaia_version") != version:
+            why = "runs another release than this checkout"
+    if why:
+        left = (f"agentgateway on node '{node}' still has the keys it had, since the node {why}."
+                " 'papaia-ctl start' hands it the new ones.")
     else:
         left = cluster.push_gateway(loaded)
     if left:

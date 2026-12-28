@@ -1093,9 +1093,9 @@ replaced counts at once, without a restart. When those files cannot be written a
 revocation or a rotation, the command warns, and the gateway keeps the keys it had until the
 next `papaia-ctl start`. On a distributed installation with agentgateway on another node than
 the controller, `start`, `node sync`, the commands that make or revoke a key and a `render`
-on its own hand the node the new files. Where the node cannot take them, a `render` on its own
-warns and names the node, which accepts the keys it had until `papaia-ctl node sync <node>` or
-`start`.
+on its own hand the node the new files, and so does a `start --node` of another node. Where the
+node cannot take them, a `render` on its own and such a `start` warn and name the node, which
+accepts the keys it had until `papaia-ctl node sync <node>` or `start`.
 
 `render` also makes keys for the consumers that used the master key: two for the chat, one
 for conversations and one for speech, one for the chat's file search, one for the reranker

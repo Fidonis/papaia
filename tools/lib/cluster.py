@@ -391,6 +391,11 @@ def start(
 ) -> int:
     names = _nodes(cluster, node)
     push(cluster, names)
+    if (topology.AGENTGATEWAY_SERVICE in cluster.active
+            and cluster.topology.node_of(topology.AGENTGATEWAY_SERVICE) not in names):
+        from . import agentgateway  # local: it builds on what builds on this module
+
+        agentgateway.hand_over_after_render(cluster.config_dir, cluster.repo_root)
     # A restore cut off before the start gate was set back: nothing starts until it is, as
     # on one host.
     try:
