@@ -136,9 +136,9 @@ row per job (`lifecycle.startgate_replay`). `papaia-ctl replay-chat-sync` writes
 Keycloak's node. Its networks are networks of that node. It reaches the chat database and
 the model gateway only when they run there too. Otherwise its jobs fail, and the start gate
 keeps chat and gateway closed after a restored snapshot (`CORE-STARTGATE-REPLAY-FAILED`).
-Where agentgateway runs on another node, `gateway-key`, `usage-key` and `usage-db-password`
-hold a fixed text that is no login, so those jobs fail in the same way and are not reported
-as done. Placing them on other nodes needs a route between the nodes. This version does not
+With `papaia-replay` on the controller and agentgateway on another node, `gateway-key`,
+`usage-key` and `usage-db-password` hold a fixed text that is no login, so those jobs fail in
+the same way and are not reported as done. Placing them on other nodes needs a route between the nodes. This version does not
 provide one.
 
 ## Residual risk

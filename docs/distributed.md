@@ -165,8 +165,6 @@ A distributed installation runs **one** model gateway: LiteLLM, or
 side by side, as they can on one host for a trial: `setup` and `topology validate` refuse it.
 A first `setup` chooses agentgateway, as on one host; `--model-gateway=litellm` sets the
 installation up with LiteLLM. An installation from before keeps LiteLLM until it is switched.
-Behind a reverse proxy of your own, that first `setup` also needs `--gateway-forwards-removed`
-([the public address](model-gateway.md#the-public-address)).
 
 **Placement.** agentgateway takes the node of `litellm`, so the presets and a topology written
 for LiteLLM hold for both; `placement.agentgateway` (`--place=agentgateway=NODE`) names another
@@ -209,8 +207,7 @@ release before offers the same switch.
   wait on that node ([model-gateway.md](model-gateway.md#refusal-above-the-route-class)).
 - A [declared inference host](model-gateway.md#an-inference-host-of-your-own) works only while
   the gateway runs on the controller, and the hosted test model is not available.
-- With the gateway on another node than Keycloak, `papaia-replay` cannot delete in it, and the
-  start gate stays closed after a restored snapshot that has something to delete there
+- With the gateway on another node than Keycloak, `papaia-replay` cannot delete in it
   ([replay.md](replay.md#distributed-installations)).
 - A memory service (Mein Bereich) on a node where nothing else calls the gateway has no route to
   a model. In the presets it shares its node with other callers of models.

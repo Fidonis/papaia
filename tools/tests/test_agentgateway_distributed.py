@@ -128,7 +128,7 @@ def test_a_distributed_installation_from_before_keeps_litellm(tmp_path: Path):
     setting = f"{gateway_address.SETTING}=".encode()
     lines = path.read_bytes().splitlines(keepends=True)
     path.write_bytes(b"".join(line for line in lines if not line.startswith(setting)))
-    inst.setup("--env-only")
+    inst.setup()
     assert "litellm" in profiles(inst) and "agentgateway" not in profiles(inst)
 
 
@@ -137,9 +137,8 @@ def test_a_distributed_installation_from_before_keeps_litellm(tmp_path: Path):
 def test_the_default_of_a_first_setup_gives_its_node_everything(
         tmp_path: Path, preset: str, proxy: str):
     bare = [f for f in FULL if not f.startswith("--model-gateway")]
+    # Behind an own proxy too, no word about forwards: nothing was there to forward to.
     flags = [*NODE_FLAGS[:3], f"--preset={preset}", f"--reverse-proxy-provider={proxy}"]
-    if proxy == "external_proxy":
-        flags.append("--gateway-forwards-removed")
     inst = Installation(tmp_path, bare)
     inst.setup(*bare, *flags)
     run_cli(inst.repo, inst.config, "render")
@@ -148,22 +147,6 @@ def test_the_default_of_a_first_setup_gives_its_node_everything(
     assert _missing(inst, node) == []
     for rel in (*SECRET_FILES, "ai/agentgateway/config/config.yaml"):
         assert (bundle(inst, node) / rel).is_file()
-
-
-@pytest.mark.parametrize("preset", ["dmz-split", "dmz-edge"])
-def test_a_first_distributed_setup_behind_an_own_proxy_is_confirmed(
-        tmp_path: Path, preset: str, capsys):
-    bare = [f for f in FULL if not f.startswith("--model-gateway")]
-    nodes_flags = [*NODE_FLAGS[:3], f"--preset={preset}",
-                   "--reverse-proxy-provider=external_proxy"]
-    inst = Installation(tmp_path, bare)
-    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
-                     "setup", "--env=papaia", *bare, *nodes_flags])
-    assert code == cli.SETUP_REFUSED
-    err = capsys.readouterr().err
-    assert "--gateway-forwards-removed" in err and "--model-gateway=litellm" in err
-    inst.setup(*bare, *nodes_flags, "--gateway-forwards-removed")
-    assert "agentgateway" in profiles(inst) and "litellm" not in profiles(inst)
 
 
 def test_the_two_gateways_do_not_run_side_by_side(split: Installation, capsys):
@@ -563,18 +546,18 @@ def test_the_signing_keys_are_fetched_for_the_gateways_nodes_only(split: Install
 
 @pytest.mark.parametrize("apart", [True, False])
 def test_replay_reaches_the_gateway_only_from_beside_it(tmp_path: Path, apart: bool):
-    # papaia-replay runs with papaia-lifecycle, on Keycloak's node.
-    topo = (two_nodes(keycloak="edge", lifecycle="edge", agentgateway="internal") if apart
-            else two_nodes(**topology.preset_placement("dmz-split", "edge"), lifecycle="edge"))
+    # papaia-replay runs with papaia-lifecycle on Keycloak's node, here the controller. The
+    # preset dmz-edge puts the gateway on the other node.
+    topo = (two_nodes(**topology.preset_placement("dmz-edge", "edge")) if apart
+            else two_nodes(nginx="edge"))
     inst = installation(tmp_path, topo)
     (inst.workspace / "backup").mkdir(exist_ok=True)  # the lifecycle profile asks for it
     common.write_env_file(inst.config / ".env",
                           {"COMPOSE_PROFILES": ",".join([*profiles(inst), "lifecycle"])})
     run_cli(inst.repo, inst.config, "render")
-    # What the node of papaia-replay is given.
-    shipped = bundle(inst, "edge") / replay_access.SECRET_DIR
+    folder = inst.config / replay_access.SECRET_DIR
     usage_key, password, gateway_key = (
-        shipped / name for name in (replay_access.USAGE_KEY, replay_access.USAGE_PASSWORD,
+        folder / name for name in (replay_access.USAGE_KEY, replay_access.USAGE_PASSWORD,
                                     replay_access.GATEWAY_KEY))
     if not apart:
         source = inst.config / model_usage.REPLAY_PASSWORD_FILE
