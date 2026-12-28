@@ -80,10 +80,13 @@ rows:
     direction: internal
     from: add-ons, librechat
     from_network: papaia-net or the add-on's network
-    to: litellm
+    to: litellm, agentgateway
     ports: [4000]
     protocol: tcp
-    purpose: model calls through the model gateway
+    purpose: >-
+      model calls through the model gateway, at the one that serves the consumers
+      (PAPAIA_MODEL_GATEWAY). The other ports of agentgateway listen on the same networks, the
+      add-ons' included (K-25)
     when: always
     required: true
 
@@ -336,11 +339,10 @@ rows:
     ports: [4000, 15001, 15002, 15021, 15022]
     protocol: tcp
     purpose: >-
-      model calls with a module key, to try the preview; no module calls it by itself, the
-      model gateway stays litellm (docs/model-gateway.md). The other ports listen there too:
-      the read routes of the management with a key of their own (15001), the administration
-      UI behind the sign-in (15002), readiness (15021) and the metrics with a key of their
-      own (15022)
+      model calls with a module key, from the consumers while agentgateway serves them (K-05).
+      The other ports listen there too: the read routes of the management with a key of their
+      own (15001, papaia-manager), the administration UI behind the sign-in (15002), readiness
+      (15021) and the metrics with a key of their own (15022)
     when: profile agentgateway
     required: false
 
@@ -450,7 +452,10 @@ rows:
     to: agentgateway
     ports: [15002]
     protocol: tcp
-    purpose: the read-only administration UI of agentgateway, behind the sign-in of the realm
+    purpose: >-
+      the read-only administration UI of agentgateway, behind the sign-in of the realm, and,
+      while agentgateway serves the consumers, model calls under /v1 with a key
+      (docs/model-gateway.md, "The public address")
     when: profile agentgateway
     required: false
 

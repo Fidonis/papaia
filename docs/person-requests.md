@@ -184,8 +184,7 @@ the output names it in a `note` line.
 
 The file's mode keeps other accounts of the host out, not every service: those that mount
 `state/` or the whole configuration directory and run as root (LiteLLM, model-guard) or as the
-account that owns that directory (the manager, and `papaia-work-bff` with its erasure journal)
-can read it.
+account that owns that directory (the manager) can read it.
 
 * Was LiteLLM part of the installation when the ids were written and is the profile
   `litellm` off when the next erasure runs, that erasure erases everything else, keeps the
@@ -228,6 +227,8 @@ reason and the retention, in the output and in `not_connected[]` of an archive:
 | Row | What names the person | Retention | Why not reached |
 |---|---|---|---|
 | `core:model-gateway` (`litellm-usage`) | per-request usage rows (`LiteLLM_SpendLogs.end_user`) and daily usage sums (`LiteLLM_DailyEndUserSpend`) under her chat account id; counts and cost, never content | as long as the gateway database; no retention period is set | the gateway's erase removes only the end-user record (proof MN-17); no narrower erase path for these tables is countersigned. The erasure proof says `not erased model-gateway/usage_rows` |
+| `core:model-gateway` (`litellm`) | end-user record and usage rows in the database of LiteLLM, when the profile `litellm` is off and the database exists | as long as that database | LiteLLM does not run, so it cannot be asked: switch the profile on and file a new request. `module-purge --module=litellm --data` deletes the database, and the row with it |
+| `core:model-gateway` (`litellm-chat-ids`) | records of LiteLLM under a chat account id, when the profile `librechat` is off: the ids are not known | as long as that database | switch the chat on and file a new request, unless an earlier erasure noted the ids |
 | `core:chat` (`librechat-logs`) | the chat logs `sub`, user name and mail at sign-in, in its container log and in its log files on the volume `librechat-logs` | container log: rotated by size, 5 x 10 MiB per container, no period, removed with the container; log files: the chat's own rotation | no path for one person; retention of logs is governance GV-24 |
 | `core:model-gateway` (`litellm-logs`) | the chat account id of a request, in the gateway's container log | rotated by size, 5 x 10 MiB per container, no period, removed with the container | as above |
 | `core:model-gateway` (`agentgateway-logs`) | the pseudonym of a request, in the container log of agentgateway (only with the profile `agentgateway`) | rotated by size, 5 x 10 MiB per container, no period, removed with the container | as above |

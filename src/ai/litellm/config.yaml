@@ -8,9 +8,11 @@
 # the Admin UI bypasses the check of the render (docs/hosted-test-model.md).
 
 general_settings:
-  ui_access_mode: "sso_only"
+  # The Admin UI takes the sign-in of administrators alone (realm role litellm-admin, which
+  # maps to proxy_admin): every other role is refused at the callback.
+  ui_access_mode: "admin_only"
   store_model_in_db: true        # allow adding models via Admin UI
-  allow_user_auth: true          # users can log in via SSO and get personal keys
+  allow_user_auth: true          # sign-in through SSO
   # The gateway stores no contents (docs/model-gateway.md): spend logs keep usage
   # counts per key, never the prompt or the answer. The render refuses a layer that
   # changes this or the two settings below, any callback but the four registered
@@ -27,6 +29,11 @@ litellm_settings:
   request_timeout: 600
   turn_off_message_logging: true   # no messages or responses to any logger
   redact_user_api_key_info: true   # no key or user details in logs and callbacks
+  # Personal keys are made by administrators alone (realm role litellm-admin) and with the
+  # master key; keys made before keep working.
+  key_generation_settings:
+    personal_key_generation:
+      allowed_user_roles: ["proxy_admin"]
   # prometheus exposes /metrics for scraping. papaia_hooks (mounted next to
   # this file) hides deployments marked `model_info: {discoverable: false}`
   # from the model listings for every key — LiteLLM's own flag spares admin

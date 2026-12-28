@@ -3,6 +3,8 @@
   * its administration UI (port 15002), behind the sign-in of the realm and for the role
     `agentgateway-admin` alone. It changes nothing: the store of the gateway is read-only
     (here) and so is the UI (UI_READ_ONLY, src/ai/agentgateway/docker-compose.yml);
+  * while agentgateway is the model gateway, the public address of the models: `/v1/*` on the
+    same port, which the reverse proxy and direct port access reach (`serve_public`);
   * its own login to the request log, a role of the database that is not the superuser
     (db/setup.sql).
 
@@ -34,6 +36,16 @@ MOUNT = "/etc/agentgateway"
 # The folder of CA_FILE as the gateway sees it, one of SSL_CERT_DIR.
 CA_FOLDER = f"{MOUNT}/{CA_FILE.parent.name}"
 UI_PORT = 15002
+# Whether a request comes from inside the installation, for model-guard: the gateway sets it
+# on each listener, which replaces what a client sends under the name.
+ENTRY_HEADER = "x-papaia-entry"
+INTERNAL = "internal"
+PUBLIC = "public"
+# The names a caller inside asks the gateway by, and what a reverse proxy adds to a request
+# it passes on.
+INSIDE_HOSTS = ("model-gateway", "litellm", "agentgateway")
+PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
+                 "forwarded")
 CLIENT_ID = "agentgateway"
 ADMIN_ROLE = "agentgateway-admin"
 URL_KEY = "AGENTGATEWAY_PUBLIC_URL"
@@ -55,6 +67,37 @@ def apply(config_dir: Path, document: dict, variables: dict[str, str]) -> None:
     if off_reason(config_dir) is None:
         document["gateways"]["ui"] = {"port": UI_PORT}
         document["ui"] = _ui(common.parse_env_file(config_dir / ".env"))
+
+
+def inner_entry() -> str:
+    """What the listener inside marks a request with, as an expression of the gateway. A
+    reverse proxy can reach that listener too, by the name `litellm` a forward of an earlier
+    installation still names: the headers of a proxy, and another name than an inner one,
+    mark a request as public. That does not tell every forward apart, so the forwards have
+    to go (docs/model-gateway.md, "The public address")."""
+    hosts = "|".join(INSIDE_HOSTS)
+    return (f'request.host.matches("^({hosts})(:4000)?$") && '
+            f'!{json.dumps(list(PROXY_HEADERS))}.exists(h, h in request.headers) '
+            f'? "{INTERNAL}" : "{PUBLIC}"')
+
+
+def serve_public(document: dict, unversioned: tuple[str, ...]) -> None:
+    """Take model calls on the port of the UI too, each with a module key: the UI keeps `/`,
+    `/ui` and `/api`, every other path there is a model call. The keys that are not judged by
+    class are refused on it (model-guard)."""
+    models = document["gateways"]["models"]["transformations"]["request"]["set"]
+    front = document["gateways"].setdefault("ui", {"port": UI_PORT})
+    # A rewritten path carries no query, so no model call passes one on. Every other
+    # request keeps its own: the sign-in of the UI reads `code` and `state` from it.
+    versioned = json.dumps(list(unversioned))
+    path = (f'request.path in {versioned} ? "/v1" + request.path : '
+            '(request.path.startsWith("/v1/") ? request.path : request.pathAndQuery)')
+    front["transformations"] = {
+        "request": {"set": {**models, ":path": path, ENTRY_HEADER: f"'{PUBLIC}'"}},
+        # The proxy in front passes a streamed answer on as it arrives.
+        "response": {"set": {"x-accel-buffering": "'no'"}},
+    }
+    document["llm"]["gateways"] = ["models", "ui"]
 
 
 def upkeep_user(config_dir: Path) -> str:

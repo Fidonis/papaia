@@ -366,6 +366,41 @@ def _open_names_folder(config_dir: Path, folder: Path) -> None:
         os.close(fd)
 
 
+def ensure_gateway_alias(config_dir: Path, repo_root: Path) -> None:
+    """Which gateway serves the consumers (PAPAIA_MODEL_GATEWAY), checked, and the alias of
+    LiteLLM's service that follows from it (lib/gateway_address.py), written into the root
+    .env and its copy in the checkout before `up`: the value is an edit of one line, by
+    hand or by an upgrade's change, and the alias must never stay behind it."""
+    root = common.parse_env_file(config_dir / ".env")
+    value = str(root.get(gateway_address.SETTING) or "").strip()
+    if value and value not in gateway_address.GATEWAYS:
+        raise RenderError(
+            f"{gateway_address.SETTING} takes {' or '.join(gateway_address.GATEWAYS)}; "
+            "set it with 'papaia-ctl setup --model-gateway=...'"
+        )
+    if value == gateway_address.AGENTGATEWAY and (
+        gateway_address.AGENTGATEWAY not in common.cluster_profiles(root)
+    ):
+        raise RenderError(
+            f"{gateway_address.SETTING}=agentgateway, but the profile agentgateway is off; "
+            "run 'papaia-ctl setup --model-gateway=agentgateway'"
+        )
+    from . import topology  # it imports this module
+
+    if value == gateway_address.AGENTGATEWAY and topology.is_distributed(config_dir):
+        raise RenderError(
+            "agentgateway is not available in a distributed installation; run "
+            "'papaia-ctl setup --model-gateway=litellm'"
+        )
+    alias = gateway_address.litellm_alias(root)
+    for path in (config_dir / ".env", repo_root / "src" / ".env"):
+        if not path.is_file():
+            continue
+        stored = common.parse_env_file(path).get(gateway_address.ALIAS_KEY, "")
+        if (stored or gateway_address.NAME) != alias:
+            common.write_env_file(path, {gateway_address.ALIAS_KEY: alias})
+
+
 def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
@@ -393,6 +428,9 @@ def render(config_dir: Path, repo_root: Path) -> None:
         else:
             _render_file(target, repo_root, config_dir, active_addons)
 
+    ensure_gateway_alias(config_dir, repo_root)
+    model_usage.note_litellm(
+        config_dir, common.cluster_profiles(common.parse_env_file(config_dir / ".env")))
     try:
         model_gateway.check_gateway_env(
             common.parse_env_file(config_dir / "ai" / "litellm" / ".env")

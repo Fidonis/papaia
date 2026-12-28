@@ -61,7 +61,7 @@ profile is active. The `include:` list is complete — modules are toggled throu
 | `oauth2-proxy` | Standalone forward-auth gateway |
 | `librechat` | LibreChat + MongoDB, Meilisearch, pgvector, RAG API |
 | `litellm` | LiteLLM + PostgreSQL + Prometheus |
-| `agentgateway` | agentgateway (preview, next to LiteLLM), model-guard and their Prometheus |
+| `agentgateway` | agentgateway (the model gateway of a new installation), model-guard and their Prometheus |
 | `localai` | LocalAI and its model-init container |
 | `manager` | papaia-manager |
 | `rag` | Qdrant, its OIDC + RBAC MCP server, the ingester and its Tika extractor |

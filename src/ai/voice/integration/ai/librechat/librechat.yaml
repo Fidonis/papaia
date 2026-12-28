@@ -48,7 +48,7 @@ speech:
       - "litellm:4000"
     openai:
       url: "http://model-gateway:4000/v1/audio/transcriptions"
-      apiKey: "${LITELLM_API_KEY}"
+      apiKey: "${LITELLM_SPEECH_API_KEY}"
       model: "voice-stt"
   tts:
     allowedAddresses:
@@ -56,7 +56,7 @@ speech:
       - "litellm:4000"
     openai:
       url: "http://model-gateway:4000/v1/audio/speech"
-      apiKey: "${LITELLM_API_KEY}"
+      apiKey: "${LITELLM_SPEECH_API_KEY}"
       model: "voice-tts"
       # Server-side voice filenames of the TTS engine. The German clips the
       # module mounts come first (the engine clones the reference voice,

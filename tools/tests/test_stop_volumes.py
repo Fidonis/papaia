@@ -144,7 +144,7 @@ def test_volumes_without_clean_up_and_profiles_is_refused_before_docker_runs(
 @pytest.mark.parametrize(
     "profiles",
     [
-        "manager", "keycloak", "litellm", "nginx", "oauth2-proxy", "rag,keycloak",
+        "manager", "keycloak", "nginx", "oauth2-proxy", "rag,keycloak", "litellm,keycloak",
         "me", "rag,me", "x",
     ],
 )  # fmt: skip

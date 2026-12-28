@@ -78,7 +78,7 @@ Abschnitt 8.
 | MongoDB (`mongo`) | SSPL-1.0 | ja | nein | nur als interne Datenbank von LibreChat, unverändert, kein Angebot als Dienst an Dritte |
 | Meilisearch (`getmeili/meilisearch`) | MIT; Enterprise-Teile BUSL-1.1 | ja | nein | nur die Community-Funktionen; Sharding bleibt aus |
 | LiteLLM (`ghcr.io/berriai/litellm`) | MIT außerhalb `enterprise/` | ja | nein | keine Enterprise-Funktion einschalten |
-| agentgateway (`ghcr.io/agentgateway/agentgateway`) | Apache-2.0 | ja | nein | nur mit dem Profil `agentgateway` (Vorschau) |
+| agentgateway (`ghcr.io/agentgateway/agentgateway`) | Apache-2.0 | ja | nein | nur mit dem Profil `agentgateway` |
 | Prometheus (`prom/prometheus`) | Apache-2.0 | ja | nein | keine |
 | LocalAI (`localai/localai`) | MIT | ja | nein | Modelle nach Abschnitt 1.3 |
 | curl (`curlimages/curl`) | curl (MIT-artig) | ja | nein | keine |

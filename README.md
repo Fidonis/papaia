@@ -28,8 +28,8 @@ add-on infrastructure is in place for first-party and custom service modules.
 ## Services
 
 Every service belongs to a Docker Compose **profile**. Nothing starts unless its profile is
-listed in `COMPOSE_PROFILES`. The default set is
-`keycloak,nginx,oauth2-proxy,librechat,litellm`.
+listed in `COMPOSE_PROFILES`. The default set of a new installation is
+`keycloak,nginx,oauth2-proxy,librechat,agentgateway`.
 
 ### Core
 
@@ -39,7 +39,7 @@ listed in `COMPOSE_PROFILES`. The default set is
 | Nginx Proxy Manager | `nginx` | 80 / 443 | Bundled edge reverse proxy and TLS termination |
 | NPM admin UI | `nginx` | 8100 | Admin interface, guarded by an oauth2-proxy sidecar |
 | oauth2-proxy | `oauth2-proxy` | 4180 | Forward-auth gateway for services without native OIDC |
-| LiteLLM | `litellm` | 8200 | Unified LLM gateway; generic OIDC for the admin UI |
+| LiteLLM | `litellm` | 8200 | LLM gateway with an admin UI (generic OIDC, administrators only). On by default on installations from before agentgateway and on distributed ones; a new installation leaves it off ([which gateway serves](docs/model-gateway.md#which-gateway-serves-the-consumers)). |
 
 Internal support containers (no published ports): `keycloak-postgres`, `litellm-db`,
 `litellm-prometheus`.
@@ -54,7 +54,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | Web search | `web-search` | — | SearXNG (metasearch) and Firecrawl (crawler), for the chat (with the Firecrawl MCP bridge and the Jina reranker, profile `librechat-websearch`) and for persons of the workplace (`mcp-websearch`, profile `web-search-mcp`). All internal-only. See [docs/web-search.md](docs/web-search.md). |
 | RAG system | `rag` | 6333 / 8300 | Qdrant vector database, an OIDC + RBAC MCP server for LibreChat, and a scheduled document ingester, managed in papaia-manager. Not LibreChat's built-in file search — see [RAG system](#rag-system). |
 | Mail relay | `smtp` | — | One internal SMTP relay that forwards to your mail server, so Keycloak can send password-reset mails and add-ons can attach it. No published port — see [Outbound mail](#outbound-mail). |
-| agentgateway (preview) | `agentgateway` | 8201 | A second model gateway next to LiteLLM, which stays the gateway of every module: [agentgateway](https://agentgateway.dev) with the platform's class guard (`model-guard`), its own metrics and, with `memory`, the processor of the memory. Off by default, not in a distributed installation. Its read-only administration UI signs in at Keycloak for the role `agentgateway-admin`; no model port is published — see [docs/model-gateway.md](docs/model-gateway.md#agentgateway-preview). |
+| agentgateway | `agentgateway` | 8201 | The model gateway of a new installation: [agentgateway](https://agentgateway.dev) with the platform's class guard (`model-guard`), its own metrics and, with `memory`, the processor of the memory. An installation from before keeps LiteLLM until it is switched (`setup --model-gateway=agentgateway`). Not in a distributed installation. Its read-only administration UI signs in at Keycloak for the role `agentgateway-admin`; while it serves, the same address takes model calls with a key under `/v1` — see [docs/model-gateway.md](docs/model-gateway.md#which-gateway-serves-the-consumers). |
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, for dictation and reading aloud in the workplace and LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
 | Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. papaia-knowledge-map 0.3.1: persons only, tokens of the audience `mcp-knowledge-map` from the chat or a client of its azp allow list (`security/knowledge-map/`), connected servers from the platform catalog; needs an https issuer. Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
@@ -85,7 +85,7 @@ registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-be
 |---|---|---|
 | LibreChat | Native OIDC | `openid-client`, PKCE enforced; login requires `librechat-user`, `librechat-admin` grants LibreChat's ADMIN role |
 | LiteLLM (UI) | Generic OIDC | API key for programmatic access; `litellm-admin` grants Admin UI access |
-| agentgateway (UI, preview) | OIDC | Read-only; only holders of the `agentgateway-admin` realm role |
+| agentgateway (UI) | OIDC | Read-only; only holders of the `agentgateway-admin` realm role. API keys for `/v1` |
 | LocalAI | Native OIDC | Only users holding the `localai-access` realm role can sign in |
 | papaia-manager | Native OIDC | `MANAGER_ADMIN_ROLE` grants full access, `MANAGER_USER_ROLE` the dashboard only, `MANAGER_IDENTITY_ADMIN_ROLE` the Users page |
 | qdrant-mcp, qdrant-ingest (MCP) | OIDC bearer token | Validate the user token LibreChat forwards; audiences `mcp-qdrant` and `mcp-qdrant-ingest`; qdrant-ingest also requires the `qdrant-ingest-operator` realm role |
@@ -481,8 +481,10 @@ then cover `*.apps.<base domain>` as well.
 | `large` | 16 cores | 64 GB | 500 GB | your own model server (row 8, recorded only) |
 
 Row 8 is asked for both profiles without a local model. Its URL is checked and recorded in
-`setup-answers.yaml`, but the model gateway (LiteLLM) does not use it as its upstream yet:
-after `setup`, add your model server in the LiteLLM admin UI. The embedding model of the `rag`
+`setup-answers.yaml`, but the model gateway does not use it as its upstream yet: after `setup`,
+declare your model server in the
+[model file](docs/model-gateway.md#models-and-keys-of-your-own) (on LiteLLM also possible in
+its admin UI). The embedding model of the `rag`
 profile is the exception: it has to be a route of the gateway configuration
 ([docs/rag.md](docs/rag.md#model-keys)).
 

@@ -34,6 +34,8 @@ FLAGS = (
     "--enable-local-ai=true",
     "--localai-variant=cpu",
     "--enable-rag=true",
+    # These tests are about agentgateway beside LiteLLM, which serves the consumers.
+    "--model-gateway=litellm",
 )
 # Synthetic values only.
 WORK_KEY = "sk-work-0123456789abcdefghij"

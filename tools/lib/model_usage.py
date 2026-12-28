@@ -58,6 +58,9 @@ LEDGER_FILE = LEDGER_DIR / "erased.json"
 # Written once the chat runs beside the request log, and backed up with the configuration
 # like the log itself: only then can rows carry the pseudonym of a chat account id.
 CHAT_SEEN_FILE = Path("ai/model-guard/chat-beside-request-log")
+# Written once the profile litellm was on, and removed when its data is deleted: its database
+# can hold records of persons for as long as this file is there.
+LITELLM_SEEN_FILE = Path("ai/litellm/database-written")
 # The columns of public.request_logs (agentgateway) that export, erasure, the trigger of
 # db/scrub.sql and the retention read or write.
 COLUMNS = ("agentgateway_user", "agentgateway_group", "attributes_json", "completed_at",
@@ -198,6 +201,13 @@ def _note_chat(config_dir: Path) -> None:
     profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
     path = Path(config_dir) / CHAT_SEEN_FILE
     if PROFILE in profiles and "librechat" in profiles and not path.exists():
+        common.write_env_text(path, "")
+
+
+def note_litellm(config_dir: Path, profiles: set[str]) -> None:
+    """Note that LiteLLM runs, or ran, with this installation."""
+    path = Path(config_dir) / LITELLM_SEEN_FILE
+    if "litellm" in profiles and path.parent.is_dir() and not path.exists():
         common.write_env_text(path, "")
 
 

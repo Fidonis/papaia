@@ -22,6 +22,10 @@
 #                            only after the check, so any but `identity` is refused
 #   x-papaia-data-class      as the client sent it
 #   x-papaia-correlation-id  as the client sent it
+#   x-papaia-entry           `internal` or `public`: whether the request comes from inside
+#                            the installation, set by the gateway itself
+#   x-forwarded-for, x-forwarded-host, x-forwarded-proto, x-real-ip, forwarded
+#                            as the client sent them: what a reverse proxy adds
 #
 # The key file (format papaia.model-keys/1, read again when its file identity changes)
 # holds per key id what the metadata of a LiteLLM key holds today:
@@ -43,7 +47,10 @@
 # as the highest one and the header may lower it. The gateway has to hold each judged key to
 # its models with `allowedModels`; a key without that list is not limited by the gateway.
 #
-# `judged: false` is a key that is not judged by class, as the master key today. Every
+# `judged: false` is a key that is not judged by class, as the master key today. It is for
+# the callers inside the installation: it passes only with `x-papaia-entry: internal` and
+# without any of the proxy headers, whatever their value, and so not on the public address
+# (403 route_refused). Every
 # request is checked in this order: the halt (503 platform_halt), the key (503
 # key_file_unavailable, 403 unknown_key), the route (403 route_refused), then, for a
 # judged key, the class guard, which reads the body's field names and the query. A body
@@ -121,6 +128,12 @@ PORT = 8000
 # another network does not reach it. Every address when unset.
 BIND_ENV = "MODEL_GUARD_BIND"
 KEY_ID_HEADER = "x-papaia-key-id"
+ENTRY_HEADER = "x-papaia-entry"
+INTERNAL_ENTRY = "internal"
+# What a reverse proxy adds to a request it passes on. The gateway marks a request as public
+# by them too, but does not see a value that is not UTF-8.
+PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
+                 "forwarded")
 # The gateway sets it on every check: `false` for a whole body, `true` for only its start.
 PARTIAL_HEADER = "x-envoy-auth-partial-body"
 # Has to be at least the gateway's own limit for the body it sends along.
@@ -142,6 +155,10 @@ AUDIO_ROUTES = frozenset(
 # as module_routes() there gives them.
 VOICE_MODULE = "papaia-work"
 VOICE_ALIASES = frozenset({"voice-stt", "voice-tts"})
+# The entry of LiteLLM's master key while an add-on still holds it (lib/addon_master_key.py
+# of the tools): embeddings and reranking, whatever its list of models says.
+SHARED_KEY_MODULE = "addon-shared-key"
+SHARED_KEY_ROUTES = LISTING_ROUTES | {("POST", "/v1/embeddings"), ("POST", "/v1/rerank")}
 # The routes whose body is multipart form data; every other body is JSON.
 FORM_PATHS = ("/v1/audio/transcriptions",)
 # The fields of which a body may hold one, in any spelling.
@@ -333,7 +350,7 @@ class _Key:
         routes = LISTING_ROUTES | MODEL_ROUTES
         if not judged or (module == VOICE_MODULE and VOICE_ALIASES & set(need_classes)):
             routes |= AUDIO_ROUTES
-        self.routes = routes
+        self.routes = SHARED_KEY_ROUTES if module == SHARED_KEY_MODULE else routes
 
 
 def parse_keys(data):
@@ -434,6 +451,11 @@ class Guard:
             if key is None:
                 self._refuse(403, "unknown_key", _Key(None, key_id, {}), headers)
             if (method, path) not in key.routes:
+                self._refuse(403, "route_refused", key, headers)
+            # Anything but the one value for a caller inside counts as public, a missing
+            # header and a repeated one too, and so does a request with a header of a proxy.
+            if not key.judged and (headers.get(ENTRY_HEADER) != INTERNAL_ENTRY
+                                   or any(h in headers for h in PROXY_HEADERS)):
                 self._refuse(403, "route_refused", key, headers)
             if (method, path) in LISTING_ROUTES and not body:
                 return None

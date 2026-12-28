@@ -1356,6 +1356,9 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
                     )
     if _ensure_model_key(config_dir, repo_root, name, manifest):
         return 2
+    # An add-on without a model key of its own counts for agentgateway too, when it holds
+    # the gateway's master key (lib/addon_master_key.py). A failure is named by refresh.
+    agentgateway.refresh(config_dir, repo_root)
     # Before `up` (bash, after this command): the add-on's audit client certificate.
     if _ensure_audit_certificate(config_dir, repo_root, name):
         return 2
@@ -2640,6 +2643,8 @@ def cmd_addon_remove(args: argparse.Namespace) -> int:
     override_file.unlink(missing_ok=True)
 
     _render_integration(config_dir, repo_root)
+    # What agentgateway accepted for this add-on goes with it (lib/addon_master_key.py).
+    agentgateway.refresh(config_dir, repo_root)
 
     print(f"Addon removed: {name}")
     return 0
@@ -2775,6 +2780,7 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     deployment.save(config_dir, deployed)
 
     _render_integration(config_dir, repo_root)
+    agentgateway.refresh(config_dir, repo_root)
 
     print(f"Addon uninstalled: {name}")
     if kept_folders:

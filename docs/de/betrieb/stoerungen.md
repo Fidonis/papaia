@@ -17,6 +17,9 @@ einer Fehlermeldung.
 
 **Prüfung.** `papaia-ctl doctor container_health model_gateway` meldet `fail` mit dem Satz
 „Das Modell-Gateway (LiteLLM) läuft nicht; Module können keine Modelle nutzen.“
+Auf einer Installation mit `PAPAIA_MODEL_GATEWAY=agentgateway` nennt der Satz agentgateway;
+dann statt `litellm` überall `agentgateway` einsetzen (Protokolle, Profil). Die Datenbank
+des Anfrageprotokolls heißt `agentgateway-db`; der Prüfdienst `model-guard` gehört dazu.
 
 **Behebung.**
 

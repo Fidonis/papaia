@@ -254,6 +254,16 @@ _USAGE_NO_CHAT_IDS = (
     "not part of this request unless an earlier erasure noted the id; they go with "
     "PAPAIA_MODEL_USAGE_RETENTION_DAYS"
 )
+_LITELLM_OFF = (
+    "the profile litellm is off and the database of LiteLLM may still hold the person's "
+    "end-user record and usage rows: they are not part of this request; turn the profile on "
+    "and file a new request, unless that data was deleted"
+)
+_LITELLM_NO_CHAT_IDS = (
+    "the profile librechat is off, so the chat account ids of the person are not known: "
+    "records of LiteLLM under such an id, from a time the chat was on, are not part of this "
+    "request unless an earlier erasure noted the id; turn the chat on and file a new request"
+)
 _LITELLM_OWED = (
     "an earlier erasure of this person has not finished in LiteLLM, and the profile litellm "
     "is off: the account is not deleted; turn the profile on and file a new request. If the "
@@ -534,6 +544,13 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
             and model_usage.chat_ids_possible(config_dir)):
         core.append(("core:model-gateway", "agentgateway-chat-ids",
                      _USAGE_NO_CHAT_IDS, _USAGE_NO_CHAT_IDS, None))
+    # LiteLLM's database outlives its profile as well.
+    litellm_ran = (config_dir / model_usage.LITELLM_SEEN_FILE).exists()
+    if litellm_ran and "litellm" not in profiles:
+        core.append(("core:model-gateway", "litellm", _LITELLM_OFF, _LITELLM_OFF, None))
+    if (litellm_ran or "litellm" in profiles) and "librechat" not in profiles:
+        core.append(("core:model-gateway", "litellm-chat-ids",
+                     _LITELLM_NO_CHAT_IDS, _LITELLM_NO_CHAT_IDS, None))
     was_on = (config_dir / memory_profile.SECRETS_DIR).exists()
     if was_on and memory_profile.PROFILE not in profiles:
         core.append(("core:memory", "papaia-memory", _MEMORY_OFF, _MEMORY_OFF, None))

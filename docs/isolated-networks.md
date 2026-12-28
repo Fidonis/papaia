@@ -8,8 +8,9 @@ core puts the model gateway on it and nothing else.
 
 From contract generation 32 the gateway is named `model-gateway`
 ([the name of the gateway](model-gateway.md#the-name-of-the-gateway)). `attach:
-[model-gateway]` and `attach: [litellm]` mean the same service, and on every network it
-joins it answers to both names. An add-on that has to install on a core before 32 keeps
+[model-gateway]` and `attach: [litellm]` mean the same: the gateway. On the add-on's network
+both names answer: at the [gateway that serves](model-gateway.md#which-gateway-serves-the-consumers),
+except `litellm` while LiteLLM runs beside agentgateway, which is LiteLLM. An add-on that has to install on a core before 32 keeps
 `litellm`; `model-gateway` under `attach` makes such a core refuse it.
 
 ## Declaring an isolated network (add-on authors)

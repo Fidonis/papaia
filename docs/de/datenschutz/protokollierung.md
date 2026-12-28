@@ -79,7 +79,7 @@ Zugriff auf den Host hat.
 
 ## Anfrageprotokoll von agentgateway
 
-Nur mit dem Profil `agentgateway` (Vorschau). Das zweite Modell-Gateway hält je Anfrage eine
+Nur mit dem Profil `agentgateway`. Das Modell-Gateway agentgateway hält je Anfrage eine
 Zeile in einer eigenen Datenbank fest: Zeit, Dauer und Ergebnis, Modul und Schlüsselkennung,
 Modell, Tokenzahlen, die interne Adresse des aufrufenden Dienstes und bei einem Fehler den
 Fehlercode des Gateways. Eingaben, Antworten, Werkzeugargumente, Fehlertexte, Adressen der
@@ -106,8 +106,8 @@ Bevor `person erase` die Chat-Konten einer Person löscht, hält der Host deren 
 Mail-Adressen in einer Datei fest (`state/person-chat-ids/`, Ordner 0700, Datei 0600, in
 keiner Sicherung). Die Rechte halten andere Konten des Hosts fern, nicht aber jeden Dienst:
 Wer `state/` oder das ganze Konfigurationsverzeichnis einbindet und als root läuft (LiteLLM,
-model-guard) oder als das Konto, dem dieses Verzeichnis gehört (der Manager und
-`papaia-work-bff` mit Löschjournal), kann die Datei lesen.
+model-guard) oder als das Konto, dem dieses Verzeichnis gehört (der Manager), kann die Datei
+lesen.
 Die Datei wird entfernt, sobald Chat und Modell-Gateway gelöscht
 haben und der Abgleich dort nichts mehr findet. Scheitert ein Schritt, bleibt sie liegen:
 Ohne sie fände ein neuer Antrag die Einträge des Gateways nicht

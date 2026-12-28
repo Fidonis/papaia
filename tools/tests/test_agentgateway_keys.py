@@ -39,15 +39,20 @@ _remote, _render_code, _served = (
     standalone._remote, standalone._render_code, standalone._served)
 
 
-@pytest.mark.parametrize(("pairs", "stated"), [
-    ("", "internal"),
-    ("m=public", "public"),
-    ("m=confidential", "internal"),
-    ("m=no-class", "internal"),
+@pytest.mark.parametrize(("pairs", "maximum", "stated"), [
+    ("", "", "internal"),
+    ("m=public", "", "public"),
+    ("m=confidential", "", "internal"),
+    ("m=no-class", "", "internal"),
+    # Never above what the installation gives its other routes.
+    ("", "public", "public"),
+    ("m=confidential", "public", "public"),
+    ("", "confidential", "internal"),
 ])
-def test_the_report_states_the_class_of_every_model(tmp_path, pairs, stated):
+def test_the_report_states_the_class_of_every_model(tmp_path, pairs, maximum, stated):
     (tmp_path / ".env").write_text(
-        f"PAPAIA_MODEL_DATABASE_ROUTES={pairs}\n", encoding="utf-8")
+        f"PAPAIA_MODEL_DATABASE_ROUTES={pairs}\n"
+        + (f"PAPAIA_MODEL_MAX_CLASS={maximum}\n" if maximum else ""), encoding="utf-8")
     text = model_migration.report(tmp_path, DatabaseLiteLLM(_stored("m")))
     assert [item["class"] for item in yaml.safe_load(text)["models"]] == [stated]
 
@@ -269,6 +274,42 @@ def test_a_line_removed_while_the_profile_is_off_revokes_its_key(installation):
     run_cli(installation.repo, installation.config, "render")
     assert path.read_text(encoding="ascii") != old
     assert model_gateway.key_id(old) not in _guard_keys(installation)
+
+
+@pytest.mark.parametrize("content", ["", "# keys: []\n", "keys:\n", "{}\n", None])
+def test_only_a_list_in_the_key_file_takes_a_key_away(tmp_path, content):
+    assert not model_file.keys_listed(tmp_path)
+    path = tmp_path / model_file.KEYS_FILE
+    path.parent.mkdir(parents=True)
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert not model_file.keys_listed(tmp_path)
+    path.write_text("keys: []\n", encoding="utf-8")
+    assert model_file.keys_listed(tmp_path)
+
+
+@pytest.mark.parametrize("profile", ["on", "off"])
+def test_a_key_file_without_the_list_revokes_nothing(installation, caplog, profile):
+    """Only a list without the name takes its key for good."""
+    path = installation.config / agentgateway.OWN_KEYS_DIR / "my-tool"
+    _tool(installation, "my-tool")
+    run_cli(installation.repo, installation.config, "render")
+    old = path.read_text(encoding="ascii")
+    if profile == "off":
+        _profiles(installation.config, drop=("agentgateway",))
+    keys = installation.config / model_file.KEYS_FILE
+    keys.write_text("# keys: []\n", encoding="utf-8")
+    caplog.clear()
+
+    run_cli(installation.repo, installation.config, "render")
+
+    assert "not accepted and not revoked" in caplog.text
+    assert path.read_text(encoding="ascii") == old
+    assert ("model_key_revoked", "operator-my-tool") not in _operator_rows(installation)
+    # The control: the empty list takes the key.
+    keys.write_text("keys: []\n", encoding="utf-8")
+    run_cli(installation.repo, installation.config, "render")
+    assert not path.exists()
 
 
 def test_a_key_file_that_cannot_be_read_keeps_its_keys_while_the_profile_is_off(

@@ -1844,7 +1844,7 @@ _provisioning_step() {
 # Bereich) and the manager keep theirs. The same set as the profiles of lib/modules.py's
 # MODULES that are not mandatory, and the profiles that follow from web search
 # (tests/test_stop_volumes.py).
-_VOLUME_DELETE_PROFILES="librechat localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect memory"
+_VOLUME_DELETE_PROFILES="librechat litellm localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect memory"
 
 _require_deletable_profiles() {
     local profiles="$1" profile allowed

@@ -50,7 +50,8 @@ def _database_models(admin) -> list[dict]:
     ]
 
 
-def _proposal(entry: dict, classes: dict[str, str]) -> tuple[dict | None, list[str]]:
+def _proposal(entry: dict, classes: dict[str, str],
+              maximum: str = "") -> tuple[dict | None, list[str]]:
     """(item of the model file, notes) of one database model; no item when the notes say
     why."""
     name = entry.get("model_name")
@@ -96,6 +97,10 @@ def _proposal(entry: dict, classes: dict[str, str]) -> tuple[dict | None, list[s
             and model_routes.rank(declared) <= model_routes.rank(ceiling)):
         item["class"] = declared
     else:
+        # Never above what the installation gives its other routes.
+        if maximum in model_routes.scale() and (
+                model_routes.rank(maximum) < model_routes.rank(ceiling)):
+            ceiling = maximum
         item["class"] = ceiling
         notes.append(f"it has no class a database model takes in {model_routes.DATABASE_VAR}; "
                      f"the list says '{ceiling}': check that")
@@ -156,7 +161,7 @@ def report(config_dir: Path, admin) -> str:
     taken: set[str] = set()
     for entry in _database_models(admin):
         name = _shown(entry.get("model_name"))
-        item, notes = _proposal(entry, classes)
+        item, notes = _proposal(entry, classes, env.get(model_routes.ROOT_VAR, "").strip())
         if item is not None and item["name"] in taken:
             item, notes = None, ["a further deployment under the same name; the file takes one"]
         if item is None:

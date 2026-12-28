@@ -25,6 +25,7 @@ The request log in agentgateway's database holds metadata only (lib/model_usage.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -37,10 +38,12 @@ from pathlib import Path
 import yaml
 
 from . import (
+    addon_master_key,
     agentgateway_access,
     common,
     config_owner,
     egress,
+    gateway_address,
     hosted_model,
     memory_profile,
     model_file,
@@ -59,10 +62,26 @@ SECRETS_DIR = BASE_DIR / "secrets"
 SESSION_KEY_FILE = SECRETS_DIR / "session-key"
 MANAGER_KEY_FILE = SECRETS_DIR / "manager-read-key"
 METRICS_KEY_FILE = SECRETS_DIR / "metrics-key"
-# The keys of the chat: one for conversations, one for speech, so that the list of models
-# each gets holds what it can use. LibreChat does not use them yet.
+# The keys of the core services that call LiteLLM with its master key: agentgateway has
+# none, so each gets one of its own, limited to what it asks for. The chat has one for
+# conversations and one for speech, so that the list of models each gets holds what it can
+# use. None of them is judged by the data class, like the master key at LiteLLM.
 CHAT_KEY_FILE = SECRETS_DIR / "chat-key"
 CHAT_SPEECH_KEY_FILE = SECRETS_DIR / "chat-speech-key"
+CHAT_EMBED_KEY_FILE = SECRETS_DIR / "chat-embed-key"
+RERANK_KEY_FILE = SECRETS_DIR / "rerank-key"
+MAP_KEY_FILE = SECRETS_DIR / "knowledge-map-key"
+PROBE_KEY_FILE = SECRETS_DIR / "probe-key"
+# Which container variable takes which of these keys while agentgateway serves the
+# consumers: service -> (variable -> key).
+CONSUMER_VARIABLES: dict[str, dict[str, str]] = {
+    "librechat": {"LITELLM_API_KEY": "chat", "LITELLM_SPEECH_API_KEY": "chat-speech"},
+    "librechat-ragapi": {"OPENAI_API_KEY": "chat-embed"},
+    "jina-reranker-api": {"RERANKER_API_KEY": "rerank"},
+    "knowledge-map-mcp": {"KM_EMBEDDING_API_KEY": "knowledge-map"},
+}
+# The address the reranker's own setting held up to 1.15: it names LiteLLM's service.
+FORMER_RERANK_URL = "http://litellm:4000"
 # The passwords of the gateway's database: of its owner and of papaia-replay's role.
 DB_PASSWORD_FILE = SECRETS_DIR / "db-password"
 # The keys of the operator's key file (model_file), one file each, made once.
@@ -84,6 +103,8 @@ CONTEXT_FORMAT = "papaia.model-context/1"
 # The keys of the processor's second call (hook_adapter.AGAIN_PREFIX).
 AGAIN_PREFIX = "again-"
 CHAT_MODULE = "librechat"
+PROBE_MODULE = "doctor"
+PROBE_MODEL = "papaia-chat"
 WORK_MODULE = "papaia-work"
 HASH_LABEL = "org.papaia.config-hash"
 PROCESSOR = "papaia-memory-gateway"
@@ -363,6 +384,12 @@ def chat_models(config: Mapping, models: list[dict]) -> list[str]:
     )
 
 
+def models_of(models: list[dict], kind: str) -> list[str]:
+    """The names of `models` of one format: `embeddings` or `rerank`."""
+    return sorted(
+        m["name"] for m in models if m["provider"]["custom"]["formats"][0]["type"] == kind)
+
+
 def context_sizes(config: Mapping, names: set[str]) -> dict[str, int]:
     """Name -> the smallest context of its deployments; a name of which one deployment
     states none is left out."""
@@ -463,31 +490,40 @@ def _operator_keys(config_dir: Path, repo_root: Path, keys: _Keys, audio: set[st
     return warnings
 
 
-def _drop_operator_keys(config_dir: Path, repo_root: Path) -> None:
+def _drop_operator_keys(config_dir: Path, repo_root: Path) -> list[str]:
     """Revoke every key that left the operator's key file and remove its file, so the name
-    gets a new key should it return. Called once the gateway no longer accepts it."""
+    gets a new key should it return. Called once the gateway no longer accepts it. Without
+    the key file, or one that holds no list `keys`, nothing is revoked, which cannot be
+    undone: a file that was lost, moved or emptied is not the same as `keys: []`. Returns
+    the warnings."""
     files = sorted(p for p in (config_dir / OWN_KEYS_DIR).glob("*") if p.is_file())
     if not files:
-        return
+        return []
     wanted = {name for name, _, _ in model_file.keys(config_dir)}
+    if not model_file.keys_listed(config_dir):
+        state = ("holds no list `keys`" if (config_dir / model_file.KEYS_FILE).is_file()
+                 else "is missing")
+        return [f"{model_file.KEYS_FILE} {state}: the keys made for it "
+                f"({', '.join(p.name for p in files)}) are not accepted and not revoked; "
+                "`keys: []` in the file revokes them"]
     correlation = model_gateway.new_correlation()
     for path in files:
         if path.name not in wanted:
             model_gateway.revoke_file_key(
                 config_dir, repo_root, OWN_KEY_PREFIX + path.name, path,
                 reason="operator_key_removed", correlation=correlation)
+    return []
 
 
 def _drop_while_off(config_dir: Path, repo_root: Path) -> list[str]:
     """A key whose line left the key file is revoked while the profile is off too. Returns
     a warning for a key file that cannot be read: nothing accepts its keys meanwhile."""
     try:
-        _drop_operator_keys(config_dir, repo_root)
+        return _drop_operator_keys(config_dir, repo_root)
     except model_file.ModelFileError as exc:
         return [f"{exc}; the keys of removed lines are revoked once the file can be read"]
     except model_gateway.ModelGatewayError as exc:
         raise AgentGatewayError(str(exc)) from None
-    return []
 
 
 def _keys(config_dir: Path, repo_root: Path, names: set[str], chat: list[str], memory: bool
@@ -531,7 +567,10 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
             "host": "model-guard:8000",
             "includeRequestHeaders": [
                 "content-type", "content-encoding", "x-papaia-data-class",
-                "x-papaia-correlation-id",
+                "x-papaia-correlation-id", agentgateway_access.ENTRY_HEADER,
+                # model-guard looks for them too: the gateway's own expression does not
+                # see a header whose value is not UTF-8.
+                *agentgateway_access.PROXY_HEADERS,
             ],
             "includeRequestBody": {"maxRequestBytes": 33554432},
             "policies": {"http": {"requestTimeout": "10s"}},
@@ -576,6 +615,7 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
         "gateways": {
             "models": {"port": 4000, "transformations": {"request": {"set": {
                 ":path": f'request.path in {versioned} ? "/v1" + request.path : request.path',
+                agentgateway_access.ENTRY_HEADER: agentgateway_access.inner_entry(),
             }}}},
             "manager": {"port": 15001},
             "metrics": {"port": 15022},
@@ -698,8 +738,24 @@ def _way_out(config_dir: Path, document: dict, models: list[dict]) -> None:
     document["networks"] = {net: {"name": net, "internal": True}}
 
 
+def _serve_consumers(config_dir: Path, services: dict, consumers: Mapping[str, str]) -> None:
+    """While agentgateway serves the consumers: its names on papaia-net, and for the core
+    services that call LiteLLM with its master key a key of their own."""
+    env = common.parse_env_file(config_dir / ".env")
+    services["agentgateway"].setdefault("networks", {})["papaia-net"] = {
+        "aliases": gateway_address.aliases(gateway_address.AGENTGATEWAY, env)}
+    for service, names in CONSUMER_VARIABLES.items():
+        services.setdefault(service, {}).setdefault("environment", {}).update(
+            {variable: consumers[key] for variable, key in names.items()})
+    reranker = common.parse_env_file(config_dir / "ai" / "jinaai" / ".env")
+    if reranker.get("LITELLM_BASE_URL", "").strip().rstrip("/") == FORMER_RERANK_URL:
+        services["jina-reranker-api"]["environment"]["RERANKER_BASE_URL"] = (
+            env.get(gateway_address.KEY) or gateway_address.URL)
+
+
 def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict],
-              memory: bool, replay: bool) -> str:
+              memory: bool, replay: bool, manager_key: str, probe_key: str,
+              consumers: Mapping[str, str] | None = None) -> str:
     try:
         routes = (config_dir / model_routes.ROUTES_FILE).read_bytes()
     except OSError:
@@ -711,7 +767,8 @@ def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict]
         "agentgateway": {
             "environment": {k: _literal(v) for k, v in sorted(variables.items())},
         },
-        "model-guard": {"labels": label},
+        # `doctor` asks the gateway from here (PAPAIA_PROBE_KEY, lib/doctor.py).
+        "model-guard": {"labels": label, "environment": {"PAPAIA_PROBE_KEY": probe_key}},
         "agentgateway-db-maintenance": {"user": agentgateway_access.upkeep_user(config_dir)},
     }
     if memory:
@@ -721,7 +778,82 @@ def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict]
         services["papaia-replay"] = {"networks": [REPLAY_NETWORK]}
     document: dict = {"services": services}
     _way_out(config_dir, document, models)
+    if consumers is not None:
+        # The manager reads the models and the usage on the gateway's management listener.
+        services["papaia-manager"] = {
+            "environment": {"AGENTGATEWAY_MANAGER_READ_KEY": manager_key}}
+        _serve_consumers(config_dir, services, consumers)
     return common.generated_override_text(document)
+
+
+def _translated(config_dir: Path, repo_root: Path
+                ) -> tuple[dict, list[dict], list[str]] | None:
+    """(LiteLLM's rendered configuration, the models agentgateway would serve of it, the
+    routes it leaves out), or None while nothing is rendered."""
+    if not (config_dir / model_routes.LITELLM_CONFIG).is_file():
+        return None
+    try:
+        config = model_routes.load_rendered(config_dir)
+        env = common.parse_env_file(config_dir / ".env")
+        stack = hosted_model.rendered_stack_names(config_dir, repo_root)
+        outside = hosted_model.outside_entries(config_dir, stack)
+        models, _, warnings = translate(
+            config,
+            provider_variables(config_dir),
+            lambda entry: hosted_model.is_local(entry, config_dir, env, stack),
+            lambda entry: entry in outside,
+            common.parse_env_file(config_dir / hosted_model.KEY_FILE),
+            env,
+        )
+    except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError,
+            hosted_model.HostedModelError) as exc:
+        raise AgentGatewayError(str(exc)) from None
+    return config, models, warnings
+
+
+def switch_check(config_dir: Path, repo_root: Path) -> tuple[list[str], list[str]]:
+    """What a move from LiteLLM to agentgateway would lose of the rendered model routes,
+    before anything changes: (aliases that an active core module uses and agentgateway
+    would not serve, the routes agentgateway leaves out). Both empty while nothing is
+    rendered yet."""
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    translated = _translated(config_dir, repo_root)
+    if translated is None:
+        return [], []
+    config, models, warnings = translated
+    served = {m["name"] for m in models}
+    today = {e.get("model_name") for e in config.get("model_list") or []
+             if isinstance(e, dict)}
+    try:
+        lost = []
+        for module in model_gateway.active_core_modules(config_dir):
+            aliases, _classes = model_gateway.core_key_needs(config_dir, repo_root, module)
+            optional = model_gateway.optional_alias(module)
+            lost += [f"{alias} ({module})" for alias in aliases
+                     if alias != optional and alias in today and alias not in served]
+    except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError,
+            hosted_model.HostedModelError) as exc:
+        raise AgentGatewayError(str(exc)) from None
+    return lost, warnings
+
+
+def way_out_networks(config_dir: Path, repo_root: Path) -> list[str]:
+    """The network the override of agentgateway adds for a model outside the installation,
+    before that override is written."""
+    config_dir = Path(config_dir)
+    translated = _translated(config_dir, Path(repo_root))
+    if translated is None or not any("backendTunnel" in m for m in translated[1]):
+        return []
+    env = common.parse_env_file(config_dir / ".env")
+    return [hosted_model.network(env, hosted_model.AGENTGATEWAY_SOURCE)]
+
+
+def _hand_back(config_dir: Path) -> None:
+    """After a run as root: what it made belongs to the owner of the configuration again,
+    who reads and replaces it in later runs and whom the database upkeep runs as. Not the
+    memory's folder: its services run as `UID` of the root .env and read it (0700)."""
+    config_owner.give_back(config_dir, tuple(
+        place.as_posix() for place in (BASE_DIR, GUARD_DIR, OVERRIDE)))
 
 
 def render(config_dir: Path, repo_root: Path) -> list[str]:
@@ -731,6 +863,19 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
     if not enabled(config_dir):
         remove(config_dir)
         return _drop_while_off(config_dir, repo_root)
+    try:
+        warnings = _render(config_dir, repo_root)
+    except BaseException:
+        # Handed back after a failed run too, or the owner's next run cannot replace what
+        # this one made. The failure of the run is the one reported.
+        with contextlib.suppress(OSError, config_owner.OwnerError):
+            _hand_back(config_dir)
+        raise
+    _hand_back(config_dir)
+    return warnings
+
+
+def _render(config_dir: Path, repo_root: Path) -> list[str]:
     profiles = _profiles(config_dir)
     if topology.is_distributed(config_dir):
         raise AgentGatewayError("the profile agentgateway is not available in a distributed "
@@ -770,11 +915,24 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
     _secret(config_dir, model_usage.PSEUDONYM_KEY_FILE, lambda: secrets.token_hex(32))
     replay_access.render_usage(config_dir)
     common.write_if_changed(config_dir / METRICS_KEY_COPY, metrics, mode=0o644)
-    for label, rel, allowed in (("chat", CHAT_KEY_FILE, chat),
-                                ("chat-speech", CHAT_SPEECH_KEY_FILE,
-                                 speech_models(config, models))):
-        key = _secret(config_dir, rel, lambda: "sk-" + secrets.token_hex(32))
-        keys.add(label, CHAT_MODULE, key, allowed, {}, False)
+    embedding = models_of(models, "embeddings")
+    consumers: dict[str, str] = {}
+    for label, module, rel, allowed in (
+        ("chat", CHAT_MODULE, CHAT_KEY_FILE, chat),
+        ("chat-speech", CHAT_MODULE, CHAT_SPEECH_KEY_FILE, speech_models(config, models)),
+        ("chat-embed", CHAT_MODULE, CHAT_EMBED_KEY_FILE, embedding),
+        ("rerank", "reranker", RERANK_KEY_FILE, models_of(models, "rerank")),
+        ("knowledge-map", "knowledge-map", MAP_KEY_FILE, embedding),
+        # What `doctor model_ready` asks the default model with (model-guard holds it).
+        ("probe", PROBE_MODULE, PROBE_KEY_FILE, [PROBE_MODEL]),
+    ):
+        consumers[label] = _secret(config_dir, rel, lambda: "sk-" + secrets.token_hex(32))
+        keys.add(label, module, consumers[label], allowed, {}, False)
+    serving = gateway_address.active(env) == gateway_address.AGENTGATEWAY
+    shared = addon_master_key.accepted(config_dir) if serving else None
+    if shared:
+        keys.add(addon_master_key.LABEL, addon_master_key.LABEL, shared,
+                 embedding + models_of(models, "rerank"), {}, False)
     try:
         warnings += _operator_keys(
             config_dir, repo_root, keys, set(speech_models(config, models)))
@@ -801,6 +959,8 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
     _write_keys(config_dir / KEYS_FILE, keys.guard)
     document = gateway_config(models, keys.gateway, manager, metrics, memory)
     agentgateway_access.apply(config_dir, document, variables)
+    if serving:
+        agentgateway_access.serve_public(document, UNVERSIONED_PATHS)
     common.write_if_changed(
         config_dir / CONFIG_FILE,
         "# Generated by papaia-ctl render; do not edit.\n"
@@ -812,17 +972,13 @@ def render(config_dir: Path, repo_root: Path) -> list[str]:
         config_dir / OVERRIDE,
         _override(config_dir,
                   {**variables, "SESSION_KEY": session},
-                  models, memory, "lifecycle" in profiles),
+                  models, memory, "lifecycle" in profiles, manager, consumers["probe"],
+                  consumers if serving else None),
         mode=0o600,
     )
     (config_dir / FORMER_OVERRIDE).unlink(missing_ok=True)
-    # After a run as root: what it made belongs to the owner of the configuration again,
-    # who reads and replaces it in later runs and whom the database upkeep runs as. Not the
-    # memory's folder: its services run as `UID` of the root .env and read it (0700).
-    config_owner.give_back(config_dir, tuple(
-        place.as_posix() for place in (BASE_DIR, GUARD_DIR, OVERRIDE)))
     try:
-        _drop_operator_keys(config_dir, repo_root)
+        warnings += _drop_operator_keys(config_dir, repo_root)
     except (model_file.ModelFileError, model_gateway.ModelGatewayError) as exc:
         raise AgentGatewayError(str(exc)) from None
     return warnings

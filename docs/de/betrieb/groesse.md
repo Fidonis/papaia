@@ -58,7 +58,7 @@ Image und Volume einmal gezählt.
 
 | Kern-Profil | Container | Images | Volumes | veröffentlichte Ports | Zweck |
 |---|---|---|---|---|---|
-| `agentgateway` | 5 | 4 | 2 | 0 | zweites Modell-Gateway (Vorschau) mit Prüfdienst `model-guard`, Anfrageprotokoll in eigener Datenbank und Messwerten |
+| `agentgateway` | 5 | 4 | 2 | 0 | Modell-Gateway einer neuen Installation, mit Prüfdienst `model-guard`, Anfrageprotokoll in eigener Datenbank und Messwerten |
 | `audit` | 3 | 2 | 1 | 0 | Audit-Log `papaia-audit` mit Datenbank |
 | `connect` | 3 | 2 | 2 | 0 | Verbindungsregister |
 | `egress` | 1 | 1 | 0 | 0 | einziger Ausgang `papaia-egress` |

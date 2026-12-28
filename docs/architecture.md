@@ -600,7 +600,7 @@ not add 31 to `requires.addon_api` for them and stays installable on such a core
 | 29 | `networks.audit`: an internal network of the add-on for its audit rows, which only `papaia-audit` joins, next to the services the entry names ([`audit.md`](audit.md#an-audit-network-of-the-add-ons-own)) | — |
 | 30 | Roles, service accounts and audiences the platform register does not list, confirmed by the operator ([`addon-names.md`](addon-names.md)) | 0049 |
 | 31 | `work.presets`: presets for the workplace, rendered into `platform/presets.json`; ignored by an older core | — |
-| 32 | `model-gateway`, the neutral name of the model gateway: `networks.attach` and `networks.isolated` may name it, `http://model-gateway:4000` answers on every network the gateway joins, and `PAPAIA_MODEL_GATEWAY_URL` carries its address ([model-gateway.md](model-gateway.md#the-name-of-the-gateway)) | 0026 (addendum) |
+| 32 | `model-gateway`, the neutral name of the model gateway: `networks.attach` and `networks.isolated` may name it, `http://model-gateway:4000` answers on every add-on network the core attaches the gateway to, and `PAPAIA_MODEL_GATEWAY_URL` carries its address ([model-gateway.md](model-gateway.md#the-name-of-the-gateway)) | 0026 (addendum) |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a

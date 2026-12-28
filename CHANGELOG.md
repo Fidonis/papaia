@@ -14,25 +14,33 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **agentgateway is the model gateway of a new installation** (`PAPAIA_MODEL_GATEWAY`). A
+  first `setup` chooses it and leaves LiteLLM off; an installation from before keeps LiteLLM,
+  and `upgrade` offers the switch with "no" as its default. `setup --model-gateway=litellm`
+  switches back, and LiteLLM can be switched off and its database purged. The chat, the
+  reranker and the knowledge map call agentgateway with keys of their own; an add-on that
+  still holds LiteLLM's master key reaches embedding and rerank models there, from inside the
+  installation only. The public address of the models is `agentgateway.<domain>/v1` (port 8201
+  with direct port access), with a key per caller; the keys of the core's own consumers are
+  refused there. A distributed installation stays on LiteLLM
+  (`docs/model-gateway.md`, "Which gateway serves the consumers",
+  [#1009](https://github.com/Fidonis/papaia/issues/1009)).
 - **The model gateway answers to `model-gateway`** (add-on contract generation 32). The
   services of the stack call `http://model-gateway:4000` (`PAPAIA_MODEL_GATEWAY_URL`), an
   add-on may name `model-gateway` under `networks.attach` and `networks.isolated`, and
   `litellm` keeps working. In a distributed installation the address stays
   `http://litellm:4000` (`docs/model-gateway.md`, "The name of the gateway").
-- **agentgateway as a preview next to LiteLLM** (profile `agentgateway`, off by default).
-  It serves the models inside the installation with the same module keys, behind `model-guard`
+- **agentgateway as a second model gateway** (profile `agentgateway`). It serves the models inside the installation with the same module keys, behind `model-guard`
   (platform halt, class guard and its audit rows) and, with the profile `memory`, the new
   processor `papaia-memory-gateway`. Six refusal codes come with the guard: `unknown_key`,
   `key_file_unavailable`, `route_refused`, `invalid_request`, `request_too_large` and
-  `guard_unavailable`. LiteLLM stays the model gateway of every module
-  (`docs/model-gateway.md`, "agentgateway").
+  `guard_unavailable` (`docs/model-gateway.md`, "agentgateway").
 - **A request log for agentgateway** in its own PostgreSQL (profile `agentgateway`): metadata
   only, the person as a pseudonym, kept `PAPAIA_MODEL_USAGE_RETENTION_DAYS` days (90).
   `person export` and `person erase` cover it, erased rows are deleted again after a
   restore, `doctor model_usage` checks it and the manager's analytics request answers from it
   (`docs/model-gateway.md`, "Usage and personal data").
-- **agentgateway runs without LiteLLM** (still a preview; no module is pointed at it).
-  `papaia-ctl` then makes the module keys itself, and keys LiteLLM made stay valid. It also
+- **agentgateway runs without LiteLLM.** `papaia-ctl` then makes the module keys itself, and keys LiteLLM made stay valid. It also
   serves declared inference hosts and the hosted test model, through `papaia-egress`
   (`docs/model-gateway.md`, "Without LiteLLM").
 - **A model file and a key file of the operator** under `overlay/ai/model-gateway/`: models
@@ -48,6 +56,24 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **This installation keeps LiteLLM unless the switch is chosen.** A script that runs a first
+  `setup` and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read what
+  agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's database
+  moves, there are no budgets and no image generation, and Ollama's own API is not served. An
+  upgrade whose switch cannot be made keeps LiteLLM and says why. A tool or workflow that
+  calls `litellm.<domain>` with the master key moves to `agentgateway.<domain>/v1` with a key
+  of `keys.yaml` before LiteLLM is switched off. With a reverse proxy of your own, remove its
+  forwards to port 4000 of the gateway before the switch and confirm it with
+  `--gateway-forwards-removed` or the upgrade's own question: calls through such a forward
+  can be taken as calls from inside. agentgateway takes six blocks of `PAPAIA_SUBNET_POOL`
+  more than LiteLLM, so a new installation does not fit a pool of 16 blocks.
+- **LiteLLM's Admin UI takes administrators only.** A person without the role
+  `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
+  personal keys. Keys made before keep working; a script that made keys with a person's own
+  key needs an administrator's.
+- **A copy of the chat endpoint `Private-LLM` in an overlay** that repeats the former shipped
+  entry, with `http://litellm:4000`, now shows a second endpoint of that name: remove it from
+  the overlay of `ai/librechat/librechat.yaml`, or change its address.
 - **The knowledge map records no question texts by default.** `KM_LEARNING_MODE` now defaults
   to `off` instead of `aggregate`, because masking does not catch names. Where the variable is
   set neither in `ai/knowledge-map/.env` nor in the root `.env`, the update changes the mode.
