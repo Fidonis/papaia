@@ -466,3 +466,20 @@ def test_add_personal_document_declares_a_file_for_the_extraction():
     assert "application/pdf" in file["properties"]["media_type"]["enum"]
     limit = int(_compose()["services"]["qdrant-mcp"]["environment"]["RBAC_EXTRACT_MAX_BYTES"])
     assert file["properties"]["content_base64"]["maxLength"] >= (limit + 2) // 3 * 4
+
+
+def test_writes_into_shared_collections_take_content_up_to_internal():
+    """The two operations that write into a collection named by the caller stay at `internal`;
+    the operations on the person's own collection keep `personal`."""
+    doc = yaml.safe_load((RAG_DIR / "exposes.yaml").read_text(encoding="utf-8"))
+    entry = next(e for e in doc["exposes"] if e["id"] == "qdrant.collections")
+    writes = {
+        op["name"]: op["data_class_max"]
+        for op in entry["operations"]
+        if op["effect"] == "write" and op["name"].startswith(("upsert_", "add_"))
+    }
+    assert writes == {
+        "upsert_points": "internal",
+        "upsert_documents": "internal",
+        "add_personal_document": "personal",
+    }

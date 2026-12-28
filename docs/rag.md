@@ -523,7 +523,7 @@ below, two of 0.8.0:
 | `read_document` | read | `confidential` | the pieces of one document in order, paged |
 | `outline_document` | read | `confidential` | the headings of one document in order, from qdrant-mcp-rbac 0.8.0 on |
 | `check_quotes` | read | `confidential` | whether quotations stand in one document word for word, from qdrant-mcp-rbac 0.8.0 on |
-| `upsert_documents` | write | `confidential` | writes documents as text; the server embeds them with the collection's model |
+| `upsert_documents` | write | `internal` | writes documents as text into a shared collection; the server embeds them with the collection's model |
 | `add_personal_document` | write | `personal` | stores a text in the person's own collection |
 | `list_personal_documents`, `search_personal_documents`, `export_personal_documents` | read | `personal` | lists, searches and exports the person's own documents |
 | `delete_personal_document` | delete | `personal` | deletes one of the person's own documents |
@@ -535,6 +535,13 @@ operations have version 2. `mode` (`hybrid` or `dense`) and `rerank` choose how
 limits the hits of one document, and `phrase` makes `search_collection_by_keyword` find the
 words side by side in their order. `phrase` needs a full-text index made for phrases; a
 collection without one answers `phrase_not_supported`.
+
+The operations that write into a shared collection, `upsert_documents` and `upsert_points`,
+have the highest data class `internal` (before core 1.16.0 `confidential`). A module that
+goes by the class of the catalog, such as the workplace, refuses such a write from a
+conversation above `internal`. The class of the collection does not change this, and a
+ceiling of the operator can only lower it further. Reading, the person's own documents and
+the jobs of the ingester are as before.
 
 Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w

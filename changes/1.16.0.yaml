@@ -4,14 +4,18 @@ version: 1.16.0
 entries:
   - id: core.rag-operations-0-8
     kind: info
-    title: The search server's catalog entry changes and asks for a new approval
+    title: The search server takes shared writes up to internal and asks for a new approval
     applies_to:
       profiles: [rag]
     explanation: >
       The catalog entry qdrant.collections declares what qdrant-mcp-rbac 0.8.0 serves:
-      outline_document, check_quotes and optional parameters of the searches. Its
-      content_hash changes, so modules that approved the search server ask for a new
-      approval.
+      outline_document, check_quotes and optional parameters of the searches. The operations
+      that write into a shared collection (upsert_documents, upsert_points) now have the
+      highest data class internal instead of confidential: modules that go by the class of the
+      catalog, such as the workplace, refuse such a write from a conversation above internal.
+      Reading, the person's own documents and the jobs of the ingester are as before. The
+      content_hash of the entry changes, so modules that approved the search server ask for a
+      new approval.
   - id: core.workplace-erasure-journal
     kind: info
     title: An erasure in the workplace survives a restore from papaia-work 0.6.0 on

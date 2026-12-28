@@ -236,6 +236,8 @@ exposes:
         output_schema: {type: object}
         data_class_max: confidential
         rights_check: server
+      # The two operations that write into a shared collection take content up to `internal`;
+      # the personal collection has its own operations below.
       - name: upsert_points
         version: 1
         title: {de: "Punkte schreiben", en: "Upsert points"}
@@ -261,7 +263,7 @@ exposes:
                   vector: {type: [array, object]}
                   payload: {type: [object, "null"]}
         output_schema: {type: object}
-        data_class_max: confidential
+        data_class_max: internal
         resource: {type: collection, id_field: collection}
         rights_check: server
       - name: delete_points
@@ -313,7 +315,7 @@ exposes:
                   text: {type: string, minLength: 1, maxLength: 100000}
                   payload: {type: [object, "null"]}
         output_schema: {type: object}
-        data_class_max: confidential
+        data_class_max: internal
         resource: {type: collection, id_field: collection}
         rights_check: server
         timeout: 60s

@@ -1296,6 +1296,13 @@ kommen die Gliederung eines Dokuments (`outline_document`) und das Prüfen wört
 und `phrase` (Version 2 dieser Operationen). `phrase` braucht einen Volltextindex für
 Wortfolgen, sonst antwortet der Suchserver mit `phrase_not_supported`.
 
+Das Schreiben in gemeinsame Sammlungen (`upsert_documents`, `upsert_points`) trägt ab Core
+1.16.0 die höchste Datenklasse `internal` (vorher `confidential`): Module, die sich nach der
+Klasse im Katalog richten, etwa der Arbeitsplatz, lehnen es aus einem Gespräch oberhalb von
+`internal` ab. Die Klasse der Sammlung ändert daran nichts, und eine Obergrenze des Betreibers
+kann den Wert nur weiter senken. Lesen, die eigenen Dokumente einer Person und die Aufträge des
+Ingesters bleiben, wie sie sind.
+
 Die Datenklasse je Sammlung, diese Operationen, die Audit-Zeilen des Suchservers (Quelle
 `mcp-qdrant`) und docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten
 (Fidonis/papaia#864). Bis dahin ignorieren die eingesetzten Versionen die Einstellungen;
