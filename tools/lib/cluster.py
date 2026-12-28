@@ -513,10 +513,12 @@ def _replay_chat_role(cluster: Cluster, names: list[str]) -> bool:
     host (docs/replay.md). Only where papaia-replay and the chat database both run on the
     controller, which `names` includes: elsewhere papaia-replay has no login. False when
     it could not be set up."""
+    services = ("lifecycle", "librechat")
+    if not set(services) <= set(cluster.active):
+        return True
     topo = cluster.topology
     if topo.controller not in names or any(
-        service not in cluster.active or topo.node_of(service) != topo.controller
-        for service in ("lifecycle", "librechat")
+        topo.node_of(service) != topo.controller for service in services
     ):
         return True
     try:
