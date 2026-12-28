@@ -156,6 +156,11 @@ services:
     networks:
       - papaia-net
     labels:
-      de.fidonis.module: papaia-manager
+      # Not `papaia-manager`: the manager finds its own container by
+      # `de.fidonis.module=papaia-manager` and needs exactly one, to start the
+      # detached runner of a restore, an upgrade or a stack action. The status views
+      # drop the `papaia-` prefix, so this value is grouped with the manager all the
+      # same.
+      de.fidonis.module: manager
       de.fidonis.role:   tls-bridge
     profiles: [manager]
