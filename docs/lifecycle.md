@@ -612,10 +612,15 @@ clients (`flow-engine`, `assist-gate`) are removed, and `global_since` is set to
 papaia-replay deletes in chat and model gateway (`chat_sessions_reset`, `erase_subject`
 for entries of `core-chat` and `model-gateway`, `key_revoke`); every module whose seq is
 higher gets `POST /internal/lifecycle` `erasure-replay` (its answer must report the
-seq) and then `post-restore`. Each finished step is kept; a failure repeats only what is
-left. The generation rises to max(own, epoch) + 1; the own state is saved before
-`epoch`. Accounts disabled by the replay leave the lists of `doctor startgate` once the
-administration activates them.
+seq) and then `post-restore`. While a part of the core has failed, every comparison tries
+again. Entries of `identity` after the position in the gate's state are applied again each
+time: after a rolled-back snapshot all that were recorded since; after a distributed restore
+that position stays, so its entries are applied once. The logout of every account and the jobs
+repeat while a journal of the core is ahead of the gate's state. Once the core is done, only
+the modules that failed are repeated. The next comparison starts 60 s after the one before it
+ended. The generation rises to max(own, epoch) + 1; the own state is saved before `epoch`.
+Accounts disabled by the replay leave the lists of `doctor startgate` once the administration
+activates them.
 
 **After a restore into an empty volume** (`restore --restart-clean`, `rollback`, a lost host)
 the service has no state of its own, and the whole journal `identity` would be its backlog,
@@ -642,12 +647,13 @@ options `--replay-url`, `--modules-file` (`{"modules": {name: "https://host:port
 (`pki/core/papaia-lifecycle`, mounted read-only); papaia-replay is its own service on
 `papaia-replay-net`, which the two share alone ([replay.md](replay.md)). This version does
 not set `--modules-file`: a backlog in a module keeps that module's host closed until it
-is configured. The override does not open a failed replay: its backlog is still due, and
-the next comparison would replay it again.
+is configured. `startgate open --unverified` does not open a failed replay: its backlog is
+still due, and the next comparison would replay it again. For jobs that cannot run in this
+installation see [below](#jobs-that-cannot-run-in-this-installation).
 
 **Override.** `papaia-ctl startgate open --unverified --reason=TEXT --requested-by=SUB
 --confirmed-by=SUB` opens a gate held closed by `unverified` (an unreachable backup
-target) only; it is refused for every other state. Both accounts hold `papaia-admin`
+target) only; it is refused for every other state, and in a distributed installation. Both accounts hold `papaia-admin`
 and are enabled; the confirming one signed in within the last 300 s (a `LOGIN` user
 event, for example by signing in at the proxy admin host, see above). One person is enough only with the four-eyes rule off
 and never in the profile `kritis`. papaia-ctl writes `startgate.startgate_override`
@@ -660,8 +666,8 @@ audited as `lifecycle.startgate_override_revoked_actor` and mailed; `doctor star
 fails until an administrator acknowledges the review:
 `papaia-ctl startgate acknowledge --reason=TEXT --by=SUB`. `by` holds `papaia-admin`,
 is enabled, signed in within the last 300 s and is not one of the locked persons.
-papaia-ctl writes `startgate.startgate_override_acknowledged`, the service
-`lifecycle.startgate_override_acknowledged` with `{by, reason, actors}`. A new override
+papaia-ctl writes `startgate.startgate_override_acknowledged` (the object is the person),
+the service `lifecycle.startgate_override_acknowledged` with `{by, reason, actors}`. A new override
 watches its own two persons; an earlier alarm stays until it is acknowledged.
 `papaia-ctl` writes its requests into the gate state from another process; the service
 keeps them when it saves a state it loaded before a comparison.
@@ -671,7 +677,9 @@ relay (`--mail-relay`, `--alert-to`, `--alert-from`; today set with the federati
 otherwise they are `ALERT` lines in the service's log. `papaia-ctl doctor startgate`
 shows every state with its id (`CORE-STARTGATE-CHECK`, `-BEHIND`, `-UNVERIFIED`,
 `-REPLAY-FAILED`, `-OVERRIDE`, `-CREDENTIAL-REPLAY`, `-ROLE-REPLAY`,
-`-OVERRIDE-REVOKED-ACTOR`).
+`-OVERRIDE-REVOKED-ACTOR`, `-UNREPLAYED`, `-UNREPLAYED-UNREADABLE`). In a distributed
+installation where `papaia-lifecycle` runs on another node, `doctor` on the controller shows
+that node's result.
 
 **After the gate: `recover-snapshot`.** The gate replays the core's own journals; the
 add-ons' data and the realm-wide not-before are left to `papaia-ctl recover-snapshot`
@@ -685,9 +693,87 @@ snapshot is visible until `recover-snapshot` ran. The command does not raise the
 generation itself: a raise would make the gate compare and replay again on its next start.
 
 **Deviations.** papaia.audit/1 1.4.0 has no events `startgate_override`,
-`startgate_override_revoked_actor` and `startgate_override_acknowledged`; they are
-written as event `operation` with those operations. The realm-wide not-before is not used: the logout per account and the
+`startgate_override_revoked_actor`, `startgate_override_acknowledged` and
+`startgate_override_settled`; they are written as event `operation` with those
+operations. The realm-wide not-before is not used: the logout per account and the
 consent removal reach the same sessions with the service's narrow permission.
+
+### Jobs that cannot run in this installation
+
+In a distributed installation `papaia-replay` may have no way to the chat database or the
+model gateway ([replay.md](replay.md#distributed-installations)). The jobs for them fail at
+every comparison, so the gate stays closed however often they are repeated. After checking
+by hand, two administrators can open it without these jobs. Nothing is deleted by that, and
+no login moves to another node.
+
+```sh
+# on the controller: lists the open jobs, what to check and how, and a code; changes nothing
+papaia-ctl startgate open --unreplayed
+
+# opens the gate without exactly those jobs
+papaia-ctl startgate open --unreplayed --checked=CODE --reason=TEXT \
+  --requested-by=SUB --confirmed-by=SUB
+
+# records that the checks by hand were done
+papaia-ctl startgate acknowledge --unreplayed --reason=TEXT --by=SUB
+```
+
+The second command is refused:
+
+- where every backend is in reach, which is always so on one host;
+- while a comparison is running, while a job is open that can run in this installation, or
+  while the replay in Keycloak has failed: a failure that a repeat can solve is repeated;
+- when the open jobs are no longer those the code was made for, or `papaia-lifecycle` was
+  restarted since: the code holds for one start of the service, so a code from before a
+  restart, a restore or a rolled-back snapshot is not taken;
+- unless the two persons are different, both hold `papaia-admin`, are enabled and signed in
+  within the last 300 s. The four-eyes setting does not change that. The sign-in shows that
+  the account is in use at that moment; that the person agrees rests on the two working
+  together, as for `startgate open --unverified`.
+
+Which jobs cannot run is decided from the placement alone, never from a failure.
+`papaia-lifecycle` then repeats the comparison once. Listed jobs that still fail are recorded
+as not replayed, in `startgate-unreplayed.json` in its volume, and the gate opens; when all
+of them succeed, it opens and nothing is taken over. If anything else of the core fails, it
+stays closed and nothing is taken over. A module that fails keeps only its own address
+closed, as always, and the jobs are still taken over. The request is used up in either
+case; a restart drops it, and so does a service that could not take it up within
+300 s. A comparison that takes long is waited for, so that the audit trail says what became
+of the request. A later backlog closes the gate again and needs a new confirmation. The two
+persons are watched like those of an override (`CORE-STARTGATE-OVERRIDE-REVOKED-ACTOR`,
+`startgate acknowledge`).
+
+**Which administrators.** While the gate is `replay_failed`, a comparison can log every
+account out again (see above). After a rolled-back snapshot it also applies the journal
+`identity` since the snapshot again each time: an account that was deactivated, got a new
+credential or lost a role or group since then is changed again at every comparison, an
+administrator's account too. After a distributed restore these changes are applied once.
+Choose two administrators without such an entry. `doctor startgate` names the accounts
+deactivated for a changed credential or an unnamed role, not those deactivated by an
+`account_disable` entry and not those that lost a group. A sign-in at the proxy admin host
+still counts after the logout. After a rolled-back snapshot, enabling an account while the
+gate is closed does not last: enable the accounts once the gate is open. After a distributed
+restore an administrator can be enabled again before the gate is opened. Give new
+credentials where theirs were changed (German guide, commands:
+[Konten nach dem Rückweg freigeben](de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben)).
+If no administrator is without such an entry, give `papaia-admin` to an account that has
+none, in Keycloak with the administrator of the realm `master`.
+
+`doctor startgate` warns (`CORE-STARTGATE-UNREPLAYED`) until `acknowledge --unreplayed`, by
+one person with `papaia-admin` signed in within the last 300 s. A record that cannot be read
+is reported as a failure, and nothing is taken over while it is like that.
+
+Audit: papaia-ctl writes `startgate.startgate_override` (with the number of jobs),
+`startgate.startgate_override_requested_by` and `…_confirmed_by` (the object is the person),
+`startgate.startgate_override_not_replayed` per job (`denied`, `not_replayed`) and
+`startgate.startgate_override_settled`. The service writes `lifecycle.startgate_override`
+with `{requested_by, confirmed_by, reason, single_person, not_replayed}`, one
+`lifecycle.startgate_replay` row per job (`denied`, `not_replayed`) and
+`lifecycle.startgate_override_settled`, and mails the operations address.
+
+The commands reach the node of `papaia-lifecycle` through its node shell, where the persons
+are checked. The image of `papaia-lifecycle` has to know the request: an older one refuses it
+and the gate stays closed.
 
 ## Name index and tombstones
 

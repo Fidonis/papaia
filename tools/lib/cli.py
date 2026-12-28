@@ -3062,6 +3062,26 @@ def cmd_startgate_acknowledge(args: argparse.Namespace) -> int:
     return startgate.main(tree, config_dir, reason=args.reason, by=args.by, action="acknowledge")
 
 
+def cmd_startgate_unreplayed(args: argparse.Namespace) -> int:
+    from . import startgate_unreplayed
+
+    return startgate_unreplayed.main(
+        Path(args.config_dir), Path(args.repo_root), action=args.action, reason=args.reason,
+        requested_by=args.requested_by, confirmed_by=args.confirmed_by, checked=args.checked,
+        by=args.by,
+    )  # fmt: skip
+
+
+def cmd_startgate_node(args: argparse.Namespace) -> int:
+    """The node's part of `startgate-unreplayed`, the request as JSON on stdin."""
+    from . import startgate_unreplayed
+
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    request = startgate_unreplayed.read_request(sys.stdin.buffer)
+    return startgate_unreplayed.on_node(tree, config_dir, request)
+
+
 def cmd_service_account_rotate(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
@@ -6088,6 +6108,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_startgate_ack.add_argument("--reason", required=True)
     p_startgate_ack.add_argument("--by", required=True)
     p_startgate_ack.set_defaults(func=cmd_startgate_acknowledge)
+
+    p_startgate_un = sub.add_parser("startgate-unreplayed")
+    p_startgate_un.add_argument(
+        "--action", required=True, choices=("list", "open", "settle", "acknowledge")
+    )
+    for flag in ("--reason", "--requested-by", "--confirmed-by", "--checked", "--by"):
+        p_startgate_un.add_argument(flag, default="")
+    p_startgate_un.set_defaults(func=cmd_startgate_unreplayed)
+
+    sub.add_parser("startgate-node").set_defaults(func=cmd_startgate_node)
 
     p_sa_rotate = sub.add_parser("service-account-rotate")
     p_sa_rotate.add_argument("--id", required=True)

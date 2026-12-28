@@ -12,6 +12,8 @@ import re
 import stat
 import subprocess
 import tarfile
+import time
+import types
 import venv
 from pathlib import Path
 
@@ -20,7 +22,18 @@ import yaml
 from install_helpers import REPO, Installation, run_cli
 from test_topology import FULL, dmz_split, two_nodes, write_topology
 
-from lib import common, executor, node_shell, nodes, topology
+from lib import (
+    common,
+    envtree,
+    executor,
+    node_shell,
+    nodes,
+    startgate,
+    startgate_unreplayed,
+    topology,
+)
+from lib import keycloak_role_sync as kcs
+from lib import realm_sync as rs
 from lib.node_shell import Context, Refused
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -118,6 +131,7 @@ def test_the_allowlist_is_exactly_the_documented_verbs():
         "backup-stream",
         "restore-put",
         "startgate-state",
+        "startgate",
         "upgrade-step",
     }
 
@@ -268,6 +282,116 @@ def test_a_remote_keycloak_node_has_what_papaia_lifecycle_mounts(tmp_path: Path)
 
 def test_a_node_without_the_service_refuses_its_state(projected, gate_docker):
     assert run(_gate_ctx(projected, services=["librechat"]), "startgate-state get") == 2
+
+
+ADMIN = "2a1b0c9d-8e7f-4a6b-9c5d-4e3f2a1b0c9d"
+SECOND_ADMIN = "8f7e6d5c-4b3a-4291-8f7e-6d5c4b3a2910"
+
+
+@pytest.fixture
+def keycloak_node(tmp_path: Path, monkeypatch):
+    """A node that runs Keycloak and papaia-lifecycle, as its bundle leaves it. `ask`
+    runs what `startgate-node` runs there; the realm and the running service are fakes."""
+    inst = Installation(tmp_path / "controller", FULL)
+    inst.setup(*FULL)
+    env = inst.config / ".env"
+    env.write_text(re.sub(r"(?m)^(COMPOSE_PROFILES=.+)$", r"\1,lifecycle",
+                          env.read_text(encoding="utf-8")), encoding="utf-8")
+    Path(common.parse_env_file(env)["PAPAIA_BACKUP_DIR"]).mkdir(parents=True, exist_ok=True)
+    (inst.config / "certs").mkdir(exist_ok=True)
+    (inst.config / "certs" / "local-ca.crt").write_text("ca\n", encoding="utf-8")
+    ctx = remote_node(tmp_path, checkout=inst.repo)
+    topo = two_nodes(**topology.preset_placement("dmz-split", "edge"), lifecycle="edge")
+    topo.nodes["edge"] = topology.Node("edge", address=topo.nodes["edge"].address,
+                                       executor="ssh", root=str(ctx.checkout.parent))
+    write_topology(inst.config, topo)
+    run_cli(inst.repo, inst.config, "pki-issue")
+    run_cli(inst.repo, inst.config, "render")
+    assert run(ctx, "bundle-put", stdin=nodes.bundle_archive(inst.config, "edge")) == 0
+    # The placeholder CA of this fixture is no certificate; without the file the system's
+    # store is used, and the realm is a fake anyway.
+    (ctx.config_dir / "certs" / "local-ca.crt").unlink(missing_ok=True)
+    now = int(time.time())
+
+    def call(method, path, body=None):
+        base, _, query = path.partition("?")
+        parts = base.strip("/").split("/")
+        if parts == ["events"]:
+            return [{"time": (now - 30) * 1000, "type": "LOGIN"}]
+        if len(parts) == 2:
+            return {"id": parts[1], "enabled": True}
+        return [{"name": "papaia-admin"}]
+
+    sent: list[list[str]] = []
+
+    def service(args):
+        sent.append(args)
+        job = {"kind": "chat_sessions_reset", "sub": None, "key_id": None,
+               "service": "core-chat"}  # fmt: skip
+        answer = {"status": "replay_failed", "jobs": [job], "code": "a" * 16, "last": None,
+                  "correlation_id": "c", "waiting": [{"correlation_id": "c", "jobs": [job]}]}
+        return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
+
+    monkeypatch.setattr(kcs, "_wait_for_keycloak", lambda *a, **k: None)
+    monkeypatch.setattr(rs, "MasterAdmin", lambda *a: types.SimpleNamespace(call=call))
+    monkeypatch.setattr(startgate, "lifecycle_runner", lambda project: service)
+    tree = envtree.load_config_dir_tree(ctx.config_dir, inst.repo)
+
+    def ask(**request) -> int:
+        return startgate_unreplayed.on_node(tree, ctx.config_dir, request)
+
+    return types.SimpleNamespace(ctx=ctx, ask=ask, sent=sent)
+
+
+def test_the_node_of_keycloak_takes_the_start_gate_requests(keycloak_node, capsys):
+    """The persons are checked against the realm with the node's own settings, and the
+    running service gets the request."""
+    ask, sent = keycloak_node.ask, keycloak_node.sent
+    assert ask(action="list") == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["project"]
+    assert ask(action="open", reason="checked", requested_by=ADMIN, confirmed_by=SECOND_ADMIN,
+               checked="a" * 16, kinds=["chat_sessions_reset"]) == 0  # fmt: skip
+    assert any("--action=open" in call for call in sent)
+    assert ask(action="settle", reason="done", by=ADMIN) == 0
+    assert "--action=settle" in sent[-1]
+    assert ask(action="open", reason="x", requested_by=ADMIN, confirmed_by=SECOND_ADMIN,
+               checked="a" * 16, kinds=["everything"]) == 2  # fmt: skip
+    rows = rs.audit_path(keycloak_node.ctx.config_dir).read_text(encoding="utf-8")
+    assert "startgate_override_not_replayed" in rows
+
+
+def test_the_node_of_keycloak_takes_an_acknowledgement(keycloak_node):
+    assert keycloak_node.ask(action="acknowledge", reason="seen", by=ADMIN) == 0
+    assert keycloak_node.sent[-1][0] == "startgate-acknowledge"
+
+
+def test_a_start_gate_request_reaches_the_command_of_the_node_on_stdin(projected):
+    ctx = _gate_ctx(projected)
+    received = {}
+    ctx.run = lambda argv, **kwargs: received.update(argv=argv, **kwargs) or 0
+    request = b'{"action": "settle", "reason": "a; b $(c)", "by": "x"}'
+
+    assert run(ctx, "startgate", stdin=request) == 0
+    # Nothing a person typed is a word of the command.
+    assert received["argv"][-1] == "startgate-node"
+    assert received["input"] == request
+
+
+@pytest.mark.parametrize(
+    "command, services, stdin",
+    [
+        ("startgate open", ("keycloak", "lifecycle"), b'{"action": "list"}'),
+        ("startgate", ("librechat",), b'{"action": "list"}'),
+        ("startgate", ("keycloak", "lifecycle"), b"not json"),
+        ("startgate", ("keycloak", "lifecycle"), b'["list"]'),
+        ("startgate", ("keycloak", "lifecycle"), b'{"action": 1}'),
+        ("startgate", ("keycloak", "lifecycle"), b'{"action": "' + b"x" * 9000 + b'"}'),
+    ],
+)
+def test_nothing_else_is_taken_as_a_start_gate_request(projected, command, services, stdin):
+    ctx = _gate_ctx(projected, services=services)
+    assert run(ctx, command, stdin=stdin) == 2
+    assert ctx.run.calls == []
 
 
 def test_the_node_writes_the_state_as_one_host_does():

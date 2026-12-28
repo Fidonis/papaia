@@ -107,6 +107,8 @@ EXIT_BUSY = 5
 # lib/startgate_seed.py replaces it (as _STARTGATE_REWIND_WRITE in lib/sh/backup.sh).
 STARTGATE_VOLUME = "papaia-lifecycle-key"
 STARTGATE_LIMIT = 64 * MiB
+# A request of `startgate`: an action, account ids and one line of reason.
+STARTGATE_REQUEST_LIMIT = 8192
 STARTGATE_READ = (
     "if [ -f /volume/startgate-state.json ]; then cat /volume/startgate-state.json; fi"
 )
@@ -1372,6 +1374,41 @@ def verb_startgate_state(ctx: Context, args: list[str]) -> int:
     )
 
 
+def verb_startgate(ctx: Context, args: list[str]) -> int:
+    """The start gate requests that need the identity provider and the running service
+    (lib/startgate_unreplayed.py), sent by the controller: one JSON object on stdin, so
+    that nothing a person typed is a word of the command. Only on the node of
+    papaia-lifecycle; what may be done is decided there."""
+    _no_args(args)
+    if "lifecycle" not in ctx.services:
+        raise Refused(f"papaia-lifecycle does not run on node '{ctx.node}'")
+    raw = ctx.stdin.read(STARTGATE_REQUEST_LIMIT + 1)
+    if len(raw) > STARTGATE_REQUEST_LIMIT:
+        raise Refused("request too large")
+    try:
+        request = json.loads(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise Refused("not a start gate request") from None
+    if not isinstance(request, dict) or not isinstance(request.get("action"), str):
+        raise Refused("not a start gate request")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(ctx.checkout / "tools")
+    return ctx.run(
+        [
+            sys.executable,
+            "-m",
+            "lib.cli",
+            "--repo-root",
+            str(ctx.checkout),
+            "--config-dir",
+            str(ctx.config_dir),
+            "startgate-node",
+        ],
+        env=env,
+        input=raw,
+    )
+
+
 def _identity_journal(ctx: Context) -> int:
     target = common.parse_env_file(ctx.bundle / ".env").get("PAPAIA_BACKUP_DIR", "")
     folder = Path(target) / "erasure-journal"
@@ -1458,6 +1495,7 @@ VERBS: dict[str, Verb] = {
     "retained-volumes": verb_retained_volumes,
     "backup-stream": verb_backup_stream,
     "restore-put": verb_restore_put,
+    "startgate": verb_startgate,
     "startgate-state": verb_startgate_state,
     "upgrade-step": verb_upgrade_step,
 }

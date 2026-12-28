@@ -39,7 +39,8 @@ installation key `erasure-hmac`.
 The chat database is reached on `papaia-replay-chat-net` (internal, the database and
 `papaia-replay` alone) with the fixed role `papaia-replay-chat`. `papaia-ctl start`
 creates or updates the role and its login after `up` (`replay-chat-sync`), inside the
-running database container. The password goes in on stdin, never on a command line. The
+running database container; in a distributed installation where `papaia-replay` and the chat
+database both run on the controller. The password goes in on stdin, never on a command line. The
 role may `find` and `remove` in these collections of the database `LibreChat` and nothing
 else, no role or user administration and no other database:
 
@@ -127,19 +128,33 @@ One `papaia.audit/1` line per request on the service's standard output (writer
 carries the correlation id `papaia-lifecycle` sends, `detail.kind` and `detail.counts`, and
 `object_ref` names the `sub` or the key id. Refused and failed requests are rows too
 (`denied` with the reason, `error` with `backend_failed`). `papaia-lifecycle` writes its own
-row per job (`lifecycle.startgate_replay`). `papaia-ctl replay-chat-sync` writes
-`replay_chat_role` (or `replay_chat_role_failed`) to the host's audit journal.
+row per job (`lifecycle.startgate_replay`). Where `papaia-ctl start` sets up the chat role,
+it writes `replay_chat_role` (or `replay_chat_role_failed`) to the host's audit journal.
 
 ## Distributed installations
 
 `papaia-replay` belongs to the profile `lifecycle` and runs with `papaia-lifecycle` on
-Keycloak's node. Its networks are networks of that node. It reaches the chat database and
-the model gateway only when they run there too. Otherwise its jobs fail, and the start gate
-keeps chat and gateway closed after a restored snapshot (`CORE-STARTGATE-REPLAY-FAILED`).
-With `papaia-replay` on the controller and agentgateway on another node, `usage-key` and
-`usage-db-password` hold a fixed text that is no login, so `erase_subject` answers as failed.
-Placing them on other nodes needs a route between the nodes. This version does not
-provide one.
+Keycloak's node. Its networks are networks of that node. It reaches the chat database and the
+model gateway (LiteLLM, or agentgateway with its request log) only when they run there too, and
+it has its logins only on the controller: on another node the files it mounts hold a fixed
+text that is no login. With `papaia-replay` on the controller and agentgateway on another node,
+`usage-key` and `usage-db-password` hold that text as well. Where one of the two is lacking, a
+job for a backend the installation has answers as failed, and a backend the installation does
+not have is reported with nothing deleted. With agentgateway, `key_revoke` has nothing to
+delete: the gateway's configuration leaves revoked keys out.
+
+The start gate runs the jobs after a restored snapshot and after a `restore` that replaces
+Keycloak's database: the reset of the chat sessions, and the erasures and gateway key
+revocations its journals hold. Where one cannot run, it stays closed for every address
+(`CORE-STARTGATE-REPLAY-FAILED`). Where the chat or the model gateway is out of reach, this
+follows every such restore that has a job for it, also when nothing was erased since the
+restore point. This version has neither a route between the nodes nor a way to hand a node
+the logins. After checking by hand, two administrators can open the gate without the jobs
+that cannot run ([lifecycle](lifecycle.md#jobs-that-cannot-run-in-this-installation)); the
+deletions are then not made. The jobs can succeed where `keycloak` (and with it `lifecycle`
+and `papaia-replay`), the chat and the model gateway run on the controller. Choose that
+placement when the installation is set up: it does not change for a running one
+([distributed](distributed.md#limits)).
 
 ## Residual risk
 

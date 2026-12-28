@@ -127,9 +127,13 @@ cmd_breakglass() {
 # Opens the core start gate held closed by an unreachable backup target (docs/lifecycle.md).
 # papaia-ctl startgate acknowledge --reason=TEXT --by=SUB
 # Acknowledges the review of an override whose persons were locked afterwards.
+# papaia-ctl startgate open --unreplayed [--checked=CODE --reason=TEXT --requested-by=SUB
+# --confirmed-by=SUB] and startgate acknowledge --unreplayed --reason=TEXT --by=SUB: jobs
+# of papaia-replay that cannot run in a distributed installation (lib/startgate_unreplayed.py).
 # `papaia-ctl doctor startgate` shows the gate.
 cmd_startgate() {
     local sub="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" unverified="" reason="" requested="" confirmed="" by=""
+    local unreplayed="" checked=""
     shift || true
     case "$sub" in
         open|acknowledge) ;;
@@ -141,6 +145,8 @@ cmd_startgate() {
             *:--config-dir=*) config_dir="${1#*=}" ;;
             *:--reason=*) reason="${1#*=}" ;;
             open:--unverified) unverified=1 ;;
+            open:--unreplayed|acknowledge:--unreplayed) unreplayed=1 ;;
+            open:--checked=*) checked="${1#*=}" ;;
             open:--requested-by=*) requested="${1#*=}" ;;
             open:--confirmed-by=*) confirmed="${1#*=}" ;;
             acknowledge:--by=*) by="${1#*=}" ;;
@@ -149,13 +155,29 @@ cmd_startgate() {
         esac
         shift
     done
-    if [ "$sub" = "open" ] && { [ -z "$unverified" ] || [ -z "$reason" ] || [ -z "$requested" ] || [ -z "$confirmed" ]; }; then
-        error "startgate open needs --unverified, --reason, --requested-by and --confirmed-by."
-        exit 2
-    fi
-    if [ "$sub" = "acknowledge" ] && { [ -z "$reason" ] || [ -z "$by" ]; }; then
-        error "startgate acknowledge needs --reason and --by."
-        exit 2
+    local action=""
+    if [ "$sub" = "open" ] && [ -n "$unreplayed" ]; then
+        # Without any of the four flags the open jobs are listed; nothing is changed.
+        if [ -z "$checked$reason$requested$confirmed" ] && [ -z "$unverified" ]; then
+            action="list"
+        elif [ -z "$unverified" ] && [ -n "$checked" ] && [ -n "$reason" ] \
+            && [ -n "$requested" ] && [ -n "$confirmed" ]; then
+            action="open"
+        else
+            error "startgate open --unreplayed takes --checked, --reason, --requested-by and --confirmed-by together, or none of them."
+            exit 2
+        fi
+    elif [ "$sub" = "open" ]; then
+        if [ -z "$unverified" ] || [ -z "$reason" ] || [ -z "$requested" ] || [ -z "$confirmed" ] || [ -n "$checked" ]; then
+            error "startgate open needs --unverified, --reason, --requested-by and --confirmed-by."
+            exit 2
+        fi
+    else
+        if [ -z "$reason" ] || [ -z "$by" ]; then
+            error "startgate acknowledge needs --reason and --by."
+            exit 2
+        fi
+        [ -z "$unreplayed" ] || action="settle"
     fi
     # shellcheck disable=SC2034  # read by py_cli and _require_setup_done
     CONFIG_DIR="$config_dir"
@@ -163,10 +185,23 @@ cmd_startgate() {
     local mode
     mode="$(_topology_mode)" || exit 3
     if [ "$mode" = "distributed" ]; then
-        error "'startgate' is not available in a distributed installation yet."
-        exit 2
+        if [ "$sub" = "open" ] && [ -z "$action" ]; then
+            error "'startgate open --unverified' is not available in a distributed installation."
+            exit 2
+        fi
+        [ -n "$action" ] || action="acknowledge"
+    else
+        py_cli join-stack-network || true
     fi
-    py_cli join-stack-network || true
+    if [ -n "$action" ]; then
+        local code=0
+        py_cli startgate-unreplayed --action "$action" --reason "$reason" \
+            --requested-by "$requested" --confirmed-by "$confirmed" --checked "$checked" \
+            --by "$by" || code=$?
+        # The rows written on the node of papaia-lifecycle go to papaia-audit now.
+        [ "$action" = "list" ] || py_cli audit-deliver --quiet || true
+        return "$code"
+    fi
     if [ "$sub" = "acknowledge" ]; then
         py_cli startgate-acknowledge --reason "$reason" --by "$by"
     else

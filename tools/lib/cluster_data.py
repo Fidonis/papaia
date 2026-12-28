@@ -51,6 +51,7 @@ from . import (
     host_restore,
     migrations,
     nodes,
+    replay_access,
     restore_compare,
     topology,
 )
@@ -168,6 +169,8 @@ def build_plan(
                 if rel == halt.STATE_DIR:
                     # The platform halt: a restore point neither lifts nor sets it.
                     continue
+                if rel == replay_access.SECRET_DIR.as_posix():
+                    continue  # comes with every bundle (`_is_bundled`)
                 mounting = [
                     s
                     for s in topology.services_of(cluster.repo_root, manifest.get("services") or [])
@@ -499,6 +502,12 @@ def _restore_config_dir(cluster: Cluster, snapshot: Path, archive: str) -> bool:
     return done.returncode == 0
 
 
+def _is_bundled(artifact: backup.Artifact) -> bool:
+    """A node folder that the bundle fills, not the node: papaia-replay's login files. A
+    restore point of an earlier release holds it, and putting it back would empty it."""
+    return artifact.kind == NODESTATE and artifact.services == [replay_access.SERVICE]
+
+
 def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only: str | None):
     """(entry, snapshot dir, manifest, artifacts to restore)."""
     entry, warnings = backup.resolve_restore_point(backup_dir, restore_point, whole_stack=not only)
@@ -512,7 +521,7 @@ def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only:
             " is distributed. Restore it into a single-host installation."
         )
     backup.require_plain(manifest)
-    artifacts = backup.manifest_artifacts(manifest)
+    artifacts = [a for a in backup.manifest_artifacts(manifest) if not _is_bundled(a)]
     if only:
         parsed = backup.parse_selectors(only, DISTRIBUTED_SELECTOR_KINDS)
         chosen = [
@@ -755,6 +764,7 @@ def run_restore(
     node_artifacts = [a for a in artifacts if a.kind != "configdir"]
     failed = 0
     keys_left: str | None = None
+    chat_role = True
     database = _has_identity_database(node_artifacts)
     if database:
         _check_startgate_node(cluster)
@@ -796,6 +806,11 @@ def run_restore(
                 # point, and no `start` follows that would delete them again.
                 keys_left = cluster_module._model_keys(
                     cluster, list(cluster.topology.nodes), addons=True)
+            if any("librechat" in services for services, _ in affected.values()):
+                # What `start` does: the chat database brought back its users and roles as
+                # they were at the point.
+                chat_role = cluster_module._replay_chat_role(
+                    cluster, list(cluster.topology.nodes))
     else:
         if not no_restart:
             _say("Stopping and removing the containers of every node...")
@@ -853,6 +868,11 @@ def run_restore(
         raise ClusterError(
             "the data is restored, but the model keys are not in order, and a key revoked "
             f"since the restore point may work until they are: {keys_left}"
+        )
+    if not chat_role:
+        raise ClusterError(
+            "the data is restored, but the chat role of papaia-replay is not set up; run "
+            "'papaia-ctl start'"
         )
     return restore_id, outcome
 

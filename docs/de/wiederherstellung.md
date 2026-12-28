@@ -165,7 +165,11 @@ höchstens 60 Minuten.
   Zeiten. Konten, deren Kennwort oder direkt zugewiesene Rolle sich seitdem geändert hat, sind danach
   deaktiviert, auch Administratoren; `restore` sagt das vor der Bestätigung
   ([Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben), dort auf dem
-  Knoten des Anmeldedienstes). Chat und Modell-Gateway werden dort nicht erneut bereinigt.
+  Knoten des Anmeldedienstes). Wie nach einem zurückgerollten Server-Abbild setzt die Schranke
+  außerdem die Chat-Sitzungen zurück und wendet die Löschungen und Schlüsselwiderrufe aus den
+  Journalen von Chat und Modell-Gateway erneut an. Wo `papaia-replay` das nicht kann, bleibt der
+  Zugang geschlossen, auch wenn seit dem Sicherungspunkt nichts gelöscht wurde
+  ([Nachspielen, das hier nicht laufen kann](#nachspielen-das-hier-nicht-laufen-kann)).
 - **Chat- oder Gateway-Daten nicht ohne die Datenbank des Anmeldedienstes.** Die Löschungen in
   Chat und Modell-Gateway werden nur zusammen mit dieser Datenbank erneut angewendet, denn ihre
   Konten benennen die Personen. Steht im Löschjournal eine Löschung nach dem
@@ -300,15 +304,17 @@ Chat-Datenbank läuft; bis dahin bleibt ein Rückstand im Chat geschlossen. `pap
 | `CORE-STARTGATE-CHECK` | Die Prüfung nach dem Start läuft. | Einige Minuten warten. |
 | `CORE-STARTGATE-BEHIND` | Der Stand ist älter als das Löschjournal; es wird nachgespielt. | Das Ende abwarten; der Zugang öffnet danach selbst. |
 | `CORE-STARTGATE-UNVERIFIED` | Das Löschjournal am Sicherungsziel ist nicht erreichbar. | Das Sicherungsziel wieder einhängen; die Prüfung läuft jede Minute. |
-| `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Teil fehlgeschlagen; dieser Teil bleibt geschlossen. | Den genannten Teil mit `papaia-ctl doctor` prüfen. |
+| `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Teil fehlgeschlagen; dieser Teil bleibt geschlossen. | Den genannten Teil mit `papaia-ctl doctor` prüfen. Kann er in einer verteilten Installation nicht laufen: [Nachspielen, das hier nicht laufen kann](#nachspielen-das-hier-nicht-laufen-kann). |
+| `CORE-STARTGATE-UNREPLAYED` | Die Plattform ist geöffnet, ohne dass alle Löschungen nachgespielt wurden. | Von Hand prüfen und bestätigen, siehe [unten](#nachspielen-das-hier-nicht-laufen-kann). |
+| `CORE-STARTGATE-UNREPLAYED-UNREADABLE` | Ob Aufträge ohne Nachspielen übernommen wurden, lässt sich nicht lesen. | Die Datei `startgate-unreplayed.json` im Volume von `papaia-lifecycle` prüfen. |
 | `CORE-STARTGATE-CREDENTIAL-REPLAY` | Konten, deren Zugangsdaten nach dem Schnappschuss geändert wurden, sind deaktiviert. | Zugangsdaten neu setzen und die Konten aktivieren. |
 | `CORE-STARTGATE-ROLE-REPLAY` | Konten, denen nach dem Schnappschuss eine Rolle entzogen wurde, sind deaktiviert. | Rollen prüfen und die Konten aktivieren. |
 | `CORE-STARTGATE-ERASURE-HOLD` | Nach der Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | Erneut löschen und mit `papaia-ctl person verify-erasures` prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen. |
 
 Ist das Sicherungsziel dauerhaft verloren (`CORE-STARTGATE-UNVERIFIED`), öffnen zwei
-Personen mit `papaia-admin` den Zugang ohne Prüfung. Bei einem fehlgeschlagenen
-Nachspielen (`CORE-STARTGATE-REPLAY-FAILED`) gibt es keine Übersteuerung; dort hilft nur,
-den genannten Teil wieder lauffähig zu machen.
+Personen mit `papaia-admin` den Zugang ohne Prüfung. Diese Übersteuerung öffnet kein
+fehlgeschlagenes Nachspielen (`CORE-STARTGATE-REPLAY-FAILED`): dort hilft, den genannten
+Teil wieder lauffähig zu machen. In einer verteilten Installation gibt es sie nicht.
 
 1. Die bestätigende Person meldet sich frisch über den Verwaltungsweg an: Sie öffnet die
    Verwaltung des Proxys (`NPM_ADMIN_HOST`, zum Beispiel `https://npm.example.org`) und
@@ -336,6 +342,78 @@ dazu ebenfalls frisch über den Verwaltungsweg an:
 papaia-ctl startgate acknowledge --reason="Übersteuerung mit der Betriebsadresse geprüft" \
   --by=<Konto-ID>
 ```
+
+### Nachspielen, das hier nicht laufen kann
+
+In einer verteilten Installation erreicht `papaia-replay` die Chat-Datenbank und das
+Modell-Gateway nur, wenn es mit ihnen auf dem Controller läuft
+([replay.md](../replay.md#distributed-installations)). Sonst scheitern die Aufträge dafür
+bei jeder Prüfung, und der Zugang bleibt geschlossen; eine Wiederholung ändert daran nichts.
+Zwei Personen mit `papaia-admin` können ihn dann ohne diese Aufträge öffnen. Die Löschungen
+werden damit **nicht** ausgeführt; das Nötige erledigen Sie vorher von Hand. Auf einem
+Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht.
+
+**Welche Administratoren.** Solange das Nachspielen fehlschlägt, kann jede Prüfung alle Konten
+erneut abmelden. Nach einem zurückgerollten Server-Abbild wendet sie außerdem das Löschjournal
+der Konten seit dem Abbild jedes Mal erneut an: Ein Konto, das seitdem deaktiviert wurde, neue
+Zugangsdaten erhalten oder eine Rolle oder Gruppe verloren hat, wird dann bei jeder Prüfung
+wieder geändert, auch das eines Administrators. Nach einer Wiederherstellung in einer verteilten
+Installation werden diese Änderungen einmal angewendet. Wählen Sie zwei Personen, auf die nichts
+davon zutrifft. `doctor startgate` nennt nur die Konten, die wegen geänderter Zugangsdaten oder
+wegen einer nicht benannten Rolle deaktiviert sind, nicht die schlicht deaktivierten und nicht
+die mit entzogener Gruppe. Die Anmeldung über den Verwaltungsweg zählt auch nach der Abmeldung.
+Nach einem zurückgerollten Server-Abbild hält es nicht, ein Konto vor dem Öffnen wieder zu
+aktivieren: Aktivieren Sie die Konten erst, wenn der Zugang offen ist. Nach einer
+Wiederherstellung können Sie einen Administrator schon vor dem Öffnen wieder aktivieren.
+Vergeben Sie bei geänderten Zugangsdaten ein neues Kennwort (Befehle:
+[Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)). Trifft es alle
+Administratoren, geben Sie über das Konto `admin` des Realm `master` einem Konto ohne solchen
+Eintrag die Rolle `papaia-admin`.
+
+1. Auf dem Controller die offenen Aufträge ansehen. Der Befehl ändert nichts. Er nennt, was
+   offen ist, was zu prüfen ist, die Befehle dafür und einen Code für genau diese Aufträge:
+
+   ```sh
+   papaia-ctl startgate open --unreplayed
+   ```
+
+2. Von Hand prüfen und erledigen:
+   - **Beendete Chat-Sitzungen.** Ein zurückgespielter Stand enthält Sitzungen, die beendet
+     waren. Auf dem Knoten des Chats alle Sitzungen löschen und nachsehen, dass keine mehr
+     da ist (`db.sessions.countDocuments()` ergibt 0).
+   - **Widerrufene Gateway-Schlüssel.** `papaia-ctl start` löscht die Schlüssel, die das
+     Löschjournal des Controllers nennt, erneut. Danach in LiteLLM nachsehen, dass keiner
+     der genannten Schlüssel vorhanden ist, und vorhandene löschen. Mit agentgateway ist hier
+     nichts zu tun: Seine Konfiguration lässt widerrufene Schlüssel weg.
+   - **Gelöschte Personen.** Ihre Daten dürfen weder im Chat noch in LiteLLM wieder
+     vorhanden sein; der Befehl nennt die Konten und das Skript für die Chat-Datenbank.
+     Zeilen im Anfrageprotokoll von agentgateway laufen mit der Aufbewahrungsfrist aus.
+3. Beide Personen melden sich frisch über den Verwaltungsweg an (wie oben beschrieben).
+   Die frische Anmeldung zeigt, dass das Konto gerade benutzt wird, nicht, dass die Person
+   zustimmt; dafür müssen beide tatsächlich zusammenwirken. Innerhalb von 5 Minuten danach,
+   mit dem Code aus Schritt 1:
+
+   ```sh
+   papaia-ctl startgate open --unreplayed --checked=<Code> --reason="<Grund>" \
+     --requested-by=<Konto-ID> --confirmed-by=<Konto-ID>
+   ```
+
+   Es sind immer zwei verschiedene Personen nötig, auch bei ausgeschaltetem
+   Vier-Augen-Prinzip. Scheitert bei dieser Prüfung etwas anderes im Kern, sind inzwischen
+   andere Aufträge offen oder läuft gerade eine Prüfung, bleibt der Zugang geschlossen, und
+   nichts wird übernommen. Scheitert das Nachspielen eines Moduls, bleibt nur dessen Adresse
+   geschlossen; die Aufträge werden trotzdem übernommen. Der Code gilt bis zum nächsten Start
+   von `papaia-lifecycle`: Nach einem Neustart oder Zurücksetzen mit Schritt 1 beginnen.
+4. `papaia-ctl doctor startgate` warnt mit `CORE-STARTGATE-UNREPLAYED`, bis eine Person mit
+   `papaia-admin` nach frischer Anmeldung bestätigt, dass die Prüfungen erledigt sind:
+
+   ```sh
+   papaia-ctl startgate acknowledge --unreplayed --reason="<Grund>" --by=<Konto-ID>
+   ```
+
+Die Entscheidung steht im Audit mit beiden Personen und den nicht ausgeführten Aufträgen und
+geht per Mail an die Betriebsadresse, wo ein Mailweg eingerichtet ist. Nach einem neuen
+Zurücksetzen schließt der Zugang wieder und braucht eine neue Bestätigung.
 
 ### Nach dem Zurückspielen: `recover-snapshot`
 

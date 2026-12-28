@@ -1098,6 +1098,11 @@ def _revoked_ids(config_dir: Path, repo_root: Path) -> list[str]:
     return sorted(i for i in ids if _TOKEN_RE.fullmatch(i))
 
 
+def revoked_key_ids(config_dir: Path, repo_root: Path) -> list[str]:
+    """`_revoked_ids` for the manual check of `startgate open --unreplayed`."""
+    return _revoked_ids(config_dir, repo_root)
+
+
 def _known_ids(admin) -> set[str]:
     """The id of every key LiteLLM lists, page by page."""
     found: set[str] = set()

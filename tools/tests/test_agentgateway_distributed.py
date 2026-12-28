@@ -583,6 +583,25 @@ def test_replay_reaches_the_gateway_only_from_beside_it(tmp_path: Path, apart: b
     assert replayer.run({"kind": "key_revoke", "key_id": "a" * 64}) == {}
 
 
+def test_replay_beside_the_gateway_away_from_the_controller_gets_no_login(tmp_path: Path):
+    # The preset dmz-split: the gateway is on Keycloak's node, and so is papaia-replay.
+    topo = two_nodes(**topology.preset_placement("dmz-split", "edge"), lifecycle="edge")
+    inst = installation(tmp_path, topo)
+    (inst.workspace / "backup").mkdir(exist_ok=True)
+    common.write_env_file(inst.config / ".env",
+                          {"COMPOSE_PROFILES": ",".join([*profiles(inst), "lifecycle"])})
+    run_cli(inst.repo, inst.config, "pki-issue")
+    run_cli(inst.repo, inst.config, "render")
+    topology.project(inst.config, inst.repo, topo)
+    folder = topology.bundle_dir(inst.config, "edge") / replay_access.SECRET_DIR
+    files = sorted(folder.iterdir())
+    assert {replay_access.USAGE_KEY, replay_access.USAGE_PASSWORD} <= {p.name for p in files}
+    assert {p.read_text() for p in files} == {replay_access.UNREACHABLE + "\n"}
+    reach = replay_access.unreachable_backends(topo, set(common.cluster_profiles(
+        common.parse_env_file(inst.config / ".env"))))
+    assert "agentgateway" in reach["erase_subject"] and "key_revoke" not in reach
+
+
 def test_a_gateway_node_that_does_not_answer_is_named(fake_nodes, monkeypatch):
     inst, _log = fake_nodes
 

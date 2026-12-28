@@ -29,12 +29,24 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import common, doctor, envtree, executor, link, nodes, stack_network, status, topology
+from . import (
+    common,
+    doctor,
+    envtree,
+    executor,
+    link,
+    nodes,
+    replay_access,
+    stack_network,
+    status,
+    topology,
+)
 from .topology import CATALOGUE, Topology
 
 # A JWT carries `exp` and `nbf`; services accept a few seconds of skew at most.
@@ -483,13 +495,43 @@ def start(
     if failed:
         print("ERROR: start did not complete: the containers run, but the role sync failed.",
               file=sys.stderr, flush=True)
+    chat_role = _replay_chat_role(cluster, names)
+    if not chat_role:
+        print("ERROR: start did not complete: the chat role of papaia-replay is not set up.",
+              file=sys.stderr, flush=True)
     if keys_left:
         print(f"ERROR: start did not complete: {keys_left}", file=sys.stderr, flush=True)
     if failed_addons:
         print(f"ERROR: start did not complete: add-on(s) not started: {' '.join(failed_addons)}."
               " The core and the other add-ons run; fix the cause above, then run"
               " 'papaia-ctl addon start <name>' for each.", file=sys.stderr, flush=True)
-    return 3 if failed or failed_addons or keys_left else 0
+    return 3 if failed or failed_addons or keys_left or not chat_role else 0
+
+
+def _replay_chat_role(cluster: Cluster, names: list[str]) -> bool:
+    """The database role papaia-replay reads the chat with, as `replay-chat-sync` on one
+    host (docs/replay.md). Only where papaia-replay and the chat database both run on the
+    controller, which `names` includes: elsewhere papaia-replay has no login. False when
+    it could not be set up."""
+    services = ("lifecycle", "librechat")
+    if not set(services) <= set(cluster.active):
+        return True
+    topo = cluster.topology
+    if topo.controller not in names or any(
+        topo.node_of(service) != topo.controller for service in services
+    ):
+        return True
+    try:
+        state = replay_access.sync_chat_role(cluster.config_dir)
+    except replay_access.ReplayAccessError as exc:
+        print(f"ERROR: the chat role of papaia-replay could not be set up ({exc}). Once the "
+              "chat database is healthy, run 'papaia-ctl start' again.",
+              file=sys.stderr, flush=True)  # fmt: skip
+        return False
+    if state == "absent":
+        _warn("the chat database does not run on this host; the role of papaia-replay was "
+              "not checked")  # fmt: skip
+    return True
 
 
 def stop(
@@ -905,6 +947,48 @@ def check_links(
     )
 
 
+def _startgate_of_node(
+    cluster: Cluster,
+    report: doctor.DoctorReport,
+    answers: dict[str, dict | None],
+    reasons: dict[str, str],
+    ask: Callable[[str], None],
+) -> None:
+    """Where papaia-lifecycle runs on another node than the controller, the controller's
+    `startgate` check has nothing to look at: the one of that node takes its place, with
+    the node named. A result of the controller's own (a restore that has not set the gate
+    back) stays."""
+    node = cluster.topology.node_of("lifecycle")
+    here = next((c for c in report.checks if c.name == "startgate"), None)
+    if (
+        here is None
+        or here.status != doctor.SKIP
+        or "lifecycle" not in cluster.active
+        or node == cluster.topology.controller
+    ):
+        return
+    if node not in answers:
+        ask(node)
+    answer = answers.get(node)
+    if answer is None:
+        found = doctor.CheckResult(
+            "startgate", doctor.FAIL,
+            f"node {node} is unreachable ({reasons.get(node)}): the start gate is not known",
+        )  # fmt: skip
+    else:
+        checks = (answer.get("doctor") or {}).get("checks") or []
+        theirs = next((c for c in checks if c.get("name") == "startgate"), None)
+        if theirs is None or theirs.get("status") not in (
+            doctor.PASS, doctor.WARN, doctor.FAIL,
+        ):  # fmt: skip
+            return
+        found = doctor.CheckResult(
+            "startgate", theirs["status"], f"node {node}: {theirs.get('summary')}",
+            theirs.get("details") or {},
+        )  # fmt: skip
+    report.checks[report.checks.index(here)] = found
+
+
 def run_doctor(
     cluster: Cluster, *, skip: list[str] | None = None, now: datetime | None = None
 ) -> doctor.DoctorReport:
@@ -922,15 +1006,21 @@ def run_doctor(
     )
     answers: dict[str, dict | None] = {}
     reasons: dict[str, str] = {}
+
+    def ask(name: str) -> None:
+        asked = datetime.now(timezone.utc).timestamp()
+        answer, reason = _node_json(cluster, name, "doctor", timeout=300)
+        answered = datetime.now(timezone.utc).timestamp()
+        if answer is not None and isinstance(answer.get("time"), (int, float)):
+            answer["clock_offset"] = round(answer["time"] - (asked + answered) / 2, 3)
+        answers[name] = answer
+        reasons[name] = reason
+
     if not {"nodes", "links"} <= skipped:
         for name in cluster.topology.nodes:
-            asked = datetime.now(timezone.utc).timestamp()
-            answer, reason = _node_json(cluster, name, "doctor", timeout=300)
-            answered = datetime.now(timezone.utc).timestamp()
-            if answer is not None and isinstance(answer.get("time"), (int, float)):
-                answer["clock_offset"] = round(answer["time"] - (asked + answered) / 2, 3)
-            answers[name] = answer
-            reasons[name] = reason
+            ask(name)
+    if "startgate" not in skipped:
+        _startgate_of_node(cluster, report, answers, reasons, ask)
     for name, check in (("nodes", check_nodes), ("links", check_links)):
         if name in skipped:
             report.checks.append(doctor.CheckResult(name, doctor.SKIP, "skipped (--skip)"))

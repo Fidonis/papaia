@@ -201,7 +201,9 @@ entries:
       distributed restore that replaces Keycloak's database now sets the core start gate back:
       deleted accounts, removed groups and every change since the day before the restore point
       are applied again. Accounts whose password or directly assigned role changed in that time
-      are deactivated, administrators included; restore says so before the confirmation.
+      are deactivated, administrators included; restore says so before the confirmation. The
+      gate also resets the chat sessions and applies the erasures and key revocations of the
+      chat and gateway journals again (core.replay-distributed).
   - id: core.workplace-journal-keys
     kind: info
     title: Without root, the upgrade to papaia-work 0.6.0 stops once at the workplace
@@ -659,3 +661,18 @@ entries:
       the overlay that repeats the former shipped one, with http://litellm:4000, no longer
       merges with it and shows a second endpoint of the same name: remove it from
       $PAPAIA_CONFIG_DIR/overlay/ai/librechat/librechat.yaml, or change its address.
+  - id: core.replay-distributed
+    kind: info
+    title: Where a replay cannot reach chat or model gateway, the platform stays closed
+    applies_to:
+      topology: [distributed]
+    explanation: >
+      Concerns a distributed installation with the profile lifecycle. After a restored server
+      snapshot, and after a restore that replaces Keycloak's database, papaia-replay deletes
+      in the chat database and the model gateway, also when nothing was erased since then. A
+      job answers as failed where papaia-replay cannot reach or sign in to one of them: it
+      runs on another node than the controller, or chat or model gateway runs on another node
+      than it. The start gate then stays closed for every address. Where a job cannot run in the installation at all, two
+      administrators can open the gate without it after checking by hand, with
+      `papaia-ctl startgate open --unreplayed`; the deletions are then not made. Check the
+      placement before a restore: docs/replay.md, "Distributed installations".
