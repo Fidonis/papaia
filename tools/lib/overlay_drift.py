@@ -1009,8 +1009,10 @@ def _overlay_drift(
                           mine == theirs, held)
         text = _read(path)
         if (repo_root / "src" / rel_target).is_file():
+            # Quiet: without the overlay the render would warn about what the overlay
+            # sets right, such as a default model that only the overlay defines.
             standard = render_core._effective_text(
-                rel_target, repo_root, config_dir, layers, overlay_text=None)
+                rel_target, repo_root, config_dir, layers, overlay_text=None, quiet=True)
         else:
             standard = None
         if standard is None:
