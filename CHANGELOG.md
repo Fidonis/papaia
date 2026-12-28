@@ -83,6 +83,22 @@ based on merged pull requests; this file mirrors the published releases.
   `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
   personal keys. Keys made before keep working; a script that made keys with a person's own
   key needs an administrator's.
+- **LocalAI on a Mac (`LOCALAI_RUNTIME=native`): upgrade its backend too.** LocalAI 5.3.1 fixes
+  high memory use in its llama.cpp backend, not in the server. `start` replaces the server and
+  keeps the backend that LocalAI downloaded earlier. After the upgrade, run on the Mac, as the
+  account that runs `papaia-ctl` and with the project name (`COMPOSE_PROJECT_NAME`) for
+  `<project>`:
+
+  ```bash
+  cd "$PAPAIA_WORKSPACE_DIR/localai/<project>"
+  LOCALAI_BACKENDS_PATH="$PWD/backends" DOCKER_CONFIG="$PWD/docker" \
+    bin/local-ai-v5.3.1 backends upgrade
+  launchctl kickstart -k "gui/$(id -u)/de.fidonis.papaia.<project>.localai"
+  ```
+
+  The LocalAI container needs nothing: `papaia-ctl upgrade` removes it, and the new one
+  downloads the current backend at its first start. Where the checkout was moved without
+  `upgrade`, the backend stays; `papaia-ctl stop --clean-up` before `start` replaces it.
 - **A copy of the chat endpoint `Private-LLM` in an overlay** that repeats the former shipped
   entry, with `http://litellm:4000`, now shows a second endpoint of that name: remove it from
   the overlay of `ai/librechat/librechat.yaml`, or change its address.
