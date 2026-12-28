@@ -18,7 +18,7 @@ components:
   # They are no part of suites 1.12.0 to 1.15.0 either: they vendor kit 0.1.0, and kit 0.3.0
   # changes how kit UI renders. Core 1.12.0 judges them by row 1.11.0 (core N accepts suites
   # N and N-1); no row of cores 1.13.0 to 1.15.0 names them, so they judge an installed one by the
-  # add-on contract alone and notes that the matrix lists no version of it. Studio, Flow and
+  # add-on contract alone and note that the matrix lists no version of it. Studio, Flow and
   # the assistant join again with 1.16.0, on kit 0.6.0 like every repo of that suite; Data
   # stays outside it.
   - papaia-studio
