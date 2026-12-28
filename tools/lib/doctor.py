@@ -60,6 +60,7 @@ from . import (
     addon_core_env,
     addon_data,
     addon_master_key,
+    agentgateway,
     agentgateway_access,
     audit_outbox,
     backup,
@@ -5058,13 +5059,22 @@ def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
     """The rendered gateway configuration keeps no request or response content
     (`doctor model_gateway_content`, security 1.14 no. 2a, PLT-67, RE-100): prompts out of
     the usage logs, message logging off, no logging callback, no response cache, no
-    payload log level. `fail` when the gateway would keep content."""
+    payload log level. That is LiteLLM's; agentgateway is held to the settings `render`
+    writes (agentgateway.kept_content). With both profiles on, both must hold. `fail` when
+    a gateway would keep content."""
     import copy
 
     import yaml
 
     name = "model_gateway_content"
-    if "litellm" not in common.cluster_profiles(common.parse_env_file(config_dir / ".env")):
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    agentgateway_on = model_usage.PROFILE in profiles
+    if agentgateway_on and (problem := agentgateway.kept_content(config_dir)):
+        return CheckResult(name, FAIL, problem)
+    if "litellm" not in profiles:
+        if agentgateway_on:
+            return CheckResult(name, PASS, "agentgateway is set to keep no request or response "
+                               "content (metadata only)")
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     path = config_dir / "ai" / "litellm" / "config.yaml"
     try:

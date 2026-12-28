@@ -68,6 +68,23 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, json.dumps({"choices": MARK + "-WRONGTYPE"}).encode())
         call = {"id": "c1", "type": "function", "function": {
             "name": "look", "arguments": json.dumps({"q": MARK + "-ANSWERARG"})}}
+        if json.loads(text).get("stream") is True:
+            events = [
+                {"id": "x", "object": "chat.completion.chunk", "created": 1,
+                 "model": "stand-in-answer", "choices": [{"index": 0, "delta": {
+                     "role": "assistant", "content": MARK + "-STREAMED",
+                     "tool_calls": [{"index": 0, **call}]}}]},
+                {"id": "x", "object": "chat.completion.chunk", "created": 1,
+                 "model": "stand-in-answer",
+                 "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                 "usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12}},
+            ]
+            stream = "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+            raw = (stream + "data: [DONE]\n\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers(); self.wfile.write(raw); return
         self.send(200, json.dumps({
             "id": "x", "object": "chat.completion", "created": 1,
             # The name of the model that answered is metadata and is kept.
@@ -250,6 +267,7 @@ def traffic(stack: Stack) -> dict:
                    headers={"User-Agent": f"{MARK}-CLIENTNAME"}),
         stack.call(_chat(model, f"{MARK}-PROMPT of nobody")),
         stack.call(_chat(model, "x", ANNA), headers={"Host": f"{MARK}-HOSTNAME"}),
+        stack.call(_chat(model, f"{MARK}-PROMPT streamed", ANNA, stream=True)),
     ]
     bad = [
         stack.call({"model": model, "messages": f"{MARK}-BADMESSAGES", "user": ANNA}),
@@ -267,6 +285,7 @@ def traffic(stack: Stack) -> dict:
         stack.call(_chat(model, "please-mistype", ANNA)),
     ]
     assert [status for status, _ in good] == [200] * len(good), good
+    assert b"data:" in good[-1][1] and f"{MARK}-STREAMED".encode() in good[-1][1], good[-1]
     assert all(status != 200 for status, _ in bad), bad
     # Refused by the guard or before the gateway makes a row of them or not; the good ones do.
     stack.wait_rows(len(good))
