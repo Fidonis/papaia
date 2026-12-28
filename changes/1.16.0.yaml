@@ -322,6 +322,24 @@ entries:
       bundles of a distributed installation. It is now, so the next `papaia-ctl start`
       recreates the containers it names with their networks. The services of the profile still
       reach peers on the controller only (docs/distributed.md, Limits).
+  - id: core.gateway-audit-rows-distributed
+    kind: info
+    title: Copy the model gateway's waiting audit rows before the upgrade
+    applies_to:
+      topology: [distributed]
+    explanation: >
+      Concerns a distributed installation whose model gateway runs on another node than the
+      controller. Up to this release, every install of that node's bundle (every `start`)
+      replaced the files in which the gateway's audit rows of refused requests wait with empty
+      ones; from this release on they stay. Replaced rows are readable only in the gateway
+      container, as long as it has not been stopped, restarted or removed, and this upgrade
+      removes it. Rows lost that way cannot be restored. To keep the waiting ones, copy them
+      before the next `start` on the earlier release and before the upgrade. On the gateway's
+      node, `docker ps --filter label=com.docker.compose.service=litellm` names the container;
+      `docker exec NAME cat /run/papaia-audit/litellm.jsonl` prints the rows, and the same with
+      litellm.quarantine.jsonl the rows set aside. Where the container is not running, copy
+      `<node root>/config/audit/outbox/litellm.*`. These rows are still not delivered to
+      papaia-audit from another node than the controller (docs/audit.md, Rows of other nodes).
   - id: core.rag-workplace-network
     kind: info
     title: The workplace reaches the RAG tool servers; the address pool needs one more block
