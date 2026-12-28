@@ -415,17 +415,20 @@ def test_the_node_is_asked_for_the_volumes_it_still_holds(split: Installation, m
 
 @pytest.mark.parametrize("held", [True, False])
 def test_a_node_names_only_the_volumes_that_exist(split: Installation, monkeypatch, capsys, held):
-    asked: list[str] = []
+    ctx = node_context(split, "edge")
+    known = [f"{node_shell._project(ctx)}_{key}" for key in ctx.manifest["retained_volumes"]]
 
     def run(argv, **kwargs):
-        asked.append(argv[-1])
-        return subprocess.CompletedProcess(argv, 0 if held else 1)
+        assert argv == ["docker", "volume", "ls", "-q"]
+        kwargs["stdout"].write("\n".join(["other", *(known if held else [])]) + "\n")
+        return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(node_shell.subprocess, "run", run)
-    assert node_shell.verb_retained_volumes(node_context(split, "edge"), []) == 0
-    named = json.loads(capsys.readouterr().out)["volumes"]
-    assert named == (asked if held else [])
-    assert any(name.endswith("_litellm-postgresql") for name in asked)
+    assert node_shell.verb_retained_volumes(ctx, []) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "volumes": known if held else [], "known": known,
+    }
+    assert any(name.endswith("_litellm-postgresql") for name in known)
 
 
 def test_an_installation_that_never_ran_agentgateway_names_no_volume_of_it(tmp_path: Path):

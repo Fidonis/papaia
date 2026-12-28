@@ -1109,13 +1109,9 @@ def verb_retained_volumes(ctx: Context, args: list[str]) -> int:
     not take that for an empty answer."""
     _no_args(args)
     known = _retained_names(ctx)
-    found = [
-        name
-        for name in known
-        if subprocess.run(
-            ["docker", "volume", "inspect", name], capture_output=True, timeout=30, check=False
-        ).returncode == 0
-    ]
+    # A listing that fails ends the verb: "no volume" would leave it out of the restore point.
+    listed = set(_listing(["docker", "volume", "ls", "-q"])) if known else set()
+    found = [name for name in known if name in listed]
     print(json.dumps({"volumes": found, "known": known}), flush=True)
     return 0
 
