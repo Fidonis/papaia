@@ -493,16 +493,19 @@ def _operator_keys(config_dir: Path, repo_root: Path, keys: _Keys, audio: set[st
 def _drop_operator_keys(config_dir: Path, repo_root: Path) -> list[str]:
     """Revoke every key that left the operator's key file and remove its file, so the name
     gets a new key should it return. Called once the gateway no longer accepts it. Without
-    the key file nothing is revoked, which cannot be undone: a file that was lost or moved
-    is not the same as an empty one. Returns the warnings."""
+    the key file, or one that holds no list `keys`, nothing is revoked, which cannot be
+    undone: a file that was lost, moved or emptied is not the same as `keys: []`. Returns
+    the warnings."""
     files = sorted(p for p in (config_dir / OWN_KEYS_DIR).glob("*") if p.is_file())
     if not files:
         return []
-    if not (config_dir / model_file.KEYS_FILE).is_file():
-        return [f"{model_file.KEYS_FILE} is missing: the keys made for it "
+    wanted = {name for name, _, _ in model_file.keys(config_dir)}
+    if not model_file.keys_listed(config_dir):
+        state = ("holds no list `keys`" if (config_dir / model_file.KEYS_FILE).is_file()
+                 else "is missing")
+        return [f"{model_file.KEYS_FILE} {state}: the keys made for it "
                 f"({', '.join(p.name for p in files)}) are not accepted and not revoked; "
                 "`keys: []` in the file revokes them"]
-    wanted = {name for name, _, _ in model_file.keys(config_dir)}
     correlation = model_gateway.new_correlation()
     for path in files:
         if path.name not in wanted:
@@ -802,9 +805,26 @@ def _translated(config_dir: Path, repo_root: Path
             common.parse_env_file(config_dir / hosted_model.KEY_FILE),
             env,
         )
-        served = {m["name"] for m in models}
-        today = {e.get("model_name") for e in config.get("model_list") or []
-                 if isinstance(e, dict)}
+    except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError,
+            hosted_model.HostedModelError) as exc:
+        raise AgentGatewayError(str(exc)) from None
+    return config, models, warnings
+
+
+def switch_check(config_dir: Path, repo_root: Path) -> tuple[list[str], list[str]]:
+    """What a move from LiteLLM to agentgateway would lose of the rendered model routes,
+    before anything changes: (aliases that an active core module uses and agentgateway
+    would not serve, the routes agentgateway leaves out). Both empty while nothing is
+    rendered yet."""
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    translated = _translated(config_dir, repo_root)
+    if translated is None:
+        return [], []
+    config, models, warnings = translated
+    served = {m["name"] for m in models}
+    today = {e.get("model_name") for e in config.get("model_list") or []
+             if isinstance(e, dict)}
+    try:
         lost = []
         for module in model_gateway.active_core_modules(config_dir):
             aliases, _classes = model_gateway.core_key_needs(config_dir, repo_root, module)
@@ -815,6 +835,17 @@ def _translated(config_dir: Path, repo_root: Path
             hosted_model.HostedModelError) as exc:
         raise AgentGatewayError(str(exc)) from None
     return lost, warnings
+
+
+def way_out_networks(config_dir: Path, repo_root: Path) -> list[str]:
+    """The network the override of agentgateway adds for a model outside the installation,
+    before that override is written."""
+    config_dir = Path(config_dir)
+    translated = _translated(config_dir, Path(repo_root))
+    if translated is None or not any("backendTunnel" in m for m in translated[1]):
+        return []
+    env = common.parse_env_file(config_dir / ".env")
+    return [hosted_model.network(env, hosted_model.AGENTGATEWAY_SOURCE)]
 
 
 def _hand_back(config_dir: Path) -> None:

@@ -276,6 +276,34 @@ def test_a_line_removed_while_the_profile_is_off_revokes_its_key(installation):
     assert model_gateway.key_id(old) not in _guard_keys(installation)
 
 
+@pytest.mark.parametrize("profile", ["on", "off"])
+@pytest.mark.parametrize("content", ["", "# keys: []\n", "keys:\n", "{}\n", None])
+def test_a_key_file_without_the_list_revokes_nothing(installation, caplog, content, profile):
+    """Only a list without the name takes its key for good."""
+    path = installation.config / agentgateway.OWN_KEYS_DIR / "my-tool"
+    _tool(installation, "my-tool")
+    run_cli(installation.repo, installation.config, "render")
+    old = path.read_text(encoding="ascii")
+    if profile == "off":
+        _profiles(installation.config, drop=("agentgateway",))
+    keys = installation.config / model_file.KEYS_FILE
+    if content is None:
+        keys.unlink()
+    else:
+        keys.write_text(content, encoding="utf-8")
+    caplog.clear()
+
+    run_cli(installation.repo, installation.config, "render")
+
+    assert "not accepted and not revoked" in caplog.text
+    assert path.read_text(encoding="ascii") == old
+    assert ("model_key_revoked", "operator-my-tool") not in _operator_rows(installation)
+    # The control: the empty list takes the key.
+    keys.write_text("keys: []\n", encoding="utf-8")
+    run_cli(installation.repo, installation.config, "render")
+    assert not path.exists()
+
+
 def test_a_key_file_that_cannot_be_read_keeps_its_keys_while_the_profile_is_off(
         installation, caplog):
     path = installation.config / agentgateway.OWN_KEYS_DIR / "my-tool"

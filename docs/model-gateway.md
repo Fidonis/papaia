@@ -992,8 +992,9 @@ while the profile `agentgateway` is off: its id is recorded in
 `$PAPAIA_CONFIG_DIR/state/model-gateway/revoked-keys.json`, which `restore` leaves as it is,
 and with the profile `lifecycle` in the [erasure journal](#revocation-and-the-erasure-journal).
 A recorded key is not accepted again; a name that returns gets a new one. A file that is
-missing altogether revokes nothing: the gateway accepts none of its keys until it is back, and
-the render says so; to revoke all of them, leave the file with `keys: []`. `state/` is in no
+missing, empty, only comments or `keys:` with nothing after it revokes nothing: the gateway
+accepts none of its keys until the list is back, and the render says so; to revoke all of
+them, leave the file with `keys: []`. `state/` is in no
 backup: after the loss of the host without the erasure journal, a key file restored from an
 older backup holds its keys again. It is judged by the class guard like a module's key:
 with `class`, a request above that class is refused; without it, a request counts as the
