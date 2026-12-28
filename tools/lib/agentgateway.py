@@ -26,6 +26,7 @@ The request log in agentgateway's database holds metadata only (lib/model_usage.
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -120,6 +121,19 @@ LOG_LEVEL = "info,agent_llm=off"
 # log of the container, and none of them is added under another name. The access log
 # settings do not reach the database: db/scrub.sql sees to that.
 UNLOGGED_FIELDS = ("error", "http.path", "http.method", "http.host", "user_agent.name")
+# What `render` writes about logs and about the person of a row. `kept_content` compares the
+# rendered file with these.
+ACCESS_LOG = {
+    "remove": list(UNLOGGED_FIELDS),
+    # Never `full`: no prompt, completion or tool call is stored.
+    "database": {"llm": "metadata"},
+}
+LOGGING = {"level": LOG_LEVEL, "database": {"url": DATABASE_URL}}
+STANDARD_ATTRIBUTES = {"user": "extauthz.person"}
+# Every setting `render` writes under `config`, and every policy of the model routes.
+CONFIG_KEYS = frozenset(
+    {"session", "adminAddr", "statsAddr", "logging", "standardAttributes", "storage"})
+MODEL_POLICIES = frozenset({"apiKey", "extAuthz", "extProc", "transformations"})
 
 # The headers of the memory of a person: they call the processor and never reach a provider.
 MEMORY_HEADERS = (
@@ -604,14 +618,10 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
             "session": {"key": "$SESSION_KEY"},
             "adminAddr": "localhost:15000",
             "statsAddr": "127.0.0.1:15020",
-            "logging": {"level": LOG_LEVEL, "database": {"url": DATABASE_URL}},
-            "standardAttributes": {"user": "extauthz.person"},
+            "logging": copy.deepcopy(LOGGING),
+            "standardAttributes": dict(STANDARD_ATTRIBUTES),
         },
-        "frontendPolicies": {"accessLog": {
-            "remove": list(UNLOGGED_FIELDS),
-            # Never `full`: no prompt, completion or tool call is stored.
-            "database": {"llm": "metadata"},
-        }},
+        "frontendPolicies": {"accessLog": copy.deepcopy(ACCESS_LOG)},
         "gateways": {
             "models": {"port": 4000, "transformations": {"request": {"set": {
                 ":path": f'request.path in {versioned} ? "/v1" + request.path : request.path',
@@ -638,6 +648,33 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
             },
         ],
     }
+
+
+def kept_content(config_dir: Path) -> str | None:
+    """Why the rendered configuration of agentgateway could keep or pass on what a request or
+    an answer says, or None when it is set as `render` sets it (`doctor
+    model_gateway_content`). The rows that are stored are `doctor model_usage`'s."""
+    path = Path(config_dir) / CONFIG_FILE
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config = document["config"]
+        policies = document["llm"]["policies"]
+        unknown = [f"config.{key}" for key in sorted(set(config) - CONFIG_KEYS)]
+        unknown += [f"llm.policies.{key}" for key in sorted(set(policies) - MODEL_POLICIES)]
+        found = [name for name, holds, rendered in (
+            ("the access log and the request log (frontendPolicies)",
+             document.get("frontendPolicies"), {"accessLog": ACCESS_LOG}),
+            ("the log level and fields (config.logging)", config.get("logging"), LOGGING),
+            ("what names the person (config.standardAttributes)",
+             config.get("standardAttributes"), STANDARD_ATTRIBUTES),
+        ) if holds != rendered]
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return (f"{path} cannot be read: whether agentgateway keeps request content is "
+                "unknown; run 'papaia-ctl start' to render it")
+    if not found and not unknown:
+        return None
+    return (f"{path} could keep or pass on request content: not as rendered are "
+            f"{', '.join(found + unknown)}; run 'papaia-ctl start' to render it again")
 
 
 # ── render ─────────────────────────────────────────────────────────────────

@@ -269,8 +269,9 @@ workplace database.
 
 **Content in the gateway.** `doctor model_gateway_content` fails when the rendered gateway
 configuration would keep request or response content (prompts in the spend logs, message
-logging, a logging callback, a response cache, the log level `DEBUG`): the usage the core
-exports and erases must not hold any.
+logging, a logging callback, a response cache, the log level `DEBUG`; for agentgateway, log
+and request log settings other than those `render` writes): the usage the core exports and erases must not
+hold any.
 
 ## The module side (contract generation 15)
 
