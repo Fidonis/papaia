@@ -13,9 +13,11 @@
 
 catch_all = "unit"
 
-# 298 s
+# 298 s, plus about 480 s of test_agentgateway_standalone.py (CI, 28 December 2026): the
+# distributed shard passed its 30 minutes with it and the catch-all shard came within two
+# minutes of its 40.
 [shards.cluster]
-files = ["test_cluster_data.py", "test_cluster.py"]
+files = ["test_cluster_data.py", "test_cluster.py", "test_agentgateway_standalone.py"]
 
 # 296 s
 [shards.nodes]
@@ -140,8 +142,6 @@ files = [
   "test_restore_addon_folders.py",
   "test_cluster_inactive_profiles.py",
   "test_model_keys_distributed.py",
-  # test_agentgateway_standalone.py is left to the catch-all shard: with it this one passed
-  # its 30 minutes, and the setup shard is near its own.
   "test_agentgateway_distributed.py",
 ]
 
