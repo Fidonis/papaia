@@ -783,14 +783,12 @@ def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict]
     return common.generated_override_text(document)
 
 
-def switch_check(config_dir: Path, repo_root: Path) -> tuple[list[str], list[str]]:
-    """What a move from LiteLLM to agentgateway would lose of the rendered model routes,
-    before anything changes: (aliases that an active core module uses and agentgateway
-    would not serve, the routes agentgateway leaves out). Both empty while nothing is
-    rendered yet."""
-    config_dir, repo_root = Path(config_dir), Path(repo_root)
+def _translated(config_dir: Path, repo_root: Path
+                ) -> tuple[dict, list[dict], list[str]] | None:
+    """(LiteLLM's rendered configuration, the models agentgateway would serve of it, the
+    routes it leaves out), or None while nothing is rendered."""
     if not (config_dir / model_routes.LITELLM_CONFIG).is_file():
-        return [], []
+        return None
     try:
         config = model_routes.load_rendered(config_dir)
         env = common.parse_env_file(config_dir / ".env")

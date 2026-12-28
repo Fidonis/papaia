@@ -485,11 +485,14 @@ entries:
       added in its Admin UI (run `papaia-ctl model-gateway migrate-report` first), keys made
       there, teams, users, budgets and the usage history. It has no budgets, and its UI
       changes no model. It serves no image generation. Models come from the overlay files
-      (docs/model-gateway.md). Tools and
+      (docs/model-gateway.md). It serves no Ollama route (`ollama`, `ollama_chat`): declare the
+      server's `/v1` address in `overlay/ai/model-gateway/models.yaml` first. Where the switch
+      cannot be made (a model the core uses would not be served, or `PAPAIA_SUBNET_POOL` lacks
+      six free blocks), the upgrade keeps LiteLLM and says why. Tools and
       workflows that use the public LiteLLM address with the master key need a key of their
       own and move to `agentgateway.<domain>/v1` before LiteLLM is switched off. Remove a
-      forward of an external proxy to `litellm:4000` then. Where `PAPAIA_SUBNET_POOL` is set, agentgateway takes six more blocks of it: enlarge
-      the pool before the upgrade. Check `papaia-ctl doctor` after the upgrade.
+      forward of an external proxy to `litellm:4000` then. Enlarge
+      `PAPAIA_SUBNET_POOL` before the upgrade where it is set. Check `papaia-ctl doctor` after the upgrade.
     sets:
       env: {PAPAIA_MODEL_GATEWAY: agentgateway}
       profiles: [agentgateway]

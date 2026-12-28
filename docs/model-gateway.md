@@ -30,9 +30,31 @@ in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usa
 It has no budgets and no interface that changes a model; models come from files. It serves
 chat, embeddings, reranking and the speech routes only, so no image generation. Run
 `papaia-ctl model-gateway migrate-report` ([below](#without-litellm)) before the switch.
-`setup` refuses the switch while a model an active core module uses is served by LiteLLM and
-would not be by agentgateway; `upgrade` does not check before its switch, `papaia-ctl doctor`
-names such a model afterwards.
+
+**Ollama.** agentgateway serves no route whose provider is `ollama` or `ollama_chat`: that
+is Ollama's own API. Ollama also answers the common chat completions API under `/v1`; declare
+that address in [`models.yaml`](#models-and-keys-of-your-own) before the switch, for example
+as the default model:
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml
+models:
+  - name: team-llama
+    url: http://ollama.example.internal:11434/v1
+    model: llama3.1
+```
+
+**When a switch cannot be made**: a model an active core module uses would not be served any
+more, or `PAPAIA_SUBNET_POOL` lacks the further blocks agentgateway takes
+([network](network.md#address-range-of-the-networks)).
+
+- `setup --model-gateway=agentgateway` says why and changes nothing. If rendering fails for
+  another reason, the installation stays on LiteLLM and the command fails.
+- `upgrade` has stopped the stack before the new release can check, so it does not fail:
+  it keeps LiteLLM, says why and how to switch later, and completes. The answer yes stays
+  recorded; switch with `setup --model-gateway=agentgateway` once the reason is settled.
+
+`papaia-ctl doctor` names a model that agentgateway does not serve later on.
 
 ### The public address
 

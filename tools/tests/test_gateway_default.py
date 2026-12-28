@@ -26,9 +26,11 @@ from lib import (
     envtree,
     gateway_address,
     ingress,
+    model_file,
     model_gateway,
     model_usage,
     person,
+    subnet_pool,
 )
 
 # ── providers outside the installation ──────────────────────────────────────
@@ -395,3 +397,157 @@ def test_a_switch_that_loses_the_model_of_a_core_module_is_refused(tmp_path, cap
     assert code != 0
     assert "papaia-chat" in said.err and "models.yaml" in said.err
     assert (inst.config / ".env").read_bytes() == before
+
+
+# ── a switch that cannot be made ─────────────────────────────────────────────
+
+# 16 blocks of /24: room for the networks LiteLLM's installation has, none for the further
+# ones of agentgateway.
+SMALL_POOL = "--subnet-pool=10.231.0.0/20"
+_OLLAMA = ("model_list:\n  - model_name: team-llama\n    litellm_params:\n"
+           "      model: ollama_chat/llama3\n      api_base: http://localai:8080\n")
+
+
+def _small_pool(inst: Installation) -> str:
+    inst.setup(SMALL_POOL)
+    return "PAPAIA_SUBNET_POOL"
+
+
+def _ollama_default(inst: Installation) -> str:
+    overlay = inst.config / "overlay" / "ai" / "litellm"
+    overlay.mkdir(parents=True, exist_ok=True)
+    (overlay / "config.yaml").write_text(_OLLAMA, encoding="utf-8")
+    _set(inst.config / ".env", PAPAIA_DEFAULT_MODEL="team-llama")
+    return "would not serve papaia-chat ("
+
+
+def _broken_key_file(inst: Installation) -> str:
+    """What only agentgateway reads, so that nothing shows before its render."""
+    path = inst.config / model_file.KEYS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("keys: none\n", encoding="utf-8")
+    return "keys.yaml"
+
+
+@pytest.fixture
+def on_litellm(tmp_path, monkeypatch) -> Installation:
+    """An installation on LiteLLM, rendered; the networks of this host are not asked."""
+    monkeypatch.setattr(subnet_pool, "host_networks", lambda *a, **k: None)
+    inst = _new(tmp_path, *MODELS, "--model-gateway=litellm")
+    run_cli(inst.repo, inst.config, "render")
+    return inst
+
+
+def _files(config: Path) -> dict[str, bytes]:
+    return {path.relative_to(config).as_posix(): path.read_bytes()
+            for path in sorted(config.rglob("*")) if path.is_file()}
+
+
+def _answered_yes(inst: Installation) -> None:
+    """What the upgrade of an earlier release leaves before it runs this one's setup: the
+    setting and the profile of a yes, and nothing that a setup of this release writes."""
+    path = inst.config / ".env"
+    path.write_bytes(b"".join(
+        line for line in path.read_bytes().splitlines(keepends=True)
+        if not line.startswith(gateway_address.ALIAS_KEY.encode() + b"=")))
+    profiles = _root(inst.config)["COMPOSE_PROFILES"]
+    _set(path, PAPAIA_MODEL_GATEWAY="agentgateway",
+         COMPOSE_PROFILES=profiles + ",agentgateway")
+
+
+def _stayed(inst: Installation) -> None:
+    root = _root(inst.config)
+    assert root[gateway_address.SETTING] == "litellm"
+    assert root[gateway_address.ALIAS_KEY] == gateway_address.NAME
+    assert "litellm" in _on(inst.config) and "agentgateway" not in _on(inst.config)
+    assert not (inst.config / agentgateway.OVERRIDE).exists()
+
+
+@pytest.mark.parametrize("obstacle", [_small_pool, _ollama_default])
+def test_a_switch_that_cannot_be_made_writes_nothing(on_litellm, capsys, obstacle):
+    inst = on_litellm
+    named = obstacle(inst)
+    run_cli(inst.repo, inst.config, "render")
+    before = _files(inst.config)
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"])
+
+    said = capsys.readouterr().err
+    assert code != 0 and named in said and "Nothing has been changed" in said, said
+    assert _files(inst.config) == before
+
+
+def test_a_new_installation_without_room_for_agentgateway_is_refused(tmp_path, monkeypatch,
+                                                                     capsys):
+    monkeypatch.setattr(subnet_pool, "host_networks", lambda *a, **k: None)
+    inst = Installation(tmp_path, list(FLAGS))
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", *FLAGS, *MODELS, SMALL_POOL])
+
+    said = capsys.readouterr().err
+    assert code != 0 and "--model-gateway=litellm" in said, said
+    assert not (inst.config / ".env").is_file()
+
+
+@pytest.mark.parametrize("obstacle", [_small_pool, _ollama_default, _broken_key_file])
+def test_an_upgrade_that_cannot_switch_stays_with_litellm(on_litellm, capsys, obstacle):
+    inst = on_litellm
+    named = obstacle(inst)
+    run_cli(inst.repo, inst.config, "render")
+    _answered_yes(inst)
+    capsys.readouterr()
+
+    inst.setup()
+
+    said = capsys.readouterr()
+    assert "NOT SWITCHED" in said.err and named in said.err, said.err
+    assert "setup --model-gateway=agentgateway" in said.err
+    _stayed(inst)
+    # What `start` renders from, and what a later setup finds, is complete.
+    run_cli(inst.repo, inst.config, "render")
+    inst.setup()
+    _stayed(inst)
+
+
+def test_an_ollama_model_declared_by_its_v1_address_can_switch(on_litellm):
+    """What docs/model-gateway.md tells an installation with Ollama to do."""
+    inst = on_litellm
+    _ollama_default(inst)
+    path = inst.config / model_file.MODELS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("models:\n  - name: team-llama\n    url: http://localai:8080/v1\n"
+                    "    model: llama3\n", encoding="utf-8")
+    run_cli(inst.repo, inst.config, "render")
+
+    inst.setup("--model-gateway=agentgateway")
+
+    assert _root(inst.config)[gateway_address.SETTING] == "agentgateway"
+
+
+def test_an_upgrade_that_can_switch_does(on_litellm):
+    inst = on_litellm
+    _answered_yes(inst)
+
+    inst.setup()
+
+    assert _root(inst.config)[gateway_address.SETTING] == "agentgateway"
+    assert {"agentgateway", "litellm"} <= _on(inst.config)
+    assert _root(inst.config)[gateway_address.ALIAS_KEY] == gateway_address.STANDBY_ALIAS
+
+
+def test_a_switch_whose_render_fails_is_taken_back(on_litellm, capsys):
+    inst = on_litellm
+    named = _broken_key_file(inst)
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"])
+
+    said = capsys.readouterr().err
+    assert code != 0 and named in said and "NOT SWITCHED" in said, said
+    _stayed(inst)
+    run_cli(inst.repo, inst.config, "render")

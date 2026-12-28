@@ -412,37 +412,101 @@ _SWITCH_NOTE = (
 )
 
 
-def _check_gateway_switch(config_dir: Path, repo_root: Path, stored: dict[str, str],
-                          wanted: dict[str, str]) -> bool:
-    """Name what switching an installation to agentgateway loses. True when it must not be
-    switched: a model an active core module uses would no longer be served."""
+def _chosen_at_upgrade(args: argparse.Namespace, stored: dict[str, str]) -> bool:
+    """Whether agentgateway was just chosen by the answer of an upgrade, which the installed
+    release writes to the root .env before this one runs. Every setup since a gateway can be
+    chosen also writes the name LiteLLM takes beside it: without that name, no setup of this
+    kind has seen the choice."""
+    return (not args.model_gateway
+            and stored.get(gateway_address.SETTING) == gateway_address.AGENTGATEWAY
+            and not stored.get(gateway_address.ALIAS_KEY))
+
+
+def _gateway_obstacles(config_dir: Path, repo_root: Path,
+                       wanted: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(why agentgateway cannot serve the installation `wanted` describes, the model routes
+    it leaves out). Read only."""
     from . import agentgateway
 
-    switching = (
-        stored.get("PAPAIA_VERSION")
-        and stored.get(gateway_address.SETTING) != gateway_address.AGENTGATEWAY
-        and wanted.get(gateway_address.SETTING) == gateway_address.AGENTGATEWAY
-    )
-    if not switching:
-        return False
+    problems: list[str] = []
+    left_out: list[str] = []
+    exits: list[str] = []
     try:
         lost, left_out = agentgateway.switch_check(config_dir, repo_root)
+        exits = agentgateway.way_out_networks(config_dir, repo_root)
     except agentgateway.AgentGatewayError as exc:
-        print(f"ERROR: the move to agentgateway cannot be checked: {exc}", file=sys.stderr)
-        return True
-    for warning in left_out:
-        print(f"WARNING: agentgateway: {warning}", file=sys.stderr)
+        lost = []
+        problems.append(f"the move to agentgateway cannot be checked: {exc}")
     if lost:
-        print(
-            f"ERROR: agentgateway would not serve {', '.join(lost)}, which LiteLLM serves "
-            "now. Declare the model in $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/"
-            "models.yaml (docs/model-gateway.md), run 'papaia-ctl render' and switch again. "
-            "Nothing has been changed.",
-            file=sys.stderr,
-        )
-        return True
-    print(_SWITCH_NOTE)
-    return False
+        problems.append(
+            f"agentgateway would not serve {', '.join(lost)}, which LiteLLM serves now. "
+            "Declare the model in $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml "
+            "(docs/model-gateway.md), run 'papaia-ctl render' and switch again")
+    try:
+        found = subnet_pool.settings(wanted)
+        if found:
+            subnet_pool.plan(config_dir, repo_root, *found, wanted, extra=exits)
+    except subnet_pool.SubnetPoolError as exc:
+        problems.append(str(exc))
+    return problems, left_out
+
+
+def _stays_with_litellm(problems: list[str]) -> None:
+    print("WARNING: THE MODEL GATEWAY WAS NOT SWITCHED. LiteLLM keeps serving.",
+          file=sys.stderr)
+    for problem in problems:
+        print(f"WARNING:   {problem}", file=sys.stderr)
+    print("WARNING: Once that is settled: papaia-ctl setup --model-gateway=agentgateway",
+          file=sys.stderr)
+
+
+def _write_setup(tree: dict, *, config_dir: Path, repo_root: Path, env_name: str | None,
+                 setup_args: resolve.SetupArgs, stored_before: dict[str, str],
+                 requested_topology: topology.Topology | None, auth_provider: str) -> int:
+    """Write the configuration `tree` describes and render it. 0, or the exit status of a
+    setup that failed."""
+    # The first writes. The root .env goes last: until it is there, the next setup is still
+    # a first one and derives every URL again. The relay's password follows the revision
+    # that announces it, so a run cut short in between raises the revision once more
+    # instead of hiding the change from Compose.
+    envtree.init(config_dir, repo_root, env_name=env_name, env_files=False)
+    envtree.persist_tree(
+        tree,
+        config_dir,
+        repo_root,
+        before_root=lambda: resolve.store_smtp_password(setup_args),
+    )
+    # Also when this run switches LiteLLM off: its database stays (lib/person.py).
+    model_usage.note_litellm(config_dir, {
+        *stored_before.get("COMPOSE_PROFILES", "").split(","),
+        *tree.get("", {}).get("COMPOSE_PROFILES", "").split(","),
+    })
+    # The platform version follows the render below: a render the release refuses (an
+    # overlay setting it no longer accepts) leaves the version the configuration is at, so
+    # `upgrade --version=<target>` can be run again once the cause is fixed.
+    deployment.sync_manifest(config_dir, tree, repo_root, stamp_version=False)
+    if requested_topology is not None:
+        manifest = deployment.load(config_dir)
+        manifest["topology"] = requested_topology.to_dict()
+        deployment.save(config_dir, manifest)
+
+    render_core.render(config_dir, repo_root)
+    deployment.stamp_platform_version(config_dir, repo_root)
+    gen_override.generate_overrides(config_dir, repo_root)
+    # Ports of the core services only with direct port access; removed otherwise.
+    direct_ports.write(config_dir, common.parse_env_file(config_dir / ".env"))
+    gen_override.generate_ssl_cert_override(config_dir, auth_provider)
+    gen_override.generate_addon_ssl_cert_overrides(config_dir, auth_provider, repo_root)
+    gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    image_problem = _apply_image_overrides(config_dir, repo_root, tree)
+    if image_problem:
+        print(f"ERROR: {image_problem}", file=sys.stderr)
+        return 3
+    runtime_problem = _localai_runtime_override(config_dir)
+    if runtime_problem:
+        print(f"ERROR: {runtime_problem}", file=sys.stderr)
+        return 3
+    return 0
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
@@ -654,9 +718,36 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(f"ERROR: {message}", file=sys.stderr)
         return SETUP_REFUSED
 
-    # A move to agentgateway: what it would lose is named before anything is written.
-    if _check_gateway_switch(config_dir, repo_root, stored_before, tree.get("", {})):
-        return SETUP_REFUSED
+    # A move to agentgateway: whether it can be made is checked before anything is written.
+    # A choice an upgrade has already stored is taken back instead of refused: the stack is
+    # stopped by now and has to come up.
+    on_agentgateway = tree.get("", {}).get(gateway_address.SETTING) == gateway_address.AGENTGATEWAY
+    from_upgrade = on_agentgateway and _chosen_at_upgrade(args, stored_before)
+    moving = from_upgrade or (
+        on_agentgateway and not fresh_init
+        and stored_before.get(gateway_address.SETTING) != gateway_address.AGENTGATEWAY)
+    had_profile = not from_upgrade and gateway_address.AGENTGATEWAY in common.cluster_profiles(
+        stored_before)
+    stayed: list[str] = []
+    if moving or (on_agentgateway and fresh_init):
+        problems, left_out = _gateway_obstacles(config_dir, repo_root, tree.get("", {}))
+        for warning in left_out:
+            print(f"WARNING: agentgateway: {warning}", file=sys.stderr)
+        if problems and from_upgrade:
+            stayed = problems
+            _stays_with_litellm(stayed)
+            tree = resolve.keep_litellm(tree, drop_agentgateway=not had_profile)
+            moving = False
+        elif problems:
+            for problem in problems:
+                print(f"ERROR: {problem}.", file=sys.stderr)
+            if fresh_init:
+                print("ERROR: --model-gateway=litellm sets the installation up with LiteLLM.",
+                      file=sys.stderr)
+            print("ERROR: Nothing has been changed.", file=sys.stderr)
+            return SETUP_REFUSED
+        elif moving:
+            print(_SWITCH_NOTE)
 
     tree = envtree.stamp_platform_version(tree, repo_root)
     tree = envtree.stamp_config_dir(tree, config_dir)
@@ -675,47 +766,28 @@ def cmd_setup(args: argparse.Namespace) -> int:
     )
     tree = envtree.stamp_docker_gid(tree)
     tree = envtree.stamp_host_uid_gid(tree)
-    # The first writes. The root .env goes last: until it is there, the next setup is still
-    # a first one and derives every URL again. The relay's password follows the revision
-    # that announces it, so a run cut short in between raises the revision once more
-    # instead of hiding the change from Compose.
-    envtree.init(config_dir, repo_root, env_name=args.env, env_files=False)
-    envtree.persist_tree(
-        tree,
-        config_dir,
-        repo_root,
-        before_root=lambda: resolve.store_smtp_password(setup_args),
-    )
-    # Also when this run switches LiteLLM off: its database stays (lib/person.py).
-    model_usage.note_litellm(config_dir, {
-        *stored_before.get("COMPOSE_PROFILES", "").split(","),
-        *tree.get("", {}).get("COMPOSE_PROFILES", "").split(","),
-    })
-    # The platform version follows the render below: a render the release refuses (an
-    # overlay setting it no longer accepts) leaves the version the configuration is at, so
-    # `upgrade --version=<target>` can be run again once the cause is fixed.
-    deployment.sync_manifest(config_dir, tree, repo_root, stamp_version=False)
-    if requested_topology is not None:
-        manifest = deployment.load(config_dir)
-        manifest["topology"] = requested_topology.to_dict()
-        deployment.save(config_dir, manifest)
-
-    render_core.render(config_dir, repo_root)
-    deployment.stamp_platform_version(config_dir, repo_root)
-    gen_override.generate_overrides(config_dir, repo_root)
-    # Ports of the core services only with direct port access; removed otherwise.
-    direct_ports.write(config_dir, common.parse_env_file(config_dir / ".env"))
-    gen_override.generate_ssl_cert_override(config_dir, effective_auth_provider)
-    gen_override.generate_addon_ssl_cert_overrides(config_dir, effective_auth_provider, repo_root)
-    gen_override.generate_addon_join_overrides(config_dir, repo_root)
-    image_problem = _apply_image_overrides(config_dir, repo_root, tree)
-    if image_problem:
-        print(f"ERROR: {image_problem}", file=sys.stderr)
-        return 3
-    runtime_problem = _localai_runtime_override(config_dir)
-    if runtime_problem:
-        print(f"ERROR: {runtime_problem}", file=sys.stderr)
-        return 3
+    write = functools.partial(
+        _write_setup, config_dir=config_dir, repo_root=repo_root, env_name=args.env,
+        setup_args=setup_args, stored_before=stored_before,
+        requested_topology=requested_topology, auth_provider=effective_auth_provider)
+    if moving:
+        # A render that fails for any other reason must not leave the installation on a
+        # gateway it has no configuration for.
+        try:
+            failure = "the configuration could not be written" if write(tree) else ""
+        except Exception as exc:  # named below, and the run repeated with LiteLLM
+            failure = str(exc)
+        if failure:
+            stayed = [failure]
+            _stays_with_litellm(stayed)
+            tree = resolve.keep_litellm(tree, drop_agentgateway=not had_profile)
+            written = write(tree)
+            if written or not from_upgrade:
+                return written or SETUP_REFUSED
+    else:
+        written = write(tree)
+        if written:
+            return written
     _warn_protected_localai_home(config_dir)
     if pool_request is not None and any(
         (stored_before.get(key) or "") != value for key, value in pool_request.items()
@@ -758,6 +830,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
         stored = envtree.load_config_dir_tree(config_dir, repo_root)
         if realm_sync.sync_external_allowlist(stored, config_dir, repo_root, check=False):
             return 3
+    if stayed:
+        # Again, after everything this run printed.
+        _stays_with_litellm(stayed)
     print(
         "Setup complete. Run 'papaia-ctl start' to bring up the stack."
         f" PAPAIA_CONFIG_DIR={config_dir}"
