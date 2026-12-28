@@ -43,9 +43,11 @@ and, outside the core, add-ons of the current releases.
    inside or outside, replacing what a client sends, and `model-guard` takes such a key only
    from inside. On the inner listener a request with the headers of a reverse proxy, or one
    that asks by another name than an inner one, counts as outside, because a forward to
-   `litellm:4000` of an earlier installation reaches it.
+   `litellm:4000` of an earlier installation reaches it. A forward that adds none of them and
+   passes an inner name on cannot be told apart: with an own reverse proxy, the switch takes
+   the operator's word that none is left, and `doctor` warns until it is given.
 6. LiteLLM stays an optional module: it can be switched off, and its database purged. Its
-   Admin UI takes administrators only.
+   Admin UI takes administrators only, and only they make personal keys.
 7. A distributed installation runs one of the two gateways, never both, since the consumers on
    other nodes reach either under `http://litellm:4000`. agentgateway takes LiteLLM's node
    unless placed itself, and the database of the switched-off gateway stays in the restore

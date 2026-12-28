@@ -13,6 +13,7 @@
 #                       [--app-host=URL] [--auth-host=URL] [--librechat-host=URL]
 #                       [--litellm-host=URL] [--npm-admin-host=URL]
 #                       [--model-gateway=agentgateway|litellm] [--enable-litellm=true|false]
+#                       [--gateway-forwards-removed]
 #                       [--auth-provider=internal_keycloak|external_oidc]
 #                       [--oidc-issuer=URL]
 #                       [--reverse-proxy-provider=internal_nginx|external_proxy|no_proxy]
@@ -341,7 +342,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,334p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,335p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------

@@ -26,8 +26,10 @@ from lib import (
     common,
     egress,
     executor,
+    gateway_address,
     hosted_model,
     link,
+    model_file,
     node_shell,
     nodes,
     replay_access,
@@ -123,18 +125,39 @@ def test_a_switch_takes_the_other_gateway_out_and_keeps_litellms_settings(tmp_pa
     assert "litellm" in profiles(inst) and "agentgateway" not in profiles(inst)
 
 
-def test_the_upgrade_switches_with_the_gateway_setting_alone(tmp_path: Path):
+def _answered_yes(inst: Installation, sets: dict) -> None:
+    """What the release upgraded from leaves before it runs this one's setup: the settings
+    of the yes, and nothing that a setup of this release writes."""
+    path = inst.config / ".env"
+    alias = f"{gateway_address.ALIAS_KEY}=".encode()
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(line for line in lines if not line.startswith(alias)))
+    common.write_env_file(path, sets["env"])
+
+
+def test_the_upgrade_switches_with_the_gateway_settings_alone(tmp_path: Path, capsys):
     manifest = yaml.safe_load((REPO / "changes" / "1.16.0.yaml").read_text("utf-8"))
-    [entry] = [e for e in manifest["entries"]
-               if e["id"] == "core.model-gateway-agentgateway-distributed"]
+    entries = {e["id"]: e for e in manifest["entries"]
+               if e["id"].startswith("core.model-gateway-agentgateway-distributed")}
     # The release upgraded from applies the yes and stops the nodes right after; a profile
     # it added would name services no node knows yet.
-    assert entry["sets"] == {"env": {"PAPAIA_MODEL_GATEWAY": "agentgateway"}}
+    assert len(entries) == 3 and all(set(e["sets"]) == {"env"} for e in entries.values())
+    sets = entries["core.model-gateway-agentgateway-distributed"]["sets"]
 
     inst = Installation(tmp_path, FULL)
     inst.setup(*FULL, *NODE_FLAGS)
-    common.write_env_file(inst.config / ".env", entry["sets"]["env"])
+    broken = inst.config / model_file.KEYS_FILE
+    broken.parent.mkdir(parents=True, exist_ok=True)
+    broken.write_text("keys: none\n", encoding="utf-8")  # only agentgateway reads it
+    _answered_yes(inst, sets)
+    capsys.readouterr()
     inst.setup()  # the setup pass of the upgrade
+    assert "NOT SWITCHED" in capsys.readouterr().err
+    assert "litellm" in profiles(inst) and "agentgateway" not in profiles(inst)
+
+    broken.unlink()
+    _answered_yes(inst, sets)
+    inst.setup()
     assert "agentgateway" in profiles(inst) and "litellm" not in profiles(inst)
 
 

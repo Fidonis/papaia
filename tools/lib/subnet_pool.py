@@ -395,10 +395,12 @@ def plan(
     pool: ipaddress.IPv4Network,
     block: int,
     env: dict[str, str],
+    extra: Iterable[str] = (),
 ) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
     """({"core" | "addon:<name>": {network key: subnet}}, kept assignments) for the files
     as they are now. SubnetPoolError when the pool is too small or a block would overlap
-    the SQL uplink."""
+    the SQL uplink. The core networks
+    `extra`, which an override not yet written will add, are placed as well."""
     deployed = deployment.load(config_dir)
     every = blocks(pool, block)
     placed: dict[str, dict[str, str]] = {"core": {}}
@@ -409,7 +411,7 @@ def plan(
 
     wanted: list[tuple[str, str, str]] = []  # (id, owner, key)
     profiles = common.cluster_profiles(env)
-    for key in core_keys(config_dir, repo_root):
+    for key in _unique([*core_keys(config_dir, repo_root), *extra]):
         if key in CORE_NETWORKS:
             continue
         if key in PROFILE_NETWORKS and not set(PROFILE_NETWORKS[key]) & set(profiles):

@@ -105,6 +105,18 @@ def _items(config_dir: Path, rel: str, field: str, allowed: frozenset[str]) -> l
     return items
 
 
+def keys_listed(config_dir: Path) -> bool:
+    """Whether the key file holds the list `keys`. Only then does a name that is not in it
+    lose its key for good: an empty file, one of comments alone or one with `keys:` and
+    nothing after it says nothing about the keys. Call after `keys`, which checks the file."""
+    try:
+        data = yaml.load((Path(config_dir) / KEYS_FILE).read_text(encoding="utf-8"),
+                         Loader=_Loader)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get("keys"), list)
+
+
 def _text(value: object) -> bool:
     """Whether a value can be written into a gateway's configuration as it is: agentgateway
     replaces `$NAME` by a variable of its environment, LiteLLM `os.environ/NAME`."""

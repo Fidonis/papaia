@@ -31,9 +31,34 @@ in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usa
 It has no budgets and no interface that changes a model; models come from files. It serves
 chat, embeddings, reranking and the speech routes only, so no image generation. Run
 `papaia-ctl model-gateway migrate-report` ([below](#without-litellm)) before the switch.
-`setup` refuses the switch while a model an active core module uses is served by LiteLLM and
-would not be by agentgateway; `upgrade` does not check before its switch, `papaia-ctl doctor`
-names such a model afterwards.
+
+**Ollama.** agentgateway serves no route whose provider is `ollama` or `ollama_chat`: that
+is Ollama's own API. Ollama also answers the common chat completions API under `/v1`; declare
+that address in [`models.yaml`](#models-and-keys-of-your-own) before the switch, for example
+as the default model:
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml
+models:
+  - name: team-llama
+    url: http://ollama.example.internal:11434/v1
+    model: llama3.1
+```
+
+A name is defined once. Where `overlay/ai/litellm/config.yaml` already has a model of this
+name, take that entry out: `models.yaml` gives the model to LiteLLM as well.
+
+**When a switch cannot be made**: a model an active core module uses would not be served any
+more, or `PAPAIA_SUBNET_POOL` lacks the further blocks agentgateway takes
+([network](network.md#address-range-of-the-networks)).
+
+- `setup --model-gateway=agentgateway` says why and changes nothing. If rendering fails for
+  another reason, the installation stays on LiteLLM and the command fails.
+- `upgrade` has stopped the stack before the new release can check, so it does not fail:
+  it keeps LiteLLM, says why and how to switch later, and completes. The answer yes stays
+  recorded; switch with `setup --model-gateway=agentgateway` once the reason is settled.
+
+`papaia-ctl doctor` names a model that agentgateway does not serve later on.
 
 ### The public address
 
@@ -55,12 +80,27 @@ no model call.
 
 **Before LiteLLM is switched off.** A tool that calls `https://litellm.<domain>/v1` moves to
 this address, with a key of its own. The bundled proxy then drops its `litellm` host at the
-next `start`; a forward of an external proxy to `litellm:4000` is yours to remove, because
-that name then reaches agentgateway. agentgateway takes such a call as one from outside when
-it carries a header a proxy adds (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`,
-`X-Real-IP`, `Forwarded`) or asks by another name than an inner one. A proxy that adds none
-of them and passes `litellm:4000` as the name is not told apart from a caller inside, so the
-forward has to go.
+next `start`.
+
+**With a reverse proxy of your own** (`external_proxy`): remove every forward to
+`litellm:4000`, `model-gateway:4000` or `agentgateway:4000` before the switch. Those names
+reach the listener of agentgateway for callers inside the installation. A request counts as
+one from outside there when it carries `X-Forwarded-For`, `X-Forwarded-Host`,
+`X-Forwarded-Proto`, `X-Real-IP` or `Forwarded`, or asks by another name than `model-gateway`,
+`litellm` or `agentgateway`. These hand-written forwards do neither, so their calls count as
+calls from inside, where LiteLLM's master key opens embeddings and reranking:
+
+- a plain `proxy_pass http://litellm:4000;` (or to `model-gateway:4000`, `agentgateway:4000`);
+- an `upstream litellm { ... }` block, or one named after the other two;
+- a proxy that adds only `Via`, `X-Forwarded-Port`, `X-Forwarded-Scheme` or
+  `X-Forwarded-Server`;
+- a proxy that only sets `proxy_set_header Host $host;`, when the client sends
+  `Host: litellm`.
+
+`setup --model-gateway=agentgateway` asks for the confirmation that none is left
+(`--gateway-forwards-removed`), `upgrade` offers the switch as a yes that says the same, and
+`papaia-ctl doctor` warns until it is given. The confirmation is dropped when the
+installation goes back to LiteLLM or leaves `external_proxy`.
 
 ### A provider outside the installation
 
@@ -971,8 +1011,9 @@ while the profile `agentgateway` is off: its id is recorded in
 `$PAPAIA_CONFIG_DIR/state/model-gateway/revoked-keys.json`, which `restore` leaves as it is,
 and with the profile `lifecycle` in the [erasure journal](#revocation-and-the-erasure-journal).
 A recorded key is not accepted again; a name that returns gets a new one. A file that is
-missing altogether revokes nothing: the gateway accepts none of its keys until it is back, and
-the render says so; to revoke all of them, leave the file with `keys: []`. `state/` is in no
+missing, empty, only comments or `keys:` with nothing after it revokes nothing: the gateway
+accepts none of its keys until the list is back, and the render says so; to revoke all of
+them, leave the file with `keys: []`. `state/` is in no
 backup: after the loss of the host without the erasure journal, a key file restored from an
 older backup holds its keys again. It is judged by the class guard like a module's key:
 with `class`, a request above that class is refused; without it, a request counts as the
@@ -1229,6 +1270,10 @@ litellm_settings:
     - "papaia_hooks.papaia_platform_halt"  # see halt.md
     - "papaia_hooks.papaia_class_guard"    # see "Refusal above the route class"
 ```
+
+The render registers `papaia_person_memory` itself, before the two hooks that refuse; the
+shipped `ai/litellm/config.yaml` lists the other four. `upgrade` checks that file with the
+allowlist of the installed release, which refuses a callback it does not know.
 
 The render refuses any layer (fragment or overlay) that changes one of these settings or
 registers another callback (`callbacks`, `success_callback`, `failure_callback`,

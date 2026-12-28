@@ -81,14 +81,19 @@ def inner_entry() -> str:
             f'? "{INTERNAL}" : "{PUBLIC}"')
 
 
-def serve_public(document: dict) -> None:
+def serve_public(document: dict, unversioned: tuple[str, ...]) -> None:
     """Take model calls on the port of the UI too, each with a module key: the UI keeps `/`,
     `/ui` and `/api`, every other path there is a model call. The keys that are not judged by
     class are refused on it (model-guard)."""
     models = document["gateways"]["models"]["transformations"]["request"]["set"]
     front = document["gateways"].setdefault("ui", {"port": UI_PORT})
+    # A rewritten path carries no query, so no model call passes one on. Every other
+    # request keeps its own: the sign-in of the UI reads `code` and `state` from it.
+    versioned = json.dumps(list(unversioned))
+    path = (f'request.path in {versioned} ? "/v1" + request.path : '
+            '(request.path.startsWith("/v1/") ? request.path : request.pathAndQuery)')
     front["transformations"] = {
-        "request": {"set": {**models, ENTRY_HEADER: f"'{PUBLIC}'"}},
+        "request": {"set": {**models, ":path": path, ENTRY_HEADER: f"'{PUBLIC}'"}},
         # The proxy in front passes a streamed answer on as it arrives.
         "response": {"set": {"x-accel-buffering": "'no'"}},
     }

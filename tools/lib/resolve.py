@@ -44,6 +44,8 @@ class SetupArgs:
     model_gateway: str | None = None
     # LiteLLM (profile litellm); None = sticky, off on a first setup with agentgateway
     enable_litellm: bool | None = None
+    # The operator's word about the forwards of an own reverse proxy (gateway_address)
+    gateway_forwards_removed: bool = False
     # A distributed installation, which runs one gateway: LiteLLM unless asked
     distributed: bool = False
     manager_host: str | None = None  # public papaia-manager URL (MANAGER_PUBLIC_URL)
@@ -1627,7 +1629,31 @@ def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if gateway:
         root[gateway_address.SETTING] = gateway
     root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    if args.gateway_forwards_removed:
+        root[gateway_address.FORWARDS_KEY] = "true"
+    # It holds for agentgateway behind an own proxy only: after anything else, asked again.
+    if root.get(gateway_address.FORWARDS_KEY) and (
+            gateway != agentgateway
+            or root.get("REVERSE_PROXY_PROVIDER") != "external_proxy"):
+        root[gateway_address.FORWARDS_KEY] = ""
     return tree
+
+
+def keep_litellm(tree: EnvTree, *, drop_agentgateway: bool) -> EnvTree:
+    """`tree` with LiteLLM serving the consumers, for a move to agentgateway that cannot be
+    made. The profile `agentgateway` goes unless it ran before the move was asked for."""
+    root = dict(tree.get("", {}))
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p
+                and not (drop_agentgateway and p == gateway_address.AGENTGATEWAY)]
+    if gateway_address.LITELLM not in profiles:
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, gateway_address.LITELLM)
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    root[gateway_address.SETTING] = gateway_address.LITELLM
+    root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    if root.get(gateway_address.FORWARDS_KEY):
+        root[gateway_address.FORWARDS_KEY] = ""
+    return {**tree, "": root}
 
 
 # The settings of the profile `me` (src/infra/me/.env.example).

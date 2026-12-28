@@ -89,7 +89,7 @@ cmd_setup() {
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
     local knowledge_map="" memory="" me="" me_account_url="" connect="" librechat="" ca_bundle=""
-    local model_gateway="" enable_litellm=""
+    local model_gateway="" enable_litellm="" gateway_forwards_removed=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
     local force=0 non_interactive=0 env_only=0 approve_pairings=""
@@ -191,6 +191,7 @@ cmd_setup() {
                 esac
                 ;;
             --enable-litellm=true|--enable-litellm=false) enable_litellm="${1#*=}" ;;
+            --gateway-forwards-removed) gateway_forwards_removed=1 ;;
             --manager) manager="true" ;;
             --no-manager) manager="false" ;;
             --manager-host=*) manager_host="${1#*=}" ;;
@@ -863,6 +864,7 @@ cmd_setup() {
     [ -n "$memory" ] && SETUP_MEMORY_ARGS+=(--enable-memory="$memory")
     [ -n "$model_gateway" ] && SETUP_GATEWAY_ARGS+=(--model-gateway="$model_gateway")
     [ -n "$enable_litellm" ] && SETUP_GATEWAY_ARGS+=(--enable-litellm="$enable_litellm")
+    [ -n "$gateway_forwards_removed" ] && SETUP_GATEWAY_ARGS+=(--gateway-forwards-removed)
     [ -n "$knowledge_map" ] && SETUP_KNOWLEDGE_MAP_ARGS+=(--enable-knowledge-map="$knowledge_map")
     [ -n "$me" ] && SETUP_ME_ARGS+=(--enable-me="$me")
     [ -n "$me_account_url" ] && SETUP_ME_ARGS+=(--me-account-url="$me_account_url")

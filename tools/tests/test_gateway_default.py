@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from install_helpers import Installation, run_cli
+from install_helpers import REPO, Installation, run_cli
 from test_agentgateway import _config, _override, _profiles, _set, installation  # noqa: F401
 from test_agentgateway_access import KEY_SET
 
@@ -18,6 +18,7 @@ from lib import (
     addon_master_key,
     agentgateway,
     agentgateway_access,
+    change_manifest,
     cli,
     common,
     deployment,
@@ -26,9 +27,11 @@ from lib import (
     envtree,
     gateway_address,
     ingress,
+    model_file,
     model_gateway,
     model_usage,
     person,
+    subnet_pool,
 )
 
 # ── providers outside the installation ──────────────────────────────────────
@@ -89,9 +92,14 @@ def _on(config: Path) -> set[str]:
     return set(_root(config)["COMPOSE_PROFILES"].split(","))
 
 
+# The bundled proxy, which a switch needs no word about; a test names another one after it.
+BUNDLED = "--reverse-proxy-provider=internal_nginx"
+OWN_PROXY = "--reverse-proxy-provider=external_proxy"
+
+
 def _new(tmp_path: Path, *flags: str) -> Installation:
-    inst = Installation(tmp_path, [*FLAGS, *flags])
-    inst.setup(*FLAGS, *flags)
+    inst = Installation(tmp_path, [*FLAGS, BUNDLED, *flags])
+    inst.setup(*FLAGS, BUNDLED, *flags)
     return inst
 
 
@@ -261,8 +269,14 @@ def test_the_public_address_takes_model_calls_only_where_agentgateway_serves(tmp
     for part in ('"^(model-gateway|litellm|agentgateway)(:4000)?$"', '"x-forwarded-for"',
                  '? "internal" : "public"'):
         assert part in inside["x-papaia-entry"], part
-    assert public[":path"] == inside[":path"]
-    assert "x-papaia-entry" in config["llm"]["policies"]["extAuthz"]["includeRequestHeaders"]
+    # The same rewrite for a model call; what else comes to that port keeps its query,
+    # which the sign-in of the UI reads.
+    assert public[":path"] != inside[":path"]
+    assert public[":path"].startswith(inside[":path"].removesuffix("request.path"))
+    assert public[":path"].endswith(
+        '(request.path.startsWith("/v1/") ? request.path : request.pathAndQuery)')
+    asked = config["llm"]["policies"]["extAuthz"]["includeRequestHeaders"]
+    assert {"x-papaia-entry", *agentgateway_access.PROXY_HEADERS} <= set(asked)
     assert "x-papaia-entry" not in agentgateway.FORWARDED_HEADERS
     # The proxy host and the direct port reach that listener.
     port = gateways["ui"]["port"]
@@ -389,3 +403,250 @@ def test_a_switch_that_loses_the_model_of_a_core_module_is_refused(tmp_path, cap
     assert code != 0
     assert "papaia-chat" in said.err and "models.yaml" in said.err
     assert (inst.config / ".env").read_bytes() == before
+
+
+# ── a switch that cannot be made ─────────────────────────────────────────────
+
+# 16 blocks of /24: room for the networks LiteLLM's installation has, none for the further
+# ones of agentgateway.
+SMALL_POOL = "--subnet-pool=10.231.0.0/20"
+_OLLAMA = ("model_list:\n  - model_name: team-llama\n    litellm_params:\n"
+           "      model: ollama_chat/llama3\n      api_base: http://localai:8080\n")
+
+
+def _small_pool(inst: Installation) -> str:
+    inst.setup(SMALL_POOL)
+    return "PAPAIA_SUBNET_POOL"
+
+
+def _ollama_default(inst: Installation) -> str:
+    overlay = inst.config / "overlay" / "ai" / "litellm"
+    overlay.mkdir(parents=True, exist_ok=True)
+    (overlay / "config.yaml").write_text(_OLLAMA, encoding="utf-8")
+    _set(inst.config / ".env", PAPAIA_DEFAULT_MODEL="team-llama")
+    return "would not serve papaia-chat ("
+
+
+def _broken_key_file(inst: Installation) -> str:
+    """What only agentgateway reads, so that nothing shows before its render."""
+    path = inst.config / model_file.KEYS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("keys: none\n", encoding="utf-8")
+    return "keys.yaml"
+
+
+@pytest.fixture
+def on_litellm(tmp_path, monkeypatch) -> Installation:
+    """An installation on LiteLLM, rendered; the networks of this host are not asked."""
+    monkeypatch.setattr(subnet_pool, "host_networks", lambda *a, **k: None)
+    inst = _new(tmp_path, *MODELS, "--model-gateway=litellm")
+    run_cli(inst.repo, inst.config, "render")
+    return inst
+
+
+def _files(config: Path) -> dict[str, bytes]:
+    return {path.relative_to(config).as_posix(): path.read_bytes()
+            for path in sorted(config.rglob("*")) if path.is_file()}
+
+
+def _answered_yes(inst: Installation) -> None:
+    """What the upgrade of an earlier release leaves before it runs this one's setup: the
+    setting and the profile of a yes, and nothing that a setup of this release writes."""
+    path = inst.config / ".env"
+    path.write_bytes(b"".join(
+        line for line in path.read_bytes().splitlines(keepends=True)
+        if not line.startswith(gateway_address.ALIAS_KEY.encode() + b"=")))
+    profiles = _root(inst.config)["COMPOSE_PROFILES"]
+    _set(path, PAPAIA_MODEL_GATEWAY="agentgateway",
+         COMPOSE_PROFILES=profiles + ",agentgateway")
+
+
+def _stayed(inst: Installation) -> None:
+    root = _root(inst.config)
+    assert root[gateway_address.SETTING] == "litellm"
+    assert root[gateway_address.ALIAS_KEY] == gateway_address.NAME
+    assert "litellm" in _on(inst.config) and "agentgateway" not in _on(inst.config)
+    assert not (inst.config / agentgateway.OVERRIDE).exists()
+
+
+@pytest.mark.parametrize("obstacle", [_small_pool, _ollama_default])
+def test_a_switch_that_cannot_be_made_writes_nothing(on_litellm, capsys, obstacle):
+    inst = on_litellm
+    named = obstacle(inst)
+    run_cli(inst.repo, inst.config, "render")
+    before = _files(inst.config)
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"])
+
+    said = capsys.readouterr().err
+    assert code != 0 and named in said and "Nothing has been changed" in said, said
+    assert _files(inst.config) == before
+
+
+def test_a_new_installation_without_room_for_agentgateway_is_refused(tmp_path, monkeypatch,
+                                                                     capsys):
+    monkeypatch.setattr(subnet_pool, "host_networks", lambda *a, **k: None)
+    inst = Installation(tmp_path, list(FLAGS))
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", *FLAGS, *MODELS, SMALL_POOL])
+
+    said = capsys.readouterr().err
+    assert code != 0 and "--model-gateway=litellm" in said, said
+    assert not (inst.config / ".env").is_file()
+
+
+@pytest.mark.parametrize("obstacle", [_small_pool, _ollama_default, _broken_key_file])
+def test_an_upgrade_that_cannot_switch_stays_with_litellm(on_litellm, capsys, obstacle):
+    inst = on_litellm
+    named = obstacle(inst)
+    run_cli(inst.repo, inst.config, "render")
+    _answered_yes(inst)
+    capsys.readouterr()
+
+    inst.setup()
+
+    said = capsys.readouterr()
+    assert "NOT SWITCHED" in said.err and named in said.err, said.err
+    assert "setup --model-gateway=agentgateway" in said.err
+    _stayed(inst)
+    # What `start` renders from, and what a later setup finds, is complete.
+    run_cli(inst.repo, inst.config, "render")
+    inst.setup()
+    _stayed(inst)
+
+
+def test_an_ollama_model_declared_by_its_v1_address_can_switch(on_litellm):
+    """What docs/model-gateway.md tells an installation with Ollama to do."""
+    inst = on_litellm
+    _ollama_default(inst)
+    # A name is defined once: the entry of LiteLLM's overlay goes, models.yaml takes over.
+    (inst.config / "overlay" / "ai" / "litellm" / "config.yaml").unlink()
+    path = inst.config / model_file.MODELS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("models:\n  - name: team-llama\n    url: http://localai:8080/v1\n"
+                    "    model: llama3\n", encoding="utf-8")
+    run_cli(inst.repo, inst.config, "render")
+
+    inst.setup("--model-gateway=agentgateway")
+
+    assert _root(inst.config)[gateway_address.SETTING] == "agentgateway"
+
+
+def test_an_upgrade_that_can_switch_does(on_litellm):
+    inst = on_litellm
+    _answered_yes(inst)
+
+    inst.setup()
+
+    assert _root(inst.config)[gateway_address.SETTING] == "agentgateway"
+    assert {"agentgateway", "litellm"} <= _on(inst.config)
+    assert _root(inst.config)[gateway_address.ALIAS_KEY] == gateway_address.STANDBY_ALIAS
+
+
+def test_a_switch_whose_render_fails_is_taken_back(on_litellm, capsys):
+    inst = on_litellm
+    named = _broken_key_file(inst)
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"])
+
+    said = capsys.readouterr().err
+    assert code != 0 and named in said and "NOT SWITCHED" in said, said
+    _stayed(inst)
+    run_cli(inst.repo, inst.config, "render")
+
+
+# ── an own reverse proxy in front ────────────────────────────────────────────
+
+FLAG = gateway_address.FORWARDS_FLAG
+CONFIRMED = gateway_address.FORWARDS_KEY
+
+
+def _findings(inst: Installation) -> str:
+    ctx = SimpleNamespace(files_dir=inst.config, repo_root=inst.repo)
+    return " ".join(doctor._gateway_findings(ctx))
+
+
+def test_a_switch_behind_an_own_proxy_needs_the_word_about_its_forwards(on_litellm, capsys):
+    inst = on_litellm
+    inst.setup(OWN_PROXY)
+    run_cli(inst.repo, inst.config, "render")
+    before = _files(inst.config)
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"])
+
+    said = capsys.readouterr().err
+    assert code != 0 and FLAG in said and "upstream litellm" in said, said
+    assert _files(inst.config) == before
+
+    inst.setup("--model-gateway=agentgateway", FLAG)
+    assert _root(inst.config)[CONFIRMED] == "true"
+    assert "forwards" not in _findings(inst)
+    # A later setup keeps it; the way back drops it, and the next switch asks again.
+    inst.setup()
+    assert _root(inst.config)[CONFIRMED] == "true"
+    inst.setup("--model-gateway=litellm")
+    assert not _root(inst.config)[CONFIRMED]
+    assert cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"]) != 0
+
+
+def test_doctor_names_an_own_proxy_until_the_word_is_given(tmp_path):
+    inst = _new(tmp_path, OWN_PROXY)
+
+    assert "forwards" in _findings(inst) and FLAG in _findings(inst)
+
+    inst.setup(FLAG)
+    assert "forwards" not in _findings(inst)
+    # Behind the bundled proxy there is nothing to confirm, and nothing is kept.
+    inst.setup(BUNDLED)
+    assert not _root(inst.config)[CONFIRMED]
+    assert "forwards" not in _findings(inst)
+
+
+def test_an_upgrade_behind_an_own_proxy_stays_without_the_word(on_litellm, capsys):
+    inst = on_litellm
+    inst.setup(OWN_PROXY)
+    _answered_yes(inst)
+    capsys.readouterr()
+
+    inst.setup()
+
+    assert FLAG in capsys.readouterr().err
+    _stayed(inst)
+
+
+@pytest.mark.parametrize("shape", ["single", "distributed"])
+@pytest.mark.parametrize("provider", ["internal_nginx", "no_proxy", "external_proxy"])
+def test_the_upgrade_asks_behind_an_own_proxy_for_the_word_with_the_switch(provider, shape):
+    """Walked by the release that upgrades: its own code over this release's manifest."""
+    entries = [e for e in change_manifest.load_manifest(
+        REPO / "changes" / "1.16.0.yaml", "core")
+        if "model-gateway-agentgateway" in e.id and e.applies_to["topology"] == [shape]]
+    assert len(entries) == 3
+    env = {"core": {"REVERSE_PROXY_PROVIDER": provider}}
+    ctx = SimpleNamespace(env=env)
+
+    def walk(answers: dict | None, assume_yes: bool = False) -> dict[str, tuple[str, dict]]:
+        done = change_manifest.walk(entries, ctx, answers, interactive=False,
+                                    assume_yes=assume_yes, ask=lambda _e: None,
+                                    say=lambda _t: None)
+        return {d.entry.id: (d.answer, d.entry.sets.get("env", {})) for d in done}
+
+    (only,) = walk(None)
+    assert walk(None)[only][0] == walk(None, assume_yes=True)[only][0] == "no"
+    every = {e.key: "yes" for e in entries}
+    ((asked, (answer, sets)),) = walk(every).items()
+    assert (asked, answer) == (only, "yes")
+    assert sets["PAPAIA_MODEL_GATEWAY"] == "agentgateway"
+    assert (sets.get(CONFIRMED) == "true") == (provider == "external_proxy")
+    # The yes of another provider's entry says nothing here.
+    others = {e.key: "yes" for e in entries if e.id != only}
+    assert walk(others)[only][0] == "no"

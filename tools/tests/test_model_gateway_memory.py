@@ -19,7 +19,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-HOOKS = Path(__file__).resolve().parents[2] / "src" / "ai" / "litellm" / "papaia_hooks.py"
+from lib import model_gateway
+
+HOOKS =Path(__file__).resolve().parents[2] / "src" / "ai" / "litellm" / "papaia_hooks.py"
 
 
 def token_of(client: str) -> str:
@@ -145,8 +147,10 @@ def test_the_key_file_is_the_switch(memory, tmp_path):
 
 
 def test_the_hook_runs_before_the_ones_that_refuse():
-    lines = (HOOKS.parent / "config.yaml").read_text(encoding="utf-8")
-    order = [lines.index(f'"papaia_hooks.{n}"') for n in (
+    config = yaml.safe_load((HOOKS.parent / "config.yaml").read_text(encoding="utf-8"))
+    model_gateway.register_memory_hook(config["litellm_settings"])
+    callbacks = config["litellm_settings"]["callbacks"]
+    order = [callbacks.index(f"papaia_hooks.{n}") for n in (
         "papaia_person_memory", "papaia_platform_halt", "papaia_class_guard")]
     assert order == sorted(order)
 

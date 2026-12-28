@@ -832,3 +832,27 @@ def test_the_workplace_dictates_and_has_an_answer_read_aloud(gateway):
     for text in (recorded, typed, "HEARD-" + MARKER, "SPOKEN-" + MARKER):
         assert text not in logs.stdout + logs.stderr, text
         assert text not in dump, text
+
+
+def test_only_administrators_make_personal_keys(gateway):
+    """key_generation_settings of the shipped configuration: a person without the
+    administrator role makes no key, administrators and the master key do."""
+    admin = model_gateway.connect(gateway["config_dir"])
+    model_gateway.wait_ready(admin, timeout=240)
+    master = gateway["master"]
+    made = {}
+    for role in ("internal_user", "proxy_admin"):
+        status, body = _as_module(master, "POST", "/user/new",
+                                  {"user_id": f"someone-{role}", "user_role": role})
+        assert status == 200, body
+        made[role] = json.loads(body)["key"]
+
+    status, body = _as_module(made["internal_user"], "POST", "/key/generate", {})
+
+    assert status != 200 and "restricted by admin" in body, (status, body)
+    for key in (made["proxy_admin"], master):
+        status, body = _as_module(key, "POST", "/key/generate", {})
+        assert status == 200, body
+    # The key the person holds keeps working.
+    status, body = _as_module(made["internal_user"], "GET", "/key/info")
+    assert status == 200, body
