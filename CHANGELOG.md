@@ -70,10 +70,9 @@ based on merged pull requests; this file mirrors the published releases.
   calls `litellm.<domain>` with the master key moves to `agentgateway.<domain>/v1` with a key
   of `keys.yaml` before LiteLLM is switched off. With a reverse proxy of your own, remove its
   forwards to port 4000 of the gateway before the switch and confirm it with
-  `--gateway-forwards-removed` or the upgrade's own question: a forward without the headers
-  of a proxy is taken as a caller inside. agentgateway takes six blocks of
-  `PAPAIA_SUBNET_POOL` more than LiteLLM, so a new installation does not fit a pool of 16
-  blocks.
+  `--gateway-forwards-removed` or the upgrade's own question: calls through such a forward
+  can be taken as calls from inside. agentgateway takes six blocks of `PAPAIA_SUBNET_POOL`
+  more than LiteLLM, so a new installation does not fit a pool of 16 blocks.
 - **LiteLLM's Admin UI takes administrators only.** A person without the role
   `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
   personal keys. Keys made before keep working; a script that made keys with a person's own

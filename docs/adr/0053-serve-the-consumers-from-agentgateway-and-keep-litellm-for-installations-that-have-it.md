@@ -41,10 +41,9 @@ and, outside the core, add-ons of the current releases.
    while agentgateway serves. The reverse proxy and direct port access reach it as they are.
    A key that is not judged by class is refused there: the gateway marks each request as from
    inside or outside, replacing what a client sends, and `model-guard` takes such a key only
-   from inside. On the inner listener a request with the headers of a reverse proxy, or one
-   that asks by another name than an inner one, counts as outside, because a forward to
-   `litellm:4000` of an earlier installation reaches it. A forward that adds none of them and
-   passes an inner name on cannot be told apart: with an own reverse proxy, the switch takes
+   from inside. On the inner listener the headers of a reverse proxy, and any other name
+   than an inner one, mark a request as from outside, because a forward to `litellm:4000` of an
+   earlier installation reaches it. That does not tell every forward apart: with an own reverse proxy, the switch takes
    the operator's word that none is left, and `doctor` warns until it is given.
 6. LiteLLM stays an optional module: it can be switched off, and its database purged. Its
    Admin UI takes administrators only, and only they make personal keys.

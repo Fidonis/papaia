@@ -72,9 +72,9 @@ def apply(config_dir: Path, document: dict, variables: dict[str, str]) -> None:
 def inner_entry() -> str:
     """What the listener inside marks a request with, as an expression of the gateway. A
     reverse proxy can reach that listener too, by the name `litellm` a forward of an earlier
-    installation still names: a request with one of its headers, or one that asks by another
-    name than an inner one, counts as public. A proxy that passes the name of its upstream
-    on and adds no header is not told apart."""
+    installation still names: the headers of a proxy, and another name than an inner one,
+    mark a request as public. That does not tell every forward apart, so the forwards have
+    to go (docs/model-gateway.md, "The public address")."""
     hosts = "|".join(INSIDE_HOSTS)
     return (f'request.host.matches("^({hosts})(:4000)?$") && '
             f'!{json.dumps(list(PROXY_HEADERS))}.exists(h, h in request.headers) '
