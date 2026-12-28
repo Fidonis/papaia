@@ -16,7 +16,7 @@
     ],
     "status_json": "a263755ab6c696bd5e4f00f7eb12a08d838efc08d890b3e7279d2c88e2046991",
     "tree": {
-      ".env": "6d564be21a1abe410eccb5db605163567973e6213deb6f7048b308f1d7e72ef0",
+      ".env": "09aab6a3352cc8693c202f00599be0b12c47d072746e10b127d3dbc35fb99d08",
       "ai/agentgateway/config/config.yaml": "b9a088be87aae52312fa69041479556a1d579cc825d3a62c318b44005aa65da3",
       "ai/agentgateway/metrics/key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-embed-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
@@ -130,7 +130,7 @@
     ],
     "status_json": "0c7452b241a5d6aa7b0608e8765e7ab5db14d646d30ee200e5e179aa6c1612f4",
     "tree": {
-      ".env": "6617533eaa1a03f42cc2719c636f0beae13b162de4b25eaffd61341583d45f42",
+      ".env": "237cfe8b62cce955fded8cee504812dbbad9a9c0c2804f26361a62478a857ba5",
       "ai/agentgateway/config/config.yaml": "b9a088be87aae52312fa69041479556a1d579cc825d3a62c318b44005aa65da3",
       "ai/agentgateway/metrics/key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-embed-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
@@ -237,13 +237,13 @@
     "defaults": "APP_HOST_STICKY=https://papaia.example.org\nAUTH_HOST_STICKY=\nAUTH_HOST_DERIVED=https://auth.papaia.example.org\nKEYCLOAK_EXT_PORT=8110\nLIBRECHAT_HOST_STICKY=https://papaia.example.org:8000\nLIBRECHAT_EXT_PORT=8000\nLOCALAI_HOST_STICKY=https://papaia.example.org:8080\nLOCALAI_EXT_PORT=8080\nLOCALAI_VARIANT_STICKY=cpu\nLOCALAI_RUNTIME_STICKY=container\nLITELLM_HOST_STICKY=https://papaia.example.org:8200\nLITELLM_EXT_PORT=8200\nMANAGER_HOST_STICKY=https://papaia.example.org:8120\nMANAGER_EXT_PORT=8120\nQDRANT_HOST_STICKY=https://papaia.example.org:6333\nQDRANT_EXT_PORT=6333\nLOCAL_AI_STICKY=false\nMANAGER_STICKY=false\nRAG_STICKY=false\nVOICE_STICKY=false\nKNOWLEDGE_MAP_STICKY=false\nMEMORY_STICKY=false\nME_STICKY=true\nCONNECT_STICKY=false\nVOICE_VARIANT_STICKY=\nSMTP_STICKY=false\nSMTP_HOST_STICKY=\nSMTP_PORT_STICKY=\nSMTP_SECURITY_STICKY=\nSMTP_USER_STICKY=\nSMTP_FROM_STICKY=\nSMTP_FROM_NAME_STICKY=\nSMTP_PASSWORD_STORED=false\nAUTH_PROVIDER_STICKY=external_oidc\nREVERSE_PROXY_PROVIDER_STICKY=external_proxy\nNPM_ADMIN_HOST_STICKY=https://papaia.example.org:8100\nNPM_ADMIN_HOST_DERIVED=https://papaia.example.org:8100\nEXTERNAL_REVERSE_PROXY_STICKY=true\nLITELLM_STICKY=false\nLIBRECHAT_STICKY=true\nWEB_SEARCH_STICKY=false\nRERANKER_MODEL_STICKY=YOUR_RERANKER_MODEL_NAME\nBACKUP_DIR_STICKY=<WORKSPACE>/backup\nCOMPOSE_PROFILES_STICKY=oauth2-proxy,librechat,agentgateway,egress,audit,me,work\nPLATFORM_VERSION=1.15.0\nCONFIG_SEEDED=true\n",
     "deployment_yaml": "customer: papaia\nplatform_version: 1.15.0\nhosting: self-hosted\ncore:\n  profiles:\n  - oauth2-proxy\n  - librechat\n  - agentgateway\n  - egress\n  - audit\n  - me\n  - work\n  inference: local-first\n  addon_api: 32\naddons: []\n",
     "deployment_yaml_after_upgrade": "customer: papaia\nplatform_version: 1.15.0\nhosting: self-hosted\ncore:\n  profiles:\n  - oauth2-proxy\n  - librechat\n  - agentgateway\n  - egress\n  - audit\n  - me\n  - work\n  inference: local-first\n  addon_api: 32\naddons: []\n",
-    "doctor_json": "9ea6caec2302513a035c4775717f4eab0c452b56b09360dd7b43e238f20df308",
+    "doctor_json": "b4c97b0bf0b2dfe428cdf96ee0b8c03dccccea29b1c499fea98f77d67389660c",
     "repeated_setup_changes": [
       "deployed.lock"
     ],
     "status_json": "d1c7cc1bbfd294717f661ef081819712145210eb9da99d55414bbd14b238b966",
     "tree": {
-      ".env": "2f574b10d3968719a4b5d4696465be9879f6f189f51b42b962b58bac5f73dea4",
+      ".env": "72b594a638a6c558bd92782f5c91a6e256eab4d61cc6c8e53732d0d260a864cb",
       "ai/agentgateway/config/config.yaml": "b9a088be87aae52312fa69041479556a1d579cc825d3a62c318b44005aa65da3",
       "ai/agentgateway/metrics/key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
       "ai/agentgateway/secrets/chat-embed-key": "01e53c9fc4c9051968e542b8a60bfa8ebe5ad0e36dabf1fc80970e5ba2f21ccd",
@@ -358,7 +358,7 @@
     ],
     "status_json": "9d81d0810e449abe21b77eb8e2f095b09490710360e916644c9d89c6a56eae24",
     "tree": {
-      ".env": "0254e771e63bd36f36ec56aa47527c4e5cc7149e7ac27ac1f717ffe660925598",
+      ".env": "daebbe1d462b5434e96a6f47709756dbd0187d6d01ad808bcf1cf74607ceb747",
       "ai/jinaai/.env": "b59d8f0a0fcbe909555c5ff0a0fcaf2261695d0c0478fa16504e4e50c4896c81",
       "ai/knowledge-map/.env": "b0a9a9500c674a6d2b1da6f580de9ba5f6f272c1aa9b3fa6cbbc84398eb82f8e",
       "ai/librechat/.env": "9984fb464e9d715faab16c8eb563fac88562e5fabcd63d2a5b0572aed1acde3e",

@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from install_helpers import Installation, run_cli
+from install_helpers import REPO, Installation, run_cli
 from test_agentgateway import _config, _override, _profiles, _set, installation  # noqa: F401
 from test_agentgateway_access import KEY_SET
 
@@ -18,6 +18,7 @@ from lib import (
     addon_master_key,
     agentgateway,
     agentgateway_access,
+    change_manifest,
     cli,
     common,
     deployment,
@@ -91,9 +92,14 @@ def _on(config: Path) -> set[str]:
     return set(_root(config)["COMPOSE_PROFILES"].split(","))
 
 
+# The bundled proxy, which a switch needs no word about; a test names another one after it.
+BUNDLED = "--reverse-proxy-provider=internal_nginx"
+OWN_PROXY = "--reverse-proxy-provider=external_proxy"
+
+
 def _new(tmp_path: Path, *flags: str) -> Installation:
-    inst = Installation(tmp_path, [*FLAGS, *flags])
-    inst.setup(*FLAGS, *flags)
+    inst = Installation(tmp_path, [*FLAGS, BUNDLED, *flags])
+    inst.setup(*FLAGS, BUNDLED, *flags)
     return inst
 
 
@@ -553,3 +559,91 @@ def test_a_switch_whose_render_fails_is_taken_back(on_litellm, capsys):
     assert code != 0 and named in said and "NOT SWITCHED" in said, said
     _stayed(inst)
     run_cli(inst.repo, inst.config, "render")
+
+
+# ── an own reverse proxy in front ────────────────────────────────────────────
+
+FLAG = gateway_address.FORWARDS_FLAG
+CONFIRMED = gateway_address.FORWARDS_KEY
+
+
+def _findings(inst: Installation) -> str:
+    ctx = SimpleNamespace(files_dir=inst.config, repo_root=inst.repo)
+    return " ".join(doctor._gateway_findings(ctx))
+
+
+def test_a_switch_behind_an_own_proxy_needs_the_word_about_its_forwards(on_litellm, capsys):
+    inst = on_litellm
+    inst.setup(OWN_PROXY)
+    run_cli(inst.repo, inst.config, "render")
+    before = _files(inst.config)
+    capsys.readouterr()
+
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"])
+
+    said = capsys.readouterr().err
+    assert code != 0 and FLAG in said and "upstream litellm" in said, said
+    assert _files(inst.config) == before
+
+    inst.setup("--model-gateway=agentgateway", FLAG)
+    assert _root(inst.config)[CONFIRMED] == "true"
+    assert "forwards" not in _findings(inst)
+    # A later setup keeps it; the way back drops it, and the next switch asks again.
+    inst.setup()
+    assert _root(inst.config)[CONFIRMED] == "true"
+    inst.setup("--model-gateway=litellm")
+    assert not _root(inst.config)[CONFIRMED]
+    assert cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", "--model-gateway=agentgateway"]) != 0
+
+
+def test_doctor_names_an_own_proxy_until_the_word_is_given(tmp_path):
+    inst = _new(tmp_path, OWN_PROXY)
+
+    assert "forwards" in _findings(inst) and FLAG in _findings(inst)
+
+    inst.setup(FLAG)
+    assert "forwards" not in _findings(inst)
+    # Behind the bundled proxy there is nothing to confirm, and nothing is kept.
+    inst.setup(BUNDLED)
+    assert not _root(inst.config)[CONFIRMED]
+    assert "forwards" not in _findings(inst)
+
+
+def test_an_upgrade_behind_an_own_proxy_stays_without_the_word(on_litellm, capsys):
+    inst = on_litellm
+    inst.setup(OWN_PROXY)
+    _answered_yes(inst)
+    capsys.readouterr()
+
+    inst.setup()
+
+    assert FLAG in capsys.readouterr().err
+    _stayed(inst)
+
+
+@pytest.mark.parametrize("provider", ["internal_nginx", "no_proxy", "external_proxy"])
+def test_the_upgrade_asks_behind_an_own_proxy_for_the_word_with_the_switch(provider):
+    """Walked by the release that upgrades: its own code over this release's manifest."""
+    entries = [e for e in change_manifest.load_manifest(
+        REPO / "changes" / "1.16.0.yaml", "core") if "model-gateway-agentgateway" in e.id]
+    env = {"core": {"REVERSE_PROXY_PROVIDER": provider}}
+    ctx = SimpleNamespace(env=env)
+
+    def walk(answers: dict | None, assume_yes: bool = False) -> dict[str, tuple[str, dict]]:
+        done = change_manifest.walk(entries, ctx, answers, interactive=False,
+                                    assume_yes=assume_yes, ask=lambda _e: None,
+                                    say=lambda _t: None)
+        return {d.entry.id: (d.answer, d.entry.sets.get("env", {})) for d in done}
+
+    (only,) = walk(None)
+    assert walk(None)[only][0] == walk(None, assume_yes=True)[only][0] == "no"
+    every = {e.key: "yes" for e in entries}
+    ((asked, (answer, sets)),) = walk(every).items()
+    assert (asked, answer) == (only, "yes")
+    assert sets["PAPAIA_MODEL_GATEWAY"] == "agentgateway"
+    assert (sets.get(CONFIRMED) == "true") == (provider == "external_proxy")
+    # The yes of another provider's entry says nothing here.
+    others = {e.key: "yes" for e in entries if e.id != only}
+    assert walk(others)[only][0] == "no"

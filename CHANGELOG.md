@@ -56,15 +56,17 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
-- **This installation keeps LiteLLM unless the switch is chosen.** A script that runs a
-  first `setup` and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read
-  what agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's
-  database moves, and there are no budgets and no image generation. A tool or workflow that
+- **This installation keeps LiteLLM unless the switch is chosen.** A script that runs a first
+  `setup` and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read what
+  agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's database
+  moves, there are no budgets and no image generation, and Ollama's own API is not served. An
+  upgrade whose switch cannot be made keeps LiteLLM and says why. A tool or workflow that
   calls `litellm.<domain>` with the master key moves to `agentgateway.<domain>/v1` with a key
-  of `keys.yaml` before LiteLLM is switched off, and a forward of an external proxy to
-  `litellm:4000` is removed then. agentgateway takes six
-  blocks of `PAPAIA_SUBNET_POOL` more than LiteLLM, so a new installation does not fit a pool
-  of 16 blocks.
+  of `keys.yaml` before LiteLLM is switched off. With a reverse proxy of your own, remove its
+  forwards to the gateway before the switch and confirm it with `--gateway-forwards-removed`
+  or the upgrade's own question: a forward without the headers of a proxy is taken as a
+  caller inside. agentgateway takes six blocks of `PAPAIA_SUBNET_POOL` more than LiteLLM, so
+  a new installation does not fit a pool of 16 blocks.
 - **LiteLLM's Admin UI takes administrators only.** A person without the role
   `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
   personal keys. Keys made before keep working; a script that made keys with a person's own

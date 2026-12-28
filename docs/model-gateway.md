@@ -79,12 +79,27 @@ no model call.
 
 **Before LiteLLM is switched off.** A tool that calls `https://litellm.<domain>/v1` moves to
 this address, with a key of its own. The bundled proxy then drops its `litellm` host at the
-next `start`; a forward of an external proxy to `litellm:4000` is yours to remove, because
-that name then reaches agentgateway. agentgateway takes such a call as one from outside when
-it carries a header a proxy adds (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`,
-`X-Real-IP`, `Forwarded`) or asks by another name than an inner one. A proxy that adds none
-of them and passes `litellm:4000` as the name is not told apart from a caller inside, so the
-forward has to go.
+next `start`.
+
+**With a reverse proxy of your own** (`external_proxy`): remove every forward to
+`litellm:4000`, `model-gateway:4000` or `agentgateway:4000` before the switch. Those names
+reach the listener of agentgateway for callers inside the installation. A request counts as
+one from outside there when it carries `X-Forwarded-For`, `X-Forwarded-Host`,
+`X-Forwarded-Proto`, `X-Real-IP` or `Forwarded`, or asks by another name than `model-gateway`,
+`litellm` or `agentgateway`. These hand-written forwards do neither, so their calls count as
+calls from inside, where LiteLLM's master key opens embeddings and reranking:
+
+- a plain `proxy_pass http://litellm:4000;` (or to `model-gateway:4000`, `agentgateway:4000`);
+- an `upstream litellm { ... }` block, or one named after the other two;
+- a proxy that adds only `Via`, `X-Forwarded-Port`, `X-Forwarded-Scheme` or
+  `X-Forwarded-Server`;
+- a proxy that only sets `proxy_set_header Host $host;`, when the client sends
+  `Host: litellm`.
+
+`setup --model-gateway=agentgateway` asks for the confirmation that none is left
+(`--gateway-forwards-removed`), `upgrade` offers the switch as a yes that says the same, and
+`papaia-ctl doctor` warns until it is given. The confirmation is dropped when the
+installation goes back to LiteLLM or leaves `external_proxy`.
 
 ### A provider outside the installation
 

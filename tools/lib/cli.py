@@ -422,8 +422,8 @@ def _chosen_at_upgrade(args: argparse.Namespace, stored: dict[str, str]) -> bool
             and not stored.get(gateway_address.ALIAS_KEY))
 
 
-def _gateway_obstacles(config_dir: Path, repo_root: Path,
-                       wanted: dict[str, str]) -> tuple[list[str], list[str]]:
+def _gateway_obstacles(config_dir: Path, repo_root: Path, wanted: dict[str, str],
+                       *, moving: bool) -> tuple[list[str], list[str]]:
     """(why agentgateway cannot serve the installation `wanted` describes, the model routes
     it leaves out). Read only."""
     from . import agentgateway
@@ -448,6 +448,12 @@ def _gateway_obstacles(config_dir: Path, repo_root: Path,
             subnet_pool.plan(config_dir, repo_root, *found, wanted, extra=exits)
     except subnet_pool.SubnetPoolError as exc:
         problems.append(str(exc))
+    if moving and gateway_address.forwards_unconfirmed(wanted):
+        problems.append(
+            "your own reverse proxy may still forward to the gateway inside the installation, "
+            "where such a call is taken as one from inside. Remove every such forward "
+            f"({gateway_address.FORWARDS}; docs/model-gateway.md) and confirm it with "
+            f"{gateway_address.FORWARDS_FLAG}")
     return problems, left_out
 
 
@@ -579,6 +585,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         litellm_host=args.litellm_host,
         model_gateway=args.model_gateway or None,
         enable_litellm=common.tristate(args.enable_litellm),
+        gateway_forwards_removed=args.gateway_forwards_removed,
         distributed=(requested_topology.distributed if requested_topology is not None
                      else topology.is_distributed(config_dir)),
         localai_host=args.localai_host,
@@ -730,7 +737,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         stored_before)
     stayed: list[str] = []
     if moving or (on_agentgateway and fresh_init):
-        problems, left_out = _gateway_obstacles(config_dir, repo_root, tree.get("", {}))
+        problems, left_out = _gateway_obstacles(config_dir, repo_root, tree.get("", {}),
+                                                moving=moving)
         for warning in left_out:
             print(f"WARNING: agentgateway: {warning}", file=sys.stderr)
         if problems and from_upgrade:
@@ -5357,6 +5365,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="the gateway that serves the modules (default: agentgateway on a new "
              "installation, else as it is)")
     p_setup.add_argument("--enable-litellm", choices=["true", "false"], default=None)
+    p_setup.add_argument(
+        gateway_address.FORWARDS_FLAG, action="store_true",
+        help="with an own reverse proxy: no forward of it to the gateway inside the "
+             "installation is left (docs/model-gateway.md)")
     p_setup.add_argument("--localai-host")
     p_setup.add_argument("--manager-host")
     p_setup.add_argument("--qdrant-host")

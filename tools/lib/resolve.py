@@ -44,6 +44,8 @@ class SetupArgs:
     model_gateway: str | None = None
     # LiteLLM (profile litellm); None = sticky, off on a first setup with agentgateway
     enable_litellm: bool | None = None
+    # The operator's word about the forwards of an own reverse proxy (gateway_address)
+    gateway_forwards_removed: bool = False
     # A distributed installation, which keeps LiteLLM
     distributed: bool = False
     manager_host: str | None = None  # public papaia-manager URL (MANAGER_PUBLIC_URL)
@@ -1619,6 +1621,13 @@ def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if gateway:
         root[gateway_address.SETTING] = gateway
     root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    if args.gateway_forwards_removed:
+        root[gateway_address.FORWARDS_KEY] = "true"
+    # It holds for agentgateway behind an own proxy only: after anything else, asked again.
+    if root.get(gateway_address.FORWARDS_KEY) and (
+            gateway != agentgateway
+            or root.get("REVERSE_PROXY_PROVIDER") != "external_proxy"):
+        root[gateway_address.FORWARDS_KEY] = ""
     return tree
 
 
@@ -1634,6 +1643,8 @@ def keep_litellm(tree: EnvTree, *, drop_agentgateway: bool) -> EnvTree:
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     root[gateway_address.SETTING] = gateway_address.LITELLM
     root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    if root.get(gateway_address.FORWARDS_KEY):
+        root[gateway_address.FORWARDS_KEY] = ""
     return {**tree, "": root}
 
 
