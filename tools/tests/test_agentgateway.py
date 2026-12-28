@@ -21,6 +21,7 @@ from lib import (
     cli,
     common,
     compat,
+    doctor,
     memory_profile,
     model_gateway,
     model_usage,
@@ -139,6 +140,67 @@ def test_the_request_log_holds_metadata_and_no_log_line_quotes_a_request(install
                    "agentgateway")
     assert config["config"]["standardAttributes"] == {"user": "extauthz.person"}
     assert "x-papaia-person" in config["llm"]["policies"]["transformations"]["request"]["remove"]
+
+
+def _rewrite(inst: Installation, change) -> None:
+    path = inst.config / agentgateway.CONFIG_FILE
+    document = yaml.safe_load(path.read_text("utf-8"))
+    change(document)
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+
+def _content_check(inst: Installation):
+    return doctor.check_model_gateway_content_file(inst.config)
+
+
+def test_doctor_passes_the_content_settings_as_render_writes_them(installation):
+    _profiles(installation.config, drop=("litellm",))
+    result = _content_check(installation)
+    assert result.status == doctor.PASS and "agentgateway" in result.summary
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["frontendPolicies"]["accessLog"].update(database={"llm": "full"}),
+    lambda d: d["frontendPolicies"]["accessLog"]["remove"].remove("error"),
+    lambda d: d["frontendPolicies"]["accessLog"].update(add={"said": "llm.completion"}),
+    lambda d: d["frontendPolicies"].update(tracing={"host": "collector:4317"}),
+    lambda d: d["config"]["logging"].update(level="debug"),
+    lambda d: d["config"]["logging"].update(fields={"add": {"said": "llm.prompt"}}),
+    lambda d: d["config"]["standardAttributes"].update(user="llm.prompt"),
+    lambda d: d["config"].update(tracing={"otlpEndpoint": "http://collector:4317"}),
+    lambda d: d["llm"]["policies"].update(requestMirror={"backend": {"host": "other:80"}}),
+    lambda d: d.pop("llm"),
+])
+def test_doctor_fails_agentgateway_settings_that_could_keep_content(installation, change):
+    _rewrite(installation, change)
+    result = _content_check(installation)
+    assert result.status == doctor.FAIL and "content" in result.summary
+
+
+def test_doctor_fails_agentgateway_without_its_rendered_file(installation):
+    (installation.config / agentgateway.CONFIG_FILE).unlink()
+    result = _content_check(installation)
+    assert result.status == doctor.FAIL and "papaia-ctl start" in result.summary
+
+
+def test_doctor_holds_both_gateways_to_their_settings(installation):
+    """With both profiles on neither may keep content; with agentgateway off its file says
+    nothing."""
+    assert {"litellm", "agentgateway"} <= common.cluster_profiles(
+        common.parse_env_file(installation.config / ".env"))
+    assert _content_check(installation).status == doctor.PASS
+    litellm = installation.config / "ai" / "litellm" / "config.yaml"
+    document = yaml.safe_load(litellm.read_text("utf-8"))
+    document["general_settings"]["store_prompts_in_spend_logs"] = True
+    litellm.write_text(yaml.safe_dump(document), encoding="utf-8")
+    result = _content_check(installation)
+    assert result.status == doctor.FAIL and "in_spend_logs" in result.summary
+    _rewrite(installation, lambda d: d["config"]["logging"].update(level="trace"))
+    assert "config.logging" in _content_check(installation).summary
+    _profiles(installation.config, drop=("agentgateway",))
+    assert "in_spend_logs" in _content_check(installation).summary
+    _profiles(installation.config, drop=("litellm",))
+    assert _content_check(installation).status == doctor.SKIP
 
 
 def test_the_secrets_of_the_request_log_survive_a_time_without_the_profile(installation):

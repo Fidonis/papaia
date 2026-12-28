@@ -523,6 +523,11 @@ based on merged pull requests; this file mirrors the published releases.
   `addon start`, `addon upgrade`, `addon rollback` and a restore that starts add-ons now
   create a missing folder, empty, before the containers; the sync puts the key in
   ([#995](https://github.com/Fidonis/papaia/issues/995)).
+- **`doctor model_gateway_content` checks agentgateway too.** With LiteLLM off it said the
+  model gateway was not part of the installation; it now holds the rendered configuration of
+  agentgateway to what `render` writes about logs and the request log.
+- `doctor`, `upgrade` and `rollback` no longer warn that `PAPAIA_DEFAULT_MODEL` names no model
+  when only the overlay of `ai/litellm/config.yaml` defines that model.
 
 ## [1.15.0] - 2026-12-24
 
