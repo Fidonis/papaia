@@ -700,3 +700,10 @@ def test_a_start_of_another_node_hands_the_gateway_node_its_files_too(
     assert cluster.start(cluster.load(inst.config, inst.repo), node=only) == 0
 
     assert bool(asked) == handed
+
+
+@pytest.mark.parametrize("on_node", [False, True])
+def test_doctor_finds_the_distributed_gateway_set_as_rendered(split, on_node):
+    files = bundle(split, "edge") if on_node else split.config
+
+    assert agentgateway.kept_content(files) is None
