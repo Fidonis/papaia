@@ -30,6 +30,7 @@ SUITE = frozenset({"papaia-flow", "papaia-studio", "paperless", "qdrant", "papai
         ("probe", "papaia-chat-relay", "belongs to the core (papaia)"),
         ("probe", "papaia-work-me", "belongs to the core (papaia-work)"),
         ("probe", "papaia-connect", "belongs to the core (papaia-connect)"),
+        ("probe", "mcp-websearch", "belongs to the core (papaia-websearch)"),
         ("probe", "flow", "belongs to papaia-flow"),
         ("papaia-flow", "flow", None),
         # A component repository owns it, no module: only the add-ons that ship the tool
@@ -76,6 +77,8 @@ def test_the_add_ons_of_the_core_agree_with_the_register():
         name for kind, name in entries
         if kind == "audience" and name.startswith("mcp-")
         and not entries[kind, name].get("modules")
+        # A core profile serves it: no add-on may declare it (CORE_OWNERS).
+        and entries[kind, name]["owner"] not in rs.CORE_OWNERS
     }
 
     assert tool_servers == set(rs.AUDIENCE_ADDONS) | OPEN_AUDIENCES

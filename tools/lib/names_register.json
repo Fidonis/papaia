@@ -1,6 +1,6 @@
 {
   "format": "papaia.names-register-snapshot/1",
-  "source": {"package": "papaia-kit", "version": "0.5.0", "commit": "6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a"},
+  "source": {"package": "papaia-kit", "version": "0.6.0", "commit": "a4323c74623e9545e0b014f4bb838183bb75cb4e"},
   "entries": [
     {"name": "flow", "kind": "audience", "owner": "papaia-flow"},
     {"name": "papaia-flow-use", "kind": "audience", "owner": "papaia-flow"},
@@ -18,13 +18,16 @@
     {"name": "papaia-people", "kind": "audience", "owner": "papaia"},
     {"name": "papaia-chat-relay", "kind": "audience", "owner": "papaia"},
     {"name": "papaia-manager-api", "kind": "audience", "owner": "papaia-manager"},
+    {"name": "papaia-memory", "kind": "audience", "owner": "papaia-memory"},
     {"name": "mcp-paperless", "kind": "audience", "owner": "paperless-mcp-rbac"},
     {"name": "mcp-qdrant", "kind": "audience", "owner": "qdrant-mcp-rbac"},
     {"name": "mcp-qdrant-ingest", "kind": "audience", "owner": "qdrant-mcp-rbac"},
     {"name": "mcp-knowledge-map", "kind": "audience", "owner": "papaia-knowledge-map"},
+    {"name": "mcp-websearch", "kind": "audience", "owner": "papaia-websearch"},
     {"name": "mcp-mssql", "kind": "audience", "owner": "mssql-mcp-rbac"},
     {"name": "mcp-wiki", "kind": "audience", "owner": "mediawiki-mcp-rbac"},
     {"name": "mcp-espocrm", "kind": "audience", "owner": "espocrm-mcp-rbac"},
+    {"name": "mcp-espocrm-me", "kind": "audience", "owner": "espocrm-mcp-rbac", "modules": ["espocrm"]},
     {"name": "papaia-flow-use", "kind": "client", "owner": "papaia-flow"},
     {"name": "papaia-flow-me", "kind": "client", "owner": "papaia-flow"},
     {"name": "papaia-connect", "kind": "client", "owner": "papaia-connect"},
@@ -36,13 +39,16 @@
     {"name": "papaia-audit", "kind": "client", "owner": "papaia"},
     {"name": "papaia-people", "kind": "client", "owner": "papaia"},
     {"name": "papaia-manager-api", "kind": "client", "owner": "papaia-manager"},
+    {"name": "papaia-memory", "kind": "client", "owner": "papaia-memory"},
     {"name": "mcp-paperless", "kind": "client", "owner": "paperless-mcp-rbac"},
     {"name": "mcp-qdrant", "kind": "client", "owner": "qdrant-mcp-rbac"},
     {"name": "mcp-qdrant-ingest", "kind": "client", "owner": "qdrant-mcp-rbac"},
     {"name": "mcp-knowledge-map", "kind": "client", "owner": "papaia-knowledge-map"},
+    {"name": "mcp-websearch", "kind": "client", "owner": "papaia-websearch"},
     {"name": "mcp-mssql", "kind": "client", "owner": "mssql-mcp-rbac"},
     {"name": "mcp-wiki", "kind": "client", "owner": "mediawiki-mcp-rbac"},
     {"name": "mcp-espocrm", "kind": "client", "owner": "espocrm-mcp-rbac"},
+    {"name": "mcp-espocrm-me", "kind": "client", "owner": "espocrm-mcp-rbac"},
     {"name": "papaia-studio-gateway", "kind": "client", "owner": "papaia-studio", "token_exchange": true},
     {"name": "papaia-studio-builder-mcp", "kind": "client", "owner": "papaia-studio"},
     {"name": "papaia-data", "kind": "client", "owner": "papaia-data", "token_exchange": true},
@@ -81,6 +87,8 @@
     {"name": "connect-admin", "kind": "role", "owner": "papaia-connect"},
     {"name": "work-user", "kind": "role", "owner": "papaia-work"},
     {"name": "work-admin", "kind": "role", "owner": "papaia-work"},
+    {"name": "memory-editor", "kind": "role", "owner": "papaia-memory"},
+    {"name": "rag-user", "kind": "role", "owner": "papaia-rag"},
     {"name": "user", "kind": "role", "owner": "papaia"},
     {"name": "papaia-admin", "kind": "role", "owner": "papaia"},
     {"name": "papaia-auditor", "kind": "role", "owner": "papaia"},
@@ -96,6 +104,7 @@
     {"name": "svc-flow-d1", "kind": "service-account", "owner": "papaia-flow"},
     {"name": "svc-assist-notify", "kind": "service-account", "owner": "papaia-assist"},
     {"name": "svc-flow-notify", "kind": "service-account", "owner": "papaia-flow"},
+    {"name": "svc-flow-knowledge", "kind": "service-account", "owner": "papaia-flow"},
     {"name": "svc-studio-notify", "kind": "service-account", "owner": "papaia-studio"},
     {"name": "svc-papaia-lifecycle", "kind": "service-account", "owner": "papaia"},
     {"name": "svc-papaia-people", "kind": "service-account", "owner": "papaia"},
@@ -125,13 +134,16 @@
     {"name": "aud-papaia-people", "kind": "scope", "owner": "papaia"},
     {"name": "aud-papaia-chat-relay", "kind": "scope", "owner": "papaia"},
     {"name": "aud-papaia-manager-api", "kind": "scope", "owner": "papaia-manager"},
+    {"name": "aud-papaia-memory", "kind": "scope", "owner": "papaia-memory"},
     {"name": "aud-mcp-paperless", "kind": "scope", "owner": "paperless-mcp-rbac"},
     {"name": "aud-mcp-qdrant", "kind": "scope", "owner": "qdrant-mcp-rbac"},
     {"name": "aud-mcp-qdrant-ingest", "kind": "scope", "owner": "qdrant-mcp-rbac"},
     {"name": "aud-mcp-knowledge-map", "kind": "scope", "owner": "papaia-knowledge-map"},
+    {"name": "aud-mcp-websearch", "kind": "scope", "owner": "papaia-websearch"},
     {"name": "aud-mcp-mssql", "kind": "scope", "owner": "mssql-mcp-rbac"},
     {"name": "aud-mcp-wiki", "kind": "scope", "owner": "mediawiki-mcp-rbac"},
-    {"name": "aud-mcp-espocrm", "kind": "scope", "owner": "espocrm-mcp-rbac"}
+    {"name": "aud-mcp-espocrm", "kind": "scope", "owner": "espocrm-mcp-rbac"},
+    {"name": "aud-mcp-espocrm-me", "kind": "scope", "owner": "espocrm-mcp-rbac", "modules": ["espocrm"]}
   ],
   "builtin": [
     {"name": "acr", "kind": "scope"},
@@ -171,7 +183,7 @@
     {"name": "connections-admin", "successor": "connect-admin"}
   ],
   "exchange_scopes": {
-    "kit": "0.5.0",
+    "kit": "0.6.0",
     "prefix": "aud-",
     "scopes": [
       {"audience": "flow", "scope": "aud-flow"},
@@ -190,13 +202,16 @@
       {"audience": "papaia-people", "scope": "aud-papaia-people"},
       {"audience": "papaia-chat-relay", "scope": "aud-papaia-chat-relay"},
       {"audience": "papaia-manager-api", "scope": "aud-papaia-manager-api"},
+      {"audience": "papaia-memory", "scope": "aud-papaia-memory"},
       {"audience": "mcp-paperless", "scope": "aud-mcp-paperless"},
       {"audience": "mcp-qdrant", "scope": "aud-mcp-qdrant"},
       {"audience": "mcp-qdrant-ingest", "scope": "aud-mcp-qdrant-ingest"},
       {"audience": "mcp-knowledge-map", "scope": "aud-mcp-knowledge-map"},
+      {"audience": "mcp-websearch", "scope": "aud-mcp-websearch"},
       {"audience": "mcp-mssql", "scope": "aud-mcp-mssql"},
       {"audience": "mcp-wiki", "scope": "aud-mcp-wiki"},
-      {"audience": "mcp-espocrm", "scope": "aud-mcp-espocrm"}
+      {"audience": "mcp-espocrm", "scope": "aud-mcp-espocrm"},
+      {"audience": "mcp-espocrm-me", "scope": "aud-mcp-espocrm-me"}
     ]
   }
 }

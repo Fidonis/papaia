@@ -84,6 +84,7 @@ import json
 import math
 import os
 import re
+import secrets
 import signal
 import smtplib
 import ssl
@@ -2836,6 +2837,19 @@ GATE_HOLD_FILE = "startgate-hold.json"
 GATE_HOLD_FORMAT = "papaia.startgate-hold/1"
 GATE_HOLD_REASONS = ("erasure_verify",)
 MAX_HOLD_FINDINGS = 1_000_000
+# Jobs of papaia-replay two administrators took over because they cannot run in this
+# installation (`papaia-ctl startgate open --unreplayed`, docs/lifecycle.md). A file of its
+# own as well: the request of the moment, its outcome and one record per time the gate was
+# opened that way, kept until an administrator settles it.
+GATE_UNREPLAYED_FILE = "startgate-unreplayed.json"
+GATE_UNREPLAYED_FORMAT = "papaia.startgate-unreplayed/1"
+MAX_UNREPLAYED_BYTES = 4 * 1024 * 1024
+MAX_UNREPLAYED_SETTLED = 20
+# A request the service has not taken up within this time is not taken at all: what the
+# persons showed with their sign-in is that old by then.
+MAX_UNREPLAYED_WAIT_SECONDS = 300
+_JOB_CODE_RE = re.compile(r"\A[0-9a-f]{16}\Z")
+_START_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 GATE_LEASE_SECONDS = 90
 GATE_RENEW_SECONDS = 30
 GATE_CHECK_SECONDS = 60
@@ -2925,6 +2939,12 @@ GATE_MAIL_TEXT = {
         "geändert wurde.",
         "Prüfen Sie die Übersteuerung mit der zweiten Person und bestätigen Sie die "
         "Prüfung mit papaia-ctl startgate acknowledge (siehe Handbuch §S-10).",
+    ),
+    "CORE-STARTGATE-UNREPLAYED": (
+        "Die Plattform ist geöffnet, ohne dass {count} Aufträge in Chat oder Modell-Gateway "
+        "nachgespielt wurden (bestätigt von {first} und {second} um {at}).",
+        "Prüfen Sie von Hand und schließen Sie mit papaia-ctl startgate acknowledge "
+        "--unreplayed ab (siehe Handbuch §S-10).",
     ),
 }
 
@@ -3453,6 +3473,10 @@ class StartGate:
         self.replay, self.modules, self.mailer, self.clock = replay, modules, mailer, clock
         self._next_check = 0.0
         self._next_renew = 0.0
+        # Set for the one comparison that runs for a confirmed request: never saved, so a
+        # restart or a later comparison takes nothing over.
+        self._accepted: dict | None = None
+        self._unreadable_logged = False
 
     # lease ------------------------------------------------------------
     def _lease(self, st: dict | None, *, closed_code: str | None = None) -> None:
@@ -3488,8 +3512,10 @@ class StartGate:
         self._next_renew = self.clock() + GATE_RENEW_SECONDS
 
     def begin(self) -> None:
-        """At every start, before anything else: `closed`."""
+        """At every start, before anything else: `closed`. A request about jobs that cannot
+        run that was recorded before this start is not taken."""
         self._lease(None)
+        self._begin_unreplayed()
         try:
             with self.store.locked():
                 st = self.store.load()
@@ -3508,6 +3534,7 @@ class StartGate:
 
     def step(self) -> None:
         self._take_request()
+        self._take_unreplayed()
         now = self.clock()
         if now >= self._next_check:
             self.check()
@@ -3518,7 +3545,8 @@ class StartGate:
         with self.store.locked():
             st = self.store.load()
         return gate_report(
-            st, read_gate(self.state_dir), int(self.clock()), read_hold(self.store.key_dir)
+            st, read_gate(self.state_dir), int(self.clock()), read_hold(self.store.key_dir),
+            unreplayed_view(self.store.key_dir),
         )
 
     # audit and mail -----------------------------------------------------
@@ -3544,7 +3572,14 @@ class StartGate:
 
     # comparison -------------------------------------------------------
     def check(self) -> None:
-        self._next_check = self.clock() + GATE_CHECK_SECONDS
+        """One comparison. The next one is due GATE_CHECK_SECONDS after this one ends, so
+        that a long one leaves what it found in view for that time."""
+        try:
+            self._check_once()
+        finally:
+            self._next_check = self.clock() + GATE_CHECK_SECONDS
+
+    def _check_once(self) -> None:
         now = int(self.clock())
         try:
             with self.store.locked():
@@ -3804,13 +3839,17 @@ class StartGate:
             _log(f"start gate: replay in Keycloak failed ({exc!r}); tried again in 60 s")
             return ["identity"]
         failed: set[str] = set()
+        left: list[dict] = []  # failed, and confirmed as not able to run here
         for job in list(st["chat_jobs"]):
             try:
                 if self.replay is None:
                     raise LifecycleError("papaia-replay is not configured")
                 counts = self.replay.run(job["kind"], cid, sub=job["sub"], key_id=job["key_id"])
             except RETRYABLE as exc:
-                failed.add(job["service"])
+                if self._accepted is not None and job in self._accepted["jobs"]:
+                    left.append(job)
+                else:
+                    failed.add(job["service"])
                 self._audit(
                     "startgate_replay", "delete", "operation", cid,
                     {"type": "replay_job", "id": job["kind"]}, "error", "replay_failed",
@@ -3824,7 +3863,54 @@ class StartGate:
             )  # fmt: skip
             st["chat_jobs"].remove(job)
             self.store.merge_save(st)
+        # Only when nothing else failed: the gate opens for all of them or for none.
+        if left and (failed or not self._take_over(st, left)):
+            failed.update(job["service"] for job in left)
         return sorted(failed)
+
+    def _take_over(self, st: dict, left: list[dict]) -> bool:
+        """Write down that `left` was not replayed and by whose decision, then drop the
+        jobs. False when that cannot be written: they stay due."""
+        request, at = self._accepted["request"], int(self.clock())
+        cid = request["correlation_id"]
+        persons = {k: request[k] for k in ("requested_by", "confirmed_by", "reason")}
+        try:
+            with self.store.locked():
+                doc = read_unreplayed(self.store.key_dir)
+                doc["records"].append(
+                    {**persons, "at": at, "correlation_id": cid, "jobs": left, "settled": None}
+                )
+                _write_unreplayed(self.store.key_dir, doc)
+        except (LifecycleError, OSError) as exc:
+            _log(f"start gate: the jobs not replayed cannot be recorded ({exc}); still closed")
+            return False
+        for job in left:
+            st["chat_jobs"].remove(job)
+        # The two persons are watched like those of any override (`_check_actors`).
+        st["override"] = {
+            **persons, "single_person": False, "correlation_id": cid, "at": at, "active": False,
+        }  # fmt: skip
+        self.store.merge_save(st)
+        for job in left:
+            self._audit(
+                "startgate_replay", "delete", "operation", cid,
+                {"type": "replay_job", "id": job["kind"]}, "denied", "not_replayed",
+                {"kind": job["kind"], "sub": job["sub"], "key_id": job["key_id"]},
+            )  # fmt: skip
+        self._audit(
+            "startgate_override", "write", "operation", cid,
+            {"type": "startgate", "id": GATE_FILE},
+            detail={**persons, "single_person": False, "not_replayed": len(left)},
+        )  # fmt: skip
+        self._mail(
+            "CORE-STARTGATE-UNREPLAYED",
+            cid,
+            count=len(left),
+            first=request["requested_by"],
+            second=request["confirmed_by"],
+            at=time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at)),
+        )
+        return True
 
     def _chat_jobs(self, st: dict, refs: dict[str, str]) -> list[dict]:
         jobs = list(st["chat_jobs"])
@@ -3981,6 +4067,127 @@ class StartGate:
         )
         self._lease(st)
 
+    def _begin_unreplayed(self) -> None:
+        """A new value for the code of the open jobs at every start, which a rolled-back
+        snapshot and a restore of Keycloak's database go through, so that no code outlives
+        one; a request recorded before the start is dropped. A file that cannot be read
+        stays as it is."""
+        try:
+            with self.store.locked():
+                doc = read_unreplayed(self.store.key_dir)
+                request = doc["request"]
+                if request is not None:
+                    doc["request"] = None
+                    doc["last"] = {
+                        "correlation_id": request["correlation_id"], "outcome": "refused",
+                    }  # fmt: skip
+                doc["start"] = secrets.token_hex(16)
+                _write_unreplayed(self.store.key_dir, doc)
+        except (LifecycleError, OSError) as exc:
+            _log(f"start gate: {exc}; nothing is taken over")
+            return
+        if request is not None:
+            _log("start gate: a request recorded before this start is dropped")
+
+    def _take_unreplayed(self) -> None:
+        """Apply a recorded request of `request_unreplayed`, once: one comparison runs with
+        the confirmed jobs, and whatever it finds, the request is gone."""
+        key_dir = self.store.key_dir
+        if not os.path.lexists(key_dir / GATE_UNREPLAYED_FILE):
+            return
+        try:
+            with self.store.locked():
+                doc = read_unreplayed(key_dir)
+                request = doc["request"]
+                if request is None:
+                    return
+                doc["request"] = None
+                doc["last"] = {"correlation_id": request["correlation_id"], "outcome": "running"}
+                _write_unreplayed(key_dir, doc)
+                st = self.store.load()
+        except LifecycleError as exc:
+            if not self._unreadable_logged:
+                _log(f"start gate: {exc}; nothing is taken over")
+                self._unreadable_logged = True
+            return
+        cid = request["correlation_id"]
+        ref = {"type": "startgate", "id": GATE_FILE}
+        if not -60 <= self.clock() - request["at"] <= MAX_UNREPLAYED_WAIT_SECONDS:
+            self._audit(
+                "startgate_override", "write", "operation", cid, ref, "denied", "expired",
+            )  # fmt: skip
+            self._outcome(cid, "refused")
+            return
+        if request["action"] == "settle":
+            self._settle(request)
+            return
+        jobs = _open_jobs(st)
+        if (
+            jobs is None
+            or doc["start"] is None
+            or job_code(jobs, doc["start"]) != request["checked"]
+            or any(job["kind"] not in request["kinds"] for job in jobs)
+        ):
+            self._audit(
+                "startgate_override", "write", "operation", cid, ref, "denied", "not_applicable",
+            )  # fmt: skip
+            self._outcome(cid, "refused")
+            return
+        self._accepted = {"request": request, "jobs": jobs}
+        try:
+            self.check()
+        finally:
+            self._accepted = None
+        with self.store.locked():
+            records = read_unreplayed(key_dir)["records"]
+            st = self.store.load()
+        # Open for the core: with the listed jobs taken over, or because every one of them
+        # ran at this comparison. A module that failed keeps its own host closed only.
+        applied = st["status"] == "open" or (
+            st["status"] == "replay_failed" and not set(st["failed"]) & set(CORE_SOURCES)
+        )
+        if not applied:
+            self._audit(
+                "startgate_override", "write", "operation", cid, ref, "denied", "still_closed",
+            )  # fmt: skip
+        elif not any(record["correlation_id"] == cid for record in records):
+            self._audit(
+                "startgate_override", "write", "operation", cid, ref, "denied", "not_needed",
+            )  # fmt: skip
+        self._outcome(cid, "applied" if applied else "still_closed")
+
+    def _outcome(self, cid: str, outcome: str) -> None:
+        with self.store.locked():
+            doc = read_unreplayed(self.store.key_dir)
+            doc["last"] = {"correlation_id": cid, "outcome": outcome}
+            _write_unreplayed(self.store.key_dir, doc)
+
+    def _settle(self, request: dict) -> None:
+        """An administrator checked by hand what was not replayed: `doctor startgate`
+        stops naming it."""
+        cid, by = request["correlation_id"], request["by"]
+        with self.store.locked():
+            doc = read_unreplayed(self.store.key_dir)
+            st = self.store.load()
+            waiting = [r for r in doc["records"] if r["settled"] is None]
+            settled = [r["correlation_id"] for r in waiting]
+            if waiting and by not in st["revoked_actors"]:
+                for record in waiting:
+                    record["settled"] = {
+                        "at": int(self.clock()), "by": by, "reason": request["reason"],
+                        "correlation_id": cid,
+                    }  # fmt: skip
+            else:
+                settled = []
+            doc["last"] = {"correlation_id": cid, "outcome": "applied" if settled else "refused"}
+            _write_unreplayed(self.store.key_dir, doc)
+        self._audit(
+            "startgate_override_settled", "write", "operation", cid,
+            {"type": "startgate", "id": GATE_FILE},
+            "allowed" if settled else "denied", None if settled else "nothing_to_settle",
+            {"by": by, "reason": request["reason"], "records": settled},
+        )  # fmt: skip
+
     def _take_acknowledge(self) -> None:
         """`papaia-ctl startgate acknowledge`: an administrator reviewed the override of
         persons locked afterwards; the alarm (`doctor startgate` fail) ends."""
@@ -4081,12 +4288,238 @@ def request_acknowledge(store: GateStore, reason: str, by: str) -> str:
     return cid
 
 
-def gate_report(st: dict, lease: dict | None, now: int, hold: dict | None = None) -> dict:
+# jobs that cannot run in this installation -------------------------------
+
+
+_UNREPLAYED_REQUEST_KEYS = {
+    "open": {"action", "reason", "requested_by", "confirmed_by", "kinds", "checked"},
+    "settle": {"action", "reason", "by"},
+}
+_UNREPLAYED_OUTCOMES = ("running", "applied", "refused", "still_closed")
+
+
+def job_code(jobs: list[dict], start: str) -> str:
+    """A short name of exactly these open jobs since this start of the service: what two
+    persons confirm, so that a job that joined after they looked is not taken over with the
+    others, and no code from before a restart or a restore is taken. The comparisons in
+    between leave it as it is."""
+    named = {"start": start, "jobs": sorted(jobs, key=canonical)}
+    return hashlib.sha256(canonical(named)).hexdigest()[:16]
+
+
+def _open_jobs(st: dict) -> list[dict] | None:
+    """The jobs of papaia-replay that hold the edge closed once everything else of the core
+    is done; None while anything else holds it closed, or a comparison is running."""
+    if (
+        st["status"] != "replay_failed"
+        or "identity" in st["failed"]
+        or not set(st["failed"]) & set(CORE_SOURCES[1:])
+        or st["pending_core"]
+        or not st["chat_built"]
+        or not st["chat_jobs"]
+    ):
+        return None
+    return list(st["chat_jobs"])
+
+
+def _matches(value: object, pattern) -> bool:
+    return isinstance(value, str) and bool(pattern.match(value))
+
+
+def _check_unreplayed_request(request: object, *, recorded: bool) -> dict:
+    """A request as `papaia-ctl` sends it; `recorded`: with its correlation id."""
+    action = request.get("action") if isinstance(request, dict) else None
+    keys = _UNREPLAYED_REQUEST_KEYS.get(action) if isinstance(action, str) else None
+    if keys is not None and recorded:
+        keys = keys | {"correlation_id", "at"}
+    if keys is None or set(request) != keys:
+        raise LifecycleError("startgate unreplayed: unknown request")
+    if not _matches(request["reason"], _OVERRIDE_REASON_RE):
+        raise LifecycleError("the reason must be 1 to 500 characters on one line")
+    persons = ("requested_by", "confirmed_by") if action == "open" else ("by",)
+    if not all(_matches(request[name], _SUB_RE) for name in persons):
+        raise LifecycleError("the persons must be account ids")
+    if recorded and not _matches(request["correlation_id"], _EVENT_ID_RE):
+        raise LifecycleError("startgate unreplayed: the correlation id is malformed")
+    if recorded and not _plain_count(request["at"]):
+        raise LifecycleError("startgate unreplayed: the time of the request is malformed")
+    if recorded and action == "open" and request["requested_by"] == request["confirmed_by"]:
+        raise LifecycleError("startgate unreplayed: one person cannot confirm alone")
+    if action == "open":
+        kinds = request["kinds"]
+        if (
+            not isinstance(kinds, list)
+            or not kinds
+            or not all(k in REPLAY_KINDS for k in kinds)
+            or len(set(kinds)) != len(kinds)
+        ):
+            raise LifecycleError("startgate unreplayed: the job kinds are malformed")
+        if not _matches(request["checked"], _JOB_CODE_RE):
+            raise LifecycleError("startgate unreplayed: the code of the jobs is malformed")
+    return request
+
+
+def _check_unreplayed_record(record: object) -> None:
+    keys = {"at", "requested_by", "confirmed_by", "reason", "correlation_id", "jobs", "settled"}
+    if (
+        not isinstance(record, dict)
+        or set(record) != keys
+        or not _plain_count(record["at"])
+        or not _matches(record["requested_by"], _SUB_RE)
+        or not _matches(record["confirmed_by"], _SUB_RE)
+        or record["requested_by"] == record["confirmed_by"]
+        or not _matches(record["reason"], _OVERRIDE_REASON_RE)
+        or not _matches(record["correlation_id"], _EVENT_ID_RE)
+        or not isinstance(record["jobs"], list)
+        or not record["jobs"]
+    ):
+        raise LifecycleError("startgate unreplayed: a record is malformed")
+    for job in record["jobs"]:
+        _check_job(job)
+    settled = record["settled"]
+    if settled is not None and not (
+        isinstance(settled, dict)
+        and set(settled) == {"at", "by", "reason", "correlation_id"}
+        and _plain_count(settled["at"])
+        and _matches(settled["by"], _SUB_RE)
+        and _matches(settled["reason"], _OVERRIDE_REASON_RE)
+        and _matches(settled["correlation_id"], _EVENT_ID_RE)
+    ):
+        raise LifecycleError("startgate unreplayed: a record is malformed")
+
+
+def _check_unreplayed(doc: object) -> dict:
+    if (
+        not isinstance(doc, dict)
+        or set(doc) != {"format", "start", "request", "last", "records"}
+        or doc["format"] != GATE_UNREPLAYED_FORMAT
+        or not isinstance(doc["records"], list)
+        or not (doc["start"] is None or _matches(doc["start"], _START_RE))
+    ):
+        raise LifecycleError("startgate unreplayed: unknown format or fields")
+    if doc["request"] is not None:
+        _check_unreplayed_request(doc["request"], recorded=True)
+    last = doc["last"]
+    if last is not None and not (
+        isinstance(last, dict)
+        and set(last) == {"correlation_id", "outcome"}
+        and _matches(last["correlation_id"], _EVENT_ID_RE)
+        and last["outcome"] in _UNREPLAYED_OUTCOMES
+    ):
+        raise LifecycleError("startgate unreplayed: the last outcome is malformed")
+    for record in doc["records"]:
+        _check_unreplayed_record(record)
+    return doc
+
+
+def read_unreplayed(key_dir: Path) -> dict:
+    """The requests and records, empty without the file. LifecycleError when the file
+    cannot be read or is not what this service writes: nothing is then taken over."""
+    path = Path(key_dir) / GATE_UNREPLAYED_FILE
+    if not os.path.lexists(path):
+        return {
+            "format": GATE_UNREPLAYED_FORMAT, "start": None, "request": None, "last": None,
+            "records": [],
+        }  # fmt: skip
+    raw = _read_private(path, MAX_UNREPLAYED_BYTES + 1)
+    if len(raw) > MAX_UNREPLAYED_BYTES:
+        raise LifecycleError("startgate unreplayed: the file is too large")
+    try:
+        doc = _strict_json(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise LifecycleError("startgate unreplayed: not JSON") from None
+    return _check_unreplayed(doc)
+
+
+def _write_unreplayed(key_dir: Path, doc: dict) -> None:
+    settled = [r for r in doc["records"] if r["settled"] is not None]
+    for old in settled[:-MAX_UNREPLAYED_SETTLED]:
+        doc["records"].remove(old)
+    data = canonical(_check_unreplayed(doc))
+    if len(data) > MAX_UNREPLAYED_BYTES:
+        raise LifecycleError("startgate unreplayed: the file would be too large")
+    _write_atomic(Path(key_dir), GATE_UNREPLAYED_FILE, data, 0o600)
+
+
+def request_unreplayed(store: GateStore, request: object, now: int | None = None) -> str:
+    """Record `papaia-ctl startgate open --unreplayed` or `acknowledge --unreplayed`
+    (through `docker exec`); the running service applies it, audits and mails. papaia-ctl
+    checks role and fresh sign-in of the persons in Keycloak, and names the job kinds
+    that cannot run in this installation."""
+    request = dict(_check_unreplayed_request(request, recorded=False))
+    cid = _uuid7()
+    with store.locked():
+        st = store.load()
+        doc = read_unreplayed(store.key_dir)
+        if doc["request"] is not None:
+            raise OverrideDenied("another request is waiting for the service")
+        if request["action"] == "open":
+            persons = {request["requested_by"], request["confirmed_by"]}
+            if len(persons) != 2:
+                raise OverrideDenied("two different persons with papaia-admin are needed")
+            jobs = _open_jobs(st)
+            if st["status"] in ("checking", "behind"):
+                raise OverrideDenied("a comparison is running; try again once it has ended")
+            if jobs is None:
+                raise OverrideDenied(
+                    f"the gate is {st['status']}: only jobs of chat or model gateway that "
+                    "failed can be taken over, once everything else of the core is done"
+                )
+            if any(job["kind"] not in request["kinds"] for job in jobs):
+                raise OverrideDenied("a job is open that can run in this installation")
+            if doc["start"] is None or job_code(jobs, doc["start"]) != request["checked"]:
+                raise OverrideDenied(
+                    "the open jobs are not the ones that were checked, or the service was "
+                    "restarted since"
+                )
+        else:
+            persons = {request["by"]}
+            if not any(record["settled"] is None for record in doc["records"]):
+                raise OverrideDenied("nothing to settle")
+        if persons & set(st["revoked_actors"]):
+            raise OverrideDenied("a person locked after an override cannot take part")
+        doc["request"] = {
+            **request, "correlation_id": cid,
+            "at": int(time.time()) if now is None else int(now),
+        }  # fmt: skip
+        _write_unreplayed(store.key_dir, doc)
+    return cid
+
+
+def unreplayed_view(key_dir: Path) -> dict | None:
+    """What `doctor startgate` names until it is settled: how many jobs of which kind were
+    taken over and by whom; `{"unreadable": true}` for a file that cannot be read."""
+    try:
+        records = [r for r in read_unreplayed(key_dir)["records"] if r["settled"] is None]
+    except LifecycleError:
+        return {"unreadable": True}
+    if not records:
+        return None
+    jobs: dict[str, int] = {}
+    for record in records:
+        for job in record["jobs"]:
+            jobs[job["kind"]] = jobs.get(job["kind"], 0) + 1
+    latest = records[-1]
+    return {
+        "records": len(records),
+        "jobs": jobs,
+        "requested_by": latest["requested_by"],
+        "confirmed_by": latest["confirmed_by"],
+        "at": latest["at"],
+    }
+
+
+def gate_report(
+    st: dict, lease: dict | None, now: int, hold: dict | None = None,
+    unreplayed: dict | None = None,
+) -> dict:
     """The gate in the health report (`doctor startgate`): no content, account ids only.
-    `hold`: what `person verify-erasures` found (counts only), or None."""
+    `hold`: what `person verify-erasures` found (counts only), or None. `unreplayed`: the
+    view of the jobs taken over and not settled yet (`unreplayed_view`), or None."""
     override = st["override"]
     return {
         "hold": _hold_view(hold),
+        "unreplayed": unreplayed,
         "status": st["status"],
         "lease": "open" if gate_allows(lease, "core", now) else "closed",
         "failed": list(st["failed"]),
@@ -4346,7 +4779,8 @@ def health(
     if gate_store.exists():
         try:
             report["startgate"] = gate_report(
-                gate_store.load(), read_gate(state_dir), int(now), read_hold(key_dir)
+                gate_store.load(), read_gate(state_dir), int(now), read_hold(key_dir),
+                unreplayed_view(key_dir),
             )
         except LifecycleError:
             report["startgate"] = {"status": "unreadable"}
@@ -4462,6 +4896,10 @@ def _parser() -> argparse.ArgumentParser:
     cmd.add_argument("--key-dir", type=Path, required=True)
     # `papaia-ctl startgate acknowledge` the same way: {reason, by} on stdin.
     cmd = sub.add_parser("startgate-acknowledge")
+    cmd.add_argument("--key-dir", type=Path, required=True)
+    # `papaia-ctl startgate open --unreplayed` and `acknowledge --unreplayed`: one JSON
+    # object on stdin, its `action` one of list, open and settle.
+    cmd = sub.add_parser("startgate-unreplayed")
     cmd.add_argument("--key-dir", type=Path, required=True)
     # `papaia-ctl render` in papaia-manager through `docker exec`: {module} on stdin.
     cmd = sub.add_parser("journal-create")
@@ -4589,6 +5027,48 @@ def _startgate_acknowledge(args) -> int:
     return 4
 
 
+def _startgate_unreplayed(args) -> int:
+    """`list` answers what is open; `open` and `settle` record the request read from stdin
+    and wait until the running service applied it (0), refused it (3) or has not finished
+    yet (4)."""
+    store = GateStore(args.key_dir)
+    try:
+        try:
+            request = _strict_json(sys.stdin.buffer.read(8193)[:8192])
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise LifecycleError("the request on stdin is not JSON") from None
+        if request == {"action": "list"}:
+            with store.locked():
+                st = store.load()
+                doc = read_unreplayed(store.key_dir)
+            records, last = doc["records"], doc["last"]
+            jobs = _open_jobs(st)
+            print(json.dumps({
+                "status": st["status"], "failed": st["failed"], "jobs": jobs or [],
+                "code": job_code(jobs, doc["start"]) if jobs and doc["start"] else None,
+                "waiting": [r for r in records if r["settled"] is None], "last": last,
+            }, sort_keys=True))  # fmt: skip
+            return 0
+        cid = request_unreplayed(store, request)
+    except OverrideDenied as exc:
+        _log(f"refused: {exc}")
+        return 3
+    except LifecycleError as exc:
+        _log(f"refused: {exc}")
+        return 2
+    deadline = time.monotonic() + OVERRIDE_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        with store.locked():
+            doc = read_unreplayed(store.key_dir)
+        last = doc["last"]
+        if last is not None and last["correlation_id"] == cid and last["outcome"] != "running":
+            print(json.dumps({"outcome": last["outcome"], "correlation_id": cid}, sort_keys=True))
+            return 0 if last["outcome"] == "applied" else 3
+        time.sleep(1)
+    print(json.dumps({"outcome": "pending", "correlation_id": cid}, sort_keys=True))
+    return 4
+
+
 def _startgate_hold(args) -> int:
     """Set or lift the hold read from stdin; the service closes or opens the edge at its
     next lease (GATE_RENEW_SECONDS)."""
@@ -4669,6 +5149,8 @@ def main(argv: list[str] | None = None) -> int:
         return _startgate_acknowledge(args)
     if args.command == "startgate-hold":
         return _startgate_hold(args)
+    if args.command == "startgate-unreplayed":
+        return _startgate_unreplayed(args)
     store = Store(args.key_dir)
     publisher = Publisher(args.state_dir, Signer(args.key_dir), getattr(args, "addon_dir", None))
     if args.command == "global-since":

@@ -701,13 +701,35 @@ def test_the_guard_logs_nothing_of_a_refused_request(gw, capsys):
 
 def test_the_shipped_configuration_registers_the_guard_right_after_the_halt():
     config = yaml.safe_load((REPO / "src/ai/litellm/config.yaml").read_text("utf-8"))
-    assert config["litellm_settings"]["callbacks"] == [
+    merged, _ = model_gateway.apply(config, {})
+    assert merged["litellm_settings"]["callbacks"] == [
         "prometheus",
         "papaia_hooks.papaia_listing_filter",
         "papaia_hooks.papaia_person_memory",
         "papaia_hooks.papaia_platform_halt",
         "papaia_hooks.papaia_class_guard",
     ]
+
+
+# The allowlist of 1.15.0. Stage 0 of `upgrade` runs the installed release's checks on the
+# target's shipped files, so these files may name no callback it does not know.
+CALLBACKS_OF_1_15_0 = {
+    "prometheus",
+    "papaia_hooks.papaia_listing_filter",
+    "papaia_hooks.papaia_platform_halt",
+    "papaia_hooks.papaia_class_guard",
+}
+
+
+def test_the_shipped_files_name_only_callbacks_the_previous_release_accepts():
+    files = [REPO / "src/ai/litellm/config.yaml",
+             *REPO.glob("src/**/integration/ai/litellm/config.yaml")]
+    for path in files:
+        settings = (yaml.safe_load(path.read_text("utf-8")) or {}).get("litellm_settings") or {}
+        for key in model_gateway._CALLBACK_KEYS:
+            value = settings.get(key, [])
+            names = set(value if isinstance(value, list) else [value])
+            assert names <= CALLBACKS_OF_1_15_0, (path, key)
 
 
 def test_the_allowed_callbacks_are_exactly_the_five():
@@ -759,7 +781,7 @@ def test_the_gateway_mounts_its_outbox_and_nothing_else_writable():
     assert "${PAPAIA_CONFIG_DIR}/infra/audit/clients/litellm:/run/papaia/audit:ro" in (
         service["volumes"]
     )
-    assert service["networks"] == [
+    assert list(service["networks"]) == [
         "papaia-net", "papaia-replay-gw-net", "papaia-audit-ingest-net"
     ]
     assert "ports" not in service

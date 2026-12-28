@@ -17,6 +17,9 @@ einer Fehlermeldung.
 
 **Prüfung.** `papaia-ctl doctor container_health model_gateway` meldet `fail` mit dem Satz
 „Das Modell-Gateway (LiteLLM) läuft nicht; Module können keine Modelle nutzen.“
+Auf einer Installation mit `PAPAIA_MODEL_GATEWAY=agentgateway` nennt der Satz agentgateway;
+dann statt `litellm` überall `agentgateway` einsetzen (Protokolle, Profil). Die Datenbank
+des Anfrageprotokolls heißt `agentgateway-db`; der Prüfdienst `model-guard` gehört dazu.
 
 **Behebung.**
 
@@ -227,8 +230,10 @@ Zurückspielen einer VM- oder Volume-Sicherung (siehe
 | `CORE-STARTGATE-CHECK` | Die Prüfung nach dem Start läuft. | einige Minuten warten |
 | `CORE-STARTGATE-BEHIND` | Der Stand ist älter als das Löschjournal; Kontosperren und Löschungen werden nachgespielt. | das Ende abwarten; die Plattform öffnet danach selbst |
 | `CORE-STARTGATE-UNVERIFIED` | Das Löschjournal am Sicherungsziel ist nicht erreichbar; die Plattform bleibt geschlossen. | Sicherungsziel wieder einhängen |
-| `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Dienst fehlgeschlagen; er bleibt geschlossen. | den Dienst mit `papaia-ctl doctor` prüfen |
+| `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Dienst fehlgeschlagen; er bleibt geschlossen. | den Dienst mit `papaia-ctl doctor` prüfen; kann er in einer verteilten Installation nicht laufen, siehe [Nachspielen, das hier nicht laufen kann](../wiederherstellung.md#nachspielen-das-hier-nicht-laufen-kann) |
 | `CORE-STARTGATE-OVERRIDE` | Die Plattform ist ohne Prüfung geöffnet (Übersteuerung durch zwei Personen). | Sicherungsziel wieder einhängen; die Prüfung läuft jede Minute |
+| `CORE-STARTGATE-UNREPLAYED` | Die Plattform ist geöffnet, ohne dass alle Löschungen nachgespielt wurden (zwei Personen, verteilte Installation). | von Hand prüfen und mit `papaia-ctl startgate acknowledge --unreplayed --reason="<Grund>" --by=<Konto-ID>` bestätigen |
+| `CORE-STARTGATE-UNREPLAYED-UNREADABLE` | Ob Aufträge ohne Nachspielen übernommen wurden, lässt sich nicht lesen. | die Datei `startgate-unreplayed.json` im Volume von `papaia-lifecycle` prüfen; Archiv aus `papaia-ctl support-bundle` an den Dienstleister |
 | `CORE-STARTGATE-CREDENTIAL-REPLAY` | Konten, deren Zugangsdaten nach dem Sicherungsstand geändert wurden, sind deaktiviert. | Zugangsdaten neu setzen, Konten aktivieren |
 | `CORE-STARTGATE-ROLE-REPLAY` | Konten, denen nach dem Sicherungsstand eine Rolle entzogen wurde, sind deaktiviert. | Rollen prüfen, Konten aktivieren |
 | `CORE-STARTGATE-ERASURE-HOLD` | Nach einer Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | erneut löschen und mit `papaia-ctl person verify-erasures` prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen |
@@ -290,8 +295,11 @@ Migrationen entfallen) und danach die Modulschritte.
 danach die Neuerteilung der Vollmachten nach
 [Sicherung durch den Hypervisor](sicherung.md#sicherung-durch-den-hypervisor).
 
-**Eskalation.** Bei `CORE-STARTGATE-REPLAY-FAILED` gibt es keine Übersteuerung; den genannten
-Dienst lauffähig machen, sonst Archiv aus `papaia-ctl support-bundle` an den Dienstleister.
+**Eskalation.** Bei `CORE-STARTGATE-REPLAY-FAILED` den genannten Dienst lauffähig machen, sonst
+Archiv aus `papaia-ctl support-bundle` an den Dienstleister. `startgate open --unverified` öffnet
+ein fehlgeschlagenes Nachspielen nicht. Nur wenn das Nachspielen in einer verteilten Installation
+nicht laufen kann, gilt
+[Nachspielen, das hier nicht laufen kann](../wiederherstellung.md#nachspielen-das-hier-nicht-laufen-kann).
 
 ## S-11 Audit-Zeilen einer Quelle werden abgelehnt
 

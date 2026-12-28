@@ -134,7 +134,7 @@ services:
       # Doubles as Qdrant's api-key — see the note on the qdrant service.
       QDRANT_JWT_SECRET:      ${QDRANT_JWT_SECRET}
       QDRANT_JWT_TTL:         ${QDRANT_MCP_QDRANT_JWT_TTL:-3600}
-      EMBEDDING_API_URL:      http://litellm:4000/v1
+      EMBEDDING_API_URL:      ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}/v1
       # The module key papaia-ctl makes for the search server (papaia-rag-search, ADR
       # 0031 amendment 2); empty until the gateway serves an embedding route.
       EMBEDDING_API_KEY:      ${QDRANT_MCP_EMBEDDING_API_KEY:-}
@@ -380,7 +380,7 @@ services:
       - ./.env
     environment:
       OIDC_ISSUER:          ${OIDC_ISSUER}
-      QI_EMBEDDING_API_URL: http://litellm:4000/v1
+      QI_EMBEDDING_API_URL: ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}/v1
       QI_TIKA_URL:          http://qdrant-ingest-tika:9998
       QI_HTTP_HOST:         0.0.0.0
       QI_HTTP_PORT:         "8300"

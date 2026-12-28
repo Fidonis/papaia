@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, ingress, me_profile, smtp
+from . import common, gateway_address, ingress, me_profile, smtp
 from .envtree import EnvTree
 
 _HOSTLIKE_NO_FQDN = {"localhost", "127.0.0.1", "host.docker.internal"}
@@ -39,6 +39,15 @@ class SetupArgs:
     librechat_host: str | None = None  # public LibreChat URL (DOMAIN_SERVER/DOMAIN_CLIENT)
     localai_host: str | None = None  # public LocalAI URL (LOCALAI_PUBLIC_URL)
     litellm_host: str | None = None  # public LiteLLM proxy URL (LITELLM_PUBLIC_URL)
+    # Which gateway serves the consumers: "agentgateway" | "litellm"; None = sticky, on a
+    # first setup agentgateway (resolve_model_gateway)
+    model_gateway: str | None = None
+    # LiteLLM (profile litellm); None = sticky, off on a first setup with agentgateway
+    enable_litellm: bool | None = None
+    # The operator's word about the forwards of an own reverse proxy (gateway_address)
+    gateway_forwards_removed: bool = False
+    # A distributed installation, which runs one of the two gateways only
+    distributed: bool = False
     manager_host: str | None = None  # public papaia-manager URL (MANAGER_PUBLIC_URL)
     qdrant_host: str | None = None  # public Qdrant URL (QDRANT_PUBLIC_URL)
     npm_admin_host: str | None = None  # public NPM admin URL (NPM_ADMIN_HOST)
@@ -567,6 +576,39 @@ def _work_public_url(
     return current[0] if derived and current else stored
 
 
+def _agentgateway_public_url(
+    root: dict[str, str],
+    args: SetupArgs,
+    edge: ingress.HostScheme | None,
+    app_host: str,
+    sticky_app_host: str,
+) -> str:
+    """AGENTGATEWAY_PUBLIC_URL, the browser-facing address of agentgateway's administration
+    UI (profile agentgateway): `agentgateway.<domain>` on the edge and behind an external
+    proxy, the browser host with AGENTGATEWAY_EXT_PORT with direct port access. A value the
+    operator chose is kept."""
+    port = root.get("AGENTGATEWAY_EXT_PORT", "8201")
+    hosts = (app_host, sticky_app_host)
+    direct = _legacy(lambda h, p: f"{browser_host(h)}:{p}", port, *hosts)
+    stored = "" if args.fresh_init else root.get("AGENTGATEWAY_PUBLIC_URL", "")
+    if common.is_placeholder(stored):
+        stored = ""
+    if edge is not None:
+        return _edge_default(edge, "agentgateway", stored, direct) or stored
+    external = _external_proxy_url(root, "agentgateway", *hosts)
+    derived = (
+        not stored
+        or is_edge_derivation(stored, "agentgateway")
+        or stored.rstrip("/") in (*direct, *external)
+    )
+    if not derived:
+        return stored
+    if args.allow_direct_port_access or _effective_proxy_provider(root, args) == "no_proxy":
+        return f"{browser_host(app_host)}:{port}"
+    current = _external_proxy_url(root, "agentgateway", app_host)
+    return current[0] if current else stored
+
+
 def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     root = tree.setdefault("", {})
     keycloak = tree.setdefault("infra/keycloak", {})
@@ -831,6 +873,11 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
 
     # --- Workplace public URL (host name only, see _work_public_url) ---
     root["WORK_PUBLIC_URL"] = _work_public_url(root, args, edge, app_host, sticky_app_host)
+
+    # --- agentgateway's administration UI (see _agentgateway_public_url) ---
+    root["AGENTGATEWAY_PUBLIC_URL"] = _agentgateway_public_url(
+        root, args, edge, app_host, sticky_app_host
+    )
 
     # --- Domain of the frame cookies pk_ui and pk_sidebar (see cookie_domain) ---
     root[COOKIE_DOMAIN_KEY] = cookie_domain(root)
@@ -1516,6 +1563,98 @@ def resolve_memory(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_memory is None:
         return tree
     return _toggle_profile(tree, "memory", args.enable_memory)
+
+
+def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Which gateway serves the consumers (PAPAIA_MODEL_GATEWAY) and which of the profiles
+    `agentgateway` and `litellm` run.
+
+    A first setup chooses agentgateway and leaves LiteLLM off; `--model-gateway=litellm`
+    and `--enable-litellm=true` decide otherwise. An installation from before has no value
+    and keeps LiteLLM: a repeated setup changes nothing unless it is asked. Switching to
+    agentgateway adds its profile and keeps LiteLLM beside it until `--enable-litellm=false`;
+    switching back adds LiteLLM's profile and keeps agentgateway.
+
+    A distributed installation runs one of the two, since both answer to the same address
+    across nodes: a switch takes the other profile out, and its database stays. A first
+    setup of one chooses as above, so `--enable-litellm=true` there means LiteLLM."""
+    root = tree.setdefault("", {})
+    stored = str(root.get(gateway_address.SETTING) or "").strip()
+    if stored and stored not in gateway_address.GATEWAYS:
+        raise SetupError(
+            f"{gateway_address.SETTING} in $PAPAIA_CONFIG_DIR/.env is not a model gateway: "
+            f"it takes {' or '.join(gateway_address.GATEWAYS)}"
+        )
+    asked = args.model_gateway
+    agentgateway, litellm = gateway_address.AGENTGATEWAY, gateway_address.LITELLM
+    if args.distributed:
+        first = litellm if args.enable_litellm is True else agentgateway
+        gateway = asked or stored or (first if args.fresh_init else litellm)
+        if gateway == agentgateway and args.enable_litellm is True:
+            raise SetupError(
+                "LiteLLM and agentgateway do not run side by side on a distributed "
+                "installation; --model-gateway=litellm switches back"
+            )
+        if gateway == litellm and args.enable_litellm is False:
+            raise SetupError(
+                "LiteLLM serves the consumers and cannot be switched off; switch first "
+                "with --model-gateway=agentgateway"
+            )
+    else:
+        gateway = asked or stored or (agentgateway if args.fresh_init else "")
+
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if gateway == agentgateway:
+        if agentgateway not in profiles:
+            at = profiles.index(litellm) if litellm in profiles else (
+                profiles.index("nginx") if "nginx" in profiles else len(profiles))
+            profiles.insert(at, agentgateway)
+        wanted = args.enable_litellm
+        if wanted is None and (args.fresh_init or args.distributed):
+            wanted = False
+        if wanted is False:
+            profiles = [p for p in profiles if p != litellm]
+    else:
+        wanted = True if asked == litellm else args.enable_litellm
+        if args.distributed:
+            profiles = [p for p in profiles if p != agentgateway]
+        if args.enable_litellm is False and (asked == litellm or litellm in profiles):
+            raise SetupError(
+                "LiteLLM serves the consumers and cannot be switched off; switch first "
+                "with --model-gateway=agentgateway"
+            )
+    if wanted is True and litellm not in profiles:
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, litellm)
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    if gateway:
+        root[gateway_address.SETTING] = gateway
+    root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    if args.gateway_forwards_removed:
+        root[gateway_address.FORWARDS_KEY] = "true"
+    # It holds for agentgateway behind an own proxy only: after anything else, asked again.
+    if root.get(gateway_address.FORWARDS_KEY) and (
+            gateway != agentgateway
+            or root.get("REVERSE_PROXY_PROVIDER") != "external_proxy"):
+        root[gateway_address.FORWARDS_KEY] = ""
+    return tree
+
+
+def keep_litellm(tree: EnvTree, *, drop_agentgateway: bool) -> EnvTree:
+    """`tree` with LiteLLM serving the consumers, for a move to agentgateway that cannot be
+    made. The profile `agentgateway` goes unless it ran before the move was asked for."""
+    root = dict(tree.get("", {}))
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p
+                and not (drop_agentgateway and p == gateway_address.AGENTGATEWAY)]
+    if gateway_address.LITELLM not in profiles:
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, gateway_address.LITELLM)
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    root[gateway_address.SETTING] = gateway_address.LITELLM
+    root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    if root.get(gateway_address.FORWARDS_KEY):
+        root[gateway_address.FORWARDS_KEY] = ""
+    return {**tree, "": root}
 
 
 # The settings of the profile `me` (src/infra/me/.env.example).

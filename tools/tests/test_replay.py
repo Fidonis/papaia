@@ -34,7 +34,7 @@ import live_names
 import pytest
 import yaml
 
-from lib import pki, replay_access
+from lib import host_restore, pki, replay_access
 from tests.test_lifecycle import lc
 
 REPO = Path(__file__).resolve().parents[2]
@@ -110,6 +110,14 @@ def test_the_service_has_three_networks_no_port_no_identity_key_and_is_hardened(
     assert all(m["read_only"] is True for m in service["volumes"])
     assert not any("erasure-hmac" in s or "service-accounts" in s for s in sources)
     assert "env_file" not in service
+
+
+def test_the_shipped_replay_is_told_about_the_request_log():
+    """`restore` refuses the request log unless the service gets `--usage-db`
+    (lib/host_restore.py)."""
+    service = _yaml("src/infra/replay/docker-compose.yml")["services"]["papaia-replay"]
+    assert "--usage-db=agentgateway-db:5432" in service["command"]
+    assert host_restore.replay_knows_request_log(REPO)
 
 
 def test_lifecycle_reaches_replay_but_no_database_of_chat_or_gateway():
@@ -526,6 +534,75 @@ def test_the_gateway_adapter_calls_its_three_routes_only(tmp_path):
         gateway._call("POST", "/key/generate", {})
     with pytest.raises(ValueError):
         rp.Gateway("http://litellm:4000/admin", key)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# a node of a distributed installation
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("profiles", "files"), [
+    ("lifecycle librechat litellm", ["chat-password", "gateway-key"]),
+    ("lifecycle librechat agentgateway", ["chat-password", "usage-db-password", "usage-key"]),
+    ("lifecycle litellm", ["gateway-key"]),
+    ("lifecycle", []),
+])  # fmt: skip
+def test_a_node_gets_a_file_for_each_backend_the_installation_has(tmp_path, profiles, files):
+    replay_access.write_node_files(tmp_path, set(profiles.split()))
+    folder = tmp_path / replay_access.SECRET_DIR
+    assert sorted(p.name for p in folder.iterdir()) == files
+    for path in folder.iterdir():
+        assert path.read_text(encoding="ascii") == replay_access.UNREACHABLE + "\n"
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def _as_started(monkeypatch, secrets_dir: Path, gateway_url: str):
+    """The jobs `serve` runs with the login files in `secrets_dir`. Port 9: nothing listens,
+    as for a database on another node."""
+    built: list = []
+
+    def server(host, port, context, replayer):
+        built.append(replayer)
+        return types.SimpleNamespace(serve_forever=lambda: None, server_close=lambda: None)
+
+    monkeypatch.setattr(rp, "make_server", server)
+    monkeypatch.setattr(rp, "server_context", lambda tls_dir: None)
+    rp.main(["serve", "--tls-dir", str(secrets_dir), "--secret-dir", str(secrets_dir),
+             "--chat-db", "127.0.0.1:9", "--gateway-url", gateway_url,
+             "--usage-db", "127.0.0.1:9"])
+    return built[0]
+
+
+_JOBS = {
+    "erase_subject": {"kind": "erase_subject", "sub": ANNA},
+    "chat_sessions_reset": {"kind": "chat_sessions_reset"},
+    "key_revoke": {"kind": "key_revoke", "key_id": "k" * 64},
+}
+
+
+@pytest.mark.parametrize(("profiles", "failing"), [
+    ("librechat litellm", {"erase_subject", "chat_sessions_reset", "key_revoke"}),
+    # agentgateway keeps a revoked key out of its files: no job for it, on any node.
+    ("librechat agentgateway", {"erase_subject", "chat_sessions_reset"}),
+    ("litellm", {"erase_subject", "key_revoke"}),
+    ("agentgateway", {"erase_subject"}),
+    ("librechat", {"erase_subject", "chat_sessions_reset"}),
+    ("", set()),
+])  # fmt: skip
+def test_with_the_files_of_a_node_a_job_fails_for_each_backend_there_is(
+        tmp_path, monkeypatch, profiles, failing):
+    replay_access.write_node_files(tmp_path, {"lifecycle", *profiles.split()})
+    gateway = FakeGateway()  # reachable, and it takes no such key
+    try:
+        replayer = _as_started(monkeypatch, tmp_path / replay_access.SECRET_DIR, gateway.url)
+        for kind, job in _JOBS.items():
+            if kind in failing:
+                with pytest.raises(rp.ReplayError):
+                    replayer.run(job)
+            else:
+                assert replayer.run(job) == {}
+    finally:
+        gateway.stop()
 
 
 # ─────────────────────────────────────────────────────────────────────────

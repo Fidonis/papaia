@@ -89,6 +89,7 @@ PROFILE_CLIENTS: dict[str, tuple[str, ...]] = {
     "rag": ("mcp-qdrant", "mcp-qdrant-ingest"),
     "knowledge-map": ("mcp-knowledge-map",),
     "memory": ("papaia-memory",),
+    "agentgateway": ("agentgateway",),
 }
 
 
@@ -1033,6 +1034,28 @@ def _migrate_legacy_admins(base_url, ctx, token, existing_roles: dict[str, dict]
         who = user.get("username", user_id)
         print(f"  migrated to {_MIGRATION_TARGET_ROLE}: {who}", flush=True)
     return migrated
+
+
+def role_holders(tree: EnvTree, config_dir: Path, roles: tuple[str, ...]) -> int | None:
+    """How many accounts are assigned one of the realm roles; None when Keycloak cannot be
+    asked. Assignments through groups are not counted. Reads only."""
+    root = tree.get("", {})
+    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+        return None
+    password = _compose_value(tree.get(_KEYCLOAK_NODE, {}).get("KC_ADMIN_PASSWORD", ""))
+    if not password or password.startswith("GENERATE_"):
+        return None
+    try:
+        base_url, ctx = _admin_connection(root, config_dir)
+        token = _get_admin_token(base_url, ctx, password)
+        found = {
+            user["id"]
+            for role in roles
+            for user in _api(base_url, ctx, token, "GET", f"/roles/{role}/users?max=100") or []
+        }
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return None
+    return len(found)
 
 
 def sync_roles(tree: EnvTree, config_dir: Path, repo_root: Path | None = None) -> bool:

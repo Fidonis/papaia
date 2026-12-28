@@ -32,6 +32,7 @@ from lib import (
     migrations,
     node_shell,
     nodes,
+    replay_access,
     startgate_seed,
     topology,
 )
@@ -139,6 +140,10 @@ def fake(distributed, monkeypatch):
     monkeypatch.setattr(executor, "for_node", lambda topo, name, **kw: fakes[name])
     monkeypatch.setattr(cluster, "push", lambda c, names: log.append(("push", list(names))))
     monkeypatch.setattr(cluster, "_model_keys", lambda *a, **k: None)
+    # No chat database on this host: the role of papaia-replay has its own tests.
+    monkeypatch.setattr(
+        replay_access, "_run", lambda cmd, stdin, timeout: Result(1, "", "no docker here")
+    )
 
     def archive(found, snapshot, archive_name):
         (snapshot / archive_name).write_bytes(b"config archive")
@@ -195,6 +200,46 @@ def test_the_halt_folder_of_a_remote_node_is_created_there_but_never_backed_up(
     plan = cluster_data.build_plan(cluster, tmp_path / "backups")
     states = [a for a in plan.artifacts if a.kind == cluster_data.NODESTATE]
     assert all("litellm" not in a.services for a in states)
+
+
+def test_the_node_of_papaia_replay_gets_a_file_for_each_of_its_backends(gated):
+    # dmz-split: papaia-replay runs with papaia-lifecycle on the edge node.
+    config = gated["inst"].config
+    folder = topology.bundle_dir(config, "edge") / replay_access.SECRET_DIR
+    assert sorted(p.name for p in folder.iterdir()) == ["chat-password", "gateway-key"]
+    assert {p.read_text() for p in folder.iterdir()} == {replay_access.UNREACHABLE + "\n"}
+    # The folder keeps its place among the node's state folders, and no restore point
+    # takes what every bundle brings.
+    cluster = load(gated["inst"])
+    assert "security/replay" in cluster_data._node_manifest(cluster, "edge")["state_dirs"]
+    plan = cluster_data.build_plan(cluster, gated["backup_dir"])
+    states = [a for a in plan.artifacts if a.kind == cluster_data.NODESTATE]
+    assert states and all("papaia-replay" not in a.services for a in states)
+
+
+def test_a_restore_leaves_the_login_files_of_a_node_to_its_bundle(gated):
+    # A restore point of an earlier release holds the folder as state of the node.
+    cluster = load(gated["inst"])
+    index = cluster_data._node_manifest(cluster, "edge")["state_dirs"].index("security/replay")
+    path = gated["backup_dir"] / gated["id"] / backup.MANIFEST_NAME
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    manifest["artifacts"].append({
+        "kind": cluster_data.NODESTATE, "archive": f"nodes/edge/state-{index}.tar.gz",
+        "target": str(index), "owner": "core", "project": "papaia",
+        "services": ["papaia-replay"], "profiles": ["lifecycle"], "node": "edge"})
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    for only in (None, "node:edge"):
+        artifacts = cluster_data.resolve(cluster, gated["backup_dir"], gated["id"], only)[3]
+        states = [a for a in artifacts if a.kind == cluster_data.NODESTATE]
+        assert states and all("papaia-replay" not in a.services for a in states)
+
+
+@pytest.mark.parametrize("gated", ["dmz-edge"], indirect=True)
+def test_papaia_replay_on_the_controller_reads_the_controllers_logins(gated):
+    folder = gated["inst"].config / replay_access.SECRET_DIR
+    assert (folder / "gateway-key").read_text().strip() != replay_access.UNREACHABLE
+    assert not (topology.bundle_dir(gated["inst"].config, "edge")
+                / replay_access.SECRET_DIR).exists()
 
 
 def test_a_node_selector_takes_that_node_alone(distributed, tmp_path):
@@ -525,8 +570,8 @@ def test_a_restore_of_keycloaks_database_sets_the_start_gate_back_on_its_node(ga
     assert {node for node, cmd in gated["log"] if cmd[0] == "startgate-state"} == {gated["gate"]}
 
     state = _rewound(gated)
-    # The position stays: nothing of chat or gateway is replayed, which has no route here.
-    assert state["applied"] == {"identity": 3, "core-chat": 2} and state["chat_built"] is True
+    # The position in `identity` stays; chat and gateway are replayed from their beginning.
+    assert state["applied"] == {"identity": 3} and state["chat_built"] is False
     # Of the entries before the point only the deleted account, which locks nobody out.
     assert [e["seq"] for e in state["pending"]] == [2, 3]
     assert state["pending_core"] is True and state["generation"] == 4
@@ -548,9 +593,11 @@ def test_a_restore_of_keycloaks_database_sets_the_start_gate_back_on_its_node(ga
                    if line.startswith("compose-up"))
 
 
-def test_a_restore_without_keycloaks_database_leaves_the_start_gate_alone(gated):
-    assert _restore(gated, only="volume:papaia_qdrant-storage") == (gated["id"], "ok")
+@pytest.mark.parametrize("volume", ["qdrant-storage", "librechat-mongodb"])
+def test_a_restore_without_keycloaks_database_leaves_the_start_gate_alone(gated, volume):
+    assert _restore(gated, only=f"volume:papaia_{volume}") == (gated["id"], "ok")
     assert not any(line.startswith("startgate-state") for line in _lines(gated))
+    assert not _marker(gated).exists()
 
 
 def test_a_node_that_cannot_set_the_start_gate_back_is_refused_before_anything_changes(gated):
@@ -586,6 +633,25 @@ def test_the_operator_reads_what_follows_before_confirming(gated, capsys):
     assert any("administrators included" in n and "node 'edge'" in n for n in notes)
     assert not any(line.startswith(("compose", "startgate", "restore-put"))
                    for line in _lines(gated))
+    # Keycloak's node is not the controller: papaia-replay has no login there.
+    closed = [n for n in notes if "startgate open --unreplayed" in n]
+    assert len(closed) == 1
+    assert "stays closed after this restore: " in closed[0]
+    assert "the chat database" in closed[0]
+
+
+@pytest.mark.parametrize("gated", ["dmz-edge"], indirect=True)
+def test_the_restore_plan_says_when_only_the_gateway_is_out_of_reach(gated):
+    notes = cluster_data._closed_gate_note(load(gated["inst"]))
+    assert notes is not None
+    assert "if erasures or key revocations are recorded for it" in notes
+    assert "LiteLLM" in notes and "the chat database" not in notes
+
+
+@pytest.mark.parametrize("gated", ["dmz-edge"], indirect=True)
+def test_the_restore_plan_says_nothing_of_a_closed_gate_where_every_job_runs(gated):
+    write_topology(gated["inst"].config, two_nodes(nginx="edge", lifecycle="internal"))
+    assert cluster_data._closed_gate_note(load(gated["inst"])) is None
 
 
 def test_a_state_that_cannot_be_written_keeps_the_platform_closed_until_a_start_does_it(gated):
@@ -682,6 +748,30 @@ def test_a_restore_without_the_gateway_leaves_the_model_keys_alone(gated, monkey
     monkeypatch.setattr(cluster, "_model_keys", lambda *a, **k: pytest.fail("not asked"))
 
     assert _restore(gated, only="volume:papaia_qdrant-storage") == (gated["id"], "ok")
+
+
+@pytest.mark.parametrize("gated", ["dmz-edge"], indirect=True)
+@pytest.mark.parametrize("done", [True, False])
+def test_a_distributed_restore_of_chat_data_alone_sets_up_the_chat_role_again(
+    gated, monkeypatch, done
+):
+    calls = []
+
+    def chat_role(cluster_, names):
+        calls.append(len(_lines(gated)))
+        return done
+
+    monkeypatch.setattr(cluster, "_replay_chat_role", chat_role)
+    only = "volume:papaia_librechat-mongodb"
+    if done:
+        assert _restore(gated, only=only) == (gated["id"], "ok")
+    else:
+        with pytest.raises(cluster.ClusterError, match="chat role"):
+            _restore(gated, only=only)
+
+    # Once, after the chat database is up again.
+    (after,) = calls
+    assert _position(_lines(gated), "compose-up librechat") < after
 
 
 def test_a_distributed_restore_of_chat_data_alone_is_refused_after_an_erasure(gated):

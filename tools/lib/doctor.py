@@ -59,10 +59,14 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_master_key,
+    agentgateway,
+    agentgateway_access,
     audit_outbox,
     backup,
     catalog,
     change_manifest,
+    chat_servers,
     cli_addon,
     common,
     compat,
@@ -78,6 +82,7 @@ from . import (
     envtree,
     erasure_journal,
     federation,
+    gateway_address,
     gen_override,
     gpu_detect,
     halt,
@@ -89,6 +94,7 @@ from . import (
     localai_native,
     me_area,
     model_gateway,
+    model_usage,
     module_health,
     overlay_drift,
     pki,
@@ -414,6 +420,20 @@ def _kernel_clock_synchronized() -> bool | None:
     return state.maxerror < KERNEL_CLOCK_SYNCED_MAXERROR_US
 
 
+# The accounts that may sign in to LiteLLM's Admin UI: the role itself and the composite
+# that carries it (realm import).
+LITELLM_ADMIN_ROLES = ("litellm-admin", "papaia-admin")
+# More holders than this are named: LiteLLM's Admin UI is for the few who run the gateway.
+LITELLM_ADMINS_MAX = 5
+
+
+def _litellm_admins(config_dir: Path, repo_root: Path) -> int | None:
+    from . import keycloak_role_sync
+
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    return keycloak_role_sync.role_holders(tree, config_dir, LITELLM_ADMIN_ROLES)
+
+
 def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
     """`realm sync --check`: (exit code, what it printed). It reads the realm with the
     sync account and the master admin and writes nothing; in this process, or on the host
@@ -464,6 +484,8 @@ class Probes:
     launchd_host: Callable[[], bool] = lambda: localai_native.launchd_host()[0]
     # `realm sync --check`: (config_dir, repo_root) -> (exit code, printed lines).
     realm_check: Callable[[Path, Path], tuple[int, str]] = _realm_check
+    # How many accounts may sign in to LiteLLM's Admin UI: (config_dir, repo_root) -> count.
+    litellm_admins: Callable[[Path, Path], int | None] = _litellm_admins
     # (edge address, URL, CA file) -> (status, Set-Cookie headers, Location); one GET.
     http_get: Callable[..., edge_guard.Answer] = edge_guard.http_get
     # The state of the timer that runs `papaia-ctl checks run` (lib/checks_timer.py).
@@ -1799,6 +1821,7 @@ _HOST_KEYS: tuple[tuple[str | None, str], ...] = (
     ("nginx", "NPM_ADMIN_HOST"),
     ("librechat", "DOMAIN_SERVER"),
     ("litellm", "LITELLM_PUBLIC_URL"),
+    ("agentgateway", "AGENTGATEWAY_PUBLIC_URL"),
     ("localai", "LOCALAI_PUBLIC_URL"),
     ("manager", "MANAGER_PUBLIC_URL"),
     ("rag", "QDRANT_PUBLIC_URL"),
@@ -4584,6 +4607,31 @@ _GATEWAY_PROBE = (
     "'messages':[{'role':'user','content':'ping'}]},MODEL_TIMEOUT)\n"
     "print(json.dumps(out))\n"
 )
+# The same two questions while agentgateway serves the consumers. Its image has no
+# interpreter, so they are asked from model-guard, which shares a network with it; the key
+# of the probe is a variable of that container (lib/agentgateway.py) and never leaves it.
+_AGENTGATEWAY_PROBE = (
+    "import json,os,sys,time,urllib.error,urllib.request\n"
+    "m=sys.argv[1] if len(sys.argv)>1 else ''\n"
+    "o=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+    "def ask(u,b,t,h):\n"
+    "    q=urllib.request.Request(u,headers=h,"
+    "data=None if b is None else json.dumps(b).encode(),method='GET' if b is None else 'POST')\n"
+    "    s=time.monotonic()\n"
+    "    try:\n"
+    "        with o.open(q,timeout=t) as r: r.read(65536); c=r.status\n"
+    "    except urllib.error.HTTPError as e: c=e.code\n"
+    "    except OSError: c=0\n"
+    "    return c,round(time.monotonic()-s,1)\n"
+    "out={'ready':ask('http://agentgateway:15021/healthz/ready',None,10,{})[0]}\n"
+    "if m and out['ready']==200:\n"
+    "    h={'Authorization':'Bearer '+os.environ.get('PAPAIA_PROBE_KEY',''),"
+    "'Content-Type':'application/json'}\n"
+    "    out['model'],out['seconds']=ask('http://agentgateway:4000/v1/chat/completions',"
+    "{'model':m,'max_tokens':1,'messages':[{'role':'user','content':'ping'}]},"
+    "MODEL_TIMEOUT,h)\n"
+    "print(json.dumps(out))\n"
+)
 # BE-26: one request with one token per default model, bounded at 30 s.
 MODEL_READY_TIMEOUT_SECONDS = 30
 GATEWAY_PROBE_TIMEOUT_SECONDS = 50.0
@@ -4596,11 +4644,30 @@ def _gateway_container(ctx: Context) -> tuple[str | None, str | None] | None:
     return _core_container(ctx, model_gateway.SERVICE)
 
 
-def _gateway_probe(ctx: Context, container: str, alias: str = "") -> dict[str, Any] | None:
+def _serving_gateway(ctx: Context) -> tuple[str, tuple[str | None, str | None] | None, str]:
+    """(product name, container, probe) of the gateway that serves the consumers. The
+    container is the one the questions are asked in: LiteLLM's own, or model-guard's next
+    to agentgateway. None when the installation has no such gateway."""
+    if gateway_address.active(ctx.env) != gateway_address.AGENTGATEWAY:
+        return "LiteLLM", _gateway_container(ctx), _GATEWAY_PROBE
+    gateway = _core_container(ctx, gateway_address.AGENTGATEWAY)
+    if gateway is not None and gateway[1] == "running":
+        gateway = _core_container(ctx, "model-guard")
+    return "agentgateway", gateway, _AGENTGATEWAY_PROBE
+
+
+def _no_answer(product: str) -> str:
+    if product == "LiteLLM":
+        return "LiteLLM does not answer inside its container"
+    return f"{product} could not be asked from model-guard"
+
+
+def _gateway_probe(ctx: Context, container: str, alias: str = "",
+                   probe: str = _GATEWAY_PROBE) -> dict[str, Any] | None:
     """The probe's answer, validated: {"ready": int, "model"?: int, "seconds"?: float}."""
     if alias and not _ALIAS_RE.fullmatch(alias):
         raise ValueError(f"{alias!r} is not a model alias")
-    script = _GATEWAY_PROBE.replace("MODEL_TIMEOUT", str(MODEL_READY_TIMEOUT_SECONDS))
+    script = probe.replace("MODEL_TIMEOUT", str(MODEL_READY_TIMEOUT_SECONDS))
     argv = ["docker", "exec", container, "python", "-I", "-c", script]
     if alias:
         argv.append(alias)
@@ -4625,38 +4692,117 @@ def _gateway_probe(ctx: Context, container: str, alias: str = "") -> dict[str, A
     return answer
 
 
+# How an add-on of an earlier generation addresses the gateway.
+_LITELLM_ADDRESS_RE = re.compile(r"//litellm(?=[:/}\s\"']|$)", re.MULTILINE)
+
+
+def _addons_naming_litellm(ctx: Context) -> list[str]:
+    """The active add-ons whose settings or compose files address the gateway as `litellm`."""
+    found = []
+    deployed = deployment.load(ctx.files_dir) or {}
+    for entry in deployment.active_addons(deployed):
+        name = str(entry.get("name"))
+        files = [ctx.files_dir / "addons" / name / ".env",
+                 *sorted(deployment.resolve_addon_path(entry, ctx.repo_root)
+                         .glob("docker-compose*.yml"))]
+        for path in files:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if _LITELLM_ADDRESS_RE.search(
+                    "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))):
+                found.append(name)
+                break
+    return sorted(found)
+
+
+def _gateway_findings(ctx: Context) -> list[str]:
+    """What is left to do on an installation whose consumers use agentgateway
+    (docs/model-gateway.md, "Add-ons and the move to agentgateway")."""
+    env = common.parse_env_file(ctx.files_dir / ".env")
+    if gateway_address.active(env) != gateway_address.AGENTGATEWAY:
+        return []
+    found = []
+    if gateway_address.forwards_unconfirmed(env):
+        found.append(
+            "nobody has confirmed that your own reverse proxy no longer forwards to the "
+            "gateway inside the installation: remove every forward to port 4000 of litellm, "
+            f"model-gateway or agentgateway, for example {gateway_address.FORWARDS} "
+            "(docs/model-gateway.md), and run 'papaia-ctl setup "
+            f"{gateway_address.FORWARDS_FLAG}' (the forward for the public address of "
+            "agentgateway stays)")
+    master = model_gateway.master_key(ctx.files_dir)
+    holders = addon_master_key.holders(ctx.files_dir, master) if master else []
+    if holders:
+        found.append(
+            f"add-on(s) {', '.join(holders)} still hold(s) the master key of LiteLLM: "
+            "agentgateway accepts it for embeddings and reranking only, from inside the "
+            "installation only, and only while an add-on holds it; this is a transition "
+            "until add-ons have keys of their own"
+        )
+    if gateway_address.LITELLM in common.cluster_profiles(env):
+        # An upgrade's switch is not checked before it is made (setup checks its own).
+        from . import agentgateway
+
+        try:
+            lost, _ = agentgateway.switch_check(ctx.files_dir, ctx.repo_root)
+        except agentgateway.AgentGatewayError:
+            lost = []  # doctor model_gateway_classes names the fault
+        if lost:
+            found.append(
+                f"agentgateway does not serve {', '.join(lost)}, which LiteLLM's "
+                "configuration has: declare the model in overlay/ai/model-gateway/models.yaml, "
+                "in place of its entry in overlay/ai/litellm/config.yaml"
+            )
+        named = _addons_naming_litellm(ctx)
+        if named:
+            found.append(
+                f"add-on(s) {', '.join(named)} address(es) the gateway as 'litellm' and "
+                "keep(s) using LiteLLM while it runs; update the add-on before LiteLLM is "
+                "switched off"
+            )
+    return found
+
+
 def check_model_gateway(ctx: Context) -> CheckResult:
-    """LiteLLM runs and is ready (`doctor model_gateway`, BE-26, BE-29 no. 1): its
-    container state and `GET /health/readiness` asked inside its container."""
+    """The model gateway that serves the consumers runs and is ready (`doctor
+    model_gateway`, BE-26, BE-29 no. 1): its container state and its readiness, asked
+    inside LiteLLM's container or, for agentgateway, from model-guard."""
     name = "model_gateway"
     if not ctx.configured:
         return _not_set_up(name)
-    found = _gateway_container(ctx)
+    product, found, script = _serving_gateway(ctx)
     if found is None:
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     container, state = found
     details: dict[str, Any] = {"state": state or "not created"}
     if container is None or state != "running":
         return CheckResult(
-            name, FAIL, f"LiteLLM is {state or 'not created'}; no module can use a model", details
+            name, FAIL, f"{product} is {state or 'not created'}; no module can use a model",
+            details,
         )
-    probe = _gateway_probe(ctx, container)
+    probe = _gateway_probe(ctx, container, probe=script)
     if probe is None:
-        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+        return CheckResult(name, FAIL, _no_answer(product), details)
     details["readiness"] = probe["ready"]
     if probe["ready"] != 200:
         code = probe["ready"] or "no answer"
-        return CheckResult(name, FAIL, f"LiteLLM is not ready (readiness: {code})", details)
-    return CheckResult(name, PASS, "LiteLLM running and ready", details)
+        return CheckResult(name, FAIL, f"{product} is not ready (readiness: {code})", details)
+    findings = _gateway_findings(ctx)
+    if findings:
+        return CheckResult(name, WARN, "; ".join([f"{product} running and ready", *findings]),
+                           details)
+    return CheckResult(name, PASS, f"{product} running and ready", details)
 
 
 def check_model_ready(ctx: Context) -> CheckResult:
     """The default model answers (`doctor model_ready`, BE-26, BE-29 no. 2): one request
-    for one token through LiteLLM's alias `papaia-chat`, bounded at 30 s."""
+    for one token through the gateway's alias `papaia-chat`, bounded at 30 s."""
     name = "model_ready"
     if not ctx.configured:
         return _not_set_up(name)
-    found = _gateway_container(ctx)
+    product, found, script = _serving_gateway(ctx)
     if found is None:
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     container, state = found
@@ -4666,9 +4812,9 @@ def check_model_ready(ctx: Context) -> CheckResult:
     if not model or common.is_placeholder(model):
         return CheckResult(name, SKIP, f"no default model ({model_gateway.DEFAULT_MODEL_VAR})")
     details: dict[str, Any] = {"alias": MODEL_ALIAS, "model": model}
-    probe = _gateway_probe(ctx, container, MODEL_ALIAS)
+    probe = _gateway_probe(ctx, container, MODEL_ALIAS, script)
     if probe is None:
-        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+        return CheckResult(name, FAIL, _no_answer(product), details)
     if probe["ready"] != 200:
         return CheckResult(name, SKIP, "the model gateway is not ready (see model_gateway)",
                            details)
@@ -4717,6 +4863,173 @@ _ENDPOINT_PROBLEMS = {
 }
 
 
+_USAGE_SHAPE_SQL = """SELECT json_build_object(
+  'table', to_regclass('public.request_logs') IS NOT NULL,
+  'columns', (SELECT coalesce(json_agg(column_name), '[]'::json) FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'request_logs'),
+  'scrub', EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'papaia_scrub'
+                    AND tgenabled IN ('O', 'A') AND tgrelid = to_regclass('public.request_logs')),
+  'attach', EXISTS (SELECT 1 FROM pg_event_trigger
+                     WHERE evtname = 'papaia_scrub_attach' AND evtenabled <> 'D'))"""
+_USAGE_AGE_SQL = """SELECT json_build_object('rows', count(*), 'oldest_days',
+  coalesce(floor(extract(epoch FROM now() - min(completed_at)) / 86400), 0),
+  'payloads', (SELECT count(*) FROM public.request_log_payloads))
+  FROM public.request_logs"""
+USAGE_TIMEOUT_SECONDS = 30.0
+
+
+def _usage_query(ctx: Context, container: str, sql: str) -> dict[str, Any] | None:
+    done = ctx.run([*model_usage.psql_command(container), "-v", "ON_ERROR_STOP=1", "-c", sql],
+                   USAGE_TIMEOUT_SECONDS)
+    try:
+        answer = json.loads(done.stdout) if done.returncode == 0 else None
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) else None
+
+
+def check_model_usage(ctx: Context) -> CheckResult:
+    """The request log of agentgateway (`doctor model_usage`, docs/model-gateway.md, "Usage
+    and personal data"). `fail` when its database does not run, the trigger that keeps it
+    to metadata is missing, it holds a payload, a column an export reads is gone, the key
+    of the pseudonyms or the retention setting cannot be used, or the ledger of erasures is
+    damaged, also while the profile is off; `warn` for rows older than the retention, while
+    the profile is off but the database's volume is still there, and when this account may
+    not open the ledger."""
+    result = _request_log_result(ctx)
+    ledger = model_usage.LEDGER_FILE.as_posix()
+    try:
+        model_usage.check_ledger(ctx.config_dir)
+    except PermissionError:
+        # The folder is for its owner alone, so this says nothing about a ledger being there.
+        if result.status in (FAIL, SKIP):
+            return result
+        return CheckResult(result.name, WARN, f"{ledger} may not be opened by this account: "
+                           "not checked", result.details)
+    except (OSError, model_usage.ModelUsageError):
+        summary = f"{ledger} is damaged: person export and erase fail until it is repaired"
+        if result.status == FAIL:
+            summary = f"{summary}; {result.summary}"
+        return CheckResult(result.name, FAIL, summary, result.details)
+    return result
+
+
+def _request_log_on_a_node(ctx: Context, name: str, volume: str) -> CheckResult | None:
+    """The request log of a switched-off agentgateway that ran on another node than this
+    host, whose Docker says nothing about it. None where it is this host's, or the node
+    says it holds none."""
+    from . import cluster, topology  # local: only for a distributed installation
+
+    if not topology.is_distributed(ctx.files_dir):
+        return None
+    try:
+        loaded = cluster.load(ctx.files_dir, ctx.repo_root)
+        node = loaded.topology.node_of(topology.AGENTGATEWAY_SERVICE)
+        if loaded.topology.nodes[node].is_local:
+            return None
+        answer, _problem = cluster._node_json(loaded, node, "retained-volumes", timeout=30)
+    except (cluster.ClusterError, topology.TopologyError) as exc:
+        return CheckResult(name, WARN, "the profile agentgateway is off; whether a node still "
+                           f"holds its request log could not be checked: {exc}")
+    if answer is not None and volume in (answer.get("known") or []):
+        if volume not in (answer.get("volumes") or []):
+            return CheckResult(name, SKIP, "the agentgateway profile is off")
+        where = f"its request log is still on the volume {volume} of node '{node}'"
+    else:
+        where = f"its request log can still be on the volume {volume} of node '{node}'"
+    return CheckResult(name, WARN, f"the profile agentgateway is off and {where}: nothing "
+                       "deletes old rows there, and an erasure does not reach them")
+
+
+def _request_log_result(ctx: Context) -> CheckResult:
+    """What `check_model_usage` finds apart from the ledger."""
+    name = "model_usage"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if model_usage.PROFILE not in common.cluster_profiles(ctx.env):
+        off = CheckResult(name, SKIP, "the agentgateway profile is off")
+        # The key stays when the profile goes: without it there never was a request log.
+        if not (ctx.files_dir / model_usage.PSEUDONYM_KEY_FILE).is_file():
+            return off
+        volume = f"{status.compose_project(ctx.config_dir)}_{model_usage.VOLUME}"
+        left = _request_log_on_a_node(ctx, name, volume)
+        if left is not None:
+            return left
+        if ctx.run(["docker", "volume", "inspect", volume], USAGE_TIMEOUT_SECONDS).returncode:
+            return off
+        return CheckResult(name, WARN, "the profile agentgateway is off and its request log "
+                           f"is still on the volume {volume}: nothing deletes old rows, and "
+                           "an erasure does not reach them")
+    if ctx.elsewhere(model_usage.PROFILE):
+        return CheckResult(name, SKIP, "the model gateway runs on another node")
+    try:
+        days = model_usage.retention_days(ctx.env)
+        model_usage.read_key(ctx.files_dir)
+    except model_usage.ModelUsageError as exc:
+        return CheckResult(name, FAIL, str(exc))
+    found = _core_container(ctx, model_usage.DB_SERVICE)
+    if found is None or found[0] is None or found[1] != "running":
+        return CheckResult(name, FAIL, f"{model_usage.DB_SERVICE} does not run")
+    shape = _usage_query(ctx, found[0], _USAGE_SHAPE_SQL)
+    if shape is None:
+        return CheckResult(name, FAIL, "the database of agentgateway does not answer")
+    if not shape.get("attach"):
+        return CheckResult(name, FAIL, "the event trigger that keeps the request log to "
+                           "metadata is missing (agentgateway-db-maintenance sets it)")
+    if not shape.get("table"):
+        return CheckResult(name, WARN, "agentgateway has not made its request log yet")
+    missing = sorted(set(model_usage.COLUMNS) - set(shape.get("columns") or []))
+    if missing:
+        return CheckResult(name, FAIL, "the request log misses columns an export or erasure "
+                           f"needs: {', '.join(missing)}")
+    if not shape.get("scrub"):
+        return CheckResult(name, FAIL, "the trigger that keeps the request log to metadata is "
+                           "missing or switched off (agentgateway-db-maintenance sets it)")
+    age = _usage_query(ctx, found[0], _USAGE_AGE_SQL)
+    if age is None:
+        return CheckResult(name, FAIL, "the request log cannot be read")
+    details = {"rows": age.get("rows"), "oldest_days": age.get("oldest_days"),
+               "retention_days": days}
+    if age.get("payloads"):
+        return CheckResult(name, FAIL, "the request log holds content of requests; it must "
+                           "hold metadata only", details)
+    if int(age.get("oldest_days") or 0) > days + 1:
+        return CheckResult(name, WARN, f"the request log holds rows older than {days} days: "
+                           "is agentgateway-db-maintenance running?", details)
+    return CheckResult(name, PASS, f"{age.get('rows')} row(s), metadata only, kept "
+                       f"{days} days", details)
+
+
+def check_agentgateway_ui(ctx: Context) -> CheckResult:
+    """Whether agentgateway's administration UI is configured (`doctor agentgateway_ui`,
+    docs/model-gateway.md, "Administration UI"). `warn` with the reason while it is off."""
+    name = "agentgateway_ui"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if model_usage.PROFILE not in common.cluster_profiles(ctx.env):
+        return CheckResult(name, SKIP, "the agentgateway profile is off")
+    # A node without Keycloak has no copy of the client's secret.
+    if ctx.not_here("keycloak"):
+        return CheckResult(name, SKIP, "checked on the controller")
+    reason = agentgateway_access.off_reason(ctx.files_dir)
+    if reason:
+        return CheckResult(name, WARN, f"the administration UI of agentgateway is off: {reason}")
+    url = ctx.env.get(agentgateway_access.URL_KEY)
+    return CheckResult(name, PASS, f"the administration UI is at {url} for the role "
+                       f"{agentgateway_access.ADMIN_ROLE}")
+
+
+def _gateway_files_elsewhere(ctx: Context) -> str:
+    """Why this host lacks the files the model gateway's configuration is checked in, or
+    nothing when it holds them."""
+    if gateway_address.active(ctx.env) == gateway_address.AGENTGATEWAY:
+        # agentgateway takes its models from LiteLLM's rendered configuration, which only
+        # the controller holds then, also while the gateway runs here; the exit's profile
+        # is the controller's.
+        return "checked on the controller" if ctx.not_here(egress.PROFILE) else ""
+    return "the model gateway runs on another node" if ctx.not_here(model_gateway.SERVICE) else ""
+
+
 def check_model_endpoints(ctx: Context) -> CheckResult:
     """The declared inference hosts that a model route uses answer LiteLLM over TLS, or
     over plain http for a host declared so (`doctor model_endpoints`,
@@ -4726,8 +5039,8 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
         return _not_set_up(name)
     if not ctx.env.get(hosted_model.TRUSTED_VAR, "").strip():
         return CheckResult(name, SKIP, "no inference host declared")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult(name, SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult(name, SKIP, elsewhere)
     try:
         names = hosted_model.rendered_stack_names(ctx.files_dir, ctx.repo_root)
         found = hosted_model.declared_routes(ctx.files_dir, names)
@@ -4747,6 +5060,12 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
         details["plain_http"] = [
             f"{model} ({f'[{h}]:{p}' if ':' in h else f'{h}:{p}'})" for model, h, p in plain
         ]
+    from . import model_routes
+
+    if not model_routes.litellm_on(ctx.files_dir):
+        # agentgateway's image has no interpreter to ask from.
+        return CheckResult(name, SKIP, "the hosts are probed from LiteLLM, which is switched off",
+                           details)
     gateway = _gateway_container(ctx)
     if gateway is None or gateway[0] is None or gateway[1] != "running":
         return CheckResult(name, SKIP, "the model gateway does not run (see model_gateway)",
@@ -4770,8 +5089,6 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
     ]
     if problems:
         return CheckResult(name, FAIL, "; ".join(problems), details)
-    from . import model_routes
-
     answered = f"{', '.join(targets)} answer(s) through papaia-egress"
     if plain:
         return CheckResult(
@@ -4788,13 +5105,22 @@ def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
     """The rendered gateway configuration keeps no request or response content
     (`doctor model_gateway_content`, security 1.14 no. 2a, PLT-67, RE-100): prompts out of
     the usage logs, message logging off, no logging callback, no response cache, no
-    payload log level. `fail` when the gateway would keep content."""
+    payload log level. That is LiteLLM's; agentgateway is held to the settings `render`
+    writes (agentgateway.kept_content). With both profiles on, both must hold. `fail` when
+    a gateway would keep content."""
     import copy
 
     import yaml
 
     name = "model_gateway_content"
-    if "litellm" not in common.cluster_profiles(common.parse_env_file(config_dir / ".env")):
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    agentgateway_on = model_usage.PROFILE in profiles
+    if agentgateway_on and (problem := agentgateway.kept_content(config_dir)):
+        return CheckResult(name, FAIL, problem)
+    if "litellm" not in profiles:
+        if agentgateway_on:
+            return CheckResult(name, PASS, "agentgateway is set to keep no request or response "
+                               "content (metadata only)")
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     path = config_dir / "ai" / "litellm" / "config.yaml"
     try:
@@ -4834,8 +5160,8 @@ def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
 def check_model_gateway_content(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_content")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult("model_gateway_content", SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult("model_gateway_content", SKIP, elsewhere)
     return check_model_gateway_content_file(ctx.files_dir)
 
 
@@ -4971,8 +5297,8 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
 def check_model_gateway_classes(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_classes")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult("model_gateway_classes", SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult("model_gateway_classes", SKIP, elsewhere)
     return check_model_gateway_classes_file(ctx.files_dir, ctx.repo_root)
 
 
@@ -5203,9 +5529,10 @@ def _rag_collection_findings(ctx: Context) -> tuple[list[str], list[str], dict[s
 
 
 def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
-    """(warnings, details): the route class the chat hands to the search server
-    (lib/rag_chat.py). Warns when the overlay set it above the lowest route class of the
-    chat's models, and while the chat's web tools run beside a class above `public`."""
+    """(warnings, details): the route class the chat hands to the search server, of the
+    profile rag or of an add-on (lib/rag_chat.py). Warns when the overlay set it above the
+    lowest route class of the chat's models, and while the chat's web tools run beside a
+    class above `public`. Empty while the chat has no entry of a search server."""
     from . import model_routes, rag_chat
 
     path = ctx.files_dir / render_core.LIBRECHAT_CONFIG
@@ -5213,7 +5540,8 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
         librechat = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return [], {}
-    if rag_chat.server_entry(librechat) is None:
+    servers = rag_chat.search_servers(librechat)
+    if not servers:
         return [], {}
     gateway = None
     if model_routes.gateway_on(ctx.files_dir):
@@ -5224,27 +5552,37 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
     computed = rag_chat.chat_route_class(
         librechat, gateway, common.parse_env_file(ctx.files_dir / ".env")
     )
-    rendered = rag_chat.rendered_class(librechat)
+    classes = {server: rag_chat.rendered_class(librechat, server) for server in servers}
     web = rag_chat.web_tools(librechat, ctx.installation_profiles)
     warns: list[str] = []
-    if rendered is None:
-        warns.append(
-            f"the chat's MCP server {rag_chat.SERVER} has no {rag_chat.HEADER} header, so the "
-            "search server takes its default route class; run 'papaia-ctl start' to render it"
-        )
-    elif rag_chat.raised_by_overlay(rendered, computed):
-        warns.append(
-            f"the overlay sets {rag_chat.HEADER} of the chat to {rendered}, above {computed}, "
-            "the lowest route class of the chat's models: collections up to "
-            f"{rendered} reach every model the chat offers"
-        )
-    shown = rendered or rag_chat.SERVER_DEFAULT_CLASS
+    for server, rendered in classes.items():
+        if rendered is None:
+            warns.append(
+                f"the chat's MCP server {server} has no {rag_chat.HEADER} header, so the "
+                "search server takes its default route class; run 'papaia-ctl start' to "
+                "render it"
+            )
+        elif rag_chat.raised_by_overlay(rendered, computed):
+            warns.append(
+                f"the overlay sets {rag_chat.HEADER} of the chat's MCP server {server} to "
+                f"{rendered}, above {computed}, the lowest route class of the chat's models: "
+                f"collections up to {rendered} reach every model the chat offers"
+            )
+    # The widest class any entry of the search server is answered with.
+    shown = max(
+        (value or rag_chat.SERVER_DEFAULT_CLASS for value in classes.values()),
+        key=model_routes.rank,
+    )
     if web and model_routes.rank(shown) > model_routes.rank("public"):
         warns.append(
             f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "
             "a conversation can combine both (docs/rag.md)"
         )
-    return warns, {"chat_route_class": rendered, "chat_lowest_route_class": computed,
+    highest = max(
+        (value for value in classes.values() if value is not None),
+        key=model_routes.rank, default=None,
+    )
+    return warns, {"chat_route_class": highest, "chat_lowest_route_class": computed,
                    "chat_web_tools": web}
 
 
@@ -5269,15 +5607,34 @@ def _rag_map_findings(ctx: Context) -> tuple[list[str], str, dict[str, Any]]:
     return [], "", details
 
 
+def _rag_without_profile(ctx: Context) -> CheckResult:
+    """`doctor rag` while the profile is off: an add-on may bring the search server, and the
+    chat hands it the route class all the same (lib/rag_chat.py). The add-ons run without
+    the chat too; its file then keeps their entry, which nothing reads."""
+    chat = chat_servers.chat_on(common.parse_env_file(ctx.files_dir / ".env"))
+    warns, details = _rag_chat_findings(ctx) if chat else ([], {})
+    if not details:
+        return CheckResult("rag", SKIP, "the rag profile is off")
+    if warns:
+        return CheckResult("rag", WARN, "the rag profile is off; " + "; ".join(warns), details)
+    return CheckResult(
+        "rag", PASS,
+        "the rag profile is off; the chat hands the search server it reaches the route class "
+        f"{details['chat_route_class']}",
+        details,
+    )
+
+
 def check_rag(ctx: Context) -> CheckResult:
     """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
     of the host, its servers call the gateway with keys of their own, and every collection
-    embeds with a model those keys hold."""
+    embeds with a model those keys hold. While the profile is off, only the route class the
+    chat, if it is on, hands to the search server of an add-on."""
     name = "rag"
     if not ctx.configured:
         return _not_set_up(name)
     if RAG_PROFILE not in ctx.installation_profiles:
-        return CheckResult(name, SKIP, "the rag profile is off")
+        return _rag_without_profile(ctx)
     if ctx.not_here(RAG_PROFILE):
         return CheckResult(name, SKIP, "the rag profile runs on another node")
     fails, warns, details = _rag_extractor_findings(ctx)
@@ -5841,6 +6198,15 @@ def check_realm(ctx: Context) -> CheckResult:
         "deviations": deviations[:REALM_DEVIATIONS_MAX], "count": len(deviations),
     }
     if code == 0:
+        if gateway_address.LITELLM in common.cluster_profiles(root):
+            admins = ctx.probes.litellm_admins(ctx.files_dir, ctx.repo_root)
+            if admins is not None and admins > LITELLM_ADMINS_MAX:
+                details["litellm_admins"] = admins
+                return CheckResult(
+                    name, WARN,
+                    f"the realm matches the declarations; {admins} accounts can sign in to "
+                    "LiteLLM's Admin UI (roles litellm-admin, papaia-admin): keep that to the "
+                    "few who run the gateway", details)
         return CheckResult(name, PASS, "the realm matches the declarations", details)
     if deviations:
         shown = "; ".join(d.removeprefix("fail: ") for d in deviations[:3])
@@ -5904,6 +6270,8 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("model_gateway_content", check_model_gateway_content),
     ("model_gateway_classes", check_model_gateway_classes),
     ("model_endpoints", check_model_endpoints),
+    ("model_usage", check_model_usage),
+    ("agentgateway_ui", check_agentgateway_ui),
     ("modules", check_modules),
     ("revocations_age", check_revocations_age),
     ("image_signatures", check_image_signatures),
@@ -6053,7 +6421,7 @@ def run_checks(
         generated_at=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         platform_version=envtree.resolve_platform_version(repo_root),
         checks=results,
-        causes=diagnosis.explain(failing, report),
+        causes=diagnosis.explain(failing, report, gateway_address.active(ctx.env)),
     )
 
 

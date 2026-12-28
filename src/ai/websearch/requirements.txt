@@ -16,8 +16,8 @@ jsonschema==4.26.0 \
     --hash=sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce
 jsonschema-specifications==2025.9.1 \
     --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe
-/tmp/vendor/papaia_kit-0.5.0-py3-none-any.whl \
-    --hash=sha256:8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef
+/tmp/vendor/papaia_kit-0.6.0-py3-none-any.whl \
+    --hash=sha256:183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b
 pycparser==3.12 \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
 pyjwt==2.15.1 \

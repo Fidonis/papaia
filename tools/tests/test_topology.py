@@ -54,6 +54,8 @@ FULL = [
     "--smtp-security=starttls",
     "--smtp-no-auth",
     "--smtp-from=noreply@example.org",
+    # The tests of a distributed installation that predate agentgateway run LiteLLM.
+    "--model-gateway=litellm",
 ]
 
 ALL_PROFILES = [

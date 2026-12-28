@@ -15,7 +15,19 @@ import yaml
 from install_helpers import REPO, Installation, run_cli
 from test_model_guard import load_guard
 
-from lib import agentgateway, cli, common, compat, memory_profile, model_gateway, status
+from lib import (
+    agentgateway,
+    agentgateway_access,
+    cli,
+    common,
+    compat,
+    doctor,
+    memory_profile,
+    model_gateway,
+    model_usage,
+    replay_access,
+    status,
+)
 
 SRC = REPO / "src"
 FLAGS = (
@@ -23,11 +35,13 @@ FLAGS = (
     "--enable-local-ai=true",
     "--localai-variant=cpu",
     "--enable-rag=true",
+    # These tests are about agentgateway beside LiteLLM, which serves the consumers.
+    "--model-gateway=litellm",
 )
 # Synthetic values only.
-WORK_KEY = "sk-work-0123456789"
-SEARCH_KEY = "sk-search-0123456789"
-MEMORY_KEY = "sk-memory-0123456789"
+WORK_KEY = "sk-work-0123456789abcdefghij"
+SEARCH_KEY = "sk-search-0123456789abcdefghij"
+MEMORY_KEY = "sk-memory-0123456789abcdefghij"
 MODULE_KEYS = {"papaia-work": WORK_KEY, "papaia-rag-search": SEARCH_KEY,
                "papaia-memory": MEMORY_KEY}
 
@@ -72,6 +86,14 @@ def _guard_keys(inst: Installation) -> dict:
     return json.loads((inst.config / agentgateway.KEYS_FILE).read_bytes())["keys"]
 
 
+def _memory_ids(inst: Installation) -> set[str]:
+    """The key ids of the modules the memory knows, as the guard names them."""
+    listed = json.loads((inst.config / memory_profile.MODULE_KEYS_FILE).read_bytes())["modules"]
+    return {key_id for key_id in _guard_keys(inst)
+            if hashlib.sha256(memory_profile._MODULE_KEY_DOMAIN + key_id.encode()).hexdigest()
+            in listed}
+
+
 def _keys_by_name(config: dict) -> dict[str, dict]:
     return {k["metadata"]["name"]: k for k in config["llm"]["policies"]["apiKey"]["keys"]}
 
@@ -94,13 +116,125 @@ def test_every_key_is_limited_to_models_the_gateway_serves(installation):
     assert config["llm"]["policies"]["apiKey"]["mode"] == "strict"
 
 
-def test_no_gateway_is_named_default_and_nothing_stores_requests(installation):
+def test_no_gateway_is_named_default_and_the_interface_stays_inside(installation):
     config = _config(installation)
     assert "default" not in config["gateways"]
     assert config["llm"]["gateways"] == ["models"]
-    assert "ui" not in config and "database" not in config["config"]
+    assert "ui" not in config
     assert config["config"]["adminAddr"].startswith("localhost:")
     assert config["config"]["statsAddr"].startswith("127.0.0.1:")
+
+
+def test_the_request_log_holds_metadata_and_no_log_line_quotes_a_request(installation):
+    config = _config(installation)
+    log = config["frontendPolicies"]["accessLog"]
+    assert log["database"] == {"llm": "metadata"}
+    assert {"error", "http.path", "http.method", "http.host", "user_agent.name"} <= set(
+        log["remove"])
+    # Nothing the client wrote comes back under another name.
+    assert "add" not in log
+    # agent_llm warns with the whole answer of a model it cannot read.
+    assert config["config"]["logging"]["level"] == "info,agent_llm=off"
+    url = config["config"]["logging"]["database"]["url"]
+    assert url == ("postgres://agentgateway_server:$AGW_DB_PASSWORD@agentgateway-db:5432/"
+                   "agentgateway")
+    assert config["config"]["standardAttributes"] == {"user": "extauthz.person"}
+    assert "x-papaia-person" in config["llm"]["policies"]["transformations"]["request"]["remove"]
+
+
+def _rewrite(inst: Installation, change) -> None:
+    path = inst.config / agentgateway.CONFIG_FILE
+    document = yaml.safe_load(path.read_text("utf-8"))
+    change(document)
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+
+def _content_check(inst: Installation):
+    return doctor.check_model_gateway_content_file(inst.config)
+
+
+def test_doctor_passes_the_content_settings_as_render_writes_them(installation):
+    _profiles(installation.config, drop=("litellm",))
+    result = _content_check(installation)
+    assert result.status == doctor.PASS and "agentgateway" in result.summary
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["frontendPolicies"]["accessLog"].update(database={"llm": "full"}),
+    lambda d: d["frontendPolicies"]["accessLog"]["remove"].remove("error"),
+    lambda d: d["frontendPolicies"]["accessLog"].update(add={"said": "llm.completion"}),
+    lambda d: d["frontendPolicies"].update(tracing={"host": "collector:4317"}),
+    lambda d: d["config"]["logging"].update(level="debug"),
+    lambda d: d["config"]["logging"].update(fields={"add": {"said": "llm.prompt"}}),
+    lambda d: d["config"]["standardAttributes"].update(user="llm.prompt"),
+    lambda d: d["config"].update(tracing={"otlpEndpoint": "http://collector:4317"}),
+    lambda d: d["llm"]["policies"].update(requestMirror={"backend": {"host": "other:80"}}),
+    lambda d: d.pop("llm"),
+])
+def test_doctor_fails_agentgateway_settings_that_could_keep_content(installation, change):
+    _rewrite(installation, change)
+    result = _content_check(installation)
+    assert result.status == doctor.FAIL and "content" in result.summary
+
+
+def test_doctor_fails_agentgateway_without_its_rendered_file(installation):
+    (installation.config / agentgateway.CONFIG_FILE).unlink()
+    result = _content_check(installation)
+    assert result.status == doctor.FAIL and "papaia-ctl start" in result.summary
+
+
+def test_doctor_holds_both_gateways_to_their_settings(installation):
+    """With both profiles on neither may keep content; with agentgateway off its file says
+    nothing."""
+    assert {"litellm", "agentgateway"} <= common.cluster_profiles(
+        common.parse_env_file(installation.config / ".env"))
+    assert _content_check(installation).status == doctor.PASS
+    litellm = installation.config / "ai" / "litellm" / "config.yaml"
+    document = yaml.safe_load(litellm.read_text("utf-8"))
+    document["general_settings"]["store_prompts_in_spend_logs"] = True
+    litellm.write_text(yaml.safe_dump(document), encoding="utf-8")
+    result = _content_check(installation)
+    assert result.status == doctor.FAIL and "in_spend_logs" in result.summary
+    _rewrite(installation, lambda d: d["config"]["logging"].update(level="trace"))
+    assert "config.logging" in _content_check(installation).summary
+    _profiles(installation.config, drop=("agentgateway",))
+    assert "in_spend_logs" in _content_check(installation).summary
+    _profiles(installation.config, drop=("litellm",))
+    assert _content_check(installation).status == doctor.SKIP
+
+
+def test_the_secrets_of_the_request_log_survive_a_time_without_the_profile(installation):
+    """The database keeps the password it was made with, and its rows their pseudonyms."""
+    files = (agentgateway.DB_PASSWORD_FILE, agentgateway_access.DB_PASSWORD_FILE,
+             agentgateway_access.COOKIE_KEY_FILE, model_usage.REPLAY_PASSWORD_FILE,
+             model_usage.PSEUDONYM_KEY_FILE)
+    before = {rel: (installation.config / rel).read_bytes() for rel in files}
+    assert all(len(value.strip()) >= 32 for value in before.values())
+    _profiles(installation.config, drop=("agentgateway",))
+    run_cli(installation.repo, installation.config, "render")
+    _profiles(installation.config, "agentgateway")
+    run_cli(installation.repo, installation.config, "render")
+    assert {rel: (installation.config / rel).read_bytes() for rel in files} == before
+
+
+def test_papaia_replay_gets_the_key_and_the_password_with_lifecycle_alone(installation):
+    folder = installation.config / replay_access.SECRET_DIR
+    names = (replay_access.USAGE_KEY, replay_access.USAGE_PASSWORD)
+    _profiles(installation.config, "lifecycle")
+    replay_access.render_usage(installation.config)
+    assert all((folder / name).is_file() for name in names)
+    assert (folder / replay_access.USAGE_KEY).read_bytes().strip() == (
+        installation.config / model_usage.PSEUDONYM_KEY_FILE).read_bytes().strip()
+    _profiles(installation.config, drop=("lifecycle",))
+    replay_access.render_usage(installation.config)
+    assert not any((folder / name).exists() for name in names)
+
+
+@pytest.mark.parametrize("value", ["0", "a week"])
+def test_a_retention_that_is_no_number_of_days_stops_the_render(installation, value):
+    _set(installation.config / ".env", PAPAIA_MODEL_USAGE_RETENTION_DAYS=value)
+    with pytest.raises(agentgateway.AgentGatewayError, match=model_usage.RETENTION_VAR):
+        agentgateway.render(installation.config, installation.repo)
 
 
 def test_the_path_rewrite_drops_the_query(installation):
@@ -156,7 +290,9 @@ def test_the_gateway_gets_the_variables_its_models_name_and_no_other(installatio
     environment = _override(installation)["services"]["agentgateway"]["environment"]
     models = _config(installation)["llm"]["models"]
     named = {m["params"]["apiKey"][1:] for m in models if m["params"]["apiKey"].startswith("$")}
-    assert set(environment) == named | {"SESSION_KEY"}
+    assert set(environment) == named | {"SESSION_KEY", "AGW_DB_PASSWORD",
+                                        "OIDC_COOKIE_SECRET",
+                                        "AGENTGATEWAY_CLIENT_SECRET"}
     assert "LITELLM_MASTER_KEY" not in environment
     if os.name == "posix":
         assert (installation.config / agentgateway.OVERRIDE).stat().st_mode & 0o777 == 0o600
@@ -230,7 +366,7 @@ def test_the_processor_runs_with_the_memory_alone(installation):
     _profiles(installation.config, drop=("memory",))
     run_cli(installation.repo, installation.config, "render")
     services = _override(installation)["services"]
-    assert set(services) == {"agentgateway", "model-guard"}
+    assert set(services) == {"agentgateway", "agentgateway-db-maintenance", "model-guard"}
     assert "extProc" not in _config(installation)["llm"]["policies"]
     folder = installation.config / memory_profile.GATEWAY_DIR
     assert not list(folder.glob("again-*")) and not (folder / "failover.json").exists()
@@ -276,11 +412,14 @@ def test_switching_the_profile_off_removes_what_the_services_read(installation):
     assert (installation.config / agentgateway.SESSION_KEY_FILE).read_text() == secret
 
 
-def test_without_litellm_nothing_is_written(installation):
-    _profiles(installation.config, drop=("litellm",))
-    with pytest.raises(agentgateway.AgentGatewayError, match="needs the profile litellm"):
-        agentgateway.render(installation.config, installation.repo)
-    assert agentgateway.refresh(installation.config, installation.repo) is False
+def test_every_render_makes_the_folder_of_the_erasure_ledger(tmp_path):
+    """The upkeep mounts it, and a restore that switches the profile on leaves state/ alone."""
+    inst = Installation(tmp_path, list(FLAGS))
+    inst.setup(*FLAGS)
+    env = common.parse_env_file(inst.config / ".env")
+    assert "agentgateway" not in common.cluster_profiles(env)
+    run_cli(inst.repo, inst.config, "render")
+    assert (inst.config / model_usage.LEDGER_DIR).is_dir()
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -313,20 +452,20 @@ def _entry(name: str, model: str, *, key=None, base="http://localai:8080/v1", **
 
 def _translate(*entries, env=None, local=lambda entry: True, **sections):
     return agentgateway.translate(
-        {"model_list": list(entries), **sections}, env or {"LOCAL_KEY": "v"}, local)
+        {"model_list": list(entries), **sections}, env or {"MODEL_KEY_LOCAL": "v"}, local)
 
 
 def test_a_model_is_translated_by_its_kind():
     models, variables, warnings = _translate(
-        _entry("chat", "hosted_vllm/org/model", key="os.environ/LOCAL_KEY"),
+        _entry("chat", "hosted_vllm/org/model", key="os.environ/MODEL_KEY_LOCAL"),
         _entry("embed", "hosted_vllm/bge", key="not-needed", mode="embedding"),
         _entry("rank", "hosted_vllm/reranker", mode="rerank"),
         _entry("voice-tts", "hosted_vllm/tts-1", mode="audio_speech"),
     )
-    assert not warnings and variables == {"LOCAL_KEY": "v"}
+    assert not warnings and variables == {"MODEL_KEY_LOCAL": "v"}
     found = {m["name"]: m for m in models}
     assert found["chat"]["params"] == {
-        "model": "org/model", "baseUrl": "http://localai:8080/v1", "apiKey": "$LOCAL_KEY"}
+        "model": "org/model", "baseUrl": "http://localai:8080/v1", "apiKey": "$MODEL_KEY_LOCAL"}
     assert [found[n]["provider"]["custom"]["formats"][0]["type"]
             for n in ("chat", "embed", "rank", "voice-tts")] == [
         "completions", "embeddings", "rerank", "completions"]
@@ -362,8 +501,8 @@ def test_a_provider_given_apart_keeps_the_name_of_the_model(model, upstream):
 
 @pytest.mark.parametrize(("entry", "why"), [
     (_entry("a", "hosted_vllm/x", key="sk-literal"), "names a variable"),
-    (_entry("a", "hosted_vllm/x", key="os.environ/UNSET"), "UNSET of its key is not set"),
-    (_entry("a", "hosted_vllm/x", key="os.environ/SESSION_KEY"), "is not set"),
+    (_entry("a", "hosted_vllm/x", key="os.environ/MODEL_KEY_UNSET"), "of its key is not set"),
+    (_entry("a", "hosted_vllm/x", key="os.environ/SESSION_KEY"), "no key from SESSION_KEY;"),
     (_entry("a", "ollama/x"), "the provider ollama is not translated"),
     (_entry("a", "hosted_vllm/x", base="http://localai:8080/$HOME"), "cannot be written"),
     (_entry("a/*", "hosted_vllm/*"), "not one agentgateway can list"),
@@ -377,7 +516,7 @@ def test_a_model_that_cannot_be_written_safely_is_left_out(entry, why):
 
 def test_a_model_outside_the_installation_is_left_out():
     models, _, warnings = _translate(_entry("cloud", "hosted_vllm/x"), local=lambda entry: False)
-    assert models == [] and "inside the installation only" in warnings[0]
+    assert models == [] and "declared inference host" in warnings[0]
 
 
 def test_what_agentgateway_does_not_do_is_said():
@@ -422,24 +561,37 @@ def _compose(overrides: dict) -> tuple[dict, dict]:
     return services, networks
 
 
+def test_the_upkeep_of_the_request_log_keeps_no_volume():
+    """The postgres image declares its data directory a volume; without this the upkeep,
+    which stores nothing, would get an anonymous one with every new container."""
+    doc = yaml.safe_load((SRC / "ai" / "agentgateway" / "docker-compose.yml").read_text("utf-8"))
+    service = doc["services"]["agentgateway-db-maintenance"]
+    assert service["tmpfs"] == ["/var/lib/postgresql/data", "/tmp"]
+
+
 def test_only_their_peers_share_a_network_with_the_guard_and_the_processor(installation):
     services, networks = _compose(_override(installation)["services"])
     members = {
         name: {s for s, joined in services.items() if name in joined}
         for name in ("papaia-model-guard-net", "papaia-memory-gateway-net",
-                     "papaia-memory-processor-net", "papaia-model-metrics-net")
+                     "papaia-memory-processor-net", "papaia-model-metrics-net",
+                     "papaia-model-db-net")
     }
     assert members == {
         "papaia-model-guard-net": {"agentgateway", "model-guard"},
         "papaia-memory-gateway-net": {"agentgateway", "papaia-memory-gateway"},
         "papaia-memory-processor-net": {"papaia-memory-gateway", "papaia-memory"},
         "papaia-model-metrics-net": {"agentgateway", "model-gateway-prometheus"},
+        "papaia-model-db-net": {"agentgateway", "agentgateway-db", "agentgateway-db-maintenance"},
     }
     assert all(networks[name].get("internal") is True for name in members)
     assert services["papaia-memory-gateway"] == {
         "papaia-memory-gateway-net", "papaia-memory-processor-net"}
     assert services["model-guard"] == {"papaia-model-guard-net", "papaia-audit-ingest-net"}
     assert services["model-gateway-prometheus"] == {"papaia-model-metrics-net"}
+    assert services["agentgateway-db"] == {"papaia-model-db-net", "papaia-replay-usage-net"}
+    assert services["agentgateway-db-maintenance"] == {"papaia-model-db-net"}
+    assert networks["papaia-replay-usage-net"].get("internal") is True
 
 
 def test_the_guard_listens_on_the_network_of_the_gateway_alone():
@@ -469,8 +621,8 @@ def test_the_processor_runs_the_image_of_papaia_memory():
 
 
 def test_no_add_on_may_attach_the_gateway_or_what_serves_it():
-    assert {"agentgateway", "model-guard", "model-gateway-prometheus",
-            "papaia-memory-gateway"} <= compat.NEVER_ATTACHABLE
+    assert {"agentgateway", "agentgateway-db", "agentgateway-db-maintenance", "model-guard",
+            "model-gateway-prometheus", "papaia-memory-gateway"} <= compat.NEVER_ATTACHABLE
 
 
 def test_a_dollar_of_a_response_format_stays_a_dollar():

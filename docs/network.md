@@ -23,8 +23,8 @@ example, SMTP cannot be tunnelled through the exit, so the mail relay still send
 The file is checked strictly: unknown fields, a missing `via`, a direct route other than the
 three above or a malformed port stop every command that reads it.
 
-The operator's model server is row K-20: LiteLLM reaches a model server that papaia does not
-run only through the exit, and `setup` says so in its summary:
+The operator's model server is row K-20: a model gateway (LiteLLM, and agentgateway while it
+runs) reaches a model server that papaia does not run only through the exit, and `setup` says so in its summary:
 
 ```
 Model source: outside the installation (models.example.org:443).
@@ -173,7 +173,8 @@ tools/papaia-ctl start
   `papaia-rag-extract-net`, the ingester's exit and the network of the TLS bridges with the
   workplace; a fifth while the ingester is linked to the connection registry): a pool of 16
   blocks holds neither `rag` nor an add-on nor an exit. The
-  exits and the networks of add-ons need further blocks, so choose a pool of at least 32 blocks
+  exits and the networks of add-ons need further blocks, and agentgateway, the model gateway of
+  a new installation, takes six more than LiteLLM, so choose a pool of at least 32 blocks
   (/19 for blocks of /24, /23 for blocks of /28). When the pool is too small, `setup` and `start`
   refuse and name both settings; `doctor network` warns once no block is left.
 - **The core networks** take the first blocks in a fixed order: `papaia-net` the first, then
@@ -181,13 +182,13 @@ tools/papaia-ctl start
   networks, `papaia-chat-relay-net`, `papaia-docker-gate-net`, `papaia-prefs-db-net`, the two
   networks of the connection registry and `papaia-work-db-net`. A network of a profile
   (`papaia-extract-net` of `work` and `rag`, `papaia-rag-net` and `papaia-rag-extract-net` of
-  `rag`, and the four of `agentgateway`: `papaia-model-guard-net`, `papaia-memory-gateway-net`,
-  `papaia-memory-processor-net`, `papaia-model-metrics-net`) takes the next free block only
-  while its profile is on. Their addresses depend on the
-  pool alone and do not change from start to start.
+  `rag`, and the six of `agentgateway`: `papaia-model-guard-net`, `papaia-memory-gateway-net`,
+  `papaia-memory-processor-net`, `papaia-model-metrics-net`, `papaia-model-db-net`,
+  `papaia-replay-usage-net`) takes the next free block only while its profile is on. Their
+  addresses depend on the pool alone and do not change from start to start.
 - **Every other network** gets the next free block once and keeps it
-  (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, papaia-audit and
-  papaia-lifecycle while they are on, and every network an active add-on's compose file
+  (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, agentgateway,
+  papaia-audit and papaia-lifecycle while they are on, and every network an active add-on's compose file
   creates without a range of its own (its app, egress, isolated and offered networks, its
   `default` network). The block of a core exit is freed again when it is switched off,
   the blocks of an add-on when it leaves `deployment.yaml`.

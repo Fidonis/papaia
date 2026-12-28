@@ -190,7 +190,7 @@ document source of the RAG ingester in the company network, such as a Nextcloud 
 |---|---|
 | `name` | Short name, lower case (`a-z`, `0-9`, `-`, `_`, `.`) |
 | `ranges` | IP addresses or address ranges (CIDR). Required, not empty |
-| `addons` | The add-ons, or the sources `papaia-audit`, `lifecycle`, `litellm` and `papaia-rag`, that may reach them. Required, not empty |
+| `addons` | The add-ons, or the sources `papaia-audit`, `lifecycle`, `litellm` (which counts for `agentgateway` too) and `papaia-rag`, that may reach them. Required, not empty |
 
 The add-on still needs the host on its allow list, the protected hosts still win, and the
 proxy itself, its gateways and the egress networks of the add-ons stay unreachable whatever
@@ -274,9 +274,10 @@ gets `405` for anything but `CONNECT`.
   ftp, smb and imap, [rag.md](rag.md#the-ingesters-way-out)). Plain-HTTP proxying for
   add-ons and clients that cannot open a tunnel (for example SMTP from Postfix) do not go
   through this service.
-- The allow lists come from the add-on manifests. The core sources are LiteLLM in a test
-  stack with the hosted test model switched on ([hosted-test-model.md](hosted-test-model.md))
-  and the RAG ingester (`papaia-rag`), whose list is rendered from its job catalog
+- The allow lists come from the add-on manifests. The core sources are the model gateways
+  (`litellm`, and `agentgateway` with that profile) while a model route leaves the stack
+  ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own),
+  [hosted-test-model.md](hosted-test-model.md)), and the RAG ingester (`papaia-rag`), whose list is rendered from its job catalog
   (`papaia-ctl rag egress`, [rag.md](rag.md#the-ingesters-way-out)).
   Lists maintained at run time by a module, and the other outbound routes of core services
   (identity federation, SIEM export), are not part of this release.

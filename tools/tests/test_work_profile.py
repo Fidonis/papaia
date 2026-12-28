@@ -589,7 +589,7 @@ def test_a_refused_render_starts_nothing_also_where_errexit_is_off(bash, tmp_pat
     )
 
     assert "rc=3" in done.stdout, done.stdout + done.stderr
-    assert calls[-1] == "py_cli render", calls
+    assert calls[-1] == "py_cli render --push-follows", calls
 
 
 def test_a_later_setup_keeps_the_named_models(real_repo, config_dir):  # noqa: F811

@@ -40,7 +40,9 @@ The core services without a module contract have paths of their own (lib/person_
 the chat by `sub`, the model gateway's usage by `sub`, chat account or mail, the identity
 provider's account and sessions through papaia-lifecycle (`svc-papaia-lifecycle`). An
 erasure runs in a fixed order (security 1.14 no. 2): the account is disabled and its
-sessions and consents end first, then transfers, modules, chat and gateway erase, the
+sessions and consents end first, then transfers, modules, chat and gateway erase (the
+chat account ids are written down before the chat deletes them, so that a later request
+still knows them while the gateway has not erased, lib/person_chat_ids.py), the
 journal entries `core-chat` and `model-gateway` are written, the person's own collection
 of the search server is dropped (without a journal entry), and the account is deleted
 last, only when every step before succeeded; otherwise it stays disabled and the request
@@ -87,9 +89,12 @@ from . import (
     deployment,
     erasure_journal,
     exposes,
+    halt,
     memory_profile,
+    model_usage,
     topology,
 )
+from . import person_chat_ids as chat_ids
 from . import person_core as pc
 from . import person_request as pr
 from . import realm_sync as rs
@@ -161,6 +166,8 @@ CORE_SERVICES = (
     ("litellm", "core:model-gateway", "litellm", pc.GATEWAY),
     ("litellm", "core:model-gateway", "litellm-usage", None),
     ("litellm", "core:model-gateway", "litellm-logs", None),
+    ("agentgateway", "core:model-gateway", "agentgateway", pc.GATEWAY),
+    ("agentgateway", "core:model-gateway", "agentgateway-logs", None),
     ("keycloak", "core:identity", "keycloak", pc.IDENTITY),
     ("lifecycle", "core:lifecycle", "papaia-lifecycle", None),
     ("audit", "core:audit", "papaia-audit", None),
@@ -187,6 +194,12 @@ _CORE_REASONS = {
         "(MN-17); retention: as long as the gateway database, no retention period is set "
         "(counts and cost, never content)",
     ),
+    "agentgateway-logs": (
+        "the second model gateway logs a request with the pseudonym of the person in its "
+        "container log (never the id, never content); no path for one person; retention: "
+        "the log rotates by size (5 x 10 MiB per container, no period) and goes with the "
+        "container (GV-24)",
+    ) * 2,
     "librechat-logs": (
         "the chat logs the sub, user name and mail at sign-in: in the container log and in "
         "its log files on the volume librechat-logs; no path for one person; retention: the "
@@ -220,6 +233,47 @@ _KNOWLEDGE_NOT_JOURNALED = (
     "erasure journal: a restore of a backup of Qdrant from before this erasure brings them "
     "back, and the erasure must then be run again (Fidonis/papaia#866)"
 )
+_USAGE_OFF = (
+    "the profile agentgateway is off and its request log may still hold rows of the person "
+    "under a pseudonym"
+)
+# (reason for export, reason for erase). An erasure notes the pseudonyms through the step of
+# the model gateway, which there is with the profile litellm alone.
+_USAGE_OFF_NOTED = (
+    f"{_USAGE_OFF}: they are not exported; turn the profile on and file a new request",
+    f"{_USAGE_OFF}: they are not erased now; the erasure notes the pseudonyms, and the rows "
+    "are deleted once the profile is on again",
+)
+_USAGE_OFF_UNNOTED = (
+    f"{_USAGE_OFF}: with the profile litellm off as well they are neither exported nor "
+    "erased, and nothing is noted; turn both profiles on and file a new request",
+) * 2
+_USAGE_NO_CHAT_IDS = (
+    "the profile librechat is off, so the chat account ids of the person are not known: rows "
+    "of the request log of agentgateway under such an id, from a time the chat was on, are "
+    "not part of this request unless an earlier erasure noted the id; they go with "
+    "PAPAIA_MODEL_USAGE_RETENTION_DAYS"
+)
+_LITELLM_OFF = (
+    "the profile litellm is off and the database of LiteLLM may still hold the person's "
+    "end-user record and usage rows: they are not part of this request; turn the profile on "
+    "and file a new request, unless that data was deleted"
+)
+_LITELLM_NO_CHAT_IDS = (
+    "the profile librechat is off, so the chat account ids of the person are not known: "
+    "records of LiteLLM under such an id, from a time the chat was on, are not part of this "
+    "request unless an earlier erasure noted the id; turn the chat on and file a new request"
+)
+_LITELLM_OWED = (
+    "an earlier erasure of this person has not finished in LiteLLM, and the profile litellm "
+    "is off: the account is not deleted; turn the profile on and file a new request. If the "
+    "database of LiteLLM was removed for good, delete the file named here first: "
+)
+_IDS_KEPT = (
+    "the chat account ids and mail addresses of the person stay on this host, in no backup, "
+    "until chat and model gateway have erased under them; file a new request once the "
+    "failed step can run: "
+)
 _NO_LIFECYCLE = (
     "needs the lifecycle profile: the identity provider is reached as svc-papaia-lifecycle"
 )
@@ -238,6 +292,12 @@ _USAGE_NOT_ERASED = {
     "reason": "the per-request usage rows (LiteLLM_SpendLogs) and the daily usage sums "
               "(LiteLLM_DailyEndUserSpend) keep the chat account id; no erase path for them "
               "is countersigned (MN-17)",
+}
+# The same for the request log of agentgateway without the chat: a count of 0 says nothing
+# about rows under a chat account id then.
+_CHAT_IDS_NOT_KNOWN = {
+    "module": pc.GATEWAY, "category": "usage_rows_of_chat_ids", "state": "not_erased",
+    "reason": _USAGE_NO_CHAT_IDS,
 }
 # Steps of the core paths in the queue of a run: [service, "core:<operation>"].
 CORE_STEP = "core:"
@@ -473,6 +533,24 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     modules += [_profile_module(config_dir, repo_root, p, "lifecycle" in profiles)
                 for p in CORE_ACTIONS if p in profiles]
+    # The request log stays on its volume while the profile is off, and nothing deletes
+    # old rows then.
+    usage_key = config_dir / model_usage.PSEUDONYM_KEY_FILE
+    if usage_key.exists() and model_usage.PROFILE not in profiles:
+        export_reason, erase_reason = (
+            _USAGE_OFF_NOTED if "litellm" in profiles else _USAGE_OFF_UNNOTED)
+        core.append(("core:model-gateway", "agentgateway", export_reason, erase_reason, None))
+    if (usage_key.exists() and "librechat" not in profiles
+            and model_usage.chat_ids_possible(config_dir)):
+        core.append(("core:model-gateway", "agentgateway-chat-ids",
+                     _USAGE_NO_CHAT_IDS, _USAGE_NO_CHAT_IDS, None))
+    # LiteLLM's database outlives its profile as well.
+    litellm_ran = (config_dir / model_usage.LITELLM_SEEN_FILE).exists()
+    if litellm_ran and "litellm" not in profiles:
+        core.append(("core:model-gateway", "litellm", _LITELLM_OFF, _LITELLM_OFF, None))
+    if (litellm_ran or "litellm" in profiles) and "librechat" not in profiles:
+        core.append(("core:model-gateway", "litellm-chat-ids",
+                     _LITELLM_NO_CHAT_IDS, _LITELLM_NO_CHAT_IDS, None))
     was_on = (config_dir / memory_profile.SECRETS_DIR).exists()
     if was_on and memory_profile.PROFILE not in profiles:
         core.append(("core:memory", "papaia-memory", _MEMORY_OFF, _MEMORY_OFF, None))
@@ -973,6 +1051,10 @@ def _log(config_dir: Path, state: dict) -> rs.AuditLog:
         raise PersonError(f"the audit outbox cannot be written: {exc}") from None
 
 
+def _profiles(config_dir: Path) -> list[str]:
+    return common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+
+
 def _single_host(config_dir: Path) -> None:
     try:
         topo = topology.load_config(config_dir)
@@ -1025,6 +1107,14 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         _journal_setup(config_dir, repo_root)
     else:
         raise PersonError("the operation is export or erase")
+    try:
+        kept = chat_ids.load(config_dir, sub)
+    except chat_ids.ChatIdsError as exc:
+        raise PersonError(
+            f"{exc}: it holds the chat account ids of an unfinished erasure of this person. "
+            "Nothing ran. Check its owner and mode, or repair it; once it is removed, no "
+            "request finds the gateway's records under those ids"
+        ) from None
     modules, core = collect(config_dir, repo_root)
     paths = _core_paths(core)
     if operation == "export":
@@ -1050,6 +1140,12 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         notes.append(_KNOWLEDGE_NOT_JOURNALED)
     if operation == "erase" and any(row[1] == "keycloak" and row[4] is None for row in core):
         notes.append(_NOT_DISABLED)
+    # What LiteLLM still has to erase cannot be erased while it is off: the run erases the
+    # rest, holds the account and keeps the ids.
+    owed = (operation == "erase" and kept is not None and kept.litellm
+            and "litellm" not in _profiles(config_dir))
+    if owed:
+        notes.append(_LITELLM_OWED + chat_ids.relative(sub).as_posix())
     _gate_call(pr.start, gate, request)
     _save(work, {
         "format": STATE_FORMAT,
@@ -1061,13 +1157,15 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         "correlation_id": request,
         "queue": queue,
         "pending": None,
-        "ok": True,
+        "ok": not owed,
         "modules": {},
         "proof": [],
         "transfers": [],
         # What the core paths learned about the person (chat account ids, mail
-        # addresses) for the gateway and the reconciliation; only in the run folder.
-        "core": {"paths": paths, "accounts": [], "mails": [], "findings": [],
+        # addresses) for the gateway and the reconciliation, with what an unfinished
+        # erasure left (lib/person_chat_ids.py).
+        "core": {"paths": paths, "accounts": list(kept.accounts) if kept else [],
+                 "mails": list(kept.mails) if kept else [], "findings": [],
                  "reconciled": False, "notes": notes},
     })
 
@@ -1140,9 +1238,75 @@ def _core_call(core, state: dict, service: str, operation: str) -> tuple[dict | 
     known = state["core"]
     for name in ("accounts", "mails"):
         for value in answer.get(name, []):
-            if value not in known[name] and len(known[name]) < pc.MAX_ACCOUNTS:
+            if value not in known[name]:
                 known[name].append(value)
     return answer, None
+
+
+def _recall(config_dir: Path, state: dict) -> str | None:
+    """Take in what is written down for the person by now: another run may have written ids
+    down since this one began, and deleted the accounts they came from. The error code when
+    the file cannot be read."""
+    try:
+        kept = chat_ids.load(config_dir, state["sub"])
+    except chat_ids.ChatIdsError:
+        return "ids_not_kept"
+    if kept is not None:
+        known = state["core"]
+        for name, values in (("accounts", kept.accounts), ("mails", kept.mails)):
+            known[name] += [v for v in values if v not in known[name]]
+    return None
+
+
+def _keep_ids(config_dir: Path, state: dict) -> str | None:
+    """Write down the ids the model gateway has to erase under; the error code when that
+    is not possible."""
+    known = state["core"]
+    if pc.GATEWAY not in known["paths"] or not (known["accounts"] or known["mails"]):
+        return None
+    try:
+        chat_ids.keep(config_dir, state["sub"], known["accounts"], known["mails"],
+                      litellm="litellm" in _profiles(config_dir))
+    except (OSError, chat_ids.ChatIdsError):
+        return "ids_not_kept"
+    return None
+
+
+def _erase_chat(config_dir: Path, state: dict, core) -> tuple[dict | None, str | None]:
+    """The chat's erasure. The account ids are looked up and written down first: the
+    deletion takes the only place they come from, and the gateway may not answer, or the
+    answer of the chat may be lost. Without both nothing is deleted."""
+    _, error = _core_call(core, state, pc.CHAT, "lookup")
+    error = error or _keep_ids(config_dir, state)
+    if error is not None:
+        return None, error
+    answer, error = _core_call(core, state, pc.CHAT, "erase")
+    # An account made between the two calls (without the lifecycle profile).
+    return answer, error or _keep_ids(config_dir, state)
+
+
+def _forget_ids(config_dir: Path, state: dict, checked: dict[str, dict]) -> None:
+    """Remove the ids once chat and gateway have erased and the reconciliation, whose
+    answers `checked` holds, finds nothing of the person in either."""
+    paths = state["core"]["paths"]
+    if pc.GATEWAY not in paths:
+        return
+    for service in (pc.CHAT, pc.GATEWAY):
+        if service in paths and (
+            state["modules"].get(service) != "done"
+            or service not in checked
+            or any(checked[service].values())
+        ):
+            return
+    # What the gateway was asked to erase, not what is known by now.
+    erased = state["core"].get("erased", {})
+    try:
+        chat_ids.forget(config_dir, state["sub"], accounts=erased.get("accounts", ()),
+                        mails=erased.get("mails", ()),
+                        # LiteLLM answered the check, so it is on and took part.
+                        litellm="gateway_end_users" in checked[pc.GATEWAY])
+    except (OSError, chat_ids.ChatIdsError):
+        return  # the file stays, and the result names it
 
 
 def _core_journal(config_dir: Path, repo_root: Path, service: str, sub: str,
@@ -1154,12 +1318,12 @@ def _core_journal(config_dir: Path, repo_root: Path, service: str, sub: str,
     lifecycle = _lifecycle(repo_root)
     local = config_dir / _CORE_JOURNAL_LOCAL
     try:
-        local.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        halt.ensure_dir(config_dir)
         journal = lifecycle.ErasureJournal(service, key=key, target_dir=folder, local_dir=local)
         entry = journal.record("erase_subject", object_ref=f"person_request:{request}",
                                sub=sub, reason="person_erase")
         at_target = entry["id"] in _journal_entries(folder, service)
-    except (OSError, lifecycle.LifecycleError, _Invalid):
+    except (OSError, halt.HaltError, lifecycle.LifecycleError, _Invalid):
         raise PersonError(f"the erasure journal {service} cannot take the entry") from None
     return ("at_target" if at_target else "pending"), entry["seq"]
 
@@ -1170,7 +1334,7 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
     sub = state["sub"]
     with _log(config_dir, state) as log:
         if operation == "check":
-            _reconcile(log, state, core)
+            _reconcile(config_dir, log, state, core)
             return
         if operation == "delete" and not state["ok"]:
             # A step failed: the account stays disabled and the sub stays assigned.
@@ -1178,11 +1342,25 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
             state["proof"].append({"module": service, "category": "account", "state": "held"})
             return
         catalog_id = pc.CATALOG_IDS[service]
-        answer, error = _core_call(core, state, service, operation)
+        answer = None
+        error = _recall(config_dir, state) if service in (pc.CHAT, pc.GATEWAY) else None
+        if error is None and service == pc.CHAT and operation == "erase":
+            answer, error = _erase_chat(config_dir, state, core)
+        elif error is None:
+            if service == pc.GATEWAY and operation == "erase":
+                # What `_forget_ids` may take for erased.
+                state["core"]["erased"] = {
+                    name: list(state["core"][name]) for name in ("accounts", "mails")}
+            answer, error = _core_call(core, state, service, operation)
         if operation == "export":
             data = None
             if answer is not None:
                 part = {"service": service, "data": answer["data"]}
+                kept = chat_ids.load(config_dir, sub) if service == pc.GATEWAY else None
+                if kept is not None:
+                    part["kept_for_an_unfinished_erasure"] = {
+                        "chat_account_ids": list(kept.accounts), "mails": list(kept.mails),
+                    }
                 if "found" in answer:
                     part["found"] = answer["found"]
                 if service == pc.CHAT:
@@ -1253,24 +1431,35 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
                     | ({"kind": "erase_subject", "seq": seq} if seq is not None else {}))
             state["proof"].append({"module": service, "category": name, "state": "done",
                                    "deleted": count, "journal": journal})
-        if service == pc.GATEWAY:
+        # Of LiteLLM, whose erase is narrower than the record it keeps.
+        if service == pc.GATEWAY and "gateway_end_users" in counts:
             state["proof"].append(dict(_USAGE_NOT_ERASED))
+        if (service == pc.GATEWAY and "gateway_usage_rows" in counts
+                and "librechat" not in _profiles(config_dir)
+                and not state["core"]["accounts"]
+                and model_usage.chat_ids_possible(config_dir)):
+            state["proof"].append(dict(_CHAT_IDS_NOT_KNOWN))
         state["modules"][service] = "done"
 
 
-def _reconcile(log: rs.AuditLog, state: dict, core) -> None:
+def _reconcile(config_dir: Path, log: rs.AuditLog, state: dict, core) -> None:
     """GV-30 for the core paths after an erasure: every place that still names the person
     by sub, chat account or mail is a find; a path that cannot be asked is one too."""
     known = state["core"]
     findings: list[dict] = []
+    checked: dict[str, dict] = {}
+    if _recall(config_dir, state) is not None:
+        findings.append({"place": chat_ids.relative(state["sub"]).as_posix(), "count": None})
     for service in known["paths"]:
         answer, error = _core_call(core, state, service, "check")
         if error is not None:
             findings.append({"place": service, "count": None})
             continue
+        checked[service] = answer["counts"]
         findings += [{"place": f"{service}/{name}", "count": count}
                      for name, count in sorted(answer["counts"].items()) if count]
     known["findings"], known["reconciled"] = findings, True
+    _forget_ids(config_dir, state, checked)
     if findings:
         state["ok"] = False
     _record(log, catalog_id=CORE_CATALOG_ID, operation="person.reconcile", effect="read",
@@ -1381,6 +1570,12 @@ def _result(config_dir: Path, repo_root: Path, work: Path, state: dict, gate: pr
         transfers=list(state["transfers"]), findings=list(state["core"]["findings"]),
         reconciled=state["core"]["reconciled"], notes=list(state["core"]["notes"]),
     )
+    if state["core"]["accounts"]:
+        # Known from an unfinished erasure although the chat is off.
+        report.rows = [r for r in report.rows if r.entry != "agentgateway-chat-ids"]
+    ids_file = chat_ids.relative(state["sub"])
+    if operation == "erase" and (config_dir / ids_file).exists():
+        report.notes.append(_IDS_KEPT + ids_file.as_posix())
     if operation == "export":
         modules += [_core_module(repo_root, p) for p in state["core"]["paths"]]
         parts = [

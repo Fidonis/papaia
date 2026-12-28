@@ -16,7 +16,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from test_render_core import _setup_minimal
 
-from lib import cli, common
+from lib import cli, common, render_core
 from lib import overlay_drift as od
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -437,6 +437,30 @@ def test_an_overlay_file_is_compared_with_the_target_rendered_without_it(home):
         "litellm_settings.redact_user_api_key_info": od.OVERRIDING,
     }
     assert drift.cls == od.PARTLY_REDUNDANT and drift.kind == od.OVERLAY and not drift.error
+
+
+@pytest.mark.parametrize("overlay_defines_it", (True, False))
+def test_a_default_model_of_the_overlay_is_not_reported_as_unknown(
+        home, caplog, overlay_defines_it):
+    """The comparison renders the standard without the overlay. That second look says
+    nothing; the render itself still names a default model that no layer defines."""
+    repo_root, config_dir = home
+    env = config_dir / ".env"
+    common.write_env_file(env, {"PAPAIA_DEFAULT_MODEL": "own-model"})
+    name = "own-model" if overlay_defines_it else "another-model"
+    _write(
+        config_dir, f"overlay/{LITELLM}",
+        yaml.safe_dump({"model_list": [{"model_name": name, "litellm_params": {
+            "model": "hosted_vllm/stand-in",
+            # A service of the fixture, so the render takes the route as one of the stack.
+            "api_base": "http://librechat:3080/v1"}}]}),
+    )
+    drift = _by_file(od.build(config_dir, repo_root))[f"overlay/{LITELLM}"]
+    assert not drift.error and {u.cls for u in drift.units} == {od.ADDITIVE}
+    assert "names no model" not in caplog.text
+
+    render_core.render(config_dir, repo_root)
+    assert ("names no model" in caplog.text) is not overlay_defines_it
 
 
 def test_a_file_the_render_replaces_as_a_whole_is_one_unit(home):

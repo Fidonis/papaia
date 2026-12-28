@@ -24,7 +24,7 @@ endpoints:
   custom:
     - name: "Private-LLM"
       apiKey: "${LITELLM_API_KEY}" #"user_provided" or replace with your private API key
-      baseURL: "http://litellm:4000/v1"
+      baseURL: "http://model-gateway:4000/v1"
       # if using LiteLLM example in docker-compose.override.yml.example, use "http://litellm:8000/v1"
       models:
         default: ["mammouth-chat", "qwen2.5-1.5b-instruct"]

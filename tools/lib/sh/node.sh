@@ -325,6 +325,6 @@ _node_sync() {
     local -a extra=()
     [ "$checkout" -eq 1 ] && extra+=(--checkout)
     if [ "$name" = "all" ]; then extra+=(--all); else extra+=(--name="$name"); fi
-    py_cli render
+    py_cli render --push-follows
     py_cli node-push ${extra[@]+"${extra[@]}"}
 }

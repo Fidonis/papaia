@@ -53,7 +53,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, direct_ports, egress, me_connect, rag_images
+from . import common, direct_ports, egress, gateway_address, me_connect, rag_images
 
 PROFILE = "rag"
 NETWORK = "papaia-rag-net"
@@ -81,6 +81,7 @@ DIRECT_KEY = "RAG_INGEST_DIRECT_ROUTE"
 PEERS: dict[str, str] = {
     "keycloak": "keycloak",
     "litellm": "litellm",
+    "agentgateway": "agentgateway",
     "librechat": "librechat",
     "papaia-manager": "manager",
     "me-web": "me",
@@ -90,7 +91,8 @@ PEERS: dict[str, str] = {
 
 # Names the ingester reaches inside the stack, never through the proxy.
 NO_PROXY = (
-    "localhost", "127.0.0.1", "::1", "keycloak", "litellm", "qdrant", "qdrant-mcp",
+    "localhost", "127.0.0.1", "::1", "keycloak", "litellm", "model-gateway", "agentgateway",
+    "qdrant", "qdrant-mcp",
     "qdrant-ingest-tika", "qdrant-ingest-docling", "connect", "papaia-audit",
 )
 
@@ -363,6 +365,12 @@ def override(config_dir: Path, *, connect: bool | None = None) -> dict | None:
         for service, profile in PEERS.items()
         if profile in host
     }
+    for gateway in gateway_address.GATEWAYS:
+        if gateway not in gateway_address.running(env):
+            services.pop(gateway, None)
+        elif gateway in services:
+            services[gateway] = {
+                "networks": gateway_address.on_networks(gateway, env, {NETWORK: {}})}
     egress_net = egress_network(env)
     proxy = f"http://{egress.alias(SOURCE)}:{egress.PORT}"
     ingester: dict = {

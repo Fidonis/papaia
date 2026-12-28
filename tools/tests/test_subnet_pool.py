@@ -36,6 +36,9 @@ from lib.status import CommandResult
 POOL = "10.212.0.0/16"
 OTHER_POOL = "172.20.0.0/16"
 APP_HOST = "--app-host=https://papaia.example.org"
+# The counts of the smallest pool are those of an installation on LiteLLM; agentgateway takes
+# six blocks more.
+LITELLM = "--model-gateway=litellm"
 
 
 class HostNetworks:
@@ -299,7 +302,7 @@ def test_an_addon_service_without_networks_puts_the_default_network_in_the_pool(
 def test_a_pool_too_small_for_the_networks_is_refused(tmp_path, capsys):
     inst = Installation(tmp_path, [APP_HOST])
     # 16 blocks of /24: the core takes all but two of them.
-    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20")
+    inst.setup(APP_HOST, LITELLM, "--subnet-pool=10.212.0.0/20")
     _addon(inst, "big", {f"net{i}": {} for i in range(3)})
     capsys.readouterr()
 
@@ -310,9 +313,19 @@ def test_a_pool_too_small_for_the_networks_is_refused(tmp_path, capsys):
     assert "too small" in capsys.readouterr().err
 
 
+def test_a_new_installation_does_not_fit_the_smallest_pool(tmp_path, capsys):
+    inst = Installation(tmp_path, [APP_HOST])
+    code = cli.main(["--repo-root", str(inst.repo), "--config-dir", str(inst.config),
+                     "setup", "--env=papaia", APP_HOST, "--subnet-pool=10.212.0.0/20"])
+
+    assert code != 0
+    assert "too small" in capsys.readouterr().err
+    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/19")
+
+
 def test_setup_refuses_a_pool_too_small_before_writing(tmp_path, capsys):
     inst = Installation(tmp_path, [APP_HOST])
-    inst.setup(APP_HOST)
+    inst.setup(APP_HOST, LITELLM)
     _addon(inst, "big", {f"net{i}": {} for i in range(3)})
     before = (inst.config / ".env").read_text(encoding="utf-8")
 
@@ -751,7 +764,7 @@ def test_the_smallest_pool_stays_usable_with_rag_off(tmp_path):
     block for the networks of that profile. The extraction network of the workplace, which
     every installation has, takes the last one (ADR 0050)."""
     inst = Installation(tmp_path, [APP_HOST])
-    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
+    inst.setup(APP_HOST, LITELLM, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
     run_cli(inst.repo, inst.config, "render")
 
     subnets = _core_subnets(inst.config)
@@ -774,7 +787,7 @@ def _state_of_the_previous_release(inst, addon_block: ipaddress.IPv4Network) -> 
 
 def test_the_extraction_network_moves_no_network_that_has_a_block(tmp_path):
     inst = Installation(tmp_path, [APP_HOST])
-    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/19", "--enable-rag=false")
+    inst.setup(APP_HOST, LITELLM, "--subnet-pool=10.212.0.0/19", "--enable-rag=false")
     _addon(inst, "old", {"net0": {}})
     subnet_pool.generate_overrides(inst.config, inst.repo)
     every = list(ipaddress.ip_network("10.212.0.0/19").subnets(new_prefix=24))
@@ -791,7 +804,7 @@ def test_the_extraction_network_moves_no_network_that_has_a_block(tmp_path):
 
 def test_a_full_smallest_pool_is_refused_by_name_when_the_network_arrives(tmp_path):
     inst = Installation(tmp_path, [APP_HOST])
-    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/19", "--enable-rag=false")
+    inst.setup(APP_HOST, LITELLM, "--subnet-pool=10.212.0.0/19", "--enable-rag=false")
     _addon(inst, "old", {"net0": {}})
     subnet_pool.generate_overrides(inst.config, inst.repo)
     every = list(ipaddress.ip_network("10.212.0.0/20").subnets(new_prefix=24))
@@ -830,7 +843,7 @@ def test_the_extraction_network_takes_the_next_free_block_with_rag_and_gives_it_
 
 def test_a_pool_too_small_for_rag_names_the_setting_and_the_docs(tmp_path):
     inst = Installation(tmp_path, [APP_HOST])
-    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
+    inst.setup(APP_HOST, LITELLM, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
     # The core and the extraction network of the workplace fill the smallest pool.
     assert subnet_pool.free_blocks(inst.config, inst.repo)[0] == 0
     env = inst.config / ".env"
@@ -847,7 +860,7 @@ def test_a_pool_too_small_for_rag_names_the_setting_and_the_docs(tmp_path):
 
 def test_doctor_warns_when_the_pool_has_no_block_left(tmp_path, monkeypatch):
     inst = Installation(tmp_path, [APP_HOST])
-    inst.setup(APP_HOST, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
+    inst.setup(APP_HOST, LITELLM, "--subnet-pool=10.212.0.0/20", "--enable-rag=false")
     assert subnet_pool.free_blocks(inst.config, inst.repo)[0] == 0
     monkeypatch.setattr(subnet_pool, "findings", lambda *a, **k: {
         "pool": ipaddress.ip_network("10.212.0.0/20"), "outside": [], "foreign": [],

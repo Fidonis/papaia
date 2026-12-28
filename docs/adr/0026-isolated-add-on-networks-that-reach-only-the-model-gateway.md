@@ -102,6 +102,26 @@ removed service and needs a breaking generation (`min = current`).
   point of the network is that the list is short and fixed; an open list makes "isolated"
   a matter of each manifest.
 
+## Addendum: the neutral name of the gateway (contract generation 32)
+
+The stack names its model gateway `model-gateway`, so that neither a manifest nor a setting
+of an add-on names the product behind it. `ISOLATED_ATTACHABLE` holds that name next to
+`litellm`. It is not a second service: both are resolved to the gateway's service before
+anything is rendered, naming both is naming one service twice, and the isolation is what it
+was. The core gives the service the alias `model-gateway` on every add-on network it
+attaches the gateway to, also for a manifest that says `litellm`.
+
+Since agentgateway can serve the consumers (`PAPAIA_MODEL_GATEWAY`,
+[docs/model-gateway.md](../model-gateway.md#which-gateway-serves-the-consumers)), "the
+gateway's service" is the one of the gateway that serves: the override names it, with the
+alias, and also `litellm` while LiteLLM does not run, so that add-ons that write that name
+keep resolving. Both gateways are attached while both run.
+
+A manifest that says `model-gateway`, under `networks.isolated` or `networks.attach`, needs
+a core of generation 32 (`GENERATION_FEATURES`). `PAPAIA_MODEL_GATEWAY_URL` joins the keys
+of an add-on's environment the core owns. An alias does not reach another host: in a
+distributed installation the address stays `http://litellm:4000`.
+
 ## References
 
 - [ADR 0002](0002-addon-core-compatibility-gating.md) — contract generations and the gate

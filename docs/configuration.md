@@ -58,6 +58,8 @@ next to it, even when it has an inline `:-` default.
 | `DOCKER_NETWORK` | Name of the shared bridge network |
 | `PAPAIA_PROJECT` | Mirrors `COMPOSE_PROJECT_NAME` under a key Compose does not special-case; scopes add-on Seam-1 networks per deployment (`${PAPAIA_PROJECT:-papaia}-<addon>-net`) |
 | `PAPAIA_CONFIG_DIR` | Absolute host path holding all generated state and operator-editable config |
+| `PAPAIA_GATEWAY_FORWARDS_REMOVED` | With an own reverse proxy (`external_proxy`) on agentgateway: `true` once the operator has confirmed that none of its forwards reaches the gateway inside the installation (`setup --gateway-forwards-removed`, or the answer yes of `upgrade`). Without it `setup` refuses the switch to agentgateway and `doctor` warns ([model gateway](./model-gateway.md#the-public-address)). Emptied on the way back to LiteLLM |
+| `PAPAIA_MODEL_GATEWAY_URL` | Where the services and add-ons send model calls. Commented out as shipped: `http://model-gateway:4000`; a node of a distributed installation gets `http://litellm:4000` in its bundle ([the name of the gateway](./model-gateway.md#the-name-of-the-gateway)) |
 | `PAPAIA_WORKSPACE_DIR` | Parent directory containing the papaia checkout and add-ons. Stamped by setup only when the checkout's directory is named `papaia` (papaia-manager imports `lib.*` from `${PAPAIA_WORKSPACE_DIR}/papaia/tools`); under another name the placeholder `/srv/papaia/workspace` stays, so set it by hand to a directory whose entry `papaia` is the checkout and pass `--backup-dir` (README, papaia-manager, "Host requirements") |
 | `PAPAIA_BACKUP_DIR` | Directory `papaia-ctl backup` writes to; derived by setup as `$PAPAIA_WORKSPACE_DIR/backup` unless `--backup-dir` was passed. A backup only runs once the directory was confirmed with `papaia-ctl backup target init`. It must exist before `start`: the audit store keeps its signed chain heads in `audit-heads/` there |
 | `PAPAIA_AUDIT_RETENTION_MONTHS` | Months the audit store keeps events, 6 to 36, default 12 ([audit.md](audit.md#retention)) |
@@ -92,6 +94,7 @@ next to it, even when it has an inline `:-` default.
 | `REVERSE_PROXY_PROVIDER` | `internal_nginx`, `external_proxy` or `no_proxy` |
 | `*_EXT_PORT` | Host ports of the core services with direct port access only (`no_proxy` or `--allow-direct-port-access`, written to the generated `overrides/docker-compose.direct-ports.override.yml`); behind the edge no core service publishes a port |
 | `LITELLM_PUBLIC_URL` | Browser-facing LiteLLM URL, derived by setup. The gateway receives it as `PROXY_BASE_URL` and builds the callback of its UI sign-in from it (`<URL>/sso/callback`, the same address as `GENERIC_REDIRECT_URI`) |
+| `AGENTGATEWAY_PUBLIC_URL` | Browser-facing URL of agentgateway's administration UI (profile `agentgateway`), derived by setup; empty, the UI is off ([model gateway](model-gateway.md#administration-ui)). While agentgateway serves, the public address of the models under `/v1` ([model gateway](model-gateway.md#the-public-address)) |
 | `LOCALAI_PUBLIC_URL` | Browser-facing LocalAI URL, derived by setup |
 | `LOCALAI_IMAGE_VARIANT` | LocalAI accelerator image chosen during setup (`cpu`, `nvidia-cuda-12`, `nvidia-cuda-13`, `intel`, `hipblas`, `vulkan`); drives the generated GPU override |
 | `PAPAIA_DEFAULT_MODEL` | Model the aliases `papaia-chat` and `papaia-structured` map onto (a `model_name` of LiteLLM's model list). `setup --local-ai` names the shipped default model when it is empty (`qwen2.5-7b-instruct-q4`, or `qwen2.5-7b-instruct-q8` with an accelerator variant), and the render adds its download to LocalAI's list; `--no-local-ai` drops a shipped default. See [model gateway](./model-gateway.md) |
@@ -439,6 +442,7 @@ Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
 |---|---|
 | `PAPAIA_MODEL_DATABASE_ROUTES` | Data classes of models registered in LiteLLM's admin interface, comma-separated `<model name>=<class>`, at most `internal`. Without an entry the gateway refuses the requests of virtual keys to such a model. Empty (default): none. Any other value stops the render ([data class of a route](./model-gateway.md#data-class-of-a-route)) |
 | `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. In a distributed installation only while LiteLLM runs on the controller node |
+| `PAPAIA_MODEL_USAGE_RETENTION_DAYS` | Profile `agentgateway`: days its request log is kept, 1 to 3650. Empty (default): 90. Any other value stops the render ([usage and personal data](./model-gateway.md#usage-and-personal-data)) |
 
 ## Hosted test model variable
 
