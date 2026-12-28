@@ -97,6 +97,8 @@ calls from inside, where LiteLLM's master key opens embeddings and reranking:
 - a proxy that only sets `proxy_set_header Host $host;`, when the client sends
   `Host: litellm`.
 
+The forward for the public address `agentgateway.<domain>` (port 15002) stays.
+
 `setup --model-gateway=agentgateway` asks for the confirmation that none is left
 (`--gateway-forwards-removed`), `upgrade` offers the switch as a yes that says the same, and
 `papaia-ctl doctor` warns until it is given. The confirmation is dropped when the

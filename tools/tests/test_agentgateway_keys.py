@@ -276,9 +276,20 @@ def test_a_line_removed_while_the_profile_is_off_revokes_its_key(installation):
     assert model_gateway.key_id(old) not in _guard_keys(installation)
 
 
-@pytest.mark.parametrize("profile", ["on", "off"])
 @pytest.mark.parametrize("content", ["", "# keys: []\n", "keys:\n", "{}\n", None])
-def test_a_key_file_without_the_list_revokes_nothing(installation, caplog, content, profile):
+def test_only_a_list_in_the_key_file_takes_a_key_away(tmp_path, content):
+    assert not model_file.keys_listed(tmp_path)
+    path = tmp_path / model_file.KEYS_FILE
+    path.parent.mkdir(parents=True)
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert not model_file.keys_listed(tmp_path)
+    path.write_text("keys: []\n", encoding="utf-8")
+    assert model_file.keys_listed(tmp_path)
+
+
+@pytest.mark.parametrize("profile", ["on", "off"])
+def test_a_key_file_without_the_list_revokes_nothing(installation, caplog, profile):
     """Only a list without the name takes its key for good."""
     path = installation.config / agentgateway.OWN_KEYS_DIR / "my-tool"
     _tool(installation, "my-tool")
@@ -287,10 +298,7 @@ def test_a_key_file_without_the_list_revokes_nothing(installation, caplog, conte
     if profile == "off":
         _profiles(installation.config, drop=("agentgateway",))
     keys = installation.config / model_file.KEYS_FILE
-    if content is None:
-        keys.unlink()
-    else:
-        keys.write_text(content, encoding="utf-8")
+    keys.write_text("# keys: []\n", encoding="utf-8")
     caplog.clear()
 
     run_cli(installation.repo, installation.config, "render")
