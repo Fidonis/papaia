@@ -19,7 +19,7 @@ import pytest
 import yaml
 from papaia_kit.authz import AzpAllowList
 
-from lib import addon_azp, compat, gen_override, images, kit_names, pki
+from lib import addon_azp, compat, gen_override, images, kit_names, pki, status
 from lib import realm_sync as rs
 from tests.test_catalog import NOW, REPO, _install, _services
 from tests.test_catalog_azp import FLOW, TWO_PERSONS, _write_pairings
@@ -245,6 +245,21 @@ def test_the_bridge_is_hardened_and_sits_where_the_manager_sits():
     assert list(bridge["depends_on"]) == ["papaia-manager"]
     # A module reaches the bridge by attaching it to its network; it is not sealed.
     assert BRIDGE not in compat.NEVER_ATTACHABLE
+
+
+def test_one_service_of_the_core_carries_the_label_the_manager_finds_itself_by():
+    # `self_spec()` of the manager filters the running containers by exactly this label and
+    # refuses to start a runner when more than one matches.
+    found: dict[str, str] = {}
+    for path in compat.compose_files(REPO / "src" / "docker-compose.yml"):
+        services = yaml.safe_load(path.read_text("utf-8")).get("services") or {}
+        for name, body in services.items():
+            found[name] = (body.get("labels") or {}).get("de.fidonis.module", "")
+    assert [n for n, label in found.items() if label == "papaia-manager"] == ["papaia-manager"]
+    # The bridge stays part of the manager's module in every view that groups by the label.
+    assert status.module_display_name(found[BRIDGE]) == status.module_display_name(
+        found["papaia-manager"]
+    )
 
 
 def test_the_bridge_runs_the_pinned_image_of_the_link_gateway():
