@@ -44,6 +44,9 @@ models:
     model: llama3.1
 ```
 
+A name is defined once. Where `overlay/ai/litellm/config.yaml` already has a model of this
+name, take that entry out: `models.yaml` gives the model to LiteLLM as well.
+
 **When a switch cannot be made**: a model an active core module uses would not be served any
 more, or `PAPAIA_SUBNET_POOL` lacks the further blocks agentgateway takes
 ([network](network.md#address-range-of-the-networks)).

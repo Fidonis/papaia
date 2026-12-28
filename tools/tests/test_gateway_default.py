@@ -517,6 +517,8 @@ def test_an_ollama_model_declared_by_its_v1_address_can_switch(on_litellm):
     """What docs/model-gateway.md tells an installation with Ollama to do."""
     inst = on_litellm
     _ollama_default(inst)
+    # A name is defined once: the entry of LiteLLM's overlay goes, models.yaml takes over.
+    (inst.config / "overlay" / "ai" / "litellm" / "config.yaml").unlink()
     path = inst.config / model_file.MODELS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("models:\n  - name: team-llama\n    url: http://localai:8080/v1\n"
