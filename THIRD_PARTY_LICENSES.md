@@ -55,7 +55,7 @@ their images there; the table below covers the Core only.
 | `ghcr.io/librechat-ai/librechat-rag-api-dev-lite` | v0.10.0 | MIT | `ai/librechat` | |
 | `ghcr.io/agentgateway/agentgateway` | v1.8.1 (digest-pinned) | Apache-2.0 | `ai/agentgateway` | second model gateway (profile `agentgateway`) |
 | `python` | 3.12.16-alpine3.24 (digest-pinned) | PSF-2.0 | `ai/agentgateway` | runs `model-guard` from the sources of this repository |
-| `ghcr.io/berriai/litellm` | 1.114.2 | MIT | `ai/litellm` | |
+| `ghcr.io/berriai/litellm` | 1.115.1 | MIT | `ai/litellm` | |
 | `postgres` | 16 | PostgreSQL License | `ai/litellm`, `ai/agentgateway` | LiteLLM database; request log database of agentgateway `agentgateway-db` and its maintenance step (profile `agentgateway`) |
 | `prom/prometheus` | v3.17.0 | Apache-2.0 | `ai/litellm`, `ai/agentgateway` | |
 | `localai/localai` | v5.2.0 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |

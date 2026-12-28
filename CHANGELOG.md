@@ -433,6 +433,8 @@ based on merged pull requests; this file mirrors the published releases.
   - Firecrawl 2.11.989 (was 2.11.987).
   - LibreChat's RAG API v0.10.0 (was v0.9.2): error answers carry a fixed text instead of the
     cause, and a failed search no longer writes the question to the log.
+  - LiteLLM 1.115.1 (was 1.114.2). Its new chat and artifact pages stay off, as upstream ships
+    them.
 
 ### Fixed
 
