@@ -8,11 +8,11 @@
 # this mapping on every render, so bumping the pins here carries through an
 # upgrade; each tag is the CPU tag plus the variant suffix.
 x-papaia-localai-gpu-images:
-  nvidia-cuda-12: localai/localai:v5.2.0-gpu-nvidia-cuda-12@sha256:f60346350d0ee5713062a2c93a24a5fd7d9ef1e3c058c7380ac8fdd5e17757c9
-  nvidia-cuda-13: localai/localai:v5.2.0-gpu-nvidia-cuda-13@sha256:0a5f7e3a5e5b3b204c6e5dc654e7c0dde525b5c71a993c480c815557d395f02f
-  intel: localai/localai:v5.2.0-gpu-intel@sha256:483e4a2bb694f44f0f8591621809e6fb3179d4c9990160c9cf8c62bc7a480d5e
-  hipblas: localai/localai:v5.2.0-gpu-hipblas@sha256:3e09c894454aa2f9c7bf17e0fb158e51e786c81e23a47de866175d320b4a27dc
-  vulkan: localai/localai:v5.2.0-gpu-vulkan@sha256:07269dbed7b28d362c9a981c598733865cb69109b6872dcc7356d55e846fccc5
+  nvidia-cuda-12: localai/localai:v5.3.1-gpu-nvidia-cuda-12@sha256:aff83146786aa600f8f21d88f90a26f44131d596011cf3837dfb15f239d3c905
+  nvidia-cuda-13: localai/localai:v5.3.1-gpu-nvidia-cuda-13@sha256:54212eb6179defde90050880ce2219e3db61a53fd3c002e7ff699fbc77c49c6c
+  intel: localai/localai:v5.3.1-gpu-intel@sha256:68311c49683a3997fd66c127e5e55f1903ebf4f6150af11350ab2bf0d78cc97f
+  hipblas: localai/localai:v5.3.1-gpu-hipblas@sha256:813232cfeb5a73d79c030731aee216c83f3b05d396d017306db9d5c2ec7b9890
+  vulkan: localai/localai:v5.3.1-gpu-vulkan@sha256:0820fb60dd869258e9d075f8634fbd9a640e918ad0c8c34e141165e672980682
 
 # Log rotation for every service (json-file, at most 5 x 10 MiB per container; README
 # "Logs and log rotation").
@@ -142,7 +142,7 @@ services:
     # CPU image. `papaia-ctl setup` rewrites this to the matching accelerator
     # tag (-gpu-nvidia-cuda-13, -gpu-intel, ...) via a generated override in
     # $PAPAIA_CONFIG_DIR/overrides/, reusing the version pinned right here.
-    image: localai/localai:v5.2.0@sha256:a1d7e168f81f4da1ebaf065933c862b0a4377a16cfa5c3e8642c46cafea28a2c
+    image: localai/localai:v5.3.1@sha256:f0f8ec6b36a5987277f6c063210f9d52dc08bc8896f124254b8fff00b7885c42
     restart: unless-stopped
     # No host port: served by the edge proxy (or an external one, papaia-ctl proxy list).
     # Per-service variables (LOCALAI_OIDC_CLIENT_SECRET, log level, healthcheck

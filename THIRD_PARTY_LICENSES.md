@@ -58,7 +58,7 @@ their images there; the table below covers the Core only.
 | `ghcr.io/berriai/litellm` | 1.115.1 | MIT | `ai/litellm` | |
 | `postgres` | 16 | PostgreSQL License | `ai/litellm`, `ai/agentgateway` | LiteLLM database; request log database of agentgateway `agentgateway-db` and its maintenance step (profile `agentgateway`) |
 | `prom/prometheus` | v3.17.0 | Apache-2.0 | `ai/litellm`, `ai/agentgateway` | |
-| `localai/localai` | v5.2.0 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
+| `localai/localai` | v5.3.1 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
 | `curlimages/curl` | 8.24.0 | MIT | `ai/localai`, `ai/voice` | model-init helpers |
 | `ghcr.io/fidonis/jina-reranker-api` | 0.1.4 | Apache-2.0 | `ai/jinaai` | Fidonis-maintained wrapper; Jina AI reranker base is Apache-2.0 |
 | `qdrant/qdrant` | v1.20.4 | Apache-2.0 | `ai/rag` | vector database |

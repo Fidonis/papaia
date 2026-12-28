@@ -435,6 +435,8 @@ based on merged pull requests; this file mirrors the published releases.
     cause, and a failed search no longer writes the question to the log.
   - LiteLLM 1.115.1 (was 1.114.2). Its new chat and artifact pages stay off, as upstream ships
     them.
+  - LocalAI v5.3.1 (was v5.2.0) for the CPU image, the five GPU variants and the native runtime
+    on Apple Silicon.
 
 ### Fixed
 
