@@ -58,7 +58,7 @@ BUMPED = {
 TAGLESS = {
     ("ai/mcp-firecrawl", "mcp-firecrawl"): (
         "ghcr.io/firecrawl/firecrawl-mcp-server"
-        "@sha256:7736e52bc922dd22a7462cc51872c0c1471b543af822abb9656d5323a2a80b71"
+        "@sha256:72c69efa530f45e41ddb4951169ae00c1c244b72130cfc8a62c46365e7ae2b1d"
     ),
 }
 

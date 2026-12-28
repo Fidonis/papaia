@@ -437,6 +437,7 @@ based on merged pull requests; this file mirrors the published releases.
     them.
   - LocalAI v5.3.1 (was v5.2.0) for the CPU image, the five GPU variants and the native runtime
     on Apple Silicon.
+  - The MCP server of Firecrawl is the build of 28 December 2026, after 3.47.0 (was 3.47.0).
 
 ### Fixed
 
