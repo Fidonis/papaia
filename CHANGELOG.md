@@ -63,6 +63,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **Flow and the assistant: remove them before the upgrade, install them after it.** The suite
+  lists Flow 0.3.0 and the assistant 0.2.0, and the upgrade from 1.15.0 stops at stage 0 while
+  their 0.1.0 is active. Their settings and volumes stay (`docs/deployment.md`, "Flow and the
+  assistant on the way to 1.16.0").
+- **Paperless 3.1.0 or older moves to 3.2.0 before the upgrade.** The bill of materials holds
+  its `postgres:18.7` image with a newer digest, so stage 0 stops while such a version is active
+  (`docs/deployment.md`, "Paperless before 3.2.0 on the way to 1.16.0").
 - **Distributed installations: copy the gateway's waiting audit rows first.** Where LiteLLM
   runs on another node than the controller, rows that earlier installs of the bundle replaced
   are readable only in its running container, and the upgrade removes it. Copy them before the

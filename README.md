@@ -1135,7 +1135,9 @@ tools/papaia-ctl upgrade --version=1.15.0 --accept-unlisted-images=papaia-data \
   of materials does not list at all. An image of a repository the target lists (another
   tag or digest, no valid signature) is refused as before, and the unlisted images of an
   add-on the option does not name still stop the upgrade; the refusal names the add-ons
-  the option could accept.
+  the option could accept. An add-on that joins the suite with the target is such a case:
+  see [docs/deployment.md](docs/deployment.md#flow-and-the-assistant-on-the-way-to-1160)
+  for Flow and the assistant on the way to 1.16.0.
 - Stage 0 shows what is accepted as `addon install` does: origin, digests, the declared
   operations with their effect and the networks the add-on asks for. `--dry-run` shows
   the same and accepts nothing.

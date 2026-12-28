@@ -126,6 +126,83 @@ versions and are upgraded afterwards with `addon upgrade`. Do not pass `--no-bac
 run: without a restore point the second phase stops before any migration and names the way
 back.
 
+#### Flow and the assistant on the way to 1.16.0
+
+Suite 1.16.0 lists papaia Flow 0.3.0 and the assistant 0.2.0; suites 1.12.0 to 1.15.0 list
+neither. While Flow 0.1.0 or the assistant 0.1.0 is active, `upgrade --version=1.16.0` stops at
+stage 0, before any change:
+
+```
+ERROR: The target core does not accept these add-ons (nothing has been changed): papaia-flow:
+'papaia-flow' 0.1.0 is not in the suite matrix for core 1.16.0: allowed >=0.3.0,<0.4.0 (suite
+1.16.0); papaia-assist: 'papaia-assist' 0.1.0 is not in the suite matrix for core 1.16.0: allowed
+>=0.2.0,<0.3.0 (suite 1.16.0). Pass a newer checkout with --addon-path=NAME=DIR, or --force to
+stop them.
+```
+
+The options do not help here: `--addon-path` and `--force`, which the message names, do not get
+past the later checks of stage 0, `--accept-unlisted-images` never accepts an image of a
+repository the target lists, and the new versions need core 1.16.0, so `addon upgrade` cannot
+install them on 1.15.0 first. Take the two out of the installation, upgrade the core, and
+install the new versions. Their settings
+(`$PAPAIA_CONFIG_DIR/addons/<name>/.env`) and their volumes stay in place throughout; do not use
+`addon uninstall --purge-data`, which deletes both.
+
+```bash
+# On 1.15.0. Flow and the assistant are not available from here until the last step.
+tools/papaia-ctl backup                                              # 1. holds both, still active
+tools/papaia-ctl addon stop papaia-assist --clean-up                 # 2. the assistant first: it uses Flow
+tools/papaia-ctl addon remove papaia-assist
+tools/papaia-ctl addon stop papaia-flow --clean-up
+tools/papaia-ctl addon remove papaia-flow
+tools/papaia-ctl upgrade --version=1.16.0 --dry-run                  # 3. every stage, nothing changed
+tools/papaia-ctl upgrade --version=1.16.0
+# On 1.16.0.
+tools/papaia-ctl addon install papaia-flow --path=<flow-0.3.0>/deploy/papaia-addon       # 4.
+tools/papaia-ctl addon start papaia-flow
+tools/papaia-ctl addon install papaia-assist --path=<assist-0.2.0>/deploy/papaia-addon
+tools/papaia-ctl addon start papaia-assist
+tools/papaia-ctl realm sync
+tools/papaia-ctl doctor
+```
+
+- Remove only what is installed. `addon stop --clean-up` removes the containers and networks of
+  the add-on, never its volumes.
+- Neither add-on needs `--accept-unlisted-images` on 1.16.0. papaia Data stays outside the suite.
+  Its images pass while the acceptance given at its installation covers them; where stage 0
+  names Data, pass `--accept-unlisted-images=papaia-data` to both `upgrade` calls. While Data
+  0.1.0 is active, the workplace shows no start page widgets of any module: its catalog reader
+  is older than they are, so the core leaves them out and the render says so.
+- `addon install` keeps the values of the existing `.env`, moves the images it names to the new
+  version and adds new keys. It names keys that still hold `CHANGE_ME`; fill them before
+  `addon start`. The assistant 0.2.0 asks for `PAPAIA_ASSIST_NOTIFY_OWNER` and
+  `PAPAIA_ASSIST_NOTIFY_DEPUTY`, the user ids of the two persons who answer for its account;
+  delete `PAPAIA_ASSIST_NOTIFY_CLIENT_SECRET`, which it no longer reads: with `CHANGE_ME` in
+  it, the realm sync still leaves the assistant out.
+- The restore point `upgrade` takes (R0) is made while the two are inactive, and Flow 0.3.0 and
+  the assistant 0.2.0 migrate their databases at the first start. The way back to Flow 0.1.0 and
+  the assistant 0.1.0 with their data is therefore the backup of step 1, not `rollback` alone.
+
+#### Paperless before 3.2.0 on the way to 1.16.0
+
+An active Paperless add-on 3.1.0 or older (papaia-addons 1.6.0 and older) stops the same upgrade at
+stage 0, before any change: it pins `postgres:18.7` with an earlier digest, and the bill of
+materials of 1.16.0 lists that tag with the digest the current add-ons run.
+`--accept-unlisted-images` does not accept an image of a repository the target lists. Move the
+add-on to 3.2.0 (papaia-addons 1.7.0) while the core is still 1.15.0, then upgrade the core:
+
+```bash
+# On 1.15.0.
+tools/papaia-ctl backup --only=addon:paperless
+tools/papaia-ctl addon upgrade paperless --path=<papaia-addons-1.7.0>/paperless
+tools/papaia-ctl upgrade --version=1.16.0 --dry-run
+tools/papaia-ctl upgrade --version=1.16.0
+# On 1.16.0, when wanted: Paperless 3.3.0 of papaia-addons 1.8.0 needs this core.
+tools/papaia-ctl addon upgrade paperless --path=<papaia-addons-1.8.0>/paperless
+```
+
+Read the upgrade notes of the add-on first. Paperless 3.2.0 passes stage 0.
+
 To pin a single service to a different tag ahead of a release, edit the `image:` line in that
 service's compose file and run `tools/papaia-ctl start`.
 
