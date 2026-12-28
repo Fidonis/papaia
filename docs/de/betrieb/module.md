@@ -710,7 +710,7 @@ papaia-ctl catalog ceiling list
 - Neben der wirksamen Klasse nennt der Katalog die vom Modul erklärte
   (`data_class_declared`). Das Feld entfällt, solange ein Leser mit einem papaia-kit vor
   0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt: die Wissenslandkarte
-  (Profil `knowledge-map`), Assist, Data, Studio vor 0.3.0 und Flow vor 0.2.0. Die
+  (Profil `knowledge-map`), Data, Assist vor 0.2.0, Studio vor 0.3.0 und Flow vor 0.2.0. Die
   gesenkte Klasse gilt in beiden Fällen. Solange ein solcher Leser installiert ist, stehen
   auch die Widgets der Module (Startseite) nicht im Katalog; das Rendern warnt und nennt ihn.
 - Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und

@@ -107,7 +107,7 @@ NO_WIDGETS_PROFILES: dict[str, str] = {"knowledge-map": "papaia-knowledge-map 0.
 # of kit 0.4.0, None while no version does. An active add-on below it holds both fields
 # back as well.
 OLD_READER_ADDONS: dict[str, str | None] = {
-    "papaia-assist": None,
+    "papaia-assist": "0.2.0",
     "papaia-data": None,
     "papaia-flow": "0.2.0",
     "papaia-studio": "0.3.0",
