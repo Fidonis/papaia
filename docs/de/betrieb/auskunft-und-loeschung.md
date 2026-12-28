@@ -199,7 +199,8 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
 - Ist LiteLLM abgeschaltet und seine Datenbank noch vorhanden (`litellm`), oder ist
   `librechat` abgeschaltet und die Chat-Konto-Kennungen der Person daher unbekannt
   (`litellm-chat-ids`): die Einträge unter diesen Kennungen. Das Profil einschalten und einen
-  neuen Antrag stellen. `module-purge --module=litellm --data` löscht die Datenbank.
+  neuen Antrag stellen. Wie sich die Datenbank löschen lässt, steht in
+  [model-gateway.md](../../model-gateway.md#which-gateway-serves-the-consumers).
 - Die Container-Protokolle von Chat (Kennung, Benutzername und Mail-Adresse bei der
   Anmeldung, dazu die Protokolldateien im Volume `librechat-logs`) und Modell-Gateway
   (Chat-Konto-Kennung): Rotation nach Größe, 5 × 10 MiB je Container, ohne Frist; sie

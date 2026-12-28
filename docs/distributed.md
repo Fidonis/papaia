@@ -165,6 +165,9 @@ A distributed installation runs **one** model gateway: LiteLLM, or
 side by side, as they can on one host for a trial: `setup` and `topology validate` refuse it.
 A first `setup` chooses agentgateway, as on one host; `--model-gateway=litellm` sets the
 installation up with LiteLLM. An installation from before keeps LiteLLM until it is switched.
+After a switch, either way, `start` removes the containers of the gateway that is switched off
+from every node before it starts a service, and stops where it cannot: both answer as
+`litellm`.
 
 **Placement.** agentgateway takes the node of `litellm`, so the presets and a topology written
 for LiteLLM hold for both; `placement.agentgateway` (`--place=agentgateway=NODE`) names another
@@ -181,11 +184,15 @@ Keycloak, LocalAI, the speech engines and Mein Bereich's memory service wherever
 the gateway's database, the hashes of the module keys that `model-guard` checks, the keys of the
 model servers its configuration names, and the client secret and session key of its
 administration UI. No module key in clear text, and not the key of the gateway's audit source.
+With the profile `memory` there is one exception: the node holds in clear the keys with which the
+memory processor calls the gateway a second time on behalf of a module
+(`infra/memory/gateway/again-*-key`), since the processor sends them as they are.
 
 **Keys and sign-in.** `start` makes the module keys on the controller and hands the gateway's
 node its bundle again when they changed. A command that makes or revokes a key later does the
 same, and names the node when it cannot: the gateway there accepts the keys it had until the
-next `papaia-ctl start` or `node sync`. The signing keys of the realm, which the administration
+next `papaia-ctl start` or `node sync`. A `render` on its own, as after a line left
+`keys.yaml`, hands the node the new files too, and warns the same way where it cannot. The signing keys of the realm, which the administration
 UI needs, are written by `start` and `agentgateway-ui-keys` from the public sign-in address, so
 `agentgateway.<domain>` and the sign-in address have to resolve on the controller.
 
@@ -536,7 +543,7 @@ A few names differ from the ones the planning issues used:
 | the services "Nginx Proxy Manager", "LibreChat websearch" | the placement keys `nginx`, `websearch` |
 | a node's config directory | the node's `root`; its configuration is `<root>/config` |
 | the link gateway's "own profile" | the Compose profile `link-gateway` |
-| the verbs `compose-up\|down\|restart\|ps\|pull\|logs` | also `compose-stop`, so `stop` keeps the containers, as on one host, and `compose-prune`, which removes what no longer runs on the node before a whole `start` |
+| the verbs `compose-up\|down\|restart\|ps\|pull\|logs` | also `compose-stop`, so `stop` keeps the containers, as on one host, `compose-prune`, which removes what no longer runs on the node before a whole `start`, and `gateway-prune`, which removes a switched-off model gateway before any `start` |
 
 ## papaia-manager
 
