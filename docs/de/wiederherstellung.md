@@ -383,7 +383,8 @@ Eintrag die Rolle `papaia-admin`.
      da ist (`db.sessions.countDocuments()` ergibt 0).
    - **Widerrufene Gateway-Schlüssel.** `papaia-ctl start` löscht die Schlüssel, die das
      Löschjournal des Controllers nennt, erneut. Danach in LiteLLM nachsehen, dass keiner
-     der genannten Schlüssel vorhanden ist, und vorhandene löschen.
+     der genannten Schlüssel vorhanden ist, und vorhandene löschen. Mit agentgateway ist hier
+     nichts zu tun: Seine Konfiguration lässt widerrufene Schlüssel weg.
    - **Gelöschte Personen.** Ihre Daten dürfen weder im Chat noch in LiteLLM wieder
      vorhanden sein; der Befehl nennt die Konten und das Skript für die Chat-Datenbank.
      Zeilen im Anfrageprotokoll von agentgateway laufen mit der Aufbewahrungsfrist aus.

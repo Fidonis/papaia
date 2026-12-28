@@ -426,6 +426,13 @@ def test_a_chat_on_another_node_than_papaia_replay_is_the_only_one_out_of_reach(
     assert reach == {"chat_sessions_reset": ["librechat"], "erase_subject": ["librechat"]}
 
 
+def test_agentgateway_takes_litellms_node_and_has_no_key_to_revoke():
+    profiles = {"keycloak", "lifecycle", "librechat", "agentgateway"}
+    assert replay_access.unreachable_backends(_topology(litellm="b"), profiles) == {
+        "erase_subject": ["agentgateway"],
+    }
+
+
 def test_a_backend_the_installation_does_not_have_is_not_out_of_reach():
     profiles = {"keycloak", "lifecycle", "librechat"}
     reach = replay_access.unreachable_backends(_topology(librechat="b"), profiles)
