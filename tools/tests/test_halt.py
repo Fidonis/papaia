@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import halt, images, render_core, upgrade_stages
+from lib import halt, images, model_usage, render_core, upgrade_stages
 from lib import realm_sync as rs
 from tests.test_hosted_model import _setup
 
@@ -710,3 +710,82 @@ def test_a_write_lock_that_cannot_be_copied_names_the_way_out(tmp_path):
     assert upgrade_stages.read_lock(config_dir).active
     rows = (config_dir / images.AUDIT_LOG).read_text(encoding="utf-8").splitlines()
     assert [json.loads(row)["operation"] for row in rows] == ["upgrade.begin"]
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# a root run leaves state/ to the account of the configuration directory
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _as_root(monkeypatch, config_dir: Path) -> dict[str, int]:
+    """os as a root run sees it: the configuration directory belongs to account 1000, all
+    else to root until it is handed over. Returns what was handed to whom."""
+    given: dict[str, int] = {}
+    owners = {config_dir.stat().st_ino: 1000}
+    real_stat, real_fstat = os.stat, os.fstat
+
+    def seen(st):
+        values = list(st)
+        values[stat.ST_UID] = values[stat.ST_GID] = owners.get(st.st_ino, 0)
+        return os.stat_result(values)
+
+    def hand(path: str, inode: int, uid: int) -> None:
+        given[path] = owners[inode] = uid
+
+    def fchown(fd, uid, gid):
+        hand(os.readlink(f"/proc/self/fd/{fd}"), real_fstat(fd).st_ino, uid)
+
+    def chown(path, uid, gid, **_):
+        hand(str(path), real_stat(path, follow_symlinks=False).st_ino, uid)
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "stat", lambda *a, **k: seen(real_stat(*a, **k)))
+    monkeypatch.setattr(os, "fstat", lambda fd: seen(real_fstat(fd)))
+    monkeypatch.setattr(os, "fchown", fchown)
+    monkeypatch.setattr(os, "chown", chown)
+    return given
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").exists(), reason="reads /proc")
+@pytest.mark.parametrize("before", [False, True])
+def test_a_root_run_hands_the_folder_to_the_owner_of_the_configuration(
+    tmp_path, monkeypatch, before
+):
+    folder = halt.state_dir(tmp_path)
+    if before:
+        folder.mkdir(mode=0o755)
+    given = _as_root(monkeypatch, tmp_path)
+
+    halt.ensure_dir(tmp_path)
+
+    assert given == {str(folder): 1000}
+    assert stat.S_IMODE(folder.lstat().st_mode) == 0o755
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").exists(), reason="reads /proc")
+def test_a_root_run_hands_over_what_an_earlier_one_left_of_the_ledger(tmp_path, monkeypatch):
+    ledger = tmp_path / model_usage.LEDGER_FILE
+    ledger.parent.mkdir(parents=True)
+    ledger.parent.chmod(0o700)
+    ledger.write_text("{}", encoding="utf-8")
+    ledger.chmod(0o600)
+    given = _as_root(monkeypatch, tmp_path)
+
+    model_usage.ensure_ledger_dir(tmp_path)
+
+    assert given == {str(halt.state_dir(tmp_path)): 1000, str(ledger.parent): 1000,
+                     str(ledger): 1000}
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").exists(), reason="reads /proc")
+def test_a_root_run_follows_no_link_in_place_of_the_folder(tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    config = tmp_path / "config"
+    config.mkdir()
+    halt.state_dir(config).symlink_to(elsewhere)
+    given = _as_root(monkeypatch, config)
+
+    with pytest.raises(halt.HaltError):
+        halt.ensure_dir(config)
+    assert given == {}

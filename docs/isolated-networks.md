@@ -4,7 +4,14 @@ A service that hands foreign content (a mail, a document, a web page) to a model
 share a network with nothing but the model gateway. An add-on declares such a network with
 `networks.isolated` (add-on contract generation 16,
 [ADR 0026](adr/0026-isolated-add-on-networks-that-reach-only-the-model-gateway.md)); the
-core puts LiteLLM on it and nothing else.
+core puts the model gateway on it and nothing else.
+
+From contract generation 32 the gateway is named `model-gateway`
+([the name of the gateway](model-gateway.md#the-name-of-the-gateway)). `attach:
+[model-gateway]` and `attach: [litellm]` mean the same: the gateway. On the add-on's network
+both names answer: at the [gateway that serves](model-gateway.md#which-gateway-serves-the-consumers),
+except `litellm` while LiteLLM runs beside agentgateway, which is LiteLLM. An add-on that has to install on a core before 32 keeps
+`litellm`; `model-gateway` under `attach` makes such a core refuse it.
 
 ## Declaring an isolated network (add-on authors)
 
@@ -33,20 +40,20 @@ The manifest declares it next to `app_network`:
 ```yaml
 # papaia-app.yaml
 requires:
-  addon_api: [16]
+  addon_api: [32]
 networks:
   app_network: ${PAPAIA_PROJECT:-papaia}-<name>-net
   attach: [nginx-proxy-manager, keycloak, papaia-audit]
   isolated:
     - network: ${PAPAIA_PROJECT:-papaia}-<name>-reader-net
-      attach: [litellm]
+      attach: [model-gateway]
 ```
 
 `papaia-ctl` writes `$PAPAIA_CONFIG_DIR/overrides/docker-compose.<name>.override.yml` with
-`litellm` on the isolated network (next to the networks it already has) and every service of
-`attach` on `app_network`, as before. The ingress proxy of `integration.nginx`, the egress
+the gateway's service (`litellm`) on the isolated network (next to the networks it already
+has) and every service of `attach` on `app_network`, as before. The ingress proxy of `integration.nginx`, the egress
 attachment and all other automatic attachments stay where they were. The service `reader`
-reaches `http://litellm:4000` and nothing else: no core service, no service of the add-on on
+reaches `http://model-gateway:4000` and nothing else: no core service, no service of the add-on on
 `app_network`, no address outside the host, because an internal network has no route out.
 
 Up to eight isolated networks per add-on are allowed; each is rendered on its own.
@@ -57,8 +64,8 @@ Up to eight isolated networks per add-on are allowed; each is rendered on its ow
 `addon rollback` refuse the add-on, naming the entry (`networks.isolated[<i>]`), when
 
 - an entry has a field other than `network` and `attach`;
-- `attach` is missing or empty, names a service twice, or names a service other than
-  `litellm` (for example `keycloak`, `nginx-proxy-manager`, or a service no add-on may attach
+- `attach` is missing or empty, names a service twice (`litellm` and `model-gateway` are
+  one service), or names a service other than the model gateway (for example `keycloak`, `nginx-proxy-manager`, or a service no add-on may attach
   such as `papaia-audit-db`);
 - `network` is not scoped to the add-on: `${PAPAIA_PROJECT:-papaia}-<name>-...` or its
   literal default `papaia-<name>-...`;
@@ -81,7 +88,7 @@ missing generation 16; 16: `networks.isolated`: internal add-on networks only `l
 joins (ADR 0026)
 ```
 
-## Why only LiteLLM
+## Why only the model gateway
 
 The allow-list is one constant, `ISOLATED_ATTACHABLE` in `tools/lib/compat.py`, pinned by
 the contract snapshot. A process that reads foreign content may be steered by what it

@@ -74,10 +74,11 @@ def _exempted(plan: rs.Plan) -> list[dict]:
     ]
 
 
-def test_the_account_is_registered_by_the_core_until_the_kit_lists_it():
+def test_the_kit_lists_the_account():
     snapshot = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
     listed = {e["name"] for e in snapshot["entries"] if e["kind"] == "service-account"}
-    assert ACCOUNT not in listed, "the kit lists it: drop it from PROFILE_ENTRIES"
+    assert ACCOUNT in listed
+    assert ACCOUNT not in {e["name"] for e in rs.PROFILE_ENTRIES}
     assert REGISTER.service_accounts[ACCOUNT].owner == "papaia-flow"
 
 

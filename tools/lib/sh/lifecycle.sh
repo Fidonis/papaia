@@ -156,6 +156,16 @@ _core_overrides() {
     done
     f="$(_core_journal_override)"
     [ -z "$f" ] || CORE_OVERRIDES+=(-f "$f")
+    f="$(_core_gateway_override)"
+    [ -z "$f" ] || CORE_OVERRIDES+=(-f "$f")
+}
+
+# The override of agentgateway (lib/agentgateway.py), by name like the journal's: a
+# checkout of a release without agentgateway must not load it after a downgrade, because
+# it extends services that release does not have.
+_core_gateway_override() {
+    local file="$CONFIG_DIR/overrides/agentgateway.compose.yml"
+    [ ! -f "$file" ] || printf '%s\n' "$file"
 }
 
 # The override of the core's erasure journal (lib/core_journal.py), by name: it is not
@@ -290,6 +300,7 @@ _core_override_files() {
         fi
     done
     _core_journal_override
+    _core_gateway_override
 }
 
 # The arguments of a core Compose call as `start` passes them, in CORE_COMPOSE_ARGS: the
@@ -682,7 +693,7 @@ cmd_start() {
     info "Rendering current configuration..."
     # The exit is explicit: the upgrade calls `start` where errexit is off, and a refused
     # render (an unknown model in WORK_EXTRA_MODELS) must not go on to start anything.
-    py_cli render || exit $?
+    py_cli render --push-follows || exit $?
 
     # With PAPAIA_SUBNET_POOL: no network of another stack in the pool and none of this
     # installation outside it, before the first container (docs/network.md).
@@ -869,6 +880,12 @@ cmd_start() {
         failed_steps+=("The realm's signing keys for papaia-audit (service/token-keys.json) could not be written: its read API refuses every token, so person requests cannot be confirmed. Once Keycloak is healthy, run 'papaia-ctl audit token-keys' to retry.")
     fi
 
+    # The realm's signing keys for the sign-in of agentgateway's administration UI, with
+    # the profile agentgateway; without them the UI stays off.
+    if ! py_cli agentgateway-ui-keys; then
+        failed_steps+=("The realm's signing keys for agentgateway could not be written: its administration UI may be off or refuse the sign-in. Once Keycloak is healthy, run 'papaia-ctl start' again.")
+    fi
+
     # The database role papaia-replay reads the chat with.
     if ! py_cli replay-chat-sync; then
         failed_steps+=("The chat role of papaia-replay could not be set up. Once the chat database is healthy, run 'papaia-ctl start' again.")
@@ -883,7 +900,7 @@ cmd_start() {
         _addon_join_late_networks ${started_addons[@]+"${started_addons[@]}"} $MODEL_KEYS_RESTARTED
     fi
     if [ "$MODEL_KEYS_UNCHECKED" -ne 0 ]; then
-        failed_steps+=("Not every module key of LiteLLM could be checked; a revoked key may still be valid. Once LiteLLM is healthy and the add-on manifests are fixed, run 'papaia-ctl start --addons' again.")
+        failed_steps+=("Not every module key could be checked; a revoked key may still be valid. Once the model gateway is healthy and the add-on manifests are fixed, run 'papaia-ctl start --addons' again.")
     fi
     if [ -n "$MODEL_KEYS_NOT_RESTARTED" ]; then
         failed_steps+=("Add-on(s) with a new model key not started again, still running with the old key:${MODEL_KEYS_NOT_RESTARTED}. Fix the cause above, then run 'papaia-ctl start --addons' again.")
@@ -1311,6 +1328,21 @@ cmd_catalog_render() {
     py_cli catalog-render --require-presets
 }
 
+cmd_model_migrate_report() {
+    local config_dir="$DEFAULT_CONFIG_DIR"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for model-gateway migrate-report: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    py_cli model-migrate-report
+}
+
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
 # catalog again (after a source was added or changed in papaia-manager); nothing restarts.
 cmd_rag_egress() {
@@ -1714,7 +1746,7 @@ _start_distributed() {
     fi
     py_cli sync-env
     info "Rendering the configuration and the node bundles..."
-    py_cli render || exit $?
+    py_cli render --push-follows || exit $?
     py_cli audit-prepare
     # Mein Bereich and the connection registry run on the controller only (topology.py),
     # so the folders filled here are the ones their services mount. Unlike `up` on one host,
@@ -1740,6 +1772,12 @@ _start_distributed() {
     # the controller's own to papaia-audit once it answers (lib/audit_nodes.py). Rows that
     # do not go now wait; `doctor audit_outbox` of the node warns.
     py_cli audit-deliver --wait=60 --quiet || true
+    # The realm's signing keys for the sign-in of agentgateway's administration UI, with
+    # the profile agentgateway, from the public address as the keys below.
+    local -a ui_flags=()
+    [ -n "$node" ] && ui_flags+=(--node="$node")
+    local ui_failed=0
+    py_cli agentgateway-ui-keys ${ui_flags[@]+"${ui_flags[@]}"} || ui_failed=1
     # The realm's signing keys for papaia-audit's read API (service/token-keys.json) on the
     # controller, where papaia-audit runs, from the realm's public address: the controller
     # does not reach Keycloak's admin port on another node. Only when this start took in
@@ -1748,6 +1786,10 @@ _start_distributed() {
     [ -n "$node" ] && key_flags+=(--node="$node")
     if ! py_cli audit-token-keys ${key_flags[@]+"${key_flags[@]}"}; then
         error "start did not complete: the realm's signing keys for papaia-audit (service/token-keys.json) could not be written, so its read API refuses every token and person requests cannot be confirmed. Once Keycloak answers at its public address, run 'papaia-ctl audit token-keys --from-issuer' to retry."
+        exit 3
+    fi
+    if [ "$ui_failed" -ne 0 ]; then
+        error "start did not complete: the realm's signing keys for agentgateway could not be written, so its administration UI may be off or refuse the sign-in. Once Keycloak answers at its public address, run 'papaia-ctl start' again."
         exit 3
     fi
     success "start complete."
@@ -1812,7 +1854,7 @@ _provisioning_step() {
 # Bereich) and the manager keep theirs. The same set as the profiles of lib/modules.py's
 # MODULES that are not mandatory, and the profiles that follow from web search
 # (tests/test_stop_volumes.py).
-_VOLUME_DELETE_PROFILES="librechat localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect memory"
+_VOLUME_DELETE_PROFILES="librechat litellm localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect memory"
 
 _require_deletable_profiles() {
     local profiles="$1" profile allowed
@@ -1837,8 +1879,9 @@ _require_deletable_profiles() {
 CORE_STOP_FILES=()
 _core_stop_files() {
     CORE_STOP_FILES=(-f "$COMPOSE_FILE")
-    local f="$CONFIG_DIR/overrides/docker-compose.agentgateway.override.yml"
-    [ ! -f "$f" ] || CORE_STOP_FILES+=(-f "$f")
+    local f
+    f="$(_core_gateway_override)"
+    [ -z "$f" ] || CORE_STOP_FILES+=(-f "$f")
 }
 
 cmd_stop() {

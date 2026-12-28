@@ -5,7 +5,9 @@ services:
     - papaia-docs-net
   litellm:
     networks:
-    - papaia-docs-net
+      papaia-docs-net:
+        aliases:
+        - model-gateway
 networks:
   papaia-docs-net:
     external: true

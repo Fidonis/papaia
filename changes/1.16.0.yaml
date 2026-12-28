@@ -90,6 +90,22 @@ entries:
       no web search and no scraper from the installation defaults. A person can still switch
       the web search on in a chat. A spec that sets `webSearch: true` or names FirecrawlMCP
       keeps them, and `papaia-ctl doctor rag` reports the combination.
+  - id: core.chat-route-class-addon-search
+    kind: info
+    title: The chat names its route class to the search server of an add-on too
+    applies_to:
+      addons: [qdrant, qdrant-connect]
+    explanation: >
+      The chat's tool server mcp-qdrant now sends X-Papaia-Route-Class with the lowest route
+      class of the chat's models, as the entry Qdrant of the profile rag does. From
+      qdrant-mcp-rbac 0.7.0 on the search server returns only collections up to that class:
+      with a model route at public the chat finds only public collections; where every route
+      is above internal, it also finds collections above internal. While that class is above
+      public, a model spec that names mcp-qdrant starts without web search and scraper unless
+      it sets them itself. To set the value yourself,
+      add the header under mcpServers.mcp-qdrant in the overlay of
+      ai/librechat/librechat.yaml; `papaia-ctl doctor rag` reports a value above the computed
+      one.
   - id: core.catalog-widgets-older-readers
     kind: info
     title: No start page widgets while a reader of an older kit is installed
@@ -185,7 +201,9 @@ entries:
       distributed restore that replaces Keycloak's database now sets the core start gate back:
       deleted accounts, removed groups and every change since the day before the restore point
       are applied again. Accounts whose password or directly assigned role changed in that time
-      are deactivated, administrators included; restore says so before the confirmation.
+      are deactivated, administrators included; restore says so before the confirmation. The
+      gate also resets the chat sessions and applies the erasures and key revocations of the
+      chat and gateway journals again (core.replay-distributed).
   - id: core.workplace-journal-keys
     kind: info
     title: Without root, the upgrade to papaia-work 0.6.0 stops once at the workplace
@@ -306,6 +324,24 @@ entries:
       bundles of a distributed installation. It is now, so the next `papaia-ctl start`
       recreates the containers it names with their networks. The services of the profile still
       reach peers on the controller only (docs/distributed.md, Limits).
+  - id: core.gateway-audit-rows-distributed
+    kind: info
+    title: Copy the model gateway's waiting audit rows before the upgrade
+    applies_to:
+      topology: [distributed]
+    explanation: >
+      Concerns a distributed installation whose model gateway runs on another node than the
+      controller. Up to this release, every install of that node's bundle (every `start`)
+      replaced the files in which the gateway's audit rows of refused requests wait with empty
+      ones; from this release on they stay. Replaced rows are readable only in the gateway
+      container, as long as it has not been stopped, restarted or removed, and this upgrade
+      removes it. Rows lost that way cannot be restored. To keep the waiting ones, copy them
+      before the next `start` on the earlier release and before the upgrade. On the gateway's
+      node, `docker ps --filter label=com.docker.compose.service=litellm` names the container;
+      `docker exec NAME cat /run/papaia-audit/litellm.jsonl` prints the rows, and the same with
+      litellm.quarantine.jsonl the rows set aside. Where the container is not running, copy
+      `<node root>/config/audit/outbox/litellm.*`. These rows are still not delivered to
+      papaia-audit from another node than the controller (docs/audit.md, Rows of other nodes).
   - id: core.rag-workplace-network
     kind: info
     title: The workplace reaches the RAG tool servers; the address pool needs one more block
@@ -473,3 +509,190 @@ entries:
       (docs/memory.md). A model route that names no size in model_info.papaia_context gets
       at most 18,000 characters of it. A test installation that ran the profile before this
       release needs a new memory database.
+  - id: core.model-gateway-agentgateway
+    kind: optional_feature
+    title: Use agentgateway as the model gateway
+    applies_to:
+      profiles: [litellm]
+      topology: [single]
+      env: {REVERSE_PROXY_PROVIDER: internal_nginx}
+    explanation: &gateway-switch >
+      New installations use agentgateway as their model gateway. This one keeps LiteLLM unless the
+      answer is yes; nothing else changes without it. With yes, agentgateway serves the modules and
+      add-ons, and LiteLLM keeps running beside it until `papaia-ctl setup --enable-litellm=false`;
+      `papaia-ctl setup --model-gateway=litellm` switches back. agentgateway does not read what
+      LiteLLM keeps in its database: models added in its Admin UI (run `papaia-ctl model-gateway
+      migrate-report` first), keys made there, teams, users, budgets and the usage history. It has no
+      budgets, and its UI changes no model. It serves no image generation. Models come from the
+      overlay files (docs/model-gateway.md). It serves no Ollama route (`ollama`, `ollama_chat`): an
+      upgrade keeps LiteLLM where a model the core uses has such a route. Switch afterwards: declare
+      the server's `/v1` address in `overlay/ai/model-gateway/models.yaml`, take the entry of the same
+      name out of `overlay/ai/litellm/config.yaml`, run `papaia-ctl start`, then `papaia-ctl setup
+      --model-gateway=agentgateway`. Where the switch cannot be made (a model the core uses would not
+      be served, or `PAPAIA_SUBNET_POOL` lacks six free blocks), the upgrade keeps LiteLLM and says
+      why. Tools and workflows that use the public LiteLLM address with the master key need a key of
+      their own and move to `agentgateway.<domain>/v1` before LiteLLM is switched off. Enlarge
+      `PAPAIA_SUBNET_POOL` before the upgrade where it is set. Check `papaia-ctl doctor` after the
+      upgrade.
+    sets:
+      env: {PAPAIA_MODEL_GATEWAY: agentgateway}
+      profiles: [agentgateway]
+    answer: {key: model-gateway-agentgateway, default: "no"}
+  - id: core.model-gateway-agentgateway-no-proxy
+    kind: optional_feature
+    title: Use agentgateway as the model gateway
+    applies_to:
+      profiles: [litellm]
+      topology: [single]
+      env: {REVERSE_PROXY_PROVIDER: no_proxy}
+    explanation: *gateway-switch
+    sets:
+      env: {PAPAIA_MODEL_GATEWAY: agentgateway}
+      profiles: [agentgateway]
+    answer: {key: model-gateway-agentgateway-no-proxy, default: "no"}
+  - id: core.model-gateway-agentgateway-own-proxy
+    kind: optional_feature
+    title: Use agentgateway, and confirm that no proxy forward reaches its port 4000
+    applies_to:
+      profiles: [litellm]
+      topology: [single]
+      env: {REVERSE_PROXY_PROVIDER: external_proxy}
+    explanation: >
+      This installation keeps LiteLLM unless the answer is yes. A yes moves the modules and add-ons to
+      agentgateway and confirms that your reverse proxy no longer forwards to port 4000 of `litellm`,
+      `model-gateway` or `agentgateway`. Calls through such a forward can count as calls from inside,
+      where the master key works for embeddings and reranking, for example: a plain `proxy_pass` to
+      one of them, an `upstream litellm {}` block, a proxy that adds only `Via` or `X-Forwarded-Port`,
+      `-Scheme` or `-Server`, one that only sets `proxy_set_header Host $host;` while the client sends
+      one of these names as the host, and one that passes the client's `Connection` header on and
+      sends one of these host names. The forward for `agentgateway.<domain>` stays. agentgateway reads
+      nothing LiteLLM keeps in its database (models added in its Admin UI, keys, teams, users,
+      budgets, usage history; run `papaia-ctl model-gateway migrate-report` first) and has no budgets
+      and no image generation. It serves no Ollama route (`ollama`, `ollama_chat`): an upgrade keeps
+      LiteLLM where a model the core uses has such a route. Switch afterwards: declare the server's
+      `/v1` address in `overlay/ai/model-gateway/models.yaml`, take the entry of the same name out of
+      `overlay/ai/litellm/config.yaml`, run `papaia-ctl start`, then `papaia-ctl setup
+      --model-gateway=agentgateway --gateway-forwards-removed`. Tools that use the public LiteLLM
+      address with the master key need a key of their own at `agentgateway.<domain>/v1` before LiteLLM
+      is switched off. LiteLLM keeps running until `papaia-ctl setup --enable-litellm=false`;
+      `--model-gateway=litellm` switches back. Enlarge `PAPAIA_SUBNET_POOL` (six further blocks)
+      before the upgrade where it is set. Where the switch cannot be made, the upgrade keeps LiteLLM
+      and says why. See docs/model-gateway.md.
+    sets:
+      env: {PAPAIA_MODEL_GATEWAY: agentgateway, PAPAIA_GATEWAY_FORWARDS_REMOVED: "true"}
+      profiles: [agentgateway]
+    answer: {key: model-gateway-agentgateway-own-proxy, default: "no"}
+  # A distributed installation. No `profiles`: the release that is upgraded from applies
+  # a yes and then stops the nodes, which know no service of a new profile yet. The setup
+  # pass of this release adds the profile and takes LiteLLM's out.
+  - id: core.model-gateway-agentgateway-distributed
+    kind: optional_feature
+    title: Use agentgateway as the model gateway
+    applies_to:
+      profiles: [litellm]
+      topology: [distributed]
+      env: {REVERSE_PROXY_PROVIDER: internal_nginx}
+    explanation: &gateway-switch-distributed >
+      This installation keeps LiteLLM unless the answer is yes; nothing else changes without it. A
+      distributed installation runs one of the two gateways: with yes, agentgateway takes
+      LiteLLM's place on its node, the upgrade removes LiteLLM's containers there and keeps its
+      database and keys, and the public name `agentgateway.<domain>` has to resolve to the proxy
+      and to the controller. `papaia-ctl setup --model-gateway=litellm` switches back.
+      agentgateway does not read what LiteLLM keeps in its database: models added in its Admin UI
+      (run `papaia-ctl model-gateway migrate-report` before the upgrade, or answer no and switch
+      later with `papaia-ctl setup --model-gateway=agentgateway`), keys made there, teams, users,
+      budgets and the usage history. It has no budgets, and its UI changes no model. It serves no
+      image generation. Models come from the overlay files (docs/model-gateway.md). It serves no
+      Ollama route (`ollama`, `ollama_chat`): an upgrade keeps LiteLLM where a model the core uses
+      has such a route. Switch afterwards: declare the server's `/v1` address in
+      `overlay/ai/model-gateway/models.yaml`, take the entry of the same name out of
+      `overlay/ai/litellm/config.yaml`, run `papaia-ctl start`, then `papaia-ctl setup
+      --model-gateway=agentgateway` and `papaia-ctl start`. Where the switch cannot be made (a
+      model the core uses would not be served, or `PAPAIA_SUBNET_POOL` is too small for it), the
+      upgrade keeps LiteLLM and says why. Tools and workflows that use the public LiteLLM address
+      with the master key need a key of their own at `agentgateway.<domain>/v1`. Enlarge
+      `PAPAIA_SUBNET_POOL` before the upgrade where it is set. Check `papaia-ctl doctor` after the
+      upgrade.
+    sets:
+      env: {PAPAIA_MODEL_GATEWAY: agentgateway}
+    answer: {key: model-gateway-agentgateway-distributed, default: "no"}
+  - id: core.model-gateway-agentgateway-distributed-no-proxy
+    kind: optional_feature
+    title: Use agentgateway as the model gateway
+    applies_to:
+      profiles: [litellm]
+      topology: [distributed]
+      env: {REVERSE_PROXY_PROVIDER: no_proxy}
+    explanation: *gateway-switch-distributed
+    sets:
+      env: {PAPAIA_MODEL_GATEWAY: agentgateway}
+    answer: {key: model-gateway-agentgateway-distributed-no-proxy, default: "no"}
+  - id: core.model-gateway-agentgateway-distributed-own-proxy
+    kind: optional_feature
+    title: Use agentgateway, and confirm that no proxy forward reaches its port 4000
+    applies_to:
+      profiles: [litellm]
+      topology: [distributed]
+      env: {REVERSE_PROXY_PROVIDER: external_proxy}
+    explanation: >
+      This installation keeps LiteLLM unless the answer is yes. A distributed installation runs
+      one of the two gateways: a yes puts agentgateway in LiteLLM's place on its node, where
+      LiteLLM's containers are removed and its database and keys stay. `agentgateway.<domain>` has
+      to resolve to the proxy and to the controller. A yes also confirms that your reverse proxy
+      no longer forwards to port 4000 of `litellm`, `model-gateway` or `agentgateway`. Calls
+      through such a forward can count as calls from inside, where the master key works for
+      embeddings and reranking, for example: a plain `proxy_pass` to one of them, an `upstream
+      litellm {}` block, a proxy that adds only `Via` or `X-Forwarded-Port`, `-Scheme` or
+      `-Server`, one that only sets `proxy_set_header Host $host;` while the client sends one of
+      these names as the host, and one that passes the client's `Connection` header on and sends
+      one of these host names. The forward for `agentgateway.<domain>` stays. agentgateway reads
+      nothing LiteLLM keeps in its database (models added in its Admin UI, keys, teams, users,
+      budgets, usage history; run `papaia-ctl model-gateway migrate-report` before the upgrade)
+      and has no budgets and no image generation. It serves no Ollama route (`ollama`,
+      `ollama_chat`): an upgrade keeps LiteLLM where a model the core uses has such a route.
+      Switch afterwards: declare the server's `/v1` address in
+      `overlay/ai/model-gateway/models.yaml`, take the entry of the same name out of
+      `overlay/ai/litellm/config.yaml`, run `papaia-ctl start`, then `papaia-ctl setup
+      --model-gateway=agentgateway --gateway-forwards-removed` and `papaia-ctl start`. Tools that
+      use the public LiteLLM address with the master key need a key of their own at
+      `agentgateway.<domain>/v1`. Enlarge `PAPAIA_SUBNET_POOL` before the upgrade where it is set.
+      Where the switch cannot be made, the upgrade keeps LiteLLM and says why. See
+      docs/model-gateway.md.
+    sets:
+      env: {PAPAIA_MODEL_GATEWAY: agentgateway, PAPAIA_GATEWAY_FORWARDS_REMOVED: "true"}
+    answer: {key: model-gateway-agentgateway-distributed-own-proxy, default: "no"}
+  - id: core.litellm-ui-administrators
+    kind: info
+    title: LiteLLM's Admin UI takes administrators only
+    applies_to:
+      profiles: [litellm]
+    explanation: >
+      From this release on, the sign-in to LiteLLM's Admin UI is refused to everyone without
+      the role litellm-admin (part of papaia-admin). Persons with the role user can no longer
+      sign in there and make keys of their own; keys they made before keep working.
+  - id: core.chat-endpoint-repeated-in-overlay
+    kind: info
+    title: An overlay that repeats the chat endpoint Private-LLM now adds a second one
+    applies_to:
+      profiles: [librechat]
+    explanation: >
+      The shipped endpoint Private-LLM now addresses http://model-gateway:4000. An entry of
+      the overlay that repeats the former shipped one, with http://litellm:4000, no longer
+      merges with it and shows a second endpoint of the same name: remove it from
+      $PAPAIA_CONFIG_DIR/overlay/ai/librechat/librechat.yaml, or change its address.
+  - id: core.replay-distributed
+    kind: info
+    title: Where a replay cannot reach chat or model gateway, the platform stays closed
+    applies_to:
+      topology: [distributed]
+    explanation: >
+      Concerns a distributed installation with the profile lifecycle. After a restored server
+      snapshot, and after a restore that replaces Keycloak's database, papaia-replay deletes
+      in the chat database and the model gateway, also when nothing was erased since then. A
+      job answers as failed where papaia-replay cannot reach or sign in to one of them: it
+      runs on another node than the controller, or chat or model gateway runs on another node
+      than it. The start gate then stays closed for every address. Where a job cannot run in the installation at all, two
+      administrators can open the gate without it after checking by hand, with
+      `papaia-ctl startgate open --unreplayed`; the deletions are then not made. restore says so
+      before its confirmation. Check the
+      placement before a restore: docs/replay.md, "Distributed installations".

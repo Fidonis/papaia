@@ -18,6 +18,8 @@ SETUP_RAG_DOCLING_ARGS=()
 SETUP_ME_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
 SETUP_CONNECT_ARGS=()
+# --model-gateway and --enable-litellm, same lifetime.
+SETUP_GATEWAY_ARGS=()
 # The chat switch of the setup run in progress, same lifetime.
 SETUP_LIBRECHAT_ARGS=()
 # The record of the question round (lib/setup_answers.py), same lifetime.
@@ -87,6 +89,7 @@ cmd_setup() {
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
     local knowledge_map="" memory="" me="" me_account_url="" connect="" librechat="" ca_bundle=""
+    local model_gateway="" enable_litellm="" gateway_forwards_removed=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
     local force=0 non_interactive=0 env_only=0 approve_pairings=""
@@ -102,6 +105,7 @@ cmd_setup() {
     SETUP_RAG_DOCLING_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
+    SETUP_GATEWAY_ARGS=()
     SETUP_LIBRECHAT_ARGS=()
     SETUP_ANSWERS_ARGS=()
     SETUP_NETWORK_ARGS=()
@@ -176,6 +180,18 @@ cmd_setup() {
                 esac
                 ;;
             --litellm-host=*) litellm_host="${1#*=}" ;;
+            --model-gateway=*)
+                model_gateway="${1#*=}"
+                case "$model_gateway" in
+                    agentgateway|litellm) : ;;
+                    *)
+                        error "Invalid --model-gateway value: '$model_gateway' (must be 'agentgateway' or 'litellm')"
+                        exit 2
+                        ;;
+                esac
+                ;;
+            --enable-litellm=true|--enable-litellm=false) enable_litellm="${1#*=}" ;;
+            --gateway-forwards-removed) gateway_forwards_removed=1 ;;
             --manager) manager="true" ;;
             --no-manager) manager="false" ;;
             --manager-host=*) manager_host="${1#*=}" ;;
@@ -578,7 +594,12 @@ cmd_setup() {
                 "Where browsers reach the chat UI." \
                 "DOMAIN_SERVER" "$librechat_default")"
         fi
-        if [ -z "$litellm_host" ]; then
+        # Asked where LiteLLM runs after this setup; a first one leaves it off.
+        local litellm_runs="${LITELLM_STICKY:-false}"
+        [ "$model_gateway" = "litellm" ] && litellm_runs=true
+        [ "${#SETUP_TOPOLOGY_ARGS[@]}" -gt 0 ] && litellm_runs=true
+        [ -n "$enable_litellm" ] && litellm_runs="$enable_litellm"
+        if [ -z "$litellm_host" ] && [ "$litellm_runs" = "true" ]; then
             local litellm_default="${LITELLM_HOST_STICKY:-}"
             [ -z "$litellm_default" ] && litellm_default="$(_derive_litellm_default "$app_host")"
             litellm_host="$(prompt_field "Public URL of LiteLLM Proxy" \
@@ -841,6 +862,9 @@ cmd_setup() {
     SETUP_SMTP_PASSWORD="$smtp_password"
     [ -n "$localai_runtime" ] && SETUP_LOCALAI_ARGS+=(--localai-runtime="$localai_runtime")
     [ -n "$memory" ] && SETUP_MEMORY_ARGS+=(--enable-memory="$memory")
+    [ -n "$model_gateway" ] && SETUP_GATEWAY_ARGS+=(--model-gateway="$model_gateway")
+    [ -n "$enable_litellm" ] && SETUP_GATEWAY_ARGS+=(--enable-litellm="$enable_litellm")
+    [ -n "$gateway_forwards_removed" ] && SETUP_GATEWAY_ARGS+=(--gateway-forwards-removed)
     [ -n "$knowledge_map" ] && SETUP_KNOWLEDGE_MAP_ARGS+=(--enable-knowledge-map="$knowledge_map")
     [ -n "$me" ] && SETUP_ME_ARGS+=(--enable-me="$me")
     [ -n "$me_account_url" ] && SETUP_ME_ARGS+=(--me-account-url="$me_account_url")
@@ -1570,6 +1594,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_CONNECT_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_CONNECT_ARGS[@]+"${SETUP_CONNECT_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_GATEWAY_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_GATEWAY_ARGS[@]+"${SETUP_GATEWAY_ARGS[@]}"})
     fi
     if [ "${#SETUP_LIBRECHAT_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_LIBRECHAT_ARGS[@]+"${SETUP_LIBRECHAT_ARGS[@]}"})

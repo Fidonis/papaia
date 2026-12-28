@@ -53,8 +53,8 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    Die Ausgabe nennt je Zeile des Verzeichnisses der Verarbeitungstätigkeiten „included“ oder
    „not included“ mit Grund. Chat, Modell-Gateway (Nutzungssumme und Endnutzer-Einträge) und
    Anmeldedienst sind enthalten (für den Anmeldedienst muss das Profil `lifecycle` aktiv
-   sein). Die Nutzungszeilen des Modell-Gateways je Anfrage und die Tagessummen je
-   Endnutzer sind es nicht (siehe „Noch nicht enthalten“). Exit 1 heißt „teilweise“: ein Modul
+   sein), mit dem Profil `agentgateway` auch dessen Anfrageprotokoll. Die Nutzungszeilen des
+   Modell-Gateways je Anfrage und die Tagessummen je Endnutzer sind es nicht (siehe „Noch nicht enthalten“). Exit 1 heißt „teilweise“: ein Modul
    oder Kerndienst fehlt (Auskunft) oder eine Übergabe, Löschung oder der Abgleich scheiterte
    (Löschung). Nach Behebung einen neuen Antrag stellen.
 
@@ -67,6 +67,34 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    („failed identity/account“). Ohne Profil `lifecycle` wird das Konto vor der Löschung nicht
    deaktiviert; die Ausgabe sagt das in einer Zeile „note“. Dann das Konto im Anmeldedienst
    deaktivieren und einen neuen Antrag stellen.
+
+   **Gemerkte Chat-Konto-Kennungen.** Die Löschung im Chat entfernt die Konten und damit die
+   einzige Quelle ihrer Kennungen; das Modell-Gateway führt Einträge unter diesen Kennungen.
+   Deshalb hält `person run` die Chat-Konto-Kennungen und Mail-Adressen der Person **vor** dem
+   Löschen im Chat fest, in
+   `<config-dir>/state/person-chat-ids/<SHA-256 der Kennung>.json` (Ordner 0700, Datei 0600,
+   Kennungen und Adressen im Klartext). Die Rechte halten andere Konten des Hosts fern;
+   Dienste, die `state/` oder das ganze Konfigurationsverzeichnis einbinden und als root
+   (LiteLLM, model-guard) oder als dessen Eigentümer laufen (der Manager), können die Datei lesen. Lässt sich die Datei nicht schreiben, wird im Chat
+   nichts gelöscht. Antwortet das Modell-Gateway nicht, bleibt die Datei liegen, die Ausgabe
+   nennt sie in einer Zeile „note“, und der Antrag endet „teilweise“. Ein neuer Antrag löscht
+   unter diesen Kennungen; eine Auskunft in der Zwischenzeit enthält die Nutzung darunter und
+   nennt sie (`kept_for_an_unfinished_erasure`). Entfernt wird die Datei, sobald Chat und
+   Modell-Gateway gelöscht haben und der Abgleich dort nichts mehr findet.
+
+   - Ist LiteLLM beim neuen Antrag abgeschaltet (Profil `litellm`), obwohl es beim ersten Lauf
+     dazugehörte, wird alles Übrige gelöscht, das Konto und die Datei bleiben, und der Antrag
+     endet „teilweise“. Profil einschalten und einen neuen Antrag stellen. Nur wenn die
+     Datenbank von LiteLLM endgültig entfernt wurde, vorher die genannte Datei löschen.
+   - Eine nicht lesbare Datei hält Auskunft und Löschung dieser Person an, bevor etwas läuft.
+     Eigentümer und Rechte prüfen oder die Datei reparieren. Sie zu löschen ist keine
+     Reparatur: Sind die Chat-Konten schon gelöscht, findet danach kein Antrag mehr die
+     Einträge des Gateways unter ihren Kennungen.
+   - Die Datei liegt in keiner Sicherung, und `restore` lässt `state/` stehen. Nach einer
+     Wiederherstellung auf den Stand vor der Löschung ist das Chat-Konto wieder da, und ein
+     neuer Antrag findet seine Kennung dort. **Nach einem Verlust des Hosts** ist die Datei
+     weg: Kennt die wiederhergestellte Chat-Datenbank das Konto nicht mehr, findet kein Antrag
+     die Einträge des Gateways unter dieser Kennung.
 
 5. **Übergeben (Auskunft).** Das Archiv liegt in
    `<config-dir>/state/person-export/<antrag>.zip.age`. Archiv und Passphrase gehen auf
@@ -111,6 +139,35 @@ Inhalte), mit der Antragskennung als Korrelationskennung.
 oder Antworten speichern würde; die Nutzung, die Auskunft und Löschung erfassen, enthält
 dann keine Inhalte.
 
+**Anfrageprotokoll von agentgateway** (nur mit dem Profil `agentgateway`). Es hält je Anfrage
+nur Metadaten fest und die Person nur als Pseudonym
+([Protokollierung](../datenschutz/protokollierung.md#anfrageprotokoll-von-agentgateway)).
+`person run` rechnet die Kennungen der Person in Pseudonyme um, exportiert die Zeilen mit
+allen Spalten (nur Metadaten) und löscht sie. Ist das Profil abgeschaltet und das Protokoll
+noch vorhanden, steht es als „not included“ da: Für die Auskunft das Profil einschalten und
+einen neuen Antrag stellen; eine Löschung merkt die Pseudonyme vor (mit dem Profil
+`litellm`), und die Zeilen werden gelöscht, sobald das Profil wieder eingeschaltet ist. Ist
+`librechat` abgeschaltet, sind die Chat-Konto-Kennungen der Person nicht bekannt: Zeilen
+darunter, die aus einer Zeit mit Chat stammen, sind nur erfasst, wenn eine frühere Löschung
+die Kennung vorgemerkt hat oder eine offene Löschung sie noch kennt. Das Ergebnis nennt diese
+Lücke (`model-gateway/usage_rows_of_chat_ids`); die Zeilen entfallen mit der
+Aufbewahrungsfrist. Auf Installationen, auf denen der Chat nie neben dem Protokoll lief,
+wird sie nicht genannt.
+
+**Liste der Löschungen.** Jede Löschung hält ihre Pseudonyme mit dem Zeitpunkt in
+`$PAPAIA_CONFIG_DIR/state/model-usage/erased.json` fest (keine Kennung im Klartext). Die
+Datenbankpflege `agentgateway-db-maintenance` löscht beim Start und danach stündlich die
+Zeilen unter diesen Pseudonymen, die bis zum Zeitpunkt der Löschung abgeschlossen waren. So
+kommen gelöschte Zeilen auch nach einer Wiederherstellung nicht zurück; spätere Zeilen
+bleiben. Einträge, die älter als die Aufbewahrungsfrist sind, entfallen bei der nächsten
+Löschung. Die Grenze: Die Liste liegt nur auf dem Host und in keiner Sicherung. Nach einem
+Verlust des Hosts wirken nur die Löschjournale; Zeilen unter einer Chat-Konto-Kennung, die
+die wiederhergestellte Chat-Datenbank nicht mehr kennt, bleiben bis zum Ablauf der Frist.
+Ist die Liste beschädigt, schlagen Auskunft und Löschung fehl, und `papaia-ctl doctor
+model_usage` nennt die Datei. Sie lässt sich nicht aus einer Sicherung holen: reparieren oder
+beiseitelegen; die darin vorgemerkten Zeilen werden dann nach einer Wiederherstellung nicht
+mehr erneut gelöscht.
+
 ## Namenssperre
 
 Legt jemand ein Konto mit dem Benutzernamen oder der Mail-Adresse eines gelöschten Kontos an,
@@ -139,6 +196,11 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
   Gateways besteht; eine Frist ist nicht eingestellt. Die Löschung über das Gateway entfernt
   nur den Endnutzer-Eintrag. Ein Löschweg für diese Zeilen fehlt, bis er gegengezeichnet ist
   (Nachweis MN-17).
+- Ist LiteLLM abgeschaltet und seine Datenbank noch vorhanden (`litellm`), oder ist
+  `librechat` abgeschaltet und die Chat-Konto-Kennungen der Person daher unbekannt
+  (`litellm-chat-ids`): die Einträge unter diesen Kennungen. Das Profil einschalten und einen
+  neuen Antrag stellen. Wie sich die Datenbank löschen lässt, steht in
+  [model-gateway.md](../../model-gateway.md#which-gateway-serves-the-consumers).
 - Die Container-Protokolle von Chat (Kennung, Benutzername und Mail-Adresse bei der
   Anmeldung, dazu die Protokolldateien im Volume `librechat-logs`) und Modell-Gateway
   (Chat-Konto-Kennung): Rotation nach Größe, 5 × 10 MiB je Container, ohne Frist; sie

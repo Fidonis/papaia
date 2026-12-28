@@ -67,7 +67,7 @@ services:
       KM_CATALOG_FILE:     /run/papaia/platform/services.json
       KM_MAP_DIR:          /map
       KM_TELEMETRY_DIR:    /telemetry
-      KM_EMBEDDING_API_URL: http://litellm:4000/v1
+      KM_EMBEDDING_API_URL: ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}/v1
       # Synced from LITELLM_MASTER_KEY during setup; do not edit manually.
       KM_EMBEDDING_API_KEY: ${KM_EMBEDDING_API_KEY}
       KM_EMBEDDING_MODEL:   ${KM_EMBEDDING_MODEL:-nomic-embed-text}

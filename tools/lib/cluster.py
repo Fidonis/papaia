@@ -29,12 +29,24 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import common, doctor, envtree, executor, link, nodes, stack_network, status, topology
+from . import (
+    common,
+    doctor,
+    envtree,
+    executor,
+    link,
+    nodes,
+    replay_access,
+    stack_network,
+    status,
+    topology,
+)
 from .topology import CATALOGUE, Topology
 
 # A JWT carries `exp` and `nbf`; services accept a few seconds of skew at most.
@@ -234,7 +246,33 @@ def push(cluster: Cluster, names: list[str]) -> None:
             cluster.config_dir,
             name,
             bundle_pushed_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            agentgateway_files=nodes.agentgateway_digest(cluster.config_dir, name),
         )
+
+
+def push_gateway(cluster: Cluster) -> str | None:
+    """agentgateway reads its keys and models from files on its node. Where what it reads
+    there has changed since the last push, the node gets its bundle again; the running
+    gateway and its guard take up a new key without a restart. Returns what is left to do,
+    or None."""
+    service = topology.AGENTGATEWAY_SERVICE
+    if service not in cluster.active:
+        return None
+    node = cluster.topology.node_of(service)
+    try:
+        topology.project(cluster.config_dir, cluster.repo_root, cluster.topology)
+        if cluster.topology.nodes[node].is_local:
+            return None
+        pushed = nodes.read_state(cluster.config_dir, node).get("agentgateway_files")
+        if nodes.agentgateway_digest(cluster.config_dir, node) != pushed:
+            push(cluster, [node])
+    except (topology.TopologyError, ClusterError, link.LinkError, executor.ExecutorError,
+            nodes.NodeError, OSError) as exc:
+        return (
+            f"agentgateway on node '{node}' still has the keys it had: {exc}. Run"
+            " 'papaia-ctl start' once this is solved."
+        )
+    return None
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -268,30 +306,44 @@ MODEL_KEYS_TIMEOUT_SECONDS = 120
 
 def _model_keys(cluster: Cluster, names: list[str], *, addons: bool) -> str | None:
     """After `compose-up`, as `model-keys-sync` on one host (docs/model-gateway.md): every
-    module with model needs holds its own LiteLLM key. LiteLLM may run on any node, the
-    keys go into the controller's `.env` files, and a module whose key changed gets its
-    node's new bundle and is started again. Returns what is left to do, or None."""
-    from . import model_gateway
+    module with model needs holds its own model key. LiteLLM makes it where it runs, which
+    may be any node; with agentgateway papaia-ctl makes it and the gateway's node gets the
+    new files. The keys go into the controller's `.env` files, and a module whose key
+    changed gets its node's new bundle and is started again. Returns what is left to do,
+    or None."""
+    from . import agentgateway, model_gateway, model_routes
 
-    if "litellm" not in cluster.active:
+    if not model_routes.gateway_on(cluster.config_dir):
         return None
-    owner = cluster.topology.node_of("litellm")
+    own = model_routes.issues_own_keys(cluster.config_dir)
+    gateway = topology.AGENTGATEWAY_SERVICE if own else topology.LITELLM_SERVICE
+    owner = cluster.topology.node_of(gateway)
     if owner not in names and cluster.topology.controller not in names:
         return None
+    written = True
     try:
-        admin = model_gateway.connect(cluster.config_dir)
-        model_gateway.wait_ready(admin, timeout=MODEL_KEYS_TIMEOUT_SECONDS)
+        admin = None
+        if not own:
+            admin = model_gateway.connect(cluster.config_dir)
+            model_gateway.wait_ready(admin, timeout=MODEL_KEYS_TIMEOUT_SECONDS)
         changed, failed = model_gateway.sync(
             cluster.config_dir, cluster.repo_root, admin,
             correlation=model_gateway.new_correlation(),
         )
     except model_gateway.ModelGatewayError as exc:
         return (
-            f"the module keys of LiteLLM on node '{owner}' could not be checked: {exc}. The"
-            " workplace and add-ons without their key cannot use a model. Once LiteLLM is"
-            " healthy, run 'papaia-ctl start' again."
+            f"the module keys of {'agentgateway' if own else 'LiteLLM'} on node '{owner}'"
+            " could not be checked:"
+            f" {exc}. The workplace and add-ons without their key cannot use a model. Once"
+            " the gateway is healthy, run 'papaia-ctl start' again."
         )
+    finally:
+        # agentgateway takes the same keys, also after a sync that stopped half way.
+        if own:
+            written = agentgateway.refresh(cluster.config_dir, cluster.repo_root)
     problems = [f"the model key of '{name}' could not be checked (see above)" for name in failed]
+    if not written:
+        problems.append("agentgateway has not taken up the module keys (see above)")
     if changed:
         problems += _restart_for_new_keys(cluster, names, changed, addons=addons)
     return "; ".join(problems) if problems else None
@@ -351,6 +403,11 @@ def start(
 ) -> int:
     names = _nodes(cluster, node)
     push(cluster, names)
+    if (topology.AGENTGATEWAY_SERVICE in cluster.active
+            and cluster.topology.node_of(topology.AGENTGATEWAY_SERVICE) not in names):
+        from . import agentgateway  # local: it builds on what builds on this module
+
+        agentgateway.hand_over_after_render(cluster.config_dir, cluster.repo_root)
     # A restore cut off before the start gate was set back: nothing starts until it is, as
     # on one host.
     try:
@@ -383,6 +440,15 @@ def start(
                     print(f"ERROR: add-on {addon} did not start on node '{name}' (exit {code});"
                           " the core starts without it.", file=sys.stderr, flush=True)
                     failed_addons.append(addon)
+    if {topology.LITELLM_SERVICE, topology.AGENTGATEWAY_SERVICE} & set(cluster.active):
+        # Also for a start of some profiles: the gateway that is switched off answers under
+        # the same name as the one that runs, so nothing starts beside it.
+        for name in names:
+            if _run(cluster, name, ["gateway-prune"]) != 0:
+                print(f"ERROR: node '{name}': the model gateway that is switched off could not"
+                      " be removed (see above), so nothing else was started. Run 'papaia-ctl"
+                      " start' again once this is solved.", file=sys.stderr, flush=True)
+                return 3
     if not profiles:
         # As on one host: a whole start runs exactly what is on. What a profile switched off
         # (or a service moved to another node) left running on a node goes now, its data
@@ -429,13 +495,43 @@ def start(
     if failed:
         print("ERROR: start did not complete: the containers run, but the role sync failed.",
               file=sys.stderr, flush=True)
+    chat_role = _replay_chat_role(cluster, names)
+    if not chat_role:
+        print("ERROR: start did not complete: the chat role of papaia-replay is not set up.",
+              file=sys.stderr, flush=True)
     if keys_left:
         print(f"ERROR: start did not complete: {keys_left}", file=sys.stderr, flush=True)
     if failed_addons:
         print(f"ERROR: start did not complete: add-on(s) not started: {' '.join(failed_addons)}."
               " The core and the other add-ons run; fix the cause above, then run"
               " 'papaia-ctl addon start <name>' for each.", file=sys.stderr, flush=True)
-    return 3 if failed or failed_addons or keys_left else 0
+    return 3 if failed or failed_addons or keys_left or not chat_role else 0
+
+
+def _replay_chat_role(cluster: Cluster, names: list[str]) -> bool:
+    """The database role papaia-replay reads the chat with, as `replay-chat-sync` on one
+    host (docs/replay.md). Only where papaia-replay and the chat database both run on the
+    controller, which `names` includes: elsewhere papaia-replay has no login. False when
+    it could not be set up."""
+    services = ("lifecycle", "librechat")
+    if not set(services) <= set(cluster.active):
+        return True
+    topo = cluster.topology
+    if topo.controller not in names or any(
+        topo.node_of(service) != topo.controller for service in services
+    ):
+        return True
+    try:
+        state = replay_access.sync_chat_role(cluster.config_dir)
+    except replay_access.ReplayAccessError as exc:
+        print(f"ERROR: the chat role of papaia-replay could not be set up ({exc}). Once the "
+              "chat database is healthy, run 'papaia-ctl start' again.",
+              file=sys.stderr, flush=True)  # fmt: skip
+        return False
+    if state == "absent":
+        _warn("the chat database does not run on this host; the role of papaia-replay was "
+              "not checked")  # fmt: skip
+    return True
 
 
 def stop(
@@ -851,6 +947,48 @@ def check_links(
     )
 
 
+def _startgate_of_node(
+    cluster: Cluster,
+    report: doctor.DoctorReport,
+    answers: dict[str, dict | None],
+    reasons: dict[str, str],
+    ask: Callable[[str], None],
+) -> None:
+    """Where papaia-lifecycle runs on another node than the controller, the controller's
+    `startgate` check has nothing to look at: the one of that node takes its place, with
+    the node named. A result of the controller's own (a restore that has not set the gate
+    back) stays."""
+    node = cluster.topology.node_of("lifecycle")
+    here = next((c for c in report.checks if c.name == "startgate"), None)
+    if (
+        here is None
+        or here.status != doctor.SKIP
+        or "lifecycle" not in cluster.active
+        or node == cluster.topology.controller
+    ):
+        return
+    if node not in answers:
+        ask(node)
+    answer = answers.get(node)
+    if answer is None:
+        found = doctor.CheckResult(
+            "startgate", doctor.FAIL,
+            f"node {node} is unreachable ({reasons.get(node)}): the start gate is not known",
+        )  # fmt: skip
+    else:
+        checks = (answer.get("doctor") or {}).get("checks") or []
+        theirs = next((c for c in checks if c.get("name") == "startgate"), None)
+        if theirs is None or theirs.get("status") not in (
+            doctor.PASS, doctor.WARN, doctor.FAIL,
+        ):  # fmt: skip
+            return
+        found = doctor.CheckResult(
+            "startgate", theirs["status"], f"node {node}: {theirs.get('summary')}",
+            theirs.get("details") or {},
+        )  # fmt: skip
+    report.checks[report.checks.index(here)] = found
+
+
 def run_doctor(
     cluster: Cluster, *, skip: list[str] | None = None, now: datetime | None = None
 ) -> doctor.DoctorReport:
@@ -868,15 +1006,21 @@ def run_doctor(
     )
     answers: dict[str, dict | None] = {}
     reasons: dict[str, str] = {}
+
+    def ask(name: str) -> None:
+        asked = datetime.now(timezone.utc).timestamp()
+        answer, reason = _node_json(cluster, name, "doctor", timeout=300)
+        answered = datetime.now(timezone.utc).timestamp()
+        if answer is not None and isinstance(answer.get("time"), (int, float)):
+            answer["clock_offset"] = round(answer["time"] - (asked + answered) / 2, 3)
+        answers[name] = answer
+        reasons[name] = reason
+
     if not {"nodes", "links"} <= skipped:
         for name in cluster.topology.nodes:
-            asked = datetime.now(timezone.utc).timestamp()
-            answer, reason = _node_json(cluster, name, "doctor", timeout=300)
-            answered = datetime.now(timezone.utc).timestamp()
-            if answer is not None and isinstance(answer.get("time"), (int, float)):
-                answer["clock_offset"] = round(answer["time"] - (asked + answered) / 2, 3)
-            answers[name] = answer
-            reasons[name] = reason
+            ask(name)
+    if "startgate" not in skipped:
+        _startgate_of_node(cluster, report, answers, reasons, ask)
     for name, check in (("nodes", check_nodes), ("links", check_links)):
         if name in skipped:
             report.checks.append(doctor.CheckResult(name, doctor.SKIP, "skipped (--skip)"))

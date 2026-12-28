@@ -100,6 +100,8 @@ PROFILE_NETWORKS: dict[str, tuple[str, ...]] = {
     "papaia-memory-gateway-net": ("agentgateway",),
     "papaia-memory-processor-net": ("agentgateway",),
     "papaia-model-metrics-net": ("agentgateway",),
+    "papaia-model-db-net": ("agentgateway",),
+    "papaia-replay-usage-net": ("agentgateway",),
 }
 # Where the docs explain the pool and how to enlarge it.
 POOL_DOCS = "docs/network.md#address-range-of-the-networks"
@@ -275,6 +277,13 @@ def core_keys(config_dir: Path, repo_root: Path) -> list[str]:
         for path in sorted(folder.glob("docker-compose.*.override.yml")):
             if path.name != OVERRIDE:
                 keys += _created(_load_yaml(path))
+    # agentgateway's override is loaded by name (lib/agentgateway.py): its exit is one of
+    # these networks too.
+    from . import agentgateway
+
+    gateway = config_dir / agentgateway.OVERRIDE
+    if gateway.is_file():
+        keys += _created(_load_yaml(gateway))
     return _unique(keys)
 
 
@@ -386,10 +395,12 @@ def plan(
     pool: ipaddress.IPv4Network,
     block: int,
     env: dict[str, str],
+    extra: Iterable[str] = (),
 ) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
     """({"core" | "addon:<name>": {network key: subnet}}, kept assignments) for the files
     as they are now. SubnetPoolError when the pool is too small or a block would overlap
-    the SQL uplink."""
+    the SQL uplink. The core networks
+    `extra`, which an override not yet written will add, are placed as well."""
     deployed = deployment.load(config_dir)
     every = blocks(pool, block)
     placed: dict[str, dict[str, str]] = {"core": {}}
@@ -400,7 +411,7 @@ def plan(
 
     wanted: list[tuple[str, str, str]] = []  # (id, owner, key)
     profiles = common.cluster_profiles(env)
-    for key in core_keys(config_dir, repo_root):
+    for key in _unique([*core_keys(config_dir, repo_root), *extra]):
         if key in CORE_NETWORKS:
             continue
         if key in PROFILE_NETWORKS and not set(PROFILE_NETWORKS[key]) & set(profiles):

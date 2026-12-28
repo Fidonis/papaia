@@ -5,16 +5,16 @@
 # refimg archive the reference images for --kit-dir. Rebuild and compare with:
 # make release-verify TAG=v<version>
 
-version = "0.5.0"
-commit = "6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a"
-source_date_epoch = 1797984482
+version = "0.6.0"
+commit = "a4323c74623e9545e0b014f4bb838183bb75cb4e"
+source_date_epoch = 1798395509
 
 [[files]]
-name = "papaia_kit-0.5.0-py3-none-any.whl"
-path = "vendor/papaia-kit/0.5.0/papaia_kit-0.5.0-py3-none-any.whl"
-sha256 = "8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef"
+name = "papaia_kit-0.6.0-py3-none-any.whl"
+path = "vendor/papaia-kit/0.6.0/papaia_kit-0.6.0-py3-none-any.whl"
+sha256 = "183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b"
 
 [[files]]
-name = "papaia_kit-0.5.0.tar.gz"
-path = "vendor/papaia-kit/0.5.0/papaia_kit-0.5.0.tar.gz"
-sha256 = "2e340645fed25834e0b07ae7570d55672684dce62d17f5caaf039b4ec3b32e41"
+name = "papaia_kit-0.6.0.tar.gz"
+path = "vendor/papaia-kit/0.6.0/papaia_kit-0.6.0.tar.gz"
+sha256 = "2c3b1781344b8b3cb69d82bb1f938c3b07353f7d315586a97474ca8297095603"

@@ -24,6 +24,7 @@ system. Every other node is reached over SSH and holds only what its own service
 | `nginx` | Nginx Proxy Manager, its auth sidecar, oauth2-proxy | anywhere; also on several nodes, see [Several proxies](#several-proxies) |
 | `keycloak` | Keycloak and its database | anywhere |
 | `litellm` | LiteLLM, its database, Prometheus | anywhere |
+| `agentgateway` | [the other model gateway](#the-model-gateway): agentgateway, its database, `model-guard`, Prometheus | takes the node of `litellm` unless placed itself |
 | `librechat` | LibreChat, MongoDB, Meilisearch, the vector database, the RAG API | anywhere |
 | `websearch` | SearXNG, Firecrawl, MCP-Firecrawl, the Jina reranker | with `librechat` while the chat is on, otherwise anywhere |
 | `web-search-mcp` | `mcp-websearch`, the [web search](web-search.md) server of the workplace | on the controller |
@@ -35,8 +36,8 @@ system. Every other node is reached over SSH and holds only what its own service
 
 Two presets cover the common split into an edge node and an internal node:
 
-- `dmz-split` — Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM at the edge.
-- `dmz-edge` — Nginx Proxy Manager and LiteLLM at the edge; Keycloak stays internal.
+- `dmz-split` — Nginx Proxy Manager, Keycloak, the mail relay and the model gateway at the edge.
+- `dmz-edge` — Nginx Proxy Manager and the model gateway at the edge; Keycloak stays internal.
 
 **The networks of `rag`.** The override with the networks of the profile
 ([rag.md](rag.md#networks)) is part of every node's bundle. It connects the services that
@@ -157,6 +158,68 @@ node and attaches to the proxy there.
 With a single proxy, a plain `nginx: edge` or a list of one node, nothing of this is written
 and every output stays as it was.
 
+## The model gateway
+
+A distributed installation runs **one** model gateway: LiteLLM, or
+[agentgateway](model-gateway.md#agentgateway). On a distributed installation the two do not run
+side by side, as they can on one host for a trial: `setup` and `topology validate` refuse it.
+A first `setup` chooses agentgateway, as on one host; `--model-gateway=litellm` sets the
+installation up with LiteLLM. An installation from before keeps LiteLLM until it is switched.
+After a switch, either way, `start` removes the containers of the gateway that is switched off
+from every node before it starts a service, and stops where it cannot: both answer as
+`litellm`.
+
+**Placement.** agentgateway takes the node of `litellm`, so the presets and a topology written
+for LiteLLM hold for both; `placement.agentgateway` (`--place=agentgateway=NODE`) names another
+one. Its database, the database's upkeep, `model-guard`, its Prometheus and, with the profile
+`memory`, the memory processor run on the same node.
+
+**How the others reach it.** Every service keeps calling `http://litellm:4000`; the link carries
+it to agentgateway. papaia-manager reaches the read routes of the gateway (port 15001), a proxy
+on another node its administration UI and public `/v1` (15002), and the gateway reaches
+Keycloak, LocalAI, the speech engines and Mein Bereich's memory service wherever they run.
+`papaia-ctl topology firewall` lists the rows.
+
+**What the gateway's node holds** besides its own env files and configuration: the passwords of
+the gateway's database, the hashes of the module keys that `model-guard` checks, the keys of the
+model servers its configuration names, and the client secret and session key of its
+administration UI. No module key in clear text, and not the key of the gateway's audit source.
+With the profile `memory` there is one exception: the node holds in clear the keys with which the
+memory processor calls the gateway a second time on behalf of a module
+(`infra/memory/gateway/again-*-key`), since the processor sends them as they are.
+
+**Keys and sign-in.** `start` makes the module keys on the controller and hands the gateway's
+node its bundle again when they changed. A command that makes or revokes a key later does the
+same, and names the node when it cannot: the gateway there accepts the keys it had until the
+next `papaia-ctl start` or `node sync`. A `start --node` of another node hands the node the new
+files too and warns the same way where it cannot. The signing keys of the realm, which the
+administration UI needs, are written by `start` and `agentgateway-ui-keys` from the public
+sign-in address, so `agentgateway.<domain>` and the sign-in address have to resolve on the
+controller.
+
+**Switching.** Run `papaia-ctl model-gateway migrate-report` while LiteLLM still runs: it lists
+what LiteLLM keeps in its database and agentgateway does not read. Then
+`papaia-ctl setup --model-gateway=agentgateway` and `papaia-ctl start`, with no `stop` in
+between: the nodes do not know the services of the other gateway before that start. With a
+reverse proxy of your own, `setup` also needs `--gateway-forwards-removed`
+([the public address](model-gateway.md#the-public-address)). The start
+removes the containers of LiteLLM from its node; its database, its volume and its keys stay, and
+restore points keep the volume. `setup --model-gateway=litellm` and `start` go back. Each
+gateway has its own database, so what one recorded is not in the other. An upgrade from a
+release before offers the same switch.
+
+**What a distributed installation does not have with either gateway:**
+
+- `person export`, `person erase` and the platform halt run on a single host only.
+- The audit rows of a gateway on another node than the controller reach no `papaia-audit`: they
+  wait on that node ([model-gateway.md](model-gateway.md#refusal-above-the-route-class)).
+- A [declared inference host](model-gateway.md#an-inference-host-of-your-own) works only while
+  the gateway runs on the controller, and the hosted test model is not available.
+- `papaia-replay` can delete in the gateway only where Keycloak and the gateway both run on the
+  controller ([replay.md](replay.md#distributed-installations)).
+- A memory service (Mein Bereich) on a node where nothing else calls the gateway has no route to
+  a model. In the presets it shares its node with other callers of models.
+
 ## Setting it up
 
 A distributed installation is set up as a **new** installation. An existing single-host
@@ -220,9 +283,9 @@ port, from the controller to the model server (row K-20 of the
 [communication matrix](network.md), through `papaia-egress`). Where the exit reaches such a host
 through the corporate proxy (`PAPAIA_EGRESS_UPSTREAM_PROXY`), the list holds the row from the
 controller to the proxy (K-18), and the row of the model server names the corporate proxy as its
-source. Such a route needs LiteLLM on the controller node, so neither preset allows it. A command that writes the node bundles without rendering (`node add`,
-`addon start`) stops while the rendered route is still there and the topology places LiteLLM on
-another node.
+source. Such a route needs the model gateway on the controller node, so neither preset allows
+it. A command that writes the node bundles without rendering (`node add`, `addon start`) stops
+while the rendered route is still there and the topology places the gateway on another node.
 
 With the profile `me` on as well, the internal node's link to the edge also carries
 `smtp-relay:587`: the test message by mail of Mein Bereich, which runs on the controller.
@@ -256,7 +319,7 @@ rule set -- plain `ufw` among them -- does not apply to the link port at all.
 
 | Command | In a distributed installation |
 |---|---|
-| `start [--node=NAME] [--addons]` | Renders, hands each node its release and bundle, then starts in order: link gateways, Keycloak and the mail relay, LiteLLM, the application, the proxy last. A failing node stops the sequence and is named. Without `--profiles`, each node first removes the containers of services that no longer run there (a profile switched off, or a service placed on another node); their volumes stay. |
+| `start [--node=NAME] [--addons]` | Renders, hands each node its release and bundle, then starts in order: link gateways, Keycloak and the mail relay, the model gateway, the application, the proxy last. A failing node stops the sequence and is named. Without `--profiles`, each node first removes the containers of services that no longer run there (a profile switched off, or a service placed on another node); their volumes stay. |
 | `stop [--node=NAME] [--clean-up] [--addons]` | The same order backwards. |
 | `status [--json]` | One report, a section per node; JSON adds `node` and `nodes`. |
 | `doctor [--json]` | The controller's checks plus `nodes` (each node's own checks, named in the summary when they warn or fail, version skew, clock), `links` (a TLS handshake per link, certificate expiry) and `file_modes` (the config dir keeps the mode 600 of the link keys; not the case on a Windows drive in WSL2 without `metadata`). |
@@ -313,8 +376,11 @@ every deleted account and removed group, and every change since the day before t
 taken, is applied again. Where the set-back of an earlier restore is still pending, the earlier
 of the two times counts. Accounts whose password or directly assigned role changed since then
 are deactivated, which `restore` says before the confirmation; how to activate them again is in
-[Wiederherstellung](./de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben). Nothing of
-chat or model gateway is replayed (`person erase` does not run in a distributed installation).
+[Wiederherstellung](./de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben). As after a
+restored snapshot, the gate also resets the chat sessions and applies the erasures and key
+revocations of the chat and model gateway journals again. Where `papaia-replay` cannot run
+these jobs, the platform stays closed until two administrators open it without them
+([replay](./replay.md#distributed-installations)).
 Chat or model gateway data is not restored without that database while a journal of the
 controller records a later erasure. A restore of the gateway data deletes the model keys
 revoked since the point again once the gateway runs (with `--no-restart`, at the next
@@ -402,7 +468,7 @@ LibreChat, which need not be the add-on's node. `start` installs them there.
   with `dmz-split` the same edge node can issue tokens. A compromised edge node could then act
   as an administrator of the manager. Keep the manager on the internal network, or choose
   `dmz-edge` if you publish it.
-- **The LLM gateway sees everything sent to a model.** With LiteLLM at the edge, prompts and
+- **The LLM gateway sees everything sent to a model.** With the gateway at the edge, prompts and
   the document text that RAG and the add-ons hand to a model pass through the edge node.
 - **The control channel.** The `papaia` user is in the Docker group, which is root-equivalent.
   Its key can run only `papaia-ctl node-shell`, only from the controller's address. The shim
@@ -467,8 +533,10 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
 - Rolling upgrades are not supported. All nodes move together, and the installation is down for
   the duration.
 - A model server outside the stack is a route only through a [declared inference
-  host](model-gateway.md#an-inference-host-of-your-own) and only while LiteLLM runs on the
-  controller node; the hosted test model is not available.
+  host](model-gateway.md#an-inference-host-of-your-own) and only while the model gateway runs on
+  the controller node; the hosted test model is not available.
+- One model gateway only; what neither offers is listed under
+  [The model gateway](#the-model-gateway).
 
 ## Names
 
@@ -479,7 +547,7 @@ A few names differ from the ones the planning issues used:
 | the services "Nginx Proxy Manager", "LibreChat websearch" | the placement keys `nginx`, `websearch` |
 | a node's config directory | the node's `root`; its configuration is `<root>/config` |
 | the link gateway's "own profile" | the Compose profile `link-gateway` |
-| the verbs `compose-up\|down\|restart\|ps\|pull\|logs` | also `compose-stop`, so `stop` keeps the containers, as on one host, and `compose-prune`, which removes what no longer runs on the node before a whole `start` |
+| the verbs `compose-up\|down\|restart\|ps\|pull\|logs` | also `compose-stop`, so `stop` keeps the containers, as on one host, `compose-prune`, which removes what no longer runs on the node before a whole `start`, and `gateway-prune`, which removes a switched-off model gateway before any `start` |
 
 ## papaia-manager
 

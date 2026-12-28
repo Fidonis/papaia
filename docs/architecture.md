@@ -253,8 +253,8 @@ networks:
                                    # list; internal addresses need the operator's
                                    # security/egress-internal-targets.yaml
   isolated:                        # optional (addon_api 16): internal networks the
-    - network: ${PAPAIA_PROJECT:-papaia}-<name>-reader-net   # core joins with litellm
-      attach: [litellm]            # only (docs/isolated-networks.md, ADR 0026); the
+    - network: ${PAPAIA_PROJECT:-papaia}-<name>-reader-net   # core joins with the gateway
+      attach: [model-gateway]      # only (32; `litellm` below; ADR 0026); the
                                    # add-on's compose file creates each with
                                    # internal: true (checked); at most 8, scoped like
                                    # app_network, never app_network, the egress
@@ -517,8 +517,9 @@ Only values that differ from the `.env.example` literal are written to the confi
 > `integration.nginx` (12), `volumes` (13, the backup declaration: a core
 > below it would archive a volume the add-on leaves out), `networks.isolated`
 > (16), `network` in a `networks.join_addons` entry (17), `client_addresses`
-> (18), `optional` in a `networks.join_addons` entry (22), `events` (23) or
-> `networks.audit` (29) is
+> (18), `optional` in a `networks.join_addons` entry (22), `events` (23),
+> `networks.audit` (29) or the name `model-gateway` under `networks.attach` or
+> `networks.isolated` (32) is
 > `INCOMPATIBLE` on
 > a core whose window ends below
 > that generation, even when `requires.addon_api` lists an older generation
@@ -528,7 +529,7 @@ Only values that differ from the `.env.example` literal are written to the confi
 > A key above the generations the manifest declares is a warning; malformed
 > ingress entries (unknown field, port outside 1..65535, duplicate `host_key`)
 > are a malformed manifest, and so is every `networks.isolated` entry that
-> would widen the isolation (a service other than `litellm`, a network that is
+> would widen the isolation (a service other than the model gateway, a network that is
 > not `internal: true` in the add-on's compose file, the add-on's own
 > `app_network`; see [isolated-networks.md](isolated-networks.md)).
 
@@ -599,6 +600,7 @@ not add 31 to `requires.addon_api` for them and stays installable on such a core
 | 29 | `networks.audit`: an internal network of the add-on for its audit rows, which only `papaia-audit` joins, next to the services the entry names ([`audit.md`](audit.md#an-audit-network-of-the-add-ons-own)) | — |
 | 30 | Roles, service accounts and audiences the platform register does not list, confirmed by the operator ([`addon-names.md`](addon-names.md)) | 0049 |
 | 31 | `work.presets`: presets for the workplace, rendered into `platform/presets.json`; ignored by an older core | — |
+| 32 | `model-gateway`, the neutral name of the model gateway: `networks.attach` and `networks.isolated` may name it, `http://model-gateway:4000` answers on every add-on network the core attaches the gateway to, and `PAPAIA_MODEL_GATEWAY_URL` carries its address ([model-gateway.md](model-gateway.md#the-name-of-the-gateway)) | 0026 (addendum) |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a
@@ -766,8 +768,8 @@ container on an attached network can use the relay, so attach it only to add-ons
 
 **Isolated networks (addon_api 16).** Next to `app_network`, an add-on may declare up to
 eight internal networks under `networks.isolated`; the override puts exactly the services
-listed in each entry's `attach` on that network, and only `litellm` may be listed
-(`ISOLATED_ATTACHABLE`,
+listed in each entry's `attach` on that network, and only the model gateway may be listed
+(`model-gateway`, or `litellm` for a core before 32; `ISOLATED_ATTACHABLE`,
 [ADR 0026](adr/0026-isolated-add-on-networks-that-reach-only-the-model-gateway.md)).
 A service of the add-on that only joins such a network shares it with the model gateway
 alone and has no route out of the host. Every other attachment, the ingress proxy and the
@@ -1931,8 +1933,8 @@ the core's minimum.
 
 ### Keys the core owns
 
-`setup` writes five keys into the root `.env` that add-ons read and must not set themselves
-(`tools/lib/addon_core_env.py`, the one list):
+The core owns six keys that add-ons read and must not set themselves; `setup` writes the
+first five into the root `.env` (`tools/lib/addon_core_env.py`, the one list):
 
 | Key | Value |
 |---|---|
@@ -1941,6 +1943,7 @@ the core's minimum.
 | `PAPAIA_PKI_DIR` | the platform PKI, always `<PAPAIA_CONFIG_DIR>/pki` ([pki.md](pki.md)) |
 | `PAPAIA_SECURITY_PROFILE` | `standard` or `kritis` ([configuration.md](configuration.md#security-profile-and-realm-hardening-variables)); empty means `standard` |
 | `PAPAIA_MODE` | `suite`: every add-on of the core's installation runs in the suite (with it, a module of the platform kit refuses to start without what the suite gives it, such as the halt folder); a value the operator sets in the root `.env` replaces it |
+| `PAPAIA_MODEL_GATEWAY_URL` | where model calls go, `http://model-gateway:4000` unless the root `.env` names another address ([the name of the gateway](model-gateway.md#the-name-of-the-gateway)). A core before 32 does not pass it: an add-on that installs there too writes `${PAPAIA_MODEL_GATEWAY_URL:-http://litellm:4000}` |
 
 A module's `.env.example` may name them for its own operation without the core. In the
 core's installation they always come from the root `.env`:
@@ -1949,8 +1952,9 @@ core's installation they always come from the root `.env`:
   none of them;
 - every `docker compose` of an add-on (`addon start`, `stop`, the image check, a node of a
   distributed installation) passes a third env file after the root `.env` and the bundle
-  `.env`, with these five keys alone and the core's values. A key the root `.env` lacks is
-  passed empty (`PAPAIA_MODE` as `suite`), so an add-on's `.env` can neither shadow nor
+  `.env`, with these six keys alone and the core's values. A key the root `.env` lacks is
+  passed empty (`PAPAIA_MODE` as `suite`, `PAPAIA_MODEL_GATEWAY_URL` as the neutral
+  address), so an add-on's `.env` can neither shadow nor
   blank any of them; where the
   core resolves an add-on's compose file itself (the bind directories of a backup, the
   subnet pool, the data directories on a node) it takes them the same way;
@@ -2074,8 +2078,12 @@ user `papaia`. The node's `authorized_keys` entry forces `papaia-ctl node-shell`
 accepts only an allowlist of verbs and checks every name against the node's bundle:
 `ping`, `version`, `status`, `doctor`, `compose-up|down|stop|restart|ps|pull|logs`,
 `bundle-put`, `checkout-put`, `image-load`, `hook`, `startgate-state` (the state of the core
-start gate after a restore, [`lifecycle.md`](lifecycle.md)), `audit-outbox-read` and
-`audit-outbox-drop` (the audit rows of a node, [`audit.md`](audit.md#rows-of-other-nodes)). Bundles and releases travel as archives
+start gate after a restore, [`lifecycle.md`](lifecycle.md)), `startgate` (opening the gate
+without jobs that cannot run,
+[`lifecycle.md`](lifecycle.md#jobs-that-cannot-run-in-this-installation)),
+`audit-outbox-read` and `audit-outbox-drop` (the audit rows of a node,
+[`audit.md`](audit.md#rows-of-other-nodes)) and `retained-volumes` (the volumes of a
+switched-off model gateway, for `backup`). Bundles and releases travel as archives
 over the same channel, and the node needs neither Git nor access to GitHub. The controller
 runs its own node through the same shim (the `local` executor).
 

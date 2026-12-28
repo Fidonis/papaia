@@ -28,8 +28,8 @@ add-on infrastructure is in place for first-party and custom service modules.
 ## Services
 
 Every service belongs to a Docker Compose **profile**. Nothing starts unless its profile is
-listed in `COMPOSE_PROFILES`. The default set is
-`keycloak,nginx,oauth2-proxy,librechat,litellm`.
+listed in `COMPOSE_PROFILES`. The default set of a new installation is
+`keycloak,nginx,oauth2-proxy,librechat,agentgateway`.
 
 ### Core
 
@@ -39,7 +39,7 @@ listed in `COMPOSE_PROFILES`. The default set is
 | Nginx Proxy Manager | `nginx` | 80 / 443 | Bundled edge reverse proxy and TLS termination |
 | NPM admin UI | `nginx` | 8100 | Admin interface, guarded by an oauth2-proxy sidecar |
 | oauth2-proxy | `oauth2-proxy` | 4180 | Forward-auth gateway for services without native OIDC |
-| LiteLLM | `litellm` | 8200 | Unified LLM gateway; generic OIDC for the admin UI |
+| LiteLLM | `litellm` | 8200 | LLM gateway with an admin UI (generic OIDC, administrators only). On by default on installations from before agentgateway; a new installation leaves it off ([which gateway serves](docs/model-gateway.md#which-gateway-serves-the-consumers)). |
 
 Internal support containers (no published ports): `keycloak-postgres`, `litellm-db`,
 `litellm-prometheus`.
@@ -54,7 +54,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | Web search | `web-search` | — | SearXNG (metasearch) and Firecrawl (crawler), for the chat (with the Firecrawl MCP bridge and the Jina reranker, profile `librechat-websearch`) and for persons of the workplace (`mcp-websearch`, profile `web-search-mcp`). All internal-only. See [docs/web-search.md](docs/web-search.md). |
 | RAG system | `rag` | 6333 / 8300 | Qdrant vector database, an OIDC + RBAC MCP server for LibreChat, and a scheduled document ingester, managed in papaia-manager. Not LibreChat's built-in file search — see [RAG system](#rag-system). |
 | Mail relay | `smtp` | — | One internal SMTP relay that forwards to your mail server, so Keycloak can send password-reset mails and add-ons can attach it. No published port — see [Outbound mail](#outbound-mail). |
-| agentgateway (preview) | `agentgateway` | — | A second model gateway next to LiteLLM, which stays the gateway of every module: [agentgateway](https://agentgateway.dev) with the platform's class guard (`model-guard`), its own metrics and, with `memory`, the processor of the memory. Off by default, not in a distributed installation. No published port — see [docs/model-gateway.md](docs/model-gateway.md#agentgateway-preview). |
+| agentgateway | `agentgateway` | 8201 | The model gateway of a new installation: [agentgateway](https://agentgateway.dev) with the platform's class guard (`model-guard`), its own metrics and, with `memory`, the processor of the memory. An installation from before keeps LiteLLM until it is switched (`setup --model-gateway=agentgateway`); a distributed installation [runs one of the two](docs/distributed.md#the-model-gateway). Its read-only administration UI signs in at Keycloak for the role `agentgateway-admin`; while it serves, the same address takes model calls with a key under `/v1` — see [docs/model-gateway.md](docs/model-gateway.md#which-gateway-serves-the-consumers). |
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, for dictation and reading aloud in the workplace and LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
 | People lookup | `people` | — | Exact-match lookup of persons with an assistant role for the assistant's gate, and the members (`sub` only, at most 50) of a share group for Studio's notices: whole name, mail or group id only, role filter, rate limit, audit. No published port — see [docs/people.md](docs/people.md). |
 | Knowledge map | `knowledge-map` | — | An OIDC-secured MCP directory of the installation's knowledge sources: tells the chat where knowledge lives, trimmed to the caller's roles. papaia-knowledge-map 0.3.1: persons only, tokens of the audience `mcp-knowledge-map` from the chat or a client of its azp allow list (`security/knowledge-map/`), connected servers from the platform catalog; needs an https issuer. Listed in the platform catalog while on; the workplace reaches it once an administrator confirms its pairing ([in the workplace](docs/knowledge-map.md#in-the-workplace)). Internal-only — see [docs/knowledge-map.md](docs/knowledge-map.md). |
@@ -85,6 +85,7 @@ registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-be
 |---|---|---|
 | LibreChat | Native OIDC | `openid-client`, PKCE enforced; login requires `librechat-user`, `librechat-admin` grants LibreChat's ADMIN role |
 | LiteLLM (UI) | Generic OIDC | API key for programmatic access; `litellm-admin` grants Admin UI access |
+| agentgateway (UI) | OIDC | Read-only; only holders of the `agentgateway-admin` realm role. API keys for `/v1` |
 | LocalAI | Native OIDC | Only users holding the `localai-access` realm role can sign in |
 | papaia-manager | Native OIDC | `MANAGER_ADMIN_ROLE` grants full access, `MANAGER_USER_ROLE` the dashboard only, `MANAGER_IDENTITY_ADMIN_ROLE` the Users page |
 | qdrant-mcp, qdrant-ingest (MCP) | OIDC bearer token | Validate the user token LibreChat forwards; audiences `mcp-qdrant` and `mcp-qdrant-ingest`; qdrant-ingest also requires the `qdrant-ingest-operator` realm role |
@@ -480,8 +481,10 @@ then cover `*.apps.<base domain>` as well.
 | `large` | 16 cores | 64 GB | 500 GB | your own model server (row 8, recorded only) |
 
 Row 8 is asked for both profiles without a local model. Its URL is checked and recorded in
-`setup-answers.yaml`, but the model gateway (LiteLLM) does not use it as its upstream yet:
-after `setup`, add your model server in the LiteLLM admin UI. The embedding model of the `rag`
+`setup-answers.yaml`, but the model gateway does not use it as its upstream yet: after `setup`,
+declare your model server in the
+[model file](docs/model-gateway.md#models-and-keys-of-your-own) (on LiteLLM also possible in
+its admin UI). The embedding model of the `rag`
 profile is the exception: it has to be a route of the gateway configuration
 ([docs/rag.md](docs/rag.md#model-keys)).
 
@@ -743,7 +746,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--node=NAME=ADDR[,ssh=USER@HOST[:PORT]][,root=DIR][,gpu=HINT][,npm_admin_host=URL]` | — | A machine of a distributed installation, repeatable. A node without `ssh=` is the controller: the machine `setup` runs on. `npm_admin_host` is the admin URL of a second proxy on that node |
 | `--controller=NAME` | _(the node without `ssh=`)_ | Which node is the controller |
 | `--preset=dmz-split\|dmz-edge` | — | Placement for two nodes: `dmz-split` puts Nginx Proxy Manager, Keycloak, the mail relay and LiteLLM on the other node, `dmz-edge` only Nginx Proxy Manager and LiteLLM |
-| `--place=SERVICE=NODE` | — | Place one service, repeatable (overrides the preset). Services: `nginx`, `keycloak`, `litellm`, `librechat`, `websearch`, `localai`, `rag`, `smtp`, `manager`. `nginx` alone takes several nodes (`--place=nginx=edge,internal`, the first the default proxy; see [docs/distributed.md](docs/distributed.md#several-proxies)) |
+| `--place=SERVICE=NODE` | — | Place one service, repeatable (overrides the preset). Services: `nginx`, `keycloak`, `litellm`, `agentgateway`, `librechat`, `websearch`, `localai`, `rag`, `smtp`, `manager`. `nginx` alone takes several nodes (`--place=nginx=edge,internal`, the first the default proxy; see [docs/distributed.md](docs/distributed.md#several-proxies)) |
 | `--link-port=PORT` | `7443` | The port the nodes connect to each other on |
 | `--topology-file=PATH` | — | The `topology` block from a file instead of the flags above; keeps the choice reviewable |
 
@@ -914,7 +917,7 @@ link gateways last). `--node=NAME` stops one node; `--volumes` is not available 
 `--volumes` (only together with `--clean-up` and `--profiles`) also deletes the data of those
 profiles: `docker compose down --volumes` removes the named volumes of their services and the
 anonymous volumes of their containers (a Redis or Postgres image declares one). It is limited to
-the optional modules (`librechat`, `localai`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`, and the profiles that follow from web search, `web-search-mcp` and `librechat-websearch`); the always-on services, the
+the optional modules (`librechat`, `litellm`, `localai`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`, and the profiles that follow from web search, `web-search-mcp` and `librechat-websearch`); the always-on services, the
 mandatory component Mein Bereich (`me`) and the manager keep their data, and any other profile is refused before anything runs. A volume that
 a service of another profile still mounts is left in place by Compose.
 
@@ -2660,7 +2663,9 @@ raw values behind its summary in `details`.
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
 | `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `skip` without the `litellm` profile |
 | `model_ready` | The default model (`PAPAIA_DEFAULT_MODEL`) answers one request for one token through the alias `papaia-chat`, bounded at 30 s; only status code and seconds are read. | `fail` for an error answer or no answer within 30 s; `skip` while the gateway does not run or no default model is set |
-| `model_gateway_content` | The rendered model gateway configuration (`ai/litellm/config.yaml`) and `ai/litellm/.env` keep no request or response content: prompts out of the spend logs, message logging off, key details redacted, no logging callback, no response cache, no `DEBUG` log level (see [docs/model-gateway.md](docs/model-gateway.md#no-stored-contents)). | `fail` when content would be kept or the configuration cannot be read; `skip` without the gateway |
+| `model_gateway_content` | The rendered model gateway configuration (`ai/litellm/config.yaml`) and `ai/litellm/.env` keep no request or response content: prompts out of the spend logs, message logging off, key details redacted, no logging callback, no response cache, no `DEBUG` log level (see [docs/model-gateway.md](docs/model-gateway.md#no-stored-contents)). With the profile `agentgateway`, its rendered configuration sets the logs, the request log and the person of a row as `render` does, and holds no setting under `config` or `llm.policies` that `render` does not write. | `fail` when content would be kept or the configuration cannot be read; `skip` without a gateway |
+| `model_usage` | The request log of agentgateway (profile `agentgateway`): its database runs, the trigger that keeps it to metadata is there, no payload is stored, the columns an export reads exist, and no row is older than the retention (see [docs/model-gateway.md](docs/model-gateway.md#usage-and-personal-data)). | `fail` for a stopped database, a missing trigger or column, stored content, an unusable pseudonym key or retention setting; `warn` for rows older than the retention, or a log left on its volume while the profile is off; `skip` without the profile |
+| `agentgateway_ui` | agentgateway's administration UI is configured (see [docs/model-gateway.md](docs/model-gateway.md#administration-ui)). | `warn` with the reason while it is off; `skip` without the profile |
 | `modules` | One row per module of the platform catalog (`platform/services.json`, see `papaia-ctl catalog render`) and per active add-on: version and state from the catalog, the container state from [`status`](#status), the answer of `GET /healthz` of every running entry, and the network path to every core service the add-on attaches (`networks.attach`, read with `docker network inspect`). `/healthz` is asked from inside the module's own network by a short-lived probe container: the pinned `papaia-manager` image, never pulled, read-only, without capabilities, volumes or ports, removed when it exits. It sends no token and follows no redirect. Core profiles are asked from the core network (`DOCKER_NETWORK`). A core module whose container is not on that network, such as the connection registry of `connect`, and a tool server of a core profile that answers neither `/healthz` nor `/metrics`, such as the web search (`mcp-firecrawl`) or `qdrant-mcp` of `rag`, are reported with the health Docker gives their container instead, and the line names them (`judged by container health, not by the probe: …`). The manager is asked through its TLS bridge `manager-tls`, which its catalog entry names, and judged by the health of the manager behind it. | `fail` for a module that reports `down`, answers with a server error or does not answer from its network, for such a core container that is unhealthy or stopped, for an attached neighbour that is not on the add-on's app network or does not run, and for a catalog that cannot be read; `warn` for `degraded`, a missing `/healthz`, an answer outside the kit form `{"status": ...}` and a probe container that cannot start (for example the manager image is not on the host); `skip` without a catalog and without active add-ons |
 | `revocations_age` | The gauge `revocations_age_seconds` every module reports under `/metrics` (age of the revocation list it last applied), read by the same probe. | `fail` above 300 s, `warn` above 60 s, when the gauge is missing or `/metrics` cannot be read; a module whose `/metrics` asks for the operations token is listed as `skip`, and so are the core modules `modules` reports by their container, each named in the line; `skip` without a catalog |
 | `image_signatures` | Every running container of the core project runs an image pinned by digest, listed with that digest in the signed bill of materials of the checkout and signed with its key (see [Image pinning and signatures](#image-pinning-and-signatures)). | `fail` for an unpinned, unlisted or unsigned image, for a running image whose digest is not the pinned one, and while containers run without the pinned release key or bill of materials; `warn` if the registry cannot be asked (no connection, rate limit, server error) or Docker does not say what runs |
@@ -2800,8 +2805,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 67 core services; with every core profile on, the core's logs therefore
-stay below 3350 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 69 core services; with every core profile on, the core's logs therefore
+stay below 3450 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.

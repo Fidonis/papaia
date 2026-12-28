@@ -4,6 +4,7 @@ topology tests."""
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from pathlib import Path
 
@@ -84,11 +85,19 @@ class Installation:
         digests = self.config / model_names.KEY_FILE
         if digests.is_file():
             found.add(digests.read_text(encoding="ascii").strip())
+        # The keys of agentgateway and model-guard are files of their own as well.
+        for path in (*self.config.glob("ai/agentgateway/secrets/*"),
+                     self.config / "ai" / "agentgateway" / "metrics" / "key",
+                     self.config / "ai" / "model-guard" / "pseudonym-key"):
+            if path.is_file() and (value := path.read_text(encoding="ascii").strip()):
+                found.add(value)
         return sorted(found, key=len, reverse=True)
 
     def normalise(self, text: str) -> str:
         for secret in self.secrets():
             text = text.replace(secret, "<SECRET>")
+            # A gateway knows a key by its digest.
+            text = text.replace(hashlib.sha256(secret.encode()).hexdigest(), "<SECRET-SHA256>")
         # Longest path first: the config dir and the checkout sit inside the workspace.
         for path, label in (
             (self.config, "<CONFIG>"),

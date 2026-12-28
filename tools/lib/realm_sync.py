@@ -750,27 +750,13 @@ class Register:
 # Names a core profile declares, or the core admits, that the kit's register does not list
 # yet. The kit's naming rule admits them (`<module>-<role>`); they are merged into the
 # snapshot when it is loaded. An entry goes once the kit lists the name
-# (tests/test_connect_profile.py and tests/test_websearch_profiles.py check that). The web
-# search server of the workplace: its audience and the bearer-only client of the same name.
-# The names of the profile `memory`. The role `rag-user` of the profile `rag` (the start
-# page widget, Fidonis/papaia#869). The account of Flow that reads the knowledge base
-# (READ_ONLY_ACCOUNTS; Fidonis/papaia-kit#135).
-PROFILE_ENTRIES: tuple[dict, ...] = (
-    {"name": "mcp-websearch", "kind": "audience", "owner": "papaia-websearch"},
-    {"name": "mcp-websearch", "kind": "client", "owner": "papaia-websearch"},
-    {"name": "papaia-memory", "kind": "audience", "owner": "papaia-memory"},
-    {"name": "papaia-memory", "kind": "client", "owner": "papaia-memory"},
-    {"name": "memory-editor", "kind": "role", "owner": "papaia-memory"},
-    {"name": "rag-user", "kind": "role", "owner": "papaia-rag"},
-    {"name": "svc-flow-knowledge", "kind": "service-account", "owner": "papaia-flow"},
-)
+# (tests/test_connect_profile.py and tests/test_websearch_profiles.py check that). The kit
+# of this release lists every name the core needs.
+PROFILE_ENTRIES: tuple[dict, ...] = ()
 # The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
 # (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
 # installation runs on Keycloak's node, which has no kit to build it with.
-PROFILE_EXCHANGE_SCOPES: dict[str, str] = {
-    "mcp-websearch": "aud-mcp-websearch",
-    "papaia-memory": "aud-papaia-memory",
-}
+PROFILE_EXCHANGE_SCOPES: dict[str, str] = {}
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).

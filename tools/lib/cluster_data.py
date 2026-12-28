@@ -51,6 +51,7 @@ from . import (
     host_restore,
     migrations,
     nodes,
+    replay_access,
     restore_compare,
     topology,
 )
@@ -81,6 +82,24 @@ def _service_of_profiles(profiles: list[str]) -> str:
         if service:
             return service
     return ""
+
+
+def _retained_volumes(cluster: Cluster, name: str, manifest: dict, project: str) -> list[str]:
+    """The volumes of a switched-off model gateway the node holds."""
+    if not manifest.get("retained_volumes"):
+        return []
+    from . import cluster as cluster_module
+
+    answer, problem = cluster_module._node_json(cluster, name, "retained-volumes")
+    if answer is None:
+        raise ClusterError(f"node '{name}' does not name its volumes: {problem}")
+    wanted = {f"{project}_{key}" for key in manifest["retained_volumes"]}
+    if not wanted <= set(answer.get("known") or []):
+        raise ClusterError(
+            f"node '{name}' does not know the database of the switched-off model gateway"
+            " yet, so a restore point would lack it. Run 'papaia-ctl start' first."
+        )
+    return [str(v) for v in answer.get("volumes") or []]
 
 
 def build_plan(
@@ -131,11 +150,27 @@ def build_plan(
                     node=name,
                 )
             )
+        for volume in _retained_volumes(cluster, name, manifest, project):
+            owner = owners.get(volume.removeprefix(f"{project}_"), backup.VolumeOwner())
+            # No profiles: nothing is stopped or started for it, its services do not run.
+            plan.artifacts.append(
+                backup.Artifact(
+                    kind="volume",
+                    archive=f"volumes/{volume}{backup.ARCHIVE_SUFFIX}",
+                    source=volume,
+                    owner="core",
+                    project=project,
+                    module=owner.modules[0] if owner.modules else "",
+                    node=name,
+                )
+            )
         if not node.is_local:
             for index, rel in enumerate(manifest.get("state_dirs") or []):
                 if rel == halt.STATE_DIR:
                     # The platform halt: a restore point neither lifts nor sets it.
                     continue
+                if rel == replay_access.SECRET_DIR.as_posix():
+                    continue  # comes with every bundle (`_is_bundled`)
                 mounting = [
                     s
                     for s in topology.services_of(cluster.repo_root, manifest.get("services") or [])
@@ -467,6 +502,12 @@ def _restore_config_dir(cluster: Cluster, snapshot: Path, archive: str) -> bool:
     return done.returncode == 0
 
 
+def _is_bundled(artifact: backup.Artifact) -> bool:
+    """A node folder that the bundle fills, not the node: papaia-replay's login files. A
+    restore point of an earlier release holds it, and putting it back would empty it."""
+    return artifact.kind == NODESTATE and artifact.services == [replay_access.SERVICE]
+
+
 def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only: str | None):
     """(entry, snapshot dir, manifest, artifacts to restore)."""
     entry, warnings = backup.resolve_restore_point(backup_dir, restore_point, whole_stack=not only)
@@ -480,7 +521,7 @@ def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only:
             " is distributed. Restore it into a single-host installation."
         )
     backup.require_plain(manifest)
-    artifacts = backup.manifest_artifacts(manifest)
+    artifacts = [a for a in backup.manifest_artifacts(manifest) if not _is_bundled(a)]
     if only:
         parsed = backup.parse_selectors(only, DISTRIBUTED_SELECTOR_KINDS)
         chosen = [
@@ -541,6 +582,14 @@ def _affected(artifacts: list[backup.Artifact]) -> dict[str, tuple[list[str], li
     return found
 
 
+def _only_what_runs(cluster: Cluster, affected: dict[str, tuple[list[str], list[str]]]) -> None:
+    """Drop the services a node does not run: a switched-off model gateway keeps its database
+    there, and the node refuses to stop or start a service of no container."""
+    for node, (services, _addons) in affected.items():
+        running = _node_manifest(cluster, node).get("services") or []
+        services[:] = [s for s in services if s in running]
+
+
 def _put(cluster: Cluster, snapshot: Path, artifact: backup.Artifact) -> bool:
     path = snapshot / artifact.archive
     if not path.is_file():
@@ -568,6 +617,40 @@ def _has_identity_database(artifacts: list[backup.Artifact]) -> bool:
                for a in artifacts)
 
 
+def _closed_gate_note(cluster: Cluster) -> str | None:
+    """Where a job of papaia-replay cannot run here: the restore ends with a closed start
+    gate that two persons have to open, and they are found before it is confirmed."""
+    reach = replay_access.unreachable_backends(cluster.topology, set(cluster.active))
+    if not reach:
+        return None
+    lost = {backend for backends in reach.values() for backend in backends}
+    what = " and ".join(
+        label
+        for backend, label in (
+            ("librechat", "the chat database"),
+            ("litellm", "LiteLLM"),
+            ("agentgateway", "the request log of agentgateway"),
+        )
+        if backend in lost
+    )
+    # The chat sessions are reset after every such restore; the other jobs follow what the
+    # journals hold. A revoked key is a job for LiteLLM only.
+    if "chat_sessions_reset" in reach:
+        when = ""
+    elif "key_revoke" in reach:
+        when = " if erasures or key revocations are recorded for it"
+    else:
+        when = " if erasures are recorded for it"
+    return (
+        f"The platform stays closed after this restore{when}: papaia-replay cannot reach"
+        f" {what} in this installation (CORE-STARTGATE-REPLAY-FAILED). Only two different"
+        " persons with papaia-admin, both signed in within the last 5 minutes, can then open"
+        " it: 'papaia-ctl startgate open --unreplayed' on the controller (docs/lifecycle.md,"
+        " 'Jobs that cannot run in this installation'). Make sure both are available before"
+        " you confirm; an account the gate deactivates has to be enabled again first."
+    )
+
+
 def startgate_notes(cluster: Cluster, artifacts: list[backup.Artifact]) -> list[str]:
     """What an operator has to know before confirming a restore that replaces Keycloak's
     database: the core start gate acts on it before the platform opens."""
@@ -590,6 +673,9 @@ def startgate_notes(cluster: Cluster, artifacts: list[backup.Artifact]) -> list[
             "The start gate has not been set back for an earlier restore yet. The earlier of the"
             " two times counts, so accounts changed since that one are deactivated too."
         )
+    closed = _closed_gate_note(cluster)
+    if closed:
+        notes.append(closed)
     return notes
 
 
@@ -715,12 +801,14 @@ def run_restore(
     node_artifacts = [a for a in artifacts if a.kind != "configdir"]
     failed = 0
     keys_left: str | None = None
+    chat_role = True
     database = _has_identity_database(node_artifacts)
     if database:
         _check_startgate_node(cluster)
 
     if only:
         affected = _affected(node_artifacts)
+        _only_what_runs(cluster, affected)
         gate = _lifecycle_node(cluster) if database else None
         if gate is not None:
             # It holds its state open: down for the change, and up again with the others.
@@ -755,6 +843,11 @@ def run_restore(
                 # point, and no `start` follows that would delete them again.
                 keys_left = cluster_module._model_keys(
                     cluster, list(cluster.topology.nodes), addons=True)
+            if any("librechat" in services for services, _ in affected.values()):
+                # What `start` does: the chat database brought back its users and roles as
+                # they were at the point.
+                chat_role = cluster_module._replay_chat_role(
+                    cluster, list(cluster.topology.nodes))
     else:
         if not no_restart:
             _say("Stopping and removing the containers of every node...")
@@ -812,6 +905,11 @@ def run_restore(
         raise ClusterError(
             "the data is restored, but the model keys are not in order, and a key revoked "
             f"since the restore point may work until they are: {keys_left}"
+        )
+    if not chat_role:
+        raise ClusterError(
+            "the data is restored, but the chat role of papaia-replay is not set up; run "
+            "'papaia-ctl start'"
         )
     return restore_id, outcome
 

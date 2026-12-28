@@ -10,16 +10,27 @@
 #   agentgateway              Checks the key of a request, asks model-guard and sends the
 #                             request to the model. Port 4000 on papaia-net for models,
 #                             15001 for the three read-only management routes, 15022 for
-#                             its metrics.
+#                             its metrics, 15002 for its administration UI behind the
+#                             sign-in of the realm (read-only; tools/lib/agentgateway_access.py).
+#   agentgateway-db           The request log: one row of metadata per model request, the
+#                             person as a pseudonym (db/scrub.sql).
+#   agentgateway-db-maintenance
+#                             Keeps the role the gateway signs in with and the one of
+#                             papaia-replay, and deletes old rows
+#                             (PAPAIA_MODEL_USAGE_RETENTION_DAYS, default 90;
+#                             db/maintain.sh). The gateway starts after it.
 #   model-guard               The class guard and the platform halt, asked for every
 #                             request (src/ai/model-guard/guard.py).
 #   model-gateway-prometheus  Collects the metrics, on the network of the metrics alone.
 #
 # With the profile `memory` the processor papaia-memory-gateway (infra/memory) runs besides;
-# the generated override docker-compose.agentgateway.override.yml switches it on.
+# the generated override agentgateway.compose.yml switches it on and, with the profile
+# `lifecycle`, joins papaia-replay to the database's second network.
 #
 # Safety:
 #   - No service publishes a host port.
+#   - The database is on internal networks only: one for the gateway and the upkeep, one
+#     that papaia-replay joins.
 #   - model-guard, the processor and Prometheus reach the gateway on networks of their own
 #     (internal); only the gateway reaches model-guard, and only the gateway and
 #     papaia-memory reach the processor.
@@ -41,8 +52,28 @@ services:
     # The image's own user. Its variables (the session key and the keys of the providers)
     # come from the generated override.
     user: "65532:65532"
+    environment:
+      # The administration UI and its API change nothing: the configuration is the one
+      # `render` writes.
+      UI_READ_ONLY: "true"
+      # The public roots of the image and, besides them, the installation's CA, which signed
+      # the certificate of Keycloak: both variables, each alone would replace the roots. For a
+      # declared inference host the override of `render` adds the trust bundle to the folders.
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+      SSL_CERT_DIR: /etc/agentgateway/ca
     depends_on:
-      - model-guard
+      model-guard:
+        condition: service_started
+      # The gateway exits when it cannot reach its database at start. Healthy means that
+      # the trigger of db/scrub.sql is in place (the database runs it before it listens).
+      agentgateway-db:
+        condition: service_healthy
+      # Healthy once the gateway's own role can sign in and owns what it made. Not required:
+      # the role stays in the database, so an upkeep that fails later must neither keep the
+      # models from being served nor end `up`. `doctor` reports it as unhealthy.
+      agentgateway-db-maintenance:
+        condition: service_healthy
+        required: false
     volumes:
       # The folder, not the file: the gateway reads a replaced file again. `render` makes it.
       - type: bind
@@ -59,11 +90,96 @@ services:
       - papaia-model-guard-net
       - papaia-memory-gateway-net
       - papaia-model-metrics-net
+      - papaia-model-db-net
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     labels:
       de.fidonis.module: papaia-agentgateway
       de.fidonis.role:   llm-proxy
+    profiles: [agentgateway]
+
+  agentgateway-db:
+    logging: *papaia-logging
+    image: postgres:16.16-trixie@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agentgateway
+      POSTGRES_USER: agentgateway
+      POSTGRES_PASSWORD_FILE: /run/secrets/agentgateway_db_password
+    secrets:
+      - agentgateway_db_password
+    volumes:
+      - agentgateway-postgresql:/var/lib/postgresql/data
+      # Run once, when the database is made; agentgateway-db-maintenance runs it again.
+      - type: bind
+        source: ./db/scrub.sql
+        target: /docker-entrypoint-initdb.d/scrub.sql
+        read_only: true
+    healthcheck:
+      # Over the network: the image answers on its socket while it still sets itself up.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "agentgateway", "-d", "agentgateway"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - papaia-model-db-net
+      - papaia-replay-usage-net
+    security_opt: [no-new-privileges:true]
+    labels:
+      de.fidonis.module: papaia-agentgateway
+      de.fidonis.role:   database
+    profiles: [agentgateway]
+
+  agentgateway-db-maintenance:
+    logging: *papaia-logging
+    image: postgres:16.16-trixie@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+    restart: unless-stopped
+    entrypoint: ["sh", "/opt/papaia-db/maintain.sh"]
+    command: []
+    # The owner of the configuration directory, who owns the three password files (0600):
+    # the override of `render` names that account, whatever UID of src/.env says.
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      PAPAIA_MODEL_USAGE_RETENTION_DAYS: ${PAPAIA_MODEL_USAGE_RETENTION_DAYS:-90}
+    secrets:
+      - agentgateway_db_password
+      - agentgateway_server_password
+      - agentgateway_replay_password
+    volumes:
+      # Code, not operator config, hence mounted from the repo and not rendered.
+      - type: bind
+        source: ./db
+        target: /opt/papaia-db
+        read_only: true
+      # The ledger of erasures of persons. The folder, not the file: a replaced file is read
+      # again. `render` makes it.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/state/model-usage
+        target: /run/papaia-erased
+        read_only: true
+        bind:
+          create_host_path: false
+    # The image declares its data directory as a volume. Nothing is stored there.
+    tmpfs:
+      - /var/lib/postgresql/data
+      # For the mark of db/maintain.sh that the roles are set up, which db/ready.sh asks for.
+      - /tmp
+    depends_on:
+      agentgateway-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "sh", "/opt/papaia-db/ready.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    read_only: true
+    networks:
+      - papaia-model-db-net
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      de.fidonis.module: papaia-agentgateway
+      de.fidonis.role:   maintenance
     profiles: [agentgateway]
 
   model-guard:
@@ -200,6 +316,24 @@ networks:
   papaia-model-metrics-net:
     driver: bridge
     internal: true
+  # The database, the gateway and the upkeep of the database.
+  papaia-model-db-net:
+    driver: bridge
+    internal: true
+  # The database and papaia-replay.
+  papaia-replay-usage-net:
+    driver: bridge
+    internal: true
+
+# Made by papaia-ctl render, each in a file of its own (tools/lib/agentgateway.py).
+secrets:
+  agentgateway_db_password:
+    file: ${PAPAIA_CONFIG_DIR}/ai/agentgateway/secrets/db-password
+  agentgateway_server_password:
+    file: ${PAPAIA_CONFIG_DIR}/ai/agentgateway/secrets/server-db-password
+  agentgateway_replay_password:
+    file: ${PAPAIA_CONFIG_DIR}/ai/agentgateway/secrets/replay-db-password
 
 volumes:
+  agentgateway-postgresql:
   model-gateway-prometheus:

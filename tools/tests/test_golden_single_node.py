@@ -86,6 +86,8 @@ FIXTURES: dict[str, list[str]] = {
         "--smtp-no-auth",
         "--smtp-from=noreply@example.org",
         "--smtp-from-name=papAIa",
+        # The one fixture on LiteLLM; the others are new installations on agentgateway.
+        "--model-gateway=litellm",
     ],
     # The default install with the connection registry on; `default` is the same install
     # with it off (ADR 0021). Mein Bereich is on in both: it is a mandatory component.
@@ -138,6 +140,20 @@ def _tree_digests(inst: Installation) -> dict[str, str]:
             doc = json.loads(text)
             doc["generated_at"] = "<TIME>"
             text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+        if rel == "ai/model-guard/model-keys.json":
+            # Listed by the digest of the key, which differs on every run.
+            doc = json.loads(inst.normalise(text))
+            doc["generated_at"] = "<TIME>"
+            doc["keys"] = sorted(doc["keys"].values(), key=lambda e: json.dumps(e, sort_keys=True))
+            text = json.dumps(doc, indent=2, sort_keys=True) + "\n"
+        if rel == "overrides/agentgateway.compose.yml":
+            # The digest of the route file, which carries the time it was written.
+            text = re.sub(r"(org\.papaia\.config-hash: )[0-9a-f]{64}", r"\1<DIGEST>", text)
+            # The upkeep runs as the owner of the configuration: the account of this run.
+            owner = inst.config.stat()
+            text, found = re.subn(rf"(\buser: )'?{owner.st_uid}:{owner.st_gid}'?$", r"\1<OWNER>",
+                                  text, flags=re.MULTILINE)
+            assert found == 1, "the user of the database upkeep"
         if rel == "platform/model-names.json":
             doc = json.loads(text)
             for entry in doc["models"].values():
@@ -194,6 +210,7 @@ def _probes() -> Probes:
         smtp_probe=lambda *args: smtp.ProbeResult(True, "ok", login="ok"),
         dev_root=Path("/papaia-test-has-no-devices"),
         realm_check=lambda config_dir, repo_root: (0, "Realm check: ok (0 deviation(s)).\n"),
+        litellm_admins=lambda config_dir, repo_root: None,
         # Every platform host answers without a cookie; no request leaves the test.
         http_get=lambda address, url, ca_file: (200, [], None),
     )

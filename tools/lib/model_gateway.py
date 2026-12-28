@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import re
+import secrets as stdlib_secrets
 import stat
 import subprocess
 import sys
@@ -191,17 +192,21 @@ NO_CONTENT_SETTINGS: tuple[tuple[str, str, bool], ...] = (
     ("litellm_settings", "turn_off_message_logging", True),
     ("litellm_settings", "redact_user_api_key_info", True),
 )
-# prometheus counts, the listing filter hides routes, the halt hook refuses requests while
-# the platform halt is active (docs/halt.md), the class guard refuses a module request
-# above the class of its route (ADR 0031), the memory hook hands the person's token to
-# papaia-memory (ADR 0052); none of them passes on a request body.
-ALLOWED_CALLBACKS = frozenset({
+# The gateway's callbacks in the order they run: prometheus counts, the listing filter
+# hides routes, the memory hook hands the person's token to papaia-memory (ADR 0052), the
+# halt hook refuses requests while the platform halt is active (docs/halt.md), the class
+# guard refuses a module request above the class of its route (ADR 0031); none of them
+# passes on a request body. Every render registers these. src/ai/litellm/config.yaml does
+# not name the memory hook: stage 0 of `upgrade` checks that file with the allowlist of the
+# installed release, and 1.15.0 does not know the hook.
+GATEWAY_CALLBACKS = (
     "prometheus",
     "papaia_hooks.papaia_listing_filter",
     "papaia_hooks.papaia_person_memory",
     "papaia_hooks.papaia_platform_halt",
     "papaia_hooks.papaia_class_guard",
-})
+)
+ALLOWED_CALLBACKS = frozenset(GATEWAY_CALLBACKS)
 # The routes a module key may call (LiteLLM's `allowed_routes` of the key, ADR 0031): the
 # model calls the class guard judges, with their unversioned twins, and the listing, which
 # sends nothing to a model. Every other route is refused for a module key. The text
@@ -268,6 +273,12 @@ JOURNAL_LOCAL_DIR = Path("state") / "erasure-journal"
 # How many keys one `/key/delete` takes and one page of `/key/list` holds.
 _REPLAY_BATCH = 100
 PENDING_FILE = Path("state") / "model-gateway" / "pending-revocations.json"
+# The ids of the revoked keys of the operator's key file. Unlike the pending revocations it is
+# never emptied, and `restore` leaves state/ as it is.
+REVOKED_FILE = Path("state") / "model-gateway" / "revoked-keys.json"
+# The shortest key LiteLLM makes: `sk-` and 16 random bytes. A shorter value in a module's
+# key setting is no key where papaia-ctl makes the module keys.
+_MADE_KEY = re.compile(r"sk-[A-Za-z0-9_-]{22,}")
 _LIFECYCLE = Path("src") / "infra" / "lifecycle" / "lifecycle.py"
 EXEC_TIMEOUT_SECONDS = 60
 DOCKER_TIMEOUT_SECONDS = 30
@@ -278,6 +289,8 @@ _ADMIN_PATHS = (
     ("POST", "/key/delete"),
     ("GET", "/key/list?"),
     ("GET", "/health/readiness"),
+    # The models of LiteLLM's database, for `papaia-ctl model-gateway migrate-report`.
+    ("GET", "/model/info"),
     # Usage per end user, for `papaia-ctl person export|erase` (lib/person_core.py).
     ("GET", "/customer/info?"),
     ("POST", "/customer/delete"),
@@ -440,12 +453,18 @@ def _alias_entries(model_list: list, env: dict[str, str]) -> tuple[list[dict], l
     return added, warnings
 
 
+def register_callbacks(settings: dict) -> None:
+    """Register the gateway's callbacks in `litellm_settings`, in their order."""
+    settings["callbacks"] = list(GATEWAY_CALLBACKS)
+
+
 def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
     """The merged LiteLLM configuration with the no-content settings checked and the
-    aliases added; returns it and the warnings for the operator."""
+    callbacks and the aliases added; returns it and the warnings for the operator."""
     if not isinstance(config, dict):
         raise ModelGatewayError("model gateway: the configuration must be a mapping")
     _check_no_contents(config)
+    register_callbacks(config["litellm_settings"])
     model_list = config.get("model_list")
     if model_list is None:
         model_list = []
@@ -743,6 +762,12 @@ def admin_for(config_dir: Path):
         return Offline(str(exc))
 
 
+def issuer_for(config_dir: Path):
+    """Who makes the module keys, as `admin` of the key functions: None when papaia-ctl
+    does (model_routes.issues_own_keys), else the management connection of LiteLLM."""
+    return None if model_routes.issues_own_keys(config_dir) else admin_for(config_dir)
+
+
 def wait_ready(admin, timeout: int = 120) -> None:
     """Wait until LiteLLM answers its readiness check (database connected)."""
     deadline = time.monotonic() + timeout
@@ -829,6 +854,13 @@ def _journal_revocation(config_dir: Path, repo_root: Path, module: str, token: s
 def _audit(config_dir: Path, event: str, detail: dict, correlation: str) -> None:
     command = "addon-uninstall" if detail.get("reason") == "addon_uninstall" else "model-key"
     images.append_audit(config_dir, images._row(command, event, detail, correlation))
+
+
+def audit_key(config_dir: Path, event: str, alias: str, key: str, models: list[str],
+              correlation: str) -> None:
+    """The audit row of a key that is no module's (the operator's keys of agentgateway)."""
+    _audit(config_dir, event,
+           {"key_alias": alias, "key_id": key_id(key), "models": sorted(models)}, correlation)
 
 
 def new_correlation(value: str | None = None) -> str:
@@ -1066,6 +1098,11 @@ def _revoked_ids(config_dir: Path, repo_root: Path) -> list[str]:
     return sorted(i for i in ids if _TOKEN_RE.fullmatch(i))
 
 
+def revoked_key_ids(config_dir: Path, repo_root: Path) -> list[str]:
+    """`_revoked_ids` for the manual check of `startgate open --unreplayed`."""
+    return _revoked_ids(config_dir, repo_root)
+
+
 def _known_ids(admin) -> set[str]:
     """The id of every key LiteLLM lists, page by page."""
     found: set[str] = set()
@@ -1115,7 +1152,11 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     (LiteLLM does not answer). With `unavailable` the `.env` keeps its key, unless LiteLLM
     stopped after old keys were deleted: then the key leaves the `.env`, so no add-on
     starts with a deleted key (a key cannot be made before the old one goes, since LiteLLM
-    keeps key aliases unique)."""
+    keeps key aliases unique).
+
+    With `admin` None papaia-ctl makes the key (issuer_for): the `.env` is the record of
+    it, the models and classes of a key are read from the declaration at every render, so a
+    key stays when the needs change."""
     module = _check_module(module)
     correlation = new_correlation(correlation)
     for alias in aliases:
@@ -1130,6 +1171,8 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
             return "none"
         return revoke_module_key(config_dir, repo_root, module, admin,
                                  reason="model_need_removed", correlation=correlation)
+    if admin is None:
+        return _ensure_own_key(config_dir, repo_root, module, wanted, current, correlation)
     stale: list[str] = []
     try:
         rows = _listed(admin, module)
@@ -1160,6 +1203,90 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     return "replaced" if stale else "created"
 
 
+def gone_ids(config_dir: Path, repo_root: Path) -> set[str]:
+    """The ids of the keys that are revoked: those the journal records, those LiteLLM has
+    still to delete and those of the operator's key file."""
+    pending = {p["key_id"] for p in pending_revocations(config_dir)}
+    return pending | set(_revoked_ids(config_dir, repo_root)) | _revoked_file_ids(config_dir)
+
+
+def _revoked_file_ids(config_dir: Path) -> set[str]:
+    path = Path(config_dir) / REVOKED_FILE
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        raise ModelGatewayError(f"{path} cannot be read: {exc}") from None
+    items = doc.get("key_ids") if isinstance(doc, dict) else None
+    if not isinstance(items, list) or not all(
+            isinstance(i, str) and _TOKEN_RE.fullmatch(i) for i in items):
+        raise ModelGatewayError(f"{path} is malformed")
+    return set(items)
+
+
+def revoke_file_key(config_dir: Path, repo_root: Path, label: str, path: Path, *,
+                    reason: str, correlation: str) -> None:
+    """Revoke the key that stands in the file `path` and remove the file. Its id is recorded
+    first (journal and REVOKED_FILE), so the same value is never accepted again."""
+    token = key_id(path.read_text(encoding="utf-8", errors="replace").strip())
+    place = None
+    known = _revoked_file_ids(config_dir)
+    if token not in known:
+        place = _journal_revocation(config_dir, repo_root, label, token, reason)
+        record = Path(config_dir) / REVOKED_FILE
+        # The next run without sudo reads it too.
+        common.ensure_owned_dir(record.parent)
+        common.restrict(record.parent, 0o700)
+        common.write_env_text(record, json.dumps({"key_ids": sorted(known | {token})}) + "\n")
+    path.unlink()
+    _audit(config_dir, "model_key_revoked",
+           {"key_alias": label, "key_id": token, "reason": reason, "journal": place},
+           correlation)
+
+
+def _virtual_key(config_dir: Path, value: str) -> bool:
+    """Whether a value has the form of a key of a module: not the master key."""
+    return value.startswith("sk-") and value != master_key(config_dir)
+
+
+def _ensure_own_key(config_dir: Path, repo_root: Path, module: str, wanted: list[str],
+                    current: str | None, correlation: str) -> str:
+    """ensure_module_key without LiteLLM. A key LiteLLM made stays: agentgateway knows a
+    key by its SHA-256 alone."""
+    if (current is not None and _virtual_key(config_dir, current)
+            and _MADE_KEY.fullmatch(current)
+            and key_id(current) not in gone_ids(config_dir, repo_root)):
+        memory_profile.note_module_key(Path(config_dir), module, key_id(current))
+        return "unchanged"
+    key = "sk-" + stdlib_secrets.token_urlsafe(32)
+    _write_key(config_dir, module, key)
+    _audit(config_dir, "model_key_created",
+           {"module": module, "key_alias": key_alias(module), "key_id": key_id(key),
+            "models": wanted}, correlation)
+    return "replaced" if current else "created"
+
+
+def _revoke_own_key(config_dir: Path, repo_root: Path, module: str, current: str | None,
+                    reason: str, correlation: str) -> str:
+    """revoke_module_key without LiteLLM. The id is kept for LiteLLM as well: its database
+    still holds a key it made, and takes it again should the profile return."""
+    if current is None:
+        return "none"
+    if _virtual_key(config_dir, current) and key_id(current) not in gone_ids(
+            config_dir, repo_root):
+        token = key_id(current)
+        place = _journal_revocation(config_dir, repo_root, module, token, reason)
+        _save_pending(
+            config_dir, pending_revocations(config_dir) + [{"key_id": token, "module": module}]
+        )
+        _audit(config_dir, "model_key_revoked",
+               {"module": module, "key_alias": key_alias(module), "key_id": token,
+                "reason": reason, "journal": place}, correlation)
+    _write_key(config_dir, module, None)
+    return "revoked"
+
+
 def _pending_item(item: object) -> bool:
     return (
         isinstance(item, dict)
@@ -1173,7 +1300,8 @@ def _pending_item(item: object) -> bool:
 
 
 def pending_revocations(config_dir: Path) -> list[dict[str, str]]:
-    """The revocations kept while LiteLLM was down: `{key_id, module}` each."""
+    """The revocations LiteLLM has still to carry out, kept while it was down or switched
+    off: `{key_id, module}` each."""
     path = Path(config_dir) / PENDING_FILE
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1202,10 +1330,13 @@ def revoke_module_key(config_dir: Path, repo_root: Path, module: str, admin, *, 
                       correlation: str | None = None) -> str:
     """Revoke the key of `module` (journal entry first, then the deletion) and take it out
     of the `.env`. Returns `none` (it has none), `revoked`, or `pending` when LiteLLM does
-    not answer: the entry is journaled and the deletion is done by the next `sync`."""
+    not answer: the entry is journaled and the deletion is done by the next `sync`. With
+    `admin` None (issuer_for) the key goes at once."""
     module = _check_module(module)
     correlation = new_correlation(correlation)
     current = _current_key(config_dir, module)
+    if admin is None:
+        return _revoke_own_key(config_dir, repo_root, module, current, reason, correlation)
     tokens = [key_id(current)] if current else []
     try:
         rows = _listed(admin, module)
@@ -1241,7 +1372,9 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
     from . import deployment
 
     correlation = new_correlation(correlation)
-    pending = pending_revocations(config_dir)
+    # Without LiteLLM (`admin` None) nothing is deleted: the lists stay for its return,
+    # and a revoked key is left out of agentgateway's keys (module_grants).
+    pending = pending_revocations(config_dir) if admin is not None else []
     if pending:
         _delete(admin, [p["key_id"] for p in pending])
         for item in pending:
@@ -1249,7 +1382,8 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
                    {"module": item["module"], "key_alias": key_alias(item["module"]),
                     "key_id": item["key_id"], "reason": "pending_revocation"}, correlation)
         _save_pending(config_dir, [])
-    replay_revocations(config_dir, repo_root, admin, correlation)
+    if admin is not None:
+        replay_revocations(config_dir, repo_root, admin, correlation)
     changed: list[str] = []
     failed: list[str] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
@@ -1347,13 +1481,13 @@ def module_grants(config_dir: Path, repo_root: Path
                   ) -> list[tuple[str, str, list[str], dict[str, str]]]:
     """(module, key, models, declared classes) of every active add-on and core module that
     holds a key of its own, with the models `sync` puts on that key. A key that is to be
-    revoked (kept while LiteLLM was down, or journaled as revoked) is left out, as is the
-    master key. A module whose declaration cannot be read is left out with a warning."""
+    revoked (kept while LiteLLM was down, or journaled as revoked) is left out, as are the
+    master key and a value too short to be a key the gateway made. A module
+    whose declaration cannot be read is left out with a warning."""
     from . import deployment
 
     config_dir, repo_root = Path(config_dir), Path(repo_root)
-    gone = {p["key_id"] for p in pending_revocations(config_dir)}
-    gone |= set(_revoked_ids(config_dir, repo_root))
+    gone = gone_ids(config_dir, repo_root)
     master = master_key(config_dir)
     needs: list[tuple[str, list[str], dict[str, str]]] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
@@ -1378,7 +1512,14 @@ def module_grants(config_dir: Path, repo_root: Path
     found = []
     for module, aliases, classes in needs:
         key = _current_key(config_dir, module)
-        if key is not None and key != master and key_id(key) not in gone:
+        if key is None or key == master:
+            continue
+        if not _MADE_KEY.fullmatch(key):
+            logger.warning(
+                "%s: its key setting holds a value that is too short to be a key, so "
+                "agentgateway does not accept it; empty the setting and run "
+                "'papaia-ctl start'", module)
+        elif key_id(key) not in gone:
             found.append((module, key, aliases, classes))
     return found
 

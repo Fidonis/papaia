@@ -300,10 +300,11 @@ def test_the_server_requirements_are_the_locked_ones():
 # ── the realm ────────────────────────────────────────────────────────────────
 
 
-def test_the_names_are_declared_by_the_core_until_the_kit_lists_them():
+def test_the_kit_lists_the_audience_and_the_client_of_the_server():
     snapshot = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
-    listed = {e["name"] for e in snapshot["entries"] if e["kind"] in ("audience", "client")}
-    assert "mcp-websearch" not in listed, "the kit lists it: drop it from PROFILE_ENTRIES"
+    kinds = {e["kind"] for e in snapshot["entries"] if e["name"] == "mcp-websearch"}
+    assert kinds == {"audience", "client"}
+    assert "mcp-websearch" not in {e["name"] for e in rs.PROFILE_ENTRIES}
     register = rs.load_register()
     assert "mcp-websearch" in register.audiences
     assert register.clients["mcp-websearch"].owner == "papaia-websearch"

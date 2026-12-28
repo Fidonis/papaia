@@ -4,6 +4,7 @@ the doctor checks only a distributed installation has."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -12,9 +13,9 @@ from pathlib import Path
 import pytest
 from install_helpers import REPO, Installation, run_cli
 from jsonschema import Draft202012Validator
-from test_topology import FULL, dmz_split, write_topology
+from test_topology import FULL, dmz_split, two_nodes, write_topology
 
-from lib import cli, cluster, deployment, executor, link, topology
+from lib import cli, cluster, common, deployment, executor, link, replay_access, topology
 from lib.executor import Result
 
 STATUS_SCHEMA = Draft202012Validator(
@@ -734,3 +735,83 @@ def test_a_hook_is_skipped_for_a_service_the_installation_does_not_run(distribut
 
 def test_nodes_and_links_can_be_skipped_everywhere():
     assert cluster.doctor.parse_skip(["nodes", "links"]) == ["nodes", "links"]
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# the chat role of papaia-replay
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _with_replay(tmp_path: Path, **placement: str) -> Installation:
+    """A distributed installation with the profile lifecycle."""
+    inst = Installation(tmp_path, FULL)
+    inst.setup(*FULL)
+    env = inst.config / ".env"
+    text = env.read_text(encoding="utf-8")
+    changed = re.sub(r"(?m)^(COMPOSE_PROFILES=.+)$", r"\1,lifecycle", text)
+    assert changed != text
+    env.write_text(changed, encoding="utf-8")
+    target = Path(common.parse_env_file(env)["PAPAIA_BACKUP_DIR"])
+    target.mkdir(parents=True, exist_ok=True)
+    write_topology(inst.config, two_nodes(**placement))
+    run_cli(inst.repo, inst.config, "render")
+    return inst
+
+
+def _docker(monkeypatch, *, refused: bool = False) -> list[list[str]]:
+    """The docker calls of the role sync, against a running chat database."""
+    calls: list[list[str]] = []
+
+    def runner(cmd, stdin, timeout):
+        calls.append(cmd)
+        if cmd[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(cmd, 0, "abc123\n", "")
+        out = "" if refused else 'PAPAIA_REPLAY_ROLE {"collections":17}\n'
+        return subprocess.CompletedProcess(cmd, int(refused), out, "")
+
+    monkeypatch.setattr(replay_access, "_run", runner)
+    return calls
+
+
+def _execs(calls) -> list[list[str]]:
+    return [cmd for cmd in calls if cmd[:2] == ["docker", "exec"]]
+
+
+def test_a_distributed_start_sets_up_the_chat_role_on_the_controller(tmp_path, monkeypatch):
+    inst = _with_replay(tmp_path, **topology.preset_placement("dmz-edge", "edge"))
+    found, _log = fake_cluster(inst, monkeypatch)
+    calls = _docker(monkeypatch)
+
+    assert cluster.start(found) == 0
+
+    (role,) = _execs(calls)
+    assert role[3] == "abc123"
+
+
+def test_a_start_without_the_controller_leaves_the_chat_role(tmp_path, monkeypatch):
+    inst = _with_replay(tmp_path, **topology.preset_placement("dmz-edge", "edge"))
+    found, _log = fake_cluster(inst, monkeypatch)
+    calls = _docker(monkeypatch)
+
+    assert cluster.start(found, node="edge") == 0
+    assert calls == []
+
+
+def test_no_chat_role_where_replay_has_no_login_for_the_chat(tmp_path, monkeypatch):
+    # Keycloak and papaia-replay on the edge node, the chat on the controller.
+    placement = {**topology.preset_placement("dmz-split", "edge"), "lifecycle": "edge"}
+    inst = _with_replay(tmp_path, **placement)
+    found, _log = fake_cluster(inst, monkeypatch)
+    calls = _docker(monkeypatch)
+
+    assert cluster.start(found) == 0
+    assert calls == []
+
+
+def test_a_start_fails_when_the_chat_role_cannot_be_set_up(tmp_path, monkeypatch, capsys):
+    inst = _with_replay(tmp_path, **topology.preset_placement("dmz-edge", "edge"))
+    found, _log = fake_cluster(inst, monkeypatch)
+    _docker(monkeypatch, refused=True)
+
+    assert cluster.start(found) == 3
+    assert "the chat role of papaia-replay" in capsys.readouterr().err

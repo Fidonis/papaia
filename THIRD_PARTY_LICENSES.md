@@ -56,7 +56,7 @@ their images there; the table below covers the Core only.
 | `ghcr.io/agentgateway/agentgateway` | v1.8.1 (digest-pinned) | Apache-2.0 | `ai/agentgateway` | second model gateway (profile `agentgateway`) |
 | `python` | 3.12.16-alpine3.24 (digest-pinned) | PSF-2.0 | `ai/agentgateway` | runs `model-guard` from the sources of this repository |
 | `ghcr.io/berriai/litellm` | 1.114.2 | MIT | `ai/litellm` | |
-| `postgres` | 16 | PostgreSQL License | `ai/litellm` | LiteLLM database |
+| `postgres` | 16 | PostgreSQL License | `ai/litellm`, `ai/agentgateway` | LiteLLM database; request log database of agentgateway `agentgateway-db` and its maintenance step (profile `agentgateway`) |
 | `prom/prometheus` | v3.17.0 | Apache-2.0 | `ai/litellm`, `ai/agentgateway` | |
 | `localai/localai` | v5.2.0 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
 | `curlimages/curl` | 8.24.0 | MIT | `ai/localai`, `ai/voice` | model-init helpers |
@@ -86,7 +86,7 @@ not part of `papaia-ctl` and not part of any image.
 
 | Package | Version | License | Location | Notes |
 |---|---|---|---|---|
-| papaia-kit | 0.5.0 | MIT | `tools/vendor/papaia-kit/0.5.0/` | shared contract package of the platform (Fidonis GmbH); wheel and source tarball pinned by sha256 in `tools/kit.lock` and `tools/uv.lock`; `LICENSE` and `THIRD_PARTY_LICENSES.md` are inside both; the kit itself carries no NOTICE duty (the notices of the fonts and icons it bundles travel with them) |
+| papaia-kit | 0.6.0 | MIT | `tools/vendor/papaia-kit/0.6.0/` | shared contract package of the platform (Fidonis GmbH); wheel and source tarball pinned by sha256 in `tools/kit.lock` and `tools/uv.lock`; `LICENSE` and `THIRD_PARTY_LICENSES.md` are inside both; the kit itself carries no NOTICE duty (the notices of the fonts and icons it bundles travel with them) |
 
 ---
 
@@ -96,7 +96,7 @@ Files of other packages that this repository ships with the product.
 
 | Files | Version | License | Location | Notes |
 |---|---|---|---|---|
-| papaia-kit login theme resources | 0.5.0 | MIT (stylesheets); SIL OFL 1.1 (fonts Manrope, IBM Plex Sans, IBM Plex Mono) | `src/infra/keycloak/themes/papaia/login/resources/{css,fonts}/` | copied from the vendored kit by `tools/kit_snapshot.py`; served by Keycloak as the login theme `papaia`; the font licences travel with the fonts (`fonts/LICENSE-OFL-1.1-*.txt`) |
+| papaia-kit login theme resources | 0.6.0 | MIT (stylesheets); SIL OFL 1.1 (fonts Manrope, IBM Plex Sans, IBM Plex Mono) | `src/infra/keycloak/themes/papaia/login/resources/{css,fonts}/` | copied from the vendored kit by `tools/kit_snapshot.py`; served by Keycloak as the login theme `papaia`; the font licences travel with the fonts (`fonts/LICENSE-OFL-1.1-*.txt`) |
 
 ---
 

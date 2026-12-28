@@ -64,6 +64,7 @@ def probes(**overrides) -> Probes:
         "launchd_host": lambda: False,
         # No request leaves the test: every platform host answers without a cookie.
         "http_get": lambda address, url, ca_file: (200, [], None),
+        "litellm_admins": lambda config_dir, repo_root: None,
     }
     values.update(overrides)
     return Probes(**values)
@@ -223,6 +224,8 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # model_gateway_content: idem
         SKIP,  # model_gateway_classes: idem
         SKIP,  # model_endpoints: no inference host declared
+        SKIP,  # model_usage: the agentgateway profile is off
+        SKIP,  # agentgateway_ui: the same
         PASS,  # modules: the add-on attaches nothing, no catalog to probe
         SKIP,  # revocations_age: no platform catalog
         PASS,  # image_signatures: nothing runs in the fake
@@ -287,6 +290,8 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "model_gateway_content",
         "model_gateway_classes",
         "model_endpoints",
+        "model_usage",
+        "agentgateway_ui",
         "modules",
         "revocations_age",
         "image_signatures",

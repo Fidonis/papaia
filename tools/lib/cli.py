@@ -73,6 +73,7 @@ from . import (
     events,
     external_proxy,
     federation,
+    gateway_address,
     gen_override,
     gpu_detect,
     halt,
@@ -86,6 +87,7 @@ from . import (
     migrations,
     model_names,
     model_routes,
+    model_usage,
     module_actions,
     module_offer,
     modules,
@@ -399,6 +401,132 @@ def cmd_subnet_pool_check(args: argparse.Namespace) -> int:
     return 2 if problems else 0
 
 
+# What agentgateway does not have, printed when an installation is switched to it.
+_SWITCH_NOTE = (
+    "Switching to agentgateway. LiteLLM keeps running beside it until "
+    "'setup --enable-litellm=false', and '--model-gateway=litellm' switches back. "
+    "agentgateway does not read what LiteLLM keeps in its database: models added in its "
+    "Admin UI ('papaia-ctl model-gateway migrate-report' lists them), keys made there, "
+    "teams, users, budgets and the usage history. It has no budgets, and its UI changes "
+    "no model."
+)
+_SWITCH_NOTE_DISTRIBUTED = (
+    "Switching to agentgateway. A distributed installation does not run the two gateways "
+    "side by side: the next 'start' removes LiteLLM's containers and keeps its database "
+    "and keys, and '--model-gateway=litellm' switches back. Run 'papaia-ctl model-gateway "
+    "migrate-report' before that 'start'. agentgateway does not read what LiteLLM keeps "
+    "in its database: models added in its Admin UI, keys made there, teams, users, "
+    "budgets and the usage history. It has no budgets, and its UI changes no model."
+)
+
+
+def _chosen_at_upgrade(args: argparse.Namespace, stored: dict[str, str]) -> bool:
+    """Whether agentgateway was just chosen by the answer of an upgrade, which the installed
+    release writes to the root .env before this one runs. Every setup since a gateway can be
+    chosen also writes the name LiteLLM takes beside it: without that name, no setup of this
+    kind has seen the choice."""
+    return (not args.model_gateway
+            and stored.get(gateway_address.SETTING) == gateway_address.AGENTGATEWAY
+            and not stored.get(gateway_address.ALIAS_KEY))
+
+
+def _gateway_obstacles(config_dir: Path, repo_root: Path, wanted: dict[str, str],
+                       *, moving: bool) -> tuple[list[str], list[str]]:
+    """(why agentgateway cannot serve the installation `wanted` describes, the model routes
+    it leaves out). Read only."""
+    from . import agentgateway
+
+    problems: list[str] = []
+    left_out: list[str] = []
+    exits: list[str] = []
+    try:
+        lost, left_out = agentgateway.switch_check(config_dir, repo_root)
+        exits = agentgateway.way_out_networks(config_dir, repo_root)
+    except agentgateway.AgentGatewayError as exc:
+        lost = []
+        problems.append(f"the move to agentgateway cannot be checked: {exc}")
+    if lost:
+        problems.append(
+            f"agentgateway would not serve {', '.join(lost)}, which LiteLLM serves now. "
+            "Declare the model in $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml, "
+            "in place of its entry in overlay/ai/litellm/config.yaml, run 'papaia-ctl start' "
+            "and switch again (docs/model-gateway.md)")
+    try:
+        found = subnet_pool.settings(wanted)
+        if found:
+            subnet_pool.plan(config_dir, repo_root, *found, wanted, extra=exits)
+    except subnet_pool.SubnetPoolError as exc:
+        problems.append(str(exc))
+    if moving and gateway_address.forwards_unconfirmed(wanted):
+        problems.append(
+            "your own reverse proxy may still forward to the gateway inside the installation, "
+            "where such a call can be taken as one from inside. Remove every forward to port "
+            "4000 of litellm, model-gateway or agentgateway, for example "
+            f"{gateway_address.FORWARDS} (docs/model-gateway.md), and confirm it with "
+            f"{gateway_address.FORWARDS_FLAG} (the forward for the public address of "
+            "agentgateway stays)")
+    return problems, left_out
+
+
+def _stays_with_litellm(problems: list[str]) -> None:
+    print("WARNING: THE MODEL GATEWAY WAS NOT SWITCHED. LiteLLM keeps serving.",
+          file=sys.stderr)
+    for problem in problems:
+        print(f"WARNING:   {problem}", file=sys.stderr)
+    print("WARNING: Once that is settled: papaia-ctl setup --model-gateway=agentgateway "
+          f"(with a reverse proxy of your own also {gateway_address.FORWARDS_FLAG})",
+          file=sys.stderr)
+
+
+def _write_setup(tree: dict, *, config_dir: Path, repo_root: Path, env_name: str | None,
+                 setup_args: resolve.SetupArgs, stored_before: dict[str, str],
+                 requested_topology: topology.Topology | None, auth_provider: str) -> int:
+    """Write the configuration `tree` describes and render it. 0, or the exit status of a
+    setup that failed."""
+    # The first writes. The root .env goes last: until it is there, the next setup is still
+    # a first one and derives every URL again. The relay's password follows the revision
+    # that announces it, so a run cut short in between raises the revision once more
+    # instead of hiding the change from Compose.
+    envtree.init(config_dir, repo_root, env_name=env_name, env_files=False)
+    envtree.persist_tree(
+        tree,
+        config_dir,
+        repo_root,
+        before_root=lambda: resolve.store_smtp_password(setup_args),
+    )
+    # Also when this run switches LiteLLM off: its database stays (lib/person.py).
+    model_usage.note_litellm(config_dir, {
+        *stored_before.get("COMPOSE_PROFILES", "").split(","),
+        *tree.get("", {}).get("COMPOSE_PROFILES", "").split(","),
+    })
+    # The platform version follows the render below: a render the release refuses (an
+    # overlay setting it no longer accepts) leaves the version the configuration is at, so
+    # `upgrade --version=<target>` can be run again once the cause is fixed.
+    deployment.sync_manifest(config_dir, tree, repo_root, stamp_version=False)
+    if requested_topology is not None:
+        manifest = deployment.load(config_dir)
+        manifest["topology"] = requested_topology.to_dict()
+        deployment.save(config_dir, manifest)
+
+    render_core.render(config_dir, repo_root)
+    deployment.stamp_platform_version(config_dir, repo_root)
+    gen_override.generate_overrides(config_dir, repo_root)
+    # Ports of the core services only with direct port access; removed otherwise.
+    direct_ports.write(config_dir, common.parse_env_file(config_dir / ".env"))
+    gen_override.generate_ssl_cert_override(config_dir, auth_provider)
+    gen_override.generate_addon_ssl_cert_overrides(config_dir, auth_provider, repo_root)
+    gen_override.generate_addon_join_overrides(config_dir, repo_root)
+    image_problem = _apply_image_overrides(config_dir, repo_root, tree)
+    if image_problem:
+        print(f"ERROR: {image_problem}", file=sys.stderr)
+        return 3
+    runtime_problem = _localai_runtime_override(config_dir)
+    if runtime_problem:
+        print(f"ERROR: {runtime_problem}", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     config_dir = Path(args.config_dir)
@@ -467,6 +595,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
         auth_host=args.auth_host,
         librechat_host=args.librechat_host,
         litellm_host=args.litellm_host,
+        model_gateway=args.model_gateway or None,
+        enable_litellm=common.tristate(args.enable_litellm),
+        gateway_forwards_removed=args.gateway_forwards_removed,
+        distributed=(requested_topology.distributed if requested_topology is not None
+                     else topology.is_distributed(config_dir)),
         localai_host=args.localai_host,
         manager_host=args.manager_host,
         qdrant_host=args.qdrant_host,
@@ -551,6 +684,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
             tree.setdefault("", {}).update(pool_request)
         if round_record is not None:
             tree.setdefault("", {}).update(setup_answers.root_env(round_record["answers"]))
+        # After every module is switched: which gateway serves them.
+        tree = resolve.resolve_model_gateway(tree, setup_args)
         # After the profiles, the relay and the addresses.
         tree = resolve.resolve_me(tree, setup_args)
         tree = resolve.resolve_work(tree)
@@ -602,6 +737,38 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(f"ERROR: {message}", file=sys.stderr)
         return SETUP_REFUSED
 
+    # A move to agentgateway: whether it can be made is checked before anything is written.
+    # A choice an upgrade has already stored is taken back instead of refused: the stack is
+    # stopped by now and has to come up.
+    on_agentgateway = tree.get("", {}).get(gateway_address.SETTING) == gateway_address.AGENTGATEWAY
+    from_upgrade = on_agentgateway and _chosen_at_upgrade(args, stored_before)
+    moving = from_upgrade or (
+        on_agentgateway and not fresh_init
+        and stored_before.get(gateway_address.SETTING) != gateway_address.AGENTGATEWAY)
+    had_profile = not from_upgrade and gateway_address.AGENTGATEWAY in common.cluster_profiles(
+        stored_before)
+    stayed: list[str] = []
+    if moving or (on_agentgateway and fresh_init):
+        problems, left_out = _gateway_obstacles(config_dir, repo_root, tree.get("", {}),
+                                                moving=moving)
+        for warning in left_out:
+            print(f"WARNING: agentgateway: {warning}", file=sys.stderr)
+        if problems and from_upgrade:
+            stayed = problems
+            _stays_with_litellm(stayed)
+            tree = resolve.keep_litellm(tree, drop_agentgateway=not had_profile)
+            moving = False
+        elif problems:
+            for problem in problems:
+                print(f"ERROR: {problem}.", file=sys.stderr)
+            if fresh_init:
+                print("ERROR: --model-gateway=litellm sets the installation up with LiteLLM.",
+                      file=sys.stderr)
+            print("ERROR: Nothing has been changed.", file=sys.stderr)
+            return SETUP_REFUSED
+        elif moving:
+            print(_SWITCH_NOTE_DISTRIBUTED if setup_args.distributed else _SWITCH_NOTE)
+
     tree = envtree.stamp_platform_version(tree, repo_root)
     tree = envtree.stamp_config_dir(tree, config_dir)
     tree = envtree.stamp_workspace_dir(tree, repo_root)
@@ -619,42 +786,28 @@ def cmd_setup(args: argparse.Namespace) -> int:
     )
     tree = envtree.stamp_docker_gid(tree)
     tree = envtree.stamp_host_uid_gid(tree)
-    # The first writes. The root .env goes last: until it is there, the next setup is still
-    # a first one and derives every URL again. The relay's password follows the revision
-    # that announces it, so a run cut short in between raises the revision once more
-    # instead of hiding the change from Compose.
-    envtree.init(config_dir, repo_root, env_name=args.env, env_files=False)
-    envtree.persist_tree(
-        tree,
-        config_dir,
-        repo_root,
-        before_root=lambda: resolve.store_smtp_password(setup_args),
-    )
-    # The platform version follows the render below: a render the release refuses (an
-    # overlay setting it no longer accepts) leaves the version the configuration is at, so
-    # `upgrade --version=<target>` can be run again once the cause is fixed.
-    deployment.sync_manifest(config_dir, tree, repo_root, stamp_version=False)
-    if requested_topology is not None:
-        manifest = deployment.load(config_dir)
-        manifest["topology"] = requested_topology.to_dict()
-        deployment.save(config_dir, manifest)
-
-    render_core.render(config_dir, repo_root)
-    deployment.stamp_platform_version(config_dir, repo_root)
-    gen_override.generate_overrides(config_dir, repo_root)
-    # Ports of the core services only with direct port access; removed otherwise.
-    direct_ports.write(config_dir, common.parse_env_file(config_dir / ".env"))
-    gen_override.generate_ssl_cert_override(config_dir, effective_auth_provider)
-    gen_override.generate_addon_ssl_cert_overrides(config_dir, effective_auth_provider, repo_root)
-    gen_override.generate_addon_join_overrides(config_dir, repo_root)
-    image_problem = _apply_image_overrides(config_dir, repo_root, tree)
-    if image_problem:
-        print(f"ERROR: {image_problem}", file=sys.stderr)
-        return 3
-    runtime_problem = _localai_runtime_override(config_dir)
-    if runtime_problem:
-        print(f"ERROR: {runtime_problem}", file=sys.stderr)
-        return 3
+    write = functools.partial(
+        _write_setup, config_dir=config_dir, repo_root=repo_root, env_name=args.env,
+        setup_args=setup_args, stored_before=stored_before,
+        requested_topology=requested_topology, auth_provider=effective_auth_provider)
+    if moving:
+        # A render that fails for any other reason must not leave the installation on a
+        # gateway it has no configuration for.
+        try:
+            failure = "the configuration could not be written" if write(tree) else ""
+        except Exception as exc:  # named below, and the run repeated with LiteLLM
+            failure = str(exc)
+        if failure:
+            stayed = [failure]
+            _stays_with_litellm(stayed)
+            tree = resolve.keep_litellm(tree, drop_agentgateway=not had_profile)
+            written = write(tree)
+            if written or not from_upgrade:
+                return written or SETUP_REFUSED
+    else:
+        written = write(tree)
+        if written:
+            return written
     _warn_protected_localai_home(config_dir)
     if pool_request is not None and any(
         (stored_before.get(key) or "") != value for key, value in pool_request.items()
@@ -697,6 +850,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
         stored = envtree.load_config_dir_tree(config_dir, repo_root)
         if realm_sync.sync_external_allowlist(stored, config_dir, repo_root, check=False):
             return 3
+    if stayed:
+        # Again, after everything this run printed.
+        _stays_with_litellm(stayed)
     print(
         "Setup complete. Run 'papaia-ctl start' to bring up the stack."
         f" PAPAIA_CONFIG_DIR={config_dir}"
@@ -1098,6 +1254,10 @@ def cmd_render(args: argparse.Namespace) -> int:
         print(f"WARNING: {runtime_problem}", file=sys.stderr)
     if _project_bundles(config_dir, repo_root) != 0:
         return 3
+    if not args.push_follows:
+        from . import agentgateway  # local: as elsewhere in this module
+
+        agentgateway.hand_over_after_render(config_dir, repo_root)
     print("Rendered.")
     return 0
 
@@ -1131,6 +1291,20 @@ def cmd_catalog_render(args: argparse.Namespace) -> int:
         print(f"ERROR: no platform catalog: {reason}.", file=sys.stderr)
         return 3
     print(f"Platform catalog {'written' if written else 'unchanged'}: {path}")
+    return 0
+
+
+def cmd_model_migrate_report(args: argparse.Namespace) -> int:
+    """`papaia-ctl model-gateway migrate-report`: what LiteLLM holds in its database and
+    agentgateway does not read, on stdout (lib/model_migration.py). Changes nothing."""
+    from . import model_gateway, model_migration, model_routes
+
+    try:
+        print(model_migration.report(
+            Path(args.config_dir), model_gateway.connect(Path(args.config_dir))), end="")
+    except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError) as exc:
+        print(f"ERROR: model gateway: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -2132,6 +2306,28 @@ def cmd_module_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refuse_data_elsewhere(config_dir: Path, repo_root: Path, module) -> None:
+    """A model gateway of a distributed installation can keep its database on another node,
+    where this command, which works on this host's Docker, would find nothing to delete."""
+    service = {"litellm": topology.LITELLM_SERVICE,
+               "agentgateway": topology.AGENTGATEWAY_SERVICE}.get(module.name)
+    if service is None or not topology.is_distributed(config_dir):
+        return
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError as exc:
+        raise modules.ModuleError(f"deployment.yaml: {exc}") from None
+    node = topo.node_of(service)
+    if topo.nodes[node].is_local:
+        return
+    project = common.parse_env_file(config_dir / ".env").get("COMPOSE_PROJECT_NAME") or "papaia"
+    volumes = " ".join(f"{project}_{key}" for key in modules.volume_keys(repo_root, module))
+    raise modules.ModuleError(
+        f"{module.name} keeps its data on node '{node}', where this command cannot delete it;"
+        f" nothing was changed. Delete it there with 'docker volume rm {volumes}'"
+    )
+
+
 def cmd_module_purge(args: argparse.Namespace) -> int:
     """Delete the data (volumes), reset the settings and/or delete the operator files of a
     module that is switched off.
@@ -2158,6 +2354,8 @@ def cmd_module_purge(args: argparse.Namespace) -> int:
         if args.operator_files and not module.operator_files:
             # Checked before anything is deleted, so a refused request changes nothing.
             raise modules.ModuleError(f"{module.name} keeps no operator files")
+        if args.data:
+            _refuse_data_elsewhere(config_dir, repo_root, module)
         removed = modules.purge_data(config_dir, repo_root, args.module) if args.data else []
         touched = modules.reset_config(config_dir, repo_root, args.module) if args.config else []
         operator = (
@@ -2354,17 +2552,21 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     active module the key its model needs call for (docs/model-gateway.md). Prints one
     `MODEL_KEY_CHANGED=<add-on>` line per add-on whose key changed, for `start` to start
     them again. Exit 1 when LiteLLM cannot be reached or the key of an add-on could not be
-    checked (the other add-ons are still served); nothing to do without the litellm
-    profile."""
-    from . import agentgateway, model_gateway
+    checked (the other add-ons are still served); nothing to do without a model gateway.
+    Without LiteLLM, agentgateway's configuration is the only place a key counts: exit 1
+    as well when it cannot be written."""
+    from . import agentgateway, model_gateway, model_routes
 
     config_dir = Path(args.config_dir)
-    env = common.parse_env_file(config_dir / ".env")
-    if "litellm" not in common.cluster_profiles(env):
+    if not model_routes.gateway_on(config_dir):
         return 0
+    own = model_routes.issues_own_keys(config_dir)
+    written = True
     try:
-        admin = model_gateway.connect(config_dir)
-        model_gateway.wait_ready(admin, timeout=args.timeout)
+        admin = None
+        if not own:
+            admin = model_gateway.connect(config_dir)
+            model_gateway.wait_ready(admin, timeout=args.timeout)
         changed, failed = model_gateway.sync(
             config_dir, Path(args.repo_root), admin, correlation=model_gateway.new_correlation()
         )
@@ -2373,7 +2575,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
         return 1
     finally:
         # agentgateway takes the same keys, also after a sync that stopped half way.
-        agentgateway.refresh(config_dir, Path(args.repo_root))
+        written = agentgateway.refresh(config_dir, Path(args.repo_root))
     # The same warning as at `addon start`, for the workplace: its key is judged by the
     # classes it declares, so a route below them refuses every request.
     cli_addon.report_core_route_classes(config_dir, Path(args.repo_root))
@@ -2387,7 +2589,7 @@ def cmd_model_keys_sync(args: argparse.Namespace) -> int:
     for name in failed:
         print(f"ERROR: module keys: addon '{name}': its model key could not be checked "
               "(see the log above)", file=sys.stderr)
-    return 1 if failed else 0
+    return 1 if failed or (own and not written) else 0
 
 
 def cmd_replay_chat_sync(args: argparse.Namespace) -> int:
@@ -2858,6 +3060,26 @@ def cmd_startgate_acknowledge(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
     return startgate.main(tree, config_dir, reason=args.reason, by=args.by, action="acknowledge")
+
+
+def cmd_startgate_unreplayed(args: argparse.Namespace) -> int:
+    from . import startgate_unreplayed
+
+    return startgate_unreplayed.main(
+        Path(args.config_dir), Path(args.repo_root), action=args.action, reason=args.reason,
+        requested_by=args.requested_by, confirmed_by=args.confirmed_by, checked=args.checked,
+        by=args.by,
+    )  # fmt: skip
+
+
+def cmd_startgate_node(args: argparse.Namespace) -> int:
+    """The node's part of `startgate-unreplayed`, the request as JSON on stdin."""
+    from . import startgate_unreplayed
+
+    config_dir = Path(args.config_dir)
+    tree = envtree.load_config_dir_tree(config_dir, Path(args.repo_root))
+    request = startgate_unreplayed.read_request(sys.stdin.buffer)
+    return startgate_unreplayed.on_node(tree, config_dir, request)
 
 
 def cmd_service_account_rotate(args: argparse.Namespace) -> int:
@@ -3369,12 +3591,13 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         if args.check_release or args.host_loss:
             warnings.extend(_check_release(entry, release, args))
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
+        restored = (selection.artifacts if selection is not None
+                    else backup.manifest_artifacts(manifest))
         # Before the confirmation and before anything is touched.
+        host_restore.check_request_log_can_be_erased(
+            config_dir, Path(args.repo_root), restored, whole=not args.only)
         warnings.extend(host_restore.check_erased_stay_erased(
-            config_dir, backup_dir, manifest,
-            selection.artifacts if selection is not None
-            else backup.manifest_artifacts(manifest),
-            whole=not args.only,
+            config_dir, backup_dir, manifest, restored, whole=not args.only,
         ))
         if selection is not None and args.check_release:
             warnings.extend(backup.moved_dir_notes(
@@ -4686,6 +4909,46 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_agentgateway_ui_keys(args: argparse.Namespace) -> int:
+    """Fetch the realm's signing keys for the sign-in of agentgateway's administration UI
+    and write its configuration again (every `start`, after the realm is in order). Nothing
+    happens without the profile or the bundled Keycloak.
+
+    In a distributed installation the keys come from the realm's public address and the
+    gateway's node gets the new files, when `start` took in the controller or that node
+    (--node)."""
+    from . import agentgateway, agentgateway_access
+
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    if not agentgateway.enabled(config_dir):
+        return 0
+    root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
+    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+        return 0
+    distributed = topology.is_distributed(config_dir)
+    try:
+        if distributed and args.node:
+            topo = topology.load_config(config_dir)
+            gateway = topo.node_of(topology.AGENTGATEWAY_SERVICE)
+            if args.node not in (topo.controller, gateway):
+                return 0
+        if distributed:
+            _, jwks = _fetch_token_keys_from_issuer(config_dir, root)
+        else:
+            _, jwks = _fetch_token_keys(config_dir, repo_root, root)
+        agentgateway_access.write_keys(config_dir, jwks)
+        if not distributed:
+            agentgateway.render(config_dir, repo_root)
+        elif not agentgateway.refresh(config_dir, repo_root):
+            return 1  # refresh named what is left to do
+    except (audit.AuditError, agentgateway.AgentGatewayError, topology.TopologyError,
+            OSError) as exc:
+        print(f"ERROR: the signing keys of the realm for agentgateway: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_audit_run(args: argparse.Namespace) -> int:
     """`verify`, `heads` or `retention` inside the running papaia-audit; its exit status
     passes through."""
@@ -5174,6 +5437,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--auth-host")
     p_setup.add_argument("--librechat-host")
     p_setup.add_argument("--litellm-host")
+    p_setup.add_argument(
+        "--model-gateway", choices=list(gateway_address.GATEWAYS), default=None,
+        help="the gateway that serves the modules (default: agentgateway on a new "
+             "installation, else as it is)")
+    p_setup.add_argument("--enable-litellm", choices=["true", "false"], default=None)
+    p_setup.add_argument(
+        gateway_address.FORWARDS_FLAG, action="store_true",
+        help="with an own reverse proxy: no forward of it to the gateway inside the "
+             "installation is left (docs/model-gateway.md)")
     p_setup.add_argument("--localai-host")
     p_setup.add_argument("--manager-host")
     p_setup.add_argument("--qdrant-host")
@@ -5232,6 +5504,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.set_defaults(func=cmd_setup)
 
     p_render = sub.add_parser("render")
+    # Set by the commands that hand the nodes their bundles right after.
+    p_render.add_argument("--push-follows", action="store_true")
     p_render.set_defaults(func=cmd_render)
 
     p_pool_check = sub.add_parser("subnet-pool-check")
@@ -5674,6 +5948,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_model_keys.add_argument("--timeout", type=int, default=120)
     p_model_keys.set_defaults(func=cmd_model_keys_sync)
 
+    p_migrate_report = sub.add_parser("model-migrate-report")
+    p_migrate_report.set_defaults(func=cmd_model_migrate_report)
+
     p_replay_chat = sub.add_parser("replay-chat-sync")
     p_replay_chat.set_defaults(func=cmd_replay_chat_sync)
 
@@ -5831,6 +6108,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_startgate_ack.add_argument("--reason", required=True)
     p_startgate_ack.add_argument("--by", required=True)
     p_startgate_ack.set_defaults(func=cmd_startgate_acknowledge)
+
+    p_startgate_un = sub.add_parser("startgate-unreplayed")
+    p_startgate_un.add_argument(
+        "--action", required=True, choices=("list", "open", "settle", "acknowledge")
+    )
+    for flag in ("--reason", "--requested-by", "--confirmed-by", "--checked", "--by"):
+        p_startgate_un.add_argument(flag, default="")
+    p_startgate_un.set_defaults(func=cmd_startgate_unreplayed)
+
+    sub.add_parser("startgate-node").set_defaults(func=cmd_startgate_node)
 
     p_sa_rotate = sub.add_parser("service-account-rotate")
     p_sa_rotate.add_argument("--id", required=True)
@@ -6215,6 +6502,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_token_keys.set_defaults(func=cmd_audit_token_keys)
     p_audit_token_keys_fetch = sub.add_parser(TOKEN_KEYS_FETCH)
     p_audit_token_keys_fetch.set_defaults(func=cmd_audit_token_keys_fetch)
+
+    p_agentgateway_ui_keys = sub.add_parser("agentgateway-ui-keys")
+    p_agentgateway_ui_keys.add_argument("--node", default=None)
+    p_agentgateway_ui_keys.set_defaults(func=cmd_agentgateway_ui_keys)
 
     p_audit_heads = sub.add_parser("audit-heads")
     p_audit_heads.set_defaults(func=cmd_audit_run, audit_command="heads")

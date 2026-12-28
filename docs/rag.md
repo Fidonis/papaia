@@ -312,9 +312,20 @@ class it is given in `X-Papaia-Route-Class` (without the header it takes
 `RBAC_DEFAULT_ROUTE_CLASS`, `internal` by default; it never accepts more than
 `RBAC_MAX_ROUTE_CLASS`). The chat calls the gateway with one key and offers every model the
 gateway routes, and LibreChat sends the same headers to an MCP server whichever model a
-conversation uses. So the render gives the chat's MCP entry `Qdrant` one static header: the
-**lowest** route class among the models of the gateway
+conversation uses. So the render gives the chat's MCP entry of the search server one static
+header: the **lowest** route class among the models of the gateway
 ([model-gateway.md](model-gateway.md#data-class-of-a-route)).
+
+The search server may come from the profile `rag` or from an add-on, and the value and the
+rules of this section are the same for both. Only the name of the entry differs:
+
+| Search server | MCP entry of the chat |
+|---|---|
+| profile `rag` | `Qdrant` |
+| add-on `qdrant` or `qdrant-connect` | `mcp-qdrant`, generated from the platform catalog and named after the audience |
+
+No other tool server gets the header. A search server older than qdrant-mcp-rbac 0.7.0 does
+not read it.
 
 - One hosted model at `public` lowers the class for the whole chat: from then on the chat
   finds only `public` collections. Keep hosted models in a separate installation, or set the
@@ -330,15 +341,18 @@ The operator may set the header in the overlay of the chat configuration:
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/librechat/librechat.yaml
 mcpServers:
-  Qdrant:
+  Qdrant:        # mcp-qdrant with the search server of an add-on
     headers:
       X-Papaia-Route-Class: confidential
 ```
 
 A value off the scale stops the render. A value above the computed one is rendered, and both
 the render and `papaia-ctl doctor rag` warn about it, because collections up to that class
-then reach every model of the chat. The change of the overlay is a configuration change like
-any other and belongs in the change record of the installation.
+then reach every model of the chat. With the search server of an add-on and the profile `rag`
+off, `doctor rag` reports this route class while the profile `librechat` is on, and leaves out
+the checks of the profile `rag`. The
+change of the overlay is a configuration change like any other and belongs in the change
+record of the installation.
 
 **Follow-up.** LibreChat binds MCP servers to model specs (`modelSpecs.list[].mcpServers`). A
 later step can offer the search server only in model specs whose models all have a route at
@@ -446,10 +460,10 @@ Keep the web search in an installation whose collections are `public`, or set th
 `public` while it runs.
 
 The render keeps the two apart where a new chat starts (Fidonis/papaia#862): a model spec
-that names the search server `Qdrant`, itself or through `chat.default_mcp_servers`, gets no
-web search and no scraper from the installation defaults while the header is above
-`public`; without a header the search server's default class `internal` applies, so they
-are left out too. A spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps
+that names the search server (`Qdrant`, or `mcp-qdrant` of an add-on), itself or through
+`chat.default_mcp_servers`, gets no web search and no scraper from the installation defaults
+while the header of that entry is above `public`; without a header the search server's
+default class `internal` applies, so they are left out too. A spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps
 them; the warning of `doctor rag` stays. A person can still switch the web search on in a chat:
 LibreChat offers every tool of the configuration, so the preselection is a default, not a
 barrier.
@@ -671,7 +685,7 @@ document into the folder of an ingest job, and the job runs. The core wires it w
   refuses every token; the realm sync names the clients of confirmed, assigned pairings with
   their effects (`flow-engine` with `w` becomes `{"flow-engine": ["write"]}`) and takes a
   revoked one out on the same run. The list goes with the profile.
-- **Realm.** The naming register of the vendored kit 0.5.0 lists `papaia-manager-api`, so the
+- **Realm.** The naming register of the vendored kit 0.6.0 lists `papaia-manager-api`, so the
   realm sync keeps its bearer-only client and gives paired clients the exchange scope
   `aud-papaia-manager-api`.
 - **Network.** While a pairing of an add-on's client with the audience counts,

@@ -9,12 +9,20 @@ login for each, as a file in `$PAPAIA_CONFIG_DIR/security/replay/` (folder 0700,
   `papaia-ctl start` (`replay-chat-sync`, after `up`) creates or updates the role and
   its login inside the running database container, which may find and remove documents
   of the named collections only.
+* `usage-key` and `usage-db-password`: the key of the pseudonyms and the password of the
+  role `papaia_replay` in agentgateway's database, while `lifecycle` and `agentgateway`
+  are on (copies of the files lib/agentgateway.py makes). With them papaia-replay deletes
+  the person's rows of the request log too.
 * `gateway-key`: the management key of the model gateway while `lifecycle` and `litellm`
   are on. The pinned gateway has no key limited to the deletion routes, so this is its
   master key: a named residual risk (docs/replay.md).
 
 A file whose profile is off is removed, so the container never holds a login it does
-not need. Nothing here prints a password or a key.
+not need. In a distributed installation papaia-replay gets no login on a node: where it runs
+on another node than the controller, the files of the backends the installation has hold
+`UNREACHABLE` there (`write_node_files`). On the controller the two files of the request
+log of agentgateway hold it while that gateway runs on another node (`render_usage`). A job
+for such a backend is tried and answers as failed. Nothing here prints a password or a key.
 """
 
 from __future__ import annotations
@@ -25,11 +33,16 @@ import secrets
 from collections.abc import Callable
 from pathlib import Path
 
-from . import common, images
+from . import common, images, model_usage
 
 SECRET_DIR = Path("security") / "replay"
 CHAT_PASSWORD = "chat-password"
 GATEWAY_KEY = "gateway-key"
+USAGE_KEY = "usage-key"
+USAGE_PASSWORD = "usage-db-password"
+SERVICE = "papaia-replay"
+# What a login file holds where papaia-replay has no way to the backend: no secret.
+UNREACHABLE = "no-login-here-the-backend-is-on-another-node"
 CHAT_SERVICE = "librechat-mongodb"
 CHAT_DATABASE = "LibreChat"
 CHAT_ROLE = "papaia-replay-chat"
@@ -77,6 +90,60 @@ def _remove(path: Path) -> None:
         pass
 
 
+# What each job of papaia-replay (src/infra/replay/replay.py) deletes in, by the profile
+# that brings the backend; the profile and the catalogue service share their name.
+JOB_BACKENDS: dict[str, tuple[str, ...]] = {
+    "erase_subject": ("librechat", "litellm", model_usage.PROFILE),
+    "chat_sessions_reset": ("librechat",),
+    "key_revoke": ("litellm",),
+}
+
+
+def unreachable_backends(topo, profiles: set[str]) -> dict[str, list[str]]:
+    """Per job kind, the backends of this installation that papaia-replay cannot reach
+    however often the job is repeated: it runs away from the controller, which alone holds
+    the logins, or the backend runs on another node, to which it has no route. A kind that
+    is not named can run. Empty on one host. Decided from the topology alone, never from a
+    failure: a backend that is merely down is in reach."""
+    if not topo.distributed or "lifecycle" not in profiles:
+        return {}
+    node = topo.node_of("lifecycle")  # papaia-replay runs with papaia-lifecycle
+    lost = {
+        backend
+        for backends in JOB_BACKENDS.values()
+        for backend in backends
+        if backend in profiles and (node != topo.controller or topo.node_of(backend) != node)
+    }
+    return {
+        kind: [b for b in backends if b in lost]
+        for kind, backends in JOB_BACKENDS.items()
+        if lost.intersection(backends)
+    }
+
+
+def write_node_files(staging: Path, profiles: set[str]) -> None:
+    """The login files of a node bundle whose papaia-replay runs away from the controller:
+    one for every backend the installation has, none for a backend it does not have."""
+    names = [name for profile, files in (
+        ("librechat", (CHAT_PASSWORD,)),
+        ("litellm", (GATEWAY_KEY,)),
+        (model_usage.PROFILE, (USAGE_KEY, USAGE_PASSWORD)),
+    ) if profile in profiles for name in files]
+    folder = staging / SECRET_DIR
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in names:
+        common.atomic_write_private(folder / name, UNREACHABLE + "\n")
+
+
+def _put(path: Path, value: str) -> None:
+    try:
+        current = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        current = None
+    if current != value:
+        common.atomic_write_private(path, value + "\n")
+
+
 def render(config_dir: Path) -> None:
     """With the `lifecycle` profile: the folder papaia-replay mounts (Compose must not make
     it), the chat password once, and the gateway key as LiteLLM's own environment holds
@@ -85,7 +152,7 @@ def render(config_dir: Path) -> None:
     folder = config_dir / SECRET_DIR
     profiles = _profiles(config_dir)
     if "lifecycle" not in profiles:
-        for name in (CHAT_PASSWORD, GATEWAY_KEY):
+        for name in (CHAT_PASSWORD, GATEWAY_KEY, USAGE_KEY, USAGE_PASSWORD):
             _remove(folder / name)
         return
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -106,14 +173,50 @@ def render(config_dir: Path) -> None:
         "LITELLM_MASTER_KEY", ""
     ).strip()
     if "litellm" in profiles and key not in _KEY_PLACEHOLDERS and not key.startswith("GENERATE"):
-        try:
-            current = key_file.read_text(encoding="ascii").strip()
-        except (OSError, UnicodeDecodeError):
-            current = None
-        if current != key:
-            common.atomic_write_private(key_file, key + "\n")
+        _put(key_file, key)
     else:
         _remove(key_file)
+
+
+def _apart(config_dir: Path) -> bool:
+    """Whether agentgateway and its database run on another node than papaia-replay, which
+    then has no way to them (module docstring)."""
+    from . import topology  # local: topology builds on the render
+
+    if not topology.is_distributed(config_dir):
+        return False
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError:
+        return True  # `validate` names the fault
+    return topo.node_of(topology.AGENTGATEWAY_SERVICE) != topo.node_of("lifecycle")
+
+
+def render_usage(config_dir: Path) -> None:
+    """The two files of the request log of agentgateway. Called after lib/agentgateway.py
+    made their sources, and when it removes its files."""
+    config_dir = Path(config_dir)
+    folder = config_dir / SECRET_DIR
+    sources = {
+        USAGE_KEY: config_dir / model_usage.PSEUDONYM_KEY_FILE,
+        USAGE_PASSWORD: config_dir / model_usage.REPLAY_PASSWORD_FILE,
+    }
+    if not {"lifecycle", model_usage.PROFILE} <= _profiles(config_dir):
+        for name in sources:
+            _remove(folder / name)
+        return
+    apart = _apart(config_dir)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    for name, source in sources.items():
+        if apart:
+            _put(folder / name, UNREACHABLE)
+            continue
+        try:
+            value = source.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            raise ReplayAccessError(f"{source} cannot be read") from None
+        _put(folder / name, value)
 
 
 def _check_private(path: Path) -> None:

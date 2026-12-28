@@ -482,7 +482,7 @@ requires-dist = [
     { name = "grpcio", marker = "extra == 'dev'", specifier = "==1.86.1" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.28.1" },
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.18" },
-    { name = "papaia-kit", path = "vendor/papaia-kit/0.5.0/papaia_kit-0.5.0-py3-none-any.whl" },
+    { name = "papaia-kit", path = "vendor/papaia-kit/0.6.0/papaia_kit-0.6.0-py3-none-any.whl" },
     { name = "protobuf", marker = "extra == 'dev'", specifier = "==7.37.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6.0" },
@@ -493,8 +493,8 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "papaia-kit"
-version = "0.5.0"
-source = { path = "vendor/papaia-kit/0.5.0/papaia_kit-0.5.0-py3-none-any.whl" }
+version = "0.6.0"
+source = { path = "vendor/papaia-kit/0.6.0/papaia_kit-0.6.0-py3-none-any.whl" }
 dependencies = [
     { name = "cryptography" },
     { name = "jinja2" },
@@ -504,7 +504,7 @@ dependencies = [
     { name = "referencing" },
 ]
 wheels = [
-    { filename = "papaia_kit-0.5.0-py3-none-any.whl", hash = "sha256:8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef" },
+    { filename = "papaia_kit-0.6.0-py3-none-any.whl", hash = "sha256:183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b" },
 ]
 
 [package.metadata]

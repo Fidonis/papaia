@@ -13,9 +13,11 @@
 
 catch_all = "unit"
 
-# 298 s
+# 298 s, plus about 480 s of test_agentgateway_standalone.py (CI, 28 December 2026): the
+# distributed shard passed its 30 minutes with it and the catch-all shard came within two
+# minutes of its 40.
 [shards.cluster]
-files = ["test_cluster_data.py", "test_cluster.py"]
+files = ["test_cluster_data.py", "test_cluster.py", "test_agentgateway_standalone.py"]
 
 # 296 s
 [shards.nodes]
@@ -86,6 +88,10 @@ files = [
   "test_access_report.py",
   "test_pki.py",
   "test_ctl_certs.py",
+  # Not in live-gateway, which is near its limit of 14 minutes; about 80 s.
+  "test_model_usage_docker.py",
+  # Not in live-gateway, which is near its limit.
+  "test_gateway_default_docker.py",
 ]
 
 # 264 s
@@ -136,6 +142,7 @@ files = [
   "test_restore_addon_folders.py",
   "test_cluster_inactive_profiles.py",
   "test_model_keys_distributed.py",
+  "test_agentgateway_distributed.py",
 ]
 
 # Setup, profiles and images, split off the catch-all shard when it came near the cap again.
@@ -155,6 +162,9 @@ files = [
   "test_librechat_optional.py",
   "test_catalog_older_readers.py",
   "test_agentgateway.py",
+  # Full setups like the others here. test_agentgateway_access.py is left to the catch-all
+  # shard: with it this one passed its 30 minutes.
+  "test_gateway_default.py",
 ]
 
 # The catch-all shard: every other file (about 950 s of test time in CI run 52019217810

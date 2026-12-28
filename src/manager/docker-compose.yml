@@ -50,6 +50,11 @@ services:
       # The domain of the frame cookie pk_ui after a change (setup derives it, empty:
       # the manager's own host only), so the other modules follow (Fidonis/papaia#716).
       PREFS_COOKIE_DOMAIN:  ${PAPAIA_COOKIE_DOMAIN:-}
+      # Which model gateway serves the stack, and its address (docs/model-gateway.md,
+      # "Which gateway serves the consumers"). The manager reads the root .env first; the
+      # value here tells it which gateway its container was started under.
+      PAPAIA_MODEL_GATEWAY:     ${PAPAIA_MODEL_GATEWAY:-}
+      PAPAIA_MODEL_GATEWAY_URL: ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}
       PAPAIA_CONFIG_DIR:    ${PAPAIA_CONFIG_DIR}
       PAPAIA_WORKSPACE_DIR: ${PAPAIA_WORKSPACE_DIR}
       PAPAIA_BACKUP_DIR:    ${PAPAIA_BACKUP_DIR}
@@ -151,6 +156,11 @@ services:
     networks:
       - papaia-net
     labels:
-      de.fidonis.module: papaia-manager
+      # Not `papaia-manager`: the manager finds its own container by
+      # `de.fidonis.module=papaia-manager` and needs exactly one, to start the
+      # detached runner of a restore, an upgrade or a stack action. The status views
+      # drop the `papaia-` prefix, so this value is grouped with the manager all the
+      # same.
+      de.fidonis.module: manager
       de.fidonis.role:   tls-bridge
     profiles: [manager]

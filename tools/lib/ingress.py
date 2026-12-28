@@ -68,6 +68,10 @@ CORE_PROXY_HOSTS: list[tuple[str, str, str, str, str, int, str, bool, bool]] = [
     ("keycloak", "", "AUTH_HOST", "auth", "keycloak", 8443, "https", False, False),
     ("librechat", "ai/librechat", "DOMAIN_SERVER", "chat", "librechat", 3080, "http", True, True),
     ("litellm", "", "LITELLM_PUBLIC_URL", "litellm", "litellm", 4000, "http", True, False),
+    # The port of the administration UI. While agentgateway is the model gateway it takes the
+    # public model calls (`/v1/*`) too (lib/agentgateway_access.py).
+    ("agentgateway", "", "AGENTGATEWAY_PUBLIC_URL", "agentgateway", "agentgateway", 15002,
+     "http", True, False),
     ("localai", "", "LOCALAI_PUBLIC_URL", "localai", "localai", 8080, "http", True, False),
     ("manager", "", "MANAGER_PUBLIC_URL", "manager", "papaia-manager", 8000, "http", True, False),
     ("me", "", "ME_PUBLIC_URL", "me", "me-web", 8000, "http", True, False),

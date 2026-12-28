@@ -12,14 +12,18 @@ of an erasure and checks, audits and journals every answer.
   chat accounts are found by the OIDC id (`openidId` = `sub`); everything filed under
   them goes with them, the accounts last. The answer holds the account ids and the mail
   address of the accounts (for the gateway and the reconciliation) and, for an export,
-  the documents.
+  the documents. An erasure asks `lookup` first, which answers ids and addresses alone:
+  lib/person.py writes them down before anything is deleted (lib/person_chat_ids.py).
 * `model-gateway` (LiteLLM): the management API inside the gateway's container
   (lib/model_gateway.py, two more routes: `GET /customer/info`, `POST /customer/delete`).
   Usage is kept per end user; an end user is whatever id a caller sent, here the `sub`,
   the chat account id or the mail. The export keeps the usage sum (`spend`) and nothing
   else of the answer. The erase removes the end-user records only: the per-request usage
   rows and the daily sums under the chat account id stay (MN-17), and lib/person.py names
-  them as not included.
+  them as not included. While the profile `agentgateway` is on, the same path covers the
+  request log of that gateway (lib/model_usage.py): `psql` inside `agentgateway-db` reads,
+  deletes and counts the rows that carry a pseudonym of one of the ids, all of them
+  metadata of one request. Both stores have to answer.
 * `identity` (Keycloak): papaia-lifecycle's `person` command through `docker exec`, so
   the request runs as `svc-papaia-lifecycle`, the one account that holds the rights to
   end sessions and delete persons (no further account gets them). `revoke` disables the
@@ -51,7 +55,7 @@ import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
-from . import model_gateway, status
+from . import common, model_gateway, model_usage, status
 
 CHAT = "core-chat"
 GATEWAY = "model-gateway"
@@ -59,7 +63,7 @@ IDENTITY = "identity"
 KNOWLEDGE = "knowledge-base"
 SERVICES = (IDENTITY, CHAT, GATEWAY, KNOWLEDGE)
 OPERATIONS = {
-    CHAT: ("export", "erase", "check"),
+    CHAT: ("lookup", "export", "erase", "check"),
     GATEWAY: ("export", "erase", "check"),
     IDENTITY: ("export", "revoke", "delete", "check"),
     KNOWLEDGE: ("export", "erase", "check"),
@@ -126,6 +130,7 @@ class CoreError(Exception):
 # ── answers ──────────────────────────────────────────────────────────────────
 
 _SHAPES = {
+    (CHAT, "lookup"): {"accounts", "mails"},
     (CHAT, "export"): {"accounts", "mails", "data"},
     (CHAT, "erase"): {"accounts", "mails", "counts"},
     (GATEWAY, "export"): {"data"},
@@ -209,7 +214,9 @@ def chat_script(operation: str, request: dict, user: str, password: str) -> str:
         "  const mails = [...new Set(found.map(a => a.email)"
         ".filter(m => typeof m === 'string' && m.length > 0))];\n"
         "  const by = (f) => ({[f]: {$in: refs}});\n"
-        "  if (req.operation === 'export') {\n"
+        "  if (req.operation === 'lookup') {\n"
+        "    out = {accounts: hex, mails: mails};\n"
+        "  } else if (req.operation === 'export') {\n"
         "    const data = {accounts: ldb.getCollection('users').find({_id: {$in: ids}},"
         " req.account_fields).toArray()};\n"
         "    for (const [c, f] of req.export) data[c] = ldb.getCollection(c).find(by(f))"
@@ -439,6 +446,81 @@ class DockerCore:
         return chat_answer(done.stdout or "")
 
     def _gateway(self, operation: str, request: dict) -> dict:
+        """Both gateways keep usage: LiteLLM (also when the installation names no profile,
+        as before there was a second one) and agentgateway."""
+        profiles = common.cluster_profiles(common.parse_env_file(self.config_dir / ".env"))
+        second = model_usage.PROFILE in profiles
+        doc: dict = {"data": {}} if operation == "export" else {"counts": {}}
+        key = "data" if operation == "export" else "counts"
+        # Both are asked even when one fails: what can be erased now is erased now.
+        failed: list[CoreError] = []
+        paths = []
+        if second:
+            paths.append(self._usage)
+        elif operation == "erase" and (
+            self.config_dir / model_usage.PSEUDONYM_KEY_FILE
+        ).is_file():
+            try:
+                self._usage_note(request)
+            except CoreError as exc:
+                failed.append(exc)
+        if "litellm" in profiles or not second:
+            paths.append(self._litellm)
+        for path in paths:
+            try:
+                doc[key] |= path(operation, request)[key]
+            except CoreError as exc:
+                failed.append(exc)
+        if failed:
+            raise failed[0]
+        return doc
+
+    def _usage_ids(self, request: dict) -> tuple[str, list[str]]:
+        """(the pseudonym of the person's `sub`, the pseudonyms of the request's ids)."""
+        usage_key = model_usage.read_key(self.config_dir)
+        return (model_usage.pseudonym(usage_key, request["ids"][0]),
+                model_usage.pseudonyms(usage_key, request["ids"]))
+
+    def _usage_names(self, request: dict) -> tuple[str, list[str]]:
+        """The same, with every pseudonym an earlier erasure of the person noted."""
+        subject, names = self._usage_ids(request)
+        return subject, sorted({*names, *model_usage.noted(self.config_dir, subject)})
+
+    def _usage_note(self, request: dict) -> None:
+        try:
+            model_usage.note(self.config_dir, *self._usage_names(request))
+        except (model_usage.ModelUsageError, OSError):
+            raise CoreError("backend_failed") from None
+
+    def _usage(self, operation: str, request: dict) -> dict:
+        unnoted = None
+        if operation == "erase":
+            # Noted before the deletion, so that one that fails or is interrupted is done
+            # by agentgateway-db-maintenance; the note stays for rows a restore brings back.
+            try:
+                self._usage_note(request)
+            except CoreError as exc:
+                unnoted = exc
+        try:
+            # An erasure that cannot be noted still deletes under the ids it was given.
+            names = (self._usage_ids if unnoted else self._usage_names)(request)[1]
+            sql = model_usage.person_sql(operation, names)
+            done = self.runner(
+                model_usage.psql_command(self._container(model_usage.DB_SERVICE)),
+                sql, EXEC_TIMEOUT_SECONDS,
+            )
+            if done.returncode != 0:
+                raise CoreError("backend_failed")
+            count, rows = model_usage.person_answer(operation, done.stdout or "")
+        except (model_usage.ModelUsageError, OSError):
+            raise CoreError("backend_failed") from None
+        if unnoted:
+            raise unnoted
+        if operation == "export":
+            return {"data": {"requests": rows}}
+        return {"counts": {"gateway_usage_rows": count}}
+
+    def _litellm(self, operation: str, request: dict) -> dict:
         try:
             admin = model_gateway.connect(self.config_dir, runner=self.runner)
             found: list[tuple[str, dict]] = []

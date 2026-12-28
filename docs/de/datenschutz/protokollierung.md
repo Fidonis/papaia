@@ -77,6 +77,43 @@ Fehlersuche, tragen keine Inhalte der Arbeit und keine Eingaben an das Modell (E
 werden von Docker mit Größenbegrenzung und Rotation gehalten (EXK-PLT-68-A1). Lesen kann sie nur, wer
 Zugriff auf den Host hat.
 
+## Anfrageprotokoll von agentgateway
+
+Nur mit dem Profil `agentgateway`. Das Modell-Gateway agentgateway hält je Anfrage eine
+Zeile in einer eigenen Datenbank fest: Zeit, Dauer und Ergebnis, Modul und Schlüsselkennung,
+Modell, Tokenzahlen, die interne Adresse des aufrufenden Dienstes und bei einem Fehler den
+Fehlercode des Gateways. Eingaben, Antworten, Werkzeugargumente, Fehlertexte, Adressen der
+Anfrage (URL) und die Kennung des Programms (`User-Agent`) stehen nicht darin; dafür sorgt
+auch ein Auslöser in der Datenbank selbst, und `papaia-ctl doctor model_usage` meldet, wenn
+er fehlt.
+
+Eine Person steht darin nur, wenn die Anfrage sie nennt (der Chat tut das), und nur als
+Pseudonym: ein Prüfwert (HMAC-SHA-256) der Chat-Konto-Kennung mit einem Schlüssel der
+Installation. Dasselbe Pseudonym steht im Betriebsprotokoll des Gateways (Rotation nach Größe).
+Wer den Schlüssel und Zugriff auf Host und Chat-Datenbank hat, kann es einer Person zuordnen
+([Restwege](keine-leistungskontrolle.md#restwege)).
+
+Die Zeilen werden nach `PAPAIA_MODEL_USAGE_RETENTION_DAYS` Tagen gelöscht (Vorgabe 90), solange
+das Profil eingeschaltet ist. Ist es abgeschaltet, bleibt die Datenbank stehen und nichts wird
+gelöscht. Für gelöschte Personen führt `papaia-ctl` eine Liste ihrer Pseudonyme, damit die
+Zeilen nach einer Wiederherstellung erneut gelöscht werden. Auskunft und Löschung auf Antrag
+erfassen die Zeilen der Person
+([Auskunft und Löschung](../betrieb/auskunft-und-loeschung.md)).
+
+## Gemerkte Kennungen während einer Löschung
+
+Bevor `person erase` die Chat-Konten einer Person löscht, hält der Host deren Kennungen und
+Mail-Adressen in einer Datei fest (`state/person-chat-ids/`, Ordner 0700, Datei 0600, in
+keiner Sicherung). Die Rechte halten andere Konten des Hosts fern, nicht aber jeden Dienst:
+Wer `state/` oder das ganze Konfigurationsverzeichnis einbindet und als root läuft (LiteLLM,
+model-guard) oder als das Konto, dem dieses Verzeichnis gehört (der Manager), kann die Datei
+lesen.
+Die Datei wird entfernt, sobald Chat und Modell-Gateway gelöscht
+haben und der Abgleich dort nichts mehr findet. Scheitert ein Schritt, bleibt sie liegen:
+Ohne sie fände ein neuer Antrag die Einträge des Gateways nicht
+([Auskunft und Löschung](../betrieb/auskunft-und-loeschung.md)). Zweck ist allein, die
+beantragte Löschung zu Ende zu führen.
+
 ## Messwerte
 
 Messwerte (zum Beispiel Zahl der Anfragen je Modul) tragen keine Personenkennung, keinen

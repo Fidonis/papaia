@@ -14,16 +14,78 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
-- **agentgateway as a preview next to LiteLLM** (profile `agentgateway`, off by default).
-  It serves the models inside the installation with the same module keys, behind `model-guard`
+- **agentgateway is the model gateway of a new installation** (`PAPAIA_MODEL_GATEWAY`). A
+  first `setup` chooses it and leaves LiteLLM off; an installation from before keeps LiteLLM,
+  and `upgrade` offers the switch with "no" as its default. `setup --model-gateway=litellm`
+  switches back, and LiteLLM can be switched off and its database purged. The chat, the
+  reranker and the knowledge map call agentgateway with keys of their own; an add-on that
+  still holds LiteLLM's master key reaches embedding and rerank models there, from inside the
+  installation only. The public address of the models is `agentgateway.<domain>/v1` (port 8201
+  with direct port access), with a key per caller; the keys of the core's own consumers are
+  refused there. This holds for a new distributed installation too; one from before keeps
+  LiteLLM until it is switched (`docs/model-gateway.md`, "Which gateway serves the consumers",
+  [#1009](https://github.com/Fidonis/papaia/issues/1009)).
+- **agentgateway in a distributed installation.** A first `setup` of one chooses it
+  (`--model-gateway=litellm` decides otherwise). It takes LiteLLM's node unless placed
+  itself, the other nodes keep calling `http://litellm:4000` through the link, and restore
+  points keep the database of the switched-off gateway. A distributed installation runs one
+  of the two gateways, never both: the next `start` after a switch removes the containers of
+  the other one, its database and keys stay. Run `model-gateway migrate-report` before the
+  switch (`docs/distributed.md`, "The model gateway").
+- **The model gateway answers to `model-gateway`** (add-on contract generation 32). The
+  services of the stack call `http://model-gateway:4000` (`PAPAIA_MODEL_GATEWAY_URL`), an
+  add-on may name `model-gateway` under `networks.attach` and `networks.isolated`, and
+  `litellm` keeps working. In a distributed installation the address stays
+  `http://litellm:4000` (`docs/model-gateway.md`, "The name of the gateway").
+- **agentgateway as a second model gateway** (profile `agentgateway`). It serves the models inside the installation with the same module keys, behind `model-guard`
   (platform halt, class guard and its audit rows) and, with the profile `memory`, the new
   processor `papaia-memory-gateway`. Six refusal codes come with the guard: `unknown_key`,
   `key_file_unavailable`, `route_refused`, `invalid_request`, `request_too_large` and
-  `guard_unavailable`. LiteLLM stays the model gateway of every module
-  (`docs/model-gateway.md`, "agentgateway").
+  `guard_unavailable` (`docs/model-gateway.md`, "agentgateway").
+- **A request log for agentgateway** in its own PostgreSQL (profile `agentgateway`): metadata
+  only, the person as a pseudonym, kept `PAPAIA_MODEL_USAGE_RETENTION_DAYS` days (90).
+  `person export` and `person erase` cover it, erased rows are deleted again after a
+  restore, `doctor model_usage` checks it and the manager's analytics request answers from it
+  (`docs/model-gateway.md`, "Usage and personal data").
+- **agentgateway runs without LiteLLM.** `papaia-ctl` then makes the module keys itself, and keys LiteLLM made stay valid. It also
+  serves declared inference hosts and the hosted test model, through `papaia-egress`
+  (`docs/model-gateway.md`, "Without LiteLLM").
+- **A model file and a key file of the operator** under `overlay/ai/model-gateway/`: models
+  with a fixed set of fields for both gateways, and keys of agentgateway for tools of your
+  own. A model names a key variable only where that key belongs, and removing the line of a
+  key revokes it. `papaia-ctl model-gateway migrate-report` lists what LiteLLM holds in its
+  database (`docs/model-gateway.md`, "Models and keys of your own").
+- **The administration UI of agentgateway behind the sign-in of the realm** (profile
+  `agentgateway`): read-only, for the new realm role `agentgateway-admin`, part of
+  `papaia-admin`, at `AGENTGATEWAY_PUBLIC_URL` (`agentgateway.<domain>`, or port 8201 with
+  direct port access). The gateway signs in to its database with a role of its own instead of
+  the superuser (`docs/model-gateway.md`, "Administration UI").
 
 ### Upgrade notes
 
+- **Distributed installations: copy the gateway's waiting audit rows first.** Where LiteLLM
+  runs on another node than the controller, rows that earlier installs of the bundle replaced
+  are readable only in its running container, and the upgrade removes it. Copy them before the
+  next `start` on the earlier release and before the upgrade
+  (`docs/audit.md`, "Rows of other nodes").
+- **This installation keeps LiteLLM unless the switch is chosen.** A script that runs a first
+  `setup`, on one host or distributed, and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read what
+  agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's database
+  moves, there are no budgets and no image generation, and Ollama's own API is not served. An
+  upgrade whose switch cannot be made keeps LiteLLM and says why. A tool or workflow that
+  calls `litellm.<domain>` with the master key moves to `agentgateway.<domain>/v1` with a key
+  of `keys.yaml` before LiteLLM is switched off. With a reverse proxy of your own, remove its
+  forwards to port 4000 of the gateway before the switch and confirm it with
+  `--gateway-forwards-removed` or the upgrade's own question: calls through such a forward
+  can be taken as calls from inside. agentgateway takes six blocks of `PAPAIA_SUBNET_POOL`
+  more than LiteLLM, so a new installation does not fit a pool of 16 blocks.
+- **LiteLLM's Admin UI takes administrators only.** A person without the role
+  `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
+  personal keys. Keys made before keep working; a script that made keys with a person's own
+  key needs an administrator's.
+- **A copy of the chat endpoint `Private-LLM` in an overlay** that repeats the former shipped
+  entry, with `http://litellm:4000`, now shows a second endpoint of that name: remove it from
+  the overlay of `ai/librechat/librechat.yaml`, or change its address.
 - **The knowledge map records no question texts by default.** `KM_LEARNING_MODE` now defaults
   to `off` instead of `aggregate`, because masking does not catch names. Where the variable is
   set neither in `ai/knowledge-map/.env` nor in the root `.env`, the update changes the mode.
@@ -81,6 +143,19 @@ based on merged pull requests; this file mirrors the published releases.
   from the installation defaults. A person can still switch the web search on in a chat, and
   a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
   ([#862](https://github.com/Fidonis/papaia/issues/862)).
+- **The chat names its route class to the search server of an add-on too.** With the add-on
+  `qdrant` or `qdrant-connect`, the chat's entry `mcp-qdrant` now carries
+  `X-Papaia-Route-Class` with the lowest route class of the chat's models, as the entry
+  `Qdrant` of the profile `rag` does; until now the chat named none for it. From
+  qdrant-mcp-rbac 0.7.0 on the server reads it: where a model route is `public`, the chat then
+  finds only `public` collections; where every route is above `internal`, it also finds the
+  collections above `internal` up to that class. The default of
+  [#862](https://github.com/Fidonis/papaia/issues/862) covers this entry as well: while that
+  class is above `public`, a model spec that names `mcp-qdrant` starts without web search
+  and scraper unless it sets them itself. To keep another value, set the header under
+  `mcpServers.mcp-qdrant` in the overlay of `ai/librechat/librechat.yaml`; the render and
+  `doctor rag` report a value above the computed one ([docs/rag.md](docs/rag.md#route-class-of-the-chat),
+  [#860](https://github.com/Fidonis/papaia/issues/860)).
 - **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
   so that Studio or the search server of `rag` sees the person's groups: the exchange scopes
   carry them now (below). The sync leaves such a mapper, Keycloak joins both in one claim, and
@@ -346,6 +421,18 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Changed
 
+- **Core start gate on distributed installations.** Where `papaia-replay` cannot reach or sign
+  in to a backend the installation has (chat database or model gateway), its job answers as
+  failed and the start gate stays closed (`replay_failed`). This is the case on another node
+  than the controller, and on the controller for a backend that runs elsewhere. A backend the
+  installation does not have is reported with nothing deleted. `start` now sets up the chat
+  role of `papaia-replay` there too, where both run on the controller. Where a job cannot run in
+  the installation at all, two administrators can open the gate without it after checking by hand
+  (`papaia-ctl startgate open --unreplayed`); `doctor startgate` warns until the checks are
+  acknowledged. Where this applies, `restore` says so before its confirmation. With the profile `lifecycle`, see `docs/replay.md`, "Distributed
+  installations", before a restore. Single-host installations are not affected.
+- **The render registers the model gateway's callbacks itself**, the same ones in the same
+  order on every installation (`docs/model-gateway.md`, "No stored contents").
 - `papaia-chat` lists `json_schema` and `json_object` in the platform catalog while
   `papaia-structured` leads to the same deployments, so a module needs one alias for both.
 - The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
@@ -354,9 +441,27 @@ based on merged pull requests; this file mirrors the published releases.
   with Tika 4. Until now a parser took up to 18 % of the host's memory instead; a RAG catalog with
   very large files may need a higher value, with `QI_TIKA_MEM_LIMIT` raised along with it, as the
   heaps of the five JVMs together can exceed the container limit.
+- The core vendors papaia-kit 0.6.0, and the image of the web search is built with it. The
+  naming register of this release lists the names the core carried itself until now
+  (`mcp-websearch`, `papaia-memory`, `memory-editor`, `rag-user`, `svc-flow-knowledge`), so
+  the realm sync takes them from the register.
 
 ### Fixed
 
+- **The model gateway's waiting audit rows stay on their node.** In a distributed installation
+  whose gateway runs on another node than the controller, each install of that node's bundle
+  (every `start`) replaced the rows of refused requests that waited there with empty files.
+  Releases 1.10.0 to 1.15.0 are affected. The rows stay on the node now; they are still not
+  delivered to `papaia-audit` from there.
+- **`person erase` keeps the chat account ids until the model gateway has erased under
+  them.** When the gateway did not answer, the chat accounts were already gone, and a later
+  request reported done while the gateway kept its records under their ids. The ids are now
+  written to `state/person-chat-ids/` before the chat deletes, and removed once chat and
+  gateway have erased. Records left behind by a request affected before this change are not
+  found by a new request. A root run also hands `state/` to the owner of the configuration
+  directory, `doctor model_usage` names a damaged ledger of erasures, and the gap of chat ids
+  in the request log of agentgateway is named only where the chat ran beside the log
+  (`docs/person-requests.md`).
 - **The quick start says how to check a download and names the address pools before the first
   `setup`.** The release tags are not signed; the README now shows how to check the signature
   of the bill of materials and the files against the commit it names, with `openssl` and
@@ -403,11 +508,12 @@ based on merged pull requests; this file mirrors the published releases.
   deleted account and removed group and every change since the day before the point was taken
   is applied again, and everyone is signed out. Accounts whose password or directly assigned
   role changed in that time are deactivated; `restore` says so before the confirmation.
-  Nothing of chat or model gateway is replayed there; a restore of the gateway data without
-  Keycloak's database now deletes the revoked model keys again. The node's checkout has to be
-  of this release. A distributed restore still opens unencrypted restore points only, while a
-  distributed `backup` encrypts what it writes: this takes effect for points without
-  encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
+  The gate also resets the chat sessions and applies the erasures and key revocations of the
+  chat and model gateway journals again, where `papaia-replay` can run these jobs. A restore of
+  the gateway data without Keycloak's database now deletes the revoked model keys again. The
+  node's checkout has to be of this release. A distributed restore still opens unencrypted
+  restore points only, while a distributed `backup` encrypts what it writes: this takes effect
+  for points without encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
 - **Audit rows of a source that started over are no longer lost.** `papaia-audit`
   acknowledged every `source_seq` it already held without comparing the event. A repeat is
   now the same event only; another event under a taken number is refused with
@@ -451,6 +557,11 @@ based on merged pull requests; this file mirrors the published releases.
   `addon start`, `addon upgrade`, `addon rollback` and a restore that starts add-ons now
   create a missing folder, empty, before the containers; the sync puts the key in
   ([#995](https://github.com/Fidonis/papaia/issues/995)).
+- **`doctor model_gateway_content` checks agentgateway too.** With LiteLLM off it said the
+  model gateway was not part of the installation; it now holds the rendered configuration of
+  agentgateway to what `render` writes about logs and the request log.
+- `doctor`, `upgrade` and `rollback` no longer warn that `PAPAIA_DEFAULT_MODEL` names no model
+  when only the overlay of `ai/litellm/config.yaml` defines that model.
 
 ## [1.15.0] - 2026-12-24
 
