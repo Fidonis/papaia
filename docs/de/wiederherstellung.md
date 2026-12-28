@@ -165,7 +165,11 @@ höchstens 60 Minuten.
   Zeiten. Konten, deren Kennwort oder direkt zugewiesene Rolle sich seitdem geändert hat, sind danach
   deaktiviert, auch Administratoren; `restore` sagt das vor der Bestätigung
   ([Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben), dort auf dem
-  Knoten des Anmeldedienstes). Chat und Modell-Gateway werden dort nicht erneut bereinigt.
+  Knoten des Anmeldedienstes). Wie nach einem zurückgerollten Server-Abbild setzt die Schranke
+  außerdem die Chat-Sitzungen zurück und wendet die Löschungen und Schlüsselwiderrufe aus den
+  Journalen von Chat und Modell-Gateway erneut an. Wo `papaia-replay` das nicht kann, bleibt der
+  Zugang geschlossen, auch wenn seit dem Sicherungspunkt nichts gelöscht wurde
+  ([Nachspielen, das hier nicht laufen kann](#nachspielen-das-hier-nicht-laufen-kann)).
 - **Chat- oder Gateway-Daten nicht ohne die Datenbank des Anmeldedienstes.** Die Löschungen in
   Chat und Modell-Gateway werden nur zusammen mit dieser Datenbank erneut angewendet, denn ihre
   Konten benennen die Personen. Steht im Löschjournal eine Löschung nach dem
@@ -349,15 +353,17 @@ Zwei Personen mit `papaia-admin` können ihn dann ohne diese Aufträge öffnen. 
 werden damit **nicht** ausgeführt; das Nötige erledigen Sie vorher von Hand. Auf einem
 Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht.
 
-**Welche Administratoren.** Solange das Nachspielen fehlschlägt, wendet jede Prüfung das
-Löschjournal der Konten erneut an und meldet alle Konten ab. Ein Konto, das seit dem
-zurückgespielten Stand deaktiviert wurde, neue Zugangsdaten erhalten oder eine Rolle oder
-Gruppe verloren hat, wird deshalb bei jeder Prüfung wieder geändert, auch das eines
-Administrators. Wählen Sie zwei Personen, auf die nichts davon zutrifft. `doctor startgate`
+**Welche Administratoren.** Solange das Nachspielen fehlschlägt, kann jede Prüfung das
+Löschjournal der Konten erneut anwenden und alle Konten abmelden: immer nach einem
+zurückgerollten Server-Abbild, nach einer Wiederherstellung, solange die Journale Einträge
+enthalten, die die Schranke erneut zählen muss. Ein Konto, das seit dem zurückgespielten Stand
+deaktiviert wurde, neue Zugangsdaten erhalten oder eine Rolle oder Gruppe verloren hat, wird
+dann jedes Mal wieder geändert, auch das eines Administrators. Wählen Sie zwei Personen, auf die nichts davon zutrifft. `doctor startgate`
 nennt nur die Konten, die wegen geänderter Zugangsdaten oder wegen einer nicht benannten
 Rolle deaktiviert sind, nicht die schlicht deaktivierten und nicht die mit entzogener Gruppe.
 Die Anmeldung über den Verwaltungsweg zählt auch nach der Abmeldung. Ein Konto vor dem Öffnen
-wieder zu aktivieren hält nicht: Die nächste Prüfung deaktiviert es erneut. Aktivieren Sie die
+wieder zu aktivieren hält unter Umständen nicht: Die nächste Prüfung kann es erneut
+deaktivieren. Aktivieren Sie die
 Konten erst, wenn der Zugang offen ist, bei geänderten Zugangsdaten mit neuem Kennwort (Befehle:
 [Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)). Trifft es alle
 Administratoren, geben Sie über das Konto `admin` des Realm `master` einem Konto ohne solchen

@@ -570,8 +570,8 @@ def test_a_restore_of_keycloaks_database_sets_the_start_gate_back_on_its_node(ga
     assert {node for node, cmd in gated["log"] if cmd[0] == "startgate-state"} == {gated["gate"]}
 
     state = _rewound(gated)
-    # The position stays: nothing of chat or gateway is replayed, which has no route here.
-    assert state["applied"] == {"identity": 3, "core-chat": 2} and state["chat_built"] is True
+    # The position in `identity` stays; chat and gateway are replayed from their beginning.
+    assert state["applied"] == {"identity": 3} and state["chat_built"] is False
     # Of the entries before the point only the deleted account, which locks nobody out.
     assert [e["seq"] for e in state["pending"]] == [2, 3]
     assert state["pending_core"] is True and state["generation"] == 4
@@ -593,9 +593,11 @@ def test_a_restore_of_keycloaks_database_sets_the_start_gate_back_on_its_node(ga
                    if line.startswith("compose-up"))
 
 
-def test_a_restore_without_keycloaks_database_leaves_the_start_gate_alone(gated):
-    assert _restore(gated, only="volume:papaia_qdrant-storage") == (gated["id"], "ok")
+@pytest.mark.parametrize("volume", ["qdrant-storage", "librechat-mongodb"])
+def test_a_restore_without_keycloaks_database_leaves_the_start_gate_alone(gated, volume):
+    assert _restore(gated, only=f"volume:papaia_{volume}") == (gated["id"], "ok")
     assert not any(line.startswith("startgate-state") for line in _lines(gated))
+    assert not _marker(gated).exists()
 
 
 def test_a_node_that_cannot_set_the_start_gate_back_is_refused_before_anything_changes(gated):

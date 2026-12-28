@@ -43,9 +43,10 @@ Everything else in the state and in the volume stays. The plan is a file in the 
 directory until it is written, so a restore that stopped on the way makes it up at the next
 `start`.
 
-A distributed restore has no such record to go by and no route to chat or model gateway
-(`since_plan`, `apply_since`): the position stays, and of `identity` the deleted accounts and
-removed groups and every change since the backup of the point are left to apply.
+A distributed restore has no such record to go by (`since_plan`, `apply_since`): the
+position in `identity` stays, and of it the deleted accounts and removed groups and every
+change since the backup of the point are left to apply. Chat and model gateway are replayed
+from their beginning, as over a state in use on one host.
 """
 
 from __future__ import annotations
@@ -404,16 +405,21 @@ def _gate_state(repo_root: Path, state: bytes):
     return lifecycle, doc
 
 
-def _taken_back(config_dir: Path, lifecycle, doc: dict, due: list[dict], **changes) -> Rewind:
-    """`doc` with the entries `due` left to apply beside what it still had, and `changes`."""
+def _taken_back(config_dir: Path, lifecycle, doc: dict, due: list[dict],
+                applied: dict[str, int]) -> Rewind:
+    """`doc` with the entries `due` left to apply beside what it still had, the positions
+    `applied`, and chat and model gateway back at the beginning of their journals: the gate
+    resets the chat sessions and applies their entries again."""
     source = lifecycle.IDENTITY_SOURCE
+    applied = {k: v for k, v in applied.items() if k not in lifecycle.CORE_SOURCES[1:]}
     try:
         pending = {e["id"]: e for e in [*due, *doc["pending"]]}
         doc.update(
             pending=sorted(pending.values(), key=lambda e: e["seq"]),
             pending_core=True,
             status="checking",
-            **changes,
+            applied=applied,
+            chat_built=False,
         )
         data = lifecycle.canonical(lifecycle._check_gate_state(doc))
     except (lifecycle.LifecycleError, KeyError, TypeError, ValueError) as exc:
@@ -440,10 +446,7 @@ def apply_rewind(config_dir: Path, repo_root: Path, plan: dict, state: bytes) ->
         plan = _plan(plan["restore_point"], 0, [])
     applied = dict(doc["applied"])
     applied[source] = min(applied.get(source, 0), plan["seq"])
-    for name in lifecycle.CORE_SOURCES[1:]:
-        applied.pop(name, None)
-    return _taken_back(config_dir, lifecycle, doc, plan["entries"],
-                       applied=applied, chat_built=False)
+    return _taken_back(config_dir, lifecycle, doc, plan["entries"], applied)
 
 
 def apply_since(config_dir: Path, repo_root: Path, plan: dict, state: bytes,
@@ -451,8 +454,8 @@ def apply_since(config_dir: Path, repo_root: Path, plan: dict, state: bytes,
     """The state of the gate of a distributed installation with what `plan` leaves due: of
     the journal `identity` (`journal`, as it lies on the node of Keycloak) every deleted
     account and removed group, and every other entry from the time of the plan on. The
-    position in the journals stays, so nothing of chat or model gateway is replayed: a
-    distributed installation has no route for it."""
+    position in that journal stays. Chat and model gateway are taken back as by
+    `apply_rewind`; where papaia-replay cannot run their jobs, the gate stays closed."""
     lifecycle, doc = _gate_state(repo_root, state)
     source = lifecycle.IDENTITY_SOURCE
     try:
@@ -469,7 +472,7 @@ def apply_since(config_dir: Path, repo_root: Path, plan: dict, state: bytes,
     since = host_restore._timestamp(plan.get("since"))
     due = [entry for entry, at in lines
            if since is None or at >= since or _deactivates_nobody(lifecycle, entry)]
-    return _taken_back(config_dir, lifecycle, doc, due)
+    return _taken_back(config_dir, lifecycle, doc, due, doc["applied"])
 
 
 def record_rewind(config_dir: Path, plan: dict, rewind: Rewind, correlation_id: str) -> None:

@@ -33,6 +33,7 @@ from tests.test_startgate import (
     _running,
     lc,
 )
+from tests.test_startgate_unreplayed import _apply, _open_request
 
 THIRD = "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 VOLUME = "papaia_papaia-lifecycle-key"
@@ -137,15 +138,20 @@ def _start_with(stack, tmp_path: Path, keycloak, archive: bytes | None, journal:
     stack.service.start()
 
 
-def test_a_distributed_set_back_applies_what_changed_since_the_point_and_opens(stack, tmp_path):
-    """The distributed set-back (`since_plan`, `apply_since`) on the real gate: of what the
-    point already holds only the deleted account and the removed group are applied again,
-    every later change is, and nothing of chat or gateway runs, so a replay service that
-    fails every job does not keep the platform closed."""
+def _distributed_set_back(stack, tmp_path: Path, replay):
+    """A distributed restore (`since_plan`, `apply_since`) on the real gate, to a point
+    before a gateway key was revoked; the gate has compared and replayed. Returns
+    (the gate, Keycloak at the point)."""
     point, config = _history(stack, tmp_path)
     # Between the point and the password change after it (see _history).
     taken = datetime.fromtimestamp(
         stack.clock.now - lc.GATE_CHECK_SECONDS - 1800, timezone.utc)
+    lc.ErasureJournal(
+        "model-gateway", key=stack.erasure_key, target_dir=stack.target,
+        local_dir=stack.target.parent / "gateway-local", clock=stack.clock,
+    ).record("key_revoke", object_ref="key:k-7f3a", sub=OTHER, reason="rotated")
+    stack.clock.now += lc.GATE_CHECK_SECONDS
+    stack.service.step()
     plan = startgate_seed.since_plan(
         POINT, {"started_at": (taken + startgate_seed.REPLAY_MARGIN).isoformat()})
     rewind = startgate_seed.apply_since(
@@ -161,16 +167,40 @@ def test_a_distributed_set_back_applies_what_changed_since_the_point_and_opens(s
         member = tar.extractfile(lc.GATE_STATE_FILE + startgate_seed.REWIND_SUFFIX)
         (copy / "key" / lc.GATE_STATE_FILE).write_bytes(member.read())
     _roll_back(stack, copy, point)
-    replay = FakeReplay()
-    replay.fail = True
     gate = _gate(stack, replay=replay)
     stack.gate.modules = None
     stack.service.start()
+    return gate, point
+
+
+def test_a_distributed_set_back_applies_what_changed_since_the_point_and_opens(stack, tmp_path):
+    """Of what the point already holds, `identity` applies only the deleted account and the
+    removed group again, and every later change. Chat and gateway are replayed from the
+    beginning of their journals, as after a rollback."""
+    replay = FakeReplay()
+    gate, point = _distributed_set_back(stack, tmp_path, replay)
 
     assert gate.status()["status"] == "open" and _open_for(stack, "core")
     enabled = _enabled(point)
     assert THIRD not in enabled
     assert enabled[PERSON] and not enabled[OTHER]
+    assert [(j["kind"], j["sub"], j["key_id"]) for j in replay.jobs] == [
+        ("erase_subject", PERSON, None),
+        ("key_revoke", None, "k-7f3a"),
+        ("chat_sessions_reset", None, None),
+    ]
+
+
+def test_a_distributed_set_back_whose_jobs_cannot_run_stays_closed_until_two_persons_open_it(
+    stack, tmp_path
+):
+    replay = FakeReplay()
+    replay.fail = True
+    gate, _point_keycloak = _distributed_set_back(stack, tmp_path, replay)
+    assert gate.status()["status"] == "replay_failed" and not _open_for(stack, "core")
+
+    assert _apply(stack, _open_request(stack)) == "applied"
+    assert gate.status()["status"] == "open" and _open_for(stack, "core")
 
 
 def _enabled(keycloak) -> dict[str, bool]:

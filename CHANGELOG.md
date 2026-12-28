@@ -475,8 +475,9 @@ based on merged pull requests; this file mirrors the published releases.
   deleted account and removed group and every change since the day before the point was taken
   is applied again, and everyone is signed out. Accounts whose password or directly assigned
   role changed in that time are deactivated; `restore` says so before the confirmation.
-  Nothing of chat or model gateway is replayed there; a restore of the gateway data without
-  Keycloak's database now deletes the revoked model keys again. The node's checkout has to be
+  The gate also resets the chat sessions and applies the erasures and key revocations of the
+  chat and model gateway journals again, where `papaia-replay` can run these jobs. A restore of
+  the gateway data without Keycloak's database now deletes the revoked model keys again. The node's checkout has to be
   of this release. A distributed restore still opens unencrypted restore points only, while a
   distributed `backup` encrypts what it writes: this takes effect for points without
   encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).

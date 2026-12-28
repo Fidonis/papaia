@@ -141,8 +141,12 @@ the controller: on another node the files it mounts hold a fixed text that is no
 Where one of the two is lacking, a job for a backend the installation has answers as failed,
 and a backend the installation does not have is reported with nothing deleted.
 
-After a restored snapshot, and after a restore that leaves entries to apply again, the start
-gate then stays closed for every address (`CORE-STARTGATE-REPLAY-FAILED`). This version has
+The start gate runs the jobs after a restored snapshot and after a `restore` that replaces
+Keycloak's database: the reset of the chat sessions, and the erasures and gateway key
+revocations its journals hold. Where one cannot run, it stays closed for every address
+(`CORE-STARTGATE-REPLAY-FAILED`). Where the chat or the model gateway is out of reach, this
+follows every such restore that has a job for it, also when nothing was erased since the
+restore point. This version has
 neither a route between the nodes nor a way to hand a node the logins. After checking by
 hand, two administrators can open the gate without the jobs that cannot run
 ([lifecycle](lifecycle.md#jobs-that-cannot-run-in-this-installation)); the deletions are then
