@@ -43,10 +43,11 @@ litellm_settings:
   # every request of every key while the platform halt is active (docs/halt.md).
   # papaia_class_guard refuses a module request whose data class is above the
   # class of its route, before any backend call (docs/model-gateway.md).
-  # The render registers a fifth hook, papaia_person_memory, before these two: it
-  # removes the person's token from the request and adds what papaia-memory keeps
-  # for the person (docs/adr/0052). It is not listed here because `upgrade` checks
-  # this file with the allowlist of the installed release, and 1.15.0 refuses it.
+  # The render registers the callbacks itself: these and, before the two hooks that
+  # refuse, papaia_person_memory, which removes the person's token from the request
+  # and adds what papaia-memory keeps for the person (docs/adr/0052). It is not
+  # listed here because `upgrade` checks this file with the allowlist of the
+  # installed release, and 1.15.0 refuses it.
   callbacks:
     - "prometheus"
     - "papaia_hooks.papaia_listing_filter"

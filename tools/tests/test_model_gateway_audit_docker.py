@@ -164,7 +164,7 @@ def _write_gateway_files(st: Stack) -> None:
         f"PAPAIA_BACKUP_DIR={st.backup}\nCOMPOSE_PROFILES=audit,litellm\n", encoding="utf-8"
     )
     shipped = yaml.safe_load((REPO / "src/ai/litellm/config.yaml").read_text("utf-8"))
-    model_gateway.register_memory_hook(shipped["litellm_settings"])  # as the render does
+    model_gateway.register_callbacks(shipped["litellm_settings"])  # as the render does
     shipped["model_list"] = [{
         "model_name": "papaia-chat",
         "litellm_params": {"model": "hosted_vllm/stand-in", "api_base": "http://127.0.0.1:9/v1",
