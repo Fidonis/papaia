@@ -63,6 +63,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **After an upgrade in the management panel, the first `papaia-ctl` command on the host
+  builds its runtime environment again.** It needs the package index, or `PIP_INDEX_URL` or
+  `PIP_FIND_LINKS`, and write access to `tools/`: run `papaia-ctl doctor ctl_runtime` once
+  after the upgrade, before a scheduled `backup` on the host needs it. **An installation that
+  stays on 1.15.0**, because the upgrade in the panel failed or was rolled back, has to run
+  `papaia-ctl setup -y` on the host first: until then `restore`, `status`, `doctor` and
+  `backup` are refused there.
 - **Distributed installations: copy the gateway's waiting audit rows first.** Where LiteLLM
   runs on another node than the controller, rows that earlier installs of the bundle replaced
   are readable only in its running container, and the upgrade removes it. Copy them before the
@@ -544,6 +551,16 @@ based on merged pull requests; this file mirrors the published releases.
 - **`doctor model_gateway_content` checks agentgateway too.** With LiteLLM off it said the
   model gateway was not part of the installation; it now holds the rendered configuration of
   agentgateway to what `render` writes about logs and the request log.
+- **`papaia-ctl` works on the host after an upgrade in the management panel.** The panel's
+  container built the runtime environment on its own Python in the place of the host's, and
+  every command on the host but `setup`, `upgrade` and `rollback` stopped with "The runtime
+  environment of papaia-ctl is refused", `restore`, `status`, `doctor` and `backup` included.
+  In a container the three commands now build in `tools/.runtime-container/` and leave
+  `tools/.runtime` alone. Where a container left the host without a usable environment, also
+  by an upgrade that 1.15.0 began, the next command on the host builds it again; an unsafe or
+  changed environment is refused as before. Two builds at the same time wait for each other
+  (README, "Prerequisites"). The way back that a failed upgrade prints names the step that
+  builds the environment of the earlier release, which refused its `restore` without it.
 - `doctor`, `upgrade` and `rollback` no longer warn that `PAPAIA_DEFAULT_MODEL` names no model
   when only the overlay of `ai/litellm/config.yaml` defines that model.
 

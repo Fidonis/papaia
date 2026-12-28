@@ -207,6 +207,9 @@ def test_a_checkout_without_git_leaves_out_what_setup_wrote(tmp_path: Path):
     (repo / "src" / "ai" / ".env").write_text("SECRET=2")
     (repo / "tools" / "__pycache__").mkdir(parents=True)
     (repo / "tools" / "__pycache__" / "x.pyc").write_text("x")
+    for folder in (".runtime", ".runtime-container"):
+        (repo / "tools" / folder / "bin").mkdir(parents=True)
+        (repo / "tools" / folder / "bin" / "activate").write_text("x")
     with tarfile.open(fileobj=io.BytesIO(nodes.checkout_archive(repo))) as tar:
         assert tar.getnames() == ["src/docker-compose.yml"]
 

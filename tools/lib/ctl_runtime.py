@@ -6,11 +6,20 @@ every wheel pinned by hash. `setup` and `upgrade` build it with the base interpr
 it; every other command only checks it and runs `tools/.runtime/current/bin/python` by
 absolute path, so neither PATH nor sudo's `secure_path` decides which Python runs.
 
+A container that runs papaia-ctl against the host's checkout (the management panel) has
+another interpreter than the host. What it builds lies in `tools/.runtime-container/`, laid
+out the same way, and `tools/.runtime` stays the host's. Where a container moved the
+checkout to another `runtime.lock`, or an earlier release built its environment over the
+host's, the next command on the host builds the host's environment again
+(`rebuild_reason`).
+
 This file is also run as a script by the base interpreter (`python3 -I ctl_runtime.py
 build ...`), before anything outside the standard library is installed: it imports nothing
 else and refuses a Python below the floor with a plain message instead of a traceback.
 
-    build --tools=DIR [--runtime=DIR] [--no-switch]   build (or reuse) and switch `current`
+    build --tools=DIR [--runtime=DIR] [--no-switch] [--copy-from=DIR]
+                                                      build (or reuse) and switch `current`
+    rebuild-reason --tools=DIR                        why the host may build again, or exit 1
     check --tools=DIR                                 run by the environment's interpreter
     check-image --tools=DIR                           run by the interpreter of a container
     prune --runtime=DIR [--keep=SHA256 ...]           remove environments nobody needs
@@ -19,6 +28,7 @@ else and refuses a Python below the floor with a plain message instead of a trac
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -28,12 +38,14 @@ import stat
 import subprocess
 import sys
 import sysconfig
+import time
 
 MIN_PYTHON = (3, 12)
 FORMAT = "papaia.ctl-runtime/1"
 LOCK_NAME = "runtime.lock"
 KIT_LOCK_NAME = "kit.lock"
 RUNTIME_NAME = ".runtime"
+CONTAINER_RUNTIME_NAME = ".runtime-container"
 CURRENT = "current"
 MARKER = "papaia-ctl-runtime.json"
 # The base the environment runs on, one absolute path per line: the interpreter bin/python
@@ -64,6 +76,8 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!-]+$")
 _KIT_PATH = re.compile(r"^(?:\./)?(vendor/papaia-kit/[0-9A-Za-z.+-]+/papaia_kit-[^/\s]+\.whl)$")
 _CREDENTIALS = re.compile(r"://[^/@\s]+@")
 _SETUP_FIX = "run 'papaia-ctl setup'"
+# How long a build waits for another one in the same directory.
+LOCK_WAIT_SECONDS = 900.0
 
 
 def _version(parts: tuple) -> str:
@@ -274,6 +288,78 @@ def built_elsewhere(env: str) -> bool:
     return any(not os.path.exists(path) for path in base_paths(env))
 
 
+def _absent(path: str) -> bool:
+    """Whether `path` does not exist. A path this account may not look at is not absent."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _built_in_container(tools: str, digest: str, owners: set[int]) -> bool:
+    """Whether a container built the environment of the lock `digest` for this checkout
+    (tools/.runtime-container/<digest>). Read as a trace only; the host never runs it."""
+    runtime = os.path.join(tools, CONTAINER_RUNTIME_NAME)
+    env = os.path.join(runtime, digest)
+    if not os.path.isdir(env) or os.path.islink(env):
+        return False
+    if unsafe(runtime, owners, recursive=False) or unsafe(env, owners, recursive=False):
+        return False
+    marker = read_marker(env)
+    return marker.get("format") == FORMAT and marker.get("lock_sha256") == digest
+
+
+def rebuild_reason(tools: str) -> str | None:
+    """Run on the host by its base interpreter when `tools/.runtime/current` cannot be used:
+    why any command may build the environment again as `setup` does, or None when only
+    `setup` may. There are two reasons, and both are the work of a container:
+
+    - the environment is intact, but a path of the base it was built on does not exist here
+      (up to 1.15.0 an upgrade in the management panel put the container's environment in
+      the place of the host's);
+    - `current` is missing, or intact and built for another runtime.lock, and a container
+      built the environment of this lock beside it: the checkout was moved there.
+
+    An environment of another owner, writable by the group or by everyone, with a marker
+    that does not name its own directory, or without its base record is neither. Nothing of
+    the environment runs here, and the build does not read it. The modes of the base paths
+    that do exist are not judged: they belong to this machine, not to that base."""
+    owners = allowed_owners(tools)
+    digest = lock_digest(tools)
+    moved = ("a container moved this checkout to another runtime.lock"
+             if _built_in_container(tools, digest, owners) else None)
+    runtime = os.path.join(tools, RUNTIME_NAME)
+    link = os.path.join(runtime, CURRENT)
+    if not os.path.lexists(runtime):
+        return moved
+    if unsafe(runtime, owners, recursive=False):
+        return None
+    if not os.path.lexists(link):
+        return moved
+    if not os.path.islink(link) or unsafe(link, owners):
+        return None
+    target = os.readlink(link)
+    if not _DIGEST.match(target):
+        return None
+    env = os.path.join(runtime, target)
+    if not os.path.lexists(env):
+        return moved
+    if os.path.islink(env) or not os.path.isdir(env) or unsafe(env, owners):
+        return None
+    marker = read_marker(env)
+    if marker.get("format") != FORMAT or marker.get("lock_sha256") != target:
+        return None
+    for path in base_paths(env):
+        if _absent(path):
+            return f"it was built on {path}, which is not on this machine"
+    if target != digest and not unsafe_base(env, owners):
+        return moved
+    return None
+
+
 def _unsafe_base_paths(paths: list[str], owners: set[int]) -> str | None:
     for path in paths:
         try:
@@ -410,13 +496,47 @@ def _pip_failure(output: str) -> str:
     return _CREDENTIALS.sub("://***@", reason)
 
 
-def _sweep(runtime: str) -> None:
-    """Left-overs of an interrupted build whose process is gone."""
+@contextlib.contextmanager
+def _locked(runtime: str, log):
+    """Hold the lock of the runtime directory `runtime`: one build at a time, also between
+    containers, whose process ids mean nothing to each other. The lock is on the directory
+    itself and ends with the process. Yields False on a file system without locks."""
+    import fcntl
+
+    handle = os.open(runtime, os.O_RDONLY)
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        waiting = False
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except BlockingIOError:
+                if not waiting:
+                    log(f"Waiting for another build in {runtime}...")
+                    waiting = True
+                if time.monotonic() >= deadline:
+                    raise RuntimeEnvError(
+                        f"another papaia-ctl has been building in {runtime} for "
+                        f"{int(LOCK_WAIT_SECONDS // 60)} minutes") from None
+                time.sleep(0.2)
+            except OSError:
+                held = False
+                break
+        yield held
+    finally:
+        os.close(handle)
+
+
+def _sweep(runtime: str, *, locked: bool) -> None:
+    """Left-overs of an interrupted build. With the lock held no build is running; without
+    one, those whose process is gone."""
     for name in os.listdir(runtime):
         if not name.startswith((".build-", ".current-", ".stale-")):
             continue
         pid = name.rsplit("-", 1)[-1]
-        if pid.isdigit() and _alive(int(pid)):
+        if not locked and pid.isdigit() and _alive(int(pid)):
             continue
         path = os.path.join(runtime, name)
         if os.path.islink(path) or not os.path.isdir(path):
@@ -447,11 +567,40 @@ def switch(runtime: str, digest: str) -> None:
     os.replace(temporary, link)
 
 
+def _usable(env: str, digest: str, owners: set[int]) -> bool:
+    return (os.path.isdir(env) and not unsafe(env, owners) and not unsafe_base(env, owners)
+            and env_problem(env, digest) is None)
+
+
+def _copy(source: str, digest: str, building: str, owners: set[int], log) -> bool:
+    """Copy the environment `digest` of the runtime directory `source` to `building` when it
+    can be used here, else False. An upgrade that an earlier release began in a container
+    built the target's environment in the host's directory; its second phase runs with the
+    stack stopped and must not depend on the package index again."""
+    env = os.path.join(source, digest)
+    if not os.path.isdir(env) or unsafe(source, owners, recursive=False):
+        return False
+    try:
+        with _locked(source, log):
+            if not _usable(env, digest, owners):
+                return False
+            shutil.copytree(env, building, symlinks=True)
+    except (OSError, shutil.Error):
+        shutil.rmtree(building, ignore_errors=True)
+        return False
+    if _usable(building, digest, owners):
+        return True
+    shutil.rmtree(building, ignore_errors=True)
+    return False
+
+
 def build(tools: str, runtime: str, *, switch_current: bool = True,
-          log=print) -> str:
+          copy_from: str | None = None, log=print) -> str:
     """Build (or reuse) the environment of `tools/runtime.lock` under `runtime` and return
     its directory. Every hash is checked before pip runs; the environment is built beside
-    the others and renamed into place, and `current` changes only after it imports."""
+    the others and renamed into place, and `current` changes only after it imports. With
+    `copy_from`, one that directory holds for the same lock and that passes every check here
+    is copied instead."""
     if sys.version_info[:2] < MIN_PYTHON:
         raise RuntimeEnvError(
             f"papaia-ctl requires Python {_version(MIN_PYTHON)} or newer with the venv "
@@ -466,30 +615,36 @@ def build(tools: str, runtime: str, *, switch_current: bool = True,
     problem = unsafe(runtime, owners, recursive=False)
     if problem:
         raise RuntimeEnvError(problem)
-    _sweep(runtime)
-    env = os.path.join(runtime, digest)
-    if (os.path.isdir(env) and not unsafe(env, owners) and not unsafe_base(env, owners)
-            and env_problem(env, digest) is None):
+    with _locked(runtime, log) as locked:
+        _sweep(runtime, locked=locked)
+        env = os.path.join(runtime, digest)
+        if not _usable(env, digest, owners):
+            _build_env(env, tools, digest, owners, copy_from, log)
         if switch_current:
             switch(runtime, digest)
-        return env
+    return env
+
+
+def _build_env(env: str, tools: str, digest: str, owners: set[int], copy_from: str | None,
+               log) -> None:
+    runtime = os.path.dirname(env)
     building = os.path.join(runtime, f".build-{digest[:12]}-{os.getpid()}")
     try:
-        _create(building, tools, digest, log)
+        if not (copy_from and _copy(copy_from, digest, building, owners, log)):
+            _create(building, tools, digest, log)
         problem = unsafe_base(building, owners)
         if problem:
             raise RuntimeEnvError(f"the base interpreter is refused: {problem}")
+        # The old one is deleted last, so `current` leads nowhere only between two renames.
+        stale = os.path.join(runtime, f".stale-{digest[:12]}-{os.getpid()}")
         if os.path.lexists(env):
-            stale = os.path.join(runtime, f".stale-{digest[:12]}-{os.getpid()}")
             os.rename(env, stale)
-            shutil.rmtree(stale, ignore_errors=True)
         os.rename(building, env)
+        if os.path.lexists(stale):
+            shutil.rmtree(stale, ignore_errors=True)
     finally:
         if os.path.isdir(building):
             shutil.rmtree(building, ignore_errors=True)
-    if switch_current:
-        switch(runtime, digest)
-    return env
 
 
 def _create(path: str, tools: str, digest: str, log) -> None:
@@ -537,13 +692,14 @@ def prune(runtime: str, keep: set[str]) -> list[str]:
     """Remove every environment that is neither `current` nor in `keep`."""
     if not os.path.isdir(runtime):
         return []
-    current = os.readlink(os.path.join(runtime, CURRENT)) if os.path.islink(
-        os.path.join(runtime, CURRENT)) else ""
     removed = []
-    for name in sorted(os.listdir(runtime)):
-        if _DIGEST.match(name) and name != current and name not in keep:
-            shutil.rmtree(os.path.join(runtime, name))
-            removed.append(name)
+    with _locked(runtime, lambda text: print(text, file=sys.stderr)):
+        link = os.path.join(runtime, CURRENT)
+        current = os.readlink(link) if os.path.islink(link) else ""
+        for name in sorted(os.listdir(runtime)):
+            if _DIGEST.match(name) and name != current and name not in keep:
+                shutil.rmtree(os.path.join(runtime, name))
+                removed.append(name)
     return removed
 
 
@@ -578,6 +734,9 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--tools", required=True)
     p_build.add_argument("--runtime", default=None)
     p_build.add_argument("--no-switch", action="store_true")
+    p_build.add_argument("--copy-from", default=None)
+    p_reason = sub.add_parser("rebuild-reason")
+    p_reason.add_argument("--tools", required=True)
     p_check = sub.add_parser("check")
     p_check.add_argument("--tools", required=True)
     p_image = sub.add_parser("check-image")
@@ -588,10 +747,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.action == "build":
+            # Whoever builds, the accounts that only run papaia-ctl can read the result.
+            os.umask(0o022)
             runtime = args.runtime or os.path.join(args.tools, RUNTIME_NAME)
             env = build(args.tools, runtime, switch_current=not args.no_switch,
+                        copy_from=args.copy_from,
                         log=lambda text: print(text, file=sys.stderr))
             print(env_python(env))
+        elif args.action == "rebuild-reason":
+            reason = rebuild_reason(os.path.abspath(args.tools))
+            if not reason:
+                return 1
+            print(reason)
         elif args.action in ("check", "check-image"):
             tools = os.path.abspath(args.tools)
             problem = check(tools) if args.action == "check" else image_problem(tools)

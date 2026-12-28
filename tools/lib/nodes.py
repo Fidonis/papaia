@@ -34,7 +34,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import common, deployment, envtree, link, topology
+from . import common, ctl_runtime, deployment, envtree, link, topology
 from .executor import KEY_NAME, KNOWN_HOSTS, Executor, ExecutorError, Result, for_node, ssh_dir
 from .topology import NODES_DIR, Node, Topology
 
@@ -42,7 +42,10 @@ _FINGERPRINT_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}=?$")
 
 # What a checkout archive leaves out when it is built without git: everything setup writes
 # into the checkout and nothing a node needs.
-_CHECKOUT_EXCLUDE = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".venv", "node_modules"}
+_CHECKOUT_EXCLUDE = {
+    ".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".venv", "node_modules",
+    ctl_runtime.RUNTIME_NAME, ctl_runtime.CONTAINER_RUNTIME_NAME,
+}
 _CHECKOUT_EXCLUDE_FILES = {".env", "papaia-realm.json"}
 
 # The files of a node's bundle its link gateway loads when it starts.

@@ -58,6 +58,13 @@ _upgrade_log() {
     return 0
 }
 
+# A line of the way back, after the checkout moved to release $1: its papaia-ctl refuses
+# `restore` and `start` while the runtime environment is the one of another release or of a
+# container. `setup --help` builds it and changes nothing else.
+_upgrade_runtime_step() {
+    error "    papaia-ctl setup --help >/dev/null  # builds the runtime environment of $1"
+}
+
 # Same invocation as py_cli, but against a different core tree: the running
 # code evaluates a candidate checkout (mirrors `addon check --target-core`), on that
 # tree's runtime environment (lib/sh/runtime.sh, built before its first use).
@@ -924,6 +931,7 @@ _upgrade_adopt_refused() {
     error "Nothing has been migrated; the stack is stopped and $CONFIG_DIR is still at $from."
     error "To go back to $from:"
     error "    git -C $REPO_ROOT checkout v$from"
+    _upgrade_runtime_step "$from"
     error "    papaia-ctl start --addons --config-dir=$CONFIG_DIR"
     if [ "${UPGRADE_IN_PROGRESS:-0}" = "1" ]; then
         error "    papaia-ctl start --addons --unlock --config-dir=$CONFIG_DIR  (distributed)"
@@ -1273,6 +1281,7 @@ _upgrade_failed() {
     fi
     error "To go back to $from:"
     error "    git -C $REPO_ROOT checkout $previous_tag"
+    _upgrade_runtime_step "$from"
     if [ -n "$restore_point" ]; then
         error "    papaia-ctl restore --restore-point=$restore_point --config-dir=$CONFIG_DIR"
         error "    papaia-ctl upgrade --release-lock -y --config-dir=$CONFIG_DIR"
@@ -1410,12 +1419,14 @@ cmd_rollback() {
         printf '%s\n' "$from_script" | sed 's/^/    git: /' >&2
         error "Go back step by step (nothing was changed):"
         error "    git -C $REPO_ROOT checkout v$from"
+        _upgrade_runtime_step "$from"
         error "    papaia-ctl restore --restore-point=$point --restart-clean --config-dir=$CONFIG_DIR"
         exit 2
     fi
     if ! grep -q '^cmd_rollback()' <<< "$from_script"; then
         error "Release $from has no 'rollback' command. Go back step by step (nothing was changed):"
         error "    git -C $REPO_ROOT checkout v$from"
+        _upgrade_runtime_step "$from"
         error "    papaia-ctl restore --restore-point=$point --restart-clean --config-dir=$CONFIG_DIR"
         exit 2
     fi

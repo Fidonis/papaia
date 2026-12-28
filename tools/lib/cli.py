@@ -3120,8 +3120,9 @@ _RELEASE_VERSION = re.compile(r"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z.
 
 def cmd_ctl_runtime_prune(args: argparse.Namespace) -> int:
     """`upgrade --finalize`: remove the runtime environments of papaia-ctl that neither
-    `current` nor a restore point needs. A restore point needs the environment of the
-    runtime.lock of its release (tag v<papaia_version>), which `rollback` goes back to."""
+    `current` nor a restore point needs, the host's and those of a container. A restore
+    point needs the environment of the runtime.lock of its release (tag
+    v<papaia_version>), which `rollback` goes back to."""
     repo_root = Path(args.repo_root)
     keep: set[str] = set()
     try:
@@ -3143,9 +3144,10 @@ def cmd_ctl_runtime_prune(args: argparse.Namespace) -> int:
                   f"{repo_root} (git fetch --tags); no runtime environment of papaia-ctl "
                   "was removed.", file=sys.stderr)
             return 0
-    removed = ctl_runtime.prune(str(repo_root / "tools" / ctl_runtime.RUNTIME_NAME), keep)
-    for name in removed:
-        print(f"Runtime environment {name[:12]} removed; no restore point needs it.")
+    for folder in (ctl_runtime.RUNTIME_NAME, ctl_runtime.CONTAINER_RUNTIME_NAME):
+        for name in ctl_runtime.prune(str(repo_root / "tools" / folder), keep):
+            print(f"Runtime environment {folder}/{name[:12]} removed; no restore point "
+                  "needs it.")
     return 0
 
 

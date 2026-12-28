@@ -247,6 +247,8 @@ def test_a_forced_failure_leaves_the_installation_at_its_restore_point(clone: di
     # The way back names the tag of 1.8.0 and R0; the lock stays until it was taken.
     assert "1.10.0__forced-failure" in out
     assert f"git -C {clone['repo']} checkout v1.8.0" in out
+    # The papaia-ctl of 1.8.0 needs its own runtime environment before the next command.
+    assert out.index("checkout v1.8.0") < out.index("papaia-ctl setup --help >/dev/null")
     assert f"papaia-ctl restore --restore-point={R0}" in out
     assert "papaia-ctl upgrade --release-lock" in out
     assert _head(clone) != before
@@ -520,6 +522,8 @@ def test_the_first_upgrade_without_a_restore_point_stops_before_the_core_stage(c
     assert not any(c.startswith(("backup", "setup", "start")) for c in calls)
     assert "restore point" in result.stderr
     assert f"git -C {clone['repo']} checkout v1.8.0" in out
+    # The papaia-ctl of 1.8.0 needs its own runtime environment before the next command.
+    assert out.index("checkout v1.8.0") < out.index("papaia-ctl setup --help >/dev/null")
     assert "papaia-ctl start --addons" in out
     assert _state(clone) is None
     assert not us.read_lock(clone["config"]).active
