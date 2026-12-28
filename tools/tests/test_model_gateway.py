@@ -103,6 +103,14 @@ def test_the_shipped_gateway_configuration_stores_no_contents():
         assert key not in config["litellm_settings"]
 
 
+def test_the_shipped_gateway_configuration_keeps_the_new_chat_and_artifacts_off():
+    """Both would keep contents in the gateway's database. LiteLLM takes the value of the
+    file before the one saved in the Admin UI only while the file holds the key."""
+    config = yaml.safe_load((REAL_REPO / "src/ai/litellm/config.yaml").read_text("utf-8"))
+    assert config["general_settings"]["enable_new_chat_ui"] is False
+    assert config["general_settings"]["artifacts_enabled"] is False
+
+
 def test_the_gateway_logs_without_payload():
     compose = yaml.safe_load((REAL_REPO / "src/ai/litellm/docker-compose.yml").read_text("utf-8"))
     env = compose["services"]["litellm"]["environment"]

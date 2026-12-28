@@ -1323,6 +1323,17 @@ disk or semantic cache keeps prompts and answers beyond the process (the proxy's
 type is Redis); and `general_settings.alerting`, which sends request details to a third
 place.
 
+Two functions LiteLLM 1.115 adds would keep contents in the gateway's database: the new
+chat (its conversations) and artifacts (pages that can be shared). The shipped file sets
+`general_settings.enable_new_chat_ui` and `general_settings.artifacts_enabled` to `false`, and
+LiteLLM lets the file decide over a value of its database, so an administrator cannot turn them
+on in the Admin UI or through the API: LiteLLM refuses the change of `artifacts_enabled`, and it
+saves one of `enable_new_chat_ui` without effect while the file holds the key. The routes
+`/v1/litellm-chat/...` and `/artifact/...` answer 404. The render does not check these two
+settings: an overlay of `ai/litellm/config.yaml` can set them, which is the operator's decision.
+The older chat page of the Admin UI has a switch of its own (`enable_chat_ui`) and is not
+covered.
+
 What the gateway keeps: per request one spend-log row (`LiteLLM_SpendLogs`) with the key
 id, the alias, token counts and the cost. Modules never send the `user` field, so their
 rows name no person and their usage is counted per module key.

@@ -433,8 +433,9 @@ based on merged pull requests; this file mirrors the published releases.
   - Firecrawl 2.11.989 (was 2.11.987).
   - LibreChat's RAG API v0.10.0 (was v0.9.2): error answers carry a fixed text instead of the
     cause, and a failed search no longer writes the question to the log.
-  - LiteLLM 1.115.1 (was 1.114.2). Its new chat and artifact pages stay off, as upstream ships
-    them.
+  - LiteLLM 1.115.1 (was 1.114.2). Its new chat and its artifacts would keep contents in the
+    gateway's database. The shipped configuration sets both to off, and the Admin UI cannot
+    turn them on (`docs/model-gateway.md`, "No stored contents").
   - LocalAI v5.3.1 (was v5.2.0) for the CPU image, the five GPU variants and the native runtime
     on Apple Silicon.
   - The MCP server of Firecrawl is the build of 28 December 2026, after 3.47.0 (was 3.47.0).
