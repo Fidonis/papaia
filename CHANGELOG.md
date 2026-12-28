@@ -429,6 +429,8 @@ based on merged pull requests; this file mirrors the published releases.
   naming register of this release lists the names the core carried itself until now
   (`mcp-websearch`, `papaia-memory`, `memory-editor`, `rag-user`, `svc-flow-knowledge`), so
   the realm sync takes them from the register.
+- **Third-party images are updated.**
+  - Firecrawl 2.11.989 (was 2.11.987).
 
 ### Fixed
 

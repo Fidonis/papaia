@@ -49,8 +49,8 @@ BUMPED = {
         "@sha256:b41479e52136ae0d0d9aeb1fa68fcb49f022393b3b6472a080c3d7359c7052b6"
     ),
     ("services/firecrawl", "firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl:2.11.987"
-        "@sha256:5ea949a60c33ac44b646cb620c8a28ba8a24262b2afc86abce5c81cbe81bce1c"
+        "ghcr.io/firecrawl/firecrawl:2.11.989"
+        "@sha256:053461b2b10601404a3079ac3cc9270ac10b53a7613c749ae6ba94347c6b57ea"
     ),
 }
 
