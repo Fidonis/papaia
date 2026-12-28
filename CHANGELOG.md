@@ -431,6 +431,8 @@ based on merged pull requests; this file mirrors the published releases.
   the realm sync takes them from the register.
 - **Third-party images are updated.**
   - Firecrawl 2.11.989 (was 2.11.987).
+  - LibreChat's RAG API v0.10.0 (was v0.9.2): error answers carry a fixed text instead of the
+    cause, and a failed search no longer writes the question to the log.
 
 ### Fixed
 

@@ -52,7 +52,7 @@ their images there; the table below covers the Core only.
 | `mongo` | 8.3.18 | SSPL | `ai/librechat` | used as network service |
 | `getmeili/meilisearch` | v1.35.1 | MIT | `ai/librechat` | MIT core; BUSL-1.1 covers Enterprise Edition components |
 | `pgvector/pgvector` | 1.0.0-pg15-trixie | PostgreSQL License | `ai/librechat` | |
-| `ghcr.io/librechat-ai/librechat-rag-api-dev-lite` | v0.9.2 | MIT | `ai/librechat` | |
+| `ghcr.io/librechat-ai/librechat-rag-api-dev-lite` | v0.10.0 | MIT | `ai/librechat` | |
 | `ghcr.io/agentgateway/agentgateway` | v1.8.1 (digest-pinned) | Apache-2.0 | `ai/agentgateway` | second model gateway (profile `agentgateway`) |
 | `python` | 3.12.16-alpine3.24 (digest-pinned) | PSF-2.0 | `ai/agentgateway` | runs `model-guard` from the sources of this repository |
 | `ghcr.io/berriai/litellm` | 1.114.2 | MIT | `ai/litellm` | |

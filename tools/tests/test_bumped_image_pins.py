@@ -25,8 +25,8 @@ BUMPED = {
         "@sha256:4a3967a47031c1fdba8302a6a341be7671101e40b617f7934ba25aac69fcea2b"
     ),
     ("ai/librechat", "librechat-ragapi"): (
-        "ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.9.2"
-        "@sha256:d26428698ca3cf06e51b9d35fabe3742def3d01fb1a7b0f101589053cf31b141"
+        "ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.10.0"
+        "@sha256:903293fec42f214ecfd2f5ef927c2fb6c0e6c09ddbe4edfe6499a6fd510be72e"
     ),
     ("ai/litellm", "litellm"): (
         "ghcr.io/berriai/litellm:1.114.2"
