@@ -724,6 +724,7 @@ def run_restore(
     node_artifacts = [a for a in artifacts if a.kind != "configdir"]
     failed = 0
     keys_left: str | None = None
+    chat_role = True
     database = _has_identity_database(node_artifacts)
     if database:
         _check_startgate_node(cluster)
@@ -764,6 +765,11 @@ def run_restore(
                 # point, and no `start` follows that would delete them again.
                 keys_left = cluster_module._model_keys(
                     cluster, list(cluster.topology.nodes), addons=True)
+            if any("librechat" in services for services, _ in affected.values()):
+                # What `start` does: the chat database brought back its users and roles as
+                # they were at the point.
+                chat_role = cluster_module._replay_chat_role(
+                    cluster, list(cluster.topology.nodes))
     else:
         if not no_restart:
             _say("Stopping and removing the containers of every node...")
@@ -821,6 +827,11 @@ def run_restore(
         raise ClusterError(
             "the data is restored, but the model keys are not in order, and a key revoked "
             f"since the restore point may work until they are: {keys_left}"
+        )
+    if not chat_role:
+        raise ClusterError(
+            "the data is restored, but the chat role of papaia-replay is not set up; run "
+            "'papaia-ctl start'"
         )
     return restore_id, outcome
 

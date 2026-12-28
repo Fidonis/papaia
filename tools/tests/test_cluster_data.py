@@ -140,6 +140,10 @@ def fake(distributed, monkeypatch):
     monkeypatch.setattr(executor, "for_node", lambda topo, name, **kw: fakes[name])
     monkeypatch.setattr(cluster, "push", lambda c, names: log.append(("push", list(names))))
     monkeypatch.setattr(cluster, "_model_keys", lambda *a, **k: None)
+    # No chat database on this host: the role of papaia-replay has its own tests.
+    monkeypatch.setattr(
+        replay_access, "_run", lambda cmd, stdin, timeout: Result(1, "", "no docker here")
+    )
 
     def archive(found, snapshot, archive_name):
         (snapshot / archive_name).write_bytes(b"config archive")
@@ -723,6 +727,30 @@ def test_a_restore_without_the_gateway_leaves_the_model_keys_alone(gated, monkey
     monkeypatch.setattr(cluster, "_model_keys", lambda *a, **k: pytest.fail("not asked"))
 
     assert _restore(gated, only="volume:papaia_qdrant-storage") == (gated["id"], "ok")
+
+
+@pytest.mark.parametrize("gated", ["dmz-edge"], indirect=True)
+@pytest.mark.parametrize("done", [True, False])
+def test_a_distributed_restore_of_chat_data_alone_sets_up_the_chat_role_again(
+    gated, monkeypatch, done
+):
+    calls = []
+
+    def chat_role(cluster_, names):
+        calls.append(len(_lines(gated)))
+        return done
+
+    monkeypatch.setattr(cluster, "_replay_chat_role", chat_role)
+    only = "volume:papaia_librechat-mongodb"
+    if done:
+        assert _restore(gated, only=only) == (gated["id"], "ok")
+    else:
+        with pytest.raises(cluster.ClusterError, match="chat role"):
+            _restore(gated, only=only)
+
+    # Once, after the chat database is up again.
+    (after,) = calls
+    assert _position(_lines(gated), "compose-up librechat") < after
 
 
 def test_a_distributed_restore_of_chat_data_alone_is_refused_after_an_erasure(gated):

@@ -39,7 +39,8 @@ installation key `erasure-hmac`.
 The chat database is reached on `papaia-replay-chat-net` (internal, the database and
 `papaia-replay` alone) with the fixed role `papaia-replay-chat`. `papaia-ctl start`
 creates or updates the role and its login after `up` (`replay-chat-sync`), inside the
-running database container. The password goes in on stdin, never on a command line. The
+running database container; in a distributed installation where `papaia-replay` and the chat
+database both run on the controller. The password goes in on stdin, never on a command line. The
 role may `find` and `remove` in these collections of the database `LibreChat` and nothing
 else, no role or user administration and no other database:
 
@@ -127,8 +128,8 @@ One `papaia.audit/1` line per request on the service's standard output (writer
 carries the correlation id `papaia-lifecycle` sends, `detail.kind` and `detail.counts`, and
 `object_ref` names the `sub` or the key id. Refused and failed requests are rows too
 (`denied` with the reason, `error` with `backend_failed`). `papaia-lifecycle` writes its own
-row per job (`lifecycle.startgate_replay`). `papaia-ctl replay-chat-sync` writes
-`replay_chat_role` (or `replay_chat_role_failed`) to the host's audit journal.
+row per job (`lifecycle.startgate_replay`). Where `papaia-ctl start` sets up the chat role,
+it writes `replay_chat_role` (or `replay_chat_role_failed`) to the host's audit journal.
 
 ## Distributed installations
 

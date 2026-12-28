@@ -35,7 +35,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import common, doctor, envtree, executor, link, nodes, stack_network, status, topology
+from . import (
+    common,
+    doctor,
+    envtree,
+    executor,
+    link,
+    nodes,
+    replay_access,
+    stack_network,
+    status,
+    topology,
+)
 from .topology import CATALOGUE, Topology
 
 # A JWT carries `exp` and `nbf`; services accept a few seconds of skew at most.
@@ -430,13 +441,41 @@ def start(
     if failed:
         print("ERROR: start did not complete: the containers run, but the role sync failed.",
               file=sys.stderr, flush=True)
+    chat_role = _replay_chat_role(cluster, names)
+    if not chat_role:
+        print("ERROR: start did not complete: the chat role of papaia-replay is not set up.",
+              file=sys.stderr, flush=True)
     if keys_left:
         print(f"ERROR: start did not complete: {keys_left}", file=sys.stderr, flush=True)
     if failed_addons:
         print(f"ERROR: start did not complete: add-on(s) not started: {' '.join(failed_addons)}."
               " The core and the other add-ons run; fix the cause above, then run"
               " 'papaia-ctl addon start <name>' for each.", file=sys.stderr, flush=True)
-    return 3 if failed or failed_addons or keys_left else 0
+    return 3 if failed or failed_addons or keys_left or not chat_role else 0
+
+
+def _replay_chat_role(cluster: Cluster, names: list[str]) -> bool:
+    """The database role papaia-replay reads the chat with, as `replay-chat-sync` on one
+    host (docs/replay.md). Only where papaia-replay and the chat database both run on the
+    controller, which `names` includes: elsewhere papaia-replay has no login. False when
+    it could not be set up."""
+    topo = cluster.topology
+    if topo.controller not in names or any(
+        service not in cluster.active or topo.node_of(service) != topo.controller
+        for service in ("lifecycle", "librechat")
+    ):
+        return True
+    try:
+        state = replay_access.sync_chat_role(cluster.config_dir)
+    except replay_access.ReplayAccessError as exc:
+        print(f"ERROR: the chat role of papaia-replay could not be set up ({exc}). Once the "
+              "chat database is healthy, run 'papaia-ctl start' again.",
+              file=sys.stderr, flush=True)  # fmt: skip
+        return False
+    if state == "absent":
+        _warn("the chat database does not run on this host; the role of papaia-replay was "
+              "not checked")  # fmt: skip
+    return True
 
 
 def stop(
