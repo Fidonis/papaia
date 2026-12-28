@@ -403,8 +403,10 @@ def test_the_sign_in_of_the_ui_completes(stack):
     assert back["status"] == 302, back
     assert not back["headers"]["location"].startswith("/ui/login"), back["headers"]
     session = "; ".join(c.split(";")[0] for c in back["cookies"] if "Max-Age=0" not in c)
-    said = stack.outside("/api/me?detail=1", None, Cookie=session)
+    said = stack.outside("/api/runtime?detail=1", None, Cookie=session)
     assert said["status"] == 200, said
+    assert json.loads(said["body"])["user"]["subject"] == "someone", said
+    assert stack.outside("/api/runtime", None)["status"] == 302
 
 
 def test_a_query_of_a_model_call_reaches_no_provider(stack):
