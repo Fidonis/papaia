@@ -215,8 +215,8 @@ release before offers the same switch.
   wait on that node ([model-gateway.md](model-gateway.md#refusal-above-the-route-class)).
 - A [declared inference host](model-gateway.md#an-inference-host-of-your-own) works only while
   the gateway runs on the controller, and the hosted test model is not available.
-- With the gateway on another node than Keycloak, `papaia-replay` cannot delete in it
-  ([replay.md](replay.md#distributed-installations)).
+- `papaia-replay` can delete in the gateway only where Keycloak and the gateway both run on the
+  controller ([replay.md](replay.md#distributed-installations)).
 - A memory service (Mein Bereich) on a node where nothing else calls the gateway has no route to
   a model. In the presets it shares its node with other callers of models.
 
