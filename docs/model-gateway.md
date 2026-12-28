@@ -1263,7 +1263,8 @@ and `docker logs` of `agentgateway`, `model-guard` and `agentgateway-db` for the
 there is no hit. The test `tools/tests/test_model_usage_docker.py` does this with the pinned
 images. `doctor model_gateway_content` fails when the rendered
 `ai/agentgateway/config/config.yaml` sets the logs, the request log or the person of a row
-otherwise than `render` does, or holds a setting `render` does not write.
+otherwise than `render` does, or holds a setting under `config` or `llm.policies` that `render`
+does not write.
 
 ## No stored contents
 
