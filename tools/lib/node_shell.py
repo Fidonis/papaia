@@ -871,16 +871,26 @@ def verb_bundle_put(ctx: Context, args: list[str]) -> int:
     return 0
 
 
+# Written on the node by the services that run there: a bundle only brings the empty files.
+_NODE_WRITTEN = "audit/outbox/"
+
+
 def _swap_bundle(ctx: Context, incoming: Path, files: list[str], previous: set[str]) -> None:
     """Move the unpacked bundle into the config dir. Every file it replaces or retires is
     set aside first, so a failure halfway puts the previous bundle back."""
     saved = ctx.staging / "bundle-previous"
     shutil.rmtree(saved, ignore_errors=True)
-    stale = [rel for rel in sorted(previous - set(files)) if not rel.startswith("..")]
+    stale = [
+        rel
+        for rel in sorted(previous - set(files))
+        if not rel.startswith(("..", _NODE_WRITTEN))
+    ]
     moved: list[tuple[Path, Path | None]] = []  # (installed path, its saved original)
     try:
         for rel in files:
             dest = ctx.config_dir / rel
+            if rel.startswith(_NODE_WRITTEN) and dest.is_file():
+                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             original = None
             if dest.exists() or dest.is_symlink():
