@@ -142,7 +142,7 @@ services:
     # CPU image. `papaia-ctl setup` rewrites this to the matching accelerator
     # tag (-gpu-nvidia-cuda-13, -gpu-intel, ...) via a generated override in
     # $PAPAIA_CONFIG_DIR/overrides/, reusing the version pinned right here.
-    image: localai/localai:v5.2.0@sha256:a1d7e168f81f4da1ebaf065933c862b0a4377a16cfa5c3e8642c46cafea28a2c
+    image: localai/localai:v5.3.1@sha256:f0f8ec6b36a5987277f6c063210f9d52dc08bc8896f124254b8fff00b7885c42
     restart: unless-stopped
     # No host port: served by the edge proxy (or an external one, papaia-ctl proxy list).
     # Per-service variables (LOCALAI_OIDC_CLIENT_SECRET, log level, healthcheck
