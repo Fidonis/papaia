@@ -191,11 +191,11 @@ memory processor calls the gateway a second time on behalf of a module
 **Keys and sign-in.** `start` makes the module keys on the controller and hands the gateway's
 node its bundle again when they changed. A command that makes or revokes a key later does the
 same, and names the node when it cannot: the gateway there accepts the keys it had until the
-next `papaia-ctl start` or `node sync`. A `render` on its own, as after a line left
-`keys.yaml`, hands the node the new files too, as does a `start --node` of another node; both
-warn the same way where they cannot. The signing keys of the realm, which the administration
-UI needs, are written by `start` and `agentgateway-ui-keys` from the public sign-in address, so
-`agentgateway.<domain>` and the sign-in address have to resolve on the controller.
+next `papaia-ctl start` or `node sync`. A `start --node` of another node hands the node the new
+files too and warns the same way where it cannot. The signing keys of the realm, which the
+administration UI needs, are written by `start` and `agentgateway-ui-keys` from the public
+sign-in address, so `agentgateway.<domain>` and the sign-in address have to resolve on the
+controller.
 
 **Switching.** Run `papaia-ctl model-gateway migrate-report` while LiteLLM still runs: it lists
 what LiteLLM keeps in its database and agentgateway does not read. Then

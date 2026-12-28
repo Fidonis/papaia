@@ -409,7 +409,7 @@ choices were to put the server behind TLS or to lose the collections.
    hosted test backend; a missing class takes the default and then the cap, so it never ends
    above `internal`. Aliases and fallbacks that reach the route get the lowest class as
    before, and the gateway's class guard refuses requests above `internal` on it.
-3. Every render (`papaia-ctl start`, `papaia-ctl render`) warns once per such route that its
+3. Every render, as in `papaia-ctl start`, warns once per such route that its
    traffic crosses the LAN unencrypted and that it receives at most `internal`.
    `papaia-ctl doctor model_endpoints` probes the host over plain http through the exit and
    reports `warn`, naming the routes; an answer of `papaia-egress` itself counts as a refusal.
