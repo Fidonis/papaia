@@ -465,6 +465,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **The first steps after `setup` name the embedding model for the gateway in use.** The
+  printed step and the README spoke of LiteLLM only. On a new installation with agentgateway,
+  LibreChat's file search answered with an error until `RAG_EMBEDDINGS_MODEL` in
+  `ai/librechat/.env` (default `nomic-embed-text`) named an embedding route of the gateway. The
+  step now names the file, the setting and a route that exists, and `doctor model_gateway`
+  warns about it with agentgateway. The setting is not changed by itself: files embedded with
+  another model have to be embedded again (README, "RAG system").
+- **The first start no longer reports the values `setup` generated as keys that are too short.**
+  The settings of the search server and the ingester hold such a value until the same start
+  makes their model keys. A value that was typed is still reported.
 - **`rollback` takes the running release down before it moves the checkout.** With
   `PAPAIA_SUBNET_POOL` a rollback stopped half-way when an add-on had been installed after the
   upgrade: the release it goes back to left the network of that add-on in place, and its start

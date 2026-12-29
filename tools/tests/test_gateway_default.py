@@ -312,6 +312,7 @@ def _addon_holding(inst: Installation, name: str, key: str) -> None:
 def test_the_master_key_counts_only_while_an_addon_holds_it(tmp_path):
     inst = _new(tmp_path, *MODELS, "--enable-rag=true")
     _serve_models(inst)
+    _set(inst.config / "ai" / "librechat" / ".env", RAG_EMBEDDINGS_MODEL="team-embedding")
     run_cli(inst.repo, inst.config, "render")
     master = model_gateway.master_key(inst.config)
     assert addon_master_key.LABEL not in _named_keys(inst)
@@ -347,6 +348,72 @@ def test_an_addon_of_an_earlier_generation_is_named_while_litellm_runs(tmp_path)
     env.write_text("# EMBEDDING_API_URL=http://litellm:4000/v1\n"
                    "EMBEDDING_API_URL=http://model-gateway:4000/v1\n", encoding="utf-8")
     assert doctor._gateway_findings(ctx) == []
+
+
+# ── the first steps of a new installation ───────────────────────────────────
+
+
+def test_doctor_names_a_file_search_without_a_route_until_it_has_one(tmp_path):
+    inst = _new(tmp_path, *MODELS, "--enable-rag=true")
+    run_cli(inst.repo, inst.config, "render")
+    ctx = SimpleNamespace(files_dir=inst.config, repo_root=inst.repo)
+    chat = inst.config / "ai" / "librechat" / ".env"
+    default = common.parse_env_file(chat)[agentgateway.CHAT_EMBED_VAR]
+    # No model for embeddings at all: nobody set file search up.
+    assert agentgateway.served_embeddings(inst.config) == []
+    assert doctor._gateway_findings(ctx) == []
+
+    _serve_models(inst)
+    run_cli(inst.repo, inst.config, "render")
+    [finding] = doctor._gateway_findings(ctx)
+    assert f"'{default}'" in finding and "set it to team-embedding" in finding
+    _set(chat, RAG_EMBEDDINGS_MODEL="")
+    assert doctor._gateway_findings(ctx) == [finding], "the default of the Compose file counts"
+
+    _set(inst.config / ".env", PAPAIA_DEFAULT_EMBED_MODEL="team-embedding")
+    run_cli(inst.repo, inst.config, "render")
+    [finding] = doctor._gateway_findings(ctx)
+    assert "set it to papaia-embed" in finding and "embedded again" in finding
+
+    _set(chat, RAG_EMBEDDINGS_MODEL="papaia-embed")
+    assert doctor._gateway_findings(ctx) == []
+
+    _set(chat, RAG_EMBEDDINGS_MODEL="")
+    inst.setup("--enable-librechat=false")
+    assert doctor._gateway_findings(ctx) == []
+
+
+RAG_KEYS = ("QDRANT_MCP_EMBEDDING_API_KEY", "QI_EMBEDDING_API_KEY")
+
+
+def test_the_first_start_reports_no_key_setup_generated(tmp_path, caplog):
+    inst = _new(tmp_path, *MODELS, "--enable-rag=true")
+    _serve_models(inst)
+    env = inst.config / "ai" / "rag" / ".env"
+    generated = common.parse_env_file(env)
+    for name in RAG_KEYS:
+        assert generated[name] and not generated[name].startswith("sk-")
+
+    def refused() -> list[str]:
+        caplog.clear()
+        agentgateway.render(inst.config, inst.repo)
+        return [r.getMessage().split(":")[0] for r in caplog.records
+                if "too short to be a key" in r.getMessage()]
+
+    run_cli(inst.repo, inst.config, "render")
+    assert refused() == []
+    assert not {"papaia-rag-search", "papaia-rag-ingest"} & set(_named_keys(inst))
+
+    # What the same start does after `up`.
+    changed, failed = model_gateway.sync(inst.config, inst.repo, None)
+    assert {"papaia-rag-search", "papaia-rag-ingest"} <= set(changed) and not failed
+    assert refused() == []
+    assert {"papaia-rag-search", "papaia-rag-ingest"} <= set(_named_keys(inst))
+    assert all(common.parse_env_file(env)[name].startswith("sk-") for name in RAG_KEYS)
+
+    # A typed value is named, whatever its form.
+    _set(env, QDRANT_MCP_EMBEDDING_API_KEY="sk-short", QI_EMBEDDING_API_KEY="my-key")
+    assert sorted(refused()) == ["papaia-rag-ingest", "papaia-rag-search"]
 
 
 # ── records left in LiteLLM ─────────────────────────────────────────────────

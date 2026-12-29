@@ -4723,6 +4723,8 @@ def _gateway_findings(ctx: Context) -> list[str]:
     env = common.parse_env_file(ctx.files_dir / ".env")
     if gateway_address.active(env) != gateway_address.AGENTGATEWAY:
         return []
+    from . import agentgateway
+
     found = []
     if gateway_address.forwards_unconfirmed(env):
         found.append(
@@ -4741,10 +4743,23 @@ def _gateway_findings(ctx: Context) -> list[str]:
             "installation only, and only while an add-on holds it; this is a transition "
             "until add-ons have keys of their own"
         )
+    # Without any embedding route nobody set file search up, and `doctor rag` names it.
+    routes = agentgateway.served_embeddings(ctx.files_dir)
+    if routes and chat_servers.chat_on(env):
+        setting = agentgateway.CHAT_EMBED_VAR
+        # Not set, the default of the Compose file counts, which `.env.example` states.
+        model = next(filter(None, (common.parse_env_file(path).get(setting) for path in (
+            ctx.files_dir / "ai" / "librechat" / ".env",
+            ctx.repo_root / "src" / "ai" / "librechat" / ".env.example"))), "")
+        if model not in routes:
+            found.append(
+                f"LibreChat's file search fails: {setting} in ai/librechat/.env names "
+                f"'{model}', which is no embedding route of agentgateway; set it to "
+                f"{agentgateway.embedding_choice(routes)} and run 'papaia-ctl start' (files "
+                "embedded with another model before have to be embedded again)"
+            )
     if gateway_address.LITELLM in common.cluster_profiles(env):
         # An upgrade's switch is not checked before it is made (setup checks its own).
-        from . import agentgateway
-
         try:
             lost, _ = agentgateway.switch_check(ctx.files_dir, ctx.repo_root)
         except agentgateway.AgentGatewayError:

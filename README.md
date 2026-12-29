@@ -2714,7 +2714,7 @@ raw values behind its summary in `details`.
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
 | `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
-| `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `skip` without the `litellm` profile |
+| `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `warn` for what is left to do with agentgateway, such as a `RAG_EMBEDDINGS_MODEL` that names none of its embedding routes; `skip` without the `litellm` profile |
 | `model_ready` | The default model (`PAPAIA_DEFAULT_MODEL`) answers one request for one token through the alias `papaia-chat`, bounded at 30 s; only status code and seconds are read. | `fail` for an error answer or no answer within 30 s; `skip` while the gateway does not run or no default model is set |
 | `model_gateway_content` | The rendered model gateway configuration (`ai/litellm/config.yaml`) and `ai/litellm/.env` keep no request or response content: prompts out of the spend logs, message logging off, key details redacted, no logging callback, no response cache, no `DEBUG` log level (see [docs/model-gateway.md](docs/model-gateway.md#no-stored-contents)). With the profile `agentgateway`, its rendered configuration sets the logs, the request log and the person of a row as `render` does, and holds no setting under `config` or `llm.policies` that `render` does not write. | `fail` when content would be kept or the configuration cannot be read; `skip` without a gateway |
 | `model_usage` | The request log of agentgateway (profile `agentgateway`): its database runs, the trigger that keeps it to metadata is there, no payload is stored, the columns an export reads exist, and no row is older than the retention (see [docs/model-gateway.md](docs/model-gateway.md#usage-and-personal-data)). | `fail` for a stopped database, a missing trigger or column, stored content, an unusable pseudonym key or retention setting; `warn` for rows older than the retention, or a log left on its volume while the profile is off; `skip` without the profile |
@@ -4450,13 +4450,26 @@ external OIDC provider, create the same objects there yourself.
 
 **First steps after the first start**
 
-1. Make the embedding model available in LiteLLM under the name in `RAG_EMBEDDINGS_MODEL`
-   (default `nomic-embed-text`). With LocalAI, activate its line in the LocalAI `models.txt`
-   ([LocalAI models in LiteLLM](#localai-models-in-litellm)); otherwise add it as a route in
-   `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml` ([docs/rag.md](docs/rag.md#model-keys)).
-   A model added in LiteLLM's Admin UI is not on the keys of the search server and the ingester.
-   Nothing can be embedded or searched before that. `setup` leaves this step out when the
-   rendered LiteLLM configuration already lists the model.
+1. Give the model gateway an embedding model. Nothing can be embedded or searched before that.
+   - With LocalAI, activate its line in the LocalAI `models.txt`
+     ([LocalAI models in LiteLLM](#localai-models-in-litellm)). Otherwise declare it with
+     `type: embedding` in `$PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml`, which both
+     gateways take
+     ([docs/model-gateway.md](docs/model-gateway.md#models-and-keys-of-your-own)). A model added
+     in LiteLLM's Admin UI is not on the keys of the search server and the ingester
+     ([docs/rag.md](docs/rag.md#model-keys)).
+   - Name it in `PAPAIA_DEFAULT_EMBED_MODEL` in `$PAPAIA_CONFIG_DIR/.env`: the gateway then
+     serves it as `papaia-embed` too.
+   - LibreChat's own file search embeds with the model `RAG_EMBEDDINGS_MODEL` in
+     `$PAPAIA_CONFIG_DIR/ai/librechat/.env` names (default `nomic-embed-text`) and answers with
+     an error while the gateway has no embedding route of that name. Set it to `papaia-embed`,
+     or to the name of the route. Vectors belong to one model: after a change, files that were
+     embedded before have to be embedded again.
+
+   Run `papaia-ctl start` afterwards. `setup` leaves this step out when the rendered
+   configuration of the active gateway already has the model of `RAG_EMBEDDINGS_MODEL`; with
+   agentgateway, `papaia-ctl doctor model_gateway` warns while that setting names none of its
+   embedding routes.
 2. Give the people who run ingestion through the MCP tools the `qdrant-ingest-operator` realm
    role. Without it the ingester's MCP tools reject them. `qdrant-admin` is a break-glass role
    for the MCP server's access rules; both are included in `papaia-admin`. Give `rag-user` to
