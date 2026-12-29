@@ -110,8 +110,9 @@ zeigt die Werte, die er selbst hält.
 
 Auch die Flow-Konsole (Add-on `papaia-flow`) liest und speichert Sprache und Darstellung der
 Person in `prefs` (Profil `me`, Kopplung `flow-console` -> `papaia-prefs`). Die Stückliste der
-Suite 1.16.0 führt diese Kopplung; `papaia-ctl pairing confirm` legt sie mit der Liste vor.
-Einzeln gibt der Betreiber sie mit den Befehlen unten frei. Ohne sie speichert Flow die Wahl
+Suite 1.16.0 führt diese Kopplung; `papaia-ctl pairing list` zeigt sie und den Prüfwert der
+Liste, `papaia-ctl pairing confirm --approve-pairings=<sha256>` bestätigt die
+Liste. Einzeln gibt der Betreiber sie mit den Befehlen unten frei. Ohne sie speichert Flow die Wahl
 nicht. Es ist eine Schreibkopplung: Die Regel zu `approvals.four_eyes` von oben gilt auch hier.
 `prefs` beschränkt eine Kopplung nicht auf einzelne Angaben: Mit `w` ändert das getauschte Token
 jede Angabe im eigenen Datensatz der angemeldeten Person, auch Benachrichtigungskanal und
