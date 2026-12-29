@@ -701,6 +701,18 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         if any(s["name"] == rag["name"] for s in sources):
             raise EgressError(f"the source name '{rag['name']}' belongs to the RAG ingester")
         sources.append(rag)
+    # The connection registry, to Microsoft's token host while it is set to
+    # (lib/connect_network.py).
+    from . import connect_network
+
+    registry = connect_network.egress_source(config_dir)
+    if registry is not None:
+        if any(s["name"] == registry["name"] for s in sources):
+            raise EgressError(
+                f"add-on '{registry['name']}': networks.egress: the name is the source of the "
+                "connection registry"
+            )
+        sources.append(registry)
     # The federation's status sync: papaia-lifecycle to the host of the directory.
     from . import federation
 

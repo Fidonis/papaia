@@ -544,6 +544,13 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
         raise ValueError(f"rag: {exc}") from None
     if rag_net is not None:
         written.append(rag_net)
+    # The connection registry's own way to papaia-egress, and its closed route
+    # (lib/connect_network.py).
+    from . import connect_network
+
+    registry_net = connect_network.generate_override(config_dir)
+    if registry_net is not None:
+        written.append(registry_net)
     # papaia-audit behind papaia-egress while a SIEM target is set (lib/audit.py).
     siem = audit.generate_siem_override(config_dir)
     if siem is not None:
