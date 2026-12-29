@@ -4594,7 +4594,8 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
                 local = time.localtime(plan["finished"])
                 print(f"FINISHED_AT\t{time.strftime('%Y-%m-%d %H:%M %Z', local)}")
             print(f"ROLLBACK_KEY\t{int(plan['key'])}")
-        elif args.action in ("rollback-scope", "rollback-env", "rollback-volumes"):
+        elif args.action in ("rollback-scope", "rollback-env", "rollback-volumes",
+                             "rollback-journals"):
             backup_dir = _resolve_backup_dir(config_dir, None)
             entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
             manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
@@ -4603,6 +4604,11 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
                 if rollback_scope.repair_checkout_env(config_dir, repo_root, core):
                     print("src/.env was missing or incomplete; it was written again from "
                           "the configuration.")
+            elif args.action == "rollback-journals":
+                for module, count in host_restore.failing_after_rollback(
+                        backup_dir, manifest,
+                        lambda name: git_show(repo_root, f"{args.from_commit}:{name}")):
+                    print(f"JOURNAL\t{module}\t{count}")
             elif args.action == "rollback-volumes":
                 volumes = rollback_scope.new_volumes(
                     sys.stdin.read(), rollback_scope.core_project(config_dir, manifest),
@@ -6368,7 +6374,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["plan", "identity-check", "restore-point", "kept-key", "begin", "block", "record",
                  "resume-check", "steps", "finish", "release-lock", "finalize",
                  "rollback-plan", "rollback-scope", "rollback-env", "rollback-volumes",
-                 "rollback-done"],
+                 "rollback-journals", "rollback-done"],
     )
     p_upgrade_stage.add_argument("--check-file", default=None)
     p_upgrade_stage.add_argument("--target", default=None)

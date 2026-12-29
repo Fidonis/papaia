@@ -108,7 +108,9 @@ newer walk through the manifests.
 
 If a stage fails, the upgrade stops, keeps the write lock and names the way back in one
 command, `papaia-ctl rollback -y`: it checks out the previous tag, restores R0 with the
-rollback key (no operator key needed), ends the write lock and runs `doctor`. The steps one by
+rollback key (no operator key needed), ends the write lock and runs `doctor`. Back to a release
+before 1.16.0 it can end with exit 3 and `erasure probe failed` although the data is back; it
+says so before it asks ([lifecycle.md](lifecycle.md#the-journals-of-the-core)). The steps one by
 one are printed as well: check out its tag, restore R0, `upgrade --release-lock -y`. The
 rollback key is deleted with `upgrade --finalize -y`, otherwise 72 hours after the upgrade
 finished (`PAPAIA_ROLLBACK_WINDOW_HOURS`, 24 to 168); after that `rollback` needs
