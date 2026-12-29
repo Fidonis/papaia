@@ -1,7 +1,9 @@
 # Mein Bereich in the platform catalog (ADR 0036): a page for every signed-in person. The
 # page frame of papaia-kit takes the address of the `ui` item `me` for the entry "My area"
 # of its account menu, for the brand link and for the switcher (`catalog.surface("me")`);
-# the kit's reference catalog lists the same entry.
+# the kit's reference catalog lists the same entry. `targets` names the pages other modules
+# link to and return to (`me:delegations:-`, `me:reminders:-`); without a target of that name
+# such a link is not shown. The list is the one of the kit's reference catalog.
 #
 # `tools/lib/catalog.py` (CORE_PAGES) lists it while the profile `me` is on and
 # ME_PUBLIC_URL is an https address (host key `me`, CORE_HOST_KEYS); without one it stays
@@ -27,4 +29,13 @@ page:
       host_key: me
       path: /
       visible_for_roles: []
+      targets:
+        memory: {pattern: /memory}
+        memory_entry: {pattern: "/memory/{entry_id}"}
+        reminders: {pattern: /reminders}
+        reminder: {pattern: "/reminders/{reminder_id}"}
+        notifications: {pattern: /notifications}
+        group: {pattern: "/groups/{module_id}"}
+        delegations: {pattern: /delegations}
+        integrations: {pattern: /integrations}
       opens_in: same_tab

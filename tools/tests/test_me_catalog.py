@@ -5,18 +5,25 @@ brand and in the switcher when the catalog carries the `ui` item `me`. The core 
 page itself (CORE_PAGES, `src/infra/me/catalog.yaml`) while the profile `me` is on and
 ME_PUBLIC_URL is an https address, visible to every signed-in person. The REST offer
 `prefs` of `src/infra/me/exposes.yaml`, the realm sync's declaration, stays out.
+
+The page names its `targets`: a module links to a page of another one, and returns to it,
+by an address `<ui id>:<target>:<key>` that only the catalog resolves. An address that does
+not resolve is no error anywhere, the link or the button is just not there.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
+import tarfile
 from pathlib import Path
 
 import pytest
 import yaml
 from papaia_kit.catalog.document import parse_services
 from papaia_kit.catalog.visible import visible_modules
+from papaia_kit.ui.address import target_url
 
 from lib import catalog, realm_sync
 from tests.test_catalog import NOW, ROOT_ENV, _install, _write_env
@@ -65,6 +72,100 @@ def test_the_entry_lists_the_page_alone_and_prefs_stays_out(tmp_path):
     assert [e for e in services if e["provider"] == "core:me"] == [me]
     assert "prefs" not in entries
     assert all(e.get("audience") != "papaia-prefs" for e in services)
+
+
+def _reference() -> dict[str, dict]:
+    """The `ui` items of the reference catalog in the vendored kit, by id."""
+    archive = next((REAL_REPO / "tools" / "vendor" / "papaia-kit").glob("*/papaia_kit-*.tar.gz"))
+    with tarfile.open(archive) as tar:
+        name = next(n for n in tar.getnames() if n.endswith("/contract/vectors/from.json"))
+        vectors = json.load(tar.extractfile(name))
+    items = [item for e in vectors["catalog"]["services"] for item in e.get("ui", [])]
+    return {item["id"]: item for item in items}
+
+
+def test_the_page_names_the_targets_of_the_kits_reference_catalog(tmp_path):
+    [item] = _core_me(_render(tmp_path, ME_PUBLIC_URL=URL))[0]["ui"]
+    assert item["targets"] == _reference()["me"]["targets"]
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        # The way back from the grant pages of Flow and the assistant.
+        ("me:delegations:-", "/delegations"),
+        # The assistant: rows of its navigation, next steps of its messages, one reminder.
+        ("me:memory:-", "/memory"),
+        ("me:reminders:-", "/reminders"),
+        ("me:notifications:-", "/notifications"),
+        ("me:reminder:01JD8Z5Q4W2C9V3XKZ7M0N6B1R", "/reminders/01JD8Z5Q4W2C9V3XKZ7M0N6B1R"),
+        # The settings of the workplace.
+        ("me:group:papaia-work", "/groups/papaia-work"),
+        ("me:memory_entry:01JD8Z5Q4W2C9V3XKZ7M0N6B1R", "/memory/01JD8Z5Q4W2C9V3XKZ7M0N6B1R"),
+        ("me:integrations:-", "/integrations"),
+    ],
+)
+def test_an_address_of_mein_bereich_resolves(tmp_path, address, expected):
+    kit = parse_services(_render(tmp_path, ME_PUBLIC_URL=URL))
+    assert target_url(kit, *address.split(":")) == f"{URL}{expected}"
+
+
+# The addresses of pages the core lists or its reference catalog knows; the items of add-ons
+# are in the catalog of an installation only.
+CORE_ITEMS = ("me", "work", "manager", "chat", "knowledge-map")
+_ADDRESS = re.compile(
+    rf"(?<![\w:./@-])({'|'.join(CORE_ITEMS)}):([a-z][a-z0-9_]{{0,39}}):([A-Za-z0-9~-]{{1,74}})(?![\w:])"
+)
+
+
+def _addresses(root: Path) -> set[str]:
+    """Every address in the code and the manifests below `root`: a value in the form of
+    `from` and `return_to`, and the `link_target` of a widget."""
+    found = set()
+    for base in ("src", "tools/lib"):
+        for path in (p for p in (root / base).rglob("*") if p.is_file()):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            found |= {match[0] for match in _ADDRESS.finditer(text)}
+            if path.name == "exposes.yaml":
+                for entry in yaml.safe_load(text)["exposes"]:
+                    for widget in entry.get("widgets", []):
+                        link = widget.get("link_target") or {}
+                        names = {link.get("target"), link.get("item_target")} - {None}
+                        found |= {f"{link['module']}:{name}" for name in names}
+    return found
+
+
+def _unresolved(addresses: set[str], services: bytes) -> list[str]:
+    items = {i["id"]: i for e in json.loads(services)["services"] for i in e.get("ui", [])}
+    return sorted(
+        address
+        for address in addresses
+        for module, target in [address.split(":")[:2]]
+        if module in CORE_ITEMS and target not in items.get(module, {}).get("targets", {})
+    )
+
+
+def test_every_address_the_core_uses_resolves(tmp_path):
+    services = _render(tmp_path, ME_PUBLIC_URL=URL, WORK_PUBLIC_URL="https://work.papaia.example")
+    assert _unresolved(_addresses(REAL_REPO), services) == []
+
+
+def test_an_address_without_a_target_is_found(tmp_path):
+    services = _render(tmp_path, ME_PUBLIC_URL=URL, WORK_PUBLIC_URL="https://work.papaia.example")
+    root = tmp_path / "repo"
+    (root / "tools" / "lib").mkdir(parents=True)
+    (root / "src" / "probe").mkdir(parents=True)
+    (root / "tools" / "lib" / "a.py").write_text('BACK = "me:delegations:-"\nNO = "me:gone:-"\n')
+    widget = {"id": "w", "link_target": {"module": "work", "target": "mail", "item_target": "gone"}}
+    (root / "src" / "probe" / "exposes.yaml").write_text(
+        yaml.safe_dump({"exposes": [{"id": "probe", "widgets": [widget]}]})
+    )
+    found = _addresses(root)
+    assert found == {"me:delegations:-", "me:gone:-", "work:mail", "work:gone"}
+    assert _unresolved(found, services) == ["me:gone:-", "work:gone"]
 
 
 def _core_me(data: bytes) -> list[dict]:

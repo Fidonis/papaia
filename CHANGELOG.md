@@ -465,6 +465,11 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **Other modules link to the pages of Mein Bereich.** The catalog listed Mein Bereich
+  without the addresses of its pages, so no link to one of them resolved: the page "In my
+  name" had no button to grant or renew a delegation, after a grant the person did not come
+  back to it, and papaia Assist showed no way to memory, reminders and notifications there.
+  The next `start` or `papaia-ctl catalog render` writes the addresses.
 - **The knowledge map ranks by meaning with agentgateway too.** It asked for the embedding
   model `nomic-embed-text`, which agentgateway refuses when it has no route of that name, and
   then ranked by words only. While `KM_EMBEDDING_MODEL` is not set and that model is not served,
