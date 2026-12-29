@@ -279,6 +279,10 @@ REVOKED_FILE = Path("state") / "model-gateway" / "revoked-keys.json"
 # The shortest key LiteLLM makes: `sk-` and 16 random bytes. A shorter value in a module's
 # key setting is no key where papaia-ctl makes the module keys.
 _MADE_KEY = re.compile(r"sk-[A-Za-z0-9_-]{22,}")
+# What `setup` leaves in the key setting of a core module: the marker of `.env.example`, or
+# the value common.generate_secret puts in its place. The key sync of `start` takes it out
+# (drop_foreign_key) and makes the key, after the render that finds it here.
+_SETUP_VALUE = re.compile(r"GENERATE_\w+|[0-9a-f]{48}")
 _LIFECYCLE = Path("src") / "infra" / "lifecycle" / "lifecycle.py"
 EXEC_TIMEOUT_SECONDS = 60
 DOCKER_TIMEOUT_SECONDS = 30
@@ -1482,7 +1486,8 @@ def module_grants(config_dir: Path, repo_root: Path
     """(module, key, models, declared classes) of every active add-on and core module that
     holds a key of its own, with the models `sync` puts on that key. A key that is to be
     revoked (kept while LiteLLM was down, or journaled as revoked) is left out, as are the
-    master key and a value too short to be a key the gateway made. A module
+    master key and a value too short to be a key the gateway made. The last is named, unless
+    `setup` left it in a core module: the key sync of the same start replaces it. A module
     whose declaration cannot be read is left out with a warning."""
     from . import deployment
 
@@ -1515,6 +1520,8 @@ def module_grants(config_dir: Path, repo_root: Path
         if key is None or key == master:
             continue
         if not _MADE_KEY.fullmatch(key):
+            if module in CORE_MODULES and _SETUP_VALUE.fullmatch(key):
+                continue
             logger.warning(
                 "%s: its key setting holds a value that is too short to be a key, so "
                 "agentgateway does not accept it; empty the setting and run "

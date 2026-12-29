@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from lib import addons, envtree, reporting, secrets
+from lib import addons, agentgateway, envtree, reporting, secrets
 
 REAL_REPO = Path(__file__).resolve().parents[2]
 
@@ -194,6 +195,96 @@ def test_the_rag_hint_follows_the_configured_embedding_model(tmp_path, capsys):
 def test_the_rag_hint_asks_when_there_is_no_rendered_litellm_configuration(tmp_path, capsys):
     reporting.print_rag_next_steps(tmp_path, _rag_tree())
     assert "Add the embedding model 'nomic-embed-text'" in capsys.readouterr().out
+
+
+def test_the_rag_hint_names_a_route_litellm_has(tmp_path, capsys):
+    path = tmp_path / "ai" / "litellm" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"model_list": [
+        {"model_name": n, "model_info": {"mode": "embedding"}} for n in ("bge-m3", "e5")
+    ]}), encoding="utf-8")
+    reporting.print_rag_next_steps(tmp_path, _rag_tree())
+
+    out = capsys.readouterr().out
+    assert "Unless it is a model of its Admin UI, set RAG_EMBEDDINGS_MODEL=bge-m3 in" in out
+    assert "agentgateway" not in out
+
+
+def _agentgateway_serves(config_dir, **kinds: str) -> None:
+    """The rendered configuration of agentgateway, name -> format, as `render` nests it."""
+    path = config_dir / agentgateway.CONFIG_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"llm": {"models": [
+        {"name": name.replace("_", "-"), "provider": {"custom": {"formats": [{"type": kind}]}}}
+        for name, kind in kinds.items()
+    ]}}), encoding="utf-8")
+
+
+def _agentgateway_tree(embedding_model: str | None = None,
+                       profiles: str = "librechat,rag,manager,agentgateway") -> dict:
+    tree = _rag_tree(embedding_model)
+    tree[""] = {"COMPOSE_PROFILES": profiles, "PAPAIA_MODEL_GATEWAY": "agentgateway"}
+    return tree
+
+
+@pytest.mark.parametrize(
+    ("served", "value"),
+    [
+        ({"papaia_embed": "embeddings", "a_model": "embeddings"}, "papaia-embed"),
+        ({"team_embed": "embeddings", "team_chat": "completions"}, "team-embed"),
+    ],
+)
+def test_the_rag_hint_names_a_route_agentgateway_has(tmp_path, capsys, served, value):
+    # What LiteLLM's file lists does not count: agentgateway can leave a route out.
+    _litellm_lists(tmp_path, "nomic-embed-text")
+    _agentgateway_serves(tmp_path, **served)
+    reporting.print_rag_next_steps(tmp_path, _agentgateway_tree())
+
+    out = capsys.readouterr().out
+    assert "file search embeds with 'nomic-embed-text'" in out
+    assert f"Set RAG_EMBEDDINGS_MODEL={value} in" in out
+    assert str(tmp_path / "ai" / "librechat" / ".env") in out
+    assert "have to be embedded again" in out
+    assert "LiteLLM" not in out
+
+
+def test_the_rag_hint_is_silent_once_agentgateway_has_the_route(tmp_path, capsys):
+    _agentgateway_serves(tmp_path, papaia_embed="embeddings")
+    reporting.print_rag_next_steps(tmp_path, _agentgateway_tree("papaia-embed"))
+    assert "RAG_EMBEDDINGS_MODEL" not in capsys.readouterr().out
+
+
+def test_a_route_of_the_name_that_does_not_embed_does_not_count(tmp_path, capsys):
+    _agentgateway_serves(tmp_path, team_a="completions", papaia_embed="embeddings")
+    reporting.print_rag_next_steps(tmp_path, _agentgateway_tree("team-a"))
+    assert "Set RAG_EMBEDDINGS_MODEL=papaia-embed in" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("rendered", [True, False])
+def test_the_rag_hint_asks_for_an_embedding_model_agentgateway_can_serve(
+    tmp_path, capsys, rendered
+):
+    if rendered:
+        _agentgateway_serves(tmp_path, team_chat="completions")
+    reporting.print_rag_next_steps(tmp_path, _agentgateway_tree())
+
+    out = capsys.readouterr().out
+    assert "1. Give agentgateway an embedding model" in out
+    assert "models.yaml" in out and "PAPAIA_DEFAULT_EMBED_MODEL" in out
+    assert "set RAG_EMBEDDINGS_MODEL=papaia-embed in" in out
+    assert "LiteLLM" not in out
+
+
+def test_the_rag_hint_says_nothing_of_the_file_search_without_the_chat(tmp_path, capsys):
+    profiles = "rag,manager,agentgateway"
+    reporting.print_rag_next_steps(tmp_path, _agentgateway_tree(profiles=profiles))
+    out = capsys.readouterr().out
+    assert "Give agentgateway an embedding model" in out
+    assert "RAG_EMBEDDINGS_MODEL" not in out
+
+    _agentgateway_serves(tmp_path, papaia_embed="embeddings")
+    reporting.print_rag_next_steps(tmp_path, _agentgateway_tree(profiles=profiles))
+    assert "embedding" not in capsys.readouterr().out
 
 
 def test_keycloak_checklist_leaves_managed_clients_to_start(tmp_path, capsys):

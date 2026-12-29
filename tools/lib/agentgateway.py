@@ -404,6 +404,26 @@ def models_of(models: list[dict], kind: str) -> list[str]:
         m["name"] for m in models if m["provider"]["custom"]["formats"][0]["type"] == kind)
 
 
+# The model the chat's file search embeds with (ai/librechat/.env, its RAG API).
+CHAT_EMBED_VAR = "RAG_EMBEDDINGS_MODEL"
+
+
+def served_embeddings(config_dir: Path) -> list[str] | None:
+    """The embedding routes of the rendered configuration, the only ones the key of the
+    chat's file search holds. None while nothing is rendered or the file cannot be read."""
+    try:
+        document = yaml.safe_load((Path(config_dir) / CONFIG_FILE).read_text(encoding="utf-8"))
+        return models_of(document["llm"]["models"], "embeddings")
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, IndexError, TypeError):
+        return None
+
+
+def embedding_choice(routes: list[str]) -> str:
+    """What to name in CHAT_EMBED_VAR: `papaia-embed` where the gateway has it, else a route."""
+    alias = model_gateway.EMBED_ALIAS
+    return alias if alias in routes else routes[0]
+
+
 def context_sizes(config: Mapping, names: set[str]) -> dict[str, int]:
     """Name -> the smallest context of its deployments; a name of which one deployment
     states none is left out."""
