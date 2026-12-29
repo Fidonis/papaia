@@ -449,7 +449,13 @@ The workplace reaches the map with the person's token, exchanged for the audienc
 after an administrator released it. Three steps, each by a different role:
 
 1. The operator confirms the pairing of the workplace with the map and starts, so the
-   realm follows:
+   realm follows. The bill of materials of suite 1.16.0 lists the pairing, so it is
+   confirmed with the list; `papaia-ctl pairing list` shows its state and the sha256:
+
+       papaia-ctl pairing confirm --approve-pairings=<sha256>
+       papaia-ctl start
+
+   To release this pairing alone:
 
        papaia-ctl pairing approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx
        papaia-ctl start
@@ -472,12 +478,14 @@ after an administrator released it. Three steps, each by a different role:
    the installed modules name in `visible_for_roles`, `papaia-confirm`, and the roles the
    pairing names. A role that only entries of the map ask for, such as a reader role created
    for one collection, is named with the pairing; otherwise the map answers as if the person
-   did not hold it, although the chat shows the entry:
+   did not hold it, although the chat shows the entry. The bill of materials names no roles,
+   so such a pairing is approved by itself:
 
        papaia-ctl pairing approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx --roles=<role>,<role>
 
-   A confirmed pairing keeps its roles: for other roles, run `papaia-ctl pairing revoke` and
-   approve it again ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)).
+   A confirmed pairing keeps its roles, also one confirmed with the list: for other roles,
+   run `papaia-ctl pairing revoke` and approve it again
+   ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)).
 
 The workplace offers `find_knowledge_source` and the map's other tools only while its
 knowledge map binding (`WORK_KNOWLEDGE_MAP_BINDING`, [configuration](configuration.md)) is

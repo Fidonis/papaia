@@ -109,8 +109,9 @@ Zwischen dem Entziehen und der Freigabe liest der Arbeitsplatz nichts aus `prefs
 zeigt die Werte, die er selbst hält.
 
 Auch die Flow-Konsole (Add-on `papaia-flow`) liest und speichert Sprache und Darstellung der
-Person in `prefs` (Profil `me`, Kopplung `flow-console` -> `papaia-prefs`). Solange keine
-Stückliste diese Kopplung führt, gibt der Betreiber sie frei; ohne sie speichert Flow die Wahl
+Person in `prefs` (Profil `me`, Kopplung `flow-console` -> `papaia-prefs`). Die Stückliste der
+Suite 1.16.0 führt diese Kopplung; `papaia-ctl pairing confirm` legt sie mit der Liste vor.
+Einzeln gibt der Betreiber sie mit den Befehlen unten frei. Ohne sie speichert Flow die Wahl
 nicht. Es ist eine Schreibkopplung: Die Regel zu `approvals.four_eyes` von oben gilt auch hier.
 `prefs` beschränkt eine Kopplung nicht auf einzelne Angaben: Mit `w` ändert das getauschte Token
 jede Angabe im eigenen Datensatz der angemeldeten Person, auch Benachrichtigungskanal und
@@ -262,8 +263,9 @@ papaia-ctl doctor
   `pairing list`.
 - Aufgabenquellen („Meine Aufgaben“) sind Kopplungen mit der Wirkung `r` (lesen), keine
   Schreibkopplungen. Die Stücklisten der Suites 1.10.1 bis 1.11.1 führen `flow-console` ->
-  `papaia-data` mit `r`; Suite 1.12.0 führt keine Kopplung von Flow oder Data. Wer beide
-  betreibt, ergänzt sie so; ein Konto des Hosts bestätigt sie:
+  `papaia-data` mit `r`. Suite 1.16.0 führt `papaia-me` -> `flow` und `papaia-me` ->
+  `papaia-studio` mit `r`, aber keine Kopplung von Data. Wer Flow und Data betreibt, ergänzt
+  sie so; ein Konto des Hosts bestätigt sie:
 
   ```sh
   papaia-ctl pairing approve --client=flow-console --audience=papaia-data --effects=r
