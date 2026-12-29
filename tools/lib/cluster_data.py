@@ -234,6 +234,8 @@ def build_plan(
                         node=name,
                     )
                 )
+    # Across the nodes as well: a source on any of them is archived before the audit store.
+    plan.artifacts = backup.audit_store_last(plan.artifacts, project)
     if only:
         plan = _scope(plan, only)
     return plan

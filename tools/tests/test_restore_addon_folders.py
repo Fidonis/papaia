@@ -268,3 +268,21 @@ def test_a_target_the_check_refuses_is_not_created(tmp_path, stack, target):
     assert done.returncode != 0
     assert "Refusing" in done.stderr
     assert not any(c.startswith("docker run") for c in calls)
+
+
+@pytest.mark.parametrize("profiles", ["audit", "keycloak,audit,work", "keycloak", "audit-x"])
+def test_a_restore_says_how_to_find_the_sources_the_audit_store_refuses(
+    tmp_path, stack, profiles
+):
+    _document(stack["media"])
+    env = stack["config"] / ".env"
+    lines = [x for x in env.read_text(encoding="utf-8").splitlines()
+             if not x.startswith("COMPOSE_PROFILES=")]
+    env.write_text("\n".join([*lines, f"COMPOSE_PROFILES={profiles}", ""]), encoding="utf-8")
+    _backup(tmp_path, stack)
+
+    done, _calls = _restore(tmp_path, stack, _whole(stack))
+
+    assert done.returncode == 0, done.stderr + done.stdout
+    said = "papaia-ctl doctor siem" in done.stdout + done.stderr
+    assert said is ("audit" in profiles.split(","))

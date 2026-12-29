@@ -20,6 +20,9 @@ e.g. paperless-connect) declares no volumes and no data bind mounts of its own,
 so iterating what an add-on declares excludes the external instance by
 construction -- there is deliberately no "is this a connector?" predicate.
 
+The archives are written one after another while everything runs, so their order counts for
+one store: the audit store comes last (`audit_store_last`).
+
 Timestamps: the restore-point id uses *local* time, because that is what an
 operator reads off `ls` and correlates with an incident. `created_at` in the
 catalogue is UTC so sorting and retention stay unambiguous across DST.
@@ -180,6 +183,10 @@ KEY_VOLUMES: dict[str, str] = {
 # The copy of the revocation list the add-ons read: papaia-lifecycle writes it again every
 # 15 s, and it names persons, so no archive needs it.
 EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES) | {"papaia-revocations"}
+
+
+# The database of papaia-audit (src/infra/audit/docker-compose.yml), without the project prefix.
+AUDIT_STORE_VOLUME = "papaia-audit-pgdata"
 
 
 def _key_volume(name: str) -> str | None:
@@ -660,6 +667,19 @@ def _project_volumes(
     return sorted(selected), skipped
 
 
+def audit_store_last(artifacts: list[Artifact], core_project: str) -> list[Artifact]:
+    """The artifacts in the order they are archived: the audit store after every source.
+
+    A source (an outbox in the configuration directory, in a core volume or in an add-on's
+    volume or folder) goes on delivering while the backup runs. Archived after them, the
+    store holds at least all they had delivered when they were archived. After a restore a
+    source can then only meet a number that is taken, which `doctor siem` names and
+    `audit continue` solves. Archived before one of them, the store would lack rows that the
+    source has dropped as delivered, and it would refuse the source for that gap for good."""
+    store = f"{core_project}_{AUDIT_STORE_VOLUME}"
+    return sorted(artifacts, key=lambda a: a.kind == "volume" and a.source == store)
+
+
 def build_plan(
     config_dir: Path,
     repo_root: Path,
@@ -799,6 +819,7 @@ def build_plan(
                 )
             )
 
+    plan.artifacts = audit_store_last(plan.artifacts, core_project)
     return plan
 
 

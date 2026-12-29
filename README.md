@@ -1492,7 +1492,9 @@ The nodes are archived one after another, so the result is not one moment across
 Backups run **hot** — nothing is stopped. Because copying a live database directory would
 otherwise capture it mid-transaction, the containers writing to a volume are paused for the
 duration of that one archive and unpaused immediately afterwards, including when the archive
-fails or the run is interrupted.
+fails or the run is interrupted. The audit database is archived last, after everything that
+delivers to it; what to do about its sources after a restore is in
+[docs/audit.md](docs/audit.md#a-source-that-started-over-audit-continue).
 
 The backup location holds one directory per restore point plus two shared files:
 

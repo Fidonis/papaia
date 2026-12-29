@@ -183,6 +183,25 @@ def test_every_volume_belongs_to_the_node_of_its_service(distributed, tmp_path):
     assert len(configdir) == 1 and configdir[0].node == "internal"
 
 
+@pytest.mark.parametrize("node", ["edge", "internal"])
+def test_the_audit_store_is_archived_after_the_sources_of_every_node(
+    distributed, tmp_path, monkeypatch, node
+):
+    """Also where its node is not the last one, the data of the other node comes first."""
+    store = "papaia_keycloak-postgresql" if node == "edge" else "papaia_librechat-mongodb"
+    monkeypatch.setattr(backup, "AUDIT_STORE_VOLUME", store.removeprefix("papaia_"))
+    plan = cluster_data.build_plan(load(distributed), tmp_path / "backups")
+    last = plan.artifacts[-1]
+    assert (last.source, last.node) == (store, node)
+    assert plan.artifacts[0].kind == "configdir"
+    assert {a.node for a in plan.artifacts[:-1]} == {"internal", "edge"}
+
+    monkeypatch.setattr(backup, "audit_store_last", lambda artifacts, _project: artifacts)
+    unordered = cluster_data.build_plan(load(distributed), tmp_path / "backups").artifacts
+    assert unordered[-1].source != store
+    assert sorted(a.archive for a in unordered) == sorted(a.archive for a in plan.artifacts)
+
+
 def test_the_state_of_a_remote_node_is_backed_up(distributed, tmp_path):
     plan = cluster_data.build_plan(load(distributed), tmp_path / "backups")
     states = [a for a in plan.artifacts if a.kind == cluster_data.NODESTATE]

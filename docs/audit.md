@@ -84,9 +84,10 @@ taken:
 
 * an add-on removed with its volumes and installed again under the same name,
 * only the database of an add-on restored from a backup,
-* after a full restore of an installation that was running during the backup, rarely: rows
-  delivered between the copy of the configuration directory and the copy of the audit
-  database, for `litellm` or `papaia-ctl`.
+* after a full restore of an installation that was running during the backup: every source
+  that delivered rows between its own copy and the copy of the audit database, which is
+  archived last. Several sources can be affected, those of the core (`papaia-work`,
+  `papaia-me`, `litellm`, `papaia-ctl`) and those of add-ons.
 
 `papaia-audit` refuses such a row with `422` `audit.source_seq_conflict`. Nothing is
 quarantined and nothing is removed: the rows wait in the outbox of the source. `doctor siem`
@@ -118,6 +119,23 @@ Every refusal also stays in `audit.source_refusal`: one row per source, numberin
 number, with the first and the last attempt and the time the source went on or was
 continued. Its rows are never removed; it is a table of the store, not part of the hash
 chain.
+
+After the restore of a backup taken while the installation ran, no row is lost: the audit
+database is archived after every source, so it holds all they had delivered by then, and what
+waited in an outbox is sent again or is stored already. A source is refused from its first new
+event on. Once the platform runs:
+
+1. `papaia-ctl doctor siem` names each refused source and its number. A source that has
+   written nothing since the restore is not named yet: ask again after it was used.
+2. Run `papaia-ctl audit continue` once for each source named, with its number; the order of
+   the sources does not matter. For `papaia-ctl` itself, run `papaia-ctl audit deliver`
+   afterwards.
+3. `papaia-ctl doctor siem` again, until it names none.
+
+A backup made by 1.15.0 or earlier archived the audit database before other sources. Restored,
+it can lack rows that a source had delivered and no longer holds. That source is refused for a
+gap (`audit.source_seq_gap`): `doctor siem` does not name it, `audit continue` does not take
+it, and its rows wait in its outbox. Make a new backup after the upgrade.
 
 A source has one writer. Two installations of an add-on that deliver to the same store share
 its numbering and one of them is refused: remove one of them before continuing the source,
@@ -862,12 +880,15 @@ add-on ([egress.md](egress.md)). A private CA of the target goes to
 ## Backup and restore
 
 `papaia-audit-pgdata` is a volume of the core and part of every backup (the database is
-paused while its volume is archived); `audit-heads/` lives at the backup target itself. After
-a restore the chains are at the state of the restore point: `verify --against` with heads
+paused while its volume is archived). It is archived last, after the configuration directory
+and all volumes and folders of the core and the add-ons, in a distributed installation after
+those of every node, so that it holds every row a source had delivered when it was archived.
+`audit-heads/` lives at the backup target itself. After a restore the chains are at the state of the restore point: `verify --against` with heads
 signed later names the events that are missing, and sources deliver again what they still
-hold. A source whose counter lies behind the restored store, for example because only the
-database of an add-on was restored, is refused from the first new row on:
-[`audit continue`](#a-source-that-started-over-audit-continue). SIEM read positions return
+hold. A source whose counter lies behind the restored store, because it delivered while the
+backup ran or because only the database of an add-on was restored, is refused from the first
+new row on: `papaia-ctl doctor siem` names it, and
+[`audit continue`](#a-source-that-started-over-audit-continue) stores its rows. SIEM read positions return
 to the restore point too, so a target may receive events again.
 
 ## Certificates of the sources

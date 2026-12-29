@@ -412,6 +412,17 @@ _backup_distributed() {
     esac
 }
 
+# After a restore, with the profile `audit` on: a source that delivered rows while the backup
+# ran, or whose database alone came back, meets numbers the audit store already holds.
+_restore_audit_hint() {
+    local on=""
+    [ -f "$CONFIG_DIR/.env" ] \
+        && on="$(sed -n 's/^COMPOSE_PROFILES=//p' "$CONFIG_DIR/.env" | tail -n 1 | tr -d ' \r"'"'")"
+    case ",$on," in *,audit,*) ;; *) return 0 ;; esac
+    info "Audit: once the platform is up, run 'papaia-ctl doctor siem'. It names each source whose"
+    info "rows papaia-audit refuses after this restore; 'papaia-ctl audit continue' stores them."
+}
+
 # restore of a distributed installation. $1 backup dir, $2 restore point, $3 selection,
 # $4 1 for --no-restart, $5 1 for --restart-clean, $6 1 for -y
 _restore_distributed() {
@@ -481,6 +492,7 @@ _restore_distributed() {
     warn "post-restore does not run in a distributed installation yet: sessions and"
     warn "delegations from the restore point stay usable until the realm's 'not before' is"
     warn "set and the consents of flow-engine and assist-gate are removed in Keycloak."
+    _restore_audit_hint
 }
 
 # The tar stream of the sidecar never touches the disk in clear: backup-seal encrypts it
@@ -1255,6 +1267,8 @@ cmd_restore() {
         error "applied (see above): stop it, then run 'papaia-ctl start'."
         exit 3
     fi
+
+    [ "$result" = "failed" ] || _restore_audit_hint
 
     case "$result" in
         ok)      success "restore complete: $restore_id (${#kinds[@]} artifacts)" ;;

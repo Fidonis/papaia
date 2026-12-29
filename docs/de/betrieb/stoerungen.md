@@ -305,7 +305,9 @@ nicht laufen kann, gilt
 
 **Anzeichen.** Von einem Add-on (oder von `litellm` oder `papaia-ctl`) kommen keine neuen
 Einträge mehr im Audit an, obwohl es läuft. Typisch ist das, nachdem ein Add-on samt Volumes
-entfernt und neu installiert oder nur seine Datenbank zurückgespielt wurde.
+entfernt und neu installiert oder nur seine Datenbank zurückgespielt wurde, und nach jedem
+`restore` einer Sicherung, die im laufenden Betrieb entstand: Dann kann es mehrere Quellen
+treffen, jede ab ihrem ersten neuen Eintrag.
 
 **Prüfung.** `papaia-ctl doctor siem` meldet „papaia-audit lehnt die Zeilen von <Quelle> ab:
 Die Nummer <n> ist vergeben oder gehört zu einer früheren Nummerierung.“ Die Zeilen warten in
@@ -322,7 +324,8 @@ papaia-ctl audit continue --source=<Quelle> --at=<n> --reason="<Grund, 20 bis 10
 `<n>` ist die Nummer aus der Meldung; mit einer anderen Nummer ändert der Befehl nichts. Er
 beginnt an dieser Nummer eine neue Nummerierung der Quelle und schreibt
 einen Audit-Eintrag; die früheren Einträge und die Prüfkette bleiben unverändert. Die Quelle
-liefert beim nächsten Versuch nach, `papaia-ctl` mit `papaia-ctl audit deliver`
+liefert beim nächsten Versuch nach, `papaia-ctl` mit `papaia-ctl audit deliver`. Nennt
+`doctor siem` mehrere Quellen, den Befehl für jede einmal ausführen; die Reihenfolge ist gleich
 (Einzelheiten: [docs/audit.md](../../audit.md#a-source-that-started-over-audit-continue)).
 
 **Rückkehr.** `papaia-ctl doctor siem` nennt die Quelle nicht mehr.
@@ -332,6 +335,11 @@ liefert beim nächsten Versuch nach, `papaia-ctl` mit `papaia-ctl audit deliver`
 dieselbe Nummer tragen oder dass die Quelle zu einer früheren Nummerierung zurückgekehrt ist.
 Nach einem früheren `audit continue` meldet der Audit-Speicher auch eine Lücke in deren
 Nummernbereich so.
+
+Liefert eine Quelle nach der Wiederherstellung einer Sicherung von 1.15.0 oder älter nicht mehr
+und nennt `doctor siem` sie nicht, kann dem Audit-Speicher eine Zeile fehlen, die die Quelle
+schon als zugestellt verworfen hat (`audit.source_seq_gap` in der Antwort des Audit-Speichers).
+Dafür gibt es noch keinen Befehl; die Zeilen bleiben in der Warteschlange der Quelle.
 
 ## Diagnose
 
