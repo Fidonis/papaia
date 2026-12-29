@@ -1564,6 +1564,33 @@ _rollback_teardown() {
     exit 3
 }
 
+# The erasure probe at the end of the restore is the one of the release gone back to. It fails
+# for a journal at the target whose module that release does not know (lib/host_restore.py),
+# and `rollback` ends there with exit 3, its last line asking for another restore. That
+# release cannot be changed any more, so it is told here what to expect and what to do.
+# $1 = that release, $2 = its commit, $3 = R0, $4 = when the upgrade finished ("-": it did not).
+_rollback_journal_warning() {
+    local from="$1" commit="$2" point="$3" finished="$4" rows names next="doctor"
+    if ! rows="$(py_cli upgrade-stage rollback-journals --restore-point="$point" \
+            --from-commit="$commit" | tr -d '\r')"; then
+        warn "Whether $from can apply every erasure journal cannot be told (reason above). If this"
+        warn "command ends with 'erasure probe failed', docs/de/wiederherstellung.md of this"
+        warn "release, 'Löschprobe nach einem Rückweg', says how to go on. Keep a copy."
+        return 0
+    fi
+    names="$(awk -F'\t' '$1 == "JOURNAL" { printf "%s%s (%s)", s, $2, $3; s = ", " }' <<< "$rows")"
+    [ -n "$names" ] || return 0
+    [ "$finished" != "-" ] || next="upgrade --release-lock -y"
+    warn "Release $from does not know these erasure journals, which have entries since $point:"
+    warn "    $names"
+    warn "What was deleted there is back afterwards, and this command ends with exit code 3 and"
+    warn "'erasure probe failed'. That is expected. Do not run 'restore', 'rollback' or"
+    warn "'recover-snapshot' after it, but"
+    warn "    papaia-ctl $next --config-dir=$CONFIG_DIR"
+    warn "and delete again what must stay deleted. Keep a copy of docs/de/wiederherstellung.md,"
+    warn "'Löschprobe nach einem Rückweg': the one of $from does not have it."
+}
+
 cmd_rollback() {
     local config_dir="$DEFAULT_CONFIG_DIR" restore_point="" identity="" assume_yes=0
     local accept_loss=0 insecure_images=0 resume_id="" resume_point=""
@@ -1756,6 +1783,7 @@ cmd_rollback() {
         | py_cli core-journal-rollback-check --replays="$work_replays" | tr -d '\r')" \
         || work_lost="Whether release $from applies the erasure journal of the workplace cannot be told."
     [ -z "$work_lost" ] || warn "$work_lost"
+    _rollback_journal_warning "$from" "$commit" "$point" "$finished"
     # With an empty volume papaia-lifecycle applies the whole erasure journal of the accounts
     # again (docs/de/wiederherstellung.md). No release up to this one prevents that; one that
     # does has the function looked for here.

@@ -21,9 +21,11 @@ from, and must be able to see that deletions made after that point did not come 
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -646,6 +648,43 @@ def _replay_state(module: str, pending: dict | None,
     if pending and "erasure-replay" in (pending.get("modules") or {}).get(module, []):
         return "fail", "replay_pending"
     return "pass", "replayed"
+
+
+# Where a release names the journals its core applies or lists.
+_JOURNAL_NAMES_IN = ("host_restore.py", "erasure_journal.py", "core_journal.py")
+
+
+def failing_after_rollback(backup_dir: Path, manifest: dict,
+                           show: Callable[[str], bytes | None]) -> list[tuple[str, int]]:
+    """(module, entries) of the journals the erasure probe of another release will fail
+    for once restore point `manifest` is back: entries since the point, of a module that
+    is neither an add-on of the point nor named in the core of that release. `show` gives
+    a file of that release by its path in the repository, None when there is none."""
+    if show("tools/lib/host_restore.py") is None:
+        return []  # that release has no probe
+    known = {str(name) for name in manifest.get("addons") or []}
+    for name in _JOURNAL_NAMES_IN:
+        source = show(f"tools/lib/{name}")
+        try:
+            tree = ast.parse(source or b"")
+        except SyntaxError as exc:
+            raise backup.BackupError(f"{name} of the release cannot be read: {exc}") from None
+        known |= {node.value for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    created = _timestamp(manifest.get("created_at"))
+    if created is None:
+        raise backup.BackupError("the restore point has no valid creation time")
+    found = []
+    for path in sorted((Path(backup_dir) / JOURNAL_FOLDER).glob("*.jsonl")):
+        if path.stem in known:
+            continue
+        try:
+            count = _since(path, path.stem, created)
+        except ValueError as exc:
+            raise backup.BackupError(f"{path} cannot be read as a journal: {exc}") from None
+        if count:
+            found.append((path.stem, count))
+    return found
 
 
 def record_probe(config_dir: Path, restore_point: str, result: ProbeResult,

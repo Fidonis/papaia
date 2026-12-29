@@ -418,6 +418,12 @@ When its journal is gone although `epoch` counts entries, `render` stops with
 `journal_missing`: restore the file, or accept the loss as above (`--module=papaia-memory`,
 with `papaia-ctl stop --profiles=lifecycle,memory` first).
 
+A release before 1.16.0 knows neither this journal nor that of the workplace. When one of them
+has entries since restore point R0, `papaia-ctl rollback` to such a release brings R0 back and
+then ends with exit 3 and `erasure probe failed`; it names the journals before it asks for
+confirmation. How to go on:
+[Löschprobe nach einem Rückweg](de/wiederherstellung.md#rückweg-nach-einem-upgrade).
+
 ### The journal of the workplace
 
 The workplace (profile `work`) keeps its own journal, `erasure-journal/papaia-work.jsonl`,

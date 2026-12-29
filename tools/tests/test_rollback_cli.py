@@ -557,6 +557,90 @@ def test_rollback_says_when_the_doctor_of_the_release_asks_for_recover_snapshot(
     assert ("Do not run 'papaia-ctl recover-snapshot'" in refused.stderr) is warned
 
 
+# A release whose erasure probe knows the core's own sources and nothing else, as 1.15.0.
+_OLD_PROBE = 'CORE_SOURCES = ("identity", "core-chat", "model-gateway")\n'
+_PROBE_FILES = ("host_restore.py", "erasure_journal.py", "core_journal.py")
+
+
+def _entry(clone: dict, module: str, at: str = "2099-01-01T00:00:00Z", **changed: object) -> None:
+    folder = clone["backup"] / "erasure-journal"
+    folder.mkdir(exist_ok=True)
+    with open(folder / f"{module}.jsonl", "a", encoding="utf-8") as journal:
+        journal.write(json.dumps({"module": module, "seq": 1, "kind": "erase",
+                                  "object_ref": "row-1", "at": at, **changed}) + "\n")
+
+
+def _goes_back_to(clone: dict, files: dict[str, str]) -> None:
+    _release(clone["repo"], "1.10.0-new", {f"tools/lib/{n}": text for n, text in files.items()})
+    _git(clone["repo"], "tag", "-f", "v1.10.0")
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_rollback_says_when_the_erasure_probe_of_the_release_will_fail(clone, finished):
+    """Before anything changes: that release ends with exit 3 and asks for another restore."""
+    _goes_back_to(clone, {"host_restore.py": _OLD_PROBE})
+    (_finished_upgrade if finished else _upgrade_and_fail)(clone)
+    head = _head(clone)
+    for module in ("papaia-work", "papaia-work", "papaia-memory", "core-chat"):
+        _entry(clone, module)
+
+    refused = _run(clone, "rollback")
+
+    assert refused.returncode == 2
+    assert "papaia-memory (1), papaia-work (2)\n" in refused.stderr
+    assert "exit code 3" in refused.stderr and "'erasure probe failed'" in refused.stderr
+    # A finished run has no write lock: `--release-lock` would be refused there.
+    after = "doctor" if finished else "upgrade --release-lock -y"
+    assert f"papaia-ctl {after} --config-dir={clone['config']}" in refused.stderr
+    assert ("--release-lock" in refused.stderr) is not finished
+    assert _head(clone) == head
+
+
+@pytest.mark.parametrize("case", ["no journal", "older", "known", "no probe", "add-on of R0"])
+def test_rollback_says_nothing_when_the_erasure_probe_will_pass(clone, case):
+    module, at = "papaia-work", "2099-01-01T00:00:00Z"
+    files = {"host_restore.py": _OLD_PROBE}
+    if case == "known":  # the files of this release, which applies both journals
+        files = {name: (TOOLS / "lib" / name).read_text(encoding="utf-8")
+                 for name in _PROBE_FILES}
+        _entry(clone, "papaia-memory")
+    elif case == "no probe":
+        files = {"other.py": ""}
+    elif case == "older":
+        at = "2020-01-01T00:00:00Z"
+    elif case == "add-on of R0":
+        module = "flow"
+    _goes_back_to(clone, files)
+    _upgrade_and_fail(clone)
+    if case == "add-on of R0":
+        [manifest] = clone["backup"].rglob("manifest.yaml")
+        manifest.write_text(yaml.safe_dump(
+            {**yaml.safe_load(manifest.read_text(encoding="utf-8")), "addons": ["flow"]}),
+            encoding="utf-8")
+    if case != "no journal":
+        _entry(clone, module, at)
+
+    refused = _run(clone, "rollback")
+
+    assert refused.returncode == 2
+    assert "without confirmation" in refused.stderr
+    assert "erasure probe" not in refused.stderr
+
+
+@pytest.mark.parametrize("case", ["journal", "release"])
+def test_rollback_goes_on_when_the_erasure_probe_cannot_be_told(clone, case):
+    _goes_back_to(clone, {"host_restore.py": "def (" if case == "release" else _OLD_PROBE})
+    _upgrade_and_fail(clone)
+    _entry(clone, "papaia-work", **({"seq": "x"} if case == "journal" else {}))
+
+    asked = _run(clone, "rollback")
+
+    assert asked.returncode == 2
+    assert "cannot be told (reason above)" in asked.stderr
+    assert "without confirmation" in asked.stderr
+    assert "Traceback" not in asked.stderr
+
+
 def test_finalize_deletes_the_key(clone: dict):
     _finished_upgrade(clone)
     assert _run(clone, "upgrade", "--finalize").returncode == 2

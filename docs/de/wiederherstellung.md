@@ -525,6 +525,26 @@ Sicherungsziel.
   und der Rückweg läuft weiter.
 - **Add-ons, die R0 nicht enthält**, nennt `rollback` vor der Bestätigung. Sie sind danach nicht
   mehr installiert, und ihre Daten sind gelöscht.
+- **Löschprobe nach einem Rückweg.** Ab 1.16.0 führen der Arbeitsplatz und das Gedächtnis eigene
+  Löschjournale (`papaia-work.jsonl`, `papaia-memory.jsonl`). 1.15.0 kennt sie nicht. Wurde seit
+  dem Upgrade in einem davon etwas gelöscht, spielt `rollback` R0 vollständig zurück und startet
+  die Module, endet dann aber mit Ausgang 3 und „erasure probe failed“; in der Ausgabe stehen
+  diese Module auf `fail … not_installed`. Dasselbe gilt für ein Add-on, das R0 nicht enthält.
+  `rollback` nennt die Journale vor der Bestätigung. Der Ausgang ist dann zu erwarten: Die Daten
+  von R0 sind zurück, und mit ihnen das seither dort Gelöschte. Steht ein anderes Modul auf
+  `fail`, ist es ein echter Fehler. Der Aufforderung der Ausgabe, `restore` erneut auszuführen,
+  nicht folgen, sie endet genauso; auch `recover-snapshot` hilft nicht. Stattdessen:
+  1. War das Upgrade **nicht abgeschlossen**, die Schreibsperre lösen:
+     `tools/papaia-ctl upgrade --release-lock -y`. Das löscht auch den Rückwegschlüssel.
+     War es **abgeschlossen**, gibt es keine Schreibsperre, und der Befehl meldet „No upgrade is
+     in progress“. Dann `rollback` nicht noch einmal ausführen: Es verwirft alles, was seit dem
+     Rückweg geschrieben wurde. Der Rückwegschlüssel geht mit dem Ende seiner Frist.
+  2. `tools/papaia-ctl doctor` ausführen; `rollback` ist nicht mehr dazu gekommen.
+  3. Löschen, was gelöscht bleiben muss: Personen mit `tools/papaia-ctl person erase`, einzelne
+     Unterhaltungen und Einträge in der Oberfläche.
+
+  Die Journale am Sicherungsziel nicht löschen oder verschieben. Sie sind der Nachweis der
+  Löschungen, und das nächste Upgrade wendet sie wieder an.
 - **Schritt für Schritt** beginnt der Rückweg mit
   `tools/papaia-ctl stop --clean-up --addons`, vor dem `git checkout`. Anders als `rollback` sucht
   `stop` nicht nach Resten: mit

@@ -679,6 +679,17 @@ based on merged pull requests; this file mirrors the published releases.
   with that hint, `papaia-ctl doctor siem` names the sources, and `papaia-ctl audit continue`
   stores their rows (`docs/audit.md`, "A source that started over").
 
+### Known issue: a rollback to 1.15.0 or earlier ends with exit 3 after deletions
+
+From 1.16.0 on the workplace and the company memory keep erasure journals of their own, which an
+earlier release does not know. When something was deleted there since the upgrade,
+`papaia-ctl rollback` restores the data, then ends with exit 3 and `erasure probe failed`, and
+asks for another restore. Do not follow that. What was deleted there since the upgrade is back.
+If the upgrade had not finished, `papaia-ctl upgrade --release-lock -y` ends the write lock; if
+it had, there is none. Then run `papaia-ctl doctor` and delete again what must stay deleted.
+`rollback` now says this before it asks for confirmation (`docs/de/wiederherstellung.md`,
+"Löschprobe nach einem Rückweg").
+
 ### Known issue: a backup of 1.15.0 or earlier can leave a gap in the audit store
 
 A restore point made by 1.15.0 or earlier while the installation ran can lack audit rows that
