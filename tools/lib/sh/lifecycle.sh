@@ -1884,6 +1884,43 @@ _core_stop_files() {
     [ -z "$f" ] || CORE_STOP_FILES+=(-f "$f")
 }
 
+# `down` of the whole core for `stop --clean-up` without --profiles, volumes kept. The env
+# file's profiles leave out a service whose profile was switched off while it ran, so every
+# profile the compose files declare is named (as in _uninstall_clean_up_core). Without that
+# list, or with one that does not go down, the profiles of the env file count as before.
+# $1 = the core env file.
+_core_down_all() {
+    local env_file="$1" declared=""
+    local -a files=(${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file")
+    declared="$(docker compose ${files[@]+"${files[@]}"} config --profiles 2>/dev/null \
+        | tr -d '\r' | sed '/^$/d' | paste -sd, -)" || declared=""
+    if [ -n "$declared" ]; then
+        COMPOSE_PROFILES="$declared" docker compose ${files[@]+"${files[@]}"} down && return 0
+    fi
+    warn "Containers of a profile that was switched off may still run."
+    docker compose ${files[@]+"${files[@]}"} down
+}
+
+# The networks of the core's own Compose project that `down` left: a generated override
+# declares some, and the render removes it with its profile. A network still in use stays.
+# $1 = the core env file.
+_core_networks_left() {
+    local project listing owner name label="com.docker.compose.project"
+    project="${COMPOSE_PROJECT_NAME:-$(_env_file_value "$1" COMPOSE_PROJECT_NAME)}"
+    [ -n "$project" ] || return 0
+    listing="$(docker network ls --filter "label=$label=$project" \
+        --format "{{.Label \"$label\"}}"$'\t'"{{.Name}}")" || return 0
+    while IFS=$'\t' read -r owner name; do
+        # Filtered by the label already; checked again, as in _uninstall_clean_up_core.
+        [ "$owner" = "$project" ] && [ -n "$name" ] || continue
+        if docker network rm "$name" < /dev/null > /dev/null 2>&1; then
+            info "Removed network $name"
+        else
+            info "Network $name stays: it is in use."
+        fi
+    done <<< "${listing//$'\r'/}"
+}
+
 cmd_stop() {
     local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node=""
     while [ $# -gt 0 ]; do
@@ -1961,7 +1998,7 @@ cmd_stop() {
         elif [ -n "$profiles" ]; then
             COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         else
-            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
+            _core_down_all "$env_file"
         fi
         # As in uninstall: the core is attached to networks of its add-ons, so their `down`
         # above left those networks in place ("Resource is still in use"). With the core's
@@ -1971,6 +2008,7 @@ cmd_stop() {
             info "Removing the addon networks the core was attached to..."
             _addon_compose_all down
         fi
+        [ -n "$profiles" ] || _core_networks_left "$env_file"
     else
         if [ -n "$profiles" ]; then
             COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" stop

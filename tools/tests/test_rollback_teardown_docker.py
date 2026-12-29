@@ -223,8 +223,8 @@ def test_nothing_the_older_release_does_not_know_is_left(tmp_path: Path, addon_r
 
         out = done.stdout + done.stderr
         assert done.returncode == 0 and "teardown passed" in done.stdout, out
-        # `stop` does not know the service of the switched-off profile.
-        assert f"Removing the containers left of project {PROJECT}:" in out
+        # `stop` knows the service of the switched-off profile too.
+        assert "Removing the containers left of project" not in out
         for project in (PROJECT, ADDON):
             assert _containers(project) == [], out
             assert _networks(project) == [], out

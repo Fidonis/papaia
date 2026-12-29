@@ -236,7 +236,10 @@ def test_stop_with_addons_unloads_the_job_first(bash, tmp_path):
         # The catalog keeps the add-ons, marked stopped.
         "py_cli addon-state --all --state=stopped",
     ]
-    assert calls[3].endswith(" down")
+    assert calls[3].endswith(" config --profiles")
+    # Every declared profile, so one that was switched off goes too.
+    assert calls[4].startswith("docker COMPOSE_PROFILES=service ")
+    assert calls[4].endswith(" down")
 
 
 def test_deleting_the_localai_volumes_deletes_the_native_models_too(bash, tmp_path):

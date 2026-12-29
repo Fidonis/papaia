@@ -1387,7 +1387,14 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
         if not _of_another(register, "service-account", a, module, frozenset())
     )
     if problem := connect_refusal(config_dir, repo_root, accounts):
-        return refuse(problem)
+        return refuse(
+            f"{problem}. "
+            + ("It came from a local directory, so it cannot be installed again under this name "
+               "either; every add-on needs another name for now"
+               if name_layers.is_weak(held.identity) else
+               "The same add-on can be installed again under this name; another add-on needs "
+               "another name for now")
+        )
 
     if not apply:
         if accounts and _connect_on(config_dir):
