@@ -1966,7 +1966,7 @@ _core_networks_left() {
 }
 
 cmd_stop() {
-    local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node="" left=0
+    local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node="" data_left=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
@@ -2051,7 +2051,7 @@ cmd_stop() {
             else
                 COMPOSE_PROFILES="$profiles" docker compose ${stop_files[@]+"${stop_files[@]}"} down --volumes
             fi
-            _purge_volumes --profiles="$profiles" || left=$?
+            _purge_volumes --profiles="$profiles" || data_left=$?
         elif [ -n "$profiles" ]; then
             COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         else
@@ -2066,9 +2066,9 @@ cmd_stop() {
             _addon_compose_all down
         fi
         [ -n "$profiles" ] || _core_networks_left "$env_file"
-        if [ "$left" -ne 0 ]; then
+        if [ "$data_left" -ne 0 ]; then
             error "The containers are removed, but not all of the data (see above)."
-            exit "$left"
+            exit "$data_left"
         fi
     else
         if [ -n "$profiles" ]; then
