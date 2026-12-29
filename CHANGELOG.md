@@ -14,6 +14,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Exact egress hosts set by the operator** (add-on contract generation 33). An add-on that
+  declares a frame under `networks.egress.operator_hosts` (`*.example.org`) gets the exact hosts
+  the operator lists for it in `security/egress-operator-hosts.yaml`, on port 443, for hosts
+  that depend on the installation such as a tenant name. An add-on without a frame gets none; a
+  host outside the frame or one of the protected hosts stops the render (`docs/egress.md`,
+  "Operator hosts", ADR 0054).
 - **agentgateway is the model gateway of a new installation** (`PAPAIA_MODEL_GATEWAY`). A
   first `setup` chooses it and leaves LiteLLM off; an installation from before keeps LiteLLM,
   and `upgrade` offers the switch with "no" as its default. `setup --model-gateway=litellm`

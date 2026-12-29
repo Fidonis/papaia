@@ -390,9 +390,10 @@ are empty by default: the exit connects directly.
 
 The password of the proxy user is not a variable: it goes into
 `$PAPAIA_CONFIG_DIR/infra/egress/upstream-proxy-password` with mode 0600, which the render
-checks. The allow lists come from the add-on manifests (`networks.egress`), the protected
-hosts from `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` and the internal ranges an
-add-on may reach from `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`.
+checks. The allow lists come from the add-on manifests (`networks.egress`) and, inside a frame
+the manifest declares, the exact hosts in `$PAPAIA_CONFIG_DIR/security/egress-operator-hosts.yaml`;
+the protected hosts from `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` and the internal
+ranges an add-on may reach from `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`.
 
 ## SQL uplink variable
 
