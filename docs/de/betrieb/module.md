@@ -568,9 +568,16 @@ Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Zuerst die Nennung ent
 Rolle bzw. Client in Keycloak löschen. Er löscht danach
 `addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
 die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
-Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`. Bindungen und
-Schlüssel, die papaia-connect für ein Dienstkonto hält, bleiben, weil der Dienst dafür noch
-keine Löschung anbietet.
+Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`.
+
+Für die Bindungen und Schlüssel, die papaia-connect für ein Dienstkonto hält, bietet der Dienst
+noch keine Löschung an; der nächste Träger des Namens würde sie übernehmen. Nimmt
+papaia-connect die Konten installierter Module an (ab 0.3.0) und ist das Profil `connect` an,
+lehnt `addon forget` deshalb ein Modul mit eigenem Dienstkonto ab, ändert nichts, und der Name
+bleibt belegt. Dasselbe Modul lässt sich unter dem Namen wieder installieren, außer es hat
+eigene Namen und kam aus einem lokalen Verzeichnis; ein anderes Modul braucht vorerst einen
+anderen Namen. Bei einem älteren papaia-connect bleiben Bindungen und Schlüssel, und der
+Befehl sagt es.
 
 Mit dem Entfernen verfällt auch die Bestätigung der Namen. Aus demselben Katalog lässt sich
 das Modul mit neuer Bestätigung wieder installieren. Ein Modul mit eigenen Namen aus einem

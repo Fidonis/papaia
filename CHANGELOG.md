@@ -477,6 +477,11 @@ based on merged pull requests; this file mirrors the published releases.
   it left their containers and networks and still reported success, so a `start` that refused
   over such a network named a command that did not remove it. Volumes stay, and with
   `--profiles=LIST` only the named profiles are taken down, as before.
+- **`addon forget` says what is possible where papaia-connect keeps the name held.** It refuses
+  an add-on with a service account while `connect` is on, because the next holder of the name
+  would take over its bindings. The message and the README now say so, and that the same add-on
+  can be installed again under the name unless it came from a local directory with names of its
+  own (README, "Names of an uninstalled add-on").
 - **The first steps after `setup` name the embedding model for the gateway in use.** The
   printed step and the README spoke of LiteLLM only. On a new installation with agentgateway,
   LibreChat's file search answered with an error until `RAG_EMBEDDINGS_MODEL` in

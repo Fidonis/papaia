@@ -2317,8 +2317,15 @@ declares it, and a client without a mark of the core that carries its name (`<na
 `mcp-<name>`, with or without a suffix): remove what names the role, or delete the role or
 client in Keycloak first. It then removes `addons/<name>/` with every generated secret, the
 allow-lists of its audiences and the keys of its service accounts.
-Volumes that were kept cannot be used with newly generated secrets. papaia-connect offers no
-removal of the bindings and keys of a service; those stay, and `forget` says so.
+Volumes that were kept cannot be used with newly generated secrets.
+
+papaia-connect offers no removal of the bindings and keys it holds for a service account, and
+the next holder of the name would take them over. Where it takes the accounts of installed
+add-ons (from 0.3.0 on) and the profile `connect` is on, `forget` therefore refuses an add-on
+with a service account of its own, changes nothing and leaves the name held. The same add-on
+can be installed again under the name, unless it has names of its own and came from a local
+directory; another add-on needs another name for now. With an earlier papaia-connect the
+bindings and keys stay, and `forget` says so.
 
 Uninstall also drops what was confirmed for the add-on. The same catalog may install it
 again, with a new confirmation. An add-on with names of its own from a local directory is

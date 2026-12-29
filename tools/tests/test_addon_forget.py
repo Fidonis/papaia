@@ -969,6 +969,23 @@ def test_forget_and_papaia_connect(
 
     monkeypatch.setattr(af, "CONNECT_ADDON_ACCOUNTS", (0, 3, 0))
     assert world.forget("acme-crm", apply=True) == af.REFUSED
+    # From a directory: its name is held against itself too.
+    said = capsys.readouterr().err
+    assert "the name stays held. It came from a local directory" in said
+    assert "every add-on needs another name for now. Nothing was changed." in said
+    assert name_layers.tombstone_refusal(
+        af.tombstones(world.config), "acme-crm", name_layers.PATH_IDENTITY)
+
+    held, source = world.tombstone("acme-crm"), "catalog:https://example.test/c.git#0123456789abcdef"
+    records = {"acme-crm": dataclasses.replace(held, identity=source)}
+    world.state(
+        name_layers.tombstones_path(world.config), name_layers.tombstones_document(records)
+    )
+    assert name_layers.tombstone_refusal(records, "acme-crm", source) is None
+    assert world.forget("acme-crm", apply=False) == af.REFUSED
+    assert "The same add-on can be installed again under this name;" in capsys.readouterr().err
+    assert not world.tombstone("acme-crm").lifted
+
     monkeypatch.setattr(af, "CONNECT_ADDON_ACCOUNTS", (0, 4, 0))
     assert world.forget("acme-crm", apply=True) == af.DONE
 
