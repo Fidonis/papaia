@@ -212,8 +212,11 @@ secrets:
     environment: CONNECT_SERVICE_DB_PASSWORD
 
 networks:
-  # The registry and its consumers. Not internal: the registry reads the signing keys
-  # of the public issuer (OIDC_ISSUER) through the host.
+  # The registry and its consumers. Not internal here: the registry reads the signing keys
+  # of the public issuer (OIDC_ISSUER) through the host. Where its image reads them at an
+  # internal address, the generated override docker-compose.connect-net.override.yml makes
+  # the network internal and gives the registry the proxy (tools/lib/connect_network.py,
+  # ADR 0055).
   papaia-connect-net:
     driver: bridge
   # The registry, the init container and the database; no route out.

@@ -66,6 +66,14 @@ based on merged pull requests; this file mirrors the published releases.
   `papaia-admin`, at `AGENTGATEWAY_PUBLIC_URL` (`agentgateway.<domain>`, or port 8201 with
   direct port access). The gateway signs in to its database with a role of its own instead of
   the superuser (`docs/model-gateway.md`, "Administration UI").
+- **The connection registry as a source of the egress proxy** (profile `connect`, ADR 0055):
+  the source `papaia-connect` has an empty allow list, and exactly `login.microsoftonline.com:443`
+  while the switch `CONNECT_M365_PERSONS=direct` (read only by `papaia-ctl`) is set in
+  `infra/connect/.env`. The registry and the proxy
+  share the internal network `<project>-papaia-connect-egress`. The registry's own network stays
+  routed until a release of the registry reads its signing keys at an internal address
+  (ADR 0055); the pinned image does not, so nothing changes for an installation
+  yet (`docs/egress.md`, "The connection registry").
 
 ### Upgrade notes
 

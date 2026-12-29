@@ -4405,7 +4405,9 @@ registry sends its journal to `papaia-audit`, so keep the `audit` profile on. In
 answers at `https://connect:8080` with TLS 1.3 and, by default, mutual TLS: every caller
 needs a client certificate of the platform CA (`CONNECT_TLS_CLIENT_CA`). Only its declared
 consumers reach it: `me-web` on `papaia-connect-net`, and add-ons that list `connect`
-under `networks.attach`. It is not on `papaia-net`. `me-web` joins `papaia-connect-net`
+under `networks.attach`. It is not on `papaia-net`. It is the source `papaia-connect` of the
+[single exit](docs/egress.md#the-connection-registry): an empty allow list, and
+`login.microsoftonline.com:443` only with `CONNECT_M365_PERSONS=direct`, a switch only the core reads. Until a registry release that reads its signing keys at an internal address and uses the proxy on purpose is pinned, the registry's network stays routed and the list limits nothing. `me-web` joins `papaia-connect-net`
 only while the profile `me` runs on the same host, and calls with its own client certificate of
 the platform CA (see [Mein Bereich](#mein-bereich-me), "Connection registry"). Clearing
 `CONNECT_TLS_CLIENT_CA` allows one-sided TLS, which the security profile `kritis` refuses.
