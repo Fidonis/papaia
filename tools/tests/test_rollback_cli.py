@@ -7,12 +7,17 @@ target) and v1.11.0 (a target whose migration fails; the fault sits in the test 
 docker steps replaced by host `tar`: R0 is a real encrypted restore point. `stop`,
 `setup`, `start` and `doctor` record their call. The handoff to the papaia-ctl of the
 checkout is replaced by a call into the same functions.
+
+`docker` is a shell function over two lists (containers and networks with their Compose
+project), so the teardown before the checkout is tested by what is left, and every call is in
+the same log as the other steps.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -105,7 +110,49 @@ cmd_restore() {
     done < <(printf '%s\n' "$ids" | py_cli restore-resolve --restore-point="$point" \
         --identity=- | tr -d '\r')
 }
-cmd_stop() { echo "stop lock=$(_lock)" >> "@LOG@"; }
+# Takes away what it knows (every name without "left"), or fails as told by a marker file.
+cmd_stop() {
+    echo "stop lock=$(_lock) head=$(git -C "$REPO_ROOT" rev-parse HEAD)" \
+        "project=${COMPOSE_PROJECT_NAME:-} $*" >> "@LOG@"
+    [ ! -e "@DOCKER@/stop-fails" ] || exit 2
+    local list
+    for list in containers networks; do
+        [ -f "@DOCKER@/$list" ] || continue
+        grep left "@DOCKER@/$list" > "@DOCKER@/tmp" || true
+        mv "@DOCKER@/tmp" "@DOCKER@/$list"
+    done
+    [ ! -e "@DOCKER@/down-after-stop" ] || touch "@DOCKER@/down"
+}
+# `containers` and `networks`: id, project, name. `stuck-<id>`: cannot be removed.
+# `holders-<id>`: who uses the network, so it cannot be removed. `down`: no daemon.
+docker() {
+    echo "docker $*" >> "@LOG@"
+    if [ -e "@DOCKER@/down" ]; then echo "no docker daemon" >&2; return 1; fi
+    local arg project="" list=containers rc=0
+    case "$1 $2" in
+        "ps --all"|"network ls")
+            [ "$1" = "ps" ] || list=networks
+            for arg in "$@"; do case "$arg" in label=*) project="${arg##*=}" ;; esac; done
+            [ -f "@DOCKER@/$list" ] || return 0
+            awk -v p="$project" '$2 == p { print $2 "\t" $1 "\t" $3 }' "@DOCKER@/$list"
+            ;;
+        "stop "*) ;;
+        "rm --force"|"network rm")
+            [ "$1" = "rm" ] || list=networks
+            shift 2
+            for arg in "$@"; do
+                if [ -e "@DOCKER@/stuck-$arg" ] || [ -e "@DOCKER@/holders-$arg" ]; then
+                    echo "cannot remove $arg" >&2; rc=1; continue
+                fi
+                awk -v i="$arg" '$1 != i' "@DOCKER@/$list" > "@DOCKER@/tmp"
+                mv "@DOCKER@/tmp" "@DOCKER@/$list"
+            done
+            return "$rc"
+            ;;
+        "network inspect") cat "@DOCKER@/holders-${*: -1}" ;;
+        *) echo "unexpected: docker $*" >&2; return 97 ;;
+    esac
+}
 cmd_setup() { echo "setup lock=$(_lock)" >> "@LOG@"; }
 cmd_start() { echo "start lock=$(_lock)" >> "@LOG@"; }
 cmd_doctor() { echo "doctor" >> "@LOG@"; }
@@ -187,7 +234,10 @@ def clone(tmp_path: Path) -> dict:
     identity = tmp_path / "operator.key"
     identity.write_text(secret + "\n", encoding="utf-8")
     identity.chmod(0o600)
+    docker = tmp_path / "docker"
+    docker.mkdir()
     return {"repo": repo, "config": config, "backup": target, "identity": identity,
+            "docker": docker,
             "secret": secret, "log": tmp_path / "calls.log",
             "harness": tmp_path / "harness.sh"}
 
@@ -203,6 +253,7 @@ def _run(
         .replace("@LOG@", str(clone["log"]))
         .replace("@BACKUP@", str(clone["backup"]))
         .replace("@UPGRADE@", str(UPGRADE_SH))
+        .replace("@DOCKER@", str(clone["docker"]))
     )
     clone["harness"].write_text(script, encoding="utf-8")
     clone["log"].touch()
@@ -242,6 +293,30 @@ def _no_secret_anywhere(clone: dict, *outputs: str) -> None:
     for text in texts:
         assert "AGE-SECRET-KEY" not in text.upper()
         assert secret not in text.upper()
+
+
+def _has(clone: dict, kind: str, *rows: str) -> None:
+    (clone["docker"] / kind).write_text("".join(f"{row}\n" for row in rows), encoding="utf-8")
+
+
+def _left(clone: dict, kind: str) -> list[str]:
+    """The names Docker still lists."""
+    text = (clone["docker"] / kind).read_text(encoding="utf-8")
+    return [line.split()[2] for line in text.splitlines()]
+
+
+def _mark(clone: dict, name: str, text: str = "") -> Path:
+    path = clone["docker"] / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _addons(clone: dict, **projects: str) -> None:
+    (clone["config"] / "deployment.yaml").write_text(yaml.safe_dump({
+        "platform_version": "1.10.0",
+        "addons": [{"name": name.replace("_", "-"), "path": f"../{name}", "project": project,
+                    "active": True} for name, project in projects.items()],
+    }), encoding="utf-8")
 
 
 def _upgrade_and_fail(clone: dict) -> subprocess.CompletedProcess:
@@ -406,6 +481,8 @@ def test_rolling_back_a_finished_upgrade_needs_the_data_loss_confirmed(clone: di
     refused = _run(clone, "rollback", "-y")
     assert refused.returncode == 2
     assert "--accept-data-loss" in refused.stderr
+    # The moment as a date the operator can read, not as epoch seconds.
+    assert re.search(r"finished at \d{4}-\d\d-\d\d \d\d:\d\d \S+ and", refused.stderr)
     assert _head(clone) == head
     assert len(_keys(clone)) == 1
     back = _run(clone, "rollback", "-y", "--accept-data-loss")
@@ -616,6 +693,8 @@ def test_a_release_without_the_command_is_refused_as_before(clone: dict):
     refused = _run(clone, "rollback", "-y", env=_late_git(clone))
     assert refused.returncode == 2
     assert "Release 1.10.0 has no 'rollback' command. Go back step by step" in refused.stderr
+    assert refused.stderr.index("papaia-ctl stop --clean-up --addons") < refused.stderr.index(
+        "checkout v1.10.0")
     assert "papaia-ctl restore --restore-point=" in refused.stderr
     assert _head(clone) == head
     assert not any(c.startswith("restore") for c in _calls(clone))
@@ -631,7 +710,227 @@ def test_an_unreadable_upgrade_script_of_the_release_has_its_own_error(clone: di
     assert refused.returncode == 2
     assert "has no 'rollback' command" not in refused.stderr
     assert "Cannot read tools/lib/sh/upgrade.sh of release 1.10.0" in refused.stderr
+    assert refused.stderr.index("papaia-ctl stop --clean-up --addons") < refused.stderr.index(
+        "checkout v1.10.0")
     assert "papaia-ctl restore --restore-point=" in refused.stderr
     assert _head(clone) == head
     assert not any(c.startswith("restore") for c in _calls(clone))
     assert us.read_lock(clone["config"]).active
+
+
+# ── the teardown before the checkout moves back ─────────────────────────────
+
+
+def _index(calls: list[str], start: str) -> int:
+    return next(i for i, c in enumerate(calls) if c.startswith(start))
+
+
+def _never_a_volume(calls: list[str]) -> None:
+    for call in calls:
+        if call.startswith(("docker ", "stop ")):
+            assert not {"-v", "--volumes", "volume"} & set(call.split()), call
+
+
+def test_the_running_release_takes_everything_down_before_the_checkout_moves(clone: dict):
+    _upgrade_and_fail(clone)
+    _addons(clone, papaia_flow="papaia-flow")
+    # "left": a service of a profile switched off since, or of an interrupted upgrade.
+    _has(clone, "containers", "c1 papaia papaia-keycloak-1", "c2 papaia papaia-left-guard-1",
+         "c3 papaia-flow papaia-flow-left-1", "c4 other other-left-1")
+    _has(clone, "networks", "n1 papaia papaia-net", "n2 papaia papaia-left-net",
+         "n3 papaia-flow papaia-flow-left-net", "n4 other other-left-net")
+    target = _head(clone)
+    clone["log"].write_text("")
+
+    back = _run(clone, "rollback", "-y")
+
+    out = back.stdout + back.stderr
+    assert back.returncode == 0, out
+    # Nothing of another project was touched, everything of this installation is gone.
+    assert _left(clone, "containers") == ["other-left-1"]
+    assert _left(clone, "networks") == ["other-left-net"]
+    calls = _calls(clone)
+    # The checkout was still the running release's when `stop` ran, with the core's project.
+    assert calls[_index(calls, "stop ")] == (
+        f"stop lock=on head={target} project=papaia --clean-up --addons"
+        f" --config-dir={clone['config']}")
+    assert (_index(calls, "stop ") < _index(calls, "docker stop c2")
+            < _index(calls, "docker rm --force c2") < _index(calls, "docker rm --force c3")
+            < _index(calls, "docker network rm n2") < _index(calls, "restore "))
+    assert "Removing the containers left of project papaia: papaia-left-guard-1" in out
+    _never_a_volume(calls)
+    assert _head(clone) == _tag(clone, "1.10.0")
+
+
+@pytest.mark.parametrize("env", [None, "", "OTHER=1\n", "COMPOSE_PROJECT_NAME=papaia\n"])
+def test_without_a_usable_env_of_the_checkout_only_this_installation_is_touched(
+    clone: dict, env: str | None
+):
+    """`papaia` is what a missing name usually means, and here another installation."""
+    config = clone["config"] / ".env"
+    config.write_text(config.read_text().replace(
+        "COMPOSE_PROJECT_NAME=papaia\n", "COMPOSE_PROJECT_NAME=kunde\n"))
+    _upgrade_and_fail(clone)
+    checkout = clone["repo"] / "src" / ".env"
+    if env is not None:
+        checkout.write_text(env)
+    _has(clone, "containers", "c1 kunde kunde-left-1", "c2 papaia papaia-left-1")
+    _has(clone, "networks", "n1 kunde kunde-left-net", "n2 papaia papaia-left-net")
+
+    back = _run(clone, "rollback", "-y")
+
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert _left(clone, "containers") == ["papaia-left-1"]
+    assert _left(clone, "networks") == ["papaia-left-net"]
+    # The restore of the release gone back to takes src/.env and fails without it.
+    assert "COMPOSE_PROJECT_NAME=kunde" in checkout.read_text()
+    assert "project=kunde" in next(c for c in _calls(clone)[::-1] if c.startswith("stop "))
+
+
+def test_a_stop_that_fails_does_not_hold_the_rollback(clone: dict):
+    """An interrupted upgrade: the configuration does not resolve, `stop` ends with 2."""
+    _upgrade_and_fail(clone)
+    _mark(clone, "stop-fails")
+    _has(clone, "containers", "c1 papaia papaia-keycloak-1")
+    _has(clone, "networks", "n1 papaia papaia-net")
+
+    back = _run(clone, "rollback", "-y")
+
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert "'stop' did not finish (status 2)" in back.stderr
+    assert _left(clone, "containers") == [] and _left(clone, "networks") == []
+
+
+def _still_there(clone: dict, result: subprocess.CompletedProcess, head: str) -> None:
+    """Stopped before the checkout: nothing moved, the key and the run are kept."""
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "run the same 'papaia-ctl rollback' again" in result.stderr
+    assert _head(clone) == head
+    assert not any(c.startswith("restore") for c in _calls(clone))
+    assert len(_keys(clone)) == 1
+    assert us.load_state(clone["config"])["abandoned"] is None
+
+
+def test_a_container_that_stays_stops_the_rollback_and_a_second_one_finishes(clone: dict):
+    _upgrade_and_fail(clone)
+    head = _head(clone)
+    _has(clone, "containers", "c1 papaia papaia-left-1")
+    stuck = _mark(clone, "stuck-c1")
+
+    first = _run(clone, "rollback", "-y")
+
+    _still_there(clone, first, head)
+    assert "container papaia-left-1 of project papaia (docker rm --force c1)" in first.stderr
+    # The core stage failed, so that is how the upgrade goes on.
+    assert "To go on with the upgrade instead: papaia-ctl upgrade --resume" in first.stderr
+    assert us.read_lock(clone["config"]).active
+    assert "stage=rollback-teardown" in (clone["config"] / "upgrade.log").read_text()
+
+    stuck.unlink()
+    second = _run(clone, "rollback", "-y")
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert _head(clone) == _tag(clone, "1.10.0")
+    assert _left(clone, "containers") == []
+
+
+def test_without_docker_nothing_is_changed(clone: dict):
+    _upgrade_and_fail(clone)
+    head = _head(clone)
+    clone["log"].write_text("")
+    _mark(clone, "down")
+    refused = _run(clone, "rollback", "-y")
+    assert refused.returncode == 3
+    assert "nothing was changed" in refused.stderr
+    assert _head(clone) == head
+    assert not any(c.startswith(("stop", "restore")) for c in _calls(clone))
+
+
+def test_docker_gone_during_the_teardown_is_never_taken_for_nothing_left(clone: dict):
+    _finished_upgrade(clone)
+    head = _head(clone)
+    _mark(clone, "down-after-stop")
+    first = _run(clone, "rollback", "-y", "--accept-data-loss")
+    _still_there(clone, first, head)
+    assert "the containers of project papaia: Docker did not list them" in first.stderr
+    assert "To stay on 1.10.1 instead: papaia-ctl start --addons" in first.stderr
+
+
+def test_a_network_of_an_add_on_r0_does_not_hold_must_go(clone: dict):
+    """The release gone back to does not know the add-on; its `start` may refuse over it."""
+    _upgrade_and_fail(clone)
+    _addons(clone, papaia_flow="papaia-flow")
+    head = _head(clone)
+    _has(clone, "networks", "n1 papaia-flow papaia-flow-left-net")
+    holders = _mark(clone, "holders-n1", "somebody-1 ")
+
+    first = _run(clone, "rollback", "-y")
+
+    _still_there(clone, first, head)
+    assert ("network papaia-flow-left-net of project papaia-flow, used by somebody-1 "
+            "(docker network disconnect papaia-flow-left-net <container>)") in first.stderr
+    assert not any("disconnect" in c for c in _calls(clone))
+
+    holders.unlink()
+    assert _run(clone, "rollback", "-y").returncode == 0
+    assert _left(clone, "networks") == []
+
+
+def test_a_network_the_old_release_uses_again_may_stay(clone: dict):
+    """A container of the operator on the core's network does not block the way back."""
+    _upgrade_and_fail(clone)
+    _has(clone, "networks", "n1 papaia papaia-left-net")
+    _mark(clone, "holders-n1", "monitoring-1 ")
+    back = _run(clone, "rollback", "-y")
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert "Network papaia-left-net, used by monitoring-1" in back.stderr
+    assert not any("disconnect" in c for c in _calls(clone))
+
+
+def test_a_checkout_that_does_not_move_says_so_and_a_second_rollback_finishes(clone: dict):
+    _finished_upgrade(clone)
+    head = _head(clone)
+    lock = clone["repo"] / ".git" / "index.lock"
+    lock.touch()
+    first = _run(clone, "rollback", "-y", "--accept-data-loss")
+    _still_there(clone, first, head)
+    assert "Could not check out v1.10.0" in first.stderr
+    assert "nothing was changed" not in first.stderr
+    lock.unlink()
+    second = _run(clone, "rollback", "-y", "--accept-data-loss")
+    assert second.returncode == 0, second.stdout + second.stderr
+
+
+def test_the_add_ons_r0_does_not_hold_are_named_before_the_confirmation(clone: dict):
+    _upgrade_and_fail(clone)
+    # As if papaia-data had been installed when R0 was taken.
+    (path,) = clone["backup"].glob(f"**/{backup.MANIFEST_NAME}")
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert manifest["addons"] == []
+    path.write_text(yaml.safe_dump({**manifest, "addons": ["papaia-data"]}), encoding="utf-8")
+    _addons(clone, papaia_data="papaia-data", papaia_flow="papaia-flow",
+            papaia_assist="papaia-assist")
+    clone["log"].write_text("")
+
+    asked = _run(clone, "rollback")
+
+    assert asked.returncode == 2 and "without confirmation" in asked.stderr
+    lines = [line.removeprefix("WARN: ") for line in asked.stderr.splitlines()]
+    at = lines.index("The restore point does not hold these add-ons, and nothing brings them back:")
+    assert lines[at + 1].split() == ["papaia-flow", "papaia-assist"]
+    assert "their data is deleted for good" in lines[at + 2]
+    assert not any(c.startswith(("stop", "docker")) for c in _calls(clone))
+
+
+def test_a_project_that_is_not_the_one_of_r0_is_refused(clone: dict):
+    _upgrade_and_fail(clone)
+    head = _head(clone)
+    config = clone["config"] / ".env"
+    config.write_text(config.read_text().replace(
+        "COMPOSE_PROJECT_NAME=papaia\n", "COMPOSE_PROJECT_NAME=kunde\n"))
+    clone["log"].write_text("")
+    refused = _run(clone, "rollback", "-y")
+    assert refused.returncode == 2
+    assert "names the Compose project 'kunde'" in refused.stderr
+    assert "nothing was changed" in refused.stderr
+    assert _head(clone) == head
+    assert not any(c.startswith(("stop", "docker")) for c in _calls(clone))

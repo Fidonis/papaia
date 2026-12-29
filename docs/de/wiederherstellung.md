@@ -28,7 +28,9 @@ Jeder Punkt trägt neben den verschlüsselten Archiven die unverschlüsselte Dat
 und ohne Schlüssel. `<Ziel>/latest/RELEASE` ist die Datei des jüngsten vollständigen Punkts mit
 Ergebnis `ok`, `<Ziel>/latest/POINT` nennt dessen ID. Passt der Checkout nicht zum Tag des
 Punkts, bricht `restore` vor jeder Änderung mit Ausgang 2 ab und nennt den Befehl, etwa
-`git checkout v1.10.0`.
+`git checkout v1.10.0`. Läuft hier noch eine Installation, vor dem Wechsel auf eine ältere Version
+`tools/papaia-ctl stop --clean-up --addons` ausführen: Die ältere Version kennt Dienste und Netze
+der neueren nicht und ließe sie laufen.
 
 ## Wiederherstellung nach Verlust des Hosts
 
@@ -499,10 +501,20 @@ nur auf dem Host (`state/rollback/<upgrade-id>.key`, Ordner `0700`, Datei `0600`
 Sicherungsziel.
 
 - **Ein Befehl.** Scheitert das Upgrade, nennt die Ausgabe `tools/papaia-ctl rollback -y`. Der
-  Befehl wechselt den Checkout auf die Ausgangsversion, spielt R0 mit `--restart-clean` zurück
+  Befehl baut Container und Netze der laufenden Version ab (nie ein Volume), wechselt den
+  Checkout auf die Ausgangsversion, spielt R0 mit `--restart-clean` zurück
   (Löschjournale und `post-restore` laufen vor dem Start der Module), hebt die Schreibsperre
   auf, löscht den Rückwegschlüssel und endet mit `doctor`. Ein Betreiberschlüssel ist dafür
   nicht nötig.
+- **Abbau vor dem Wechsel.** Die ältere Version kennt später hinzugekommene Dienste und Add-ons
+  nicht und ließe sie laufen. Deshalb baut die laufende Version vorher alles ab, was Docker zu
+  den Compose-Projekten dieser Installation führt. Bleibt ein Container übrig oder ein Netz
+  eines Add-ons, das R0 nicht enthält, hält `rollback` vor dem Wechsel mit Ausgang 3 an, nennt,
+  was noch da ist, und wie es weitergeht. Nach der Behebung denselben Befehl erneut ausführen.
+- **Add-ons, die R0 nicht enthält**, nennt `rollback` vor der Bestätigung. Sie sind danach nicht
+  mehr installiert, und ihre Daten sind gelöscht.
+- **Schritt für Schritt** beginnt der Rückweg mit
+  `tools/papaia-ctl stop --clean-up --addons`, vor dem `git checkout`.
 - **Von 1.14.0 auf 1.13.0** ist danach oft Handarbeit nötig: Einige Add-ons starten nicht, oder
   Konten sind deaktiviert. Vor dem Upgrade lesen:
   [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).

@@ -58,6 +58,13 @@ _upgrade_log() {
     return 0
 }
 
+# The first line of a way back to release $1, before the checkout moves: that release does not
+# know the services, networks and add-ons that came later, so its own teardown leaves them
+# running. Harmless when the stack is stopped already.
+_upgrade_stop_step() {
+    error "    papaia-ctl stop --clean-up --addons --config-dir=$CONFIG_DIR  # before the checkout: $1 does not know what came later"
+}
+
 # A line of the way back, after the checkout moved to release $1: its papaia-ctl refuses
 # `restore` and `start` while the runtime environment is the one of another release or of a
 # container. `setup --help` builds it and changes nothing else.
@@ -930,6 +937,7 @@ _upgrade_adopt_refused() {
     _upgrade_log "$from" "$target" failed "stage=handover reason=${3// /-}"
     error "Nothing has been migrated; the stack is stopped and $CONFIG_DIR is still at $from."
     error "To go back to $from:"
+    _upgrade_stop_step "$from"
     error "    git -C $REPO_ROOT checkout v$from"
     _upgrade_runtime_step "$from"
     error "    papaia-ctl start --addons --config-dir=$CONFIG_DIR"
@@ -1280,6 +1288,7 @@ _upgrade_failed() {
         error "or step by step."
     fi
     error "To go back to $from:"
+    _upgrade_stop_step "$from"
     error "    git -C $REPO_ROOT checkout $previous_tag"
     _upgrade_runtime_step "$from"
     if [ -n "$restore_point" ]; then
@@ -1332,14 +1341,169 @@ _upgrade_failed() {
 #
 #   phase 1 (this release)   the run and R0 from the upgrade state, the key (the run's
 #                            rollback key, or --identity), the check that the key opens
-#                            every archive of R0, the confirmation, `git checkout v<from>`
+#                            every archive of R0, the confirmation, the teardown of core
+#                            and add-ons (never a volume), `git checkout v<from>`
 #   phase 2 (from release)   `restore --restart-clean` of R0 (erasure journals and the
 #                            post-restore step run before the add-ons start), the run
 #                            ends, the write lock and the rollback key go, `doctor`
 #
 # The key reaches phase 2 on standard input only, never as a file, argument or variable
 # of the environment.
+#
+# The teardown belongs to phase 1: the release the rollback goes back to does not know the
+# services this one added, nor, after the restore, the add-ons installed since. What it does
+# not know kept running on networks that then stayed, and with PAPAIA_SUBNET_POOL its `start`
+# refused over them.
 # ─────────────────────────────────────────────────────────────────────────
+
+# The containers or networks ($1 = container or network) of Compose project $2, one
+# `id<TAB>name` per line. Fails when Docker does not list them: that is never "none".
+_rollback_listing() {
+    local kind="$1" project="$2" label="com.docker.compose.project" listing owner id name
+    if [ "$kind" = "container" ]; then
+        listing="$(docker ps --all --filter "label=$label=$project" \
+            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Names}}" < /dev/null)" || return 1
+    else
+        listing="$(docker network ls --filter "label=$label=$project" \
+            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Name}}" < /dev/null)" || return 1
+    fi
+    while IFS=$'\t' read -r owner id name; do
+        # Filtered by the label already; checked again, so nothing of another project gets
+        # through even if the filter was not applied.
+        if [ "$owner" = "$project" ] && [ -n "$id" ]; then
+            printf '%s\t%s\n' "$id" "$name"
+        fi
+    done <<< "${listing//$'\r'/}"
+    return 0
+}
+
+# How to go on after a rollback that stopped with the stack down and the checkout unmoved.
+# $1 = the release of the checkout, $2 = when the upgrade finished, "-" when it did not.
+_rollback_ways_on() {
+    local to="$1" finished="$2"
+    error "The checkout is still at $to, the stack is down and no volume was deleted. Fix the"
+    error "reason above, then run the same 'papaia-ctl rollback' again: it repeats every step."
+    if [ "$finished" != "-" ]; then
+        error "To stay on $to instead: papaia-ctl start --addons --config-dir=$CONFIG_DIR"
+    elif _upgrade_core_due_for "$to"; then
+        error "To go on with the upgrade instead: papaia-ctl upgrade --resume --config-dir=$CONFIG_DIR"
+    else
+        error "To go on with the upgrade instead: papaia-ctl start --addons --config-dir=$CONFIG_DIR,"
+        error "then papaia-ctl upgrade --resume --config-dir=$CONFIG_DIR"
+    fi
+}
+
+# Take the installation down with the files of the running release, before the checkout moves:
+# the containers and networks of the core and of its active add-ons, never a volume.
+#
+# `stop --clean-up --addons` does it in order. It may miss services (a profile switched off
+# since, leftovers of an interrupted upgrade) or fail (a configuration that does not resolve),
+# and its status proves neither. So what counts is what Docker still lists for exactly the
+# projects of this installation: that is stopped and removed by id.
+# - A container that stays stops the rollback, and so does a network of an add-on R0 does not
+#   hold: the release gone back to would run into both.
+# - A network of the core or of an add-on R0 holds, kept by a container of somebody else, is
+#   named and left: the release gone back to uses it again. Such a container is never touched.
+# $1 = from, $2 = to, $3 = when the upgrade finished or "-", $4 = R0,
+# $5 = the lines of `upgrade-stage rollback-scope`.
+_rollback_teardown() {
+    local from="$1" to="$2" finished="$3" point="$4" scope="$5"
+    local kind name project held core="" rows id names holders attempt i
+    local -a projects=() holds=() ids=() left=() kept=()
+    while IFS=$'\t' read -r kind name project held; do
+        [ -n "$project" ] || continue
+        [ "$kind" != "CORE" ] || core="$project"
+        projects+=("$project")
+        holds+=("$held")
+    done <<< "$scope"
+    # Docker answers for every project, or nothing is touched.
+    for project in ${projects[@]+"${projects[@]}"}; do
+        if ! _rollback_listing container "$project" > /dev/null; then
+            error "Docker does not list the containers of this installation (project $project);"
+            error "nothing was changed."
+            exit 3
+        fi
+    done
+    if ! py_cli upgrade-stage rollback-env --restore-point="$point"; then
+        error "src/.env cannot be written, and the restore needs it. Nothing was changed."
+        exit 3
+    fi
+
+    info "Stopping and removing the containers and networks of $to (volumes are kept)..."
+    # In a subshell: `stop` ends the shell on a configuration it cannot use. With the project
+    # in the environment Compose never falls back to the name of the folder src/.
+    local rc=0
+    ( export COMPOSE_PROJECT_NAME="$core"
+      cmd_stop --clean-up --addons --config-dir="$CONFIG_DIR" ) < /dev/null || rc=$?
+    [ "$rc" -eq 0 ] || warn "'stop' did not finish (status $rc); what it left is removed one by one."
+
+    for project in ${projects[@]+"${projects[@]}"}; do
+        for attempt in 1 2 3; do
+            rows="$(_rollback_listing container "$project")" || break
+            [ -n "$rows" ] || break
+            ids=(); names=""
+            while IFS=$'\t' read -r id name; do
+                ids+=("$id")
+                names="${names:+$names }$name"
+            done <<< "$rows"
+            if [ "$attempt" -eq 1 ]; then
+                info "Removing the containers left of project $project: $names"
+            else
+                sleep 1
+            fi
+            # Stopped first, so a database ends in order. `rm` without --volumes.
+            docker stop ${ids[@]+"${ids[@]}"} < /dev/null > /dev/null || true
+            docker rm --force ${ids[@]+"${ids[@]}"} < /dev/null > /dev/null || true
+        done
+        if ! rows="$(_rollback_listing container "$project")"; then
+            left+=("the containers of project $project: Docker did not list them")
+            continue
+        fi
+        [ -n "$rows" ] || continue
+        while IFS=$'\t' read -r id name; do
+            left+=("container $name of project $project (docker rm --force $id)")
+        done <<< "$rows"
+    done
+
+    # Only when every container is gone: the core is attached to networks of its add-ons.
+    if [ "${#left[@]}" -eq 0 ]; then
+        for i in "${!projects[@]}"; do
+            project="${projects[$i]}"
+            if ! rows="$(_rollback_listing network "$project")"; then
+                left+=("the networks of project $project: Docker did not list them")
+                continue
+            fi
+            [ -n "$rows" ] || continue
+            while IFS=$'\t' read -r id name; do
+                if docker network rm "$id" < /dev/null > /dev/null; then
+                    info "Removed network $name of project $project."
+                    continue
+                fi
+                holders="$(docker network inspect \
+                    --format '{{range .Containers}}{{.Name}} {{end}}' "$id" < /dev/null)" || holders=""
+                holders="${holders%"${holders##*[![:space:]]}"}"
+                if [ "${holds[$i]}" = "1" ]; then
+                    kept+=("$name${holders:+, used by $holders}")
+                else
+                    left+=("network $name of project $project${holders:+, used by $holders} (docker network disconnect $name <container>)")
+                fi
+            done <<< "$rows"
+        done
+    fi
+    local item
+    for item in ${kept[@]+"${kept[@]}"}; do
+        warn "Network $item: it could not be removed and stays; $from uses it again."
+    done
+    [ "${#left[@]}" -gt 0 ] || return 0
+    error "The rollback stopped before the checkout moved. Still there:"
+    for item in ${left[@]+"${left[@]}"}; do
+        error "  $item"
+    done
+    _rollback_ways_on "$to" "$finished"
+    _upgrade_log "$to" "$from" failed "stage=rollback-teardown restore_point=$point"
+    exit 3
+}
+
 cmd_rollback() {
     local config_dir="$DEFAULT_CONFIG_DIR" restore_point="" identity="" assume_yes=0
     local accept_loss=0 insecure_images=0 resume_id="" resume_point=""
@@ -1386,7 +1550,7 @@ cmd_rollback() {
     _upgrade_correlation
     py_cli rollback-key sweep || true
 
-    local plan key value id="" from="" to="" point="" finished="" has_key=0
+    local plan key value id="" from="" to="" point="" finished="" finished_at="" has_key=0
     local -a plan_flags=()
     [ -n "$restore_point" ] && plan_flags+=(--restore-point="$restore_point")
     plan="$(py_cli upgrade-stage rollback-plan ${plan_flags[@]+"${plan_flags[@]}"} \
@@ -1398,6 +1562,7 @@ cmd_rollback() {
             TO) to="$value" ;;
             RESTORE_POINT) point="$value" ;;
             FINISHED) finished="$value" ;;
+            FINISHED_AT) finished_at="$value" ;;
             ROLLBACK_KEY) has_key="$value" ;;
         esac
     done <<< "$plan"
@@ -1418,6 +1583,7 @@ cmd_rollback() {
         error "Cannot read tools/lib/sh/upgrade.sh of release $from ($commit):"
         printf '%s\n' "$from_script" | sed 's/^/    git: /' >&2
         error "Go back step by step (nothing was changed):"
+        _upgrade_stop_step "$from"
         error "    git -C $REPO_ROOT checkout v$from"
         _upgrade_runtime_step "$from"
         error "    papaia-ctl restore --restore-point=$point --restart-clean --config-dir=$CONFIG_DIR"
@@ -1425,6 +1591,7 @@ cmd_rollback() {
     fi
     if ! grep -q '^cmd_rollback()' <<< "$from_script"; then
         error "Release $from has no 'rollback' command. Go back step by step (nothing was changed):"
+        _upgrade_stop_step "$from"
         error "    git -C $REPO_ROOT checkout v$from"
         _upgrade_runtime_step "$from"
         error "    papaia-ctl restore --restore-point=$point --restart-clean --config-dir=$CONFIG_DIR"
@@ -1455,9 +1622,22 @@ cmd_rollback() {
         exit 2
     fi
 
-    warn "Rollback of the upgrade $from → $to: the checkout goes back to v$from, restore point"
-    warn "$point is restored with --restart-clean (named volumes are deleted first) and the"
-    warn "stack starts again."
+    # What belongs to this installation, told before anything is asked or taken down.
+    local scope unheld=""
+    if ! scope="$(py_cli upgrade-stage rollback-scope --restore-point="$point" | tr -d '\r')"; then
+        error "What the rollback has to take down cannot be told (reason above); nothing was changed."
+        exit 2
+    fi
+    unheld="$(awk -F'\t' '$1 == "ADDON" && $4 == "0" { print $2 }' <<< "$scope" | paste -sd ' ' -)"
+
+    warn "Rollback of the upgrade $from → $to: the containers and networks of $to are removed,"
+    warn "the checkout goes back to v$from, restore point $point is restored with"
+    warn "--restart-clean (named volumes are deleted first) and the stack starts again."
+    if [ -n "$unheld" ]; then
+        warn "The restore point does not hold these add-ons, and nothing brings them back:"
+        warn "    $unheld"
+        warn "They are not installed afterwards, and their data is deleted for good."
+    fi
     # Without a journal at the target nothing applies the add-ons' own deletions again: their
     # local copies go with the volumes (lib/erasure_targetless.py). A release that has the
     # function looked for here keeps the copy an add-on names.
@@ -1498,7 +1678,7 @@ cmd_rollback() {
         warn "docs/de/wiederherstellung.md, 'Konten nach dem Rückweg freigeben'."
     fi
     if [ "$finished" != "-" ] && [ "$accept_loss" -eq 0 ]; then
-        warn "The upgrade finished at $finished and the installation accepted writes since"
+        warn "The upgrade finished at $finished_at and the installation accepted writes since"
         warn "then. They are lost: the installation goes back to the state before the upgrade."
         if [ "$assume_yes" -eq 0 ] && is_tty; then
             local answer=""
@@ -1523,9 +1703,13 @@ cmd_rollback() {
         fi
     fi
 
+    _rollback_teardown "$from" "$to" "$finished" "$point" "$scope"
+
     info "Moving the checkout back to v$from..."
     if ! git -C "$REPO_ROOT" checkout --detach --quiet "$commit"; then
-        error "Could not check out v$from; nothing was changed."
+        error "Could not check out v$from (reason above)."
+        _rollback_ways_on "$to" "$finished"
+        _upgrade_log "$to" "$from" failed "stage=rollback-checkout restore_point=$point"
         exit 3
     fi
     _upgrade_log "$to" "$from" rollback "restore_point=$point"
@@ -1554,12 +1738,13 @@ _rollback_apply() {
         exit 2
     fi
     _upgrade_correlation
-    local plan key value plan_id="" finished=""
+    local plan key value plan_id="" finished="" finished_at=""
     plan="$(py_cli upgrade-stage rollback-plan --restore-point="$point" | tr -d '\r')" || exit 2
     while IFS=$'\t' read -r key value; do
         case "$key" in
             ID) plan_id="$value" ;;
             FINISHED) finished="$value" ;;
+            FINISHED_AT) finished_at="$value" ;;
         esac
     done <<< "$plan"
     if [ "$plan_id" != "$id" ]; then
@@ -1567,7 +1752,7 @@ _rollback_apply() {
         exit 2
     fi
     if [ "$finished" != "-" ] && [ "$accept_loss" -eq 0 ]; then
-        error "The upgrade finished at $finished; confirm the loss of the writes since then"
+        error "The upgrade finished at $finished_at; confirm the loss of the writes since then"
         error "with --accept-data-loss. Nothing was changed."
         exit 2
     fi

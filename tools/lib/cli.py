@@ -112,6 +112,7 @@ from . import (
     resolve,
     restore_compare,
     rollback_key,
+    rollback_scope,
     secrets,
     service_accounts,
     settings,
@@ -4554,7 +4555,25 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
             print(f"TO\t{plan['to']}")
             print(f"RESTORE_POINT\t{plan['restore_point']}")
             print(f"FINISHED\t{plan['finished'] if plan['finished'] is not None else '-'}")
+            if plan["finished"] is not None:
+                # For the operator, in the time zone of the host.
+                local = time.localtime(plan["finished"])
+                print(f"FINISHED_AT\t{time.strftime('%Y-%m-%d %H:%M %Z', local)}")
             print(f"ROLLBACK_KEY\t{int(plan['key'])}")
+        elif args.action in ("rollback-scope", "rollback-env"):
+            backup_dir = _resolve_backup_dir(config_dir, None)
+            entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
+            manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
+            if args.action == "rollback-env":
+                core = rollback_scope.core_project(config_dir, manifest)
+                if rollback_scope.repair_checkout_env(config_dir, repo_root, core):
+                    print("src/.env was missing or incomplete; it was written again from "
+                          "the configuration.")
+            else:
+                found = rollback_scope.scope(config_dir, repo_root, manifest)
+                print(f"CORE\tcore\t{found.core}\t1")
+                for addon in found.addons:
+                    print(f"ADDON\t{addon.name}\t{addon.project}\t{int(addon.held)}")
         elif args.action == "rollback-done":
             bundle = upgrade.resolve_current_version(config_dir, repo_root)
             checkout = envtree.resolve_platform_version(repo_root)
@@ -4570,7 +4589,8 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
         else:
             raise us.StageError(f"unknown action {args.action!r}")
     except (us.StageError, backup_crypt.BackupError, suite.SuiteError, upgrade.UpgradeError,
-            rollback_key.RollbackKeyError, ValueError, OSError) as exc:
+            rollback_key.RollbackKeyError, rollback_scope.ScopeError, backup.BackupError,
+            ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     return 0
@@ -6294,7 +6314,7 @@ def build_parser() -> argparse.ArgumentParser:
         "action",
         choices=["plan", "identity-check", "restore-point", "kept-key", "begin", "block", "record",
                  "resume-check", "steps", "finish", "release-lock", "finalize",
-                 "rollback-plan", "rollback-done"],
+                 "rollback-plan", "rollback-scope", "rollback-env", "rollback-done"],
     )
     p_upgrade_stage.add_argument("--check-file", default=None)
     p_upgrade_stage.add_argument("--target", default=None)

@@ -165,6 +165,8 @@ the command stops and names the one to run, `papaia-ctl doctor ctl_runtime`.
 rolled back. Run `papaia-ctl setup -y` once on the host, then the command. After a
 `git checkout` back to such a release, before the `restore` that puts its configuration back,
 run `papaia-ctl setup --help` instead: it builds the environment and changes nothing else.
+Before that `git checkout`, stop the stack with `papaia-ctl stop --clean-up --addons`: the older
+release does not know the services and networks of the newer one and leaves them running.
 
 #### macOS
 
@@ -1207,7 +1209,8 @@ finds it active accepts reads only and answers every write with "The installatio
 updated. Your change was not saved. Please try again once the update has finished." A lock
 file that cannot be read counts as active. When a stage fails, the lock stays, so going
 back to R0 loses no data. The failure output names the way back:
-`git checkout` of the previous tag, `setup --help`, which only builds the runtime
+`stop --clean-up --addons`, because the previous release does not know every service of this
+one, `git checkout` of the previous tag, `setup --help`, which only builds the runtime
 environment of that release, `restore --restore-point=R0`, then
 `upgrade --release-lock -y`, which ends the lock only when both the checkout and the
 configuration are back at the release the upgrade started from. The same in one command is
@@ -1251,9 +1254,10 @@ plans the module stages against the target's add-on check and suite matrix (each
 stays, or with `--force` is blocked) and runs stages 2 to 8 as usual; the upgrade exits 0
 when they pass. Upgrade the modules afterwards with `addon upgrade`. If the old phase ran
 with `--no-backup`, there is no R0: the second phase stops before any migration, with the
-stack stopped and the configuration unchanged, and names the way back (`git checkout` of
-the previous tag, `setup --help`, `start --addons`); run the upgrade again without `--no-backup`. Every
-later upgrade runs all stages, the key check included, from its first phase.
+stack stopped and the configuration unchanged, and names the way back
+(`stop --clean-up --addons`, `git checkout` of the previous tag, `setup --help`,
+`start --addons`); run the upgrade again without `--no-backup`. Every later upgrade runs all
+stages, the key check included, from its first phase.
 
 **Checks that act from the upgrade after the one that adds them.** The first phase is the
 installed release's, so a check or an option added to the first phase works only in upgrades
@@ -1305,8 +1309,8 @@ tools/papaia-ctl rollback [--restore-point=R0] [--identity=FILE|-] [--accept-dat
 ```
 
 Goes back to restore point R0 of the last upgrade in one command, the command a failed
-upgrade names. It reads the run from `state/upgrade.json`, checks out the release tag the
-upgrade started from, and hands over to that release's `papaia-ctl`, which runs
+upgrade names. It reads the run from `state/upgrade.json`, takes the stack down, checks out the
+release tag the upgrade started from, and hands over to that release's `papaia-ctl`, which runs
 `restore --restore-point=R0 --restart-clean` (the add-ons' erasure journals and the
 post-restore step run before any add-on starts again, with the trigger `rollback`), ends the
 run, removes the write lock and the rollback key, and finishes with `doctor`.
@@ -1317,6 +1321,17 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
   with `--identity=FILE` or `--identity=-` (standard input, together with `-y`). Before
   anything changes, the key must open every archive of R0 and each archive must still match
   its checksum; otherwise the command stops with exit 2 and nothing changed.
+- **Teardown.** After the confirmation and before the checkout moves, the running release takes
+  the core and its active add-ons down with `stop --clean-up --addons`. Whatever Docker still
+  lists for the Compose projects of this installation (a service of a profile switched off since,
+  leftovers of an interrupted upgrade) is then stopped and removed as well, with the networks,
+  never a volume and never another project. The older release could not do it: it does not know
+  the services and add-ons that came later. When a container cannot be removed, or a network of
+  an add-on that R0 does not hold, the command stops with exit 3 before the checkout, names what
+  is still there and how to go on; the same `rollback` again finishes it. A network of the core
+  that a container of your own still uses stays and is named.
+- **Add-ons installed after the upgrade.** R0 does not hold them. The command names them before
+  the confirmation: they are not installed afterwards, and their data is deleted.
 - **Data written after the upgrade.** For an upgrade that already finished, the
   installation accepted writes after it; they are lost. `rollback` says so and needs
   `--accept-data-loss` (or typing `ja` at a terminal); `-y` does not replace it. While an
@@ -1744,8 +1759,10 @@ house and the audit trail are the anchors against that.
 **The release of the point.** A whole restore replaces the configuration the checkout renders
 from, so it stops with exit code 2, before the key is asked for and before anything is touched,
 when the checkout is another release than the point's `RELEASE` names; the message names the
-command, for example `git checkout v1.10.0`. A scoped restore only warns. A point taken before
-`RELEASE` files existed is restored with a warning.
+command, for example `git checkout v1.10.0`. While a stack runs here, stop it before that
+checkout with `papaia-ctl stop --clean-up --addons`: an older release does not know the services
+and networks of a newer one and leaves them running. A scoped restore only warns. A point taken
+before `RELEASE` files existed is restored with a warning.
 
 **After the loss of the host.** When only the backup target and a backup key are left:
 

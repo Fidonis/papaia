@@ -465,6 +465,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **`rollback` takes the running release down before it moves the checkout.** The release it
+  goes back to did the teardown and did not know the services, networks and add-ons that came
+  later: they kept running, and with `PAPAIA_SUBNET_POOL` the start refused over their networks
+  ("overlaps the Docker network", post-restore still due). The running release now removes the
+  containers and networks of the core and its active add-ons first, never a volume and never
+  another project, also after an interrupted upgrade or without a usable `src/.env`. What cannot
+  be removed stops the command before the checkout, and a second `rollback` finishes it. It names
+  the add-ons the restore point does not hold, whose data goes, before the confirmation, and
+  prints the end of the upgrade as local date and time. The ways back printed step by step start
+  with `papaia-ctl stop --clean-up --addons` (README, "rollback").
 - **The model gateway's waiting audit rows stay on their node.** In a distributed installation
   whose gateway runs on another node than the controller, each install of that node's bundle
   (every `start`) replaced the rows of refused requests that waited there with empty files.
