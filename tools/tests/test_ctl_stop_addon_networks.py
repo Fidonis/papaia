@@ -20,7 +20,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_ctl_uninstall_addon_networks import _HARNESS, ADDONS, _addon_downs, _setup
+from tests.test_ctl_uninstall_addon_networks import (
+    _HARNESS,
+    ADDONS,
+    PROJECT,
+    _addon_downs,
+    _setup,
+)
 
 TOOLS = Path(__file__).resolve().parents[1]
 SH = TOOLS / "lib" / "sh"
@@ -32,7 +38,7 @@ pytestmark = [
 ]
 
 
-def _run(tmp_path: Path, args: str):
+def _run(tmp_path: Path, args: str, extra: str = ""):
     assert BASH is not None
     log = tmp_path / "calls.log"
     config = tmp_path / "config"
@@ -51,7 +57,7 @@ def _run(tmp_path: Path, args: str):
     env = {**os.environ, "HOME": (tmp_path / "home").as_posix()}
     env.pop("COMPOSE_PROFILES", None)
     result = subprocess.run(
-        [BASH, "-c", f"{harness}\ncmd_stop --config-dir='{config}' {args}"],
+        [BASH, "-c", f"{harness}\n{extra}\ncmd_stop --config-dir='{config}' {args}"],
         capture_output=True, text=True, timeout=30, check=False, env=env,
     )
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
@@ -114,3 +120,68 @@ def test_a_clean_up_without_addons_leaves_the_addons_alone(tmp_path):
     assert result.returncode == 0, result.stderr
     assert _addon_downs(calls) == []
     assert "Removing the addon networks" not in result.stdout
+
+
+# Docker as far as `stop` asks it: the profile rag is off in the env file and its two services
+# run. `net-used` is in use by a container of somebody else.
+_SWITCHED_OFF = r"""
+docker() {
+    echo "docker [${COMPOSE_PROFILES-unset}] $*" >> "@LOG@"
+    case "$*" in
+        "compose "*" config --profiles") printf 'nginx\r\nrag\n' ;;
+        "compose "*" config --services") echo nginx ;;
+        "compose "*" down") [ "${COMPOSE_PROFILES-}" != "@BROKEN@" ] ;;
+        "network ls "*) printf '@PROJECT@\tnet-rag\n@PROJECT@\tnet-used\nother\tnet-other\n' ;;
+        "network rm net-used") echo "active endpoints" >&2; return 1 ;;
+    esac
+}
+"""
+
+
+def _switched_off(tmp_path: Path, args: str, broken: str = "none"):
+    _setup(tmp_path)
+    extra = _SWITCHED_OFF
+    for key, value in {"LOG": (tmp_path / "calls.log").as_posix(), "BROKEN": broken,
+                       "PROJECT": PROJECT}.items():
+        extra = extra.replace(f"@{key}@", value)
+    result, calls = _run(tmp_path, args, extra)
+    assert result.returncode == 0, result.stderr
+    assert "OK: stop complete." in result.stdout
+    assert not any("volume" in c or " -v" in c or "--remove-orphans" in c for c in calls)
+    return result, calls
+
+
+@pytest.mark.parametrize("args", ["--clean-up", "--clean-up --addons"])
+def test_a_clean_up_takes_the_services_of_a_switched_off_profile_down(tmp_path, args):
+    result, calls = _switched_off(tmp_path, args)
+
+    downs = [c for c in calls if c.startswith("docker [") and c.endswith(" down")]
+    assert len(downs) == 1 and downs[0].startswith("docker [nginx,rag] compose ")
+    # What is left of the project's own networks goes last; nobody else's is touched.
+    removed = [c.split()[-1] for c in calls if " network rm " in c]
+    assert removed == ["net-rag", "net-used"]
+    assert all(calls.index(c) < len(calls) - 3 for c in downs)
+    assert calls[-1].endswith("network rm net-used")
+    assert "Removed network net-rag" in result.stdout
+    assert "Network net-used stays: it is in use." in result.stdout
+
+
+def test_a_scoped_clean_up_acts_on_the_named_profiles_only(tmp_path):
+    _result, calls = _switched_off(tmp_path, "--clean-up --profiles=nginx")
+
+    [down] = [c for c in calls if c.startswith("docker [") and c.endswith(" down")]
+    assert down.startswith("docker [nginx] compose ")
+    assert not any(" network " in c for c in calls)
+
+
+def test_a_plain_stop_removes_nothing(tmp_path):
+    _result, calls = _switched_off(tmp_path, "")
+    assert not any(c.endswith(" down") or " network " in c for c in calls)
+
+
+def test_a_clean_up_falls_back_to_the_profiles_that_are_on(tmp_path):
+    result, calls = _switched_off(tmp_path, "--clean-up", broken="nginx,rag")
+
+    downs = [c for c in calls if c.startswith("docker [") and c.endswith(" down")]
+    assert [c.split("]")[0] for c in downs] == ["docker [nginx,rag", "docker [unset"]
+    assert "may still run" in result.stderr

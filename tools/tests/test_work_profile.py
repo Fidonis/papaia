@@ -347,7 +347,8 @@ def test_the_key_goes_with_the_profile(tmp_path):
     assert len(gateway.keys) == 1
 
     config_dir = _key_config(tmp_path, "litellm")
-    assert model_gateway.sync(config_dir, REAL_REPO, gateway) == (["papaia-work"], [])
+    # Not named as changed: its containers are gone and must not be started again.
+    assert model_gateway.sync(config_dir, REAL_REPO, gateway) == ([], [])
     assert gateway.keys == {}
     assert "WORK_LITELLM_API_KEY" not in _work_env(config_dir)
 

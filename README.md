@@ -616,7 +616,7 @@ their passwords were never changed.
 
 ```bash
 tools/papaia-ctl stop              # pause containers, keep them (volumes untouched)
-tools/papaia-ctl stop --clean-up   # remove containers, keep volumes
+tools/papaia-ctl stop --clean-up   # remove containers and networks, keep volumes
 ```
 
 ---

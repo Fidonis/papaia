@@ -1438,8 +1438,8 @@ _rollback_ways_on() {
 # Take the installation down with the files of the running release, before the checkout moves:
 # the containers and networks of the core and of its active add-ons, never a volume.
 #
-# `stop --clean-up --addons` does it in order. It may miss services (a profile switched off
-# since, leftovers of an interrupted upgrade) or fail (a configuration that does not resolve),
+# `stop --clean-up --addons` does it in order. It may miss services (leftovers of an
+# interrupted upgrade) or fail (a configuration that does not resolve),
 # and its status proves neither. So what counts is what Docker still lists for exactly the
 # projects of this installation: that is stopped and removed by id.
 # - A container that stays stops the rollback, and so does a network of an add-on R0 does not

@@ -465,6 +465,18 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **A core module that was switched off is not started again.** After `setup --no-rag` the next
+  `start` removed the containers of the search server and the ingester, revoked their model keys
+  and then started both again. With `PAPAIA_SUBNET_POOL` their networks came back outside the
+  pool, and the `start` after that stopped with exit 2. The keys are still revoked and leave the
+  settings. The workplace behaved the same; a distributed installation reported the module as
+  still running with the old key. A release without this fix that already refuses to start is
+  repaired with `papaia-ctl stop --clean-up --addons`,
+  `papaia-ctl stop --clean-up --profiles=rag` and `papaia-ctl start`, in this order.
+- **`stop --clean-up` takes services of a switched-off profile down too.** Without `--profiles`
+  it left their containers and networks and still reported success, so a `start` that refused
+  over such a network named a command that did not remove it. Volumes stay, and with
+  `--profiles=LIST` only the named profiles are taken down, as before.
 - **The first steps after `setup` name the embedding model for the gateway in use.** The
   printed step and the README spoke of LiteLLM only. On a new installation with agentgateway,
   LibreChat's file search answered with an error until `RAG_EMBEDDINGS_MODEL` in

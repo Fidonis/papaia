@@ -1370,7 +1370,8 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
     """Delete the revocations kept while LiteLLM was down and every key the erasure journal
     records as revoked (`replay_revocations`), then give every active module the key its
     needs call for. Returns the modules whose key changed (their containers
-    must be recreated to see it) and the modules whose key could not be checked (a
+    must be recreated to see it; never a core module whose profile is off) and the modules
+    whose key could not be checked (a
     malformed manifest or a refused key operation; logged, the others go on). Raises
     Unavailable when LiteLLM stops answering. One correlation id covers every row."""
     from . import deployment
@@ -1465,7 +1466,11 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
         renamed = (
             module == VOICE_MODULE and profile in profiles and _name_voice_models(config_dir)
         )
-        if dropped or renamed or outcome in ("created", "replaced", "revoked"):
+        # A module whose profile is off has no containers to start again: naming it would
+        # bring them back.
+        if profile in profiles and (
+            dropped or renamed or outcome in ("created", "replaced", "revoked")
+        ):
             changed.append(module)
     return changed, failed
 
