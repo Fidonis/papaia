@@ -338,9 +338,9 @@ def resolve_addon_api_window(repo_root: Path) -> tuple[int, int] | None:
     return (minimum, current)
 
 
-def compose_files(root_compose: Path) -> list[Path]:
-    doc = yaml.safe_load(root_compose.read_text(encoding="utf-8")) or {}
-    files = [root_compose]
+def include_paths(doc: dict) -> list[str]:
+    """The files the `include:` list of a Compose document names, as written there."""
+    paths: list[str] = []
     for entry in doc.get("include") or []:
         if isinstance(entry, str):
             rel_paths = [entry]
@@ -349,8 +349,13 @@ def compose_files(root_compose: Path) -> list[Path]:
             rel_paths = path_value if isinstance(path_value, list) else [path_value or ""]
         else:
             rel_paths = []
-        files.extend(root_compose.parent / rel for rel in rel_paths if rel)
-    return files
+        paths.extend(rel for rel in rel_paths if rel)
+    return paths
+
+
+def compose_files(root_compose: Path) -> list[Path]:
+    doc = yaml.safe_load(root_compose.read_text(encoding="utf-8")) or {}
+    return [root_compose, *(root_compose.parent / rel for rel in include_paths(doc))]
 
 
 # Core services no add-on network may reach: the audit database is on

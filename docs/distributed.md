@@ -417,7 +417,7 @@ checkout fails. A retried `upgrade` is not held up by it.
 If the upgrade fails, it prints the way back for the controller and for each node:
 `stop --clean-up --addons`, `git checkout` of the previous tag and
 `restore --restore-point=ID`. The stop comes first because the previous release does not know
-every service of the newer one. The restore puts the
+every service and add-on of the newer one. The restore puts the
 configuration back, and with it every node's previous release; `upgrade --release-lock -y`
 then ends the write lock. `start --addons --unlock` still releases the installation lock of an
 upgrade that was abandoned without a restore point (an upgrade from a release before the

@@ -29,8 +29,9 @@ und ohne Schlüssel. `<Ziel>/latest/RELEASE` ist die Datei des jüngsten vollst�
 Ergebnis `ok`, `<Ziel>/latest/POINT` nennt dessen ID. Passt der Checkout nicht zum Tag des
 Punkts, bricht `restore` vor jeder Änderung mit Ausgang 2 ab und nennt den Befehl, etwa
 `git checkout v1.10.0`. Läuft hier noch eine Installation, vor dem Wechsel auf eine ältere Version
-`tools/papaia-ctl stop --clean-up --addons` ausführen: Die ältere Version kennt Dienste und Netze
-der neueren nicht und ließe sie laufen.
+`tools/papaia-ctl stop --clean-up --addons` ausführen: Die ältere Version kennt nicht alle
+Dienste und Add-ons der neueren und kann Netze davon stehen lassen. Die Meldung selbst nennt
+diesen Schritt nicht.
 
 ## Wiederherstellung nach Verlust des Hosts
 
@@ -507,14 +508,27 @@ Sicherungsziel.
   auf, löscht den Rückwegschlüssel und endet mit `doctor`. Ein Betreiberschlüssel ist dafür
   nicht nötig.
 - **Abbau vor dem Wechsel.** Die ältere Version kennt später hinzugekommene Dienste und Add-ons
-  nicht und ließe sie laufen. Deshalb baut die laufende Version vorher alles ab, was Docker zu
-  den Compose-Projekten dieser Installation führt. Bleibt ein Container übrig oder ein Netz
-  eines Add-ons, das R0 nicht enthält, hält `rollback` vor dem Wechsel mit Ausgang 3 an, nennt,
-  was noch da ist, und wie es weitergeht. Nach der Behebung denselben Befehl erneut ausführen.
+  nicht und kann Netze davon stehen lassen. Mit `PAPAIA_SUBNET_POOL` verweigert sie dann den
+  Start, wenn das Netz eines erst nach dem Upgrade installierten Add-ons im Bereich liegt. Deshalb
+  baut die laufende Version vorher alles ab, was Docker zu den Compose-Projekten dieser
+  Installation führt, auch das Netz eines vorher angehaltenen Add-ons und, wenn es keine
+  Container mehr hat, die Netze eines entfernten. Bleibt ein Container übrig oder ein Netz eines
+  Add-ons, das R0 nicht enthält, hält `rollback` vor dem Wechsel mit Ausgang 3 an, nennt, was
+  noch da ist, und wie es weitergeht. Nach der Behebung denselben Befehl erneut ausführen.
+- **Volumes, die nur die neuere Version kennt** (etwa die Datenbank von agentgateway oder des
+  Profils `memory`), löscht die ältere Version nicht. `rollback` nennt sie vor der Bestätigung und
+  löscht sie endgültig, sobald der Checkout gewechselt hat; bis dahin bleibt jedes Volume
+  erhalten. Die eigene Kopie eines Löschjournals (`work-erasure`) bleibt und wird genannt. Lässt
+  sich ein Volume nicht löschen oder nicht zuordnen, nennt die Ausgabe den `docker volume`-Befehl,
+  und der Rückweg läuft weiter.
 - **Add-ons, die R0 nicht enthält**, nennt `rollback` vor der Bestätigung. Sie sind danach nicht
   mehr installiert, und ihre Daten sind gelöscht.
 - **Schritt für Schritt** beginnt der Rückweg mit
-  `tools/papaia-ctl stop --clean-up --addons`, vor dem `git checkout`.
+  `tools/papaia-ctl stop --clean-up --addons`, vor dem `git checkout`. Anders als `rollback` sucht
+  `stop` nicht nach Resten: mit
+  `docker ps --all --filter label=com.docker.compose.project=<Projekt>` prüfen, ob noch Dienste
+  eines inzwischen ausgeschalteten Profils da sind. Volumes, die nur die neuere Version kennt,
+  bleiben dabei stehen.
 - **Von 1.14.0 auf 1.13.0** ist danach oft Handarbeit nötig: Einige Add-ons starten nicht, oder
   Konten sind deaktiviert. Vor dem Upgrade lesen:
   [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).

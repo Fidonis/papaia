@@ -4560,7 +4560,7 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
                 local = time.localtime(plan["finished"])
                 print(f"FINISHED_AT\t{time.strftime('%Y-%m-%d %H:%M %Z', local)}")
             print(f"ROLLBACK_KEY\t{int(plan['key'])}")
-        elif args.action in ("rollback-scope", "rollback-env"):
+        elif args.action in ("rollback-scope", "rollback-env", "rollback-volumes"):
             backup_dir = _resolve_backup_dir(config_dir, None)
             entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
             manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
@@ -4569,11 +4569,21 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
                 if rollback_scope.repair_checkout_env(config_dir, repo_root, core):
                     print("src/.env was missing or incomplete; it was written again from "
                           "the configuration.")
+            elif args.action == "rollback-volumes":
+                volumes = rollback_scope.new_volumes(
+                    sys.stdin.read(), rollback_scope.core_project(config_dir, manifest),
+                    manifest, repo_root, rollback_scope.declared_volumes(
+                        lambda name: git_show(repo_root, f"{args.from_commit}:{name}")))
+                for kind, names in (("DROP", volumes.drop), ("KEEP", volumes.keep)):
+                    for name in names:
+                        print(f"{kind}\t{name}")
             else:
                 found = rollback_scope.scope(config_dir, repo_root, manifest)
                 print(f"CORE\tcore\t{found.core}\t1")
                 for addon in found.addons:
                     print(f"ADDON\t{addon.name}\t{addon.project}\t{int(addon.held)}")
+                for name, project in found.removed:
+                    print(f"REMOVED\t{name}\t{project}\t-")
         elif args.action == "rollback-done":
             bundle = upgrade.resolve_current_version(config_dir, repo_root)
             checkout = envtree.resolve_platform_version(repo_root)
@@ -6314,7 +6324,8 @@ def build_parser() -> argparse.ArgumentParser:
         "action",
         choices=["plan", "identity-check", "restore-point", "kept-key", "begin", "block", "record",
                  "resume-check", "steps", "finish", "release-lock", "finalize",
-                 "rollback-plan", "rollback-scope", "rollback-env", "rollback-done"],
+                 "rollback-plan", "rollback-scope", "rollback-env", "rollback-volumes",
+                 "rollback-done"],
     )
     p_upgrade_stage.add_argument("--check-file", default=None)
     p_upgrade_stage.add_argument("--target", default=None)
@@ -6325,6 +6336,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_stage.add_argument("--out", default=None)
     p_upgrade_stage.add_argument("--identity", default=None)
     p_upgrade_stage.add_argument("--from", dest="from_version", default=None)
+    p_upgrade_stage.add_argument("--from-commit", default=None)
     p_upgrade_stage.add_argument("--to", dest="to_version", default=None)
     p_upgrade_stage.add_argument("--restore-point", default=None)
     p_upgrade_stage.add_argument("--steps-file", default=None)

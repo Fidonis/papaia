@@ -141,6 +141,14 @@ docker() {
             [ "$1" = "rm" ] || list=networks
             shift 2
             for arg in "$@"; do
+                if [ "$list" = networks ]; then
+                    echo "network-rm $arg head=$(git -C "$REPO_ROOT" rev-parse HEAD)" >> "@LOG@"
+                    # `attached-<network>` names a container; while it is there, so is the network.
+                    if [ -e "@DOCKER@/attached-$arg" ] && grep -q \
+                            "^$(cat "@DOCKER@/attached-$arg") " "@DOCKER@/containers"; then
+                        echo "network $arg has active endpoints" >&2; rc=1; continue
+                    fi
+                fi
                 if [ -e "@DOCKER@/stuck-$arg" ] || [ -e "@DOCKER@/holders-$arg" ]; then
                     echo "cannot remove $arg" >&2; rc=1; continue
                 fi
@@ -150,6 +158,25 @@ docker() {
             return "$rc"
             ;;
         "network inspect") cat "@DOCKER@/holders-${*: -1}" ;;
+        "volume ls")
+            if [ -e "@DOCKER@/no-volumes" ]; then echo "volumes: no answer" >&2; return 1; fi
+            for arg in "$@"; do case "$arg" in label=*) project="${arg##*=}" ;; esac; done
+            [ -f "@DOCKER@/volumes" ] || return 0
+            # `name project key [erasure label]`, "-" for a label that is not there.
+            awk -v OFS='\t' -v p="$project" '
+                $2 == p { if ($3 == "-") $3 = ""; print $1, $2, $3, $4 }' "@DOCKER@/volumes"
+            ;;
+        "volume inspect")
+            if [ -e "@DOCKER@/gone-${*: -1}" ]; then echo "no such volume" >&2; return 1; fi
+            if [ -e "@DOCKER@/other-${*: -1}" ]; then echo other; return 0; fi
+            awk -v n="${*: -1}" '$1 == n { print $2 }' "@DOCKER@/volumes"
+            ;;
+        "volume rm")
+            echo "volume-rm $3 head=$(git -C "$REPO_ROOT" rev-parse HEAD)" >> "@LOG@"
+            if [ -e "@DOCKER@/in-use-$3" ]; then echo "volume is in use" >&2; return 1; fi
+            awk -v n="$3" '$1 != n' "@DOCKER@/volumes" > "@DOCKER@/tmp"
+            mv "@DOCKER@/tmp" "@DOCKER@/volumes"
+            ;;
         *) echo "unexpected: docker $*" >&2; return 97 ;;
     esac
 }
@@ -311,11 +338,11 @@ def _mark(clone: dict, name: str, text: str = "") -> Path:
     return path
 
 
-def _addons(clone: dict, **projects: str) -> None:
+def _addons(clone: dict, active: bool = True, **projects: str) -> None:
     (clone["config"] / "deployment.yaml").write_text(yaml.safe_dump({
         "platform_version": "1.10.0",
         "addons": [{"name": name.replace("_", "-"), "path": f"../{name}", "project": project,
-                    "active": True} for name, project in projects.items()],
+                    "active": active} for name, project in projects.items()],
     }), encoding="utf-8")
 
 
@@ -509,6 +536,25 @@ def test_rollback_says_when_the_release_deactivates_accounts(
     refused = _run(clone, "rollback", "-y")
     assert refused.returncode == 2
     assert ("deactivates every account" in refused.stderr) is warned
+
+
+@pytest.mark.parametrize("profiles, release, warned", [
+    ("keycloak,lifecycle", "_restore_seed_startgate() { :; }\n", True),
+    ("keycloak", "_restore_seed_startgate() { :; }\n", False),
+    ("keycloak,lifecycle", "_startgate_expect_replay() { :; }\n", False),
+])
+def test_rollback_says_when_the_doctor_of_the_release_asks_for_recover_snapshot(
+    clone: dict, profiles: str, release: str, warned: bool
+):
+    """That release does not count the start gate's replay as part of the restore."""
+    _release(clone["repo"], "1.10.0-new", {"tools/lib/sh/backup.sh": release})
+    _git(clone["repo"], "tag", "-f", "v1.10.0")
+    with open(clone["config"] / ".env", "a", encoding="utf-8") as env:
+        env.write(f"COMPOSE_PROFILES={profiles}\n")
+    _finished_upgrade(clone)
+    refused = _run(clone, "rollback", "-y")
+    assert refused.returncode == 2
+    assert ("Do not run 'papaia-ctl recover-snapshot'" in refused.stderr) is warned
 
 
 def test_finalize_deletes_the_key(clone: dict):
@@ -727,7 +773,7 @@ def _index(calls: list[str], start: str) -> int:
 
 def _never_a_volume(calls: list[str]) -> None:
     for call in calls:
-        if call.startswith(("docker ", "stop ")):
+        if call.startswith(("docker ", "stop ")) and not call.startswith("docker volume ls "):
             assert not {"-v", "--volumes", "volume"} & set(call.split()), call
 
 
@@ -856,7 +902,8 @@ def test_docker_gone_during_the_teardown_is_never_taken_for_nothing_left(clone: 
 
 
 def test_a_network_of_an_add_on_r0_does_not_hold_must_go(clone: dict):
-    """The release gone back to does not know the add-on; its `start` may refuse over it."""
+    """The release gone back to does not know the add-on; with PAPAIA_SUBNET_POOL its `start`
+    refuses over the network."""
     _upgrade_and_fail(clone)
     _addons(clone, papaia_flow="papaia-flow")
     head = _head(clone)
@@ -873,6 +920,47 @@ def test_a_network_of_an_add_on_r0_does_not_hold_must_go(clone: dict):
     holders.unlink()
     assert _run(clone, "rollback", "-y").returncode == 0
     assert _left(clone, "networks") == []
+
+
+@pytest.mark.parametrize("active", [True, False], ids=["stopped", "removed"])
+def test_a_network_alone_of_an_add_on_r0_does_not_hold_goes_before_the_checkout(
+    clone: dict, active: bool
+):
+    """`addon stop --clean-up` leaves the network the core is attached to: no container of the
+    add-on is there any more. After `addon remove` the entry is inactive as well."""
+    _upgrade_and_fail(clone)
+    _addons(clone, active, papaia_flow="papaia-flow")
+    head = _head(clone)
+    _has(clone, "containers", "c1 papaia papaia-left-gateway-1")
+    _has(clone, "networks", "n1 papaia-flow papaia-left-flow-net")
+    _mark(clone, "attached-n1", "c1")
+    clone["log"].write_text("")
+
+    back = _run(clone, "rollback", "-y")
+
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert _left(clone, "networks") == []
+    calls = _calls(clone)
+    assert [c for c in calls if c.startswith("network-rm")] == [f"network-rm n1 head={head}"]
+    assert _index(calls, "docker rm --force c1") < _index(calls, "network-rm")
+    # Only an add-on that is installed loses its data in the restore.
+    assert ("The restore point does not hold these add-ons" in back.stderr) is active
+
+
+def test_the_network_of_a_removed_add_on_stays_while_its_project_has_containers(clone: dict):
+    """An operator may run a project of that name by now. Its containers may be stopped: Docker
+    would remove their network then, and they would not start again."""
+    _upgrade_and_fail(clone)
+    _addons(clone, False, paperless="paperless")
+    _has(clone, "containers", "c1 paperless paperless-left-web-1")
+    _has(clone, "networks", "n1 paperless paperless-left-net")
+    back = _run(clone, "rollback", "-y")
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert _left(clone, "containers") == ["paperless-left-web-1"]
+    assert _left(clone, "networks") == ["paperless-left-net"]
+    assert not any(c.startswith("network-rm") for c in _calls(clone))
+    assert ("Network paperless-left-net of the removed add-on project paperless stays: the "
+            "project has containers (paperless-left-web-1)") in back.stderr
 
 
 def test_a_network_the_old_release_uses_again_may_stay(clone: dict):
@@ -918,7 +1006,8 @@ def test_the_add_ons_r0_does_not_hold_are_named_before_the_confirmation(clone: d
     at = lines.index("The restore point does not hold these add-ons, and nothing brings them back:")
     assert lines[at + 1].split() == ["papaia-flow", "papaia-assist"]
     assert "their data is deleted for good" in lines[at + 2]
-    assert not any(c.startswith(("stop", "docker")) for c in _calls(clone))
+    assert not any(c.startswith(("stop", "docker")) and not c.startswith("docker volume ls ")
+                   for c in _calls(clone))
 
 
 def test_a_project_that_is_not_the_one_of_r0_is_refused(clone: dict):
@@ -934,3 +1023,130 @@ def test_a_project_that_is_not_the_one_of_r0_is_refused(clone: dict):
     assert "nothing was changed" in refused.stderr
     assert _head(clone) == head
     assert not any(c.startswith(("stop", "docker")) for c in _calls(clone))
+
+
+# ── the volumes only the newer release knows ────────────────────────────────
+
+
+NEW, HELD, OLD = "papaia_new-db", "papaia_held-db", "papaia_old-db"
+
+
+def _volumes(clone: dict) -> set[str]:
+    text = (clone["docker"] / "volumes").read_text(encoding="utf-8")
+    return {line.split()[0] for line in text.splitlines()}
+
+
+def _with_volumes(clone: dict, fragment: str | None = "volumes:\n  old-db:\n") -> str:
+    """Give v1.10.0 the volume `old-db` in an included fragment (None: it is missing), and the
+    installation the volumes NEW, HELD and OLD. Returns the commit of the running release."""
+    repo, head = clone["repo"], _head(clone)
+    _git(repo, "checkout", "-q", "--detach", "v1.10.0")
+    (repo / "src" / "docker-compose.yml").write_text(
+        "include:\n  - path: ./infra/db/docker-compose.yml\n"
+        "services:\n  stub:\n    image: stub\n", encoding="utf-8")
+    if fragment is not None:
+        path = repo / "src" / "infra" / "db" / "docker-compose.yml"
+        path.parent.mkdir(parents=True)
+        path.write_text(fragment, encoding="utf-8")
+    _git(repo, "add", "src/docker-compose.yml", *(["src/infra"] if fragment is not None else []))
+    _git(repo, "commit", "-q", "-m", "release 1.10.0, with volumes")
+    _git(repo, "tag", "-f", "v1.10.0")
+    _git(repo, "checkout", "-q", "--detach", head)
+
+    (manifest,) = clone["backup"].glob(f"**/{backup.MANIFEST_NAME}")
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    # Named by the point, and left out of the archives the restore of this test reads.
+    document["excluded"] = [{"volume": HELD, "reason": "test"}]
+    manifest.write_text(yaml.safe_dump(document), encoding="utf-8")
+    _has(clone, "volumes", f"{NEW} papaia new-db", f"{HELD} papaia held-db",
+         f"{OLD} papaia old-db", "papaia_work-erasure papaia work-erasure",
+         "papaia_named papaia named its-journal", "papaia_by-hand papaia -",
+         "restored-db - -", "other_new-db other new-db")
+    clone["log"].write_text("")
+    return head
+
+
+def test_a_volume_only_the_newer_release_knows_goes_after_the_checkout(clone: dict):
+    _upgrade_and_fail(clone)
+    head = _with_volumes(clone)
+    before = _volumes(clone)
+
+    asked = _run(clone, "rollback")
+
+    assert asked.returncode == 2 and "without confirmation" in asked.stderr
+    lines = [line.removeprefix("WARN: ") for line in asked.stderr.splitlines()]
+    at = next(i for i, line in enumerate(lines) if "deleted for good:" in line)
+    assert lines[at + 1] == f"    {NEW}" and not lines[at + 2].startswith("    ")
+    assert ("Kept, a module's own copy of its erasure journal: papaia_named papaia_work-erasure"
+            in lines)
+    assert _volumes(clone) == before and _head(clone) == head
+
+    back = _run(clone, "rollback", "-y")
+
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert _volumes(clone) == before - {NEW}
+    calls = _calls(clone)
+    # The checkout was already the one of the release gone back to, the restore still to come.
+    assert [c for c in calls if c.startswith("volume-rm ")] == [
+        f"volume-rm {NEW} head={_tag(clone, '1.10.0')}"]
+    assert _index(calls, "stop ") < _index(calls, "volume-rm ") < _index(calls, "restore ")
+
+
+@pytest.mark.parametrize("marker, said", [
+    ("in-use", f"docker volume rm {NEW}"),
+    ("gone", f"docker volume rm {NEW}"),
+    ("other", "it does not belong to project papaia any more"),
+])
+def test_a_volume_that_cannot_be_deleted_is_named_and_the_rollback_goes_on(
+    clone: dict, marker: str, said: str
+):
+    _upgrade_and_fail(clone)
+    _with_volumes(clone)
+    before = _volumes(clone)
+    _mark(clone, f"{marker}-{NEW}")
+    back = _run(clone, "rollback", "-y")
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert f"Volume {NEW} was not deleted" in back.stderr and said in back.stderr
+    assert _volumes(clone) == before
+    assert any(c.startswith("volume-rm") for c in _calls(clone)) is (marker == "in-use")
+    assert any(c.startswith("restore ") for c in _calls(clone))
+
+
+@pytest.mark.parametrize("case", ["docker", "fragment"])
+def test_volumes_that_cannot_be_told_stay_and_the_command_is_named(clone: dict, case: str):
+    _upgrade_and_fail(clone)
+    _with_volumes(clone, None if case == "fragment" else "volumes:\n  old-db:\n")
+    before = _volumes(clone)
+    if case == "docker":
+        _mark(clone, "no-volumes")
+    back = _run(clone, "rollback", "-y")
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert "cannot be told (reason above); they stay with their data" in back.stderr
+    assert ("docker volume ls --filter label=com.docker.compose.project=papaia"
+            in back.stderr)
+    assert "Keep papaia_work-erasure" in back.stderr
+    assert ("volumes: no answer" if case == "docker"
+            else "src/infra/db/docker-compose.yml of the release to go back to") in back.stderr
+    assert _volumes(clone) == before
+    assert not any(c.startswith("volume-rm") for c in _calls(clone))
+
+
+@pytest.mark.parametrize("stopped_by", ["teardown", "checkout"])
+def test_until_the_checkout_has_moved_no_volume_goes(clone: dict, stopped_by: str):
+    """Who stays on the newer release instead keeps its data."""
+    _upgrade_and_fail(clone)
+    head = _with_volumes(clone)
+    before = _volumes(clone)
+    if stopped_by == "teardown":
+        _has(clone, "containers", "c1 papaia papaia-left-1")
+        block = _mark(clone, "stuck-c1")
+    else:
+        block = clone["repo"] / ".git" / "index.lock"
+        block.touch()
+
+    _still_there(clone, _run(clone, "rollback", "-y"), head)
+    assert _volumes(clone) == before
+
+    block.unlink()
+    assert _run(clone, "rollback", "-y").returncode == 0
+    assert _volumes(clone) == before - {NEW}

@@ -47,11 +47,15 @@ def test_every_active_add_on_with_whether_the_restore_point_holds_it(tmp_path):
         # Installed by an early core: the project is the name of its folder.
         {"name": "docs", "path": "../docs-folder", "active": True},
         {"name": "gone", "path": "../gone", "project": "gone", "active": False},
+        # Its project is another add-on's by now, or cannot be told.
+        {"name": "former", "path": "../former", "project": "papaia-data", "active": False},
+        {"name": "unknown", "active": False},
     ])
     found = rs.scope(config, tmp_path / "papaia", {"core_project": "kunde",
                                                    "addons": ["papaia-data"]})
     assert found == rs.Scope("kunde", (
-        rs.Addon("papaia-data", "papaia-data", True), rs.Addon("docs", "docs-folder", False)))
+        rs.Addon("papaia-data", "papaia-data", True), rs.Addon("docs", "docs-folder", False)),
+        removed=(("gone", "gone"),))
 
 
 @pytest.mark.parametrize("text", ["addons: [", "addons: 1\n", "addons: [{active: true}]\n"])
@@ -96,3 +100,69 @@ def test_a_configuration_cut_off_still_gives_an_env_with_the_project(tmp_path):
     target.parent.mkdir(parents=True)
     assert rs.repair_checkout_env(config, tmp_path / "papaia", "kunde")
     assert target.read_text(encoding="utf-8").endswith("\nCOMPOSE_PROJECT_NAME=kunde\n")
+
+
+def _repo(tmp_path: Path, files: dict[str, dict]) -> Path:
+    for name, document in files.items():
+        path = tmp_path / "papaia" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return tmp_path / "papaia"
+
+
+def _show(files: dict[str, str]):
+    return lambda name: files[name].encode() if name in files else None
+
+
+ROOT = "src/docker-compose.yml"
+
+
+def test_the_volumes_of_a_release_are_read_with_every_form_of_include():
+    files = {
+        ROOT: "include:\n- ./infra/a/docker-compose.yml\n- path: ./infra/b/docker-compose.yml\n"
+              "- path: [ai/c.yml, ./ai/d.yml]\nvolumes: {top: null}\n",
+        "src/infra/a/docker-compose.yml": "volumes: {a: {name: '${PROJECT:-x}-a'}}\n",
+        "src/infra/b/docker-compose.yml": "services: {}\n",
+        "src/ai/c.yml": "volumes: {c: {}}\n",
+        "src/ai/d.yml": "volumes: {d: {}}\n",
+    }
+    assert rs.declared_volumes(_show(files)) == {"top", "a", "c", "d"}
+
+
+@pytest.mark.parametrize("files", [
+    {},
+    {ROOT: "include: [./gone.yml]\n"},
+    {ROOT: "include: [./a.yml]\n", "src/a.yml": "volumes: [\n"},
+    {ROOT: "include: [./a.yml]\n", "src/a.yml": ""},
+])
+def test_a_compose_file_that_cannot_be_read_is_never_no_volumes(files):
+    with pytest.raises(rs.ScopeError):
+        rs.declared_volumes(_show(files))
+
+
+def test_only_the_volumes_neither_side_knows_are_dropped(tmp_path):
+    repo = _repo(tmp_path, {
+        ROOT: {"include": ["./a.yml"], "services": {}},
+        "src/a.yml": {"services": {"s": {"labels": {"de.fidonis.erasure.volume": "copy"}}}},
+    })
+    listing = "\n".join("\t".join(row) for row in (
+        ("kunde_new", "kunde", "new", ""),
+        ("spelled-out-new", "kunde", "fixed", ""),
+        ("kunde_old", "kunde", "old", ""),
+        ("kunde-revocations", "kunde", "papaia-revocations", ""),
+        ("kunde_held", "kunde", "held", ""),
+        ("kunde_left-out", "kunde", "left-out", ""),
+        ("kunde_work-erasure", "kunde", "work-erasure", ""),
+        ("kunde_copy", "kunde", "copy", ""),
+        ("kunde_labelled", "kunde", "labelled", "x"),
+        ("kunde_by-hand", "kunde", "", ""),
+        ("restored", "", "", ""),
+        ("kunde_new2", "kunde2", "new2", ""),
+    ))
+    manifest = {"artifacts": [{"target": "kunde_held"}],
+                "excluded": [{"volume": "kunde_left-out"}]}
+    found = rs.new_volumes(listing + "\n", "kunde", manifest, repo, {"old", "papaia-revocations"})
+    assert found == rs.NewVolumes(
+        drop=("kunde_new", "spelled-out-new"),
+        keep=("kunde_copy", "kunde_labelled", "kunde_work-erasure"))
+    assert rs.new_volumes("\n", "kunde", manifest, repo, set()) == rs.NewVolumes((), ())

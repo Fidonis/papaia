@@ -1,21 +1,30 @@
 """What `papaia-ctl rollback` takes down before the checkout moves back (lib/sh/upgrade.sh).
 
 The release a rollback goes back to knows neither the services this release added nor, once
-restore point R0 is back, the add-ons installed since. What they leave running stays, and so
-do their networks; with PAPAIA_SUBNET_POOL the next `start` refuses over them. So the running
-release takes everything down first, and afterwards looks for what is left by Compose's
-project label. That needs the exact projects of this installation: a guessed name could be
-the project of another installation on the same Docker engine.
+restore point R0 is back, the add-ons installed since. Its own teardown removes the containers
+of those add-ons, but not a network the core of this release is still attached to. Mostly that
+leaves an empty network and nothing else. With PAPAIA_SUBNET_POOL it ends the rollback half-way:
+the network lies in the pool and belongs to no add-on of R0, so the next `start` refuses before
+anything runs. So the running release takes everything down first, and afterwards looks for
+what is left by Compose's project label. That needs the exact projects of this installation: a
+guessed name could be the project of another installation on the same Docker engine.
+
+Volumes are no part of that. `restore --restart-clean` of the release gone back to deletes the
+ones its Compose files declare, so a volume only this release declares would stay: with data of
+persons, and with a database whose passwords fit nothing any more. `new_volumes` tells which
+those are while this release is still checked out; they are deleted once the checkout has moved.
 """
 
 from __future__ import annotations
 
+import posixpath
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
-from . import common, deployment
+from . import common, compat, core_journal, deployment, erasure_targetless
 
 PROJECT_KEY = "COMPOSE_PROJECT_NAME"
 
@@ -37,6 +46,11 @@ class Addon:
 class Scope:
     core: str
     addons: tuple[Addon, ...]
+    # (name, project) of the add-ons `addon remove` marked inactive. A network of one may still
+    # be there: the core was attached to it when the add-on was taken down. Only networks
+    # go for them, and only while the project has no container: an operator, or another
+    # installation on this host, may run a project of that name by now.
+    removed: tuple[tuple[str, str], ...] = ()
 
 
 def core_project(config_dir: Path, manifest: dict) -> str:
@@ -61,24 +75,100 @@ def core_project(config_dir: Path, manifest: dict) -> str:
 
 
 def scope(config_dir: Path, repo_root: Path, manifest: dict) -> Scope:
-    """The core's project and the active add-ons, each with whether R0 holds it."""
+    """The core's project, the active add-ons, each with whether R0 holds it, and the removed
+    ones."""
     core = core_project(config_dir, manifest)
     held = manifest.get("addons")
     if not isinstance(held, list):
         raise ScopeError("The restore point does not say which add-ons it holds.")
     found = []
     try:
-        for entry in deployment.active_addons(deployment.load(config_dir)):
+        deployed = deployment.load(config_dir)
+        for entry in deployment.active_addons(deployed):
             name, project = str(entry["name"]), deployment.addon_project(entry, repo_root)
             if not deployment.is_project_name(project):
                 raise ScopeError(f"Add-on {name} has no usable Compose project ('{project}').")
             found.append(Addon(name, project, name in held))
+        taken = {core, *(addon.project for addon in found)}
+        removed = tuple(
+            (str(entry["name"]), project) for entry in deployed.get("addons") or []
+            if not entry.get("active") and entry.get("name") and entry.get("path")
+            and deployment.is_project_name(project := deployment.addon_project(entry, repo_root))
+            and project not in taken)
     except (yaml.YAMLError, AttributeError, KeyError, TypeError) as exc:
         raise ScopeError(
             f"{config_dir / 'deployment.yaml'} cannot be read, so the add-ons of this "
             f"installation are not known: {exc!r}"
         ) from exc
-    return Scope(core, tuple(found))
+    return Scope(core, tuple(found), removed)
+
+
+@dataclass(frozen=True)
+class NewVolumes:
+    """The volumes of the core that neither R0 nor the release gone back to knows: `drop` is
+    deleted, `keep` holds a module's own copy of its erasure journal."""
+
+    drop: tuple[str, ...]
+    keep: tuple[str, ...]
+
+
+def _document(text: str | bytes | None, name: str) -> dict:
+    """A Compose file as a mapping. One that cannot be read never counts as declaring none."""
+    if text is None:
+        raise ScopeError(f"{name} of the release to go back to cannot be read.")
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ScopeError(f"{name} is not valid YAML: {exc}") from exc
+    if not isinstance(document, dict):
+        raise ScopeError(f"{name} is not a Compose file.")
+    return document
+
+
+def declared_volumes(show: Callable[[str], bytes | None]) -> set[str]:
+    """The keys under `volumes:` of the core of another release. `show` gives a file of that
+    release by its path in the repository, None when there is none."""
+    root = "src/docker-compose.yml"
+    first = _document(show(root), root)
+    names = [posixpath.normpath(f"src/{rel}") for rel in compat.include_paths(first)]
+    documents = [first, *(_document(show(name), name) for name in names)]
+    return {str(key) for document in documents for key in document.get("volumes") or {}}
+
+
+def _journal_copies(repo_root: Path) -> set[str]:
+    """The Compose keys of the volumes that hold a module's own copy of its erasure journal.
+    No restore point holds them, and `restore --restart-clean` keeps them: the one of the
+    workplace, which only a generated override declares, and one a service of the core names
+    with the label an add-on uses (lib/erasure_targetless.py)."""
+    copies = {"papaia-erasure", *(module.volume for module in core_journal.MODULES)}
+    for path in compat.compose_files(repo_root / "src" / "docker-compose.yml"):
+        services = _document(path.read_bytes(), str(path)).get("services") or {}
+        named = (erasure_targetless.service_labels(body).get(erasure_targetless.VOLUME_LABEL)
+                 for body in services.values())
+        copies |= {str(key) for key in named if key}
+    return copies
+
+
+def new_volumes(listing: str, core: str, manifest: dict, repo_root: Path,
+                declared: set[str]) -> NewVolumes:  # fmt: skip
+    """What becomes of the volumes `listing` names, one `name<TAB>project<TAB>Compose key<TAB>
+    erasure label` per line.
+
+    Only a volume Compose made for exactly the project `core` counts: one without the labels
+    (created by hand, external, written by a restore) belongs to somebody else or cannot be told.
+    Volumes R0 names stay with the restore, also the ones it left out: they are older than
+    the upgrade. The rest is compared by its Compose key, since a name may be spelled out in
+    the Compose file, with the keys `declared` by the release gone back to."""
+    known = {str(entry.get("target")) for entry in manifest.get("artifacts") or []}
+    known |= {str(entry.get("volume")) for entry in manifest.get("excluded") or []}
+    copies = _journal_copies(repo_root)
+    drop, keep = [], []
+    for line in listing.splitlines():
+        name, project, key, label = (*line.split("\t"), "", "", "")[:4]
+        if project != core or not name or not key or name in known or key in declared:
+            continue
+        (keep if label or key in copies else drop).append(name)
+    return NewVolumes(tuple(sorted(drop)), tuple(sorted(keep)))
 
 
 def repair_checkout_env(config_dir: Path, repo_root: Path, core: str) -> bool:

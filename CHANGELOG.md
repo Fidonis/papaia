@@ -465,16 +465,30 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
-- **`rollback` takes the running release down before it moves the checkout.** The release it
-  goes back to did the teardown and did not know the services, networks and add-ons that came
-  later: they kept running, and with `PAPAIA_SUBNET_POOL` the start refused over their networks
-  ("overlaps the Docker network", post-restore still due). The running release now removes the
-  containers and networks of the core and its active add-ons first, never a volume and never
+- **`rollback` takes the running release down before it moves the checkout.** With
+  `PAPAIA_SUBNET_POOL` a rollback stopped half-way when an add-on had been installed after the
+  upgrade: the release it goes back to left the network of that add-on in place, and its start
+  refused over it ("overlaps the Docker network", post-restore still due). Without a pool, or
+  without such an add-on, the rollback went through. The running release now removes the
+  containers and networks of the core and its add-ons first, never a volume and never
   another project, also after an interrupted upgrade or without a usable `src/.env`. What cannot
   be removed stops the command before the checkout, and a second `rollback` finishes it. It names
   the add-ons the restore point does not hold, whose data goes, before the confirmation, and
   prints the end of the upgrade as local date and time. The ways back printed step by step start
   with `papaia-ctl stop --clean-up --addons` (README, "rollback").
+- **`rollback` deletes the volumes only the newer release knows.** The release it goes back to
+  deletes the volumes of its own Compose files, so for example the databases of agentgateway and
+  of the profile `memory` stayed, with data of persons, and a second upgrade found them with
+  passwords that no longer fit. `rollback` now names the volumes of the core that neither the
+  restore point nor the older release knows before the confirmation, and deletes them once the
+  checkout has moved. A module's own copy of its erasure journal (`work-erasure`) stays, as with
+  `restore --restart-clean`. A volume that cannot be deleted is named with the command, and the
+  rollback goes on.
+- **`rollback` says when the older release will ask for `recover-snapshot` by mistake.** The
+  `doctor` of a release up to 1.15.0 takes the start gate's replay after the restore for a
+  returned snapshot (`state_epoch`). With the profile `lifecycle` on, `rollback` to such a release
+  says before the confirmation not to run `recover-snapshot` for that warning unless a snapshot
+  really came back.
 - **The model gateway's waiting audit rows stay on their node.** In a distributed installation
   whose gateway runs on another node than the controller, each install of that node's bundle
   (every `start`) replaced the rows of refused requests that waited there with empty files.

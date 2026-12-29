@@ -166,7 +166,8 @@ rolled back. Run `papaia-ctl setup -y` once on the host, then the command. After
 `git checkout` back to such a release, before the `restore` that puts its configuration back,
 run `papaia-ctl setup --help` instead: it builds the environment and changes nothing else.
 Before that `git checkout`, stop the stack with `papaia-ctl stop --clean-up --addons`: the older
-release does not know the services and networks of the newer one and leaves them running.
+release does not know every service and add-on of the newer one and can leave networks of them,
+over which its start may refuse with `PAPAIA_SUBNET_POOL`.
 
 #### macOS
 
@@ -1209,8 +1210,8 @@ finds it active accepts reads only and answers every write with "The installatio
 updated. Your change was not saved. Please try again once the update has finished." A lock
 file that cannot be read counts as active. When a stage fails, the lock stays, so going
 back to R0 loses no data. The failure output names the way back:
-`stop --clean-up --addons`, because the previous release does not know every service of this
-one, `git checkout` of the previous tag, `setup --help`, which only builds the runtime
+`stop --clean-up --addons`, because the previous release does not know every service and add-on
+of this one, `git checkout` of the previous tag, `setup --help`, which only builds the runtime
 environment of that release, `restore --restore-point=R0`, then
 `upgrade --release-lock -y`, which ends the lock only when both the checkout and the
 configuration are back at the release the upgrade started from. The same in one command is
@@ -1324,12 +1325,25 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
 - **Teardown.** After the confirmation and before the checkout moves, the running release takes
   the core and its active add-ons down with `stop --clean-up --addons`. Whatever Docker still
   lists for the Compose projects of this installation (a service of a profile switched off since,
-  leftovers of an interrupted upgrade) is then stopped and removed as well, with the networks,
-  never a volume and never another project. The older release could not do it: it does not know
-  the services and add-ons that came later. When a container cannot be removed, or a network of
-  an add-on that R0 does not hold, the command stops with exit 3 before the checkout, names what
-  is still there and how to go on; the same `rollback` again finishes it. A network of the core
-  that a container of your own still uses stays and is named.
+  leftovers of an interrupted upgrade, the network of an add-on stopped before) is then stopped
+  and removed as well, with the networks, never a volume and never another project. The older
+  release does not know the services and add-ons that came later and could leave a network of
+  them; with `PAPAIA_SUBNET_POOL` its start refuses over the network of such an add-on. When a
+  container cannot be removed, or a network of an add-on that R0 does not hold, the command stops
+  with exit 3 before the checkout, names what is still there and how to go on; the same
+  `rollback` again finishes it. A network of the core
+  that a container of your own still uses stays and is named. Of an add-on you removed before only
+  the networks go, and only when its Compose project has no container any more; otherwise they
+  stay and are named.
+- **Volumes only the newer release knows.** `restore --restart-clean` of the older release deletes
+  the volumes its own Compose files declare. The volumes of the core that neither R0 nor that
+  release knows (a service or profile that came with the upgrade, such as the database of
+  agentgateway or of the profile `memory`) are named before the confirmation and deleted for good
+  once the checkout has moved; until then `rollback` keeps every volume, so you can still stay on
+  the newer release. A module's own copy of its erasure journal (`work-erasure`) stays and is
+  named; a volume without the Compose labels of the core stays as well. When a volume cannot be
+  deleted, or the volumes cannot be told apart, the command says so with the `docker volume`
+  command to use and goes on. The way back step by step deletes none of them.
 - **Add-ons installed after the upgrade.** R0 does not hold them. The command names them before
   the confirmation: they are not installed afterwards, and their data is deleted.
 - **Data written after the upgrade.** For an upgrade that already finished, the
@@ -1760,8 +1774,11 @@ house and the audit trail are the anchors against that.
 from, so it stops with exit code 2, before the key is asked for and before anything is touched,
 when the checkout is another release than the point's `RELEASE` names; the message names the
 command, for example `git checkout v1.10.0`. While a stack runs here, stop it before that
-checkout with `papaia-ctl stop --clean-up --addons`: an older release does not know the services
-and networks of a newer one and leaves them running. A scoped restore only warns. A point taken
+checkout with `papaia-ctl stop --clean-up --addons`: an older release does not know every service
+and add-on of a newer one and can leave networks of them. The message itself does not mention that
+stop. Unlike `rollback`, `stop` does not look for leftovers by Compose's project label, so check
+with `docker ps --all --filter label=com.docker.compose.project=<project>` that no service of a
+profile switched off since is still there. A scoped restore only warns. A point taken
 before `RELEASE` files existed is restored with a warning.
 
 **After the loss of the host.** When only the backup target and a backup key are left:
