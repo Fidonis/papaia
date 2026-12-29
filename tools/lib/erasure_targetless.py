@@ -226,11 +226,12 @@ class Volumes:
     problem: str | None = None
 
 
-def _labels(definition: object) -> dict:
-    labels = (definition or {}).get("labels") or {}
-    if isinstance(labels, list):
-        labels = dict(str(item).partition("=")[::2] for item in labels)
-    return labels
+def service_labels(definition: object) -> dict:
+    """The labels of a service, from either Compose spelling."""
+    found = (definition or {}).get("labels") or {}
+    if isinstance(found, list):
+        found = dict(str(item).partition("=")[::2] for item in found)
+    return found
 
 
 def journal_volumes(addon_path: Path, service: str | None, project: str) -> Volumes | None:
@@ -242,7 +243,7 @@ def journal_volumes(addon_path: Path, service: str | None, project: str) -> Volu
         declared = doc.get("volumes") or {}
         carriers = (doc["services"].values() if service is None
                     else [doc["services"].get(service)])
-        found = {str(labels[VOLUME_LABEL]) for labels in map(_labels, carriers)
+        found = {str(labels[VOLUME_LABEL]) for labels in map(service_labels, carriers)
                  if VOLUME_LABEL in labels}
         if not found:
             return None

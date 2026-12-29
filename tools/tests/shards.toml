@@ -115,6 +115,7 @@ files = [
 [shards.live-network]
 files = [
   "test_offered_network_docker.py",
+  "test_rollback_teardown_docker.py",
   "test_edge_guard_docker.py",
   "test_idp_console_docker.py",
   "test_pki_docker.py",
