@@ -465,6 +465,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **The knowledge map ranks by meaning with agentgateway too.** It asked for the embedding
+  model `nomic-embed-text`, which agentgateway refuses when it has no route of that name, and
+  then ranked by words only. While `KM_EMBEDDING_MODEL` is not set and that model is not served,
+  it now gets an embedding route inside the installation, and `papaia-embed` in any case where
+  that one is inside. No route to an outside provider is chosen, because the questions of
+  persons would go there (one you named `nomic-embed-text` is used as before): `doctor
+  model_gateway` names the map that ranks by words only and the setting that changes it. A
+  value of your own is not changed, and with LiteLLM nothing changes
+  (`docs/model-gateway.md`).
 - **An add-on that calls `litellm` is not warned about while agentgateway answers there.**
   Without LiteLLM, `addon install` and `addon check` named the profile `litellm` as inactive and
   `doctor` a neighbour that does not run, although agentgateway answers to that name. `doctor`

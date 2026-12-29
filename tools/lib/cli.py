@@ -862,6 +862,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     # Only for the switch-on: confirming an already enabled RAG system needs no reminder.
     if setup_args.enable_rag and not rag_was_enabled:
         reporting.print_rag_next_steps(config_dir, tree)
+    if setup_args.enable_knowledge_map:
+        from . import agentgateway  # local: as elsewhere in this module
+
+        if finding := agentgateway.map_finding(config_dir, repo_root):
+            print(f"To do: {finding}.")
     if setup_args.enable_smtp and not smtp_was_enabled:
         reporting.print_smtp_next_steps(tree)
     if effective_auth_provider == "external_oidc":

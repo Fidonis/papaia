@@ -30,6 +30,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 from collections.abc import Callable, Mapping
@@ -406,22 +407,105 @@ def models_of(models: list[dict], kind: str) -> list[str]:
 
 # The model the chat's file search embeds with (ai/librechat/.env, its RAG API).
 CHAT_EMBED_VAR = "RAG_EMBEDDINGS_MODEL"
+# The model the knowledge map ranks with (ai/knowledge-map/.env).
+MAP_EMBED_VAR = "KM_EMBEDDING_MODEL"
+MAP_DIR = "ai/knowledge-map"
+
+
+def _rendered_models(config_dir: Path) -> list[dict] | None:
+    try:
+        document = yaml.safe_load((Path(config_dir) / CONFIG_FILE).read_text(encoding="utf-8"))
+        models = document["llm"]["models"]
+        models_of(models, "embeddings")
+        return models
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, IndexError, TypeError):
+        return None
 
 
 def served_embeddings(config_dir: Path) -> list[str] | None:
     """The embedding routes of the rendered configuration, the only ones the key of the
     chat's file search holds. None while nothing is rendered or the file cannot be read."""
-    try:
-        document = yaml.safe_load((Path(config_dir) / CONFIG_FILE).read_text(encoding="utf-8"))
-        return models_of(document["llm"]["models"], "embeddings")
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, IndexError, TypeError):
-        return None
+    models = _rendered_models(config_dir)
+    return None if models is None else models_of(models, "embeddings")
 
 
 def embedding_choice(routes: list[str]) -> str:
     """What to name in CHAT_EMBED_VAR: `papaia-embed` where the gateway has it, else a route."""
     alias = model_gateway.EMBED_ALIAS
     return alias if alias in routes else routes[0]
+
+
+def _inside_embeddings(models: list[dict]) -> list[str]:
+    """The embedding routes that do not leave the installation (`_model`)."""
+    return models_of([m for m in models if "backendTunnel" not in m], "embeddings")
+
+
+def _map_setting(config_dir: Path) -> str:
+    """The operator's model of the knowledge map; Compose prefers the root `.env`."""
+    found = (common.parse_env_file(Path(config_dir) / rel / ".env").get(MAP_EMBED_VAR, "").strip()
+             for rel in (".", MAP_DIR))
+    return next(filter(None, found), "")
+
+
+def _map_default(repo_root: Path) -> str:
+    """The model the Compose file gives the map while nothing names one."""
+    try:
+        text = (Path(repo_root) / "src" / MAP_DIR / "docker-compose.yml").read_text("utf-8")
+    except OSError:
+        return ""
+    found = re.search(rf"\$\{{{MAP_EMBED_VAR}:-([^}}]+)\}}", text)
+    return found[1] if found else ""
+
+
+def map_embedding(config_dir: Path, repo_root: Path, models: list[dict]) -> str | None:
+    """The model the knowledge map embeds with while the operator names none: a route inside
+    the installation, `papaia-embed` first. None leaves the setting or the default of the
+    Compose file, which stays where the gateway serves it. The map sends questions of
+    persons and its key is not judged by class, so a route to a provider is the operator's
+    to name. It keeps its vectors in memory only: another model mixes nothing."""
+    if _map_setting(config_dir):
+        return None
+    inside = _inside_embeddings(models)
+    if not inside:
+        return None
+    choice = embedding_choice(inside)
+    if choice != model_gateway.EMBED_ALIAS and (
+            _map_default(repo_root) in models_of(models, "embeddings")):
+        return None
+    return choice
+
+
+def map_finding(config_dir: Path, repo_root: Path) -> str | None:
+    """Why the knowledge map ranks by words only while agentgateway serves, and what
+    changes it; None when it has a route or is off, or where its settings or the gateway's
+    configuration are not on this host."""
+    env = common.parse_env_file(Path(config_dir) / ".env")
+    if ("knowledge-map" not in common.cluster_profiles(env)
+            or gateway_address.active(env) != gateway_address.AGENTGATEWAY):
+        return None
+    models = _rendered_models(config_dir)
+    if models is None or not (Path(config_dir) / MAP_DIR / ".env").is_file():
+        return None
+    setting = _map_setting(config_dir)
+    used = setting or map_embedding(config_dir, repo_root, models) or _map_default(repo_root)
+    routes = models_of(models, "embeddings")
+    if used in routes:
+        return None
+    origin = f"{MAP_EMBED_VAR} names" if setting else f"{MAP_EMBED_VAR} is not set, so it asks for"
+    said = (f"the knowledge map ranks by words only: {origin} '{used}', which agentgateway "
+            "does not serve for embeddings; ")
+    inside = _inside_embeddings(models)
+    if routes:
+        route = embedding_choice(inside or routes)
+    else:
+        route = "<route>"
+        said += ("it has no embedding route at all: declare a model (type: embedding) in "
+                 f"overlay/{model_file.MODELS_FILE}, ")
+    said += f"set {MAP_EMBED_VAR}={route} in {MAP_DIR}/.env and run 'papaia-ctl start'"
+    if not inside:
+        said += (f" ({'this' if routes else 'if the'} model is outside the installation"
+                 f"{':' if routes else ','} the questions of persons then go to its provider)")
+    return said
 
 
 def context_sizes(config: Mapping, names: set[str]) -> dict[str, int]:
@@ -795,15 +879,19 @@ def _way_out(config_dir: Path, document: dict, models: list[dict]) -> None:
     document["networks"] = {net: {"name": net, "internal": True}}
 
 
-def _serve_consumers(config_dir: Path, services: dict, consumers: Mapping[str, str]) -> None:
-    """While agentgateway serves the consumers: its names on papaia-net, and for the core
-    services that call LiteLLM with its master key a key of their own."""
+def _serve_consumers(config_dir: Path, services: dict, consumers: Mapping[str, str],
+                     map_model: str | None) -> None:
+    """While agentgateway serves the consumers: its names on papaia-net, for the core
+    services that call LiteLLM with its master key a key of their own, and for the knowledge
+    map a model that key may use."""
     env = common.parse_env_file(config_dir / ".env")
     services["agentgateway"].setdefault("networks", {})["papaia-net"] = {
         "aliases": gateway_address.aliases(gateway_address.AGENTGATEWAY, env)}
     for service, names in CONSUMER_VARIABLES.items():
         services.setdefault(service, {}).setdefault("environment", {}).update(
             {variable: consumers[key] for variable, key in names.items()})
+    if map_model:
+        services["knowledge-map-mcp"]["environment"][MAP_EMBED_VAR] = _literal(map_model)
     reranker = common.parse_env_file(config_dir / "ai" / "jinaai" / ".env")
     if reranker.get("LITELLM_BASE_URL", "").strip().rstrip("/") == FORMER_RERANK_URL:
         url = env.get(gateway_address.KEY) or gateway_address.URL
@@ -815,7 +903,8 @@ def _serve_consumers(config_dir: Path, services: dict, consumers: Mapping[str, s
 
 def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict],
               memory: bool, replay: bool, manager_key: str, probe_key: str,
-              consumers: Mapping[str, str] | None = None) -> str:
+              consumers: Mapping[str, str] | None = None,
+              map_model: str | None = None) -> str:
     try:
         routes = (config_dir / model_routes.ROUTES_FILE).read_bytes()
     except OSError:
@@ -842,7 +931,7 @@ def _override(config_dir: Path, variables: Mapping[str, str], models: list[dict]
         # The manager reads the models and the usage on the gateway's management listener.
         services["papaia-manager"] = {
             "environment": {"AGENTGATEWAY_MANAGER_READ_KEY": manager_key}}
-        _serve_consumers(config_dir, services, consumers)
+        _serve_consumers(config_dir, services, consumers, map_model)
     return common.generated_override_text(document)
 
 
@@ -1030,7 +1119,8 @@ def _render(config_dir: Path, repo_root: Path) -> list[str]:
         _override(config_dir,
                   {**variables, "SESSION_KEY": session},
                   models, memory, "lifecycle" in profiles, manager, consumers["probe"],
-                  consumers if serving else None),
+                  consumers if serving else None,
+                  map_embedding(config_dir, repo_root, models)),
         mode=0o600,
     )
     (config_dir / FORMER_OVERRIDE).unlink(missing_ok=True)

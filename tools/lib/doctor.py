@@ -4761,6 +4761,8 @@ def _gateway_findings(ctx: Context) -> list[str]:
                 f"{agentgateway.embedding_choice(routes)} and run 'papaia-ctl start' (files "
                 "embedded with another model before have to be embedded again)"
             )
+    if finding := agentgateway.map_finding(ctx.files_dir, ctx.repo_root):
+        found.append(finding)
     if gateway_address.LITELLM in common.cluster_profiles(env):
         # An upgrade's switch is not checked before it is made (setup checks its own).
         try:

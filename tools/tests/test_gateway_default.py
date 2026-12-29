@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from install_helpers import REPO, Installation, run_cli
 from test_agentgateway import _config, _override, _profiles, _set, installation  # noqa: F401
 from test_agentgateway_access import KEY_SET
@@ -252,6 +253,110 @@ def test_the_consumers_get_keys_of_their_own_where_agentgateway_serves(tmp_path)
     assert {f"sha256:{model_gateway.key_id(value)}"
             for value in held - {chat["LITELLM_SPEECH_API_KEY"]}} <= listed
     assert f"sha256:{model_gateway.key_id(master)}" not in listed
+
+
+def test_the_knowledge_map_embeds_with_a_route_its_key_may_use(tmp_path, capsys):
+    inst = _new(tmp_path, *MODELS, "--enable-knowledge-map=true")
+    default = "nomic-embed-text"
+
+    def model(*flags: str) -> str:
+        """As the container gets it."""
+        service = _rendered(inst, *flags)["services"]["knowledge-map-mcp"]
+        return service["environment"][agentgateway.MAP_EMBED_VAR]
+
+    assert "To do: the knowledge map ranks by words only" in capsys.readouterr().out
+    assert model() == default, "without an embedding route the default stays"
+    _serve_models(inst)
+    assert model() == "team-embedding"
+    _set(inst.config / ".env", PAPAIA_DEFAULT_EMBED_MODEL="team-embedding")
+    assert model() == "papaia-embed"
+    assert "papaia-embed" in _named_keys(inst)["knowledge-map"]
+
+    for path in (inst.config / "ai" / "knowledge-map" / ".env", inst.config / ".env"):
+        _set(path, KM_EMBEDDING_MODEL="my-model")
+        assert model() == "my-model", "a value of the operator counts"
+        _set(path, KM_EMBEDDING_MODEL="")
+    assert model() == "papaia-embed"
+    assert model("--model-gateway=litellm") == default
+
+
+def _embedding_route(name: str, *, outside: bool = False) -> dict:
+    route: dict = {"name": name, "provider": {"custom": {"formats": [{"type": "embeddings"}]}}}
+    return {**route, "backendTunnel": {"proxy": {}}} if outside else route
+
+
+def test_the_knowledge_map_takes_no_provider_by_itself(tmp_path):
+    def chosen(*models: dict) -> str | None:
+        return agentgateway.map_embedding(tmp_path, REPO, list(models))
+
+    route = _embedding_route
+    alias, default = route("papaia-embed"), route("nomic-embed-text")
+    outside = route("papaia-embed", outside=True)
+    assert chosen() is None
+    assert chosen(outside) is None, "the default stays, and the map ranks by words"
+    assert chosen(outside, route("a-provider", outside=True)) is None
+    assert chosen(outside, route("b-local")) == "b-local"
+    assert chosen(outside, route("b-local"), default) is None, "a served default stays"
+    assert chosen(route("b-local"), default, alias) == "papaia-embed"
+    assert chosen(route("b-local"), route("nomic-embed-text", outside=True)) is None, (
+        "a route the operator gave the name of the default is the map's, as before")
+
+
+def test_the_knowledge_map_does_not_follow_the_default_model_to_a_provider(tmp_path):
+    inst = _new(tmp_path, *MODELS, "--enable-knowledge-map=true")
+    host, url = OUTSIDE["MISTRAL"]
+    _set(inst.config / ".env", PAPAIA_MODEL_TRUSTED_ENDPOINTS=host,
+         PAPAIA_DEFAULT_EMBED_MODEL="team-embedding")
+    _set(inst.config / "ai" / "litellm" / ".env", INFERENCE_HOST_MISTRAL="fake")
+    folder = inst.config / "overlay" / "ai" / "model-gateway"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "models.yaml").write_text(
+        f"models:\n  - name: team-embedding\n    url: {url}\n    key: INFERENCE_HOST_MISTRAL\n"
+        "    type: embedding\n    class: internal\n", encoding="utf-8")
+    run_cli(inst.repo, inst.config, "render")
+
+    assert "papaia-embed" in agentgateway.served_embeddings(inst.config)
+    service = _override(inst)["services"]["knowledge-map-mcp"]
+    assert agentgateway.MAP_EMBED_VAR not in service["environment"]
+    found = agentgateway.map_finding(inst.config, inst.repo)
+    assert "set KM_EMBEDDING_MODEL=papaia-embed" in found and "go to its provider" in found
+
+
+def test_doctor_names_a_knowledge_map_that_ranks_by_words(tmp_path):
+    settings = tmp_path / agentgateway.MAP_DIR / ".env"
+    rendered = tmp_path / agentgateway.CONFIG_FILE
+    for path in (settings, rendered):
+        path.parent.mkdir(parents=True)
+    _set(tmp_path / ".env", PAPAIA_MODEL_GATEWAY="agentgateway",
+         COMPOSE_PROFILES="agentgateway,knowledge-map")
+    ctx = SimpleNamespace(files_dir=tmp_path, repo_root=REPO)
+
+    def findings(*models: dict, setting: str = "") -> list[str]:
+        settings.write_text(f"KM_EMBEDDING_MODEL={setting}\n", encoding="utf-8")
+        rendered.write_text(yaml.safe_dump({"llm": {"models": list(models)}}), encoding="utf-8")
+        return doctor._gateway_findings(ctx)
+
+    route = _embedding_route
+    outside = route("papaia-embed", outside=True)
+    assert findings(route("b-local")) == findings(route("nomic-embed-text")) == []
+    assert findings(outside, setting="papaia-embed") == [], "the operator named the provider"
+
+    [found] = findings(outside)
+    assert "KM_EMBEDDING_MODEL is not set, so it asks for 'nomic-embed-text'" in found
+    assert "ranks by words only" in found and "set KM_EMBEDDING_MODEL=papaia-embed" in found
+    assert "the questions of persons then go to its provider" in found
+    [found] = findings(outside, route("b-local"), setting="gone")
+    assert "names 'gone'" in found and "set KM_EMBEDDING_MODEL=b-local" in found
+    assert "provider" not in found
+    [found] = findings()
+    assert "no embedding route at all" in found and "models.yaml" in found
+    assert "if the model is outside the installation, the questions" in found
+
+    settings.unlink()
+    assert doctor._gateway_findings(ctx) == [], "a node without the map"
+    settings.write_text("", encoding="utf-8")
+    _set(tmp_path / ".env", COMPOSE_PROFILES="agentgateway")
+    assert doctor._gateway_findings(ctx) == []
 
 
 def test_the_public_address_takes_model_calls_only_where_agentgateway_serves(tmp_path):

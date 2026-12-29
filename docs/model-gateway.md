@@ -1102,7 +1102,14 @@ for conversations and one for speech, one for the chat's file search, one for th
 and one for the knowledge map (`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/`), each with
 only the models it is for. They are not judged by class, as the master key is not, and are
 for callers inside the installation: [the public address](#the-public-address) refuses them. The
-services get them while agentgateway serves; on LiteLLM nothing changes for them.
+services get them while agentgateway serves; on LiteLLM nothing changes for them. The knowledge
+map also gets a model its key may use while `KM_EMBEDDING_MODEL` is not set: `papaia-embed`
+where that model is inside the installation, else its default `nomic-embed-text` if that is
+served, else another embedding route inside. A value of your own is never changed. The map sends
+questions of persons, so no route to an outside provider is chosen for it (one you named
+`nomic-embed-text` is used as before): the map then ranks by words only, and `papaia-ctl doctor
+model_gateway` says so and names the route to set as `KM_EMBEDDING_MODEL` in
+`ai/knowledge-map/.env`. With that value the questions go to the provider.
 
 agentgateway serves the models LiteLLM's configuration holds, the
 [files of your own](#models-and-keys-of-your-own) included. `render` names each model and
