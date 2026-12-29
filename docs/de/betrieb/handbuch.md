@@ -223,8 +223,10 @@ verhalten sich ab 0.3.0 anders.
 
 Von Schritt 2 bis Schritt 4 stehen die Module nicht zur Verfügung. Der Wiederherstellungspunkt des
 Upgrades (R0) entsteht ohne sie, und die neuen Versionen heben beim ersten Start ihre
-Datenbanken: Der Rückweg zu Studio 0.2.0, Flow 0.1.0 und Assist 0.1.0 mit ihren Daten ist deshalb
-die Sicherung aus Schritt 1, nicht `papaia-ctl rollback` allein.
+Datenbanken. `papaia-ctl rollback` löscht die Volumes jedes aktiven Add-ons, das R0 nicht enthält:
+Sind die neuen Versionen installiert, entfernt es ihre Daten. Der Rückweg zu Studio 0.2.0, Flow
+0.1.0 und Assist 0.1.0 mit ihren Daten ist deshalb die Sicherung aus Schritt 1; bewahren Sie sie
+auf, bis sich die neuen Versionen bewährt haben.
 
 **Paperless vor 3.2.0 beim Upgrade auf 1.16.0.** Ein aktives Paperless 3.1.0 oder älter
 (papaia-addons 1.6.0 und älter) hält dasselbe Upgrade in Stufe 0 an, bevor es etwas ändert: Es

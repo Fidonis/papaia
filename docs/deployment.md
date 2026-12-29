@@ -192,8 +192,10 @@ tools/papaia-ctl doctor
   `docs/operations/upgrades.md` before step 1: approvals, roles and connected chat clients behave
   differently from 0.3.0 on.
 - The restore point `upgrade` takes (R0) is made while the add-ons are inactive, and the new
-  versions migrate their databases at the first start. The way back to Studio 0.2.0, Flow 0.1.0
-  and the assistant 0.1.0 with their data is therefore the backup of step 1, not `rollback` alone.
+  versions migrate their databases at the first start. `rollback` deletes the volumes of every
+  active add-on R0 does not hold: once the new versions are installed, it removes their data. The
+  way back to Studio 0.2.0, Flow 0.1.0 and the assistant 0.1.0 with their data is therefore the
+  backup of step 1; keep it until the new versions have proved themselves.
 
 #### Paperless before 3.2.0 on the way to 1.16.0
 

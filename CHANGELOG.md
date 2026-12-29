@@ -809,6 +809,13 @@ makes is one of them. After its restore, papaia-audit refuses that source with
 command yet that continues it; its rows wait in its outbox until a later release brings one.
 Make a new backup after the upgrade.
 
+### Known issue: doctor of 1.15.0 asks for `recover-snapshot` after a rollback
+
+After a rollback or a restore with 1.15.0, `papaia-ctl doctor` warns under `state_epoch` that a
+returned snapshot is not finished. It can be ignored. Do not run `papaia-ctl recover-snapshot`
+unless a snapshot of the VM or of a volume really came back: with papaia Flow 0.1.0 it fails and
+Flow stays down, and it deletes the rollback key. See `rollback` in the README.
+
 ## [1.15.0] - 2026-12-24
 
 Release of suite 1.15.0: the RAG system (profile `rag`) runs on internal networks of its own

@@ -733,6 +733,16 @@ entries:
       earlier version. With Studio, start Flow once more afterwards. The way back to the earlier
       versions with their data is the backup made before they were removed. See
       docs/deployment.md, "Studio, Flow and the assistant on the way to 1.16.0".
+  - id: core.rollback-state-epoch-warning
+    kind: info
+    title: After a rollback to 1.15.0, do not run recover-snapshot for the warning state_epoch
+    applies_to: {profiles: [lifecycle]}
+    explanation: >
+      After a rollback or a restore with 1.15.0, `papaia-ctl doctor` reports that a returned
+      snapshot is not finished and names `papaia-ctl recover-snapshot`. The warning can be
+      ignored: 1.15.0 does not count the start gate's own replay after the restore. Run
+      `recover-snapshot` only when a snapshot of the VM or of a volume really came back. With
+      papaia Flow 0.1.0 it fails and Flow stays down, and it deletes the rollback key.
   - id: core.knowledge-map-ranking
     kind: info
     title: The knowledge map ranks by words without an embedding endpoint and takes KM_RANKING

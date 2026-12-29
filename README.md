@@ -1354,6 +1354,13 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
   `--accept-data-loss` (or typing `ja` at a terminal); `-y` does not replace it. While an
   upgrade is not finished the write lock kept every write out, so no such confirmation is
   asked.
+- **Back to 1.15.0: ignore the warning `state_epoch`.** After a rollback or a `restore` with 1.15.0,
+  `doctor` reports "a returned snapshot is not finished; run 'papaia-ctl recover-snapshot'". The
+  start gate has replayed the erasure journal once after the restore, and 1.15.0 does not count
+  that as part of it. Do not run `recover-snapshot` unless a snapshot of the VM or of a volume
+  really came back: with papaia Flow 0.1.0 it fails and Flow stays down, and it deletes the
+  rollback key of an upgrade. The warning can stay after the next upgrade, until the next
+  `restore`; it can be ignored there as well.
 - **From 1.14.0 to 1.13.0.** A rollback needs steps by hand. With the profile `lifecycle` on, it
   deactivates every account whose password ever changed or that ever lost a role, often all
   administrators: switch the profile off before the upgrade, never between the upgrade and the

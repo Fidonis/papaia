@@ -578,6 +578,13 @@ Sicherungsziel.
 - **Ohne Rückwegschlüssel** (`upgrade --no-rollback-key`) prüft Stufe 0 des Upgrades den
   Sicherungsschlüssel (`--identity`) und bricht ohne passenden Schlüssel ab: „Without a
   matching backup key there is no way back; the upgrade was not started.“
+- **Zurück auf 1.15.0: Warnung `state_epoch` übergehen.** Nach einem Rückweg oder einem `restore`
+  mit 1.15.0 meldet `papaia-ctl doctor` „a returned snapshot is not finished; run 'papaia-ctl
+  recover-snapshot'“. Die Startsperre hat das Löschjournal nach der Wiederherstellung einmal
+  nachgespielt, und 1.15.0 zählt das nicht dazu. Führen Sie `recover-snapshot` nur aus, wenn
+  wirklich ein Schnappschuss der VM oder eines Volumes zurückkam: Mit papaia Flow 0.1.0 scheitert
+  es, und Flow bleibt aus; außerdem löscht es den Rückwegschlüssel eines Upgrades. Die Warnung kann
+  nach dem nächsten Upgrade bis zum nächsten `restore` bleiben und lässt sich auch dort übergehen.
 
 ### Rückweg von 1.14.0 auf 1.13.0
 
