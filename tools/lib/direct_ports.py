@@ -143,6 +143,11 @@ _ComposeLoader.add_multi_constructor("!reset", _compose_tag)
 _ComposeLoader.add_multi_constructor("!override", _compose_tag)
 
 
+def compose_document(path: Path) -> object:
+    """A Compose file, its merge tags read as plain values; {} for an empty one."""
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeLoader) or {}
+
+
 def _compose_services(addon_path: Path) -> dict[str, dict]:
     return _compose_file_services(addon_path / "docker-compose.yml")
 
@@ -151,7 +156,7 @@ def _compose_file_services(path: Path) -> dict[str, dict]:
     if not path.is_file():
         return {}
     try:
-        doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeLoader) or {}
+        doc = compose_document(path)
     except yaml.YAMLError as exc:
         raise DirectPortsError(f"{path} is not valid YAML: {exc}") from exc
     services = doc.get("services") if isinstance(doc, dict) else None

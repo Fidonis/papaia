@@ -246,6 +246,8 @@ def test_deleting_the_localai_volumes_deletes_the_native_models_too(bash, tmp_pa
     done, calls = _run(bash, tmp_path, "cmd_stop --clean-up --volumes --profiles=localai")
     assert done.returncode == 0, done.stdout + done.stderr
     assert calls[0] == "py_cli localai-native-stop --purge-models"
+    # What there is to delete is looked up before and after (test_purge_volumes.py).
+    calls = [c for c in calls if " volume ls " not in c and " purge-volumes " not in c]
     assert calls[1].startswith("docker COMPOSE_PROFILES=localai compose")
     assert calls[1].endswith(" down --volumes")
 

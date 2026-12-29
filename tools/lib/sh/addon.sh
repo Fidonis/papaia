@@ -1839,6 +1839,32 @@ _addon_has_chat_content() {
     return 1
 }
 
+# Take the add-on $1 at $2 down and delete its volumes, also those `down -v` leaves
+# (_purge_plan and _purge_volumes in lifecycle.sh). While one has to stay, `down` runs
+# without -v, which could delete it; the anonymous volumes go with the containers. Returns 3
+# when nothing was done or a volume is left. In a distributed installation the volumes stay
+# on the node, as _addon_compose says.
+_addon_down_purge() {
+    local addon_name="$1" addon_path="$2" mode plan
+    mode="$(_topology_mode)" || return 3
+    if [ "$mode" = "distributed" ]; then
+        _addon_compose down "$addon_name" "$addon_path" -v < /dev/null
+        return
+    fi
+    if ! plan="$(_purge_plan --name="$addon_name")"; then
+        error "Cannot tell which volumes belong to addon $addon_name (see above). None was removed."
+        return 3
+    fi
+    if _purge_spares "$plan"; then
+        _addon_compose rm "$addon_name" "$addon_path" --stop --force --volumes < /dev/null \
+            || warn "The anonymous volumes of addon $addon_name were not removed."
+        _addon_compose down "$addon_name" "$addon_path" < /dev/null || return
+    else
+        _addon_compose down "$addon_name" "$addon_path" -v < /dev/null || return
+    fi
+    _purge_volumes --name="$addon_name"
+}
+
 cmd_addon_uninstall() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" purge_data=0 force=0 delete_roles=0
     while [ $# -gt 0 ]; do
@@ -1896,7 +1922,16 @@ cmd_addon_uninstall() {
     addon_project="$(_addon_project "$addon_name")" || addon_project=""
     info "Removing containers and networks of addon $addon_name..."
     if [ "$purge_data" -eq 1 ]; then
-        _addon_compose down "$addon_name" "$addon_path" -v
+        # Before the entry goes: a second run then still knows what belongs to the add-on.
+        local purged=0
+        _addon_down_purge "$addon_name" "$addon_path" || purged=$?
+        if [ "$purged" -ne 0 ]; then
+            rm -f "$roles_plan"
+            error "Addon $addon_name is not uninstalled: not all of its data is deleted. Run the same"
+            error "command again after that; --force goes on when its clean-up action fails without"
+            error "the data. 'addon uninstall $addon_name' without --purge-data leaves the volumes."
+            exit "$purged"
+        fi
     else
         _addon_compose down "$addon_name" "$addon_path"
     fi

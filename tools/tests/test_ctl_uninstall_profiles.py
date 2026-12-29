@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,10 @@ py_cli() {
     echo "py_cli $*" >> "@LOG@"
     case "$1" in
         override-external-nets) echo "papaia-addon-net" ;;
+        purge-volumes)
+            PYTHONPATH="@TOOLS@" "@PYTHON@" -m lib.cli --repo-root "$REPO_ROOT" \\
+                --config-dir "$CONFIG_DIR" "$@"
+            return ;;
     esac
     return 0
 }
@@ -111,14 +116,12 @@ def _setup(
     src = tmp_path / "src"
     src.mkdir()
     (src / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
-    (src / ".env").write_text(
-        f"# core\nCOMPOSE_PROJECT_NAME=papaia-old\n{project_line}\n"
-        "COMPOSE_PROFILES=keycloak,nginx\n",
-        encoding="utf-8",
-    )
+    env = (f"# core\nCOMPOSE_PROJECT_NAME=papaia-old\n{project_line}\n"
+           "COMPOSE_PROFILES=keycloak,nginx\n")
+    (src / ".env").write_text(env, encoding="utf-8")
     config = tmp_path / "config"
     (config / "overrides").mkdir(parents=True)
-    (config / ".env").write_text(f"COMPOSE_PROJECT_NAME={PROJECT}\n", encoding="utf-8")
+    (config / ".env").write_text(env, encoding="utf-8")
     override = config / "overrides" / "docker-compose.paperless.override.yml"
     override.write_text("services: {}\n", encoding="utf-8")
     home = tmp_path / "home"
@@ -133,6 +136,8 @@ def _run(tmp_path: Path, script: str, *, fail_rm: str = ""):
         _HARNESS.replace("@ROOT@", tmp_path.as_posix())
         .replace("@LOG@", log.as_posix())
         .replace("@SH@", SH.as_posix())
+        .replace("@TOOLS@", TOOLS.as_posix())
+        .replace("@PYTHON@", Path(sys.executable).as_posix())
         .replace("@PROFILES@", " ".join(DECLARED_PROFILES))
     )
     env = {
@@ -205,15 +210,15 @@ def test_clean_up_removes_every_volume_and_network_of_the_project_after_down(tmp
     assert not config.exists()
 
 
-def test_the_listings_ask_for_the_project_label(tmp_path):
+def test_the_network_listing_asks_for_the_project_label(tmp_path):
     config, _ = _setup(tmp_path)
 
     result, calls = _run(tmp_path, f"cmd_uninstall --config-dir='{config}' --clean-up -y")
 
     assert result.returncode == 0, result.stderr
     label = f"label=com.docker.compose.project={PROJECT}"
-    listings = [c for c in calls if " volume ls" in c or " network ls" in c]
-    assert len(listings) == 2
+    listings = [c for c in calls if " network ls" in c]
+    assert len(listings) == 1
     assert all(label in c for c in listings)
 
 
@@ -235,7 +240,7 @@ def test_the_project_is_the_env_files_compose_project_name(tmp_path, line, proje
     result, calls = _run(tmp_path, f"cmd_uninstall --config-dir='{config}' --clean-up -y")
 
     assert result.returncode == 0, result.stderr
-    listings = [c for c in calls if " volume ls" in c or " network ls" in c]
+    listings = [c for c in calls if " network ls" in c]
     assert listings
     assert all(f"label=com.docker.compose.project={project} " in c for c in listings)
     assert not any(" compose " in c and c.endswith(" config") for c in calls)
@@ -256,6 +261,8 @@ def test_resources_of_other_projects_and_unlabelled_ones_are_untouched(tmp_path)
         "papaia-addon-net",
     ):
         assert name not in removed
+    # It could be a volume of the core from before a restore, so it is named.
+    assert f"Volume {PROJECT}_handmade was left alone" in result.stderr
     assert not any("prune" in c for c in calls)
 
 
@@ -286,7 +293,7 @@ def test_a_project_name_compose_would_not_accept_is_refused(tmp_path, name):
 
     assert result.returncode == 1
     assert _removals(calls) == []
-    assert not any(" volume ls" in c or " network ls" in c for c in calls)
+    assert not any(" network ls" in c or " down" in c for c in calls)
     assert config.exists()
 
 

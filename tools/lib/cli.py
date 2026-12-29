@@ -104,6 +104,7 @@ from . import (
     prerelease_anchor,
     privacy_pack,
     proxies,
+    purge_volumes,
     rag_models,
     realm_sync,
     recover_snapshot,
@@ -3945,6 +3946,34 @@ def cmd_erasure_volumes(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_purge_volumes(args: argparse.Namespace) -> int:
+    """What becomes of the volumes on standard input (`project label<TAB>name` per line) when
+    the data of --name, or of the core, is deleted (lib/purge_volumes.py): one
+    `DROP|KEEP|LEFT|NOTE|SKIP<TAB>name<TAB>reason` per line. Exit 3 when nobody can tell."""
+    profiles = None if args.profiles is None else {p for p in args.profiles.split(",") if p}
+    try:
+        found = purge_volumes.plan(Path(args.config_dir), Path(args.repo_root), sys.stdin.read(),
+                                   addon=args.name, profiles=profiles)
+    except purge_volumes.PurgeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    for row in found:
+        print("\t".join(row))
+    return 0
+
+
+def cmd_volume_labels(args: argparse.Namespace) -> int:
+    """The labels a restore creates the volume --volume with, one `key=value` per line;
+    nothing when its project and key are not known (lib/purge_volumes.py)."""
+    try:
+        found = purge_volumes.labels(Path(args.config_dir), Path(args.repo_root), args.volume)
+    except purge_volumes.PurgeError:
+        return 0
+    for key, value in found.items():
+        print(f"{key}={value}")
+    return 0
+
+
 def cmd_erasure_journal_kept(args: argparse.Namespace) -> int:
     """`yes`, or `no` when this installation never had an erasure journal folder."""
     print("yes" if erasure_targetless.ever_kept(Path(args.config_dir)) else "no")
@@ -6197,6 +6226,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_erasure_volumes.add_argument("--path", default=None)
     p_erasure_volumes.add_argument("--unnamed", action="store_true")
     p_erasure_volumes.set_defaults(func=cmd_erasure_volumes)
+
+    p_purge_volumes = sub.add_parser("purge-volumes")
+    p_purge_volumes.add_argument("--name", default=None)
+    p_purge_volumes.add_argument("--profiles", default=None)
+    p_purge_volumes.set_defaults(func=cmd_purge_volumes)
+
+    p_volume_labels = sub.add_parser("volume-labels")
+    p_volume_labels.add_argument("--volume", required=True)
+    p_volume_labels.set_defaults(func=cmd_volume_labels)
 
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)

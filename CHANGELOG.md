@@ -474,6 +474,20 @@ based on merged pull requests; this file mirrors the published releases.
   model_gateway` names the map that ranks by words only and the setting that changes it. A
   value of your own is not changed, and with LiteLLM nothing changes
   (`docs/model-gateway.md`).
+- **Deleting data after a restore deletes it, and says so when it does not.** A restore created its
+  volumes without the labels of Compose, and Compose from 5.7 on leaves such a volume out of
+  `down -v`: `addon uninstall --purge-data` reported success while the databases of the add-on
+  stayed. The same held for `uninstall --clean-up` and `stop --clean-up --volumes
+  --profiles=LIST`, and with any Compose for a volume that was still in use. The three commands
+  now delete the volumes the Compose files declare by their real names, and check. One that stays
+  is named with its reason, and the command does not end with success (exit 3, `uninstall` 1); an
+  add-on then stays installed, so the command can run again. A volume that is external, that
+  another installed module uses or that belongs to another Compose project is never deleted, also
+  not by an older Compose, which would. A restore on one host now creates volumes with the
+  labels.
+  **Look for leftovers if you deleted data after a restore:** `docker volume ls --filter
+  name=<project>_` lists the volumes of a project (it finds the text anywhere in the name), and
+  the README says how to tell which are left over ("Deleting the data of an add-on").
 - **An add-on that calls `litellm` is not warned about while agentgateway answers there.**
   Without LiteLLM, `addon install` and `addon check` named the profile `litellm` as inactive and
   `doctor` a neighbour that does not run, although agentgateway answers to that name. `doctor`

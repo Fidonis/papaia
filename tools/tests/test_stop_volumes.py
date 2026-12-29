@@ -63,7 +63,8 @@ def _stop(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess[str],
         check=False,
     )
     calls = log.read_text(encoding="utf-8").splitlines()
-    return done, [c for c in calls if " config --services" not in c]
+    # What there is to delete is looked up before and after (test_purge_volumes.py).
+    return done, [c for c in calls if " config --services" not in c and " volume ls " not in c]
 
 
 def test_the_deletable_profiles_are_the_profiles_of_the_optional_modules() -> None:
