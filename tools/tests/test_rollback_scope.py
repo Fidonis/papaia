@@ -58,6 +58,22 @@ def test_every_active_add_on_with_whether_the_restore_point_holds_it(tmp_path):
         removed=(("gone", "gone"),))
 
 
+def test_the_add_ons_a_restore_point_does_not_hold(tmp_path):
+    config = _config(tmp_path, "COMPOSE_PROJECT_NAME=kunde\n", [
+        {"name": "flow", "path": "../flow", "project": "flow", "active": True},
+        {"name": "papaia-data", "path": "../data", "project": "papaia-data", "active": True},
+        {"name": "gone", "path": "../gone", "project": "gone", "active": False},
+        # Removed since the point, which brings it back.
+        {"name": "back", "path": "../back", "project": "back", "active": False},
+        # The projects of the core and of an add-on the point holds are used again.
+        {"name": "same", "path": "../same", "project": "kunde", "active": True},
+        {"name": "twin", "path": "../twin", "project": "flow", "active": True},
+    ])
+    manifest = {"core_project": "kunde", "addons": ["flow", "back"]}
+    assert rs.unheld(config, tmp_path / "papaia", manifest) == [
+        ("papaia-data", "papaia-data"), ("gone", "gone")]
+
+
 @pytest.mark.parametrize("text", ["addons: [", "addons: 1\n", "addons: [{active: true}]\n"])
 def test_a_deployment_that_cannot_be_read_is_never_no_add_ons(tmp_path, text):
     config = _config(tmp_path, "COMPOSE_PROJECT_NAME=kunde\n")

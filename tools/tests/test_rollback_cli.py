@@ -32,6 +32,7 @@ from lib import upgrade_stages as us
 
 TOOLS = Path(__file__).resolve().parents[1]
 UPGRADE_SH = TOOLS / "lib" / "sh" / "upgrade.sh"
+ADDON_SH = TOOLS / "lib" / "sh" / "addon.sh"
 BASH = shutil.which("bash")
 GIT = shutil.which("git")
 TAR = shutil.which("tar")
@@ -51,6 +52,8 @@ PYTHON_BIN="@PYTHON@"
 ADDON_IMAGE_FLAGS=()
 LAST_BACKUP_ID=""
 RESTORE_TRIGGER="restore"
+# First, for the functions `rollback` shares with `restore`; the stand-ins below replace the rest.
+source "@ADDON@"
 info() { echo "INFO: $*"; }
 warn() { echo "WARN: $*" >&2; }
 error() { echo "ERROR: $*" >&2; }
@@ -279,6 +282,7 @@ def _run(
         .replace("@TOOLS@", str(TOOLS))
         .replace("@LOG@", str(clone["log"]))
         .replace("@BACKUP@", str(clone["backup"]))
+        .replace("@ADDON@", str(ADDON_SH))
         .replace("@UPGRADE@", str(UPGRADE_SH))
         .replace("@DOCKER@", str(clone["docker"]))
     )

@@ -3574,6 +3574,22 @@ def _check_release(entry: dict, release: dict | None, args: argparse.Namespace) 
     return []
 
 
+def cmd_restore_unheld(args: argparse.Namespace) -> int:
+    """`name<TAB>Compose project` of each add-on registered here that the restore point does
+    not hold (lib/rollback_scope.py)."""
+    config_dir = Path(args.config_dir)
+    try:
+        backup_dir = _resolve_backup_dir(config_dir, args.backup_dir)
+        entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
+        manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
+        found = rollback_scope.unheld(config_dir, Path(args.repo_root), manifest)
+    except (backup.BackupError, rollback_scope.ScopeError, ValueError, OSError) as exc:
+        return _fail(exc)
+    for name, project in found:
+        print(f"{name}\t{project}")
+    return 0
+
+
 def cmd_restore_resolve(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     try:
@@ -6402,6 +6418,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_restore_resolve.add_argument("--host-loss", action="store_true")
     p_restore_resolve.add_argument("--check-release", action="store_true")
     p_restore_resolve.set_defaults(func=cmd_restore_resolve)
+
+    p_restore_unheld = sub.add_parser("restore-unheld")
+    p_restore_unheld.add_argument("--backup-dir", default=None)
+    p_restore_unheld.add_argument("--restore-point", required=True)
+    p_restore_unheld.set_defaults(func=cmd_restore_unheld)
 
     p_erasure_probe = sub.add_parser("erasure-probe")
     p_erasure_probe.add_argument("--backup-dir", default=None)
