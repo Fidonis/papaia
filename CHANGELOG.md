@@ -106,10 +106,10 @@ suite again; papaia-data stays outside it.
   from schema version 6 to 7, and 1.4.0 refuses it afterwards. The restore point of
   `papaia-ctl upgrade` holds the volume `qdrant-ingest-state` and `rollback` puts it back; with
   `--no-backup`, back that volume up before the upgrade. No document is embedded again.
-- **Flow and the assistant: remove them before the upgrade, install them after it.** The suite
-  lists Flow 0.3.0 and the assistant 0.2.0, and the upgrade from 1.15.0 stops at stage 0 while
-  their 0.1.0 is active. Their settings and volumes stay (`docs/deployment.md`, "Flow and the
-  assistant on the way to 1.16.0").
+- **Studio, Flow and the assistant: remove them before the upgrade, install them after it.** The
+  suite lists Studio 0.3.0, Flow 0.3.0 and the assistant 0.2.0, and the upgrade from 1.15.0 stops
+  at stage 0 while Studio 0.2.0 or the 0.1.0 of the other two is active. Their settings and
+  volumes stay (`docs/deployment.md`, "Studio, Flow and the assistant on the way to 1.16.0").
 - **Paperless 3.1.0 or older moves to 3.2.0 before the upgrade.** The bill of materials holds
   its `postgres:18.7` image with a newer digest, so stage 0 stops while such a version is active
   (`docs/deployment.md`, "Paperless before 3.2.0 on the way to 1.16.0").

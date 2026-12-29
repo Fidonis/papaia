@@ -75,10 +75,11 @@ only once stage 0 has passed (README, `upgrade`, "Add-ons outside the target's d
 option works for upgrades that start from 1.13.0 or newer, because stage 0 runs the code of
 the installed release; a host on 1.12.x or older that runs one of these modules stays on
 1.11.x or 1.12.x until it releases on the kit of the suite.
-Flow and the assistant join the suite again with 1.16.0, as Flow 0.3.0 and assistant 0.2.0. Its
-bill of materials lists their repositories, so `--accept-unlisted-images` does not carry the
-0.1.0 of either across the upgrade; they are removed before it and installed anew after it
-([deployment.md](deployment.md#flow-and-the-assistant-on-the-way-to-1160)).
+Studio, Flow and the assistant join the suite again with 1.16.0, as Studio 0.3.0, Flow 0.3.0 and
+assistant 0.2.0. Its bill of materials lists their repositories, so `--accept-unlisted-images`
+does not carry Studio 0.2.0 or the 0.1.0 of the other two across the upgrade; they are removed
+before it and installed anew after it
+([deployment.md](deployment.md#studio-flow-and-the-assistant-on-the-way-to-1160)).
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),

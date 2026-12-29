@@ -131,10 +131,10 @@ def test_the_row_and_the_kit_file_of_suite_1_16_0_name_the_modules():
 
 def test_studio_flow_and_the_assistant_join_again_and_data_stays_out():
     """The row of core 1.16.0 names Studio, Flow and the assistant, the row before does not. So
-    `upgrade` refuses an active papaia-flow 0.1.0 or papaia-assist 0.1.0: it is removed before the
-    upgrade and installed anew after it (docs/deployment.md, "Flow and the assistant on the way to
-    1.16.0"). Data is named by neither row; `addon check` judges an installed one by the add-on
-    contract alone and notes that the matrix lists no version."""
+    `upgrade` refuses an active papaia-studio 0.2.0, papaia-flow 0.1.0 or papaia-assist 0.1.0: it
+    is removed before the upgrade and installed anew after it (docs/deployment.md, "Studio, Flow
+    and the assistant on the way to 1.16.0"). Data is named by neither row; `addon check` judges an
+    installed one by the add-on contract alone and notes that the matrix lists no version."""
     matrix = suite.load_matrix(REPO)
     row, before = suite.matrix_rows(matrix, RELEASE)
     (last,) = [r for r in matrix["suites"] if r["suite"] == LAST_LISTED]
@@ -145,8 +145,9 @@ def test_studio_flow_and_the_assistant_join_again_and_data_stays_out():
     assert LEFT_OUT.isdisjoint(row["versions"])
     assert LEFT_OUT.isdisjoint(before["versions"])
     assert JOINING | LEFT_OUT <= set(last["versions"])
-    for name in ("papaia-flow", "papaia-assist"):
-        assert not semver.satisfies("0.1.0", row["versions"][name])
+    for name, earlier in (("papaia-studio", "0.2.0"), ("papaia-flow", "0.1.0"),
+                          ("papaia-assist", "0.1.0")):
+        assert not semver.satisfies(earlier, row["versions"][name])
 
 
 def _release_core(tmp_path: Path, keypair: tuple[Path, str], manager: str) -> Path:

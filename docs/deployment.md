@@ -128,11 +128,12 @@ versions and are upgraded afterwards with `addon upgrade`. Do not pass `--no-bac
 run: without a restore point the second phase stops before any migration and names the way
 back.
 
-#### Flow and the assistant on the way to 1.16.0
+#### Studio, Flow and the assistant on the way to 1.16.0
 
-Suite 1.16.0 lists papaia Flow 0.3.0 and the assistant 0.2.0; suites 1.12.0 to 1.15.0 list
-neither. While Flow 0.1.0 or the assistant 0.1.0 is active, `upgrade --version=1.16.0` stops at
-stage 0, before any change:
+Suite 1.16.0 lists papaia Studio 0.3.0, Flow 0.3.0 and the assistant 0.2.0; suites 1.12.0 to
+1.15.0 list none of them. While Studio 0.2.0, Flow 0.1.0 or the assistant 0.1.0 is active,
+`upgrade --version=1.16.0` stops at stage 0, before any change. It names each of them, here Flow
+and the assistant:
 
 ```
 ERROR: The target core does not accept these add-ons (nothing has been changed): papaia-flow:
@@ -145,16 +146,18 @@ stop them.
 The options do not help here: `--addon-path` and `--force`, which the message names, do not get
 past the later checks of stage 0, `--accept-unlisted-images` never accepts an image of a
 repository the target lists, and the new versions need core 1.16.0, so `addon upgrade` cannot
-install them on 1.15.0 first. Take the two out of the installation, upgrade the core, and
+install them on 1.15.0 first. Take them out of the installation, upgrade the core, and
 install the new versions. Their settings
 (`$PAPAIA_CONFIG_DIR/addons/<name>/.env`) and their volumes stay in place throughout; do not use
 `addon uninstall --purge-data`, which deletes both.
 
 ```bash
-# On 1.15.0. Flow and the assistant are not available from here until the last step.
-tools/papaia-ctl backup                                              # 1. holds both, still active
+# On 1.15.0. The removed add-ons are not available from here until the last step.
+tools/papaia-ctl backup                                              # 1. holds them, still active
 tools/papaia-ctl addon stop papaia-assist --clean-up                 # 2. the assistant first: it uses Flow
 tools/papaia-ctl addon remove papaia-assist
+tools/papaia-ctl addon stop papaia-studio --clean-up
+tools/papaia-ctl addon remove papaia-studio
 tools/papaia-ctl addon stop papaia-flow --clean-up
 tools/papaia-ctl addon remove papaia-flow
 tools/papaia-ctl upgrade --version=1.16.0 --dry-run                  # 3. every stage, nothing changed
@@ -162,15 +165,18 @@ tools/papaia-ctl upgrade --version=1.16.0
 # On 1.16.0.
 tools/papaia-ctl addon install papaia-flow --path=<flow-0.3.0>/deploy/papaia-addon       # 4.
 tools/papaia-ctl addon start papaia-flow
+tools/papaia-ctl addon install papaia-studio --path=<studio-0.3.0>/deploy/papaia-addon
+tools/papaia-ctl addon start papaia-studio
+tools/papaia-ctl addon start papaia-flow                             # again: joins Studio's network
 tools/papaia-ctl addon install papaia-assist --path=<assist-0.2.0>/deploy/papaia-addon
 tools/papaia-ctl addon start papaia-assist
 tools/papaia-ctl realm sync
 tools/papaia-ctl doctor
 ```
 
-- Remove only what is installed. `addon stop --clean-up` removes the containers and networks of
-  the add-on, never its volumes.
-- Neither add-on needs `--accept-unlisted-images` on 1.16.0. papaia Data stays outside the suite.
+- Remove and install only what you had. Without Studio, the second start of Flow is not needed.
+  `addon stop --clean-up` removes the containers and networks of the add-on, never its volumes.
+- None of the three needs `--accept-unlisted-images` on 1.16.0. papaia Data stays outside the suite.
   Its images pass while the acceptance given at its installation covers them; where stage 0
   names Data, pass `--accept-unlisted-images=papaia-data` to both `upgrade` calls. While Data
   0.1.0 is active, the workplace shows no start page widgets of any module: its catalog reader
@@ -181,9 +187,13 @@ tools/papaia-ctl doctor
   `PAPAIA_ASSIST_NOTIFY_DEPUTY`, the user ids of the two persons who answer for its account;
   delete `PAPAIA_ASSIST_NOTIFY_CLIENT_SECRET`, which it no longer reads: with `CHANGE_ME` in
   it, the realm sync still leaves the assistant out.
-- The restore point `upgrade` takes (R0) is made while the two are inactive, and Flow 0.3.0 and
-  the assistant 0.2.0 migrate their databases at the first start. The way back to Flow 0.1.0 and
-  the assistant 0.1.0 with their data is therefore the backup of step 1, not `rollback` alone.
+- Studio: never empty or change a `PAPAIA_STUDIO_*_KEY` that is in use; Studio cannot read its
+  stored data without it. Read "Before the upgrade to 0.3" in Studio's
+  `docs/operations/upgrades.md` before step 1: approvals, roles and connected chat clients behave
+  differently from 0.3.0 on.
+- The restore point `upgrade` takes (R0) is made while the add-ons are inactive, and the new
+  versions migrate their databases at the first start. The way back to Studio 0.2.0, Flow 0.1.0
+  and the assistant 0.1.0 with their data is therefore the backup of step 1, not `rollback` alone.
 
 #### Paperless before 3.2.0 on the way to 1.16.0
 
