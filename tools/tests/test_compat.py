@@ -264,6 +264,22 @@ def test_attach_inactive_profile_warns_but_stays_ok():
     assert any("nginx-proxy-manager" in warning for warning in result.warnings)
 
 
+@pytest.mark.parametrize("attach", ["litellm", "model-gateway"])
+@pytest.mark.parametrize(("profiles", "warned"), [
+    (["agentgateway"], False), (["agentgateway", "litellm"], False), (["litellm"], False),
+    (["librechat"], True),
+])
+def test_attach_to_the_gateway_warns_only_while_none_is_on(attach, profiles, warned):
+    # Without LiteLLM, agentgateway answers to its name (lib/gateway_address.py).
+    services = {"litellm": ["litellm"], "agentgateway": ["agentgateway"]}
+    manifest = {"requires": {"addon_api": 32}, "networks": {"attach": [attach]}}
+    result = compat.evaluate_addon(
+        "a", manifest, _core(addon_api=(1, 32), services=services), active_profiles=profiles
+    )
+    assert result.status == compat.STATUS_OK
+    assert any("'litellm' belongs to inactive" in w for w in result.warnings) is warned
+
+
 def test_attach_to_the_chat_while_it_is_off_stays_ok_without_a_warning():
     # The chat is optional (addon_api 21): an add-on docks onto it softly.
     manifest = {"papaia_compat": ">=0.8.0", "networks": {"attach": ["librechat"]}}

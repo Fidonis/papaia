@@ -465,6 +465,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **An add-on that calls `litellm` is not warned about while agentgateway answers there.**
+  Without LiteLLM, `addon install` and `addon check` named the profile `litellm` as inactive and
+  `doctor` a neighbour that does not run, although agentgateway answers to that name. `doctor`
+  now checks agentgateway in its place. With no gateway on, the warning stays.
+- **The refusal of the Qdrant add-ons next to the profile `rag` names the way.** It says to run
+  `papaia-ctl setup --no-rag` and `papaia-ctl start` first, and that the volumes of the built-in
+  search and their data stay.
 - **A core module that was switched off is not started again.** After `setup --no-rag` the next
   `start` removed the containers of the search server and the ingester, revoked their model keys
   and then started both again. With `PAPAIA_SUBNET_POOL` their networks came back outside the

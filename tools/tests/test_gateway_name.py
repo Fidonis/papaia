@@ -5,6 +5,7 @@ and the address the services and add-ons get."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -15,6 +16,7 @@ from lib import (
     addon_upgrade,
     common,
     compat,
+    doctor,
     gateway_address,
     gen_override,
     memory_profile,
@@ -134,6 +136,28 @@ def test_doctor_looks_for_the_gateway_under_the_name_of_its_service(tmp_path):
         {"addons": [{"name": "reader", "path": str(path), "active": True}]}), encoding="utf-8")
     (found,) = module_health.active_addons(config, tmp_path)
     assert found.attach == ("keycloak", "litellm")
+
+
+@pytest.mark.parametrize(("setting", "profiles", "running", "status", "text"), [
+    ("agentgateway", "agentgateway", "agentgateway", "pass",
+     "agentgateway (as litellm) reachable on net"),
+    ("agentgateway", "agentgateway", "", "warn",
+     "neighbour agentgateway (as litellm) does not run on this host"),
+    ("agentgateway", "agentgateway,litellm", "agentgateway", "warn",
+     "neighbour litellm does not run on this host"),
+    ("", "agentgateway", "agentgateway", "warn", "neighbour litellm does not run on this host"),
+])
+def test_doctor_accepts_the_gateway_that_answers_to_litellm(
+        monkeypatch, setting, profiles, running, status, text):
+    monkeypatch.setattr(doctor, "_core_container", lambda _ctx, service: (
+        (f"papaia-{service}-1", "running") if service == running else None))
+    monkeypatch.setattr(doctor, "_network_members", lambda *_: {f"papaia-{running}-1"})
+    ctx = SimpleNamespace(
+        env={"PAPAIA_MODEL_GATEWAY": setting, "COMPOSE_PROFILES": profiles},
+        status_report=lambda: SimpleNamespace(docker=SimpleNamespace(reachable=True)))
+    addon = SimpleNamespace(attach=("litellm",), network_of=lambda _service: "net")
+    assert doctor._neighbours(ctx, addon) == [
+        {"neighbour": "litellm", "network": "net", "status": status, "text": text}]
 
 
 def test_the_network_of_the_rag_system_carries_the_name(tmp_path):

@@ -60,6 +60,7 @@ from . import (
     realm_sync,
     render_core,
     reporting,
+    resolve,
     semver,
     service_account_keys,
     suite,
@@ -410,6 +411,14 @@ def _conflicts_refuse(config_dir: Path, repo_root: Path, deployed: dict, name: s
     for conflict in found:
         print(f"  - {conflict}", file=sys.stderr)
     print("Nothing was installed or started; deployment.yaml is unchanged.", file=sys.stderr)
+    root = common.parse_env_file(config_dir / ".env")
+    if name in resolve.RAG_CONFLICTING_ADDONS and "rag" in common.cluster_profiles(root):
+        print(
+            "To use the add-on in place of the built-in search (profile rag), switch that off"
+            " first: 'papaia-ctl setup --no-rag', then 'papaia-ctl start'. The volumes of the"
+            " built-in search and the data in them stay; the add-on does not take them over.",
+            file=sys.stderr,
+        )
     return True
 
 

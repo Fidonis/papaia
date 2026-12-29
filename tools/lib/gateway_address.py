@@ -91,6 +91,14 @@ def aliases(service: str, root: Mapping[str, str]) -> list[str]:
     return [NAME]
 
 
+def answering(service: str, root: Mapping[str, str]) -> str:
+    """The Compose service that answers to the name of the core service `service`:
+    agentgateway for `litellm` while it has that name (`aliases`), else `service` itself."""
+    if service == LITELLM and LITELLM in aliases(AGENTGATEWAY, root):
+        return AGENTGATEWAY
+    return service
+
+
 def on_networks(service: str, root: Mapping[str, str], networks: Iterable[str]) -> object:
     """The `networks` of the gateway service `service` in an override."""
     names = aliases(service, root)
