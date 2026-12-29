@@ -856,3 +856,37 @@ def test_only_administrators_make_personal_keys(gateway):
     # The key the person holds keeps working.
     status, body = _as_module(made["internal_user"], "GET", "/key/info")
     assert status == 200, body
+
+
+def test_the_admin_ui_cannot_turn_on_the_new_chat_and_artifacts(gateway):
+    """The shipped configuration keeps LiteLLM's new chat and artifacts off: what an
+    administrator saves in the Admin UI has no effect, also after a restart."""
+    admin = model_gateway.connect(gateway["config_dir"])
+    model_gateway.wait_ready(admin, timeout=240)
+    master = gateway["master"]
+
+    def assert_off() -> None:
+        status, body = _as_module(master, "GET", "/v1/litellm-chat/conversations")
+        assert status == 404, (status, body)
+        status, body = _as_module(master, "GET", "/artifact/list")
+        assert status == 404 and "artifacts_disabled_by_config" in body, (status, body)
+        status, body = _as_module(master, "GET", "/get/ui_settings")
+        assert status == 200, body
+        values = json.loads(body)["values"]
+        assert values["enable_new_chat_ui"] is False, values
+        assert values["artifacts_enabled"] is False, values
+
+    assert_off()
+    # One request each: LiteLLM refuses a body with a refused setting as a whole.
+    status, body = _as_module(master, "PATCH", "/update/ui_settings", {"artifacts_enabled": True})
+    assert status == 400 and "set in the config file" in body, (status, body)
+    status, body = _as_module(master, "PATCH", "/update/ui_settings", {"enable_new_chat_ui": True})
+    assert status == 200, (status, body)
+    # Saved, and still without effect.
+    saved = _psql('SELECT ui_settings::text FROM "LiteLLM_UISettings"').replace("\\", "")
+    assert '"enable_new_chat_ui": true' in saved, saved
+    assert_off()
+
+    _run(*gateway["compose"], "restart", "litellm")
+    model_gateway.wait_ready(admin, timeout=240)
+    assert_off()

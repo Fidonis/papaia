@@ -22,6 +22,11 @@ general_settings:
   # flag unset, 1.114 queues the spend of ordinary requests in the memory of the process and
   # leaves ledger rows written before the upgrade unapplied.
   use_spend_logs_ledger: true
+  # LiteLLM's new chat and its artifacts keep conversations and pages in the gateway's
+  # database, so both stay off. Set here, the file decides: a value saved in the Admin UI
+  # has no effect (docs/model-gateway.md, "No stored contents"). The render checks neither.
+  enable_new_chat_ui: false
+  artifacts_enabled: false
 
 litellm_settings:
   drop_params: true              # ignore unknown/unsupported params silently

@@ -4767,7 +4767,9 @@ Interactively, `setup` asks on such a Mac (default *native*). What changes with 
   the terminal is closed. The first start downloads the Metal backend (internet access
   needed) and can take longer than 60 s: `start` then says so, with the log path, and LocalAI
   keeps starting in the background. After an upgrade that moves the pin, `start` installs the
-  new binary and restarts the job. LocalAI reads `LOCALAI_API_KEY` once, when it starts, so
+  new binary and restarts the job; the Metal backend in `backends/` stays as it is until
+  `local-ai backends upgrade` replaces it (command in the upgrade notes of 1.16.0,
+  [CHANGELOG.md](CHANGELOG.md)). LocalAI reads `LOCALAI_API_KEY` once, when it starts, so
   `start` also restarts the job when the key changed (`setup --force`, a restore); it keeps
   a sha256 fingerprint of the key in `run-localai.key-sha256` for that, never the key. A
   restart that is due stays noted in `run-localai.restart-pending` until launchd has done

@@ -90,6 +90,22 @@ based on merged pull requests; this file mirrors the published releases.
   `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
   personal keys. Keys made before keep working; a script that made keys with a person's own
   key needs an administrator's.
+- **LocalAI on a Mac (`LOCALAI_RUNTIME=native`): upgrade its backend too.** LocalAI 5.3.1 fixes
+  high memory use in its llama.cpp backend, not in the server. `start` replaces the server and
+  keeps the backend that LocalAI downloaded earlier. After the upgrade, run on the Mac, as the
+  account that runs `papaia-ctl` and with the project name (`COMPOSE_PROJECT_NAME`) for
+  `<project>`:
+
+  ```bash
+  cd "$PAPAIA_WORKSPACE_DIR/localai/<project>"
+  LOCALAI_BACKENDS_PATH="$PWD/backends" DOCKER_CONFIG="$PWD/docker" \
+    bin/local-ai-v5.3.1 backends upgrade
+  launchctl kickstart -k "gui/$(id -u)/de.fidonis.papaia.<project>.localai"
+  ```
+
+  The LocalAI container needs nothing: `papaia-ctl upgrade` removes it, and the new one
+  downloads the current backend at its first start. Where the checkout was moved without
+  `upgrade`, the backend stays; `papaia-ctl stop --clean-up` before `start` replaces it.
 - **A copy of the chat endpoint `Private-LLM` in an overlay** that repeats the former shipped
   entry, with `http://litellm:4000`, now shows a second endpoint of that name: remove it from
   the overlay of `ai/librechat/librechat.yaml`, or change its address.
@@ -436,6 +452,16 @@ based on merged pull requests; this file mirrors the published releases.
   naming register of this release lists the names the core carried itself until now
   (`mcp-websearch`, `papaia-memory`, `memory-editor`, `rag-user`, `svc-flow-knowledge`), so
   the realm sync takes them from the register.
+- **Third-party images are updated.**
+  - Firecrawl 2.11.989 (was 2.11.987).
+  - LibreChat's RAG API v0.10.0 (was v0.9.2): error answers carry a fixed text instead of the
+    cause, and a failed search no longer writes the question to the log.
+  - LiteLLM 1.115.1 (was 1.114.2). Its new chat and its artifacts would keep contents in the
+    gateway's database. The shipped configuration sets both to off, and the Admin UI cannot
+    turn them on (`docs/model-gateway.md`, "No stored contents").
+  - LocalAI v5.3.1 (was v5.2.0) for the CPU image, the five GPU variants and the native runtime
+    on Apple Silicon.
+  - The MCP server of Firecrawl is the build of 28 December 2026, after 3.47.0 (was 3.47.0).
 
 ### Fixed
 

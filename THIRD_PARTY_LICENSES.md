@@ -52,13 +52,13 @@ their images there; the table below covers the Core only.
 | `mongo` | 8.3.18 | SSPL | `ai/librechat` | used as network service |
 | `getmeili/meilisearch` | v1.35.1 | MIT | `ai/librechat` | MIT core; BUSL-1.1 covers Enterprise Edition components |
 | `pgvector/pgvector` | 1.0.0-pg15-trixie | PostgreSQL License | `ai/librechat` | |
-| `ghcr.io/librechat-ai/librechat-rag-api-dev-lite` | v0.9.2 | MIT | `ai/librechat` | |
+| `ghcr.io/librechat-ai/librechat-rag-api-dev-lite` | v0.10.0 | MIT | `ai/librechat` | |
 | `ghcr.io/agentgateway/agentgateway` | v1.8.1 (digest-pinned) | Apache-2.0 | `ai/agentgateway` | second model gateway (profile `agentgateway`) |
 | `python` | 3.12.16-alpine3.24 (digest-pinned) | PSF-2.0 | `ai/agentgateway` | runs `model-guard` from the sources of this repository |
-| `ghcr.io/berriai/litellm` | 1.114.2 | MIT | `ai/litellm` | |
+| `ghcr.io/berriai/litellm` | 1.115.1 | MIT | `ai/litellm` | |
 | `postgres` | 16 | PostgreSQL License | `ai/litellm`, `ai/agentgateway` | LiteLLM database; request log database of agentgateway `agentgateway-db` and its maintenance step (profile `agentgateway`) |
 | `prom/prometheus` | v3.17.0 | Apache-2.0 | `ai/litellm`, `ai/agentgateway` | |
-| `localai/localai` | v5.2.0 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
+| `localai/localai` | v5.3.1 | MIT | `ai/localai` | CPU image; the NVIDIA CUDA, Intel, hipBLAS and Vulkan variants are the same license |
 | `curlimages/curl` | 8.24.0 | MIT | `ai/localai`, `ai/voice` | model-init helpers |
 | `ghcr.io/fidonis/jina-reranker-api` | 0.1.4 | Apache-2.0 | `ai/jinaai` | Fidonis-maintained wrapper; Jina AI reranker base is Apache-2.0 |
 | `qdrant/qdrant` | v1.20.4 | Apache-2.0 | `ai/rag` | vector database |
@@ -70,7 +70,7 @@ their images there; the table below covers the Core only.
 | `ghcr.io/speaches-ai/speaches` | 0.8.3-cpu (digest-pinned) | MIT | `ai/voice` | speech-to-text (profile `voice`); the image bundles piper-tts, phonemizer and espeak-ng (GPL-3.0) plus Ubuntu's ffmpeg build (GPL), used as network service; the shipped default model `deepdml/faster-whisper-large-v3-turbo-ct2` is MIT |
 | `ghcr.io/devnen/chatterbox-tts-server` | sha-915ae28-cpu (digest-pinned; accelerator tags `-cu128`/`-rocm` of the same commit selectable via `--voice-variant`) | MIT | `ai/voice` | text-to-speech (profile `voice`); Chatterbox model code and the multilingual weights (Resemble AI) are MIT, the embedded Perth watermarker is MIT |
 | `ghcr.io/firecrawl/firecrawl-mcp-server` | (digest-pinned) | AGPL-3.0 | `ai/mcp-firecrawl` | used as network service |
-| `ghcr.io/firecrawl/firecrawl` | 2.11.987 | AGPL-3.0 | `services/firecrawl` | used as network service |
+| `ghcr.io/firecrawl/firecrawl` | 2.11.989 | AGPL-3.0 | `services/firecrawl` | used as network service |
 | `ghcr.io/firecrawl/playwright-service` | sha-8b950c45c8ca | Apache-2.0 | `services/firecrawl` | |
 | `ghcr.io/firecrawl/nuq-postgres` | sha-416bd00e6e3f | PostgreSQL License | `services/firecrawl` | |
 | `redis` | 8.8.0-alpine | RSALv2 / SSPLv1 / AGPLv3 | `services/firecrawl` | used as network service; Redis 8 is tri-licensed (AGPLv3 is OSI-approved) |
