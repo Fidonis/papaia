@@ -1014,8 +1014,9 @@ Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's console
 (`flow-console`) on `papaia-data` and `papaia-studio`. A task route only reads, so a
 task source carries the effect `r` and is no write pairing: the bills of materials of
 suites 1.10.1 to 1.11.1 list `flow-console` -> `papaia-data` with `r`, the one task-source
-pairing a bill of materials names. Suite 1.12.0 lists no pairing of Flow or Data, so an
-operator who runs both adds it with `papaia-ctl pairing approve --client=flow-console
+pairing a bill of materials up to 1.15.0 names. Suite 1.16.0 lists `papaia-me` -> `flow` and
+`papaia-me` -> `papaia-studio` with `r`, but no pairing of Data, so an operator who runs Flow
+and Data adds that one with `papaia-ctl pairing approve --client=flow-console
 --audience=papaia-data --effects=r` (one host account confirms it). A pair that serves a
 module API for Me as well holds that API's effects too, because a client and audience
 pair is listed once (as `papaia-me` -> `papaia-data` below). The module serving the
@@ -1031,8 +1032,8 @@ Data serves its module API for Me under its own audience `papaia-data` as well, 
 client and audience pair is listed once. The pairing `papaia-me` -> `papaia-data`
 therefore holds the effects of that module API, `r` (summary and export), `w` (Data's
 settings) and `d` (erasure of the person's projects), as the bill of materials of suite
-1.11.1 lists it; suite 1.12.0 lists no pairing of Data, so an operator who installs Data
-adds it with `papaia-ctl pairing approve --client=papaia-me --audience=papaia-data
+1.11.1 lists it; suites from 1.12.0 on list no pairing of Data, so an operator who installs
+Data adds it with `papaia-ctl pairing approve --client=papaia-me --audience=papaia-data
 --effects=rwd` (a second host account approves it). Data 0.1.0 serves no task routes:
 Me's task list leaves Data out and shows the kit's hint line for it.
 
@@ -1085,8 +1086,8 @@ keeps that pairing until the operator revokes it and approves `rw` (see "Pairing
 Flow's console reads and writes a person's language and appearance at `prefs` too (profile
 `me`), with the person's own token exchanged for `papaia-prefs`. It has no platform pairing
 either: `flow-console` -> `papaia-prefs` with `r` and `w` is a write pairing and is approved
-like any other. It is proposed for the next bill of materials of a suite. Until an installation
-holds it, the operator approves it with `papaia-ctl pairing approve --client=flow-console
+like any other. The bill of materials of suite 1.16.0 lists it. An operator who does not
+confirm it with the list approves it with `papaia-ctl pairing approve --client=flow-console
 --audience=papaia-prefs --effects=rw`; before that the exchange is refused and the choice made
 in Flow's frame is not stored. `prefs` does not limit a pairing to single fields: with `w` the
 exchanged token changes every field of the signed-in person's own record, notification channel
