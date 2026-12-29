@@ -14,7 +14,10 @@ network of the installation in that range instead:
     and the networks an active add-on's compose file creates without a range of its own
     (its app, egress and isolated networks, ADR 0026, and the networks it offers, ADR
     0027). These assignments are kept in $PAPAIA_CONFIG_DIR/subnet-pool.json; an
-    add-on's blocks are freed when it leaves deployment.yaml.
+    add-on's blocks are freed when it leaves deployment.yaml. A freed block goes to
+    another network only once no Docker network holds it any more: Docker keeps the
+    network of an exit that was switched off, and refuses a second one with its range. For
+    the same reason a network that does not exist yet moves off a block another one holds.
   * The blocks reach Compose through generated overrides: one beside the image mirror
     override for the core project, one per add-on in overrides/addons/. A network that
     declares its own range (`ipam` in an add-on's or the core's files; the SQL uplink with
@@ -55,6 +58,8 @@ ADDON_SUFFIX = "subnets"
 STATE_FILE = "subnet-pool.json"
 STATE_FORMAT = "papaia.subnet-pool/1"
 PROJECT_LABEL = "com.docker.compose.project"
+# The key of the network in the compose file, whatever its Docker name is.
+NETWORK_LABEL = "com.docker.compose.network"
 RELAY_SERVICE = "smtp-relay"
 RELAY_CLIENTS_KEY = "SMTP_RELAY_ALLOWED_CLIENTS"
 DOCKER_TIMEOUT_SECONDS = 30
@@ -108,7 +113,8 @@ POOL_DOCS = "docs/network.md#address-range-of-the-networks"
 
 _INSPECT_FORMAT = (
     "{{.Name}}\t{{index .Labels \"" + PROJECT_LABEL + "\"}}\t"
-    "{{range .IPAM.Config}}{{.Subnet}} {{end}}"
+    "{{range .IPAM.Config}}{{.Subnet}} {{end}}\t"
+    "{{index .Labels \"" + NETWORK_LABEL + "\"}}"
 )
 
 Runner = Callable[..., status.CommandResult]
@@ -371,13 +377,15 @@ def _addons(deployed: dict) -> list[dict]:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _load_state(config_dir: Path, pool: ipaddress.IPv4Network, block: int) -> dict[str, str]:
-    """The kept assignments, or {} when there are none for this pool and block size."""
+def _load_state(
+    config_dir: Path, pool: ipaddress.IPv4Network, block: int
+) -> dict[str, str] | None:
+    """The kept assignments, or None when there are none for this pool and block size."""
     path = config_dir / STATE_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        return None
     if (
         not isinstance(data, dict)
         or data.get("format") != STATE_FORMAT
@@ -385,8 +393,69 @@ def _load_state(config_dir: Path, pool: ipaddress.IPv4Network, block: int) -> di
         or data.get("block") != block
         or not isinstance(data.get("networks"), dict)
     ):
-        return {}
+        return None
     return {str(k): str(v) for k, v in data["networks"].items()}
+
+
+def _held(
+    pool: ipaddress.IPv4Network, block: int, networks: Iterable[dict]
+) -> dict[ipaddress.IPv4Network, dict]:
+    """{block of the pool: the Docker network whose range overlaps it}."""
+    found: dict[ipaddress.IPv4Network, dict] = {}
+    for net in networks:
+        for subnet in net["subnets"]:
+            if not subnet.overlaps(pool):
+                continue
+            if subnet.prefixlen >= block:
+                found.setdefault(subnet.supernet(new_prefix=block), net)
+                continue
+            inside = subnet if subnet.subnet_of(pool) else pool
+            for part in inside.subnets(new_prefix=block):
+                found.setdefault(part, net)
+    return found
+
+
+def _unplaced(
+    held: dict[ipaddress.IPv4Network, dict],
+    assigned: set[ipaddress.IPv4Network],
+    projects: set[str],
+    exempt_names: set[str],
+) -> list[dict]:
+    """The networks of the installation on blocks that are not assigned, in the order of
+    the blocks; not those with a range of their own."""
+    found = {
+        held[b]["name"]: held[b] for b in sorted(held)
+        if b not in assigned and held[b]["project"] in projects
+    }
+    return [n for name, n in found.items() if name not in exempt_names]
+
+
+def _compose_projects(deployed: dict, repo_root: Path, env: dict[str, str]) -> dict[str, str]:
+    """{"core" | "addon:<name>": its Compose project}."""
+    return {"core": project(env)} | {
+        f"addon:{a['name']}": deployment.addon_project(a, repo_root) for a in _addons(deployed)
+    }
+
+
+def _is(net: dict, compose_project: str, key: str) -> bool:
+    """Whether the Docker network `net` is the network `key` of the Compose project."""
+    if net["project"] != compose_project:
+        return False
+    if net.get("key"):
+        return net["key"] == key
+    return net["name"] in (key, f"{compose_project}_{key}")
+
+
+def _exhausted_message(
+    pool: ipaddress.IPv4Network, block: int, key: str, networks: list[dict]
+) -> str:
+    named = ", ".join(f"{n['name']} ({_ranges(n)})" for n in networks)
+    return (
+        f"{POOL_KEY} {pool} has no block of /{block} left for the network {key}: the last free"
+        f" ones are held by networks this installation does not place there: {named}. Remove"
+        f" them with 'docker network rm {' '.join(n['name'] for n in networks)}' (a container"
+        f" still on one of them has to leave it first), or enlarge {POOL_KEY}, see {POOL_DOCS}"
+    )
 
 
 def plan(
@@ -396,11 +465,20 @@ def plan(
     block: int,
     env: dict[str, str],
     extra: Iterable[str] = (),
+    networks: list[dict] | None = None,
 ) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
     """({"core" | "addon:<name>": {network key: subnet}}, kept assignments) for the files
     as they are now. SubnetPoolError when the pool is too small or a block would overlap
     the SQL uplink. The core networks
-    `extra`, which an override not yet written will add, are placed as well."""
+    `extra`, which an override not yet written will add, are placed as well.
+
+    `networks` are those of the host (host_networks(), asked when not given). A network
+    without a kept assignment gets the lowest block none of them holds. A kept assignment
+    changes only when Docker could not create the network with it: the network does not
+    exist and another one holds the block. Without an answer of Docker every kept
+    assignment stays and the lowest unassigned block is taken. The first placement in a
+    pool leaves the host out too: after a change of the pool or the block size every
+    network is created again (docs/network.md, "Changing the pool")."""
     deployed = deployment.load(config_dir)
     every = blocks(pool, block)
     placed: dict[str, dict[str, str]] = {"core": {}}
@@ -428,12 +506,13 @@ def plan(
 
     current_core = {w[0] for w in wanted if w[1] == "core"}
     kept: dict[str, str] = {}
-    for ident, value in sorted(_load_state(config_dir, pool, block).items()):
+    state = _load_state(config_dir, pool, block)
+    for ident, value in sorted((state or {}).items()):
         owner = ident.split(":")[1] if ident.startswith("addon:") else None
         if owner is not None and owner not in installed:
-            continue  # the add-on is gone; its blocks are free again
+            continue  # the add-on is gone; its blocks are given back
         if ident.startswith("core:") and ident not in current_core:
-            continue  # the core network is switched off; its block is free again
+            continue  # the core network is switched off; its block is given back
         try:
             net = ipaddress.ip_network(value)
         except ValueError:
@@ -443,11 +522,31 @@ def plan(
         kept[ident] = str(net)
         used.add(net)
 
-    free = (b for b in every[len(CORE_NETWORKS):] if b not in used)
     needed = len(CORE_NETWORKS) + len(kept) + sum(1 for w in wanted if w[0] not in kept)
+    if state is None:
+        networks = []
+    elif networks is None:
+        networks = host_networks() or []
+    held = _held(pool, block, networks)
+    owners = _compose_projects(deployed, repo_root, env) if held else {}
     for ident, owner, key in wanted:
-        if ident not in kept:
-            net = next(free, None)
+        old = ipaddress.ip_network(kept[ident]) if ident in kept else None
+        if old is None or (
+            old in held and not any(_is(n, owners[owner], key) for n in networks)
+        ):
+            free = [b for b in every if b not in used]
+            # The block its own Docker network has already, then the lowest nobody holds.
+            net = next(
+                (b for b in free if b in held and _is(held[b], owners[owner], key)), None
+            ) or next((b for b in free if b not in held), None) or old
+            if net is None and free:
+                left = _unplaced(
+                    held, used, set(owners.values()), exempt(config_dir, repo_root, env)
+                )
+                if left:
+                    raise SubnetPoolError(_exhausted_message(pool, block, key, left))
+                # Only networks of other stacks: `setup` and `start` name them (review()).
+                net = free[0]
             if net is None:
                 raise SubnetPoolError(
                     f"{POOL_KEY} {pool} is too small: it holds {len(every)} blocks of /{block},"
@@ -455,8 +554,9 @@ def plan(
                     f" --subnet-pool=CIDR) or use smaller blocks with {BLOCK_KEY}"
                     f" (setup --subnet-block=N), see {POOL_DOCS}"
                 )
-            kept[ident] = str(net)
+            used.discard(old)
             used.add(net)
+            kept[ident] = str(net)
         placed.setdefault(owner, {})[key] = kept[ident]
 
     _check_uplink(env, used)
@@ -569,8 +669,9 @@ def generate_overrides(config_dir: Path, repo_root: Path) -> list[Path]:
 
 
 def host_networks(runner: Runner | None = None) -> list[dict] | None:
-    """[{name, project, subnets}] of every Docker network on the host (IPv4 ranges only),
-    or None when Docker does not answer."""
+    """[{name, project, key, subnets}] of every Docker network on the host (IPv4 ranges
+    only; `key` is its key in the compose file, "" without one), or None when Docker does
+    not answer."""
     runner = runner if runner is not None else run
     listed = runner(["docker", "network", "ls", "--format", "{{.Name}}"], DOCKER_TIMEOUT_SECONDS)
     if listed.returncode != 0:
@@ -587,7 +688,7 @@ def host_networks(runner: Runner | None = None) -> list[dict] | None:
         return None
     found = []
     for line in shown.stdout.splitlines():
-        parts = (line.split("\t") + ["", ""])[:3]
+        parts = (line.split("\t") + ["", "", ""])[:4]
         if not parts[0].strip():
             continue
         subnets = []
@@ -598,10 +699,13 @@ def host_networks(runner: Runner | None = None) -> list[dict] | None:
                 continue
             if isinstance(net, ipaddress.IPv4Network):
                 subnets.append(net)
-        label = parts[1].strip()
+        project_label, key = (
+            "" if p.strip() == "<no value>" else p.strip() for p in (parts[1], parts[3])
+        )
         found.append({
             "name": parts[0].strip(),
-            "project": "" if label == "<no value>" else label,
+            "project": project_label,
+            "key": key,
             "subnets": subnets,
         })
     return found
@@ -655,6 +759,15 @@ def outside_message(pool: ipaddress.IPv4Network, net: dict) -> str:
     )
 
 
+def clash_message(net: dict, key: str) -> str:
+    return (
+        f"the network {net['name']} ({_ranges(net)}), which this installation no longer uses,"
+        f" holds the block of its network {key}, which Docker does not create as long as it is"
+        f" there, and no other block is free; remove it with 'docker network rm {net['name']}'"
+        " (a container still on it has to leave it first), then run 'papaia-ctl start'"
+    )
+
+
 def uplink_name(env: dict[str, str]) -> str:
     from . import sql_uplink  # it reaches this module through lib/egress.py
 
@@ -692,18 +805,54 @@ def findings(
     return {"pool": pool, "outside": outside, "foreign": foreign, "unavailable": False}
 
 
-def free_blocks(config_dir: Path, repo_root: Path) -> tuple[int, int] | None:
-    """(blocks left after every network of the installation, blocks of the pool), or None
-    without a pool. SubnetPoolError when the pool is already too small."""
+def occupancy(
+    config_dir: Path, repo_root: Path, runner: Runner | None = None
+) -> dict | None:
+    """What the blocks of the pool are taken by after the next render, or None without a
+    pool. SubnetPoolError when the pool is already too small.
+
+    {free, total: blocks a new network can get (neither assigned nor held by a Docker
+     network) and blocks of the pool,
+     leftover: networks of the installation on a block that is not assigned, such as the
+     one of an exit that was switched off,
+     clashes: [(such a network, key)] when it holds the block of the network `key`, which
+     Docker therefore does not create}"""
     env = common.parse_env_file(config_dir / ".env")
     found = settings(env)
     if found is None:
         return None
     pool, block = found
-    placed, _kept = plan(config_dir, repo_root, pool, block, env)
-    taken = sum(len(networks) for networks in placed.values())
+    networks = host_networks(runner) or []
+    placed, kept = plan(config_dir, repo_root, pool, block, env, networks=networks)
+    owners = _compose_projects(deployment.load(config_dir), repo_root, env)
+    assigned = {
+        ipaddress.ip_network(placed["core"][key]): (owners["core"], key)
+        for key in CORE_NETWORKS
+    }
+    for ident, value in kept.items():
+        owner, _, key = ident.rpartition(":")
+        assigned[ipaddress.ip_network(value)] = (owners[owner], key)
+    held = _held(pool, block, networks)
+    projects, own_range = set(owners.values()), exempt(config_dir, repo_root, env)
+    clashes = {
+        held[b]["name"]: (held[b], assigned[b][1])
+        for b in sorted(held)
+        if b in assigned and held[b]["project"] in projects and held[b]["name"] not in own_range
+        and not any(_is(held[b], *a) for a in assigned.values())
+    }
     total = len(blocks(pool, block))
-    return total - taken, total
+    return {
+        "free": total - len(assigned.keys() | held.keys()),
+        "total": total,
+        "leftover": _unplaced(held, set(assigned), projects, own_range),
+        "clashes": list(clashes.values()),
+    }
+
+
+def free_blocks(config_dir: Path, repo_root: Path) -> tuple[int, int] | None:
+    """(blocks a new network can get, blocks of the pool), or None without a pool."""
+    found = occupancy(config_dir, repo_root)
+    return None if found is None else (found["free"], found["total"])
 
 
 def start_problems(

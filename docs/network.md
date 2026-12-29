@@ -190,8 +190,13 @@ tools/papaia-ctl start
   (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, agentgateway,
   papaia-audit and papaia-lifecycle while they are on, and every network an active add-on's compose file
   creates without a range of its own (its app, egress, isolated and offered networks, its
-  `default` network). The block of a core exit is freed again when it is switched off,
-  the blocks of an add-on when it leaves `deployment.yaml`.
+  `default` network). The block of a core exit is given back when it is switched off,
+  the blocks of an add-on when it leaves `deployment.yaml`. Docker keeps the network of an
+  exit that was switched off and refuses a second network with its range, so another
+  network gets the block only after that one is gone (`docker network rm <network>`, or the
+  next `stop --clean-up`). An assigned block changes only for a network that does not exist
+  yet while another one holds its block. `doctor network` names such a leftover network;
+  when only blocks of such networks are left, `setup` and `start` name what to remove.
 - **A network with a range of its own** keeps it: an add-on network that declares `ipam`
   in its compose file (the variables of the root `.env` and of the add-on's `.env`
   resolved), and the SQL uplink with `PAPAIA_SQL_UPLINK_SUBNET`. Such a network is not
