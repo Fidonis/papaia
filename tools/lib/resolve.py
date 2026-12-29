@@ -1353,7 +1353,7 @@ _SHIPPED_APP_HOST = "http://host.docker.internal"
 
 # Add-ons that ship the same services as the `rag` profile. Both cannot run on one
 # host: ports 6333 and 8300 and the service names qdrant-mcp and qdrant-ingest collide.
-_RAG_CONFLICTING_ADDONS = ("qdrant", "qdrant-connect", "qdrant-ingest")
+RAG_CONFLICTING_ADDONS = ("qdrant", "qdrant-connect", "qdrant-ingest")
 
 
 def sticky_service_url(value: str, derive, port: str) -> str:
@@ -1419,7 +1419,7 @@ def _refuse_conflicting_rag_addons(config_dir: Path) -> None:
     from . import deployment
 
     active = {a.get("name") for a in deployment.active_addons(deployment.load(config_dir))}
-    clash = sorted(active & set(_RAG_CONFLICTING_ADDONS))
+    clash = sorted(active & set(RAG_CONFLICTING_ADDONS))
     if clash:
         names = ", ".join(clash)
         steps = "; ".join(

@@ -3823,7 +3823,10 @@ def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]
     for service in addon.attach:
         network = addon.network_of(service)
         item: dict[str, Any] = {"neighbour": service, "network": network}
-        found = _core_container(ctx, service) if reachable else None
+        answering = gateway_address.answering(service, ctx.env)
+        found = _core_container(ctx, answering) if reachable else None
+        if answering != service:
+            service = f"{answering} (as {service})"
         if not reachable:
             item.update(status=WARN, text=f"neighbour {service} unknown, Docker not reachable")
         elif network is None:

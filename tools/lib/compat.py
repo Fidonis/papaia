@@ -1464,6 +1464,12 @@ def evaluate_addon(
                 profiles = core.services.get(service) or []
                 if SOFT_DOCKING_PROFILES.intersection(profiles):
                     continue
+                # `setup` lets LiteLLM off only while agentgateway serves the consumers.
+                if gateway_address.AGENTGATEWAY in active and gateway_address.answering(
+                    service, {gateway_address.SETTING: gateway_address.AGENTGATEWAY,
+                              "COMPOSE_PROFILES": ",".join(sorted(active))}
+                ) != service:
+                    continue
                 if profiles and not active.intersection(profiles):
                     warnings.append(
                         f"service '{service}' belongs to inactive profile(s):"

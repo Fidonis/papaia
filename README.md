@@ -2380,7 +2380,9 @@ Modules are chosen freely; the core only refuses what cannot work next to the re
   core (its active profiles) or another active add-on already uses ends the command with exit
   2 and the conflict named, for example `service name 'qdrant' is used by the core and
   qdrant` for a Qdrant add-on next to the profile `rag`. Nothing is written; `--force` does
-  not lift it. The check runs also before the installation has a catalog.
+  not lift it. The check runs also before the installation has a catalog. To use the Qdrant
+  add-on instead, run `papaia-ctl setup --no-rag` and `papaia-ctl start` first: the volumes of
+  the built-in search and their data stay, and the add-on does not take them over.
 - **An add-on serves only audiences of its own.** An `exposes` entry whose `audience` the
   naming register gives the core (`papaia-prefs`, `papaia-audit`, `papaia-people`, ...)
   or another module (for example `flow` of papaia-flow) ends `addon install` and `addon

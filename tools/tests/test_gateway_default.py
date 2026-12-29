@@ -411,6 +411,16 @@ def test_the_first_start_reports_no_key_setup_generated(tmp_path, caplog):
     assert {"papaia-rag-search", "papaia-rag-ingest"} <= set(_named_keys(inst))
     assert all(common.parse_env_file(env)[name].startswith("sk-") for name in RAG_KEYS)
 
+    # Off and on again: `setup` generates the values anew.
+    inst.setup("--enable-rag=false")
+    assert model_gateway.sync(inst.config, inst.repo, None) == ([], [])
+    inst.setup("--enable-rag=true")
+    again = common.parse_env_file(env)
+    assert all(again[name] and not again[name].startswith("sk-") for name in RAG_KEYS)
+    assert refused() == []
+    changed, failed = model_gateway.sync(inst.config, inst.repo, None)
+    assert {"papaia-rag-search", "papaia-rag-ingest"} <= set(changed) and not failed
+
     # A typed value is named, whatever its form.
     _set(env, QDRANT_MCP_EMBEDDING_API_KEY="sk-short", QI_EMBEDDING_API_KEY="my-key")
     assert sorted(refused()) == ["papaia-rag-ingest", "papaia-rag-search"]

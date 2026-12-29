@@ -72,6 +72,7 @@ def test_a_duplicate_audience_aborts_the_install(tmp_path, capsys):
     _unchanged_after(config_dir, run)
     err = _err(capsys)
     assert "audience 'mcp-probe' is served by probe/probe-mcp and other/other-mcp" in err
+    assert "--no-rag" not in err, "the profile rag is not in the way of this add-on"
     assert not (config_dir / "addons" / "other").exists()  # refused before seeding
     catalog.render(config_dir, REPO, now=NOW)
 
@@ -104,6 +105,8 @@ def test_qdrant_next_to_the_rag_profile_is_refused_on_install_and_start(tmp_path
     err = _err(capsys)
     assert "service name 'qdrant' is used by the core and qdrant" in err
     assert "service name 'qdrant-mcp' is used by the core and qdrant" in err
+    assert "'papaia-ctl setup --no-rag', then 'papaia-ctl start'" in err
+    assert "data in them stay" in err
 
     # Registered by an older core that did not check: `addon start` refuses it.
     deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text())
