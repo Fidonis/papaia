@@ -1051,8 +1051,8 @@ qdrant-mcp-rbac 0.7.0, Fidonis/papaia-me#100): the pairing `papaia-me` -> `mcp-q
 exactly the effects `r` (list, search and export the person's documents), `w` (add one) and
 `d` (delete one), fixed in `realm_sync.PAIRING_EFFECTS` like the registry's pair, because the
 search server does not limit the operations of a client either. It writes, so it waits for a
-second host account while `approvals.four_eyes` is on, and it takes effect once a bill of
-materials ships it. Me reaches `qdrant-mcp` on `papaia-net`.
+second host account while `approvals.four_eyes` is on. The bill of materials lists it since
+suite 1.15.0. Me reaches `qdrant-mcp` on `papaia-net`.
 
 The ingester of the profile `rag` reads the source credentials it owns at the registry as
 the service account `svc-rag-ingest` (Fidonis/papaia#879, papaia-connect#27). The same
@@ -1060,9 +1060,14 @@ override adds `papaia-manager` to `CONNECT_PERSON_CLIENTS` while the profile `ma
 for the administrators who manage the accounts a service owns, and adds `svc-rag-ingest=rag`
 to `CONNECT_SERVICE_CLIENTS` and `rag` to `CONNECT_PERSON_TOKEN_SERVICES` once the core's
 naming register lists `svc-rag-ingest` as a service account of `papaia-rag`; the registry
-refuses to start with a service client the register does not list. Still missing: the
-register entry (papaia-kit), the realm client with its credentials, a client certificate of
-the ingester, and the pairing `papaia-manager` -> `papaia-connect` in the bill of materials.
+refuses to start with a service client the register does not list. The realm client, its
+credential and the client certificate of the ingester are described in
+[rag.md](rag.md#source-credentials-from-the-connection-registry).
+
+Still missing: the pairing `papaia-manager` -> `papaia-connect` in the bill of materials, and a
+client certificate of the platform PKI for the manager, which also needs a later papaia-manager
+(Fidonis/papaia#1067). Until then the manager cannot manage these accounts, and the source
+credentials of the ingester stay in its `secrets.yaml`.
 
 The manager reads a person's language and appearance at `prefs` (profile `me`): the pair
 `papaia-manager` -> `papaia-prefs` with the effect `r` is a platform pairing like the one

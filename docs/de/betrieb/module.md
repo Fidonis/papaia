@@ -188,6 +188,10 @@ Es meldet sich mit `QI_CONNECT_CLIENT_SECRET` aus `ai/rag/.env` an, das der Abgl
 erzeugt und nie ersetzt. Zertifikat, Netz und Adressen des Ingesters für das Register
 verdrahtet der Kern unter derselben Bedingung (siehe „RAG-System“ unten).
 
+Die Konten, die ein Dienst besitzt, kann der Manager in Suite 1.16.0 noch nicht verwalten: Die
+Kopplung `papaia-manager` -> `papaia-connect` kommt mit einem späteren Release. Bis dahin bleiben
+die Quellzugänge des Ingesters in `secrets.yaml`.
+
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist
 (Vorgabe), gibt die Bestätigung der Stückliste sie mit frei (im Audit als `selbstfreigabe`).
@@ -1229,9 +1233,23 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   kehrt wieder, wenn sich die Deklaration der Liste ändert.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
-  andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
-- **Kopplung für Abläufe.** Für die nächste Stückliste vorgeschlagen: `flow-engine` ->
+  andere. Die Stückliste führt sie seit Suite 1.15.0 (Fidonis/papaia-me#100).
+- **Kopplung für Abläufe.** Die Stückliste führt seit Suite 1.15.0 `flow-engine` ->
   `mcp-qdrant` mit `r`, damit ein Ablauf als die delegierende Person in einer Sammlung sucht.
+- **Kopplung mit dem Ingester von Hand.** Die Stückliste führt keine Kopplung mit
+  `mcp-qdrant-ingest`: Der Ingester verlangt die Rolle `qdrant-ingest-operator`, und eine
+  Stückliste kann keine Rollen nennen. Soll der Arbeitsplatz ihn aufrufen, geben Sie die
+  Kopplung mit der Rolle frei, für Flow ebenso mit `--client=flow-engine`:
+
+  ```sh
+  papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant-ingest --effects=r \
+      --roles=qdrant-ingest-operator
+  papaia-ctl start
+  ```
+
+  Sind beide gekoppelt, muss die Rolle in beiden stehen. Die Person braucht die Rolle selbst.
+  Der Ingester prüft den aufrufenden Client nicht: `r` verhindert `trigger_reindex` nicht, dort
+  entscheidet die Rolle der Person.
 - **Freigegebene Aufrufer im Katalog.** Jeder Katalogeintrag mit einer Zielgruppe nennt in
   `azp` die Clients der bestätigten Kopplungen mit dieser Zielgruppe, deren beide Seiten
   installiert sind; eine selbst freigegebene schreibende Kopplung nur, solange
@@ -1283,8 +1301,7 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   (Fidonis/papaia#881). Der Manager prüft jedes Token gegen
   `security/manager-api/azp-allowlist.json`; der Kern schreibt die Liste vor dem ersten
   Realm-Abgleich leer, danach mit den bestätigten Kopplungen (`flow-engine` mit `w` ergibt
-  `write`). Kopplungen mit der Zielgruppe wirken erst mit dem Kit-Release, das sie im
-  Namensregister führt (Fidonis/papaia-kit#120); bis dahin lehnt der Realm-Abgleich sie ab.
+  `write`). Diese Kopplung führt die Stückliste seit Suite 1.15.0.
   Der Katalog nennt `https://manager-tls:8443`: Der Manager hat keinen TLS-Port,
   darum läuft mit dem Profil `manager` die TLS-Brücke `manager-tls` davor (HAProxy,
   Zertifikat der Plattform-PKI, Fidonis/papaia#952). Sie liegt wie der Manager im Kernnetz

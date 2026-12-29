@@ -549,13 +549,18 @@ and d (a write pairing; Fidonis/papaia-me#100). The personal operations take no 
 (`personal-<SHA-256 of sub>`) from the token, and no operation that names a collection reaches
 it, not even for an administrator. The pinned 0.8.0 offers them (Fidonis/papaia#864).
 
-**Pairings for the next bill of materials.** The pairings come from the signed bill of
-materials of a suite; the core proposes these with the pin of 0.7.0 (Fidonis/papaia#864):
+**Pairings of the search server and the ingester.** The signed bill of materials of suite
+1.16.0 lists these; `papaia-ctl pairing list` shows them with the sha256 to confirm:
 
 | Pairing | Effects | Why |
 |---|---|---|
+| `papaia-work` -> `mcp-qdrant` | `r`, `w`, `d`, `x` | the workplace offers the search server's tools to the person |
 | `papaia-me` -> `mcp-qdrant` | `r`, `w`, `d` (fixed, `realm_sync.PAIRING_EFFECTS`) | Mein Bereich keeps the person's own documents (Fidonis/papaia-me#100) |
 | `flow-engine` -> `mcp-qdrant` | `r` | a workflow searches a collection as the delegating person (Fidonis/papaia-flow#69) |
+
+It lists no pairing with `mcp-qdrant-ingest`: the ingester admits only persons with the role
+`qdrant-ingest-operator`, and a bill of materials cannot name roles. To let the workplace or
+Flow call it, see [The ingester's tool server](#the-ingesters-tool-server).
 
 **Approved callers and client effects** (ADR 0048 decision 11, Fidonis/papaia#880). The
 catalog names in `azp` of `qdrant.collections` the clients of the pairings with `mcp-qdrant`
@@ -725,6 +730,22 @@ standard operations `describe_access` and `check_access`, and the events `docume
 generates from that entry (`mcp-qdrant-ingest`); the profile's chat fragment names only the
 search server. Every operation needs the realm role `qdrant-ingest-operator`.
 
+The workplace and Flow reach it only through a pairing you approve by hand, because the bill of
+materials lists none. Name the role with it, or the exchanged token does not carry it and the
+ingester refuses the call:
+
+```sh
+papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant-ingest --effects=r \
+    --roles=qdrant-ingest-operator
+papaia-ctl start
+```
+
+For Flow, use `--client=flow-engine`. If both are paired, name the role in both: only roles that
+every pairing with the audience names take effect. A token carries the role only if the person
+holds it. A pairing recorded without the role has to be revoked first
+(`papaia-ctl pairing revoke`). The ingester does not check which client calls it, so `r` does
+not keep a paired client from `trigger_reindex`; the person's role decides there.
+
 ## Source credentials from the connection registry
 
 A job of the ingester may name a credential of the connection registry
@@ -732,7 +753,7 @@ A job of the ingester may name a credential of the connection registry
 asks the registry with the service account `svc-rag-ingest` for the accounts that account owns,
 never for a person's account (ADR 0048 decision 17, Fidonis/papaia#879):
 
-In 1.15.0 the management panel cannot add such accounts yet: the pairing `papaia-manager` ->
+In 1.16.0 the management panel cannot add such accounts yet: the pairing `papaia-manager` ->
 `papaia-connect` comes with a later release. Keep the source credentials in `secrets.yaml`.
 
 - **Account.** While `rag` and `connect` are on and the core's naming register lists
@@ -750,8 +771,8 @@ In 1.15.0 the management panel cannot add such accounts yet: the pairing `papaia
   sets `QI_CONNECT_URL=https://connect:8080`, `QI_CONNECT_TOKEN_URL` (the bundled Keycloak)
   and the paths. Only with the bundled identity provider.
 
-The register entry comes with the kit release that contains Fidonis/papaia-kit#123; the core
-and papaia-connect must both vendor it.
+The register entry comes with papaia-kit 0.5.0 and later; the core and the pinned papaia-connect
+both vendor such a release.
 
 ## Text of personal documents
 

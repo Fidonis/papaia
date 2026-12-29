@@ -106,6 +106,13 @@ suite again; papaia-data stays outside it.
   from schema version 6 to 7, and 1.4.0 refuses it afterwards. The restore point of
   `papaia-ctl upgrade` holds the volume `qdrant-ingest-state` and `rollback` puts it back; with
   `--no-backup`, back that volume up before the upgrade. No document is embedded again.
+- **`papaia-ctl upgrade` does not confirm pairings.** The bill of materials of 1.16.0 lists 26
+  pairings, 16 of them new: for Flow, Studio and the assistant, and for the workplace with the web
+  search and the knowledge map. After the upgrade, `papaia-ctl pairing list` shows them
+  and `papaia-ctl pairing confirm --approve-pairings=<sha256>` records them. While
+  `approvals.four_eyes` is on, a pairing that writes then waits for `papaia-ctl pairing approve`
+  by a second host account. A pairing with the ingester (`mcp-qdrant-ingest`) is not in the list:
+  approve it by hand with its role (`docs/rag.md`, "The ingester's tool server").
 - **Studio, Flow and the assistant: remove them before the upgrade, install them after it.** The
   suite lists Studio 0.3.0, Flow 0.3.0 and the assistant 0.2.0, and the upgrade from 1.15.0 stops
   at stage 0 while Studio 0.2.0 or the 0.1.0 of the other two is active. Their settings and
@@ -808,6 +815,12 @@ makes is one of them. After its restore, papaia-audit refuses that source with
 `audit.source_seq_gap`. `papaia-ctl doctor siem` does not name the source, and there is no
 command yet that continues it; its rows wait in its outbox until a later release brings one.
 Make a new backup after the upgrade.
+
+### Known issue: the manager cannot manage the accounts of services
+
+The manager still cannot manage the accounts that services own in the connection registry
+(papaia-connect): the function needs a later release (Fidonis/papaia#1067,
+Fidonis/papaia-manager#372). The source credentials of the ingester stay in its `secrets.yaml`.
 
 ### Known issue: doctor of 1.15.0 asks for `recover-snapshot` after a rollback
 
