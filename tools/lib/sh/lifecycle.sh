@@ -44,6 +44,50 @@ _addon_compose_all() {
     done < <(py_cli active-addons 2>/dev/null)
 }
 
+# The volumes a command that deletes data has to look at (lib/purge_volumes.py), one
+# `DROP|KEEP|LEFT|NOTE|SKIP<TAB>name<TAB>reason` per line. Fails when that cannot be told: never
+# "none". $@ = --name=ADDON for an add-on, --profiles=LIST or nothing for the core.
+_purge_plan() {
+    local listing
+    listing="$(docker volume ls --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}" \
+        < /dev/null)" || return 1
+    py_cli purge-volumes "$@" <<< "$listing" | tr -d '\r'
+}
+
+# Whether `down -v` would take more than what is to go. $1 = the output of _purge_plan.
+_purge_spares() {
+    grep -qE '^(KEEP|LEFT|SKIP)' <<< "$1"
+}
+
+# After `docker compose down`: delete the volumes that are still there, each by its exact
+# name, and name every one that stays. Returns 3 when the data may not all be gone.
+# $@ as for _purge_plan.
+_purge_volumes() {
+    local plan kind name why left=0
+    if ! plan="$(_purge_plan "$@")"; then
+        error "Cannot tell which volumes are left (see above); their data may still be there."
+        return 3
+    fi
+    while IFS=$'\t' read -r kind name why; do
+        case "$kind" in
+            DROP)
+                if docker volume rm "$name" < /dev/null > /dev/null; then
+                    info "Removed volume $name."
+                    continue
+                fi
+                why="Docker did not remove it (reason above); after that: docker volume rm $name" ;;
+            KEEP) ;;
+            LEFT|NOTE)
+                warn "Volume $name was left alone: $why."
+                continue ;;
+            *) continue ;;
+        esac
+        left=1
+        error "Volume $name is still there with its data: $why."
+    done <<< "$plan"
+    [ "$left" -eq 0 ] || return 3
+}
+
 # Guard for every profile-restricted compose call.
 #
 # A profile subset that disables a hard `depends_on` target makes the project
@@ -1922,7 +1966,7 @@ _core_networks_left() {
 }
 
 cmd_stop() {
-    local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node=""
+    local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node="" data_left=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
@@ -1994,7 +2038,20 @@ cmd_stop() {
             # profiles only, anonymous ones included (a Redis or Postgres image declares one).
             # The profile set was resolved above: an unresolvable one would make compose
             # derive its targets from the project's running containers instead.
-            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down --volumes
+            # What it leaves, or has to leave, is settled by _purge_volumes.
+            local plan
+            if ! plan="$(_purge_plan --profiles="$profiles")"; then
+                error "Cannot tell which volumes belong to these profiles (see above). None was removed."
+                exit 3
+            fi
+            local -a stop_files=(${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file")
+            if _purge_spares "$plan"; then
+                COMPOSE_PROFILES="$profiles" docker compose ${stop_files[@]+"${stop_files[@]}"} rm --stop --force --volumes
+                COMPOSE_PROFILES="$profiles" docker compose ${stop_files[@]+"${stop_files[@]}"} down
+            else
+                COMPOSE_PROFILES="$profiles" docker compose ${stop_files[@]+"${stop_files[@]}"} down --volumes
+            fi
+            _purge_volumes --profiles="$profiles" || data_left=$?
         elif [ -n "$profiles" ]; then
             COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         else
@@ -2009,6 +2066,10 @@ cmd_stop() {
             _addon_compose_all down
         fi
         [ -n "$profiles" ] || _core_networks_left "$env_file"
+        if [ "$data_left" -ne 0 ]; then
+            error "The containers are removed, but not all of the data (see above)."
+            exit "$data_left"
+        fi
     else
         if [ -n "$profiles" ]; then
             COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" stop
@@ -2080,15 +2141,19 @@ cmd_uninstall() {
     fi
 
     # The add-ons' `down`; with --clean-up their volumes go as well.
-    local -a addon_down=(down)
-    if [ "$clean_up" -eq 1 ]; then
-        addon_down+=(-v)
-    fi
-    local addons_down=0
+    local addons_down=0 addon_data_left=0
     if [ "$addons" -eq 1 ] && [ -f "$CONFIG_DIR/deployment.yaml" ]; then
         info "Stopping and removing active addon containers..."
-        # Never empty, but written like every array expansion here, for bash 3.2.
-        _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
+        if [ "$clean_up" -eq 1 ]; then
+            local addon_name
+            while IFS= read -r addon_name; do
+                [ -n "$addon_name" ] || continue
+                info "  addon $addon_name: docker compose down -v"
+                _addon_down_purge "$addon_name" "$(_addon_path "$addon_name")" || addon_data_left=1
+            done < <(py_cli active-addons 2>/dev/null)
+        else
+            _addon_compose_all down
+        fi
         addons_down=1
     fi
 
@@ -2106,8 +2171,14 @@ cmd_uninstall() {
         # containers gone, a second `down` of every active add-on removes them.
         if [ "$addons_down" -eq 1 ]; then
             info "Removing the addon networks the core was attached to..."
-            _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
+            _addon_compose_all down
         fi
+    fi
+    if [ "$addon_data_left" -ne 0 ]; then
+        error "Not all of the data of the add-ons was removed (see above); $CONFIG_DIR was kept."
+        error "Run 'papaia-ctl uninstall --clean-up --addons' again after that, or without --clean-up"
+        error "to leave these volumes."
+        exit 1
     fi
 
     # A timer of 'checks timer enable' would keep running without its configuration.
@@ -2156,9 +2227,10 @@ _env_file_value() {
 # 1. `down -v --remove-orphans` with every profile the compose files declare (the list from
 #    `docker compose config --profiles`, which Compose 2.20.0 has; `COMPOSE_PROFILES=*` is
 #    not relied on) and the core overrides `start` uses.
-# 2. Every volume and network that still carries the label com.docker.compose.project=<the
-#    project of the env file> is removed one by one and named. Nothing without that label is
-#    touched, and nothing is pruned.
+# 2. Every volume that still carries the label com.docker.compose.project=<the project of the
+#    env file>, or carries no label and is declared by the compose files of the core (a
+#    restore made its volumes that way), is removed one by one and named (_purge_volumes).
+# 3. The same for every network with that label. Nothing else is touched, nothing is pruned.
 # A resource that cannot be removed is named with the command that removes it; the others
 # are still removed, and the function returns 1 so the configuration stays for another run.
 # $1 = the core env file.
@@ -2174,8 +2246,20 @@ _uninstall_clean_up_core() {
     fi
     profiles="$(printf '%s\n' "$profiles" | tr -d '\r' | sed '/^$/d' | paste -sd, -)"
     # Called in an `||` list, where `set -e` does not apply: every step checks itself.
+    local plan
+    if ! plan="$(_purge_plan)"; then
+        error "Cannot tell which volumes belong to the core (see above); nothing was removed."
+        return 1
+    fi
+    # -v could delete one that has to stay (lib/purge_volumes.py).
+    local -a down=(down -v --remove-orphans)
+    if _purge_spares "$plan"; then
+        down=(down --remove-orphans)
+        COMPOSE_PROFILES="$profiles" docker compose ${files[@]+"${files[@]}"} rm --stop --force --volumes \
+            || warn "The anonymous volumes of the core were not removed."
+    fi
     # Set even when empty: an empty list then overrides the env file's own selection too.
-    if ! COMPOSE_PROFILES="$profiles" docker compose ${files[@]+"${files[@]}"} down -v --remove-orphans; then
+    if ! COMPOSE_PROFILES="$profiles" docker compose ${files[@]+"${files[@]}"} ${down[@]+"${down[@]}"}; then
         error "'docker compose down -v' failed for the core; nothing else was removed."
         return 1
     fi
@@ -2193,29 +2277,28 @@ _uninstall_clean_up_core() {
         return 1
     fi
 
-    local label="com.docker.compose.project=$project" kind listing owner name failed=0
+    local label="com.docker.compose.project=$project" listing owner name failed=0
     local -a removed=()
-    for kind in volume network; do
-        if ! listing="$(docker "$kind" ls --filter "label=$label" \
-                --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}")"; then
-            error "Could not list the ${kind}s of project $project."
-            error "  List them with: docker $kind ls --filter $label"
+    _purge_volumes || failed=1
+    if ! listing="$(docker network ls --filter "label=$label" \
+            --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}")"; then
+        error "Could not list the networks of project $project."
+        error "  List them with: docker network ls --filter $label"
+        failed=1
+        listing=""
+    fi
+    while IFS=$'\t' read -r owner name; do
+        # The listing is filtered by the label already; checking it again keeps a
+        # network of another project out even if the filter was not applied.
+        [ "$owner" = "$project" ] && [ -n "$name" ] || continue
+        if docker network rm "$name" >/dev/null; then
+            removed+=("network $name")
+        else
+            error "Could not remove network $name of project $project."
+            error "  Remove it with: docker network rm $name"
             failed=1
-            continue
         fi
-        while IFS=$'\t' read -r owner name; do
-            # The listing is filtered by the label already; checking it again keeps a
-            # resource of another project out even if the filter was not applied.
-            [ "$owner" = "$project" ] && [ -n "$name" ] || continue
-            if docker "$kind" rm "$name" >/dev/null; then
-                removed+=("$kind $name")
-            else
-                error "Could not remove $kind $name of project $project."
-                error "  Remove it with: docker $kind rm $name"
-                failed=1
-            fi
-        done < <(printf '%s\n' "$listing" | tr -d '\r')
-    done
+    done < <(printf '%s\n' "$listing" | tr -d '\r')
 
     if [ "${#removed[@]}" -gt 0 ]; then
         info "Removed what was left of project $project:"

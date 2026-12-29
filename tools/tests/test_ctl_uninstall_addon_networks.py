@@ -59,6 +59,7 @@ docker() {
         *) return 0 ;;
     esac
 }
+source "@SH@/addon.sh"
 source "@SH@/backup.sh"
 source "@SH@/lifecycle.sh"
 _addon_path() { echo "@ROOT@/addons/$1"; }
@@ -124,14 +125,14 @@ def test_clean_up_takes_the_addons_down_again_after_the_core(tmp_path):
     assert result.returncode == 0, result.stderr
     core = _core_down(calls)
     downs = _addon_downs(calls)
-    assert [c for _, c in downs] == [f"addon {name} compose down -v" for name in ADDONS] * 2
+    # The volumes go in the first pass (test_purge_volumes.py); the second is for networks.
+    assert [c for _, c in downs] == [
+        f"addon {name} compose {verb}" for verb in ("down -v", "down") for name in ADDONS]
     # The first pass before the core, the second after it.
     assert all(i < core for i, _ in downs[: len(ADDONS)])
     assert all(i > core for i, _ in downs[len(ADDONS) :])
-    # The core's own clean-up (its project's volumes and networks) still runs between them.
-    listings = [
-        i for i, c in enumerate(calls) if c.startswith(("docker volume ls", "docker network ls"))
-    ]
+    # The core's own clean-up (its project's networks) still runs between them.
+    listings = [i for i, c in enumerate(calls) if c.startswith("docker network ls")]
     assert listings
     assert all(core < i < downs[len(ADDONS)][0] for i in listings)
     assert "Removing the addon networks the core was attached to..." in result.stdout

@@ -520,6 +520,13 @@ Konfigurationsverzeichnis) mit allen erzeugten Geheimnissen stehen. Ein spätere
 Einstellungen, weil die Deinstallation ihn sperrt; der nächste `addon start` erzeugt einen
 neuen.
 
+`--purge-data` löscht alle Volumes, die die Compose-Dateien des Moduls angeben, auch solche, die eine
+Wiederherstellung vor 1.16.0 ohne die Labels von Compose angelegt hat. Bleibt eines stehen, etwa
+weil ein Container es noch benutzt oder weil es einem anderen Projekt gehört, nennt der Befehl es
+mit dem Grund und endet mit 3: Seine Daten sind noch da, und das Modul bleibt installiert. Danach
+den Befehl wiederholen. Bis 1.15.0 konnte er solche Volumes stehen lassen und Erfolg melden; wie
+man sie findet, steht im [README](../../../README.md#deleting-the-data-of-an-add-on).
+
 Braucht ein anderes aktives Modul das zu entfernende („nötig“), lehnen beide Befehle ab, bevor
 sie etwas ändern, und nennen das abhängige Modul:
 
@@ -607,8 +614,10 @@ papaia-ctl uninstall --clean-up -y     # Kern-Container, alle Volumes und Netze 
 vorher abgeschaltet wurde (etwa die Datenbank und die Schlüssel des Verbindungsregisters nach
 dem Abschalten von `connect`). Der Befehl fährt den Kern mit allen Profilen und den
 Override-Dateien herunter und löscht danach jedes Volume und jedes Netz, das noch das Label
-`com.docker.compose.project=<projekt>` dieser Installation trägt. Er nennt, was er gelöscht
-hat. Volumes und Netze anderer Projekte bleiben unberührt; es wird nichts per `prune` gelöscht.
+`com.docker.compose.project=<projekt>` dieser Installation trägt, dazu jedes Volume ohne Label,
+das die Compose-Dateien des Kerns angeben (so legte eine Wiederherstellung vor 1.16.0 sie an). Er
+nennt, was er gelöscht hat. Volumes und Netze anderer Projekte bleiben unberührt; es wird
+nichts per `prune` gelöscht.
 Die Volumes der Add-ons gehören zu eigenen Projekten und bleiben (dafür
 `addon uninstall <modul> --purge-data`).
 

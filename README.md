@@ -939,8 +939,10 @@ link gateways last). `--node=NAME` stops one node; `--volumes` is not available 
 profiles: `docker compose down --volumes` removes the named volumes of their services and the
 anonymous volumes of their containers (a Redis or Postgres image declares one). It is limited to
 the optional modules (`librechat`, `litellm`, `localai`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`, and the profiles that follow from web search, `web-search-mcp` and `librechat-websearch`); the always-on services, the
-mandatory component Mein Bereich (`me`) and the manager keep their data, and any other profile is refused before anything runs. A volume that
-a service of another profile still mounts is left in place by Compose.
+mandatory component Mein Bereich (`me`) and the manager keep their data, and any other profile is refused before anything runs.
+A volume a restore created without the labels of Compose goes as well. One that stays, because a
+container still uses it or because it belongs to another Compose project, is named with its
+reason, and the command exits 3: its data is still there.
 
 With a [native LocalAI](#native-localai-on-apple-silicon), `stop` also unloads and disables its
 launchd job first (unless `--profiles` leaves `localai` out), and `--volumes` with the `localai`
@@ -1383,8 +1385,12 @@ after `connect` was switched off, for one). The core is taken down with every pr
 Compose files declare (the list `docker compose config --profiles` prints) and with the core
 overrides, as `docker compose down -v --remove-orphans`. Then every volume and network that
 still carries the label `com.docker.compose.project=<project>` of this installation is removed
-and named. Resources of other Compose projects, among them the add-ons' own projects, are not
-touched, and nothing is pruned; add-on volumes go with `addon uninstall <name> --purge-data`.
+and named, and so is a volume without that label which the core's Compose files declare (a
+restore before 1.16.0 created its volumes that way). Resources of other Compose projects, among
+them the add-ons' own projects, are not touched, and nothing is pruned; the volumes of active
+add-ons go only with `--addons` as well, those of one add-on with `addon uninstall <name>
+--purge-data`. A volume that no Compose file declares and that only begins with the project's name
+is named and left alone.
 A volume or network that cannot be removed (a container of another project still uses it)
 makes `uninstall` exit 1 with its name and the `docker volume rm` or `docker network rm` that
 removes it; the config directory is then kept, so the same command can run again.
@@ -2280,10 +2286,42 @@ tools/papaia-ctl addon members list   [--json] [--config-dir=PATH]
 | `stop` | Stops the add-on's containers. `--clean-up` removes them; volumes are kept. |
 | `remove` | Deactivates the add-on (`active: false`) and drops its integration fragments from the render. The config bundle and its secrets are **kept**, so `install` can reactivate it later. Refused while another active add-on lists it under `requires.addons`; `--force` proceeds with a warning. |
 | `run` | Runs a maintenance action the add-on declares under `actions:` — `docker compose run --rm <service> <args>` in the add-on's project, with the files and env of `addon start` — and exits with the action's code. Only declared actions with their fixed arguments run; without an action, lists the declared ones (`--json` for tools). The restore steps `erasure-replay` and `post-restore` are neither listed nor run here: only [`restore`](#restore) runs them. Single host only. |
-| `uninstall` | Removes the add-on's containers and networks, its override files and its entry in `deployment.yaml`, and revokes its model key if it has one. A network that a core service (the proxy, a service a pairing reaches, `papaia-egress`) still joined survives the add-on's own `down`; the uninstall then detaches the core containers from every network that carries the add-on's Compose project and removes it, so `PAPAIA_SUBNET_POOL` does not refuse the next `start` for it. The core containers keep running. A network that a container of another project still uses (another add-on's, for one) is kept and named, with the command that removes it; the uninstall does not fail for it. A distributed installation is not touched by this step. Its config bundle (`addons/<name>/` in the config directory) stays with every generated secret, so a later `install` meets the kept volumes with the secrets they were created with; only the revoked model key leaves it, and the next `addon start` makes a new one. Its proxy hosts and its clients in the realm go right after, through `npm-provision` and `keycloak-role-sync` (or at the next `start` when the stack is down); its service accounts and `aud-*` scopes go with them, since no installed module declares them any more. `--purge-data` (formerly `--clean-up`) also removes its volumes and its config bundle, and first runs the clean-up action the add-on marks with `on_uninstall: true` under `actions:` (for data it wrote outside its own volumes, such as records in other add-ons); without it the volumes and the config bundle stay and a later `install` uses them again. The clean-up action also runs for an add-on that `remove` deactivated, with the add-on's generated overrides, such as its `join_addons` networks, as if it were active. A failing clean-up action stops the uninstall before anything is removed (exit 3), so it can be fixed and retried. Like `run`, the clean-up action needs a single host: a distributed installation refuses to uninstall an add-on that declares one (exit 2). Refused, before anything is taken down, while another active add-on requires it; `--force` proceeds past each of these with a warning. An add-on that uses it optionally does not refuse it and is named. What the add-on contributed to the running LibreChat is removed from it right away (see below). The module name stays held and the realm roles of the add-on are deleted only after a confirmation (see [Names of an uninstalled add-on](#names-of-an-uninstalled-add-on)). |
+| `uninstall` | Removes the add-on's containers and networks, its override files and its entry in `deployment.yaml`, and revokes its model key if it has one. A network that a core service (the proxy, a service a pairing reaches, `papaia-egress`) still joined survives the add-on's own `down`; the uninstall then detaches the core containers from every network that carries the add-on's Compose project and removes it, so `PAPAIA_SUBNET_POOL` does not refuse the next `start` for it. The core containers keep running. A network that a container of another project still uses (another add-on's, for one) is kept and named, with the command that removes it; the uninstall does not fail for it. A distributed installation is not touched by this step. Its config bundle (`addons/<name>/` in the config directory) stays with every generated secret, so a later `install` meets the kept volumes with the secrets they were created with; only the revoked model key leaves it, and the next `addon start` makes a new one. Its proxy hosts and its clients in the realm go right after, through `npm-provision` and `keycloak-role-sync` (or at the next `start` when the stack is down); its service accounts and `aud-*` scopes go with them, since no installed module declares them any more. `--purge-data` (formerly `--clean-up`) also removes its volumes and its config bundle (see [Deleting the data of an add-on](#deleting-the-data-of-an-add-on)), and first runs the clean-up action the add-on marks with `on_uninstall: true` under `actions:` (for data it wrote outside its own volumes, such as records in other add-ons); without it the volumes and the config bundle stay and a later `install` uses them again. The clean-up action also runs for an add-on that `remove` deactivated, with the add-on's generated overrides, such as its `join_addons` networks, as if it were active. A failing clean-up action stops the uninstall before anything is removed (exit 3), so it can be fixed and retried. Like `run`, the clean-up action needs a single host: a distributed installation refuses to uninstall an add-on that declares one (exit 2). Refused, before anything is taken down, while another active add-on requires it; `--force` proceeds past each of these with a warning. An add-on that uses it optionally does not refuse it and is named. What the add-on contributed to the running LibreChat is removed from it right away (see below). The module name stays held and the realm roles of the add-on are deleted only after a confirmation (see [Names of an uninstalled add-on](#names-of-an-uninstalled-add-on)). |
 | `forget` | Releases the name an uninstalled add-on still holds, once the realm holds nothing of it, and removes its settings (see [Names of an uninstalled add-on](#names-of-an-uninstalled-add-on)). Asks first; without a terminal it needs `-y`. |
 | `components` | Read-only. Lists the software each registered add-on bundles, from the `components` of its manifest: name, version, role (`primary` or `sidecar`) and the image variable that carries it. An add-on's own version counts changes to the bundle, this says what runs inside it. A tag the add-on's `.env` pins instead of the catalog's is shown as overridden, and a floating tag (`postgres:18`) is marked. `<name>` narrows the list to one add-on, `--json` prints `{"schema_version": 1, "addons": [...]}`. `install` prints the same list for the add-on it just registered. An add-on whose manifest declares no components is listed without any. |
 | `check` | Evaluates all active add-ons against the current core for compatibility and prints a status table (OK / INCOMPATIBLE / UNKNOWN). Exit 0 when all add-ons are compatible, exit 2 if any are INCOMPATIBLE. `--target-core=PATH` checks against a different core checkout for a dry-run before an upgrade. When the core ships the suite matrix `compat/suite.yaml`, every add-on it names must have a version of the core's suite or the suite before it (axis `matrix`, see [`docs/compatibility.md`](docs/compatibility.md)). `--json` prints machine-readable output. `--force` demotes INCOMPATIBLE to a warning (exit 0). An add-on built against a newer contract generation than the target serves is reported with every missing generation and its meaning, for example `missing generations 4, 5, 6, 7, 8, 9, 10, 11, 12; 12: add-on ingress integration.nginx (ADR 0023)`; see the generation table in [`ADDON_API`](ADDON_API). |
+
+#### Deleting the data of an add-on
+
+`addon uninstall <name> --purge-data` deletes every volume the add-on's Compose files declare, by
+its real name. A restore before 1.16.0 created volumes without the labels of Compose; they go as
+well. A volume of an earlier version of the add-on, which its files no longer declare, goes only
+when it has the label of a Compose project that is this add-on's alone. Never deleted: a volume
+declared `external: true`, one that the core or another installed add-on also names, one whose
+label names another Compose project, and one without a label whose name does not say whose it is.
+
+A volume that stays, for one of these reasons or because a container still uses it, is named with
+the reason: its data is still there. The command then exits 3 and the add-on stays installed,
+without its containers and its other volumes, which are deleted by then.
+When a container still uses it, stop that container and run the command again; its clean-up
+action runs again too, and `--force` goes on when that fails without the data. When it is
+somebody else's as well, finish with `addon uninstall <name>` without `--purge-data`: it leaves
+the named volumes, and the config bundle of the add-on. An `external: true`
+volume is not named. A volume that no Compose file declares and that only looks like the
+add-on's, by its name or by a project several add-ons shared, is named, but does not stop the
+command. In a distributed installation the volumes stay on the node of the add-on, and the
+command says so.
+
+Up to 1.15.0 the command could report success and leave such volumes. To look for them:
+
+```bash
+docker volume ls --format '{{.Name}}\t{{.Label "com.docker.compose.project"}}' | grep '^<project>_'
+```
+
+`<project>` is the add-on's name, for one installed long ago the name of its directory; the core's
+is `COMPOSE_PROJECT_NAME`. Flow's `<core project>-papaia-flow-federation` has a name of its own. The
+second column is empty for a volume a restore created. Compare the list with `addon list` before
+you delete anything: the volumes of installed add-ons look the same.
 
 #### Names of an uninstalled add-on
 

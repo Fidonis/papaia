@@ -2176,7 +2176,7 @@ _restore_seed_startgate() {
         warn "ever changed may be deactivated, see docs/de/wiederherstellung.md."
         return 0
     fi
-    if docker volume create "$volume" >/dev/null \
+    if _restore_create_volume "$volume" \
             && _docker_run -i -v "$volume:/volume" "$BACKUP_IMAGE" \
                 sh -c 'tar xf - -C /volume' < "$archive"; then
         info "$(awk -F'\t' '$1 == "SEED" { printf "Start gate: %s entries of the erasure journal are replayed, %s are older than the point.", $2, $3 }' <<< "$out")"
@@ -2197,6 +2197,17 @@ grep -q "\"pending_core\":true" /volume/startgate-state.json'
 _restore_open_archive() {
     printf '%s\n' "$_RESTORE_IDENTITIES" \
         | py_cli restore-open --snapshot="$1" --archive="$2" --identity=-
+}
+
+# Create the volume $1 with the labels Compose would give it (lib/purge_volumes.py), so that
+# the commands that delete data find it; without them when its project is not known.
+_restore_create_volume() {
+    local label
+    local -a labels=()
+    while IFS= read -r label; do
+        [ -z "$label" ] || labels+=(--label "$label")
+    done < <(py_cli volume-labels --volume="$1" < /dev/null | tr -d '\r')
+    docker volume create "$1" ${labels[@]+"${labels[@]}"} > /dev/null
 }
 
 # $1 snapshot, $2 kind, $3 archive, $4 target, $5 owner
@@ -2221,7 +2232,7 @@ _restore_artifact() {
                 return 0
             fi
             info "  volume $target ($owner)"
-            docker volume inspect "$target" >/dev/null 2>&1 || docker volume create "$target" >/dev/null
+            docker volume inspect "$target" >/dev/null 2>&1 || _restore_create_volume "$target"
             # lib/person.py: what was erased of a person is applied again from a journal:
             # that of the workplace (lib/core_journal.py), and that of the memory with the
             # lifecycle profile (papaia-memory applies it before it starts). What was

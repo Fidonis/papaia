@@ -155,7 +155,8 @@ def new_volumes(listing: str, core: str, manifest: dict, repo_root: Path,
     erasure label` per line.
 
     Only a volume Compose made for exactly the project `core` counts: one without the labels
-    (created by hand, external, written by a restore) belongs to somebody else or cannot be told.
+    (created by hand, external, written by a restore before 1.16.0) belongs to somebody else
+    or cannot be told.
     Volumes R0 names stay with the restore, also the ones it left out: they are older than
     the upgrade. The rest is compared by its Compose key, since a name may be spelled out in
     the Compose file, with the keys `declared` by the release gone back to."""
