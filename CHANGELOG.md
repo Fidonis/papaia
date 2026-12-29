@@ -670,6 +670,23 @@ based on merged pull requests; this file mirrors the published releases.
   builds the environment of the earlier release, which refused its `restore` without it.
 - `doctor`, `upgrade` and `rollback` no longer warn that `PAPAIA_DEFAULT_MODEL` names no model
   when only the overlay of `ai/litellm/config.yaml` defines that model.
+- **A backup archives the audit database last.** It was archived before the database of the
+  workplace and before every add-on. Rows delivered in between were missing in the restored
+  store, and papaia-audit refused the source for that gap from then on. Now the store holds
+  every row a source had delivered when it was archived, also in the restore point of an
+  upgrade and across the nodes of a distributed installation. A source that delivered during
+  the backup still has to be continued after a restore, and nothing is lost: `restore` ends
+  with that hint, `papaia-ctl doctor siem` names the sources, and `papaia-ctl audit continue`
+  stores their rows (`docs/audit.md`, "A source that started over").
+
+### Known issue: a backup of 1.15.0 or earlier can leave a gap in the audit store
+
+A restore point made by 1.15.0 or earlier while the installation ran can lack audit rows that
+a source had delivered and no longer holds; the restore point an upgrade from such a release
+makes is one of them. After its restore, papaia-audit refuses that source with
+`audit.source_seq_gap`. `papaia-ctl doctor siem` does not name the source, and there is no
+command yet that continues it; its rows wait in its outbox until a later release brings one.
+Make a new backup after the upgrade.
 
 ## [1.15.0] - 2026-12-24
 

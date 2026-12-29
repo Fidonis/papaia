@@ -359,7 +359,8 @@ Nothing stays at the edge, and secrets do not pile up there.
 **A restore point is not one moment across nodes.** The nodes are archived one after another,
 so Keycloak's database and LibreChat's can be a few minutes apart. That is the same as restoring
 one of them on its own: an account created in between exists in Keycloak but not yet in
-LibreChat, and LibreChat creates it again at the next sign-in.
+LibreChat, and LibreChat creates it again at the next sign-in. The audit database is archived
+last, after the data of every node ([audit.md](audit.md#backup-and-restore)).
 
 `restore --only=node:edge` puts back the data of the edge node only: it stops the services
 there whose data it replaces, writes the data back and starts them, and touches no other node.
