@@ -3151,7 +3151,8 @@ def _check_host_rules(
 
 def _subnet_pool_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any] | None]:
     """(failures, warnings, details) about PAPAIA_SUBNET_POOL (lib/subnet_pool.py): every
-    network of the installation lies in the pool, and no foreign network overlaps it.
+    network of the installation lies in the pool, none holds the block of another one, and
+    no foreign network overlaps it.
     Details are None without a pool. SubnetPoolError for an unusable setting."""
     found = subnet_pool.findings(ctx.config_dir, ctx.repo_root, ctx.run)
     if found is None:
@@ -3168,17 +3169,31 @@ def _subnet_pool_findings(ctx: Context) -> tuple[list[str], list[str], dict[str,
     fails = [subnet_pool.outside_message(pool, n) for n in found["outside"]]
     fails += [subnet_pool.foreign_message(pool, n) for n in found["foreign"]]
     warns: list[str] = []
-    room = subnet_pool.free_blocks(ctx.config_dir, ctx.repo_root)
+    room = subnet_pool.occupancy(ctx.config_dir, ctx.repo_root, ctx.run)
     if room is not None:
-        left, total = room
+        left, total = room["free"], room["total"]
+        unused = [n["name"] for n in room["leftover"]]
         details["free_blocks"] = left
+        details["leftover"] = unused
+        fails += [subnet_pool.clash_message(*c) for c in room["clashes"]]
         if left == 0:
             warns.append(
                 f"{subnet_pool.POOL_KEY} {pool} has no block left of its {total}: a new add-on,"
                 " an exit or the profile rag (papaia-rag-extract-net) would make 'setup' and"
                 f" 'start' refuse; enlarge it before switching one on ({subnet_pool.POOL_DOCS})"
+                + (f", or free a block with 'docker network rm {' '.join(unused)}'"
+                   if unused else "")
             )
     return fails, warns, details
+
+
+def _leftover_note(details: dict[str, Any]) -> str:
+    """The networks a part that was switched off left behind; new ones avoid their blocks."""
+    names = details.get("leftover") or []
+    if not names:
+        return ""
+    return (f"; no longer used, each still holding a block that new networks leave out:"
+            f" {', '.join(names)} ('docker network rm {' '.join(names)}' frees it)")
 
 
 def check_network(ctx: Context) -> CheckResult:
@@ -3215,7 +3230,8 @@ def check_network(ctx: Context) -> CheckResult:
             name,
             PASS,
             f"every network of the installation lies in {subnet_pool.POOL_KEY}"
-            f" {pool_details['subnet_pool']}; no SQL source: nothing leaves the stack directly",
+            f" {pool_details['subnet_pool']}{_leftover_note(pool_details)}; no SQL source:"
+            " nothing leaves the stack directly",
             pool_details,
         )
     env = sql_uplink.root_env(ctx.config_dir)
@@ -3243,7 +3259,8 @@ def check_network(ctx: Context) -> CheckResult:
     return CheckResult(
         name,
         PASS,
-        f"direct route to {hosts} SQL source(s) only through {network}; host rules match",
+        f"direct route to {hosts} SQL source(s) only through {network}; host rules match"
+        f"{_leftover_note(pool_details or {})}",
         details,
     )
 

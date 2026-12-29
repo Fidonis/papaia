@@ -89,7 +89,8 @@ tools/papaia-ctl start
   `papaia-audit` und `papaia-lifecycle`, Netze der aktiven Module ohne eigenen Bereich)
   erhalten einmal den nächsten freien Block und behalten ihn. Der Block eines Ausgangs wird
   frei, wenn er abgeschaltet wird, die Blöcke eines Moduls, wenn es aus `deployment.yaml`
-  entfernt wird.
+  entfernt wird. Docker behält das Netz eines abgeschalteten Ausgangs; ein anderes Netz
+  bekommt den Block erst, wenn das alte entfernt ist (`docker network rm <Netz>`).
 - Ein Netz mit eigenem Bereich behält ihn: ein Netz, für das ein Modul selbst `ipam`
   festlegt (Variablen aus der Wurzel-`.env` und der `.env` des Moduls aufgelöst), und die
   SQL-Verbindung mit `PAPAIA_SQL_UPLINK_SUBNET`. Ein solches Netz gilt nie als außerhalb

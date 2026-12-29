@@ -678,6 +678,14 @@ based on merged pull requests; this file mirrors the published releases.
   the backup still has to be continued after a restore, and nothing is lost: `restore` ends
   with that hint, `papaia-ctl doctor siem` names the sources, and `papaia-ctl audit continue`
   stores their rows (`docs/audit.md`, "A source that started over").
+- **An add-on starts after an exit of the core was switched off** in an installation with
+  `PAPAIA_SUBNET_POOL`. Docker keeps the network of the exit, for example after
+  `setup --enable-litellm=false`, and the next new network got the same block: Docker refused
+  it with "Pool overlaps with other one on this address space", and `start` ended with exit 4.
+  A new network now gets a block that no Docker network holds, also when it was assigned
+  such a block before: the next `start` or `addon start` helps. The blocks of existing
+  networks do not change, and `papaia-ctl doctor network` names the leftover network
+  (`docs/network.md`, "Address range of the networks").
 
 ### Known issue: a backup of 1.15.0 or earlier can leave a gap in the audit store
 
