@@ -35,11 +35,11 @@ from tests.test_person import (
     make_install,
 )
 
-# The categories of the receipt of papaia-work-bff 0.4.1, the release the core pins
+# The categories of the receipt of papaia-work-bff 0.6.0, the release the core pins
 # (work_bff/erasure/person.py): a receipt with another set counts as failed.
 WORK_CATEGORIES = (
     "conversations", "analyses", "mail_accounts", "tool_sign_ins", "tool_choices",
-    "tool_access", "settings", "sessions", "audit_outbox", "me_requests",
+    "tool_access", "presets", "settings", "sessions", "audit_outbox", "me_requests",
     "deletion_receipts",
 )
 WORK_ROW = ("papaia-work", "work")
@@ -109,7 +109,7 @@ def test_the_erasure_of_the_workplace_is_named_as_not_journaled(install, desk):
     text = person.render(report)
     assert "papaia-work/conversations: 3 (not journaled: a restore can bring it back)" in text
     row = next(r for r in _rows(install["config"]) if r["catalog_id"] == "work.me")
-    assert row["result"] == "allowed" and row["detail"] == {"count": 30}
+    assert row["result"] == "allowed" and row["detail"] == {"count": 33}
     assert list(SUBMISSION.iter_errors(row)) == []
 
 

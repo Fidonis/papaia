@@ -76,11 +76,13 @@ Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem ge
 der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
 mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Die eigene Sammlung einer
 Person trägt die Datenklasse `personal`, der Aufruf braucht deshalb die Routenklasse im Header
-`X-Papaia-Route-Class`. Der Arbeitsplatz schickt ihn bei Widgets noch nicht mit: Bis dahin
-zeigt das Widget 0, solange eine Person keine Dokumente hat, und danach seinen Fehlerzustand.
+`X-Papaia-Route-Class`. Der Arbeitsplatz schickt ihn ab papaia-work 0.6.0 mit, höchstens mit der
+Klasse, bis zu der der Suchserver dort freigegeben ist. Steht sie auf `internal`, zeigt das Widget
+0, solange eine Person keine Dokumente hat, und danach seinen Fehlerzustand: unter „Verwaltung ›
+Werkzeuge“ auf `personal` anheben.
 Außerdem lehnt der Arbeitsplatz Antworten über 256 KiB ab (Vorgabe), was die Liste bei einigen
-hundert Dokumenten erreicht. Solange das Profil
-`knowledge-map` an ist oder ein Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
+hundert Dokumenten erreicht. Solange ein
+Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
 Studio vor 0.3.0), lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
 [docs/rag.md](../../rag.md#start-page-widget).
 
@@ -725,8 +727,8 @@ papaia-ctl catalog ceiling list
   gesenkt“). Wer den Katalog liest, etwa Flow und der Assistent, sieht die wirksame Klasse.
 - Neben der wirksamen Klasse nennt der Katalog die vom Modul erklärte
   (`data_class_declared`). Das Feld entfällt, solange ein Leser mit einem papaia-kit vor
-  0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt: die Wissenslandkarte
-  (Profil `knowledge-map`), Data, Assist vor 0.2.0, Studio vor 0.3.0 und Flow vor 0.2.0. Die
+  0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt:
+  Data, Assist vor 0.2.0, Studio vor 0.3.0 und Flow vor 0.2.0. Die
   gesenkte Klasse gilt in beiden Fällen. Solange ein solcher Leser installiert ist, stehen
   auch die Widgets der Module (Startseite) nicht im Katalog; das Rendern warnt und nennt ihn.
 - Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
@@ -1109,7 +1111,7 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
 - **Text eigener Dokumente.** Lädt eine Person in Mein Bereich eine PDF- oder DOCX-Datei
   hoch, zieht der Suchserver den Text über Tika heraus (`RBAC_EXTRACT_URL`, höchstens 20 MiB
   je Datei, `RBAC_EXTRACT_MAX_BYTES`; Fidonis/papaia-me#101). Mein Bereich selbst bekommt
-  weder Extraktion noch ein neues Netz. Der angeheftete Suchserver 0.7.0 nimmt Dateien an
+  weder Extraktion noch ein neues Netz. Der angeheftete Suchserver 0.8.0 nimmt Dateien an
   (Fidonis/papaia#864).
 - **Eigene Schlüssel am Modell-Gateway.** Suchserver und Ingester betten mit den
   Modulschlüsseln `papaia-rag-search` und `papaia-rag-ingest` ein, nicht mehr mit dem
@@ -1240,7 +1242,7 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Austausch per Umbenennen). Ein Client darf dann nur die Wirkungen seiner Kopplung nutzen,
   `flow-engine` mit `r` also nur lesen. Der Chat steht fest mit `librechat=rwdm` in der
   Konfiguration, damit `qdrant-admin` im Chat verwalten kann; ein unbekannter Client liest
-  nur. Der festgelegte Suchserver 0.7.0 liest Datei und Einstellungen
+  nur. Der festgelegte Suchserver 0.8.0 liest Datei und Einstellungen
   (Fidonis/qdrant-mcp-rbac#127).
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
@@ -1293,16 +1295,15 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   `pki/external/core/manager-tls/`. Startet ein Befehl im Manager den
   Realm-Abgleich, tritt die Brücke dem Netz erst beim nächsten `papaia-ctl start` bei.
 - **Kein Startseiten-Widget.** Ein Widget mit den Sammlungen der Person (Fidonis/papaia#869)
-  ist noch nicht deklariert: Der Katalog des Kerns übernimmt Widgets, der Arbeitsplatz zeigt
-  sie aber noch nicht an (Fidonis/papaia-work#34), und keine Operation der Suche listet die
-  Sammlungen in der Form, die ein Widget liest.
+  ist nicht deklariert: Keine Operation der Suche listet die Sammlungen in der Form, die ein
+  Widget liest.
 - **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
   Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das
   Datenverzeichnis von Docker (dort liegen die Volumes von Qdrant und Ingester) weder auf
   dm-crypt/LUKS noch auf einem verschlüsselten ZFS-Dataset liegt.
 
-Der Katalogeintrag `qdrant.collections` nennt auch die Operationen des Suchservers 0.7.0: die
+Der Katalogeintrag `qdrant.collections` nennt auch die Operationen des Suchservers 0.8.0: die
 Suche über alle eigenen Sammlungen (`search_my_collections`), Stichwortsuche, Lesen eines
 Dokuments, Schreiben von Dokumenten als Text und die eigene Sammlung einer Person
 (`add_personal_document` und folgende, Datenklasse `personal`) mit Export und Löschung durch

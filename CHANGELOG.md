@@ -63,6 +63,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Upgrade notes
 
+- **The knowledge map ranks by words where it has no embedding endpoint.** With
+  papaia-knowledge-map 0.4.0 the fallback for an embedding outage, and the ranking of a map
+  without an endpoint, is a word matcher; its floor `KM_LEXICAL_ABSTENTION_THRESHOLD` now
+  defaults to 0.3 (it was 0.2) and measures a share of words, not a cosine, so a value you
+  calibrated before does not carry over. `KM_RANKING` (`auto`, `lexical`, `embedding`)
+  chooses what ranks; `lexical` makes no embedding call at all.
 - **After an upgrade in the management panel, the first `papaia-ctl` command on the host
   builds its runtime environment again.** It needs the package index, or `PIP_INDEX_URL` or
   `PIP_FIND_LINKS`, and write access to `tools/`: run `papaia-ctl doctor ctl_runtime` once
@@ -70,6 +76,10 @@ based on merged pull requests; this file mirrors the published releases.
   stays on 1.15.0**, because the upgrade in the panel failed or was rolled back, has to run
   `papaia-ctl setup -y` on the host first: until then `restore`, `status`, `doctor` and
   `backup` are refused there.
+- **The state database of the RAG ingester moves forward only.** qdrant-ingest 1.5.0 moves it
+  from schema version 6 to 7, and 1.4.0 refuses it afterwards. The restore point of
+  `papaia-ctl upgrade` holds the volume `qdrant-ingest-state` and `rollback` puts it back; with
+  `--no-backup`, back that volume up before the upgrade. No document is embedded again.
 - **Flow and the assistant: remove them before the upgrade, install them after it.** The suite
   lists Flow 0.3.0 and the assistant 0.2.0, and the upgrade from 1.15.0 stops at stage 0 while
   their 0.1.0 is active. Their settings and volumes stay (`docs/deployment.md`, "Flow and the
@@ -300,8 +310,8 @@ based on merged pull requests; this file mirrors the published releases.
   [#1000](https://github.com/Fidonis/papaia/issues/1000)).
 - **The person's own documents on the workplace's start page.** With the profile `rag` the
   catalog declares the widget "Meine Dokumente" and the role `rag-user` ("Use the knowledge
-  base"), which decides who sees it. The number shows once the workplace sends the data class
-  with the call (`docs/rag.md`, [#869](https://github.com/Fidonis/papaia/issues/869)).
+  base"), which decides who sees it. The number shows where the workplace holds the search server
+  up to `personal` (`docs/rag.md`, [#869](https://github.com/Fidonis/papaia/issues/869)).
 - **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
   removes the conversations of an account with their messages, files and tool results, with
   `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
@@ -339,8 +349,8 @@ based on merged pull requests; this file mirrors the published releases.
 - **The platform catalog says when the operator lowered a data class.** An operation or event
   below a confirmed ceiling now names the class its module declared (`data_class_declared`)
   beside the effective `data_class_max`. The field is left out, and the lowered class applies
-  as before, while a reader with a papaia-kit before 0.4.0 is installed: the profile
-  `knowledge-map`, the add-ons Assist and Data, Studio before 0.3.0 and Flow before 0.2.0.
+  as before, while a reader with a papaia-kit before 0.4.0 is installed: the
+  add-ons Assist and Data, Studio before 0.3.0 and Flow before 0.2.0.
   The documentation now says that a ceiling needs a second host account only while
   `approvals.four_eyes` is on ([#623](https://github.com/Fidonis/papaia/issues/623)).
 - **Presets for the workplace.** An add-on declares presets (instructions, tools, model) in its
@@ -359,8 +369,8 @@ based on merged pull requests; this file mirrors the published releases.
   warning, so an add-on that is already installed keeps running; `addon check` names it, and
   `addon install` of a new version and `addon upgrade` refuse it. A module that reads the
   catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while such a
-  module is installed, no widget is rendered and the render warns with its name. That is the
-  profile `knowledge-map`, or an active add-on out of Data, Assist before 0.2.0, Studio before
+  module is installed, no widget is rendered and the render warns with its name. That is
+  an active add-on out of Data, Assist before 0.2.0, Studio before
   0.3.0 and Flow before 0.2.0. An entry with widgets gets a new content hash when such a module
   is installed or removed, and a module that bound an approval to that hash asks for it again
   ([#938](https://github.com/Fidonis/papaia/issues/938),

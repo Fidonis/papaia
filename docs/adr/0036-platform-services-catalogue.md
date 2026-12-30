@@ -205,8 +205,8 @@ tool server for persons, and the entry declares them. papaia-knowledge-map offer
 reviewed and tested before that release, while the core still pinned 0.3.1, and names its
 operations for 0.4.0.
 
-**Consequences.** The map's own reader of the catalog is a kit before 0.4.0
-(`NO_WIDGETS_PROFILES`), which the entry respects: it carries no widget and no
-`data_class_declared`. The map does not inventory its own entry. The chat now sees the
+**Consequences.** The map's own reader of the catalog was a kit before 0.4.0 up to
+papaia-knowledge-map 0.3.1; 0.4.0 reads catalogs with widgets and `data_class_declared`. The
+entry itself carries neither. The map does not inventory its own entry. The chat now sees the
 server `KnowledgeMap` as described by the catalog (data class `internal`), like every other
 core server whose address the catalog knows (`lib/chat_tools.py`).

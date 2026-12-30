@@ -963,7 +963,8 @@ def test_forget_and_papaia_connect(
     )
     world.uninstall("acme-crm")
 
-    # No release takes the accounts of add-ons yet: released, and the operator is told.
+    # While no pinned release takes the accounts of add-ons: released, and the operator is told.
+    monkeypatch.setattr(af, "CONNECT_ADDON_ACCOUNTS", None)
     assert world.forget("acme-crm", apply=False) == af.CONFIRM
     assert "those of svc-acme-crm-sync stay" in capsys.readouterr().out
 

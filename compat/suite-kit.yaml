@@ -16,7 +16,8 @@
 # at its release tag: the release build record of its kit version (papaia-addons since
 # 1.4.1; the CI jobs of 1.4.0 used an earlier build of kit 0.1.0).
 #
-# The MCP servers (qdrant-mcp-rbac, paperless-mcp-rbac, espocrm-mcp-rbac) vendor no kit: no
+# qdrant-mcp-rbac vendors the kit from 0.8.0 on (kit 0.6.0) and renders no UI. The other MCP
+# servers (paperless-mcp-rbac, espocrm-mcp-rbac) vendor no kit: no
 # kit.lock, no papaia-kit dependency. Their entries carry neither `kit` nor `kit_build`, so the suite
 # check counts them out.
 #
@@ -127,6 +128,13 @@ repos:
       wheel_sha256: 183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b
   - name: qdrant-mcp-rbac
     role: mcp
+    kit:
+      version: 0.6.0
+      renders_ui: false
+    kit_build:
+      version: 0.6.0
+      commit: a4323c74623e9545e0b014f4bb838183bb75cb4e
+      wheel_sha256: 183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b
   - name: paperless-mcp-rbac
     role: mcp
   - name: espocrm-mcp-rbac

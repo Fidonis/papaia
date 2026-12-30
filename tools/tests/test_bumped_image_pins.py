@@ -37,8 +37,8 @@ BUMPED = {
         "@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439"
     ),
     ("ai/rag", "qdrant-ingest"): (
-        "ghcr.io/fidonis/qdrant-ingest:1.4.0"
-        "@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70"
+        "ghcr.io/fidonis/qdrant-ingest:1.5.0"
+        "@sha256:0d245c18e928ef480903f5aa27630b74468f81fcd04e17ec133a7caad13df0a1"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
         "docker.io/apache/tika:4.3.0-1-full"

@@ -55,7 +55,7 @@ and its audience mapper on the `librechat` client; on an existing realm `start`
 creates the client once the profile is on. External OIDC providers need an
 equivalent audience claim (see `src/infra/keycloak/README.md`).
 
-The server (papaia-knowledge-map 0.3.1) needs the identity provider at an
+The server (papaia-knowledge-map 0.4.0) needs the identity provider at an
 **https** issuer (`OIDC_ISSUER`): it refuses to start with a plain http one,
 and `setup` warns about it while the profile is on.
 
@@ -455,7 +455,7 @@ after an administrator released it. Three steps, each by a different role:
        papaia-ctl start
 
    The effects are read and check; neither needs a second person. What the server
-   enforces today: papaia-knowledge-map 0.3.1 checks every call with the effect `read`
+   enforces today: papaia-knowledge-map 0.4.0 checks every call with the effect `read`
    only (the allow list must release `read` for the client), so any pairing that
    releases `read` also lets the workplace call `report_outcome`, although the entry
    declares it as a write, and `check` is not enforced separately. The effects of the
@@ -499,7 +499,7 @@ stack's network over plain http.
 
 ## Upgrading from papaia-knowledge-map 0.2.0
 
-The core pins papaia-knowledge-map 0.3.1. An installation that ran 0.2.0
+The core pins papaia-knowledge-map 0.4.0. An installation that ran 0.2.0
 (core `1.10.0-rc.1` and older with the profile on) needs no step of its own:
 `papaia-ctl upgrade` runs `setup`, which
 
@@ -692,10 +692,13 @@ Two honesty mechanisms need deployment-specific calibration in
 - `KM_AMBIGUITY_MARGIN` — top-2 results closer than this are reported as
   ambiguous instead of silently resolved.
 
-During an embedding outage the server keeps answering with a lexical fallback
+During an embedding outage the server keeps answering with the word matcher
 (responses carry `degraded: true` and their own floor,
-`KM_LEXICAL_ABSTENTION_THRESHOLD`) instead of erroring out or abstaining on
-everything. From papaia-knowledge-map 0.4.0 on, `KM_RANKING` chooses what ranks: `auto` (default: embeddings where an embedding
+`KM_LEXICAL_ABSTENTION_THRESHOLD`, default 0.3) instead of erroring out or
+abstaining on everything. Its score is the share of the need's weighted words a
+source accounts for, not a cosine, so a floor calibrated for the earlier fallback
+(default 0.2 before papaia-knowledge-map 0.4.0) does not carry over.
+`KM_RANKING` chooses what ranks: `auto` (default: embeddings where an embedding
 endpoint is configured, else the word matcher), `lexical` (the word matcher only;
 no embedding call is made, so questions never leave the map) or `embedding`
 (embeddings only; the server does not start without an endpoint).

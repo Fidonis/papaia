@@ -16,6 +16,16 @@ entries:
       Reading, the person's own documents and the jobs of the ingester are as before. The
       content_hash of the entry changes, so modules that approved the search server ask for a
       new approval.
+  - id: core.rag-ingest-state-schema-7
+    kind: info
+    title: The state database of the RAG ingester moves forward only
+    applies_to:
+      profiles: [rag]
+    explanation: >
+      qdrant-ingest 1.5.0 moves its state database from schema version 6 to 7, and 1.4.0 refuses
+      it afterwards. The restore point of papaia-ctl upgrade holds the volume
+      qdrant-ingest-state and rollback puts it back; with --no-backup, back that volume up
+      before the upgrade. No document is embedded again.
   - id: core.workplace-erasure-journal
     kind: info
     title: An erasure in the workplace survives a restore from papaia-work 0.6.0 on
@@ -52,8 +62,8 @@ entries:
     title: The platform catalog names the declared class below a data class ceiling
     explanation: >
       Operations and events below a confirmed data class ceiling now carry
-      data_class_declared in platform/services.json. It is left out while the profile
-      knowledge-map or an add-on with a papaia-kit before 0.4.0 is installed (Data, Assist
+      data_class_declared in platform/services.json. It is left out while
+      an add-on with a papaia-kit before 0.4.0 is installed (Data, Assist
       before 0.2.0, Studio before 0.3.0, Flow before 0.2.0), because such a reader refuses the
       whole catalog for a field it does not know. The effective class is the same either way.
       The content hash of an entry below a ceiling changes with the field: a module that bound
@@ -90,9 +100,9 @@ entries:
       The catalog entry qdrant.collections gets the role rag-user and the widget "Meine
       Dokumente", and with that a new content hash: the workplace puts the search server back
       to review until an administrator approves it again. Assign rag-user to the persons who
-      should see the widget. It shows the number of a person's documents once the workplace
-      sends their data class with the call; until then persons who have documents see its error
-      state. See docs/rag.md.
+      should see the widget. In the workplace, raise the maximum class of the search server to
+      personal; approved up to internal, persons who have documents see the error state of the
+      widget. See docs/rag.md.
   - id: core.chat-web-rag-separation
     kind: info
     title: A new chat with the knowledge base starts without web search
@@ -126,7 +136,7 @@ entries:
     explanation: >
       The platform catalog carries the widgets add-ons and core profiles declare. A module
       with a papaia-kit before 0.4.0 refuses the whole catalog for a widget, so no widget is
-      written while the profile knowledge-map is on or one of these add-ons is active: Data,
+      written while one of these add-ons is active: Data,
       Assist before 0.2.0, Studio before 0.3.0, Flow before 0.2.0. The render warns and names
       it; an installation without one keeps its widgets. The content hash of an entry with
       widgets changes when such a module is installed or removed: a module that bound an
@@ -722,3 +732,16 @@ entries:
       before the assistant; they use the settings and volumes of the earlier version. The way
       back to 0.1.0 with its data is the backup made before the two were removed. See
       docs/deployment.md, "Flow and the assistant on the way to 1.16.0".
+  - id: core.knowledge-map-ranking
+    kind: info
+    title: The knowledge map ranks by words without an embedding endpoint and takes KM_RANKING
+    applies_to:
+      profiles: [knowledge-map]
+    explanation: >
+      With papaia-knowledge-map 0.4.0, a map without an embedding endpoint, and a request on
+      which the endpoint fails, rank by a word matcher over the structured fields of each
+      source. Its score is a share of the question's weighted words, not a cosine, and its
+      floor KM_LEXICAL_ABSTENTION_THRESHOLD now defaults to 0.3 (it was 0.2); a value you
+      calibrated for the earlier fallback does not carry over, set it again. KM_RANKING
+      (auto, lexical, embedding; default auto) chooses what ranks; lexical makes no
+      embedding call at all. Both are set in ai/knowledge-map/.env.

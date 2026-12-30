@@ -54,6 +54,8 @@ personal_settings:
           type: boolean
           default: true
           title: {de: "Notizen verwenden", en: "Use notes"}
+          hint: {de: "Sie schreiben sie selbst, nur für den Arbeitsplatz. Vom Gedächtnis sind sie getrennt.",
+                 en: "You write them yourself, for the workplace only. The memory is kept apart from them."}
         - key: about_me
           type: multiline_text
           max_length: 2000

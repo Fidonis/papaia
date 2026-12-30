@@ -486,7 +486,7 @@ audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it alread
 The same release reads `RBAC_DEFAULT_ROUTE_CLASS=internal`, `RBAC_MAX_ROUTE_CLASS=
 professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator operation
 `set_collection_class`, which sets `data_class` of a collection in `_collection_meta`
-(catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
+(catalog entry `qdrant.collections`). They take effect from 0.7.0 on; the core pins 0.8.0
 (Fidonis/papaia#864).
 
 ## Group rights from the workplace and Mein Bereich
@@ -547,7 +547,7 @@ Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
 and d (a write pairing; Fidonis/papaia-me#100). The personal operations take no collection name: the server derives the collection
 (`personal-<SHA-256 of sub>`) from the token, and no operation that names a collection reaches
-it, not even for an administrator. The pinned 0.7.0 offers them (Fidonis/papaia#864).
+it, not even for an administrator. The pinned 0.8.0 offers them (Fidonis/papaia#864).
 
 **Pairings for the next bill of materials.** The pairings come from the signed bill of
 materials of a suite; the core proposes these with the pin of 0.7.0 (Fidonis/papaia#864):
@@ -578,7 +578,7 @@ pairing, whatever the person holds.
 The file holds the clients with the effects of their pairing in the kit's format, for
 example `{"version": 1, "audiences": {"mcp-qdrant": {"flow-engine": ["read"]}}}`; `start`
 writes an empty list before the first realm sync. With an external identity provider the
-list follows the confirmed pairings whose sides are both installed. The pinned 0.7.0 reads
+list follows the confirmed pairings whose sides are both installed. The pinned 0.8.0 reads
 the file and both settings (Fidonis/qdrant-mcp-rbac#127): a token for `mcp-qdrant` reaches
 only the operations of the letters of its pairing.
 
@@ -663,15 +663,16 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
 - **The data class of the call.** A personal collection holds data of class `personal`, so the
   call needs a route class of at least `personal` (header `X-Papaia-Route-Class`); without the
   header the server applies `RBAC_DEFAULT_ROUTE_CLASS` (`internal`) and refuses it with
-  `class_exceeded`. The workplace does not send the header with a widget call yet. Until it
-  does, the widget shows 0 to a person without documents and its error state to a person who
-  has some.
+  `class_exceeded`. papaia-work sends the header with a widget call from 0.6.0 on, with no more
+  than the maximum class an administrator approved the search server with. Approved up to
+  `internal`, the widget shows 0 to a person without documents and its error state to a person
+  who has some: raise the class to `personal` in the workplace (*Verwaltung › Werkzeuge*).
 - **Rendering.** The catalog carries the widget while the profile is on, except while a
-  reader of an older kit is installed that refuses a catalog with widgets: the profile
-  `knowledge-map` with its pinned image (`catalog.NO_WIDGETS_PROFILES`) or an active add-on
+  reader of an older kit is installed that refuses a catalog with widgets: a core
+  profile with such a pinned image (`catalog.NO_WIDGETS_PROFILES`, none today) or an active add-on
   such as Data, Assist before 0.2.0, Flow before 0.2.0 or Studio before 0.3.0
-  (`catalog.OLD_READER_ADDONS`). Then the core leaves every widget out. The workplace shows it
-  once it renders widgets (Fidonis/papaia-work#34).
+  (`catalog.OLD_READER_ADDONS`). Then the core leaves every widget out. The workplace shows
+  widgets from papaia-work 0.6.0 on.
 
 A widget listing the person's collections needs an operation that answers in a shape a widget
 reads (`items` with `title`); `list_collections` answers with `collections`.
@@ -770,7 +771,7 @@ The search server joins `papaia-rag-extract-net` for it. The network stays inter
 out of the host, and the extractors still reach nothing but their callers. A file that makes
 Tika fail harms Tika, not the search server, which only receives the text.
 
-The pinned qdrant-mcp-rbac 0.7.0 reads both settings and accepts a file in
+The pinned qdrant-mcp-rbac 0.8.0 reads both settings and accepts a file in
 `add_personal_document` (Fidonis/papaia#864).
 
 ## Encryption at rest
@@ -801,4 +802,4 @@ they were fetched once (30 s later at the latest), and one document may take 900
 and 1000 pages. It has no API key: the ingester is its only peer. `papaia-ctl doctor rag`
 fails when it runs on a network that is not internal.
 
-The pinned ingester 1.4.0 reads `QI_DOCLING_URL` (Fidonis/papaia#864).
+The pinned ingester 1.5.0 reads `QI_DOCLING_URL` (Fidonis/papaia#864).

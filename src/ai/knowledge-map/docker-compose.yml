@@ -34,12 +34,12 @@ services:
 
   knowledge-map-mcp:
     logging: *papaia-logging
-    # The published papaia-knowledge-map 0.3.1 (linux/amd64, linux/arm64), built
-    # from papaia-knowledge-map 108137b (tag v0.3.1), the source commit recorded
+    # The published papaia-knowledge-map 0.4.0 (linux/amd64, linux/arm64), built
+    # from papaia-knowledge-map 3fc2f09 (tag v0.4.0), the source commit recorded
     # in service-env.json next to every variable the image reads
     # (`python -m lib.knowledge_map_env check`). Settings the core leaves at the
     # image's default, and why: DEFAULTS in tools/lib/knowledge_map_env.py.
-    image: ghcr.io/fidonis/papaia-knowledge-map:0.3.1@sha256:e22430083ebaa45976d7f2396c9b238188ca5d9aae7b076e9d78720cc8604b8c
+    image: ghcr.io/fidonis/papaia-knowledge-map:0.4.0@sha256:18c9969dbc5b2d82aa170950c73918c8e4fb6474c36a4d40d1341a898e85627f
     restart: unless-stopped
     environment:
       # The exact https issuer of the tokens (`iss`); the keys come through its
@@ -72,8 +72,10 @@ services:
       KM_EMBEDDING_API_KEY: ${KM_EMBEDDING_API_KEY}
       KM_EMBEDDING_MODEL:   ${KM_EMBEDDING_MODEL:-nomic-embed-text}
       KM_ABSTENTION_THRESHOLD: ${KM_ABSTENTION_THRESHOLD:-0.25}
-      KM_LEXICAL_ABSTENTION_THRESHOLD: ${KM_LEXICAL_ABSTENTION_THRESHOLD:-0.2}
-      # Read by papaia-knowledge-map 0.4.0 and later (earlier releases ignore it).
+      # The floor while the word matcher alone ranks (no embedding endpoint, or the
+      # endpoint failed for a request). Its score is the share of the need's weighted
+      # words a source accounts for, not a cosine; 0.3 is the image's default since 0.4.0.
+      KM_LEXICAL_ABSTENTION_THRESHOLD: ${KM_LEXICAL_ABSTENTION_THRESHOLD:-0.3}
       # auto: embeddings where KM_EMBEDDING_API_URL is set, else the word matcher;
       # lexical: the word matcher only, no embedding call; embedding: embeddings only.
       KM_RANKING:              ${KM_RANKING:-auto}

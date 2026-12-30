@@ -631,7 +631,7 @@ exposes:
         description:
           de: "Sieht auf der Startseite des Arbeitsplatzes die Zahl der eigenen Dokumente in der Wissensbasis."
           en: "Sees the number of their own documents in the knowledge base on the start page of the workplace."
-  # The ingester's tool server (qdrant-ingest 1.4.0, entry of its docs/catalog.md):
+  # The ingester's tool server (qdrant-ingest 1.5.0, entry of its docs/catalog.md):
   # its jobs and runs, a re-index, and the change events its documents send.
   - id: qdrant.ingest
     kind: mcp

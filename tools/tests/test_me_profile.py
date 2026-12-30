@@ -249,11 +249,11 @@ def test_the_list_names_a_full_source_commit_and_the_pinned_image():
     assert services["me-web"]["image"] == services["prefs"]["image"] == listed["image"]
 
 
-# The published Me the core pins: papaia-me 0.4.0, built from its tag v0.4.0. The digest is
+# The published Me the core pins: papaia-me 0.5.0, built from its tag v0.5.0. The digest is
 # the published index (linux/amd64, linux/arm64).
-ME_RELEASE_COMMIT = "629fabc01f6dc6b89b1191bb51aab7e00619aab3"
-ME_RELEASE_DIGEST = "sha256:80764cd3324c6a556202e5a772da2e2c02aa18336d6dcd7e8b75e9aec1e0cea6"
-ME_RELEASE_IMAGE = f"ghcr.io/fidonis/papaia-me:0.4.0@{ME_RELEASE_DIGEST}"
+ME_RELEASE_COMMIT = "9e5011f798d5208df2c2588a7f3d20fe900437cd"
+ME_RELEASE_DIGEST = "sha256:009843e18bf4d9a601505d31514e3e499ea172fbb99350765ab5787d14b8fcd2"
+ME_RELEASE_IMAGE = f"ghcr.io/fidonis/papaia-me:0.5.0@{ME_RELEASE_DIGEST}"
 
 
 def test_me_web_and_prefs_run_the_published_release():

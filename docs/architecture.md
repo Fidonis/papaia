@@ -1630,8 +1630,8 @@ read-only; the core is their only writer.
   widget with `input` and `refresh` filled with their defaults and both languages of the
   title; it is part of the entry's `content_hash`. A reader with a papaia-kit before 0.4.0
   refuses the whole catalog for a widget, so no widget is rendered while such a reader is
-  installed: a profile that is on with such a pinned server (`knowledge-map`), or an active
-  add-on known to vendor such a kit (`papaia-data`, `papaia-assist` before 0.2.0,
+  installed: a core profile whose pinned server vendors one (none since papaia-knowledge-map
+  0.4.0), or an active add-on known to vendor such a kit (`papaia-data`, `papaia-assist` before 0.2.0,
   `papaia-studio` before 0.3.0, `papaia-flow` before 0.2.0; `NO_WIDGETS_PROFILES` and
   `OLD_READER_ADDONS` in `tools/lib/catalog.py`). The render warns and names the profile or the
   add-on; an installation without such a reader keeps its widgets. The rule goes by the
@@ -1687,8 +1687,8 @@ read-only; the core is their only writer.
   `info`) per entry it lowered; consumers read the effective class unchanged. What is
   lowered also carries `data_class_declared`, the class the provider declared. A reader
   with a papaia-kit before 0.4.0 refuses the whole catalog for that field, so the render
-  leaves it out, with a warning, while such a reader is installed: the profile
-  `knowledge-map`, the add-ons `papaia-data`, `papaia-assist` before 0.2.0, `papaia-studio`
+  leaves it out, with a warning, while such a reader is installed: the
+  add-ons `papaia-data`, `papaia-assist` before 0.2.0, `papaia-studio`
   before 0.3.0 and `papaia-flow` before 0.2.0 (`NO_WIDGETS_PROFILES` and `OLD_READER_ADDONS` in
   `tools/lib/catalog.py`). The lowered class applies either way. A waiting ceiling, one
   for an entry or operation the catalog does not hold and one not below the declaration
