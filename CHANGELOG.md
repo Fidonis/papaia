@@ -12,6 +12,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Fixed
+
+- **A web search of the chat without a reranker model no longer logs a refused key.** The chat
+  asked the reranker on each search even when no model was named for it, and the model gateway
+  answered 401. Without `RERANKER_MODEL` in `ai/jinaai/.env` the rendered `librechat.yaml` now
+  sets `webSearch.rerankerType: none`, and the chat takes the passages in the order of the page
+  as before. A reranker type of your overlay and another Jina address stay in effect. No step is
+  needed beyond the upgrade (`docs/web-search.md`,
+  [#1083](https://github.com/Fidonis/papaia/issues/1083)).
+
 ## [1.16.0] - 2026-12-30
 
 Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the

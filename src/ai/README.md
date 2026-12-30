@@ -139,7 +139,8 @@ variable reference is in [`docs/configuration.md`](../../docs/configuration.md).
 - Image: `ghcr.io/fidonis/jina-reranker-api`
 - No published port; called by LiteLLM over `papaia-net`.
 - The model is chosen at setup time (`--reranker-model=NAME`) and reaches the
-  container as `RERANKER_MODEL`.
+  container as `RERANKER_MODEL`. Without one the chat does not call the reranker
+  ([web search](../../docs/web-search.md#reranking-in-the-chat)).
 
 ### mcp-websearch — web search for the workplace
 
