@@ -385,11 +385,12 @@ ausschalten: `papaia-ctl setup --librechat` / `--no-librechat`.
   obwohl sein Profil aus ist. Dasselbe gilt für jedes andere Profil, das `setup` ausschaltet.
 - Add-ons, die an den Chat andocken, bleiben verträglich (Generation 21 des
   Add-on-Vertrags); was sie für den Chat mitbringen, liegt bis zum Einschalten ungenutzt.
-- Der Chat ruft die Modelle mit dem Hauptschlüssel des Modell-Gateways auf. Die
-  Datenklassen der Routen prüft das Gateway für ihn nicht, und er bietet jedes Modell des
-  Gateways an, gehostete eingeschlossen. Welche Inhalte in den Chat dürfen, entscheidet der
-  Betreiber. Wer technisch ausschließen muss, dass Inhalte oberhalb einer Klasse ein Modell
-  erreichen, nimmt dieses Modell aus dem Gateway oder betreibt die Installation ohne Chat.
+- Der Chat ruft die Modelle mit dem Hauptschlüssel von LiteLLM oder, mit agentgateway, mit
+  einem eigenen Schlüssel auf. Die Datenklassen der Routen prüft das Gateway für ihn
+  nicht, und er bietet jedes Modell des Gateways an, gehostete eingeschlossen. Welche
+  Inhalte in den Chat dürfen, entscheidet der Betreiber. Wer technisch ausschließen muss,
+  dass Inhalte oberhalb einer Klasse ein Modell erreichen, nimmt dieses Modell aus dem
+  Gateway oder betreibt die Installation ohne Chat.
 
 ## Werkzeug-Server außerhalb der Suite im Chat
 
@@ -1337,8 +1338,9 @@ Das Schreiben in gemeinsame Sammlungen (`upsert_documents`, `upsert_points`) tr�
 1.16.0 die höchste Datenklasse `internal` (vorher `confidential`): Module, die sich nach der
 Klasse im Katalog richten, etwa der Arbeitsplatz, lehnen es aus einem Gespräch oberhalb von
 `internal` ab. Die Klasse der Sammlung ändert daran nichts, und eine Obergrenze des Betreibers
-kann den Wert nur weiter senken. Lesen, die eigenen Dokumente einer Person und die Aufträge des
-Ingesters bleiben, wie sie sind.
+kann den Wert nur weiter senken. Der Suchserver prüft diese Klasse nicht selbst, und der Chat
+(LibreChat) richtet sich nicht nach ihr: Dort schreibt eine Person mit Schreibrecht wie bisher.
+Lesen, die eigenen Dokumente einer Person und die Aufträge des Ingesters bleiben, wie sie sind.
 
 Die Datenklasse je Sammlung, diese Operationen, die Audit-Zeilen des Suchservers (Quelle
 `mcp-qdrant`) und docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten

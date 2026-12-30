@@ -13,9 +13,10 @@ entries:
       that write into a shared collection (upsert_documents, upsert_points) now have the
       highest data class internal instead of confidential: modules that go by the class of the
       catalog, such as the workplace, refuse such a write from a conversation above internal.
-      Reading, the person's own documents and the jobs of the ingester are as before. The
-      content_hash of the entry changes, so modules that approved the search server ask for a
-      new approval.
+      The search server does not check this class itself, and the chat (LibreChat) does not go by
+      it: there a person with a write grant writes as before. Reading, the person's own documents
+      and the jobs of the ingester are as before. The content_hash of the entry changes, so
+      modules that approved the search server ask for a new approval.
   - id: core.rag-ingest-state-schema-7
     kind: info
     title: The state database of the RAG ingester moves forward only
@@ -706,7 +707,7 @@ entries:
       $PAPAIA_CONFIG_DIR/overlay/ai/librechat/librechat.yaml, or change its address.
   - id: core.replay-distributed
     kind: info
-    title: Where a replay cannot reach chat or model gateway, the platform stays closed
+    title: "Breaking: where a replay cannot reach chat or model gateway, the platform stays closed"
     applies_to:
       topology: [distributed]
     explanation: >

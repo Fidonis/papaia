@@ -540,8 +540,10 @@ The operations that write into a shared collection, `upsert_documents` and `upse
 have the highest data class `internal` (before core 1.16.0 `confidential`). A module that
 goes by the class of the catalog, such as the workplace, refuses such a write from a
 conversation above `internal`. The class of the collection does not change this, and a
-ceiling of the operator can only lower it further. Reading, the person's own documents and
-the jobs of the ingester are as before.
+ceiling of the operator can only lower it further. The search server does not check this
+class itself, and the chat (LibreChat) does not go by it: there a person with a write grant
+writes as before. Reading, the person's own documents and the jobs of the ingester are as
+before.
 
 Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
