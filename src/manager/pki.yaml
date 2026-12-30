@@ -1,12 +1,21 @@
-# The certificate the TLS bridge of the manager's API requests from the platform PKI
-# (docs/pki.md, contract papaia.platform-pki/1): a server certificate for
-# https://manager-tls:8443, the address of the catalog entry rag.uploads
-# (docs/rag.md, ADR 0048 decision 16). Issued while the profile `manager` is on, into
-# $PAPAIA_CONFIG_DIR/pki/core/manager-tls/. No `uid`: the bridge runs as the user
-# that owns the configuration directory, the same user that runs papaia-ctl.
+# The certificates of the profile `manager` from the platform PKI (docs/pki.md, contract
+# papaia.platform-pki/1), each into a directory of its own below
+# $PAPAIA_CONFIG_DIR/pki/core/. No `uid`: both services run as the user that owns the
+# configuration directory, the same user that runs papaia-ctl.
+#
+# - manager-tls, the TLS bridge of the manager's API: a server certificate for
+#   https://manager-tls:8443, the address of the catalog entry rag.uploads
+#   (docs/rag.md, ADR 0048 decision 16);
+# - papaia-manager: a client certificate, issued only while the profile `connect` is on as
+#   well. The connection registry asks every caller for one of the platform CA (mutual
+#   TLS). tools/lib/me_connect.py mounts the directory read-only into the manager and hands
+#   the paths over while both profiles run on the host.
 profile: manager
 pki:
   services:
     - name: manager-tls
       server:
         dns: [manager-tls]
+    - name: papaia-manager
+      client:
+        with_profiles: [connect]

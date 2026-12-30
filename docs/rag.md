@@ -755,8 +755,11 @@ A job of the ingester may name a credential of the connection registry
 asks the registry with the service account `svc-rag-ingest` for the accounts that account owns,
 never for a person's account (ADR 0048 decision 17, Fidonis/papaia#879):
 
-In 1.16.0 the management panel cannot add such accounts yet: the pairing `papaia-manager` ->
-`papaia-connect` comes with a later release. Keep the source credentials in `secrets.yaml`.
+A person with the role `connect-admin` adds such an account in the management panel. It needs
+papaia-manager 1.14.1, the profiles `manager` and `connect` on the same host, and the confirmed
+pairing `papaia-manager` -> `papaia-connect` (`r`, `w` and `d`), which the bill of materials lists
+from suite 1.16.1 on. In 1.16.0 the panel cannot add them: keep the source credentials in
+`secrets.yaml` there.
 
 - **Account.** While `rag` and `connect` are on and the core's naming register lists
   `svc-rag-ingest` for `papaia-rag`, the realm sync keeps the client: client credentials only,

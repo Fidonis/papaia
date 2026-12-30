@@ -1355,7 +1355,12 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
   deleted, or the volumes cannot be told apart, the command says so with the `docker volume`
   command to use and goes on. The way back step by step deletes none of them.
 - **Add-ons installed after the upgrade.** R0 does not hold them. The command names them before
-  the confirmation: they are not installed afterwards, and their data is deleted.
+  the confirmation, with their volumes: they are not installed afterwards, and their data is
+  deleted. Volumes without the labels of Compose, which a restore of an earlier release made, are
+  deleted by name like those of [`addon uninstall --purge-data`](#deleting-the-data-of-an-add-on),
+  once the checkout has moved. A volume that R0 or another add-on names, that the label of another
+  Compose project claims, or that only its name points to stays and is named with the reason. An
+  add-on's own copy of its erasure journal stays when the older release keeps it.
 - **Data written after the upgrade.** For an upgrade that already finished, the
   installation accepted writes after it; they are lost. `rollback` says so and needs
   `--accept-data-loss` (or typing `ja` at a terminal); `-y` does not replace it. While an
@@ -4413,7 +4418,7 @@ plans the realm role `connect-admin` (part of `papaia-admin`) and the bearer cli
 `papaia-connect`. The clients whose tokens the registry accepts (`CONNECT_PERSON_CLIENTS`,
 `CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS`) are empty in the core; a module
 that uses the registry names its entries, and `papaia-me` is added to the person clients while
-the profile `me` is on. Every setting is listed under
+the profile `me` is on, `papaia-manager` while the profile `manager` is on. Every setting is listed under
 [Connection registry variables](docs/configuration.md#connection-registry-variables). The
 registry sends its journal to `papaia-audit`, so keep the `audit` profile on. In a
 [distributed installation](#distributed-installations) the profile runs on the controller.
@@ -4421,11 +4426,24 @@ registry sends its journal to `papaia-audit`, so keep the `audit` profile on. In
 **Address.** The registry has no browser address and no administration page of its own. It
 answers at `https://connect:8080` with TLS 1.3 and, by default, mutual TLS: every caller
 needs a client certificate of the platform CA (`CONNECT_TLS_CLIENT_CA`). Only its declared
-consumers reach it: `me-web` on `papaia-connect-net`, and add-ons that list `connect`
-under `networks.attach`. It is not on `papaia-net`. `me-web` joins `papaia-connect-net`
-only while the profile `me` runs on the same host, and calls with its own client certificate of
-the platform CA (see [Mein Bereich](#mein-bereich-me), "Connection registry"). Clearing
+consumers reach it: `me-web` and `papaia-manager` on `papaia-connect-net`, and add-ons that
+list `connect` under `networks.attach`. It is not on `papaia-net`. `me-web` joins
+`papaia-connect-net` only while the profile `me` runs on the same host, and calls with its own
+client certificate of the platform CA (see [Mein Bereich](#mein-bereich-me), "Connection
+registry"); the same holds for `papaia-manager` with the profile `manager`. Clearing
 `CONNECT_TLS_CLIENT_CA` allows one-sided TLS, which the security profile `kritis` refuses.
+
+**Accounts of services.** A person with the role `connect-admin` manages the accounts that
+services own, such as the source credentials of the ingester, in the manager (papaia-manager
+1.14.1 and later). The manager gets a token for the registry only through the pairing
+`papaia-manager` -> `papaia-connect` with exactly the effects `r`, `w` and `d`. It is part of the
+bill of materials from suite 1.16.1 on; while `approvals.four_eyes` is `on` it waits for a second
+host account:
+
+```bash
+sudo tools/papaia-ctl pairing approve --client=papaia-manager --audience=papaia-connect --effects=rwd
+tools/papaia-ctl start                                          # as the owner of the config directory
+```
 
 **Disable.** Switch the profile off and remove its containers:
 
