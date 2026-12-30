@@ -12,7 +12,7 @@
     {
       "id": "qdrant.collections",
       "provider": "core:rag",
-      "version": "1.15.0",
+      "version": "1.16.0",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -1399,12 +1399,12 @@
           }
         }
       ],
-      "content_hash": "sha256:326b56371e43af864765c58bf9c5c8bbbf904fd8b40e0c71e923d40f6c626ed6"
+      "content_hash": "sha256:5e9ab88d1055cb3b4aa75745b102d411ef8279aee31782694fe0cbdbbb5049b3"
     },
     {
       "id": "qdrant.ingest",
       "provider": "core:rag",
-      "version": "1.15.0",
+      "version": "1.16.0",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -1890,7 +1890,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:0768baf140f2f1ca466a0294da05c3d49406c854b0daf793ec5568a866ad96fc"
+      "content_hash": "sha256:5fea377e5e9e989cd885c8ece03245e297b8ea34635e88cef4e97894d765a88f"
     }
   ],
   "models": [],
