@@ -99,6 +99,8 @@ suite.
 
 ### Security
 
+- **papaia-manager 1.14.1 contains a Docker Compose plugin without the seven known HIGH findings of
+  5.8.1.** They were accepted until 2027-01-12; `security/exceptions.yaml` has no entry any more.
 - **papaia-audit, papaia-memory and papaia-websearch take the fixed SQLite library.** Alpine
   replaced `sqlite-libs` 3.54.1-r1 with 3.54.1-r2, which fixes CVE-2026-154739 and
   CVE-2026-154740. With the earlier version gone from the repositories, the three images no
