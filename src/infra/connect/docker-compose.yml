@@ -25,8 +25,9 @@
 #     the profile `me` and papaia-manager while the profile `manager` runs on the host as
 #     well (generated override, each with a client certificate of the platform PKI), and
 #     add-ons that list `connect` under `networks.attach` (flow-control, assist-gate),
-#     which puts the registry on their own network. It is not on papaia-net. The database is on papaia-connect-db-net (internal) with the
-#     registry and the init container only; no add-on may attach either of them.
+#     which puts the registry on their own network. It is not on papaia-net. The
+#     database is on papaia-connect-db-net (internal) with the registry and the init
+#     container only; no add-on may attach either of them.
 #   - Credentials are sealed with one data key per account, wrapped by the master
 #     key in the volume `connect-keys` (or by OpenBao or a token, see
 #     .env.example). Only the registry mounts that volume. `papaia-ctl backup`
