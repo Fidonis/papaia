@@ -71,6 +71,12 @@ suite again; papaia-data stays outside it.
 - **Paperless 3.1.0 or older moves to 3.2.0 before the upgrade.** The bill of materials holds
   its `postgres:18.7` image with a newer digest, so stage 0 stops while such a version is active
   (`docs/deployment.md`, "Paperless before 3.2.0 on the way to 1.16.0").
+- **The chat asks Firecrawl for API v2.** `FIRECRAWL_VERSION` in `ai/librechat/.env` has no
+  effect any more. Only two cases need a step, both in `overlay/ai/librechat/librechat.yaml`:
+  if `FIRECRAWL_API_URL` names a server of your own that serves only v1, set
+  `webSearch.firecrawlVersion: "v1"`; if `webSearch.firecrawlOptions` there sets `parsePDF`,
+  `storeInCache`, `maxAge` or `changeTrackingOptions`, take them out, because v2 refuses a
+  request with them. Then run `papaia-ctl start`.
 - **Distributed installations: copy the gateway's waiting audit rows first.** Where LiteLLM
   runs on another node than the controller, rows that earlier installs of the bundle replaced
   are readable only in its running container, and the upgrade removes it. Copy them before the
@@ -812,13 +818,10 @@ suite again; papaia-data stays outside it.
 - **The web search of the chat reads the pages it finds again.** The chat asked Firecrawl for
   its API v1, which the shipped Firecrawl 2.x does not serve: each page ended with HTTP 404, and
   the answer rested on the titles and short texts of the hits alone. `librechat.yaml` now names
-  API v2 and no longer sets `parsePDF`, which v2 refuses; PDF files are still read. An
-  existing installation needs no step beyond the upgrade: `FIRECRAWL_VERSION` in
-  `ai/librechat/.env` has no effect any more, and the line can stay. If your
-  `overlay/ai/librechat/librechat.yaml` sets `parsePDF`, `storeInCache`, `maxAge` or
-  `changeTrackingOptions` in `webSearch.firecrawlOptions`, take them out: v2 refuses them.
-  If you point `FIRECRAWL_API_URL` at a server of your own that serves only v1, set
-  `webSearch.firecrawlVersion: "v1"` in that file.
+  API v2 and no longer sets `parsePDF`, which v2 refuses; PDF files are still read. With
+  the shipped Firecrawl and no Firecrawl settings in your overlay, an existing installation
+  needs no step beyond the upgrade: `FIRECRAWL_VERSION` in `ai/librechat/.env` has no effect
+  any more, and the line can stay. The other cases are in the upgrade notes.
 
 ### Known issue: a full distributed restore reports success although the start after it failed
 

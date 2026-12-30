@@ -286,6 +286,19 @@ entries:
       Switching the chat off no longer switches web search off while the workplace runs;
       papaia-ctl setup --no-web-search does. A script or Compose override of your own that
       names librechat-websearch for SearXNG or Firecrawl names web-search now.
+  - id: core.chat-firecrawl-api-v2
+    kind: info
+    title: The chat asks Firecrawl for API v2
+    applies_to:
+      profiles: [librechat-websearch, web-search]
+    explanation: >
+      The web search of the chat reads the pages it finds again: librechat.yaml names API v2,
+      the only one the shipped Firecrawl serves. FIRECRAWL_VERSION in ai/librechat/.env has no
+      effect any more. Two cases need a step in overlay/ai/librechat/librechat.yaml. If
+      FIRECRAWL_API_URL names a server of your own that serves only v1, set
+      webSearch.firecrawlVersion to "v1". If webSearch.firecrawlOptions there sets parsePDF,
+      storeInCache, maxAge or changeTrackingOptions, take them out: v2 refuses a request with
+      them. Then run "papaia-ctl start".
   - id: core.websearch-workplace
     kind: info
     title: Web search for the workplace starts with the upgrade and waits for two approvals
