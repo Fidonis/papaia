@@ -25,7 +25,7 @@ x-papaia-logging: &papaia-logging
 services:
   mcp-firecrawl:
     logging: *papaia-logging
-    image: ghcr.io/firecrawl/firecrawl-mcp-server@sha256:72c69efa530f45e41ddb4951169ae00c1c244b72130cfc8a62c46365e7ae2b1d
+    image: ghcr.io/firecrawl/firecrawl-mcp-server@sha256:804c05006318ba6f59a23a13dbe4586fc9a96d6fcaa6f9938e9db2642c25e4a5
     # Upstream publishes this image for linux/amd64 only. Pinning the platform lets an
     # arm64 host run it emulated (Rosetta on Docker Desktop, QEMU/binfmt on Linux arm64)
     # instead of failing the pull. Drop it once a multi-arch image exists.
