@@ -34,7 +34,7 @@ services:
     # The core's own image (Dockerfile next to this file, compat/own-images.yaml): one
     # standard-library Python file on a pinned Python base. Built, signed and pinned by
     # tools/build-images.
-    image: ghcr.io/fidonis/papaia-extract:1.16.1@sha256:9ccb0aaf8dd4fa97b597f675231c820eed9c1ca6c85ed72aa9eb30c995cc8fdd
+    image: ghcr.io/fidonis/papaia-extract:1.16.1@sha256:f6154a2d0e51aba7d4ab5d73694603f73d79d6ec3b1326ef4b6f21f8a8bfc6dd
     restart: unless-stopped
     command:
       - python3
