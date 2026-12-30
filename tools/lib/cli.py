@@ -5337,9 +5337,14 @@ def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
 
 
 def cmd_audit_continue(args: argparse.Namespace) -> int:
-    """`audit continue`: store the rows of a source whose numbering started over."""
+    """`audit continue`: store the rows of a source whose numbering started over, or with
+    `--accept-gap` of one whose earlier rows are missing."""
+    from . import realm_sync
+
     try:
-        argv, stdin = audit.continue_command(args.source, args.at, args.reason)
+        argv, stdin = audit.continue_command(
+            args.source, args.at, args.reason, account=realm_sync._host_account(),
+            accept_gap=args.accept_gap)
         return audit.run_in_service(Path(args.config_dir), argv, stdin)
     except audit.AuditError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -6809,6 +6814,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_continue.add_argument("--source", required=True)
     p_audit_continue.add_argument("--at", default="")
     p_audit_continue.add_argument("--reason", default="")
+    p_audit_continue.add_argument("--accept-gap", action="store_true")
     p_audit_continue.set_defaults(func=cmd_audit_continue)
     p_audit_deliver = sub.add_parser("audit-deliver")
     p_audit_deliver.add_argument("--wait", type=float, default=0.0)

@@ -1279,15 +1279,18 @@ def siem_skip_command(source: str, until: str, reason: str,
     return ["siem-skip"], json.dumps(request)
 
 
-def continue_command(source: str, at: str, reason: str) -> tuple[list[str], str]:
-    """`source-continue` and its request on stdin; the service checks everything again."""
+def continue_command(source: str, at: str, reason: str, *, account: str,
+                     accept_gap: bool = False) -> tuple[list[str], str]:
+    """`source-continue` and its request on stdin; the service checks everything again.
+    `account`: the host account that runs it, kept with the reason. `accept_gap`: also
+    where rows are missing; without it the service names them and changes nothing."""
     text = (reason or "").strip()
     if not SKIP_REASON_MIN <= len(text) <= SKIP_REASON_MAX or any(
         (ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in text
     ):
         raise AuditError(
             "audit continue needs --reason, 20 to 1000 characters: why the numbering of this "
-            "source started over."
+            "source started over, or why rows of it are missing."
         )
     if not _SOURCE_RE.fullmatch(source or ""):
         raise AuditError(f"'{source}' is not a source name.")
@@ -1295,7 +1298,8 @@ def continue_command(source: str, at: str, reason: str) -> tuple[list[str], str]
         raise AuditError(
             "audit continue needs --at=<source_seq>, the refused number 'doctor siem' names."
         )
-    request = {"source": source, "source_seq": int(at), "reason": text}
+    request = {"source": source, "source_seq": int(at), "reason": text,
+               "accept_gap": accept_gap, "account": account}
     return ["source-continue"], json.dumps(request)
 
 

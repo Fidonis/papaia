@@ -388,6 +388,20 @@ def test_a_refused_audit_source_is_named_with_the_guide_section():
     assert diagnosis._siem({"targets": []}) == []
 
 
+@pytest.mark.parametrize("expected, sentence", [
+    (3, "Vor der Nummer 9 fehlen 6 Zeilen (ab Nummer 3)."),
+    (8, "Vor der Nummer 9 fehlt 1 Zeile (ab Nummer 8)."),
+])
+def test_a_gap_of_an_audit_source_is_named_as_missing_rows(expected, sentence):
+    causes = diagnosis._siem({"refused_sources": [
+        {"source": "papaia-connect", "source_seq": 9, "age_seconds": 40,
+         "expected_source_seq": expected, "last_source_seq": expected - 1},
+    ]})
+    assert [c.line() for c in causes] == [
+        f"papaia-audit lehnt die Zeilen von papaia-connect ab: {sentence} (siehe Handbuch §S-11)"
+    ]
+
+
 def test_sentences_show_no_control_characters():
     cause = diagnosis._realm({"deviations": [
         "fail: client evil\x1b[31m: optional scope aud-flow added",

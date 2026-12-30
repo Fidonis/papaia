@@ -12,6 +12,19 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Fixed
+
+- **A source whose rows are missing in the audit store is named and can be continued on the
+  record.** papaia-audit refuses such a source for a gap (`audit.source_seq_gap`), for example after the
+  restore of a backup of 1.15.0 or earlier. It records that refusal now, `papaia-ctl doctor siem`
+  fails and names the source, the last stored and the refused number and how many rows are
+  missing, and `papaia-ctl audit continue` takes the source with the new switch `--accept-gap`.
+  Without the switch the command names the missing range and changes nothing. The missing range,
+  the reason and the host account are kept in `audit.numbering`, and the `config_changed` event
+  (`audit_source.accept_gap`) names the range; nothing is filled in
+  ([docs/audit.md](docs/audit.md#a-source-with-missing-rows---accept-gap)). The event of every
+  `audit continue` now names the host account (Fidonis/papaia#1069).
+
 ## [1.16.0] - 2026-12-30
 
 Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the
@@ -890,7 +903,7 @@ a source had delivered and no longer holds; the restore point an upgrade from su
 makes is one of them. After its restore, papaia-audit refuses that source with
 `audit.source_seq_gap`. `papaia-ctl doctor siem` does not name the source, and there is no
 command yet that continues it; its rows wait in its outbox until a later release brings one.
-Make a new backup after the upgrade.
+Make a new backup after the upgrade. Fixed in 1.16.1.
 
 ### Known issue: the manager cannot manage the accounts of services
 

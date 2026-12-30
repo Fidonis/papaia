@@ -178,7 +178,8 @@ def metrics(healths: Iterable[TargetHealth], oldest_event: datetime | None,
 def report(healths: Iterable[TargetHealth], oldest_event: datetime | None,
            verified: Mapping[str, bool], now: datetime,
            verified_at: datetime | None = None,
-           refused: Iterable[tuple[str, int, datetime]] = ()) -> dict[str, Any]:
+           refused: Iterable[tuple[str, int, datetime, int | None, int | None]] = (),
+           ) -> dict[str, Any]:
     """What `python -m papaia_audit siem-status` prints and `doctor siem` reads."""
     healths = list(healths)
     targets = []
@@ -195,10 +196,14 @@ def report(healths: Iterable[TargetHealth], oldest_event: datetime | None,
         })
     document = {"targets": targets,
                 "metrics": metrics(healths, oldest_event, verified, now, verified_at)}
-    # Sources whose rows are refused because their numbering started over (`audit continue`).
+    # Sources whose rows are refused (`audit continue`): the number is taken, or, with
+    # `expected_source_seq`, the rows from that number on are missing (`last_source_seq`:
+    # the last one stored, 0 for none).
     sources = [{"source": source, "source_seq": source_seq,
-                "age_seconds": max(0, int((now - refused_at).total_seconds()))}
-               for source, source_seq, refused_at in refused]
+                "age_seconds": max(0, int((now - refused_at).total_seconds())),
+                **({} if expected is None else {"expected_source_seq": expected,
+                                                "last_source_seq": last or 0})}
+               for source, source_seq, refused_at, expected, last in refused]
     if sources:
         document["refused_sources"] = sources
     return document

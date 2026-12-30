@@ -221,7 +221,7 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     audit.ensure_heads_folder(st.config)
     clients = st.config / "infra" / "audit" / "clients"
     for source in ("papaia-flow", "papaia-data", "papaia-me", "papaia-studio", "papaia-assist",
-                   "papaia-connect"):  # fmt: skip
+                   "papaia-connect", "papaia-lifecycle", "papaia-memory"):  # fmt: skip
         audit.issue_source_certificate(st.config, source)
     # papaia-me's certificate is from the right CA but no longer listed (a revoked or
     # replaced certificate); the foreign one is from another installation's CA.
@@ -238,6 +238,8 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
         ("assist", clients / "papaia-assist"),
         ("me", clients / "papaia-me"),
         ("connect", clients / "papaia-connect"),
+        ("lifecycle", clients / "papaia-lifecycle"),
+        ("memory", clients / "papaia-memory"),
         ("foreign", st.foreign / "infra" / "audit" / "clients" / "papaia-flow"),
     ):
         shutil.copytree(directory, st.certs / name)
@@ -460,9 +462,11 @@ def _studio(source_seq: int, correlation_id: str | None = None) -> str:
                   correlation_id=correlation_id or f"studio-{source_seq}")
 
 
-def _continue(stack: Stack, source: str, at: int) -> subprocess.CompletedProcess:
+def _continue(stack: Stack, source: str, at: int, *,
+              accept_gap: bool = False) -> subprocess.CompletedProcess:
     request = {"source": source, "source_seq": at,
-               "reason": "Add-on installed again with an empty database"}  # fmt: skip
+               "reason": "Add-on installed again with an empty database",
+               "accept_gap": accept_gap, "account": "host:anna"}  # fmt: skip
     return stack.service("source-continue", stdin=json.dumps(request))
 
 
@@ -494,8 +498,8 @@ def test_a_source_that_started_over_is_refused_until_an_operator_continues_it(st
     assert _seqs(repeat) == [(2, 2)]
     assert _refused(stack) == [("papaia-studio", 1)]
     direct = stack.psql("ingest", (
-        "SELECT audit.source_continue('papaia-studio', 1, 'a reason of enough characters',"
-        " 'c-1', 7)"
+        "SELECT * FROM audit.source_continue('papaia-studio', 1, 'a reason of enough"
+        " characters', 'c-1', 7, true, 'host:anna')"
     ))
     assert direct.returncode != 0 and "permission denied" in direct.stderr
     # Only the number doctor names.
@@ -516,7 +520,7 @@ def test_a_source_that_started_over_is_refused_until_an_operator_continues_it(st
     assert _seqs(retried) == [(1, 4), (2, 5)]
     assert _seqs(old) == [(2, 2)]
     assert gap["body"] == {"error_code": "audit.source_seq_gap"}
-    # A gap is not continued.
+    # A gap is not continued by the plain command.
     assert _continue(stack, "papaia-studio", 9).returncode == 2
 
     # Installed a third time: below the numbering that started again, so no gap either.
@@ -544,6 +548,84 @@ def test_a_source_that_started_over_is_refused_until_an_operator_continues_it(st
     assert recorded.stdout.split()[2] == "2"
     kept = stack.psql("owner", "UPDATE audit.numbering SET reason = repeat('x', 30)")
     assert "cannot be changed or removed" in kept.stderr
+
+
+def test_a_source_with_missing_rows_is_continued_only_when_the_gap_is_accepted(stack: Stack):
+    """The store lacks rows a source delivered and no longer holds (3 to 8 here)."""
+
+    def row(source_seq: int, tag: str = "gap") -> str:
+        return _event(source_seq, writer="papaia-lifecycle/api",
+                      correlation_id=f"{tag}-{source_seq}")
+
+    def send(*events: str) -> dict[str, Any]:
+        (result,) = stack.deliver(("lifecycle", _batch(*events)))
+        return result
+
+    source = "papaia-lifecycle"
+    numberings = f"SELECT count(*) FROM audit.numbering WHERE source = '{source}'"
+    assert _seqs(send(row(1), row(2))) == [(1, 1), (2, 2)]
+    # Never refused: no gap to accept, whatever the operator says.
+    early = _continue(stack, source, 9, accept_gap=True)
+    assert early.returncode == 2 and "no refused row" in early.stderr
+
+    assert send(row(9))["body"] == {"error_code": "audit.source_seq_gap"}
+    report = json.loads(stack.service("siem-status", check=True).stdout)
+    (entry,) = [s for s in report["refused_sources"] if s["source"] == source]
+    assert (entry["source_seq"], entry["expected_source_seq"], entry["last_source_seq"]) == (
+        9, 3, 2)
+
+    # Without the switch: the range, and nothing changed.
+    named = _continue(stack, source, 9)
+    assert named.returncode == 2
+    assert "6 rows of papaia-lifecycle are missing (source_seq 3 to 8)" in named.stderr
+    assert "--accept-gap" in named.stderr and "Nothing was changed" in named.stderr
+    assert stack.psql("read", numberings).stdout.split()[2] == "0"
+    assert send(row(9))["body"] == {"error_code": "audit.source_seq_gap"}
+    # Only the refused number.
+    assert _continue(stack, source, 8, accept_gap=True).returncode == 2
+
+    done = _continue(stack, source, 9, accept_gap=True)
+    assert done.returncode == 0, done.stderr
+    answer = json.loads(done.stdout)
+    assert (answer["continued_at_source_seq"], answer["missing_from"],
+            answer["missing_until"]) == (9, 3, 8)
+    assert source not in dict(_refused(stack))
+    assert _seqs(send(row(9), row(10))) == [(9, 3), (10, 4)]
+
+    kept = stack.psql("read", (
+        "SELECT after_source_seq || '/' || first_source_seq || '/' || missing_from || '/' ||"
+        f" missing_until || '/' || continued_by FROM audit.numbering WHERE source = '{source}'"
+    ))
+    assert kept.stdout.split()[2] == "2/9/3/8/host:anna", kept.stdout + kept.stderr
+    recorded = stack.psql("read", (
+        "SELECT (body -> 'object_ref' ->> 'id') || '/' || (body -> 'detail' ->> 'count') || '/'"
+        " || sub FROM audit.event WHERE source = 'papaia-audit' AND body ->> 'operation' ="
+        " 'audit_source.accept_gap'"
+    ))
+    assert recorded.stdout.split()[2] == f"{source}@9:missing:3-8/6/host:anna"
+
+    # The switch belongs to a gap only: a taken number is continued without it.
+    assert send(row(1, "new")) == CONFLICT
+    needless = _continue(stack, source, 1, accept_gap=True)
+    assert needless.returncode == 2 and "without --accept-gap" in needless.stderr
+    assert _continue(stack, source, 1).returncode == 0
+    assert _seqs(send(row(1, "new"))) == [(1, 5)]
+    verified = stack.service("verify", "--source", source)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+def test_a_source_the_store_holds_nothing_of_is_refused_from_its_first_number(stack: Stack):
+    source = "papaia-memory"
+    event = _event(5, writer="papaia-memory/api")
+    (refused,) = stack.deliver(("memory", _batch(event)))
+    assert refused["body"] == {"error_code": "audit.source_seq_gap"}
+    named = _continue(stack, source, 5)
+    assert named.returncode == 2 and "(source_seq 1 to 4)" in named.stderr
+    assert _continue(stack, source, 5, accept_gap=True).returncode == 0
+    (stored,) = stack.deliver(("memory", _batch(event)))
+    assert _seqs(stored) == [(5, 1)]
+    verified = stack.service("verify", "--source", source)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
 
 
 def test_a_removed_number_is_a_repeat_only_for_an_event_old_enough(stack: Stack):
@@ -677,8 +759,9 @@ def test_a_restored_source_behind_its_last_number_can_be_continued_back(stack: S
 
 
 # Runs next to an empty database: first the store of release 1.15.0 (every schema file of
-# this image but the numbering one, which that release did not have) with rows in it, then
-# the whole schema step on it. argv: the events before and after.
+# this image but the numbering and the gap one, which that release did not have) with rows
+# in it, then the step of 1.16.0 (the numbering) with a refusal recorded its way, then the
+# whole schema step twice. argv: the events before and after.
 _UPGRADE = r"""
 import json, sys
 from pathlib import Path
@@ -703,11 +786,21 @@ before, after = json.loads(sys.argv[1])
 nothing = Path("/tmp/nothing.sql")
 nothing.write_text("SELECT 1")
 numbering, m.SCHEMA_NUMBERING_SQL = m.SCHEMA_NUMBERING_SQL, nothing
+gap, m.SCHEMA_GAP_SQL = m.SCHEMA_GAP_SQL, nothing
 assert m.schema() == 0
 stored = send(before)
 m.SCHEMA_NUMBERING_SQL = numbering
 assert m.schema() == 0
-print("RESULT " + json.dumps([stored, send(after)]))
+with m.connect("ingest", autocommit=True) as conn:
+    conn.execute("SELECT audit.source_refusal_record('papaia-flow', 2)")
+m.SCHEMA_GAP_SQL = gap
+assert m.schema() == 0
+assert m.schema() == 0
+answers = send(after)
+with m.connect("read") as conn:
+    rows = conn.execute("SELECT source_seq, reason, expected_source_seq, last_source_seq"
+                        " FROM audit.source_refusal ORDER BY source_seq").fetchall()
+print("RESULT " + json.dumps([stored, answers, rows]))
 sys.exit(m.main(["verify"]))
 """
 
@@ -731,7 +824,7 @@ def test_the_schema_step_adds_the_numbering_to_a_store_with_rows(stack: Stack, t
             time.sleep(1)
         assert ready.returncode == 0, ready.stdout + ready.stderr
         before = [_event(1), _event(2), _event(3)]
-        after = [_event(2), _event(2, correlation_id="other"), _event(4)]
+        after = [_event(2), _event(2, correlation_id="other"), _event(4), _event(8)]
         result = _run("docker", "run", "--rm", "--network", f"container:{database}",
                       "--user", f"{os.getuid()}:{os.getgid()}",
                       "-e", "PAPAIA_AUDIT_DB_HOST=127.0.0.1",
@@ -741,7 +834,8 @@ def test_the_schema_step_adds_the_numbering_to_a_store_with_rows(stack: Stack, t
         (line,) = [x for x in result.stdout.splitlines() if x.startswith("RESULT ")]
         assert json.loads(line.removeprefix("RESULT ")) == [
             [1, 2, 3],
-            [2, "audit.source_seq_conflict", 4],
+            [2, "audit.source_seq_conflict", 4, "audit.source_seq_gap"],
+            [[2, "taken", None, None], [8, "gap", 5, 4]],
         ]
     finally:
         _run("docker", "rm", "-f", "-v", database, check=False)

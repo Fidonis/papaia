@@ -2739,8 +2739,8 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
 
 
 def _refused_sources(text: str) -> list[dict[str, Any]]:
-    """The sources papaia-audit refuses for a taken number, from the same report; an image
-    without the key refuses none."""
+    """The sources papaia-audit refuses for a taken number or, with `expected_source_seq`,
+    for a gap, from the same report; an image without the key refuses none."""
     refused = json.loads(status.first_line(text)).get("refused_sources", [])
     if not isinstance(refused, list):
         raise ValueError("refused sources")
@@ -2749,7 +2749,35 @@ def _refused_sources(text: str) -> list[dict[str, Any]]:
             raise ValueError("refused source")
         _count_field(entry, "source_seq")
         _count_field(entry, "age_seconds")
+        if "expected_source_seq" in entry:
+            _count_field(entry, "expected_source_seq")
+            _count_field(entry, "last_source_seq")
+            if not 1 <= entry["expected_source_seq"] < entry["source_seq"]:
+                raise ValueError("refused source")
     return refused
+
+
+def _refusal_text(entry: dict[str, Any]) -> str:
+    """One refused source of `_refused_sources` in `doctor siem`."""
+    source, number = entry["source"], entry["source_seq"]
+    command = f"'papaia-ctl audit continue --source={source} --at={number} --reason=...'"
+    expected = entry.get("expected_source_seq")
+    if expected is None:
+        return (
+            f"papaia-audit refuses the rows of {source}: source_seq {number} is taken or "
+            "belongs to an earlier numbering (set up again, or only its database restored); "
+            f"the rows wait in its outbox ({command}, docs/audit.md)"
+        )
+    last, count = entry["last_source_seq"], number - expected
+    rows = f"source_seq {expected}" if count == 1 else f"source_seq {expected} to {number - 1}"
+    return (
+        f"papaia-audit refuses the rows of {source} for a gap: "
+        + (f"the last stored source_seq is {last}, " if last else "none is stored, ")
+        + f"the refused one {number}; {count} row{'s are' if count > 1 else ' is'} missing "
+        f"({rows}). A restored older backup can cause this, or rows removed from the outbox; "
+        f"the rows from {number} on wait in its outbox (find the cause first, then {command}, "
+        "docs/audit.md)"
+    )
 
 
 def _siem_report(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -2792,7 +2820,8 @@ def check_siem(ctx: Context) -> CheckResult:
     sources.
 
     `fail` when the rows of a source are refused because their number holds another event
-    (the source started over, `audit continue`), when a target has not taken events for
+    (the source started over, `audit continue`) or because rows before it are missing (a
+    gap, `audit continue --accept-gap`), when a target has not taken events for
     more than 10 minutes (lag or failing deliveries), a chain does not verify, the volume
     of papaia-audit-db is 95 % full or more, or the service does not run; `warn` for more
     than 60 s behind, from 80 %, a target no longer configured that still holds events
@@ -2839,13 +2868,7 @@ def check_siem(ctx: Context) -> CheckResult:
     if refused:
         details["refused_sources"] = refused
     for entry in refused:
-        failures.append(
-            f"papaia-audit refuses the rows of {entry['source']}: source_seq "
-            f"{entry['source_seq']} is taken or belongs to an earlier numbering (set up "
-            "again, or only its database restored); the rows wait in its outbox "
-            f"('papaia-ctl audit continue --source={entry['source']} "
-            f"--at={entry['source_seq']} --reason=...', docs/audit.md)"
-        )
+        failures.append(_refusal_text(entry))
     for target in targets:
         line = f"{target['target']} {target['text']}"
         if target["status"] == "fail":
