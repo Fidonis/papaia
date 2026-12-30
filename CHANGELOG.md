@@ -305,6 +305,12 @@ based on merged pull requests; this file mirrors the published releases.
   `$PAPAIA_CONFIG_DIR/infra/work/.env` (default `0`: none) deletes conversations and analyses
   without activity for longer, from papaia-work 0.6.0 on
   ([#957](https://github.com/Fidonis/papaia/issues/957)).
+- **Settings of the workplace for answers and files.** From papaia-work 0.6.0 on,
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` takes `WORK_TOOL_CHOICE` (the automatic choice of tool
+  servers, one model request more for each question), `WORK_CALCULATION_TOOLS`,
+  `WORK_OWN_PRESETS` (presets people write for themselves), `WORK_TURN_TOKEN_BUDGET` (tokens one
+  answer may use), `WORK_FILE_MAX_BYTES` and `WORK_FILES_PERSON_MAX_BYTES`. The defaults are those
+  of the workplace ([docs/configuration.md](docs/configuration.md)).
 - **Page numbers for documents and an embedding model for the workplace.** `papaia-extract`
   answers `page_offsets` for a PDF, where its pages lie in the text, and the key of the
   workplace holds `papaia-embed` where the gateway has that route. papaia-work 0.6.0 uses both
