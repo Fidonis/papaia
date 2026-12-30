@@ -580,8 +580,12 @@ def _entry(clone: dict, module: str, at: str = "2099-01-01T00:00:00Z", **changed
 
 
 def _goes_back_to(clone: dict, files: dict[str, str]) -> None:
-    _release(clone["repo"], "1.10.0-new", {f"tools/lib/{n}": text for n, text in files.items()})
-    _git(clone["repo"], "tag", "-f", "v1.10.0")
+    repo = clone["repo"]
+    _release(repo, "1.10.0-new", {f"tools/lib/{n}": text for n, text in files.items()})
+    # The rollback compares VERSION with the release it goes back to.
+    (repo / "VERSION").write_text("1.10.0\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-a", "--amend", "-m", "release 1.10.0")
+    _git(repo, "tag", "-f", "v1.10.0")
 
 
 @pytest.mark.parametrize("finished", [True, False])
