@@ -786,7 +786,7 @@ def test_the_upgrade_judges_an_add_on_it_moves_by_its_new_checkout(release, tmp_
 
 CORRELATION = "0b5a4c84-6f0a-4f36-9a4e-0d0c5a7d1e11"
 # The modules no bill of materials of the suite lists.
-UNLISTED = ("papaia-data", "papaia-knowledge-map")
+UNLISTED = ("papaia-data", "papaia-knowledge-map", "papaia-messenger")
 
 
 def _module(tmp_path: Path, name: str = "papaia-data", version: str = "0.5.0",

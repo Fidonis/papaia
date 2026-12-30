@@ -1947,7 +1947,8 @@ to that tag for the same reason.
 reserved for it, its names in the register and, for a module of the compatibility matrix,
 `trust: platform`. These are `qdrant`, `qdrant-connect`, `qdrant-ingest`, `paperless`,
 `paperless-connect`, `espocrm` and the modules with a repository of their own, `papaia-flow`,
-`papaia-assist`, `papaia-studio`, `papaia-data` and `papaia-knowledge-map`; and every other
+`papaia-assist`, `papaia-studio`, `papaia-data`, `papaia-knowledge-map` and
+`papaia-messenger`; and every other
 name the platform's naming register gives as owner or declarer, the image repositories among
 them (`paperless-mcp-rbac`). An add-on carries such a name on one of two grounds (`tools/lib/provenance.py`):
 
@@ -1956,7 +1957,7 @@ them (`paperless-mcp-rbac`). An add-on carries such a name on one of two grounds
   the add-on at that commit with their checksums, and the add-on directory holds exactly
   these. The directory may be a Git checkout, a snapshot of the manager or a plain copy.
 - **Files the operator confirmed**, for a module with a repository of its own that no
-  verified bill of materials lists: with suite 1.16.0 `papaia-data`, and an add-on named
+  verified bill of materials lists: with suite 1.16.0 `papaia-data`, `papaia-messenger`, and an add-on named
   `papaia-knowledge-map` (the suite ships the knowledge map as a profile of the core; its
   bill of materials lists that image under `papaia`, and no repository of that name).
   `--accept-unlisted-images` of `addon install`, of `addon upgrade` and, naming the module,

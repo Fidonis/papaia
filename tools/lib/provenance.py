@@ -75,7 +75,10 @@ from . import name_layers as nl
 # Add-ons with a repository of their own. While no verified bill of materials lists it,
 # the operator confirms their files.
 OWN_REPOSITORY_ADDONS = frozenset(
-    {"papaia-studio", "papaia-data", "papaia-flow", "papaia-assist", "papaia-knowledge-map"}
+    {
+        "papaia-studio", "papaia-data", "papaia-flow", "papaia-assist", "papaia-knowledge-map",
+        "papaia-messenger",
+    }
 )
 # The add-on repository of a bill of materials carries its add-ons in `<name>/`; a module
 # repository named like an add-on carries it in MODULE_ADDON_PATH.

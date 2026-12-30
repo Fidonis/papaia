@@ -1183,9 +1183,9 @@ tools/papaia-ctl upgrade --version=1.16.1 --accept-unlisted-images=papaia-data -
   (`addon_images_accepted`, `"command": "upgrade"`, the target version and the run's
   correlation id), only after stage 0 has passed and R0 is taken. A refused upgrade
   accepts nothing, and a rollback to R0 leaves no acceptance of the upgrade behind.
-- For a module of the suite that no bill of materials lists (Data, and an add-on under the
-  name `papaia-knowledge-map`) the option also confirms the module's files, those of
-  `--addon-path` when the run moves it. Without the confirmation the upgrade stops at stage
+- For a module of the suite that no bill of materials lists (Data, the messenger, and an
+  add-on under the name `papaia-knowledge-map`) the option also confirms the module's
+  files, those of `--addon-path` when the run moves it. Without the confirmation the upgrade stops at stage
   0 ([architecture](docs/architecture.md), "Names of the suite"). An upgrade started from
   1.15.0 does not do this yet: there you confirm after it, with `papaia-ctl addon install
   papaia-data --accept-unlisted-images` and `papaia-ctl addon start papaia-data`. Run both on
