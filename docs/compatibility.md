@@ -29,7 +29,7 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 | 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
 | 1.14.0 | released | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 | 1.15.0 | released | `>=1.15.0,<1.16.0` | 1..30 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
-| 1.16.0 | candidate | `>=1.16.0,<1.17.0` | 1..32 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
+| 1.16.0 | candidate | `>=1.16.0,<1.17.0` | 1..32 | `>=1.14.0,<1.15.0` | `>=0.5.0,<0.6.0` | `>=0.6.0,<0.7.0` | `>=0.3.0,<0.4.0` | – | `>=0.3.0,<0.4.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=0.3.0,<0.4.0` | `>=4.0.0,<5.0.0` | `>=4.0.0,<5.0.0` | `>=0.2.0,<0.3.0` |
 
 Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
 `papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -40,7 +40,9 @@ server in the platform catalog, so the core writes its chat entry and token mapp
 module such as the workplace can reach it through a confirmed pairing. Their 2.x line is
 named in row 1.10.1, where it ran before: core 1.11.0 accepts it as an add-on of the suite
 before, with its own chat entry as until now, so `upgrade` does not stop at an installed 2.x
-add-on, and the add-on is updated to 3.x afterwards.
+add-on, and the add-on is updated to 3.x afterwards. Row 1.16.0 names their 4.x line and EspoCRM
+0.2.x the same way: an installed 3.x or 0.1.x passes as a version of the suite before, and the
+new versions are installed after the core.
 
 Studio, Data, Flow and the assistant are no part of suite 1.10.0: they
 come with suite 1.10.1, together with what the core adds for them (add-on contract
@@ -59,7 +61,7 @@ older core refuses it.
 Studio, Data, Flow and the assistant are no part of suites 1.12.0 to 1.15.0: they vendor kit
 0.1.0, and the kits 0.3.0 and 0.4.0, which the manager, Me and the workplace of these suites
 vendor, change how kit UI renders, so `pk-check bom` refuses the mix. The matrix keeps them as
-components, but no row from suite 1.12.0 on names them, so `papaia-ctl addon check`
+components, but no row of suites 1.12.0 to 1.15.0 names them, so `papaia-ctl addon check`
 judges an installed one by the add-on contract alone and notes that the matrix lists no
 version of it; the last row that names them is suite 1.11.0.
 The bills of materials of suites 1.12.0 to 1.15.0 list none of their images: `upgrade` stops
