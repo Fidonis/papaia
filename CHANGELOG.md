@@ -12,6 +12,25 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.16.1] - 2026-12-30
+
+Release of suite 1.16.1: corrections of the core 1.16.0, with papaia-manager 1.14.1. The suite
+matrix is unchanged. papaia-me, papaia-work (papaia-work-bff and papaia-work-web), papaia-studio
+and papaia-assist keep their versions, papaia-flow is 0.3.1, and papaia-data stays outside the
+suite.
+
+### Release
+
+- `VERSION` is `1.16.1`. The own images papaia-audit, papaia-chat-relay, papaia-docker-gate,
+  papaia-egress, papaia-extract, papaia-lifecycle, papaia-memory, papaia-people, papaia-replay
+  and papaia-websearch are built reproducibly with `tools/build-images build` and pinned as
+  `<name>:1.16.1@sha256:<digest>`.
+- The signed bill of materials `compat/suite-1.16.1.yaml` lists every image of the delivery and
+  the pairing `papaia-manager` -> `papaia-connect`.
+- Core 1.16.1 belongs to the row of suite 1.16.0 and accepts the same manager, module and add-on
+  versions; `compat/suite-kit.yaml` keeps describing suite 1.16.0.
+- `tools/check-image-pins check --mode=release` checks that every pin resolves.
+
 ### Changed
 
 - **Firecrawl 2.11.991 (was 2.11.989)**, and its MCP server is the build of 29 December 2026 (was

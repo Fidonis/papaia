@@ -12,7 +12,7 @@
     {
       "id": "knowledge-map",
       "provider": "core:knowledge-map",
-      "version": "1.16.0",
+      "version": "1.16.1",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
