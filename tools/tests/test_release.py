@@ -1,12 +1,14 @@
-"""The release 1.16.0: version, manager, Me and workplace pins, modules, start check and notes.
+"""The release 1.16.1: version, manager, Me and workplace pins, modules, start check and notes.
 
-The core is the release of suite 1.16.0, no candidate: it accepts no test trust anchor
+The core is the release of suite 1.16.1, no candidate: it accepts no test trust anchor
 (ADR 0030). Its compose files pin the manager, Me, the workplace and the connection registry
 of that suite, its matrix row and kit file name the same modules, the start check verifies the
-pinned manager against a signed bill of materials of suite 1.16.0, and the architecture
-document, the README and the changelog name the same versions (PLT-37-A4). A minor release has
-a row of its own. Studio, Flow and the assistant vendor kit 0.6.0 and are part of the suite
-again; Data stays out as it stayed out of the suites 1.12.0 to 1.15.0.
+pinned manager against a signed bill of materials of suite 1.16.1, and the architecture
+document, the README and the changelog name the same versions (PLT-37-A4). A patch release keeps
+the compatibility of its line: core 1.16.1 belongs to the matrix row and the kit file of suite
+1.16.0 (ROW), its bill of materials is suite 1.16.1. Studio, Flow and the assistant vendor kit
+0.6.0 and are part of the suite; Data stays out as it stayed out of the suites 1.12.0 to
+1.15.0.
 """
 
 from __future__ import annotations
@@ -21,10 +23,12 @@ from test_images import FakeRegistry, _bom, _core, _image, _new_keypair
 from lib import images, release_day, release_version, semver, suite
 
 REPO = Path(__file__).resolve().parents[2]
-RELEASE = "1.16.0"
-SUITE = "1.16.0"
-RELEASE_MANAGER = "1.14.0"
-# The row before: core 1.16.0 accepts the suites 1.16.0 and 1.15.0.
+RELEASE = "1.16.1"
+SUITE = "1.16.1"
+# The matrix row and the kit file the patch release keeps.
+ROW = "1.16.0"
+RELEASE_MANAGER = "1.14.1"
+# The row before: core 1.16.1 accepts the suites 1.16.0 and 1.15.0.
 BEFORE = "1.15.0"
 # The last row before 1.16.0 that names Studio, Data, Flow and the assistant.
 LAST_LISTED = "1.11.0"
@@ -58,7 +62,7 @@ def _manager_version() -> str:
     return tag
 
 
-def test_the_core_is_the_release_of_suite_1_16_0():
+def test_the_core_is_the_release_of_suite_1_16_1():
     version = images.core_version(REPO)
 
     assert version == RELEASE
@@ -68,7 +72,7 @@ def test_the_core_is_the_release_of_suite_1_16_0():
     assert images.bom_path(REPO, version) == REPO / "compat" / f"suite-{SUITE}.yaml"
 
 
-def test_the_tag_v1_16_0_passes_the_release_version_check():
+def test_the_tag_v1_16_1_passes_the_release_version_check():
     """The job release-version of the tag run (.github/workflows/images.yml) accepts it."""
     assert release_version.check(REPO, f"v{RELEASE}") == RELEASE
 
@@ -80,7 +84,7 @@ def test_the_manager_is_pinned_by_digest_in_the_range_of_suite_1_16_0():
 
     assert images.pin_problem(pin) is None
     assert ref.registry == "ghcr.io" and ref.repository == "fidonis/papaia-manager"
-    assert row is not None and row["suite"] == SUITE and row["status"] == "released"
+    assert row is not None and row["suite"] == ROW and row["status"] == "released"
     assert _manager_version() == RELEASE_MANAGER
     assert semver.satisfies(_manager_version(), row["versions"]["manager"])
     assert not semver.parse_version(_manager_version()).prerelease
@@ -120,9 +124,9 @@ def test_the_row_and_the_kit_file_of_suite_1_16_0_name_the_modules():
     row, before = suite.matrix_rows(suite.load_matrix(REPO), RELEASE)
     kit = yaml.safe_load((REPO / "compat" / "suite-kit.yaml").read_text("utf-8"))
 
-    assert row is not None and row["suite"] == SUITE and row["addon_api"]["current"] == 32
+    assert row is not None and row["suite"] == ROW and row["addon_api"]["current"] == 32
     assert MODULES <= set(row["versions"])
-    assert kit["suite"] == SUITE
+    assert kit["suite"] == ROW
     assert {r["name"] for r in kit["repos"] if r["role"] == "module"} == MODULES
     assert before is not None and before["suite"] == BEFORE
     assert CORE_MODULES <= set(before["versions"])
@@ -151,7 +155,7 @@ def test_studio_flow_and_the_assistant_join_again_and_data_stays_out():
 
 
 def _release_core(tmp_path: Path, keypair: tuple[Path, str], manager: str) -> Path:
-    """A release checkout whose signed bill of materials of suite 1.16.0 lists
+    """A release checkout whose signed bill of materials of suite 1.16.1 lists
     `manager` (a pinned reference) as the image of the manager."""
     ref = images.parse_ref(manager)
     bom = _bom(keypair[1], [], version=SUITE)
@@ -164,7 +168,7 @@ def _release_core(tmp_path: Path, keypair: tuple[Path, str], manager: str) -> Pa
     return root
 
 
-def test_the_start_check_accepts_the_pinned_manager_under_suite_1_16_0(tmp_path):
+def test_the_start_check_accepts_the_pinned_manager_under_suite_1_16_1(tmp_path):
     keypair = _new_keypair(tmp_path)
     pin = _manager_pin()
     ref = images.parse_ref(pin)
@@ -239,5 +243,5 @@ def test_the_release_entry_follows_unreleased_and_no_candidate_is_listed():
     text = (REPO / "CHANGELOG.md").read_text("utf-8")
     headings = re.findall(r"^## \[([^\]]+)\]", text, re.M)
 
-    assert headings[:3] == ["Unreleased", RELEASE, BEFORE]
+    assert headings[:3] == ["Unreleased", RELEASE, ROW]
     assert not any("-rc." in heading for heading in headings)

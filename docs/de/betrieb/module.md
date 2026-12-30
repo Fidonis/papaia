@@ -188,9 +188,14 @@ Es meldet sich mit `QI_CONNECT_CLIENT_SECRET` aus `ai/rag/.env` an, das der Abgl
 erzeugt und nie ersetzt. Zertifikat, Netz und Adressen des Ingesters für das Register
 verdrahtet der Kern unter derselben Bedingung (siehe „RAG-System“ unten).
 
-Die Konten, die ein Dienst besitzt, kann der Manager in Suite 1.16.0 noch nicht verwalten: Die
-Kopplung `papaia-manager` -> `papaia-connect` kommt mit einem späteren Release. Bis dahin bleiben
-die Quellzugänge des Ingesters in `secrets.yaml`.
+Die Konten, die ein Dienst besitzt, etwa die Quellzugänge des Ingesters, verwaltet eine Person mit
+der Rolle `connect-admin` im Manager (ab Suite 1.16.1 mit papaia-manager 1.14.1). Dafür müssen die
+Profile `manager` und `connect` auf demselben Host laufen: `papaia-manager` erhält dann ein
+Client-Zertifikat der Plattform-PKI und tritt dem Netz des Registers bei. Das Tauschrecht kommt
+aus der Kopplung `papaia-manager` -> `papaia-connect` der Stückliste mit genau den Wirkungen `r`
+(lesen), `w` (anlegen) und `d` (löschen); für ihre Freigabe gilt dasselbe wie für die Kopplung von
+Mein Bereich im nächsten Absatz. In Suite 1.16.0 geht das noch nicht; dort bleiben die
+Quellzugänge in `secrets.yaml`.
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist

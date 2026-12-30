@@ -239,6 +239,31 @@ releases:
         papaia-app.yaml: 2c6a85a2c3c16705ddb48f49c947848fe675fcac3f1eedc46153593a053ffef7
         tests/smoke-answers.txt: 41fe0119be7bdf48c7612d1d9731d66d25d16f5c750b698ebd901481dae62ac7
         tests/smoke.sh: 8e64e619fac86c513c78c70d46a5e2509ff1a63a8d05bda29fdc28fdd3396be0
+  - repository: papaia-flow
+    version: 0.3.1
+    commit: cc4c2fc99dbcd221f8e7a6fe98f2a3125b6b5414
+    addons:
+      papaia-flow:
+        .env.example: 1afe1828f0b258a438ef7f26f8509496461383007f91e2e05733c6612d4543e7
+        CHANGELOG.md: 2456f7207375a8e65f02a6a7014aad533eeb9adf05d2f4ee954e37a8faceb867
+        README.md: a275785af65992b56610e235ad564efe7f49bbebd7231fc14bb8ce9bda926260
+        docker-compose.yml: 3357aef174a8a9325d1fa1bbe357f74cd837b5431b3c76dbf0920167fc4fef77
+        integration/librechat/librechat.yaml: 9a4996f292909ef80f724c849a84184ef7b00541bcbe10ca57e9744f44e85f72
+        integration/papaia-flow/codetermination.example.toml: ee7dfa58b9560431ba704825bfc222d0753a8965bfe009b85b4a355e1b04c592
+        integration/papaia-flow/egress.json: dba54b4bde29591b7c105589dfaa9f60a07e5081d1d422832bf76f18d492f880
+        integration/papaia-flow/environment-dev.json: 418ba10a8a40154ff97a041318e8a33845759bf40e442db4b1eaf878925de769
+        integration/papaia-flow/environment-prod.json: 0afae6d4506c7f9c6c1d4ac18e3c8b188bfc01e8070424a4e55da289912ddb53
+        integration/papaia-flow/environment-test.json: adf8fa9a1b0713af9f0bacc5d61c35ad76291d3dfad14942bdb3777f00b8e4ea
+        integration/papaia-flow/idp-setup.toml: e15bce9b2c36499023c3f33c1dda951e161a72a45fb0dc79454748db40acc78e
+        integration/papaia-flow/link/README.md: 1eaaac57977a155cd9195cf0029cd121395640a00fd9bac0793dc1b4201f550f
+        integration/papaia-flow/pki-init.sh: d7bc5d5ab0d7d43f7ef54437411151ae60f7e4dfb368bf5ec8918cfced976b21
+        integration/papaia-flow/postgres/flow-db-start.sh: 3f3bfa8c48568ff6ba364162da56d5c361da184a211dccf2668ea1e41768ce6d
+        integration/papaia-flow/postgres/pg_hba-tls.conf: a49be79e8d9d0bed04a70c8c5f5313f63c5550d8da4671a025adbb14ab66f2f3
+        integration/papaia-flow/prometheus/flow-slo.rules.yml: 167e5c431a474d1a1524818e5beddbfd2c0c8ea680a9a142ad24cce3df5c4f24
+        integration/papaia-flow/prometheus/prometheus.yml: a7dd3c84958e4f598b0d44ddbb944da34ac4b77a0899be7b5904c030a7d0c84f
+        papaia-app.yaml: 82f4305c6e9b73e90d3743fec0748158bd924964686411732e99871ddf8a6d82
+        tests/smoke-answers.txt: 41fe0119be7bdf48c7612d1d9731d66d25d16f5c750b698ebd901481dae62ac7
+        tests/smoke.sh: 36c2f7fca7efee2265de2fb61e5d50ca18f154f3214693dc11fe12b5d1798618
   - repository: papaia-studio
     version: 0.3.0
     commit: 06753edbd90bf1f0ca2c2795fcc8b7548c588fd2

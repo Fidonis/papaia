@@ -786,6 +786,29 @@ def _mark_for_compare(
         _say(f"WARNING: the next realm sync will not compare the add-on names: {exc}")
 
 
+class RestoredNotReady(ClusterError):
+    """The data was written back, but the platform is not in order yet: the start after a
+    whole restore failed, or a step after a scoped one. Names the restore point and what
+    became of its archives."""
+
+    def __init__(self, message: str, restore_id: str, outcome: str) -> None:
+        super().__init__(message)
+        self.restore_id = restore_id
+        self.outcome = outcome
+
+
+def _start_after_restore(cluster: Cluster) -> bool:
+    """`start` of the restored installation; False when it did not complete, whatever kept
+    it from it. The reason is on stderr."""
+    from . import cluster as cluster_module
+
+    try:
+        return cluster_module.start(cluster, addons=True) == 0
+    except (ClusterError, nodes.NodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        return False
+
+
 def run_restore(
     cluster: Cluster,
     backup_dir: Path,
@@ -794,7 +817,8 @@ def run_restore(
     only: str | None = None,
     no_restart: bool = False,
 ) -> tuple[str, str]:
-    """Restore a point of the whole installation, or the selected part of it."""
+    """Restore a point of the whole installation, or the selected part of it. Raises
+    RestoredNotReady when the data is back but the platform is not in order."""
     from . import cluster as cluster_module
 
     started = time.monotonic()
@@ -804,6 +828,7 @@ def run_restore(
     failed = 0
     keys_left: str | None = None
     chat_role = True
+    started_again = True
     database = _has_identity_database(node_artifacts)
     if database:
         _check_startgate_node(cluster)
@@ -892,26 +917,34 @@ def run_restore(
                 failed += 1
         cluster_module.set_startgate_back(restored, stop_service=not no_restart)
         if not no_restart:
-            cluster_module.start(restored, addons=True)
+            started_again = _start_after_restore(restored)
 
     total = len(node_artifacts)
     outcome = "ok" if failed == 0 else ("failed" if failed == total else "partial")
+    # `artifacts` says what was written back; a start that failed is no plain success.
     _log(
         backup_dir,
         "restore-scoped" if only else "restore",
         restore_id,
-        outcome,
-        f"artifacts={total - failed}/{total} duration={int(time.monotonic() - started)}s",
+        "partial" if outcome == "ok" and not started_again else outcome,
+        f"artifacts={total - failed}/{total} duration={int(time.monotonic() - started)}s"
+        + ("" if started_again else " start=failed"),
     )
+    if not started_again:
+        raise RestoredNotReady(
+            "the start after the restore did not complete (see above); fix the cause, then "
+            "run 'papaia-ctl start'", restore_id, outcome,
+        )
     if keys_left:
-        raise ClusterError(
+        raise RestoredNotReady(
             "the data is restored, but the model keys are not in order, and a key revoked "
-            f"since the restore point may work until they are: {keys_left}"
+            f"since the restore point may work until they are: {keys_left}",
+            restore_id, outcome,
         )
     if not chat_role:
-        raise ClusterError(
+        raise RestoredNotReady(
             "the data is restored, but the chat role of papaia-replay is not set up; run "
-            "'papaia-ctl start'"
+            "'papaia-ctl start'", restore_id, outcome,
         )
     return restore_id, outcome
 

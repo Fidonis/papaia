@@ -9,7 +9,7 @@ cmd_audit() {
     shift || true
     local config_dir="$DEFAULT_CONFIG_DIR" source="" against="" json=0
     local until="" reason="" target="" ticket="" pseud="" tid="" oid="" at=""
-    local target_set=0 pseud_set=0 tid_set=0 oid_set=0 archive=0 resume=0 from_issuer=0
+    local target_set=0 pseud_set=0 tid_set=0 oid_set=0 archive=0 resume=0 from_issuer=0 accept_gap=0
     local -a positional=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -23,6 +23,7 @@ cmd_audit() {
             --until=*) until="${1#*=}" ;;
             --at=*) at="${1#*=}" ;;
             --reason=*) reason="${1#*=}" ;;
+            --accept-gap) accept_gap=1 ;;
             --target=*) target="${1#*=}"; target_set=1 ;;
             --ticket=*) ticket="${1#*=}" ;;
             --pseud=*) pseud="${1#*=}"; pseud_set=1 ;;
@@ -93,10 +94,12 @@ cmd_audit() {
         continue)
             [ "${#positional[@]}" -eq 0 ] || { error "audit continue takes only options."; exit 2; }
             if [ -z "$source" ] || [ -z "$at" ]; then
-                error "Usage: papaia-ctl audit continue --source=NAME --at=SEQ --reason=TEXT"
+                error "Usage: papaia-ctl audit continue --source=NAME --at=SEQ --reason=TEXT [--accept-gap]"
                 exit 2
             fi
-            py_cli audit-continue --source="$source" --at="$at" --reason="$reason"
+            local -a continue_args=(--source="$source" --at="$at" --reason="$reason")
+            [ "$accept_gap" -eq 1 ] && continue_args+=(--accept-gap)
+            py_cli audit-continue ${continue_args[@]+"${continue_args[@]}"}
             ;;
         idmap)
             [ "${#positional[@]}" -eq 0 ] || { error "audit idmap takes only options."; exit 2; }

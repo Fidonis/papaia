@@ -311,6 +311,9 @@ def test_the_gateways_node_gets_everything_its_services_mount(tmp_path: Path, me
         assert (bundle(inst, "edge") / rel).is_file()
     assert (bundle(inst, "edge") / "ai/agentgateway/config/config.yaml").is_file()
     assert (bundle(inst, "edge") / "ai/model-guard").is_dir()
+    # `doctor` on the node can ask its gateway whether it runs this file.
+    assert agentgateway.loaded_question(bundle(inst, "edge"), 0) == (
+        agentgateway.loaded_question(inst.config, 0)) is not None
     # The key of the gateway's audit source stays on the controller.
     assert not (bundle(inst, "edge") / "infra/audit/clients/litellm").exists()
 

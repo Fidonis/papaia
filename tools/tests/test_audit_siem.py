@@ -696,12 +696,23 @@ def test_the_report_carries_the_age_of_the_last_verification():
 
 
 def test_the_report_names_the_sources_refused_for_a_taken_number():
-    refused = [("papaia-connect", 1, T0 - timedelta(seconds=40))]
+    refused = [("papaia-connect", 1, T0 - timedelta(seconds=40), None, None)]
 
     assert watch.report([], None, {}, T0, refused=refused)["refused_sources"] == [
         {"source": "papaia-connect", "source_seq": 1, "age_seconds": 40}
     ]
     assert "refused_sources" not in watch.report([], None, {}, T0)
+
+
+def test_the_report_names_what_is_missing_of_a_source_refused_for_a_gap():
+    refused = [("papaia-connect", 9, T0, 3, 2), ("papaia-flow", 5, T0, 1, None)]
+
+    assert watch.report([], None, {}, T0, refused=refused)["refused_sources"] == [
+        {"source": "papaia-connect", "source_seq": 9, "age_seconds": 0,
+         "expected_source_seq": 3, "last_source_seq": 2},
+        {"source": "papaia-flow", "source_seq": 5, "age_seconds": 0,
+         "expected_source_seq": 1, "last_source_seq": 0},
+    ]
 
 
 # ─────────────────────────────────────────────────────────────────────────
