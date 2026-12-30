@@ -691,6 +691,12 @@ based on merged pull requests; this file mirrors the published releases.
   such a block before: the next `start` or `addon start` helps. The blocks of existing
   networks do not change, and `papaia-ctl doctor network` names the leftover network
   (`docs/network.md`, "Address range of the networks").
+- **`papaia-ctl restore` of a point older than an add-on starts again** in an installation with
+  `PAPAIA_SUBNET_POOL`. The network of an add-on installed after the point was taken stayed on
+  the host, and once all data was restored, `start` took it for one of another stack and ended
+  with exit 2. `restore` now removes the networks of the add-ons the point does not hold, as
+  `rollback` does. One that a container still uses stays; it is named with the commands that
+  remove it.
 
 ### Known issue: a rollback to 1.15.0 or earlier ends with exit 3 after deletions
 

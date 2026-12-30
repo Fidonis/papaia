@@ -1363,27 +1363,6 @@ _upgrade_failed() {
 # once the checkout has moved, so until then "stay on this release" keeps its data.
 # ─────────────────────────────────────────────────────────────────────────
 
-# The containers or networks ($1 = container or network) of Compose project $2, one
-# `id<TAB>name` per line. Fails when Docker does not list them: that is never "none".
-_rollback_listing() {
-    local kind="$1" project="$2" label="com.docker.compose.project" listing owner id name
-    if [ "$kind" = "container" ]; then
-        listing="$(docker ps --all --filter "label=$label=$project" \
-            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Names}}" < /dev/null)" || return 1
-    else
-        listing="$(docker network ls --filter "label=$label=$project" \
-            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Name}}" < /dev/null)" || return 1
-    fi
-    while IFS=$'\t' read -r owner id name; do
-        # Filtered by the label already; checked again, so nothing of another project gets
-        # through even if the filter was not applied.
-        if [ "$owner" = "$project" ] && [ -n "$id" ]; then
-            printf '%s\t%s\n' "$id" "$name"
-        fi
-    done <<< "${listing//$'\r'/}"
-    return 0
-}
-
 # The volumes of the core that neither restore point $3 nor the release at commit $2 knows
 # (lib/rollback_scope.py): `DROP<TAB>name` or `KEEP<TAB>name` per line. $1 = the project of
 # the core. Fails when that cannot be told: that is never "none".
@@ -1463,7 +1442,7 @@ _rollback_teardown() {
     done <<< "$scope"
     # Docker answers for every project, or nothing is touched.
     for project in ${projects[@]+"${projects[@]}"}; do
-        if ! _rollback_listing container "$project" > /dev/null; then
+        if ! _project_listing container "$project" > /dev/null; then
             error "Docker does not list the containers of this installation (project $project);"
             error "nothing was changed."
             exit 3
@@ -1486,7 +1465,7 @@ _rollback_teardown() {
         project="${projects[$i]}"
         [ "${holds[$i]}" != "-" ] || continue
         for attempt in 1 2 3; do
-            rows="$(_rollback_listing container "$project")" || break
+            rows="$(_project_listing container "$project")" || break
             [ -n "$rows" ] || break
             ids=(); names=""
             while IFS=$'\t' read -r id name; do
@@ -1502,7 +1481,7 @@ _rollback_teardown() {
             docker stop ${ids[@]+"${ids[@]}"} < /dev/null > /dev/null || true
             docker rm --force ${ids[@]+"${ids[@]}"} < /dev/null > /dev/null || true
         done
-        if ! rows="$(_rollback_listing container "$project")"; then
+        if ! rows="$(_project_listing container "$project")"; then
             left+=("the containers of project $project: Docker did not list them")
             continue
         fi
@@ -1516,14 +1495,14 @@ _rollback_teardown() {
     if [ "${#left[@]}" -eq 0 ]; then
         for i in "${!projects[@]}"; do
             project="${projects[$i]}"
-            if ! rows="$(_rollback_listing network "$project")"; then
+            if ! rows="$(_project_listing network "$project")"; then
                 left+=("the networks of project $project: Docker did not list them")
                 continue
             fi
             [ -n "$rows" ] || continue
             if [ "${holds[$i]}" = "-" ]; then
                 # `network rm` would take a network that only stopped containers use.
-                holders="$(_rollback_listing container "$project" | cut -f2 | paste -sd ' ' -)" \
+                holders="$(_project_listing container "$project" | cut -f2 | paste -sd ' ' -)" \
                     || holders="containers Docker did not list"
                 if [ -n "$holders" ]; then
                     while IFS=$'\t' read -r id name; do
@@ -1532,14 +1511,9 @@ _rollback_teardown() {
                     continue
                 fi
             fi
-            while IFS=$'\t' read -r id name; do
-                if docker network rm "$id" < /dev/null > /dev/null; then
-                    info "Removed network $name of project $project."
-                    continue
-                fi
-                holders="$(docker network inspect \
-                    --format '{{range .Containers}}{{.Name}} {{end}}' "$id" < /dev/null)" || holders=""
-                holders="${holders%"${holders##*[![:space:]]}"}"
+            _remove_networks "$project" "$rows"
+            while IFS=$'\t' read -r name holders; do
+                [ -n "$name" ] || continue
                 if [ "${holds[$i]}" = "1" ]; then
                     kept+=("$name${holders:+, used by $holders}: it could not be removed and stays; $from uses it again.")
                 elif [ "${holds[$i]}" = "-" ]; then
@@ -1547,7 +1521,7 @@ _rollback_teardown() {
                 else
                     left+=("network $name of project $project${holders:+, used by $holders} (docker network disconnect $name <container>)")
                 fi
-            done <<< "$rows"
+            done <<< "$_NETWORKS_LEFT"
         done
     fi
     local item

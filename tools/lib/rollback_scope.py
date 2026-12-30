@@ -103,6 +103,19 @@ def scope(config_dir: Path, repo_root: Path, manifest: dict) -> Scope:
     return Scope(core, tuple(found), removed)
 
 
+def unheld(config_dir: Path, repo_root: Path, manifest: dict) -> list[tuple[str, str]]:
+    """(name, project) of every add-on registered here that the restore point does not hold,
+    also one `addon remove` marked inactive: once the point is back it may not be registered
+    any more, and a network it left would count as one of another stack. Never the project of
+    the core or of an add-on the point holds."""
+    found = scope(config_dir, repo_root, manifest)
+    held = {str(name) for name in manifest["addons"]}
+    kept = {found.core, *(addon.project for addon in found.addons if addon.held)}
+    rows = [*((addon.name, addon.project) for addon in found.addons), *found.removed]
+    return [(name, project) for name, project in rows
+            if name not in held and project not in kept]
+
+
 @dataclass(frozen=True)
 class NewVolumes:
     """The volumes of the core that neither R0 nor the release gone back to knows: `drop` is

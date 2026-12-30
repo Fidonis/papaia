@@ -2057,6 +2057,47 @@ cmd_addon_forget() {
     py_cli addon-forget --name="$addon_name" --apply
 }
 
+# The containers or networks ($1 = container or network) of Compose project $2, one
+# `id<TAB>name` per line. Fails when Docker does not list them: that is never "none".
+_project_listing() {
+    local kind="$1" project="$2" label="com.docker.compose.project" listing owner id name
+    if [ "$kind" = "container" ]; then
+        listing="$(docker ps --all --filter "label=$label=$project" \
+            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Names}}" < /dev/null)" || return 1
+    else
+        listing="$(docker network ls --filter "label=$label=$project" \
+            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Name}}" < /dev/null)" || return 1
+    fi
+    while IFS=$'\t' read -r owner id name; do
+        # Filtered by the label already; checked again, so nothing of another project gets
+        # through even if the filter was not applied.
+        if [ "$owner" = "$project" ] && [ -n "$id" ]; then
+            printf '%s\t%s\n' "$id" "$name"
+        fi
+    done <<< "${listing//$'\r'/}"
+    return 0
+}
+
+# Remove the networks $2 of Compose project $1, the lines of `_project_listing network`. No
+# container is disconnected, and Docker refuses a network that a running one uses. What stays
+# is in _NETWORKS_LEFT, one `name<TAB>containers on it` per line.
+_NETWORKS_LEFT=""
+_remove_networks() {
+    local project="$1" rows="$2" id name holders
+    _NETWORKS_LEFT=""
+    while IFS=$'\t' read -r id name; do
+        [ -n "$id" ] || continue
+        if docker network rm "$id" < /dev/null > /dev/null; then
+            info "Removed network $name of project $project."
+            continue
+        fi
+        holders="$(docker network inspect \
+            --format '{{range .Containers}}{{.Name}} {{end}}' "$id" < /dev/null)" || holders=""
+        holders="${holders%"${holders##*[![:space:]]}"}"
+        _NETWORKS_LEFT+="$name"$'\t'"$holders"$'\n'
+    done <<< "$rows"
+}
+
 # Core services that joined a network of the add-on keep it after the add-on's own `down`
 # ("Resource is still in use"), so the network stays, with the range it took from
 # PAPAIA_SUBNET_POOL, and the next `start` refuses because the network no longer belongs to a
