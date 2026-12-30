@@ -809,6 +809,16 @@ suite again; papaia-data stays outside it.
 - **The rest of the musl fix for CVE-2026-107891.** The own images papaia-audit, papaia-memory
   and papaia-websearch take musl and musl-utils 1.2.6-r5 on both platforms, which also fix
   OVE-20261229-0001. The 1.2.6-r3 of their base has only the first part of the fix.
+- **The web search of the chat reads the pages it finds again.** The chat asked Firecrawl for
+  its API v1, which the shipped Firecrawl 2.x does not serve: each page ended with HTTP 404, and
+  the answer rested on the titles and short texts of the hits alone. `librechat.yaml` now names
+  API v2 and no longer sets `parsePDF`, which v2 refuses; PDF files are still read. An
+  existing installation needs no step beyond the upgrade: `FIRECRAWL_VERSION` in
+  `ai/librechat/.env` has no effect any more, and the line can stay. If your
+  `overlay/ai/librechat/librechat.yaml` sets `parsePDF`, `storeInCache`, `maxAge` or
+  `changeTrackingOptions` in `webSearch.firecrawlOptions`, take them out: v2 refuses them.
+  If you point `FIRECRAWL_API_URL` at a server of your own that serves only v1, set
+  `webSearch.firecrawlVersion: "v1"` in that file.
 
 ### Known issue: a full distributed restore reports success although the start after it failed
 
