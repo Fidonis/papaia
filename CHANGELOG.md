@@ -12,6 +12,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Fixed
+
+- **The manager reaches the connection registry.** While the profiles `manager` and `connect` run
+  on the same host, `papaia-manager` gets a client certificate of the platform PKI, joins
+  `papaia-connect-net` and gets the paths of the three files. The pairing `papaia-manager` ->
+  `papaia-connect` holds exactly the effects `r`, `w` and `d` and takes effect once it is
+  confirmed; while `approvals.four_eyes` is `on`, it waits for a second host account. A person
+  with the role `connect-admin` can then manage the accounts of services in the manager, which
+  needs papaia-manager 1.14.1 ([#1067](https://github.com/Fidonis/papaia/issues/1067)).
+
 ## [1.16.0] - 2026-12-30
 
 Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the
@@ -897,6 +907,7 @@ Make a new backup after the upgrade.
 The manager still cannot manage the accounts that services own in the connection registry
 (papaia-connect): the function needs a later release (Fidonis/papaia#1067,
 Fidonis/papaia-manager#372). The source credentials of the ingester stay in its `secrets.yaml`.
+Fixed in 1.16.1.
 
 ### Known issue: doctor of 1.15.0 asks for `recover-snapshot` after a rollback
 

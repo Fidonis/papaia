@@ -220,7 +220,7 @@ def test_a_missing_template_client_is_noted_not_created(capsys):
     fake = FakeRealm()
     rs.reconcile(fake.call, _plan(), apply=True)
     assert not [c for c in fake.clients.values() if c["clientId"] == "papaia-manager"]
-    assert "platform pairing waits for client papaia-manager" in capsys.readouterr().out
+    assert "pairing waits for client papaia-manager" in capsys.readouterr().out
 
 
 # ─────────────────────────────────────────────────────────────────────────

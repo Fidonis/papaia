@@ -1064,10 +1064,16 @@ refuses to start with a service client the register does not list. The realm cli
 credential and the client certificate of the ingester are described in
 [rag.md](rag.md#source-credentials-from-the-connection-registry).
 
-Still missing: the pairing `papaia-manager` -> `papaia-connect` in the bill of materials, and a
-client certificate of the platform PKI for the manager, which also needs a later papaia-manager
-(Fidonis/papaia#1067). Until then the manager cannot manage these accounts, and the source
-credentials of the ingester stay in its `secrets.yaml`.
+The manager reaches the registry while the profiles `manager` and `connect` run on the same host
+(Fidonis/papaia#1067): the same override puts `papaia-manager` on `papaia-connect-net` and mounts
+its client certificate of the platform PKI (`src/manager/pki.yaml`) with the paths
+`CONNECT_TLS_CA_FILE`, `CONNECT_TLS_CERT_FILE` and `CONNECT_TLS_KEY_FILE`, which papaia-manager
+reads from 1.14.1 on. The exchange right is the pairing `papaia-manager` -> `papaia-connect` with
+exactly the effects `r`, `w` and `d` (`realm_sync.PAIRING_EFFECTS`), an ordinary write pairing of
+the bill of materials from suite 1.16.1 on, not a platform pairing. The client belongs to the
+realm template, so the sync keeps this one scope on it and nothing else
+(`me_connect.template_pairs`). The registry itself lets only a person with the role
+`connect-admin` manage accounts of a service.
 
 The manager reads a person's language and appearance at `prefs` (profile `me`): the pair
 `papaia-manager` -> `papaia-prefs` with the effect `r` is a platform pairing like the one
