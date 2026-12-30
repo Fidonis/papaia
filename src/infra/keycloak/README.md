@@ -478,6 +478,9 @@ In the external Keycloak, the `librechat` client requires:
   multivalued, included in ID token, Access token, and userinfo.
 - **Username mapper**: protocol mapper of type "User Property", property `username`,
   claim name `preferred_username`.
+- **Person id mapper**: protocol mapper of type "User Property", property `id`, claim name
+  `person_id`, included in the Access token and token introspection only. Without it the chat
+  finds no workflow of papaia Flow.
 
 ### 4. LocalAI configuration and role restriction for an external Keycloak
 

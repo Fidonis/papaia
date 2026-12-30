@@ -12,6 +12,17 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Fixed
+
+- **The chat finds the workflows of papaia Flow.** The access token of the chat did not name the
+  person in the claim `person_id`, so Flow's tools connected but `find_workflows` was always
+  empty. The client `librechat` now maps the claim like the clients of the other modules. Its
+  value is the user id the token already holds as `sub`, so no recipient of the token learns
+  anything new. An existing installation gets the mapper with the next `papaia-ctl start`, which
+  `upgrade` runs; a person who stays signed in gets the claim with the next access token. With an
+  external Keycloak, add the mapper by hand (`src/infra/keycloak/README.md`)
+  ([#1075](https://github.com/Fidonis/papaia/issues/1075)).
+
 ## [1.16.0] - 2026-12-30
 
 Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the

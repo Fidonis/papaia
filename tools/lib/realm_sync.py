@@ -363,7 +363,9 @@ PERSON_CLIENT_SCOPES = frozenset({PERSON_SCOPE, "roles"})
 # naming register holds. Access token and introspection only. No other managed client
 # carries a mapper that writes the claim: bearer-only clients issue no token, and a
 # service account's token would name the account's own user, so it would carry
-# `person_id` and `client_id` and be refused as both person and service.
+# `person_id` and `client_id` and be refused as both person and service. The chat's client
+# is one of the realm template, which carries this same mapper: the chat sends its own
+# token to Flow's tool server (Fidonis/papaia#1075).
 PERSON_ID_CLAIM = "person_id"
 PERSON_ID_MAPPER = {
     "name": PERSON_ID_CLAIM,
