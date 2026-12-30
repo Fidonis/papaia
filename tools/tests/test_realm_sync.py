@@ -372,6 +372,71 @@ def test_a_manifest_may_declare_a_delegation_lifetime_up_to_365_days(delegation)
     assert "flow-engine" in plan.clients
 
 
+def _register_with_the_messenger() -> rs.Register:
+    """The register with the names of papaia-messenger. The vendored register brings them
+    with the kit release that lists them; an entry it already has stays as it is."""
+    data = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
+    known = {(e["name"], e["kind"]) for e in data["entries"]}
+    owner = "papaia-messenger"
+    data["entries"] += [
+        e for e in (
+            {"name": "papaia-messenger-gate", "kind": "client", "owner": owner,
+             "token_exchange": True},
+            {"name": "messenger-member", "kind": "role", "owner": owner},
+            {"name": "messenger-admin", "kind": "role", "owner": owner},
+        )
+        if (e["name"], e["kind"]) not in known
+    ]
+    return rs.Register(data)
+
+
+def _messenger(purposes: list[str]) -> rs.Module:
+    return rs.Module(
+        "papaia-messenger",
+        [
+            {
+                "id": "messenger.ui",
+                "kind": "ui",
+                "roles": [{"name": "messenger-member"}, {"name": "messenger-admin"}],
+                "delegation": {"purposes": purposes},
+            }
+        ],
+        {},
+    )
+
+
+def test_the_messenger_holds_delegations_at_its_gate():
+    register = _register_with_the_messenger()
+    plan = rs.build_plan(register, [_messenger(["messenger.start"])], [])
+    holders = {c for c, spec in plan.clients.items() if "offline_access" in spec.optional_scopes}
+    assert holders == {"papaia-messenger-gate"}
+
+
+@pytest.mark.parametrize("purpose", ["flow.run", "assist.tools"])
+def test_the_messenger_holds_no_purpose_of_another_holder(purpose):
+    with pytest.raises(rs.RealmSyncError, match=f"{purpose} belongs to papaia-"):
+        rs.build_plan(_register_with_the_messenger(), [_messenger([purpose])], [])
+
+
+def test_no_other_module_holds_the_purpose_of_the_messenger():
+    delegation = dict(DELEGATION, purposes=["messenger.start"])
+    with pytest.raises(rs.RealmSyncError, match="messenger.start belongs to papaia-messenger"):
+        _plan([_flow(delegation=delegation)])
+
+
+def test_a_holder_client_the_register_does_not_list_is_refused_by_name():
+    """A register older than the holder: the sync says which name is missing."""
+    data = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
+    data["entries"] = [e for e in data["entries"] if e["name"] != "papaia-messenger-gate"]
+    module = rs.Module(
+        "papaia-messenger",
+        [{"id": "messenger.ui", "kind": "ui", "delegation": {"purposes": ["messenger.start"]}}],
+        {},
+    )
+    with pytest.raises(rs.RealmSyncError, match="papaia-messenger-gate.*naming register"):
+        rs.build_plan(rs.Register(data), [module], [])
+
+
 def test_after_a_sync_only_the_holders_have_offline_access():
     realm = FakeRealm()
     assist = rs.Module(

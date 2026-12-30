@@ -579,9 +579,9 @@ and their retention in the records of processing.
 
 ## Delegation lifetime
 
-A delegation is the offline session a person grants Flow (`flow-engine`) or the assistant
-(`assist-gate`) to act on their behalf. How long it lives is one setting of the
-installation, the same for both holders because Keycloak keeps it per realm:
+A delegation is the offline session a person grants Flow (`flow-engine`), the assistant
+(`assist-gate`) or the messenger (`papaia-messenger-gate`) to act on their behalf. How long
+it lives is one setting of the installation, the same for every holder because Keycloak keeps it per realm:
 
 | Setting | Meaning | `standard` | `kritis` |
 |---|---|---|---|

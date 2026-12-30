@@ -30,7 +30,8 @@ holds is removed. An account it saw deactivated that is active again loses the
 consents from before (the person grants anew). When the last successful read of the
 events is older than Keycloak's event retention, nothing tells a deactivation and
 reactivation inside that gap apart from an active account: every consent at a holder
-client (`flow-engine`, `assist-gate`) is removed (`lifecycle_gap_revoke`).
+client (`flow-engine`, `assist-gate`, `papaia-messenger-gate`) is removed
+(`lifecycle_gap_revoke`).
 
 The revocation list `revocations.json` = {seq, issued_at, global_since?, entries:
 [{sub, since, reason}]} is written to the security state volume, which every module
@@ -144,8 +145,8 @@ EVENT_RETENTION_SECONDS = 7 * 24 * 3600
 # service was stopped, or Keycloak could not be read) may hide a deactivation that was
 # undone before the read: the account then reads active (security 1.12 no. 2).
 LATE_EVENT_SECONDS = 60
-# The clients that hold delegations (offline sessions): Flow and the assistant.
-HOLDER_CLIENTS = frozenset({"assist-gate", "flow-engine"})
+# The clients that hold delegations (offline sessions): Flow, the assistant, the messenger.
+HOLDER_CLIENTS = frozenset({"assist-gate", "flow-engine", "papaia-messenger-gate"})
 USER_PAGE = 100
 MAX_USER_PAGES = 1000
 # Polls an event may fail before it is parked and later events go ahead.

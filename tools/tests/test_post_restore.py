@@ -64,6 +64,7 @@ class Keycloak:
         self.clients = {
             "flow-engine": "c0000000-0000-4000-8000-0000000000f1",
             "assist-gate": "c0000000-0000-4000-8000-0000000000a2",
+            "papaia-messenger-gate": "c0000000-0000-4000-8000-0000000000d4",
             "librechat": "c0000000-0000-4000-8000-0000000000c3",
         }
         # uid -> client -> consent dates (ms) or None for a grant without a consent
@@ -292,6 +293,16 @@ def test_a_recent_consent_with_an_old_offline_session_is_removed(kc, clock):
     }
     pr.run(kc.call, RESTORE_TIME, audit=None, now=clock)
     assert "flow-engine" not in kc.consents[ANNA]
+
+
+def test_the_holders_are_those_of_the_realm_sync(kc, clock):
+    assert pr.HOLDERS == ("flow-engine", "assist-gate", "papaia-messenger-gate")
+    assert set(pr.HOLDERS) == rs.HOLDER_CLIENTS
+    for client in pr.HOLDERS:
+        kc.grant(ANNA, client)
+    clock.now = RESTORE_TIME
+    pr.run(kc.call, RESTORE_TIME, audit=None, now=clock)
+    assert kc.consents[ANNA] == {}
 
 
 def test_every_person_is_reached_across_pages(kc, clock):

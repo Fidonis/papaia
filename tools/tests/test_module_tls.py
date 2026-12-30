@@ -266,6 +266,32 @@ def test_a_module_interface_without_a_server_certificate_is_refused_under_kritis
     assert route.target == "http://assist-api:8080"
 
 
+def test_the_messenger_is_reached_over_tls_under_kritis():
+    manifest = {
+        "name": "papaia-messenger",
+        "networks": {"app_network": "${PAPAIA_PROJECT:-papaia}-papaia-messenger-net"},
+        "integration": {
+            "nginx": [{"host_key": "messenger", "service": "messenger-inlet", "port": 8080}]
+        },
+        "pki": {
+            "services": [
+                {"name": "messenger-inlet", "uid": 10001, "server": {"dns": ["messenger-inlet"]}}
+            ]
+        },
+    }
+    (route,) = ingress.addon_routes(manifest, _root("kritis"))
+    assert route.target == "https://messenger-inlet:8080"
+    config = npm_provision.route_body(route)["advanced_config"]
+    assert "proxy_ssl_verify on;" in config and "proxy_ssl_name messenger-inlet;" in config
+    (route,) = ingress.addon_routes(manifest, _root("standard"))
+    assert route.target == "http://messenger-inlet:8080"
+    # The catalog gives its module API as https as well.
+    assert module_tls.covers_provider("papaia-messenger")
+    del manifest["pki"]
+    with pytest.raises(ingress.IngressError, match="messenger-inlet.*refused"):
+        ingress.addon_routes(manifest, _root("kritis"))
+
+
 def test_other_add_ons_are_not_touched_by_kritis():
     gen12 = yaml.safe_load(
         (Path(__file__).parent / "fixtures" / "addon-generation-12" / "papaia-app.yaml")

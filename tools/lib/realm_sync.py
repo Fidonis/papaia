@@ -40,9 +40,9 @@ What it manages:
   exactly its confirmed pairings (at most 12), never a default scope; an `aud-*` scope is
   removed from the realm's default scopes and from every unmanaged client that can obtain
   a token;
-- `offline_access` only at `flow-engine` and `assist-gate`, and only when Flow or the
-  assistant declare `delegation` with purposes of their own; it is removed from every other
-  client and from the realm's default scopes;
+- `offline_access` only at `flow-engine`, `assist-gate` and `papaia-messenger-gate`, and only
+  when Flow, the assistant or the messenger declare `delegation` with purposes of their own;
+  it is removed from every other client and from the realm's default scopes;
 - `person_id` (the Keycloak user id, claim of one client mapper, access token and
   introspection only) in every token of a managed client that issues tokens for persons,
   so a token exchanged for a module audience names the person; Flow's console gets it from
@@ -486,9 +486,15 @@ PLATFORM_PAIRS = frozenset({
 PLATFORM_PERSON = "platform"
 
 # Delegation (offline sessions) is held at exactly one client per purpose family.
-HOLDERS = {"flow": ("papaia-flow", "flow-engine"), "assist": ("papaia-assist", "assist-gate")}
+HOLDERS = {
+    "flow": ("papaia-flow", "flow-engine"),
+    "assist": ("papaia-assist", "assist-gate"),
+    "messenger": ("papaia-messenger", "papaia-messenger-gate"),
+}
 HOLDER_CLIENTS = frozenset(client for _, client in HOLDERS.values())
-PURPOSES = frozenset({"flow.run", "assist.event", "assist.room-check", "assist.tools"})
+PURPOSES = frozenset(
+    {"flow.run", "assist.event", "assist.room-check", "assist.tools", "messenger.start"}
+)
 # Bounds of a manifest's `delegation.max_idle_days` / `max_age_days` (exposes.v1 1.2.0):
 # what a module is built for. The lifetime in effect is the installation setting
 # (delegation_lifetime), never these values.
@@ -2900,7 +2906,11 @@ def build_plan(
                 exchange_scopes[scope] = audience
                 clients[client_id].optional_scopes.add(scope)
 
-    for holder in holders:
+    for holder in sorted(holders):
+        if holder not in clients:
+            raise RealmSyncError(
+                f"delegation: the holder client {holder} is not in the naming register"
+            )
         clients[holder].optional_scopes.add(OFFLINE)
     scope_roles = _plan_scope_roles(clients, template_scopes, exchange_scopes, paired_roles,
                                     notes)

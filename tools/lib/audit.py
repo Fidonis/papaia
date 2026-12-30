@@ -112,6 +112,7 @@ SOURCES = (
     "papaia-data",
     "papaia-flow",
     "papaia-assist",
+    "papaia-messenger",
     "papaia-me",
     "papaia-work",
     "papaia-connect",
@@ -739,7 +740,13 @@ def source_reader(config_dir: Path, source: str) -> int | None:
 # core hands nothing over: such a source has no entry in SOURCE_READERS. Only these
 # names: an add-on is installed under a name the operator chooses, and the certificate of
 # a core source would let it write rows in that source's name.
-MODULE_SOURCES: tuple[str, ...] = ("papaia-studio", "papaia-data", "papaia-flow", "papaia-assist")
+MODULE_SOURCES: tuple[str, ...] = (
+    "papaia-studio",
+    "papaia-data",
+    "papaia-flow",
+    "papaia-assist",
+    "papaia-messenger",
+)
 # The MCP sources of add-ons are AUDIENCE_SOURCES above, from the naming register.
 ADDON_SOURCES: tuple[str, ...] = MODULE_SOURCES + AUDIENCE_SOURCES
 # Sources on the host itself, per core profile: papaia-ctl delivers its own outbox

@@ -1935,8 +1935,8 @@ Keycloak, with the master admin:
    refuses every token issued before, offline (refresh) tokens included, for every client;
    every person signs in again. A value that already lies past `--since` is left alone, and
    `realm sync` never writes it, so a later sync does not revive old tokens.
-2. For every person, the consents of the two holders of delegations, `flow-engine` and
-   `assist-gate`, that predate `--since` are removed (`DELETE /users/{id}/consents/{client}`),
+2. For every person, the consents of the holders of delegations (`flow-engine`, `assist-gate`,
+   `papaia-messenger-gate`) that predate `--since` are removed (`DELETE /users/{id}/consents/{client}`),
    which also ends their offline sessions — a logout alone does not. A grant without a consent
    is judged by the start of its offline sessions; a grant whose age cannot be read is removed.
    Consents of other clients stay.

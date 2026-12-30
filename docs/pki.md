@@ -48,8 +48,8 @@ so a certificate of the platform PKI is not an audit source.
 
 ## TLS to the module services
 
-Under `kritis` the core points at Flow (`papaia-flow`), the assistant (`papaia-assist`),
-Me (`me-web`), the workplace (`work-web`, `papaia-work-bff`) and the connection registry
+Under `kritis` the core points at Flow (`papaia-flow`), the assistant (`papaia-assist`), the
+messenger (`papaia-messenger`), Me (`me-web`), the workplace (`work-web`, `papaia-work-bff`) and the connection registry
 (`connect`) only over TLS of the platform CA (`tools/lib/module_tls.py`):
 
 - **Proxy.** The proxy host of each of their interfaces (`integration.nginx`,
