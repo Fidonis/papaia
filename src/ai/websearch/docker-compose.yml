@@ -18,7 +18,7 @@ x-papaia-logging: &papaia-logging
 services:
   mcp-websearch:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-websearch:1.16.0@sha256:9f1904bc86523d129ee34735c8d75fd1c19fa30cdec98c24429b1d3f52559dc4
+    image: ghcr.io/fidonis/papaia-websearch:1.16.1@sha256:fb259c1540f223cc04a917bdc7135f6f8805bc455a8be395a3b5491d94364470
     restart: unless-stopped
     environment:
       # The token check: issuer exact, signing keys at the identity provider's internal

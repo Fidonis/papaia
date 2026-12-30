@@ -483,16 +483,24 @@ _restore_distributed() {
     rm -f "$out"
     [ "$rc" -eq 2 ] && exit 2
     case "$result" in
-        ok)      success "restore complete: $restore_id" ;;
-        partial) warn "restore completed with errors: $restore_id" ;;
-        *)       error "restore failed: $restore_id"; exit 3 ;;
+        ok|partial) ;;
+        *) error "restore failed: $restore_id"; exit 3 ;;
     esac
+    [ "$result" = "ok" ] || warn "restore completed with errors: $restore_id"
+    # The data is back, but the start or a step after it failed; the reason is above. What
+    # is said below holds for the restored data all the same.
+    if [ "$rc" -ne 0 ]; then
+        error "The data of $restore_id is restored, but the platform is not in order (see above)."
+    elif [ "$result" = "ok" ]; then
+        success "restore complete: $restore_id"
+    fi
     warn "Once the platform is up, 'papaia-ctl person verify-erasures' lists erased accounts"
     warn "that are back; this restore does not run it."
     warn "post-restore does not run in a distributed installation yet: sessions and"
     warn "delegations from the restore point stay usable until the realm's 'not before' is"
     warn "set and the consents of flow-engine and assist-gate are removed in Keycloak."
     _restore_audit_hint
+    [ "$rc" -eq 0 ] || exit 3
 }
 
 # The tar stream of the sidecar never touches the disk in clear: backup-seal encrypts it

@@ -133,7 +133,7 @@
     {
       "id": "qdrant.collections",
       "provider": "core:rag",
-      "version": "1.16.0",
+      "version": "1.16.1",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -1506,12 +1506,12 @@
           }
         }
       ],
-      "content_hash": "sha256:66d62933472b6a59e3bad07650bfa1079f417a05709fbf035d7598895436201a"
+      "content_hash": "sha256:c996129e69e3a6348b29ba38e5a24edc5fda23adf706555c4aaf284107b28d9e"
     },
     {
       "id": "qdrant.ingest",
       "provider": "core:rag",
-      "version": "1.16.0",
+      "version": "1.16.1",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -1997,12 +1997,12 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:5fea377e5e9e989cd885c8ece03245e297b8ea34635e88cef4e97894d765a88f"
+      "content_hash": "sha256:197ec365d9d5e2214b6f131ba30ef3963eb397938dc7bc0b67cbbb9097ee41d4"
     },
     {
       "id": "work.me",
       "provider": "core:work",
-      "version": "1.16.0",
+      "version": "1.16.1",
       "kind": "me",
       "state": "running",
       "trust": "platform",
@@ -2015,7 +2015,7 @@
       "identity": [
         "person"
       ],
-      "content_hash": "sha256:15db26dbcd9452333f9b0009a69e0e66e14ccecde6fe83b029f2413f788752b0"
+      "content_hash": "sha256:d27861656c5e3d402fecf1b13be2aaaba019bf7eefaaf83376e0f31e278e0918"
     }
   ],
   "models": [],

@@ -20,6 +20,10 @@ einer Fehlermeldung.
 Auf einer Installation mit `PAPAIA_MODEL_GATEWAY=agentgateway` nennt der Satz agentgateway;
 dann statt `litellm` überall `agentgateway` einsetzen (Protokolle, Profil). Die Datenbank
 des Anfrageprotokolls heißt `agentgateway-db`; der Prüfdienst `model-guard` gehört dazu.
+Lautet der Satz „Das Modell-Gateway (agentgateway) arbeitet mit einer früheren Konfiguration;
+ein Modul mit neuem Schlüssel wird abgewiesen.“, läuft der Container, hat seine geänderte
+Konfiguration aber nicht geladen. `papaia-ctl start` startet ihn dann neu; bleibt der Satz,
+nennt `papaia-ctl logs agentgateway --since=30m` den Grund.
 
 **Behebung.**
 
@@ -336,10 +340,20 @@ dieselbe Nummer tragen oder dass die Quelle zu einer früheren Nummerierung zur�
 Nach einem früheren `audit continue` meldet der Audit-Speicher auch eine Lücke in deren
 Nummernbereich so.
 
-Liefert eine Quelle nach der Wiederherstellung einer Sicherung von 1.15.0 oder älter nicht mehr
-und nennt `doctor siem` sie nicht, kann dem Audit-Speicher eine Zeile fehlen, die die Quelle
-schon als zugestellt verworfen hat (`audit.source_seq_gap` in der Antwort des Audit-Speichers).
-Dafür gibt es noch keinen Befehl; die Zeilen bleiben in der Warteschlange der Quelle.
+**Fehlende Zeilen.** Meldet `doctor siem` stattdessen „papaia-audit lehnt die Zeilen von <Quelle>
+ab: Vor der Nummer <n> fehlen <m> Zeilen (ab Nummer <k>).“, hat die Quelle Zeilen vergeben, die
+der Audit-Speicher nicht hat. Das kann nach der Wiederherstellung einer Sicherung von 1.15.0 oder
+älter so sein, oder es wurden Zeilen aus der Warteschlange der Quelle entfernt. Welcher Fall
+vorliegt, kann der Audit-Speicher nicht erkennen. Deshalb:
+
+1. Die Ursache klären. Gibt es eine neuere Sicherung des Audit-Speichers oder der Warteschlange,
+   bringt nur ihre Wiederherstellung die Zeilen zurück.
+2. Den Befehl von oben ohne weitere Option ausführen: Er nennt den fehlenden Bereich und ändert
+   nichts.
+3. Sind die Zeilen endgültig verloren, denselben Befehl mit `--accept-gap` wiederholen. Der
+   fehlende Bereich, der Grund und das Konto auf dem Host werden dauerhaft festgehalten, die
+   Quelle liefert danach weiter (Einzelheiten:
+   [docs/audit.md](../../audit.md#a-source-with-missing-rows---accept-gap)).
 
 ## Diagnose
 

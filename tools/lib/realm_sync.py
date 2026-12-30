@@ -141,7 +141,10 @@ What it manages:
   `papaia-connect` is a pairing of the bill of materials with exactly the effects r
   and d, a write pairing like any other (`PAIRING_EFFECTS`, lib/me_connect.py).
   `papaia-me` -> `mcp-qdrant` (the person's own documents in the search server) holds
-  exactly r, w and d the same way.
+  exactly r, w and d the same way, and so does `papaia-manager` -> `papaia-connect` (the
+  accounts a service owns). The manager is a client of the realm template: its pairing takes
+  effect while the profile `manager` is on (`me_connect.template_pairs`), and the sync keeps
+  the one scope on the client.
 - the `azp` allow-list of the knowledge map (profile `knowledge-map`,
   lib/knowledge_map_access.py), `$PAPAIA_CONFIG_DIR/security/knowledge-map/
   azp-allowlist.json`: the chat client `librechat` while its profile is on and the clients
@@ -363,7 +366,9 @@ PERSON_CLIENT_SCOPES = frozenset({PERSON_SCOPE, "roles"})
 # naming register holds. Access token and introspection only. No other managed client
 # carries a mapper that writes the claim: bearer-only clients issue no token, and a
 # service account's token would name the account's own user, so it would carry
-# `person_id` and `client_id` and be refused as both person and service.
+# `person_id` and `client_id` and be refused as both person and service. The chat's client
+# is one of the realm template, which carries this same mapper: the chat sends its own
+# token to Flow's tool server (Fidonis/papaia#1075).
 PERSON_ID_CLAIM = "person_id"
 PERSON_ID_MAPPER = {
     "name": PERSON_ID_CLAIM,
@@ -425,9 +430,14 @@ AUDIENCE_LIMITS = {
 # adds one (w) and deletes one (d). The server does not limit the operations of a client
 # either, so the pair holds exactly r, w and d, a write pairing that a second person
 # approves while approvals.four_eyes is on. It takes effect once a bill of materials ships it.
+#
+# The manager lists the accounts a service owns at the connection registry (r), adds one (w)
+# and deletes one (d), for persons with the role connect-admin (Fidonis/papaia#1067). Exactly
+# these for the same reason.
 PAIRING_EFFECTS = {
     ("papaia-me", "papaia-connect"): ("r", "d"),
     ("papaia-me", "mcp-qdrant"): ("r", "w", "d"),
+    ("papaia-manager", "papaia-connect"): ("r", "w", "d"),
 }
 # Audiences the realm sync pairs itself (lib/audit_report_account.py for the manager,
 # lib/me_area.py for Mein Bereich): `pairings.yaml` cannot name them, and their pairing is
@@ -2483,6 +2493,7 @@ def build_plan(
     profile_audiences: dict[str, frozenset[str]] | None = None,
     profile_roles: list[Module] | tuple[Module, ...] = (),
     platform_pairings: list[Pairing] | tuple[Pairing, ...] = (),
+    template_pairs: frozenset[tuple[str, str]] = frozenset(),
     relay_eligible: dict[str, str] | None = None,
     relay_jwks: list[dict] | None = None,
     chat_clients: tuple[str, ...] = tuple(chat_relay.CHAT_CLIENTS),
@@ -2497,7 +2508,10 @@ def build_plan(
     but with the client of the realm template; `profile_roles` the core profiles of
     CORE_PROFILE_ROLE_OWNERS that are on (core_profile_roles), of which only the roles and
     the roles their widgets name are planned;
-    `platform_pairings` the exchange rights the sync sets itself for them.
+    `platform_pairings` the exchange rights the sync sets itself for them;
+    `template_pairs` the (client, audience) of ordinary pairings whose client is one of the
+    realm template and installed (me_connect.template_pairs): they still need a confirmed
+    pairing, like any other.
     `relay_eligible` are the audiences an opt-in of the chat relay may name ({audience:
     add-on}, lib/chat_relay.eligible), `relay_jwks` the public keys of the relay's key
     file (None: no file) and `chat_clients` the chat clients that run (chat_relay.
@@ -2700,14 +2714,15 @@ def build_plan(
     template_scopes: dict[str, set[str]] = {}
     # The roles each active pairing declares, by (client, scope) (ADR 0040).
     paired_roles: dict[tuple[str, str], frozenset[str]] = {}
-    platform_pairs = {(p.client, p.audience) for p in platform_pairings}
+    # Pairs whose client no module declares: a client of the realm template.
+    template = {(p.client, p.audience) for p in platform_pairings} | template_pairs
     for pairing in pairings:
         text = f"{pairing.client} -> {pairing.audience} ({''.join(pairing.effects)})"
         pair = (pairing.client, pairing.audience)
         if not pairing.confirmed:
             notes.append(f"pairing waiting for approval, not assigned: {text}")
         elif pairing.audience not in audiences or (
-            pairing.client not in clients and pair not in platform_pairs
+            pairing.client not in clients and pair not in template
         ):
             notes.append(f"pairing inactive until both sides are installed: {text}")
         else:
@@ -2717,7 +2732,7 @@ def build_plan(
             if pairing.client in clients:
                 clients[pairing.client].optional_scopes.add(scope)
             else:
-                # A client of the realm template whose pair the platform sets as well:
+                # A client of the realm template. Where the platform sets the pair as well,
                 # the scope is the one of that platform pairing.
                 template_scopes.setdefault(pairing.client, set()).add(scope)
 
@@ -5393,7 +5408,7 @@ class _Reconciler(_Actions):
                 continue
             if attributes.get(MANAGED) == "true" and attributes.get(KIND) == SERVICE_ACCOUNT:
                 continue  # an undeclared account is removed as a whole
-            # A platform pairing of a template client (template_exchange) stays.
+            # A pairing of a template client (template_exchange) stays.
             kept = self.plan.template_scopes.get(client_id, set())
             for kind in ("default", "optional"):
                 for name in sorted(client.get(f"{kind}ClientScopes") or []):
@@ -5417,14 +5432,15 @@ class _Reconciler(_Actions):
                     )
 
     def template_exchange(self, clients: dict[str, dict], scopes: dict[str, dict]) -> None:
-        """The platform pairings of a client of the realm template (the manager for
-        papaia-audit): token exchange on and the pairing's `aud-*` optional scope. Nothing
-        else of the client is changed; `exchange_elsewhere` removes any other `aud-*`
-        scope from it. A template client that does not exist is noted, not created."""
+        """The pairings of a client of the realm template (the manager for papaia-audit, set
+        by the platform, and for papaia-connect, confirmed like any other): token exchange
+        on and the pairing's `aud-*` optional scope. Nothing else of the client is changed;
+        `exchange_elsewhere` removes any other `aud-*` scope from it. A template client that
+        does not exist is noted, not created."""
         for client_id, wanted in sorted(self.plan.template_scopes.items()):
             client = clients.get(client_id)
             if client is None:
-                self._note(f"platform pairing waits for client {client_id}: not in the realm")
+                self._note(f"pairing waits for client {client_id}: not in the realm")
                 continue
             if (client.get("attributes") or {}).get(TOKEN_EXCHANGE) != "true":
                 body = rh.client_update(client, attributes={TOKEN_EXCHANGE: "true"})
@@ -5432,7 +5448,7 @@ class _Reconciler(_Actions):
                     Change(
                         "client",
                         client_id,
-                        "token exchange switched on (platform pairing)",
+                        "token exchange switched on (pairing)",
                         "update_client",
                         "exchange_right_changed",
                     ),
@@ -5448,7 +5464,7 @@ class _Reconciler(_Actions):
                     Change(
                         "client",
                         client_id,
-                        f"optional scope {name} added (platform pairing)",
+                        f"optional scope {name} added (pairing)",
                         "add_scope",
                         "exchange_right_changed",
                     ),
@@ -6062,6 +6078,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             audit_report_account,
             knowledge_map_access,
             me_area,
+            me_connect,
             people_account,
             people_members,
             rag_manager_access,
@@ -6086,6 +6103,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             platform_pairings=audit_report_account.platform_pairings(tree)
             + me_area.platform_pairings(tree)
             + rag_manager_access.platform_pairings(tree),
+            template_pairs=me_connect.template_pairs(root),
             relay_eligible=relay_eligible,
             relay_jwks=relay_jwks,
             chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
@@ -6411,6 +6429,7 @@ def installation_plan(
     from . import (  # they import this module
         audit_report_account,
         me_area,
+        me_connect,
         people_account,
         rag_manager_access,
     )
@@ -6442,6 +6461,7 @@ def installation_plan(
         platform_pairings=audit_report_account.platform_pairings(tree)
         + me_area.platform_pairings(tree)
         + rag_manager_access.platform_pairings(tree),
+        template_pairs=me_connect.template_pairs(root),
         relay_eligible=relay_eligible,
         relay_jwks=relay_jwks,
         chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),

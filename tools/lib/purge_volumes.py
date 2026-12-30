@@ -203,6 +203,11 @@ def plan(config_dir: Path, repo_root: Path, listing: str, *, addon: str | None =
     return found
 
 
+def declared(config_dir: Path, repo_root: Path, addon: str) -> dict[str, str]:
+    """Volume name -> key under `volumes:` of what the Compose files of `addon` declare."""
+    return dict(_all(config_dir, repo_root)[2][addon].own)
+
+
 def labels(config_dir: Path, repo_root: Path, name: str) -> dict[str, str]:
     """The labels Compose gives the volume `name`, for a restore that creates it: only when
     exactly one project of this installation declares it, else none. Without Compose's

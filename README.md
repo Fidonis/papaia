@@ -15,7 +15,7 @@ gateway, and no component depends on a vendor that could withdraw it. Local, mod
 vendor-independent — that is what the architecture optimises for, and why the trade-offs
 throughout this document fall the way they do.
 
-This is the **1.16.0** release: the Lean Core is stable,
+This is the **1.16.1** release: the Lean Core is stable,
 `papaia-ctl` is the single idempotent orchestrator for the full deployment lifecycle, and the
 add-on infrastructure is in place for first-party and custom service modules.
 
@@ -265,7 +265,7 @@ The whole installation of a server; the core takes seven commands, and each modu
 row 6 of the question round takes one `addon install` more:
 
 ```bash
-git clone --branch v1.16.0 https://github.com/Fidonis/papaia.git papaia   # 1
+git clone --branch v1.16.1 https://github.com/Fidonis/papaia.git papaia   # 1
 cd papaia && tools/papaia-ctl hostnames                                    # 2  DNS names to create
 tools/papaia-ctl doctor                                                    # 3  host check (size profile)
 tools/papaia-ctl setup                                                     # 4  question round
@@ -520,7 +520,7 @@ than the profile, the kernel's share of a host sold with that much.
 **1. Clone the repository**
 
 ```bash
-git clone --branch v1.16.0 https://github.com/Fidonis/papaia.git
+git clone --branch v1.16.1 https://github.com/Fidonis/papaia.git
 cd papaia
 ```
 
@@ -1147,8 +1147,8 @@ only. `--accept-unlisted-images=ADDON` applies the rule of `addon install` to on
 add-on during the upgrade:
 
 ```bash
-tools/papaia-ctl upgrade --version=1.16.0 --accept-unlisted-images=papaia-data --dry-run
-tools/papaia-ctl upgrade --version=1.16.0 --accept-unlisted-images=papaia-data -y
+tools/papaia-ctl upgrade --version=1.16.1 --accept-unlisted-images=papaia-data --dry-run
+tools/papaia-ctl upgrade --version=1.16.1 --accept-unlisted-images=papaia-data -y
 ```
 
 - The option names one active add-on, never the core, and is repeated for another one;
@@ -1355,7 +1355,12 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
   deleted, or the volumes cannot be told apart, the command says so with the `docker volume`
   command to use and goes on. The way back step by step deletes none of them.
 - **Add-ons installed after the upgrade.** R0 does not hold them. The command names them before
-  the confirmation: they are not installed afterwards, and their data is deleted.
+  the confirmation, with their volumes: they are not installed afterwards, and their data is
+  deleted. Volumes without the labels of Compose, which a restore of an earlier release made, are
+  deleted by name like those of [`addon uninstall --purge-data`](#deleting-the-data-of-an-add-on),
+  once the checkout has moved. A volume that R0 or another add-on names, that the label of another
+  Compose project claims, or that only its name points to stays and is named with the reason. An
+  add-on's own copy of its erasure journal stays when the older release keeps it.
 - **Data written after the upgrade.** For an upgrade that already finished, the
   installation accepted writes after it; they are lost. `rollback` says so and needs
   `--accept-data-loss` (or typing `ja` at a terminal); `-y` does not replace it. While an
@@ -2780,7 +2785,7 @@ raw values behind its summary in `details`.
 | `addon_files` | Every active add-on with a name of the suite holds the files of a release, or files you confirmed ([architecture](docs/architecture.md), "Names of the suite"). | `fail` for an add-on that is withheld, naming it, the files that differ and what to do, and for one the realm sync leaves out because of what it declares; `warn` for one listed in `PAPAIA_UNVERIFIED_SUITE_ADDONS` |
 | `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
-| `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `warn` for what is left to do with agentgateway, such as a `RAG_EMBEDDINGS_MODEL` that names none of its embedding routes, or a knowledge map that ranks by words only because it has none; `skip` without the `litellm` profile |
+| `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready, and for an agentgateway that still runs an earlier version of its rendered configuration; `warn` for what is left to do with agentgateway, such as a `RAG_EMBEDDINGS_MODEL` that names none of its embedding routes, or a knowledge map that ranks by words only because it has none; `skip` without the `litellm` profile |
 | `model_ready` | The default model (`PAPAIA_DEFAULT_MODEL`) answers one request for one token through the alias `papaia-chat`, bounded at 30 s; only status code and seconds are read. | `fail` for an error answer or no answer within 30 s; `skip` while the gateway does not run or no default model is set |
 | `model_gateway_content` | The rendered model gateway configuration (`ai/litellm/config.yaml`) and `ai/litellm/.env` keep no request or response content: prompts out of the spend logs, message logging off, key details redacted, no logging callback, no response cache, no `DEBUG` log level (see [docs/model-gateway.md](docs/model-gateway.md#no-stored-contents)). With the profile `agentgateway`, its rendered configuration sets the logs, the request log and the person of a row as `render` does, and holds no setting under `config` or `llm.policies` that `render` does not write. | `fail` when content would be kept or the configuration cannot be read; `skip` without a gateway |
 | `model_usage` | The request log of agentgateway (profile `agentgateway`): its database runs, the trigger that keeps it to metadata is there, no payload is stored, the columns an export reads exist, and no row is older than the retention (see [docs/model-gateway.md](docs/model-gateway.md#usage-and-personal-data)). | `fail` for a stopped database, a missing trigger or column, stored content, an unusable pseudonym key or retention setting; `warn` for rows older than the retention, or a log left on its volume while the profile is off; `skip` without the profile |
@@ -2794,7 +2799,7 @@ raw values behind its summary in `details`.
 | `lifecycle` | Only while the `lifecycle` profile is on: the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md)), read with `docker exec`: the age of its last reconciliation independent of events, deactivated accounts still holding a consent, the revocation list, gap revokes and accounts it could not revoke. One `docker inspect` of the containers of the core and the add-ons also shows who can reach the volumes of the revocation list (`<project>-revocations` for the servers of add-ons, `<project>_papaia-security-state` for the core modules), whatever way the mount came about (a variable, `extends` or `include` in an add-on's compose file passes the compatibility gate, the running container does not). | `fail` when the last reconciliation is older than 2 h or none has run, a deactivated account holds a consent, the list is old, missing or does not verify, the service does not run, or a container other than `papaia-lifecycle` can write one of the two volumes; `warn` for a gap revoke in the last 7 days, a parked event, an account outside the group of persons, a container that reads a volume of the list without a claim to it (an add-on service that is not under `revocations:`, any add-on service for `papaia-security-state`), a service declared under `revocations:` that runs without the list (`addon start` makes the container again) and mounts that could not be read; `skip` while the profile is off or where the service runs on another node |
 | `startgate` | Only while the `lifecycle` profile is on: the core start gate from the health report of `papaia-lifecycle` (see [docs/lifecycle.md](docs/lifecycle.md#core-start-gate)): whether the edge is open, whether the state is behind the erasure journal, a failed replay, an override and accounts the replay deactivated. | `fail` while the gate is closed (checking, behind, target unreachable, replay failed) or a person of an override was locked afterwards (until `papaia-ctl startgate acknowledge`); `warn` while an override is in effect and for accounts deactivated by the replay (`credential_replay`, `role_replay`); `skip` while the profile is off or where the service runs on another node |
 | `state_epoch` | The data state against the erasure journal (`$PAPAIA_BACKUP_DIR/erasure-journal/epoch`), the add-ons' pending `erasure-replay`, the start gate and the mirror. | `fail` while an add-on has not applied its journal, while the start gate is behind or its replay failed, and for a damaged `epoch`; `warn` while the target or the mirror cannot be read and while the start gate raised the generation beyond the one `recover-snapshot` confirmed (a returned snapshot is not finished), and while deletions a restore without the `lifecycle` profile could not apply are not confirmed ([docs/lifecycle.md](docs/lifecycle.md#restore-without-the-lifecycle-profile)), and while a journal at the target that ended before an add-on's data is not confirmed ([docs/lifecycle.md](docs/lifecycle.md#a-journal-at-the-target-that-ends-too-early)); the last `person verify-erasures` (`fail` while its findings hold the start gate, `warn` for findings or parts not checked); `skip` without a backup target or an erasure journal |
-| `siem` | Only while the `audit` profile is on: the SIEM report of `papaia-audit` (see [docs/audit.md](docs/audit.md#siem)), read with `docker exec`: backlog, lag and failing deliveries per target, targets no longer configured that hold events back, the last hourly chain verification, and the fill level of the `papaia-audit-db` volume (`df` in its container). | `fail` when a target has taken no events for more than 10 minutes, a chain does not verify, the volume is 95 % full or more, or the service does not run; `warn` for more than 60 s behind, from 80 %, for a removed target that still holds events back, when no target is set, when the hourly verification is missing or older than 2 h, and when `PAPAIA_OPERATIONS_MAIL` is set without an active mail relay; `skip` while the profile is off or where the service runs on another node |
+| `siem` | Only while the `audit` profile is on: the SIEM report of `papaia-audit` (see [docs/audit.md](docs/audit.md#siem)), read with `docker exec`: backlog, lag and failing deliveries per target, targets no longer configured that hold events back, the last hourly chain verification, the sources `papaia-audit` refuses ([a taken number](docs/audit.md#a-source-that-started-over-audit-continue) or [missing rows](docs/audit.md#a-source-with-missing-rows---accept-gap)), and the fill level of the `papaia-audit-db` volume (`df` in its container). | `fail` when a target has taken no events for more than 10 minutes, a source is refused, a chain does not verify, the volume is 95 % full or more, or the service does not run; `warn` for more than 60 s behind, from 80 %, for a removed target that still holds events back, when no target is set, when the hourly verification is missing or older than 2 h, and when `PAPAIA_OPERATIONS_MAIL` is set without an active mail relay; `skip` while the profile is off or where the service runs on another node |
 | `audit_outbox` | The audit outboxes of the host's sources, the model gateway (`litellm`) and `papaia-ctl` itself (`audit/outbox/`, see [docs/audit.md](docs/audit.md#rows-papaia-audit-refuses)): rows waiting for `papaia-audit`, the age of the oldest, entries in quarantine, the circuit breaker and the size of the quarantine. Reads the files only. The age from which it warns is `PAPAIA_AUDIT_OUTBOX_WARN_MINUTES` of the root `.env` (1 to 10080, default 60). | `fail` for a full quarantine (a row `papaia-audit` refuses then holds every later one); `warn` while the oldest row has waited longer than the threshold, while a quarantine holds an entry, while the circuit breaker holds refused rows, for a resume line no `audit_quarantine.resume` row of `papaia-ctl` backs, for an outbox or quarantine that cannot be read and for a threshold that is no number of minutes; `skip` without an outbox |
 | `identity` | Only with a federation (`security/idp.yaml`, see [docs/federation.md](docs/federation.md)): the status sync of `papaia-lifecycle` with the upstream directory, from the same health report. | `fail` when the status sync has failed for longer than 300 s, has not succeeded in the last 300 s or never ran, when `idp.yaml` or the group map is not usable, when the `lifecycle` profile is off or the service does not run; `skip` without a federation or where the service runs on another node |
 | `upgrade_changes` | The change manifests of the installed versions (see *Change manifests* under [`upgrade`](#upgrade)): required actions an upgrade recorded as open and known gaps that apply. | `fail` for an open required action (until `upgrade --resume` or `upgrade --verify-changes` finds it done) and a manifest or `changes/answers.json` that cannot be read; `warn` for each known gap that applies, naming its check; `skip` without manifests and recorded answers |
@@ -4413,7 +4418,7 @@ plans the realm role `connect-admin` (part of `papaia-admin`) and the bearer cli
 `papaia-connect`. The clients whose tokens the registry accepts (`CONNECT_PERSON_CLIENTS`,
 `CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS`) are empty in the core; a module
 that uses the registry names its entries, and `papaia-me` is added to the person clients while
-the profile `me` is on. Every setting is listed under
+the profile `me` is on, `papaia-manager` while the profile `manager` is on. Every setting is listed under
 [Connection registry variables](docs/configuration.md#connection-registry-variables). The
 registry sends its journal to `papaia-audit`, so keep the `audit` profile on. In a
 [distributed installation](#distributed-installations) the profile runs on the controller.
@@ -4421,11 +4426,24 @@ registry sends its journal to `papaia-audit`, so keep the `audit` profile on. In
 **Address.** The registry has no browser address and no administration page of its own. It
 answers at `https://connect:8080` with TLS 1.3 and, by default, mutual TLS: every caller
 needs a client certificate of the platform CA (`CONNECT_TLS_CLIENT_CA`). Only its declared
-consumers reach it: `me-web` on `papaia-connect-net`, and add-ons that list `connect`
-under `networks.attach`. It is not on `papaia-net`. `me-web` joins `papaia-connect-net`
-only while the profile `me` runs on the same host, and calls with its own client certificate of
-the platform CA (see [Mein Bereich](#mein-bereich-me), "Connection registry"). Clearing
+consumers reach it: `me-web` and `papaia-manager` on `papaia-connect-net`, and add-ons that
+list `connect` under `networks.attach`. It is not on `papaia-net`. `me-web` joins
+`papaia-connect-net` only while the profile `me` runs on the same host, and calls with its own
+client certificate of the platform CA (see [Mein Bereich](#mein-bereich-me), "Connection
+registry"); the same holds for `papaia-manager` with the profile `manager`. Clearing
 `CONNECT_TLS_CLIENT_CA` allows one-sided TLS, which the security profile `kritis` refuses.
+
+**Accounts of services.** A person with the role `connect-admin` manages the accounts that
+services own, such as the source credentials of the ingester, in the manager (papaia-manager
+1.14.1 and later). The manager gets a token for the registry only through the pairing
+`papaia-manager` -> `papaia-connect` with exactly the effects `r`, `w` and `d`. It is part of the
+bill of materials from suite 1.16.1 on; while `approvals.four_eyes` is `on` it waits for a second
+host account:
+
+```bash
+sudo tools/papaia-ctl pairing approve --client=papaia-manager --audience=papaia-connect --effects=rwd
+tools/papaia-ctl start                                          # as the owner of the config directory
+```
 
 **Disable.** Switch the profile off and remove its containers:
 

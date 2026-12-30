@@ -49,8 +49,8 @@ BUMPED = {
         "@sha256:b41479e52136ae0d0d9aeb1fa68fcb49f022393b3b6472a080c3d7359c7052b6"
     ),
     ("services/firecrawl", "firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl:2.11.989"
-        "@sha256:053461b2b10601404a3079ac3cc9270ac10b53a7613c749ae6ba94347c6b57ea"
+        "ghcr.io/firecrawl/firecrawl:2.11.991"
+        "@sha256:085e2ac0a4adae0afd767b80dbe95951cdcb808a60db9b62b83af8a0e4442aa6"
     ),
 }
 
@@ -58,7 +58,7 @@ BUMPED = {
 TAGLESS = {
     ("ai/mcp-firecrawl", "mcp-firecrawl"): (
         "ghcr.io/firecrawl/firecrawl-mcp-server"
-        "@sha256:72c69efa530f45e41ddb4951169ae00c1c244b72130cfc8a62c46365e7ae2b1d"
+        "@sha256:804c05006318ba6f59a23a13dbe4586fc9a96d6fcaa6f9938e9db2642c25e4a5"
     ),
 }
 

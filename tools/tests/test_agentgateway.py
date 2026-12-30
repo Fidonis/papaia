@@ -259,13 +259,16 @@ def test_the_manager_reads_three_routes_and_the_metrics_have_their_own_key(insta
         ("GET", {"exact": "/api/config/resources/llm.model"}),
         ("POST", {"exact": "/api/logs/analytics/summary"}),
     ]
-    for name, file in (("manager-read", agentgateway.MANAGER_KEY_FILE),
-                       ("metrics", agentgateway.METRICS_KEY_FILE)):
+    # The second key of the metrics says which version of the file the gateway has loaded.
+    for name, file, more in (("manager-read", agentgateway.MANAGER_KEY_FILE, []),
+                             ("metrics", agentgateway.METRICS_KEY_FILE,
+                              [agentgateway.LOADED_LABEL])):
         policy = routes[name]["policies"]["apiKey"]
         secret = (installation.config / file).read_text(encoding="ascii")
         assert policy["mode"] == "strict"
-        assert [k["keyHash"] for k in policy["keys"]] == [
-            f"sha256:{hashlib.sha256(secret.encode()).hexdigest()}"]
+        first, *rest = policy["keys"]
+        assert first["keyHash"] == f"sha256:{hashlib.sha256(secret.encode()).hexdigest()}"
+        assert [k["metadata"]["name"] for k in rest] == more
     copy = (installation.config / agentgateway.METRICS_KEY_COPY).read_text(encoding="ascii")
     assert copy == (installation.config / agentgateway.METRICS_KEY_FILE).read_text("ascii")
 

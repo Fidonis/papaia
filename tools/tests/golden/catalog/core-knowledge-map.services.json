@@ -12,7 +12,7 @@
     {
       "id": "knowledge-map",
       "provider": "core:knowledge-map",
-      "version": "1.16.0",
+      "version": "1.16.1",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -376,7 +376,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:ca04614d745d7bdbc58eb2ca96ceacba70828384c1247627069381ef1a747498"
+      "content_hash": "sha256:5dab9338d5de850d3077d041a4e5f70ee9977a2e0896524507f6dd8bfd8446eb"
     }
   ],
   "models": [],

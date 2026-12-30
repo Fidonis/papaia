@@ -1381,8 +1381,9 @@ _upgrade_failed() {
 # profiles that are off. Without a pool, or without such an add-on, a rollback went through.
 #
 # Its volumes are the other half: `restore --restart-clean` of <from> deletes the ones its
-# Compose files declare. The rest is worked out and named before the confirmation, and deleted
-# once the checkout has moved, so until then "stay on this release" keeps its data.
+# Compose files declare, and of an add-on the ones Compose made itself. The rest is worked out
+# and named before the confirmation, and deleted once the checkout has moved, so until then
+# "stay on this release" keeps its data.
 # ─────────────────────────────────────────────────────────────────────────
 
 # The volumes of the core that neither restore point $3 nor the release at commit $2 knows
@@ -1397,10 +1398,21 @@ _rollback_new_volumes() {
         --restore-point="$point" --from-commit="$commit" | tr -d '\r'
 }
 
-# Delete the named volumes $2... of project $1, each by its exact name and only while it still
-# carries the label of that project. Runs after the checkout has moved, so nothing here may
-# call py_cli. A volume that stays is named with the command that removes it; the rollback
-# goes on, since the release gone back to does not use it.
+# The volumes of the active add-ons restore point $1 does not hold (lib/rollback_scope.py):
+# `DROP|KEEP|JOURNAL|UNKNOWN<TAB>add-on<TAB>volume<TAB>detail` per line. Fails when that
+# cannot be told: that is never "none".
+_rollback_addon_volumes() {
+    local listing
+    listing="$(docker volume ls --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}" \
+        < /dev/null)" || return 1
+    printf '%s\n' "$listing" | py_cli upgrade-stage rollback-addon-volumes \
+        --restore-point="$1" | tr -d '\r'
+}
+
+# Delete the named volumes $2..., each by its exact name and only while its label still names
+# project $1, or while it still has no such label when $1 is empty. Runs after the checkout
+# has moved, so nothing here may call py_cli. A volume that stays is named with the command
+# that removes it; the rollback goes on, since the release gone back to does not use it.
 _rollback_drop_volumes() {
     local project="$1" name owner
     shift
@@ -1410,7 +1422,11 @@ _rollback_drop_volumes() {
             warn "Volume $name was not deleted: Docker does not show it (reason above). If it is"
             warn "still there, delete it with: docker volume rm $name"
         elif [ "${owner//$'\r'/}" != "$project" ]; then
-            warn "Volume $name was not deleted: it does not belong to project $project any more."
+            if [ -n "$project" ]; then
+                warn "Volume $name was not deleted: it does not belong to project $project any more."
+            else
+                warn "Volume $name was not deleted: it belongs to project ${owner//$'\r'/} by now."
+            fi
         elif docker volume rm "$name" < /dev/null > /dev/null; then
             info "Deleted volume $name."
         else
@@ -1725,6 +1741,30 @@ cmd_rollback() {
         [ "$key" != "DROP" ] || new_volumes+=("$name")
     done <<< "$volumes"
     kept_volumes="$(awk -F'\t' '$1 == "KEEP" { print $2 }' <<< "$volumes" | paste -sd ' ' -)"
+    # The volumes of the add-ons the restore point does not hold. The restore of $from may leave
+    # those without the labels of Compose, which an earlier restore made (Fidonis/papaia#1076).
+    # `addon_drop` and `addon_label` belong together: a volume and the project of its label.
+    local addon_rows="" addon_known=1 addon detail spares=0
+    local -a addon_drop=() addon_label=() addon_kept=()
+    # Releases before 1.15.0 have no such function: they delete an add-on's own copy of its
+    # erasure journal with its other volumes, unless it lacks the labels.
+    ! git -C "$REPO_ROOT" grep -q '^_restore_teardown_addons_clean()' "$commit" \
+        -- tools/lib/sh/backup.sh || spares=1
+    if [ -n "$unheld" ] && ! addon_rows="$(_rollback_addon_volumes "$point")"; then
+        addon_known=0
+        addon_rows=""
+    fi
+    while IFS=$'\t' read -r key addon name detail; do
+        case "$key" in
+            DROP) addon_drop+=("$name"); addon_label+=("$detail") ;;
+            KEEP) addon_kept+=("$name ($addon): $detail") ;;
+            JOURNAL)
+                if [ "$spares" -eq 1 ] || [ -z "$detail" ]; then
+                    kept_volumes="${kept_volumes:+$kept_volumes }$name"
+                fi ;;
+            UNKNOWN) addon_kept+=("every volume of $addon: $detail") ;;
+        esac
+    done <<< "$addon_rows"
 
     warn "Rollback of the upgrade $from → $to: the containers and networks of $to are removed,"
     warn "the checkout goes back to v$from, restore point $point is restored with"
@@ -1733,6 +1773,25 @@ cmd_rollback() {
         warn "The restore point does not hold these add-ons, and nothing brings them back:"
         warn "    $unheld"
         warn "They are not installed afterwards, and their data is deleted for good."
+        if [ "${#addon_drop[@]}" -gt 0 ]; then
+            warn "Their volumes:"
+            for name in ${addon_drop[@]+"${addon_drop[@]}"}; do
+                warn "    $name"
+            done
+        fi
+        if [ "${#addon_kept[@]}" -gt 0 ]; then
+            warn "These are not deleted here and may keep their data. After the rollback, look with"
+            warn "'docker volume ls' and delete what you do not need with 'docker volume rm <name>':"
+            for name in ${addon_kept[@]+"${addon_kept[@]}"}; do
+                warn "    $name"
+            done
+        fi
+        if [ "$addon_known" -eq 0 ]; then
+            warn "Which volumes they have cannot be told (reason above); some may stay with their"
+            warn "data. After the rollback, look with 'docker volume ls' for names that begin with"
+            warn "the name of one of these add-ons and '_', and delete them with"
+            warn "'docker volume rm <name>'."
+        fi
     fi
     if [ "${#new_volumes[@]}" -gt 0 ]; then
         warn "Neither the restore point nor $from knows these volumes, so their data is deleted for good:"
@@ -1838,6 +1897,10 @@ cmd_rollback() {
     fi
     _upgrade_log "$to" "$from" rollback "restore_point=$point"
     _rollback_drop_volumes "$core" ${new_volumes[@]+"${new_volumes[@]}"}
+    local i
+    for i in "${!addon_drop[@]}"; do
+        _rollback_drop_volumes "${addon_label[$i]}" "${addon_drop[$i]}"
+    done
     # Confirmed above; the second phase checks the run, R0 and the data-loss answer again.
     local -a flags=(--config-dir="$CONFIG_DIR" --resume-upgrade-id="$id"
         --resume-restore-point="$point" -y)

@@ -4762,7 +4762,7 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
                 print(f"FINISHED_AT\t{time.strftime('%Y-%m-%d %H:%M %Z', local)}")
             print(f"ROLLBACK_KEY\t{int(plan['key'])}")
         elif args.action in ("rollback-scope", "rollback-env", "rollback-volumes",
-                             "rollback-journals"):
+                             "rollback-addon-volumes", "rollback-journals"):
             backup_dir = _resolve_backup_dir(config_dir, None)
             entry, _warnings = backup.resolve_restore_point(backup_dir, args.restore_point)
             manifest = backup.read_manifest(backup.snapshot_path(backup_dir, entry))
@@ -4772,6 +4772,11 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
                     print("src/.env was missing or incomplete; it was written again from "
                           "the configuration.")
             elif args.action == "rollback-journals":
+                if git_show(repo_root, f"{args.from_commit}:") is None:
+                    # Not the same as a release without a probe, which has the commit.
+                    raise backup.BackupError(
+                        f"the checkout does not have the commit {args.from_commit} of the "
+                        "release to go back to")
                 for module, count in host_restore.failing_after_rollback(
                         backup_dir, manifest,
                         lambda name: git_show(repo_root, f"{args.from_commit}:{name}")):
@@ -4784,6 +4789,15 @@ def cmd_upgrade_stage(args: argparse.Namespace) -> int:
                 for kind, names in (("DROP", volumes.drop), ("KEEP", volumes.keep)):
                     for name in names:
                         print(f"{kind}\t{name}")
+            elif args.action == "rollback-addon-volumes":
+                paths = {
+                    str(entry.get("name")): deployment.resolve_addon_path(entry, repo_root)
+                    for entry in deployment.active_addons(deployment.load(config_dir) or {})}
+                for row in rollback_scope.addon_volumes(
+                        config_dir, repo_root, manifest, sys.stdin.read(),
+                        lambda name: _journal_volumes(config_dir, repo_root, name, paths[name])):
+                    # The label last: the shell joins empty fields between two tabs.
+                    print("\t".join((row.kind, row.addon, row.name, row.detail)))
             else:
                 found = rollback_scope.scope(config_dir, repo_root, manifest)
                 print(f"CORE\tcore\t{found.core}\t1")
@@ -5337,9 +5351,14 @@ def cmd_audit_siem_skip(args: argparse.Namespace) -> int:
 
 
 def cmd_audit_continue(args: argparse.Namespace) -> int:
-    """`audit continue`: store the rows of a source whose numbering started over."""
+    """`audit continue`: store the rows of a source whose numbering started over, or with
+    `--accept-gap` of one whose earlier rows are missing."""
+    from . import realm_sync
+
     try:
-        argv, stdin = audit.continue_command(args.source, args.at, args.reason)
+        argv, stdin = audit.continue_command(
+            args.source, args.at, args.reason, account=realm_sync._host_account(),
+            accept_gap=args.accept_gap)
         return audit.run_in_service(Path(args.config_dir), argv, stdin)
     except audit.AuditError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -5586,6 +5605,11 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
     ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+    except cluster_data.RestoredNotReady as exc:
+        # The archives are back: the shell says so, and that this is not the whole result.
+        print(f"ID\t{exc.restore_id}")
+        print(f"RESULT\t{exc.outcome}")
+        return _fail(exc)
     except (backup.BackupError, cluster.ClusterError, nodes.NodeError) as exc:
         return _fail(exc)
     print(f"ID\t{restore_id}")
@@ -6572,7 +6596,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["plan", "identity-check", "restore-point", "kept-key", "begin", "block", "record",
                  "resume-check", "steps", "finish", "release-lock", "finalize",
                  "rollback-plan", "rollback-scope", "rollback-env", "rollback-volumes",
-                 "rollback-journals", "rollback-done"],
+                 "rollback-addon-volumes", "rollback-journals", "rollback-done"],
     )
     p_upgrade_stage.add_argument("--check-file", default=None)
     p_upgrade_stage.add_argument("--target", default=None)
@@ -6809,6 +6833,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit_continue.add_argument("--source", required=True)
     p_audit_continue.add_argument("--at", default="")
     p_audit_continue.add_argument("--reason", default="")
+    p_audit_continue.add_argument("--accept-gap", action="store_true")
     p_audit_continue.set_defaults(func=cmd_audit_continue)
     p_audit_deliver = sub.add_parser("audit-deliver")
     p_audit_deliver.add_argument("--wait", type=float, default=0.0)
