@@ -75,8 +75,8 @@ def bounds(repo_root: Path, installed: Collection[str] = ()) -> Bounds:
     # `papaia-studio-gateway` is a client of papaia-studio, not a module.
     modules = (
         frozenset(register.declarers)
-        | name_layers.ROLE_MODULES
-        | {f"papaia-{m}" for m in name_layers.ROLE_MODULES}
+        | name_layers.MODULE_PREFIXES
+        | {f"papaia-{m}" for m in name_layers.MODULE_PREFIXES}
         | name_layers.core_reserved(Path(repo_root))
         | frozenset(installed)
     )

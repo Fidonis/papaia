@@ -854,7 +854,11 @@ installation register (below):
   service account with its owning repository and whether a client may exchange tokens,
   and the exchange scope of every registered audience as the vendored kit's
   `exchange_scope()` builds it (`exchange_scopes`, read by `tools/lib/kit_names.py`; the
-  sync never assembles a scope name itself);
+  sync never assembles a scope name itself). The names of `papaia-messenger`, which the
+  vendored release does not list yet, come from `tools/lib/names_supplement.json`: it adds
+  names of that one add-on and its delegation purpose, never replaces an entry of the kit,
+  and goes with the kit release that lists them (`tools/tests/test_names_supplement.py`
+  fails from then on);
 - the `exposes:` sections of the active add-ons (generation 7): the module is the
   add-on's name in `deployment.yaml`, and the manifest's `name` must be the same (an
   add-on installed as `foo` whose manifest says `papaia-flow` is refused); its `roles`, the
