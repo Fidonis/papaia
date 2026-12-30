@@ -410,7 +410,7 @@ def _protected_names(config_dir: Path) -> set[str]:
 
 
 def _apply_operator_hosts(
-    found: list[dict], active: set[str], installed: set[str], config_dir: Path
+    found: list[dict], active: set[str], config_dir: Path
 ) -> None:
     """Merge the operator's hosts into the allow list of each add-on (port 443). Stops, naming
     the file, the add-on and the host, when an active add-on has no frame that takes the host
@@ -424,12 +424,6 @@ def _apply_operator_hosts(
     protected = _protected_names(config_dir)
     declared = {d["name"]: d for d in found}
     for addon, entries in operator.items():
-        if addon not in installed:
-            # Most likely a typo in the name; an uninstalled add-on must not stop the exit.
-            print(
-                f"WARNING: {path}: add-on '{addon}' is not installed; its entries are ignored",
-                file=sys.stderr,
-            )
         if addon not in active:
             continue
         declaration = declared.get(addon)
@@ -542,9 +536,8 @@ def declarations(config_dir: Path, repo_root: Path | None = None) -> list[dict]:
     """The validated egress declarations of all active add-ons. Raises EgressError when
     one is unusable or names a network another add-on (active or not) declares."""
     base = repo_root if repo_root is not None else Path.cwd()
-    found, claims, active, installed = [], [], set(), set()
+    found, claims, active = [], [], set()
     for addon in deployment.load(config_dir).get("addons") or []:
-        installed.add(str(addon.get("name")))
         if not addon.get("path"):
             continue
         path = deployment.resolve_addon_path(addon, base)
@@ -557,7 +550,7 @@ def declarations(config_dir: Path, repo_root: Path | None = None) -> list[dict]:
             declaration = addon_egress(manifest, config_dir, path)
             if declaration is not None:
                 found.append(declaration)
-    _apply_operator_hosts(found, active, installed, config_dir)
+    _apply_operator_hosts(found, active, config_dir)
     for declaration in found:
         name, network = declaration["name"], declaration["network"]
         for claimed, other, kind in claims:
@@ -567,6 +560,13 @@ def declarations(config_dir: Path, repo_root: Path | None = None) -> list[dict]:
                     f" of add-on '{other}'"
                 )
     return found
+
+
+def unknown_operator_addons(config_dir: Path) -> list[str]:
+    """The add-ons the operator file names that are not in deployment.yaml at all, most
+    likely a typo. Their entries are ignored, so an uninstall never stops the exit."""
+    installed = {str(a.get("name")) for a in deployment.load(config_dir).get("addons") or []}
+    return sorted(a for a in load_operator_hosts(config_dir) if a not in installed)
 
 
 def alias(source: str) -> str:
@@ -648,6 +648,13 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
     env = common.parse_env_file(config_dir / ".env")
     opened = load_internal_targets(config_dir)
     _refuse_targets_in_pool(env, opened)
+    # Only the render says it, once per run: the declarations are read by more than one step.
+    for missing in unknown_operator_addons(config_dir):
+        print(
+            f"WARNING: {config_dir / OPERATOR_HOSTS_FILE}: add-on '{missing}' is not installed;"
+            " its entries are ignored",
+            file=sys.stderr,
+        )
     sources = [
         {
             "name": d["name"],

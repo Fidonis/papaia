@@ -174,10 +174,6 @@ def test_entries_of_addons_that_are_not_active_are_ignored(tmp_path, config_dir)
         "egress-contoso.sharepoint.com",  # names a service of the stack
         "papaia-contoso.sharepoint.com",
         "contoso.docker.internal",
-        "0x7f.0.0.1",  # an address in the old notation
-        "127.1",
-        "contoso.1",  # a last label of digits
-        "contoso.0x1",
         7,
         None,
         ["contoso.sharepoint.com"],
@@ -488,3 +484,32 @@ def test_an_installed_but_inactive_addon_is_not_reported_as_missing(
     egress.render(config_dir)
 
     assert "not installed" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "host", ["0x7f.0.0.1", "127.1", "contoso.1", "contoso.0x1", "contoso.sharepoint.0x7f"]
+)
+def test_a_host_that_ends_in_a_number_is_refused_with_its_reason(tmp_path, config_dir, host):
+    _env(config_dir)
+    _probe(tmp_path, config_dir)
+    _hosts(config_dir, [_entry(host)])
+
+    with pytest.raises(egress.EgressError, match="egress-operator-hosts.yaml") as caught:
+        egress.render(config_dir)
+    assert repr(host) in str(caught.value)
+    assert "ends in a number" in str(caught.value)
+
+
+def test_the_warning_for_an_unknown_addon_comes_once_from_the_render_only(
+    tmp_path, config_dir, capsys
+):
+    _env(config_dir)
+    _probe(tmp_path, config_dir)
+    _hosts(config_dir, [_entry("contoso.sharepoint.com", addons=["probe", "prboe"])])
+
+    egress.declarations(config_dir, tmp_path)
+    gen_override.generate_overrides(config_dir, tmp_path)
+    assert capsys.readouterr().err == ""
+
+    egress.render(config_dir)
+    assert capsys.readouterr().err.count("'prboe'") == 1
