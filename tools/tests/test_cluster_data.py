@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 from datetime import datetime, timedelta, timezone
@@ -443,6 +444,90 @@ def test_a_whole_restore_stops_everything_puts_the_config_back_and_starts(fake, 
     kinds = [cmd[0] if node != "push" else "push" for node, cmd in fake["log"]]
     assert kinds.index("compose-down") < kinds.index("push") < kinds.index("restore-put")
     assert kinds[-1] in ("compose-up", "hook")
+
+
+def _not_started(cluster_, **kwargs) -> int:
+    print("ERROR: start did not complete", file=sys.stderr)
+    return 3
+
+
+def _refused(cluster_, **kwargs) -> int:
+    raise cluster.ClusterError("node 'edge' does not answer")
+
+
+@pytest.mark.parametrize(("start", "reason"), [
+    (_not_started, "ERROR: start did not complete"),
+    (_refused, "ERROR: node 'edge' does not answer"),
+])
+def test_a_whole_restore_whose_start_fails_is_no_success(
+    fake, tmp_path, monkeypatch, capsys, start, reason
+):
+    inst = fake["inst"]
+    backup_dir = tmp_path / "backups"
+    backup_id, _ = _backup(inst, backup_dir)
+    _plain(backup_dir, backup_id, fake["identity"])
+    monkeypatch.setattr(cluster, "start", start)
+    capsys.readouterr()
+
+    code = cli.main(["--config-dir", str(inst.config), "--repo-root", str(inst.repo),
+                     "cluster-restore", f"--backup-dir={backup_dir}",
+                     f"--restore-point={backup_id}"])
+
+    said = capsys.readouterr()
+    assert code == 3
+    # The archives are all back: that stays apart from the start.
+    assert f"ID\t{backup_id}\nRESULT\tok\n" in said.out
+    assert reason in said.err and "run 'papaia-ctl start'" in said.err
+    assert "Traceback" not in said.err
+    last = (backup_dir / backup.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1]
+    assert " restore " in last and "result=partial" in last and last.endswith(" start=failed")
+
+
+def test_a_whole_restore_with_no_restart_starts_nothing(fake, tmp_path, monkeypatch):
+    inst = fake["inst"]
+    backup_dir = tmp_path / "backups"
+    backup_id, _ = _backup(inst, backup_dir)
+    _plain(backup_dir, backup_id, fake["identity"])
+    monkeypatch.setattr(cluster, "start", lambda *a, **k: pytest.fail("not started"))
+
+    assert cluster_data.run_restore(
+        load(inst), backup_dir, restore_point=backup_id, no_restart=True) == (backup_id, "ok")
+
+
+@pytest.mark.parametrize(("printed", "code", "ends", "said", "not_said"), [
+    ("ok", 0, 0, "[ok] restore complete: p1", "not in order"),
+    ("partial", 0, 0, "restore completed with errors: p1", "not in order"),
+    ("ok", 3, 3, "The data of p1 is restored, but the platform is not in order", "complete: p1"),
+    ("partial", 3, 3, "restore completed with errors: p1", "restore failed"),
+    ("failed", 3, 3, "restore failed: p1", "is restored"),
+    ("", 3, 3, "restore failed: p1", "is restored"),
+])
+def test_the_command_ends_as_the_distributed_restore_did(
+    tmp_path, printed, code, ends, said, not_said
+):
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    backup_sh = (Path(__file__).resolve().parents[1] / "lib" / "sh" / "backup.sh").as_posix()
+    result = f"printf 'RESULT\\t{printed}\\n'; " if printed else ""
+    script = "\n".join((
+        "set -euo pipefail",
+        'success() { echo "[ok] $*"; }', 'info() { echo "$*"; }',
+        'warn() { echo "$*"; }', 'error() { echo "$*"; }',
+        f"CONFIG_DIR='{tmp_path.as_posix()}'",
+        "py_cli() {",
+        "    case \" $* \" in *' --plan '*) printf 'ID\\tp1\\n'; return 0 ;; esac",
+        f"    {result}return {code}",
+        "}",
+        f'source "{backup_sh}"',
+        '_restore_distributed "" "" "" 0 0 1',
+    ))
+    done = subprocess.run([bash, "-c", script], capture_output=True, text=True, check=False)
+
+    assert done.returncode == ends, done.stderr
+    assert said in done.stdout and not_said not in done.stdout
+    # What holds for the restored data is said whenever something was restored.
+    assert ("person verify-erasures" in done.stdout) is (printed in ("ok", "partial"))
 
 
 def test_a_single_host_restore_point_is_refused(fake, tmp_path):
