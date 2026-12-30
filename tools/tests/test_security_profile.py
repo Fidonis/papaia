@@ -61,8 +61,11 @@ def test_the_table_promises_tls_only_where_the_core_provides_it():
     assert "TLS" not in standard.replace("mutual TLS", "")
     # Under kritis exactly the module services of lib/module_tls.py, and their
     # certificates are mounted where the core runs them.
-    assert "Flow, the assistant, Me, the workplace and the connection registry" in kritis
-    assert module_tls.ADDONS == {"papaia-flow", "papaia-assist"}
+    assert (
+        "Flow, the assistant, the messenger, Me, the workplace and the connection registry"
+        in kritis
+    )
+    assert module_tls.ADDONS == {"papaia-flow", "papaia-assist", "papaia-messenger"}
     assert module_tls.CORE_PROFILES == {"me", "work", "connect"}
     mounted = yaml.safe_dump(module_tls.override({"nginx", "me", "work"}))
     for service in (
