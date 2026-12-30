@@ -13,7 +13,9 @@ served to the chat layer by `knowledge-map-mcp` through these tools:
 | `list_topics()` | Compact role-trimmed index of all usable sources and agents. |
 | `plan_lookup(needs)` | Route the parts of a multi-subject question at once. |
 | `find_agent(task)` | Agents to delegate a whole task to. |
-| `report_outcome(need, source_id, outcome)` | Feedback after using a source; feeds the refinement suggestions. |
+| `report_outcome(need, source_id, outcome, better_source_id?)` | Feedback after using a source; feeds the refinement suggestions. |
+| `list_candidates(questions?, data_class?)` | Which tool servers may be offered to the person for a data class, ranked by up to three questions. From papaia-knowledge-map 0.4.0 on. |
+| `describe_access()`, `check_access(resources, right)` | The standard operations of a tool server for persons: what the person may do, and whether they may read named sources. From papaia-knowledge-map 0.4.0 on. |
 
 The server also offers the resource `knowledge-map://index` (the compact
 index for a system prompt), the prompt `navigator` (the working rules), and
@@ -405,10 +407,11 @@ invalid):
 - `librechat` with `read`, while the profile `librechat` is on;
 - every client of a confirmed pairing with `mcp-knowledge-map` that the realm
   sync assigned, with the pairing's effects (the same rule as for `prefs` of
-  Mein Bereich). A pairing becomes assignable once the map declares its
-  audience in the platform catalog, which follows with its catalog entry
-  (#435); until then only the chat reaches the map. The chain holder
-  `papaia-data` is never released: the map configures no upstream origin.
+  Mein Bereich). A pairing becomes assignable once the map's audience is
+  served, which it is while the profile is on: the map has an entry in the
+  platform catalog (see [In the workplace](#in-the-workplace)). The chain
+  holder `papaia-data` is never released: the map configures no upstream
+  origin.
 
 `setup` and `start` create the folder and, while there is no list yet, write
 the chat client's list before the server starts; the realm sync rewrites it
@@ -425,6 +428,74 @@ person's token for the audience `mcp-knowledge-map` (OAuth 2.0 Token Exchange,
 a confirmed pairing of its client with `mcp-knowledge-map`). Forwarding a
 token of another audience no longer works (see [Upgrading from
 papaia-knowledge-map 0.2.0](#upgrading-from-papaia-knowledge-map-020)).
+
+## In the workplace
+
+While the profile is on, the platform catalog (`platform/services.json`) lists the
+map as the entry `knowledge-map` (kind `mcp`, audience `mcp-knowledge-map`, identity
+`person`, address `http://knowledge-map-mcp:8200/mcp`), declared in
+`src/ai/knowledge-map/exposes.yaml`; with the profile off it is not listed. The entry
+names each operation of the server with its effect and its highest data class
+(`internal`: a lookup receives a need or an id and returns descriptions of sources,
+never their content). All lookups are reads; `report_outcome` keeps a report for the
+evaluation of the map and is declared with the effect `write`. The entry also
+declares `describe_access` and `check_access`, the standard operations of every tool
+server for persons; the server offers them, and `list_candidates`, from papaia-knowledge-map
+0.4.0 on, the release the core pins. The entry declares no `storage`, so the
+routing telemetry the map keeps does not appear in the generated records of processing; see
+[Refinement and telemetry](#refinement-and-telemetry).
+
+The workplace reaches the map with the person's token, exchanged for the audience, only
+after an administrator released it. Three steps, each by a different role:
+
+1. The operator confirms the pairing of the workplace with the map and starts, so the
+   realm follows:
+
+       papaia-ctl pairing approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx
+       papaia-ctl start
+
+   The effects are read and check; neither needs a second person. What the server
+   enforces today: papaia-knowledge-map 0.3.1 checks every call with the effect `read`
+   only (the allow list must release `read` for the client), so any pairing that
+   releases `read` also lets the workplace call `report_outcome`, although the entry
+   declares it as a write, and `check` is not enforced separately. The effects of the
+   pairing decide only what the allow list names and whether a second person is needed
+   (`w` and `d` need one).
+   `start` renders the exchange scope `aud-mcp-knowledge-map` for the workplace, the
+   allow list of the map (see [Who may call the map](#who-may-call-the-map)) and the
+   catalog, which then names `papaia-work` as an approved caller of the entry.
+2. A workplace administrator approves the server `knowledge-map` and its tools
+   (`/admin/integrations`).
+3. A person with the realm role `work-user` asks `find_knowledge_source`. The map answers
+   with what the roles in the exchanged token allow. That token does not carry every realm
+   role of the person, unlike the one of the chat: it has the roles of the workplace, those
+   the installed modules name in `visible_for_roles`, `papaia-confirm`, and the roles the
+   pairing names. A role that only entries of the map ask for, such as a reader role created
+   for one collection, is named with the pairing; otherwise the map answers as if the person
+   did not hold it, although the chat shows the entry:
+
+       papaia-ctl pairing approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx --roles=<role>,<role>
+
+   A confirmed pairing keeps its roles: for other roles, run `papaia-ctl pairing revoke` and
+   approve it again ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)).
+
+The workplace offers `find_knowledge_source` and the map's other tools only while its
+knowledge map binding (`WORK_KNOWLEDGE_MAP_BINDING`, [configuration](configuration.md)) is
+off, which is the default. With the binding on, the workplace asks the map itself which tool
+servers it may offer, and the map's own tools are not offered to the model. In both cases the
+map's highest data class applies: a conversation above `internal`, for example (by default) one with an
+uploaded file, is not offered the map's tools.
+
+LibreChat keeps its access: the entry's address is the one of the chat fragment, so the
+core generates no second server entry and no second audience mapper for the chat, and the
+allow list keeps `librechat` with `read`. One thing changes for the chat's defaults: the
+catalog now describes the server `KnowledgeMap`, so `chat.default_mcp_servers` treats it as
+data class `internal` instead of the class for servers the catalog does not describe
+(`professional_secret`), as for every other core server. An operator who names `KnowledgeMap`
+there gets it preselected for models whose route takes `internal`, not only for those that
+take everything. The map has no TLS listener, unlike the other tool servers for persons,
+which sit behind TLS bridges: the workplace reaches it by its service name inside the
+stack's network over plain http.
 
 ## Upgrading from papaia-knowledge-map 0.2.0
 
@@ -624,7 +695,10 @@ Two honesty mechanisms need deployment-specific calibration in
 During an embedding outage the server keeps answering with a lexical fallback
 (responses carry `degraded: true` and their own floor,
 `KM_LEXICAL_ABSTENTION_THRESHOLD`) instead of erroring out or abstaining on
-everything.
+everything. From papaia-knowledge-map 0.4.0 on, `KM_RANKING` chooses what ranks: `auto` (default: embeddings where an embedding
+endpoint is configured, else the word matcher), `lexical` (the word matcher only;
+no embedding call is made, so questions never leave the map) or `embedding`
+(embeddings only; the server does not start without an endpoint).
 
 Calibrate both against a gold set of real questions with expected sources:
 
@@ -726,3 +800,23 @@ these points before enabling it:
   3), so no single person's questions surface.
 - **Retention** — at most 30 days.
 - **`full`** — only with the works council's consent, e.g. a works agreement.
+
+### Records of processing
+
+The catalogue entry of the map declares no `storage`: the schema asks for a per-person export
+wherever personal data is declared, and the telemetry cannot give one. So the generated records
+of processing do not list it; the operator enters this processing by hand.
+
+- **What is kept** depends on `KM_LEARNING_MODE` (default `off`) and
+  `KM_TELEMETRY_RETENTION_DAYS`: per routing decision and per reported outcome the shortlist
+  with scores, the abstention code, the outcome, a keyed hash of the caller's roles and the
+  time; with `aggregate` or `full` also the distilled need and the domain, and with `aggregate`
+  the time at day precision only. The masking of `aggregate` covers mail addresses, phone
+  numbers, IBAN-like strings and long digit runs, **not names**. Where a set of roles belongs
+  to one person only, role hash and time can point to that person.
+- **How long.** Records are deleted after `KM_TELEMETRY_RETENTION_DAYS` days (30 by default,
+  0 under `PAPAIA_PROFESSIONAL_SECRECY=true`; set explicitly, the value wins). `0` records
+  nothing; records written before stay until they are deleted as described above.
+- **Erasure and export.** The records are kept per role profile, not per person, so the store
+  cannot be searched for what belongs to one person: there is no export and no erasure per
+  person, only erasure by retention or by deleting the volume `knowledge-map-telemetry`.

@@ -260,6 +260,24 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **The knowledge map in the platform catalog.** While the profile `knowledge-map` is on,
+  `platform/services.json` lists its tool server as the entry `knowledge-map` (audience
+  `mcp-knowledge-map`, persons only, every operation with its effect and data class); with
+  the profile off it is not listed. With that, an administrator can release the map for the workplace: `papaia-ctl pairing approve
+  --client=papaia-work --audience=mcp-knowledge-map --effects=rx`, then `papaia-ctl start`, and
+  a workplace administrator approves the server. A person then asks `find_knowledge_source`
+  there and sees what the roles in the exchanged token allow; a reader role that only entries of
+  the map ask for is named with the pairing (`--roles`). The workplace offers
+  `find_knowledge_source` only while its knowledge map binding (`WORK_KNOWLEDGE_MAP_BINDING`) is
+  off, which is the default. LibreChat keeps its direct path, its
+  server entry and its allow-list entry. One default changes: `chat.default_mcp_servers` now
+  treats `KnowledgeMap` as data class `internal`, as the catalog describes it, instead of
+  `professional_secret`. The entry also declares `describe_access`, `check_access` and
+  `list_candidates`, which papaia-knowledge-map offers from 0.4.0 on, the release the core
+  pins. The entry declares no `storage`: the
+  routing telemetry is personal data, but the schema then asks for a per-person export that
+  cannot exist, so enter it in the record of processing by hand
+  ([#927](https://github.com/Fidonis/papaia/issues/927)).
 - **A workflow can read the knowledge base without a person.** The core registers Flow's
   service account `svc-flow-knowledge` and lets exactly this declared account hold the
   audience `mcp-qdrant` of the search server, which admits persons only, while it declares
