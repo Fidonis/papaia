@@ -221,7 +221,10 @@ def test_an_upgrade_to_a_version_with_a_faulty_widget_is_refused(tmp_path, capsy
     assert "widgets/0/operation" in capsys.readouterr().err
 
 
-def test_no_widget_is_rendered_while_the_knowledge_map_is_on(tmp_path, caplog):
+def test_no_widget_is_rendered_while_a_core_profile_has_an_old_reader(
+    tmp_path, caplog, monkeypatch
+):
+    monkeypatch.setitem(catalog.NO_WIDGETS_PROFILES, "knowledge-map", "papaia-knowledge-map 0.3.1")
     plain = _entry(_with_widgets(tmp_path / "plain", None))
     config_dir = _with_widgets(tmp_path / "map", [WIDGET])
     env = config_dir / ".env"
@@ -238,9 +241,9 @@ def test_no_widget_is_rendered_while_the_knowledge_map_is_on(tmp_path, caplog):
     assert "widgets left out of the catalog (probe.echo)" in caplog.text
 
 
-def test_the_held_back_widgets_follow_the_pinned_knowledge_map():
-    """A new pin of the knowledge map decides NO_WIDGETS_PROFILES again: remove the
-    profile there once the pinned image reads `widgets` (kit 0.4.0 or later)."""
+def test_the_knowledge_map_holds_no_widget_back():
+    """The pinned map reads a kit with `widgets` (papaia-knowledge-map 0.4.0 and later), so no
+    profile is held back. A pin below that needs the profile in NO_WIDGETS_PROFILES again."""
     compose = yaml.safe_load(
         (REPO / "src" / "ai" / "knowledge-map" / "docker-compose.yml").read_text(encoding="utf-8")
     )
@@ -249,5 +252,6 @@ def test_the_held_back_widgets_follow_the_pinned_knowledge_map():
         for service in compose["services"].values()
         if "papaia-knowledge-map:" in service.get("image", "")
     }
-    held = catalog.NO_WIDGETS_PROFILES["knowledge-map"]
-    assert image.split("@")[0].endswith("/" + held.replace(" ", ":"))
+    tag = image.split("@")[0].rsplit(":", 1)[1]
+    assert tuple(int(n) for n in tag.split(".")) >= (0, 4, 0)
+    assert "knowledge-map" not in catalog.NO_WIDGETS_PROFILES

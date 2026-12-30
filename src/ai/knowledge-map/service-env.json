@@ -1,9 +1,9 @@
 {
   "format": "papaia.knowledge-map-service-env/1",
-  "image": "ghcr.io/fidonis/papaia-knowledge-map:0.3.1@sha256:e22430083ebaa45976d7f2396c9b238188ca5d9aae7b076e9d78720cc8604b8c",
+  "image": "ghcr.io/fidonis/papaia-knowledge-map:0.4.0@sha256:18c9969dbc5b2d82aa170950c73918c8e4fb6474c36a4d40d1341a898e85627f",
   "source": {
     "repository": "papaia-knowledge-map",
-    "commit": "108137b296acec77b22bbf0d028b64a6045e00af"
+    "commit": "3fc2f09f3761e507b8450836aee7e8d9a5322de2"
   },
   "reads": [
     "AUTHZ_ALLOWLIST_FILE",
@@ -22,6 +22,7 @@
     "KM_LEXICAL_ABSTENTION_THRESHOLD",
     "KM_MAP_DIR",
     "KM_MAX_K",
+    "KM_RANKING",
     "KM_REFINE_MAX_LEARNED_EXAMPLES",
     "KM_REFINE_MIN_OCCURRENCES",
     "KM_REFINE_MIN_PROFILES",

@@ -922,10 +922,11 @@ Behaviour of the pinned LiteLLM (`1.115.1`), checked with the image and covered 
   request is recorded on the ledger in the gateway's database, as up to 1.113.
 
 Remaining risk: the header is the module's own statement (it can lower the class of a
-request within its declared class, never raise it above). Requests of the chat with the
-master key are not judged. A route class is the operator's statement about a model. A
-gateway placed on another node than the controller of a distributed installation reaches
-no `papaia-audit` and holds no certificate there: its rows wait in that node's outbox.
+request within its declared class, never raise it above). Requests of the chat are not
+judged, neither with the master key (LiteLLM) nor with the chat's own key (agentgateway). A
+route class is the operator's statement about a model. A gateway placed on another node than
+the controller of a distributed installation reaches no `papaia-audit` and holds no
+certificate there: its rows wait in that node's outbox.
 
 ## Revocation and the erasure journal
 

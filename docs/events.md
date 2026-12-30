@@ -151,7 +151,7 @@ the next `papaia-ctl start`.
 
 The ingester's entry `qdrant.ingest` declares `document.added@1`, `document.updated@1` and
 `document.removed@1` (`data_class_max: internal`) in `src/ai/rag/exposes.yaml`, and the
-pinned qdrant-ingest 1.4.0 sends them (Fidonis/papaia#864, Fidonis/papaia#868). The ingester
+pinned qdrant-ingest 1.5.0 sends them (Fidonis/papaia#864, Fidonis/papaia#868). The ingester
 runs on `papaia-rag-net`. While the send counts, the core override of the receiving add-on puts
 `qdrant-ingest` on every internal network with a name that the receiver's own service
 (`events.receive.address`) is on, except the add-on's app network and egress network: for

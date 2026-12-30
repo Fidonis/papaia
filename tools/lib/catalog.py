@@ -94,6 +94,8 @@ CORE_PROFILES: dict[str, str] = {
     "connect": "src/infra/connect",
     "work": "src/infra/work",
     "memory": "src/infra/memory",
+    # The knowledge map's tool server for persons (audience mcp-knowledge-map).
+    "knowledge-map": "src/ai/knowledge-map",
     # papaia-manager's service routes for other modules (`rag.uploads`, audience
     # papaia-manager-api; Fidonis/papaia#881).
     "manager": "src/manager",
@@ -102,7 +104,8 @@ CORE_PROFILES: dict[str, str] = {
 # refuses the whole file when it meets a field of that release (`widgets` of an entry,
 # `data_class_declared` of an operation or event): profile -> the image. While one of them
 # is on, neither is written. An entry goes with the image pin that reads them.
-NO_WIDGETS_PROFILES: dict[str, str] = {"knowledge-map": "papaia-knowledge-map 0.3.1"}
+# No profile is held back now; the mechanism stays for the next one.
+NO_WIDGETS_PROFILES: dict[str, str] = {}
 # Add-ons with such a reader: name -> the first version of the add-on that reads the fields
 # of kit 0.4.0, None while no version does. An active add-on below it holds both fields
 # back as well.

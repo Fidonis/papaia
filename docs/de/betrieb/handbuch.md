@@ -179,8 +179,9 @@ stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
-**Module außerhalb der Stückliste (Flow, Data, Assist).** Die Stückliste der Suite listet deren
-Image-Repositories nicht. Ohne weitere Angabe lehnt `addon upgrade` die neuen Digests ab, bevor es
+**Module außerhalb der Stückliste (Data).** Die Stückliste von 1.16.0 listet die Images von Studio,
+Flow und Assist, die von papaia Data nicht. In 1.12.0 bis 1.15.0 fehlen alle vier. Für ein Modul,
+dessen Image-Repositories die Stückliste nicht listet, gilt: Ohne weitere Angabe lehnt `addon upgrade` die neuen Digests ab, bevor es
 etwas ändert. Mit `--accept-unlisted-images` zeigt es die Images der neuen Version, deren
 Repositories die Stückliste nicht kennt (mit `--dry-run` ebenfalls, ohne etwas festzuhalten). Ist
 das Modul auf die neue Version umgestellt, nimmt es genau diese Digests für dieses Modul an und
@@ -189,6 +190,51 @@ Vorversion angenommen war, bleibt gültig, damit `addon rollback` die Prüfung b
 einem Repository der Stückliste nimmt die Option nie an; sie geht nicht mit `--insecure-images`.
 Auf einem Vorabstand mit `--test-trust-anchor=<datei>` prüft auch das Festhalten gegen diesen
 Anker.
+
+**Studio, Flow und Assist beim Upgrade auf 1.16.0.** Die Stückliste von 1.16.0 listet Studio 0.3.0,
+Flow 0.3.0 und Assist 0.2.0, die von 1.12.0 bis 1.15.0 listen keines davon. Solange Studio 0.2.0,
+Flow 0.1.0 oder Assist 0.1.0 aktiv ist, hält `papaia-ctl upgrade --version=1.16.0` in Stufe 0 an, bevor es etwas ändert
+(„is not in the suite matrix for core 1.16.0“). `--addon-path` und `--force`, die die Meldung
+nennt, führen hier nicht weiter, `--accept-unlisted-images` auch nicht, und `addon upgrade` kann
+die neuen Versionen auf 1.15.0 nicht vorab installieren, weil sie Kern 1.16.0 brauchen. Der Weg:
+
+1. `papaia-ctl backup`, solange sie aktiv sind.
+2. Erst Assist, dann Studio, dann Flow (nur, was installiert ist): `papaia-ctl addon stop <modul> --clean-up`, danach
+   `papaia-ctl addon remove <modul>`. Einstellungen und Volumes bleiben. Nicht
+   `addon uninstall --purge-data` verwenden, das löscht beides.
+3. `papaia-ctl upgrade --version=1.16.0 --dry-run`, dann ohne `--dry-run`. Nennt
+   Stufe 0 papaia Data, bei beiden Aufrufen `--accept-unlisted-images=papaia-data` angeben; sonst
+   gilt die Annahme von der Installation weiter. Solange Data 0.1.0 aktiv ist, zeigt der
+   Arbeitsplatz keine Widgets auf der Startseite, von keinem Modul: Data liest den Katalog mit
+   einem älteren Kit, deshalb lässt der Kern sie weg und nennt es beim Rendern.
+4. Erst Flow, dann Studio, dann Assist: `papaia-ctl addon install <modul> --path=<verzeichnis der neuen
+   Version>`, die genannten Schlüssel mit `CHANGE_ME` in `$PAPAIA_CONFIG_DIR/addons/<modul>/.env`
+   ausfüllen (Assist 0.2.0 fragt neu nach `PAPAIA_ASSIST_NOTIFY_OWNER` und
+   `PAPAIA_ASSIST_NOTIFY_DEPUTY`, den Konto-IDs der zwei verantwortlichen Personen; die Zeile
+   `PAPAIA_ASSIST_NOTIFY_CLIENT_SECRET` löschen, sie wird nicht mehr gelesen),
+   `papaia-ctl addon start <modul>`. Mit Studio danach `papaia-ctl addon start papaia-flow`
+   noch einmal, damit Flow dem Netz von Studio beitritt. Zum Schluss `papaia-ctl realm sync` und
+   `papaia-ctl doctor`.
+
+Bei Studio einen benutzten Schlüssel `PAPAIA_STUDIO_*_KEY` nie leeren oder ändern, sonst sind die
+gespeicherten Daten nicht mehr lesbar. Vor Schritt 1 in Studios `docs/operations/upgrades.md` den
+Abschnitt „Before the upgrade to 0.3“ lesen: Freigaben, Rollen und verbundene Chat-Programme
+verhalten sich ab 0.3.0 anders.
+
+Von Schritt 2 bis Schritt 4 stehen die Module nicht zur Verfügung. Der Wiederherstellungspunkt des
+Upgrades (R0) entsteht ohne sie, und die neuen Versionen heben beim ersten Start ihre
+Datenbanken. `papaia-ctl rollback` löscht die Volumes jedes aktiven Add-ons, das R0 nicht enthält:
+Sind die neuen Versionen installiert, entfernt es ihre Daten. Der Rückweg zu Studio 0.2.0, Flow
+0.1.0 und Assist 0.1.0 mit ihren Daten ist deshalb die Sicherung aus Schritt 1; bewahren Sie sie
+auf, bis sich die neuen Versionen bewährt haben.
+
+**Paperless vor 3.2.0 beim Upgrade auf 1.16.0.** Ein aktives Paperless 3.1.0 oder älter
+(papaia-addons 1.6.0 und älter) hält dasselbe Upgrade in Stufe 0 an, bevor es etwas ändert: Es
+nutzt `postgres:18.7` mit einem älteren Digest, als die Stückliste von 1.16.0 unter diesem Tag
+nennt. `--accept-unlisted-images` hilft nicht. Deshalb zuerst auf Kern 1.15.0 sichern und das
+Add-on auf 3.2.0 heben (papaia-addons 1.7.0):
+`papaia-ctl addon upgrade paperless --path=<papaia-addons-1.7.0>/paperless`, danach den Kern.
+Paperless 3.3.0 (papaia-addons 1.8.0) braucht Kern 1.16.0 und folgt erst danach.
 
 **Nach dem Wechsel gleicht der Befehl den Kern ab.** Lief das Modul, bindet `addon upgrade` die
 neue Version danach an den laufenden Kern an, wie `addon start`: Netze, Proxy-Hosts und in Keycloak

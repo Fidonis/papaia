@@ -76,11 +76,13 @@ Aufruf weiter gegen seine Rechteliste. Das Widget ruft den Suchserver mit dem ge
 der Person auf und braucht dafür die bestätigte Kopplung `papaia-work` -> `mcp-qdrant` mit
 mindestens der Wirkung `r`; ohne sie zeigt es seinen Fehlerzustand. Die eigene Sammlung einer
 Person trägt die Datenklasse `personal`, der Aufruf braucht deshalb die Routenklasse im Header
-`X-Papaia-Route-Class`. Der Arbeitsplatz schickt ihn bei Widgets noch nicht mit: Bis dahin
-zeigt das Widget 0, solange eine Person keine Dokumente hat, und danach seinen Fehlerzustand.
+`X-Papaia-Route-Class`. Der Arbeitsplatz schickt ihn ab papaia-work 0.6.0 mit, höchstens mit der
+Klasse, bis zu der der Suchserver dort freigegeben ist. Steht sie auf `internal`, zeigt das Widget
+0, solange eine Person keine Dokumente hat, und danach seinen Fehlerzustand: unter „Verwaltung ›
+Werkzeuge“ auf `personal` anheben.
 Außerdem lehnt der Arbeitsplatz Antworten über 256 KiB ab (Vorgabe), was die Liste bei einigen
-hundert Dokumenten erreicht. Solange das Profil
-`knowledge-map` an ist oder ein Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
+hundert Dokumenten erreicht. Solange ein
+Add-on mit älterem Katalogleser läuft (etwa Flow vor 0.2.0,
 Studio vor 0.3.0), lässt der Kern alle Widgets aus dem Katalog weg. Einzelheiten in
 [docs/rag.md](../../rag.md#start-page-widget).
 
@@ -107,8 +109,10 @@ Zwischen dem Entziehen und der Freigabe liest der Arbeitsplatz nichts aus `prefs
 zeigt die Werte, die er selbst hält.
 
 Auch die Flow-Konsole (Add-on `papaia-flow`) liest und speichert Sprache und Darstellung der
-Person in `prefs` (Profil `me`, Kopplung `flow-console` -> `papaia-prefs`). Solange keine
-Stückliste diese Kopplung führt, gibt der Betreiber sie frei; ohne sie speichert Flow die Wahl
+Person in `prefs` (Profil `me`, Kopplung `flow-console` -> `papaia-prefs`). Die Stückliste der
+Suite 1.16.0 führt diese Kopplung; `papaia-ctl pairing list` zeigt sie und den Prüfwert der
+Liste, `papaia-ctl pairing confirm --approve-pairings=<sha256>` bestätigt die
+Liste. Einzeln gibt der Betreiber sie mit den Befehlen unten frei. Ohne sie speichert Flow die Wahl
 nicht. Es ist eine Schreibkopplung: Die Regel zu `approvals.four_eyes` von oben gilt auch hier.
 `prefs` beschränkt eine Kopplung nicht auf einzelne Angaben: Mit `w` ändert das getauschte Token
 jede Angabe im eigenen Datensatz der angemeldeten Person, auch Benachrichtigungskanal und
@@ -183,6 +187,10 @@ Kit-Release mit Fidonis/papaia-kit#123). Dann legt der Realm-Abgleich auch das K
 Es meldet sich mit `QI_CONNECT_CLIENT_SECRET` aus `ai/rag/.env` an, das der Abgleich einmal
 erzeugt und nie ersetzt. Zertifikat, Netz und Adressen des Ingesters für das Register
 verdrahtet der Kern unter derselben Bedingung (siehe „RAG-System“ unten).
+
+Die Konten, die ein Dienst besitzt, kann der Manager in Suite 1.16.0 noch nicht verwalten: Die
+Kopplung `papaia-manager` -> `papaia-connect` kommt mit einem späteren Release. Bis dahin bleiben
+die Quellzugänge des Ingesters in `secrets.yaml`.
 
 Das Tauschrecht kommt aus der Kopplung `papaia-me` -> `papaia-connect` der Stückliste,
 Wirkungen `r` (lesen) und `d` (Vollmacht beenden). Solange `approvals.four_eyes` aus ist
@@ -260,8 +268,9 @@ papaia-ctl doctor
   `pairing list`.
 - Aufgabenquellen („Meine Aufgaben“) sind Kopplungen mit der Wirkung `r` (lesen), keine
   Schreibkopplungen. Die Stücklisten der Suites 1.10.1 bis 1.11.1 führen `flow-console` ->
-  `papaia-data` mit `r`; Suite 1.12.0 führt keine Kopplung von Flow oder Data. Wer beide
-  betreibt, ergänzt sie so; ein Konto des Hosts bestätigt sie:
+  `papaia-data` mit `r`. Suite 1.16.0 führt `papaia-me` -> `flow` und `papaia-me` ->
+  `papaia-studio` mit `r`, aber keine Kopplung von Data. Wer Flow und Data betreibt, ergänzt
+  sie so; ein Konto des Hosts bestätigt sie:
 
   ```sh
   papaia-ctl pairing approve --client=flow-console --audience=papaia-data --effects=r
@@ -376,11 +385,12 @@ ausschalten: `papaia-ctl setup --librechat` / `--no-librechat`.
   obwohl sein Profil aus ist. Dasselbe gilt für jedes andere Profil, das `setup` ausschaltet.
 - Add-ons, die an den Chat andocken, bleiben verträglich (Generation 21 des
   Add-on-Vertrags); was sie für den Chat mitbringen, liegt bis zum Einschalten ungenutzt.
-- Der Chat ruft die Modelle mit dem Hauptschlüssel des Modell-Gateways auf. Die
-  Datenklassen der Routen prüft das Gateway für ihn nicht, und er bietet jedes Modell des
-  Gateways an, gehostete eingeschlossen. Welche Inhalte in den Chat dürfen, entscheidet der
-  Betreiber. Wer technisch ausschließen muss, dass Inhalte oberhalb einer Klasse ein Modell
-  erreichen, nimmt dieses Modell aus dem Gateway oder betreibt die Installation ohne Chat.
+- Der Chat ruft die Modelle mit dem Hauptschlüssel von LiteLLM oder, mit agentgateway, mit
+  einem eigenen Schlüssel auf. Die Datenklassen der Routen prüft das Gateway für ihn
+  nicht, und er bietet jedes Modell des Gateways an, gehostete eingeschlossen. Welche
+  Inhalte in den Chat dürfen, entscheidet der Betreiber. Wer technisch ausschließen muss,
+  dass Inhalte oberhalb einer Klasse ein Modell erreichen, nimmt dieses Modell aus dem
+  Gateway oder betreibt die Installation ohne Chat.
 
 ## Werkzeug-Server außerhalb der Suite im Chat
 
@@ -725,8 +735,8 @@ papaia-ctl catalog ceiling list
   gesenkt“). Wer den Katalog liest, etwa Flow und der Assistent, sieht die wirksame Klasse.
 - Neben der wirksamen Klasse nennt der Katalog die vom Modul erklärte
   (`data_class_declared`). Das Feld entfällt, solange ein Leser mit einem papaia-kit vor
-  0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt: die Wissenslandkarte
-  (Profil `knowledge-map`), Data, Assist vor 0.2.0, Studio vor 0.3.0 und Flow vor 0.2.0. Die
+  0.4.0 installiert ist, weil er sonst den ganzen Katalog ablehnt:
+  Data, Assist vor 0.2.0, Studio vor 0.3.0 und Flow vor 0.2.0. Die
   gesenkte Klasse gilt in beiden Fällen. Solange ein solcher Leser installiert ist, stehen
   auch die Widgets der Module (Startseite) nicht im Katalog; das Rendern warnt und nennt ihn.
 - Jede Entscheidung und jeder abgelehnte Versuch ist eine Audit-Zeile mit der Obergrenze und
@@ -1109,7 +1119,7 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
 - **Text eigener Dokumente.** Lädt eine Person in Mein Bereich eine PDF- oder DOCX-Datei
   hoch, zieht der Suchserver den Text über Tika heraus (`RBAC_EXTRACT_URL`, höchstens 20 MiB
   je Datei, `RBAC_EXTRACT_MAX_BYTES`; Fidonis/papaia-me#101). Mein Bereich selbst bekommt
-  weder Extraktion noch ein neues Netz. Der angeheftete Suchserver 0.7.0 nimmt Dateien an
+  weder Extraktion noch ein neues Netz. Der angeheftete Suchserver 0.8.0 nimmt Dateien an
   (Fidonis/papaia#864).
 - **Eigene Schlüssel am Modell-Gateway.** Suchserver und Ingester betten mit den
   Modulschlüsseln `papaia-rag-search` und `papaia-rag-ingest` ein, nicht mehr mit dem
@@ -1224,9 +1234,23 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   kehrt wieder, wenn sich die Deklaration der Liste ändert.
 - **Eigene Dokumente in Mein Bereich.** Die Kopplung `papaia-me` -> `mcp-qdrant` hat genau
   die Wirkungen `r`, `w` und `d` und braucht als schreibende Kopplung die Freigabe wie
-  andere. Sie wirkt, sobald eine Stückliste sie mitbringt (Fidonis/papaia-me#100).
-- **Kopplung für Abläufe.** Für die nächste Stückliste vorgeschlagen: `flow-engine` ->
+  andere. Die Stückliste führt sie seit Suite 1.15.0 (Fidonis/papaia-me#100).
+- **Kopplung für Abläufe.** Die Stückliste führt seit Suite 1.15.0 `flow-engine` ->
   `mcp-qdrant` mit `r`, damit ein Ablauf als die delegierende Person in einer Sammlung sucht.
+- **Kopplung mit dem Ingester von Hand.** Die Stückliste führt keine Kopplung mit
+  `mcp-qdrant-ingest`: Der Ingester verlangt die Rolle `qdrant-ingest-operator`, und eine
+  Stückliste kann keine Rollen nennen. Soll der Arbeitsplatz ihn aufrufen, geben Sie die
+  Kopplung mit der Rolle frei, für Flow ebenso mit `--client=flow-engine`:
+
+  ```sh
+  papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant-ingest --effects=r \
+      --roles=qdrant-ingest-operator
+  papaia-ctl start
+  ```
+
+  Sind beide gekoppelt, muss die Rolle in beiden stehen. Die Person braucht die Rolle selbst.
+  Der Ingester prüft den aufrufenden Client nicht: `r` verhindert `trigger_reindex` nicht, dort
+  entscheidet die Rolle der Person.
 - **Freigegebene Aufrufer im Katalog.** Jeder Katalogeintrag mit einer Zielgruppe nennt in
   `azp` die Clients der bestätigten Kopplungen mit dieser Zielgruppe, deren beide Seiten
   installiert sind; eine selbst freigegebene schreibende Kopplung nur, solange
@@ -1240,7 +1264,7 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   Austausch per Umbenennen). Ein Client darf dann nur die Wirkungen seiner Kopplung nutzen,
   `flow-engine` mit `r` also nur lesen. Der Chat steht fest mit `librechat=rwdm` in der
   Konfiguration, damit `qdrant-admin` im Chat verwalten kann; ein unbekannter Client liest
-  nur. Der festgelegte Suchserver 0.7.0 liest Datei und Einstellungen
+  nur. Der festgelegte Suchserver 0.8.0 liest Datei und Einstellungen
   (Fidonis/qdrant-mcp-rbac#127).
 - **Ereignisse des Ingesters.** Der Kern stellt dem Ingester Adresse, Geheimnis, Quelle und
   CA für `document.added@1`, `document.updated@1` und `document.removed@1` in
@@ -1278,8 +1302,7 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   (Fidonis/papaia#881). Der Manager prüft jedes Token gegen
   `security/manager-api/azp-allowlist.json`; der Kern schreibt die Liste vor dem ersten
   Realm-Abgleich leer, danach mit den bestätigten Kopplungen (`flow-engine` mit `w` ergibt
-  `write`). Kopplungen mit der Zielgruppe wirken erst mit dem Kit-Release, das sie im
-  Namensregister führt (Fidonis/papaia-kit#120); bis dahin lehnt der Realm-Abgleich sie ab.
+  `write`). Diese Kopplung führt die Stückliste seit Suite 1.15.0.
   Der Katalog nennt `https://manager-tls:8443`: Der Manager hat keinen TLS-Port,
   darum läuft mit dem Profil `manager` die TLS-Brücke `manager-tls` davor (HAProxy,
   Zertifikat der Plattform-PKI, Fidonis/papaia#952). Sie liegt wie der Manager im Kernnetz
@@ -1293,20 +1316,31 @@ Entscheidung in [ADR 0048](../../adr/0048-separate-the-rag-system-by-network-key
   `pki/external/core/manager-tls/`. Startet ein Befehl im Manager den
   Realm-Abgleich, tritt die Brücke dem Netz erst beim nächsten `papaia-ctl start` bei.
 - **Kein Startseiten-Widget.** Ein Widget mit den Sammlungen der Person (Fidonis/papaia#869)
-  ist noch nicht deklariert: Der Katalog des Kerns übernimmt Widgets, der Arbeitsplatz zeigt
-  sie aber noch nicht an (Fidonis/papaia-work#34), und keine Operation der Suche listet die
-  Sammlungen in der Form, die ein Widget liest.
+  ist nicht deklariert: Keine Operation der Suche listet die Sammlungen in der Form, die ein
+  Widget liest.
 - **Interne Signaturschlüssel.** Suchserver und Ingester erhalten die interne Adresse der
   Signaturschlüssel (`OIDC_JWKS_URL`); mit externem Anmeldedienst leert der Override sie.
 - **Verschlüsselung der Datenträger.** `papaia-ctl doctor rag_encryption` warnt, wenn das
   Datenverzeichnis von Docker (dort liegen die Volumes von Qdrant und Ingester) weder auf
   dm-crypt/LUKS noch auf einem verschlüsselten ZFS-Dataset liegt.
 
-Der Katalogeintrag `qdrant.collections` nennt auch die Operationen des Suchservers 0.7.0: die
+Der Katalogeintrag `qdrant.collections` nennt auch die Operationen des Suchservers 0.8.0: die
 Suche über alle eigenen Sammlungen (`search_my_collections`), Stichwortsuche, Lesen eines
 Dokuments, Schreiben von Dokumenten als Text und die eigene Sammlung einer Person
 (`add_personal_document` und folgende, Datenklasse `personal`) mit Export und Löschung durch
-Sammlungsverwalter (`export_personal_data`, `erase_personal_data`).
+Sammlungsverwalter (`export_personal_data`, `erase_personal_data`). Ab qdrant-mcp-rbac 0.8.0
+kommen die Gliederung eines Dokuments (`outline_document`) und das Prüfen wörtlicher Zitate
+(`check_quotes`) hinzu, und die Suchen nehmen wahlweise `mode`, `rerank`, `max_per_document`
+und `phrase` (Version 2 dieser Operationen). `phrase` braucht einen Volltextindex für
+Wortfolgen, sonst antwortet der Suchserver mit `phrase_not_supported`.
+
+Das Schreiben in gemeinsame Sammlungen (`upsert_documents`, `upsert_points`) trägt ab Core
+1.16.0 die höchste Datenklasse `internal` (vorher `confidential`): Module, die sich nach der
+Klasse im Katalog richten, etwa der Arbeitsplatz, lehnen es aus einem Gespräch oberhalb von
+`internal` ab. Die Klasse der Sammlung ändert daran nichts, und eine Obergrenze des Betreibers
+kann den Wert nur weiter senken. Der Suchserver prüft diese Klasse nicht selbst, und der Chat
+(LibreChat) richtet sich nicht nach ihr: Dort schreibt eine Person mit Schreibrecht wie bisher.
+Lesen, die eigenen Dokumente einer Person und die Aufträge des Ingesters bleiben, wie sie sind.
 
 Die Datenklasse je Sammlung, diese Operationen, die Audit-Zeilen des Suchservers (Quelle
 `mcp-qdrant`) und docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten

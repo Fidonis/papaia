@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| **Version** | 1.15.0 |
-| **Manager** | papaia-manager 1.13.0 |
-| **Date** | 2026-12-24 |
-| **Status** | Active — describes the 1.15.0 release as built |
+| **Version** | 1.16.0 |
+| **Manager** | papaia-manager 1.14.0 |
+| **Date** | 2026-12-30 |
+| **Status** | Active — describes the 1.16.0 release as built |
 | **Scope** | Platform architecture, add-on contract, workspace topology, deployment model |
 | **Author(s)** | Marko Böhm |
 | **Maintainer** | [Fidonis GmbH](https://www.fidonis.de) |
@@ -1014,8 +1014,9 @@ Studio (`papaia-studio-gateway`) on `flow` and `papaia-data`; Flow's console
 (`flow-console`) on `papaia-data` and `papaia-studio`. A task route only reads, so a
 task source carries the effect `r` and is no write pairing: the bills of materials of
 suites 1.10.1 to 1.11.1 list `flow-console` -> `papaia-data` with `r`, the one task-source
-pairing a bill of materials names. Suite 1.12.0 lists no pairing of Flow or Data, so an
-operator who runs both adds it with `papaia-ctl pairing approve --client=flow-console
+pairing a bill of materials up to 1.15.0 names. Suite 1.16.0 lists `papaia-me` -> `flow` and
+`papaia-me` -> `papaia-studio` with `r`, but no pairing of Data, so an operator who runs Flow
+and Data adds that one with `papaia-ctl pairing approve --client=flow-console
 --audience=papaia-data --effects=r` (one host account confirms it). A pair that serves a
 module API for Me as well holds that API's effects too, because a client and audience
 pair is listed once (as `papaia-me` -> `papaia-data` below). The module serving the
@@ -1031,8 +1032,8 @@ Data serves its module API for Me under its own audience `papaia-data` as well, 
 client and audience pair is listed once. The pairing `papaia-me` -> `papaia-data`
 therefore holds the effects of that module API, `r` (summary and export), `w` (Data's
 settings) and `d` (erasure of the person's projects), as the bill of materials of suite
-1.11.1 lists it; suite 1.12.0 lists no pairing of Data, so an operator who installs Data
-adds it with `papaia-ctl pairing approve --client=papaia-me --audience=papaia-data
+1.11.1 lists it; suites from 1.12.0 on list no pairing of Data, so an operator who installs
+Data adds it with `papaia-ctl pairing approve --client=papaia-me --audience=papaia-data
 --effects=rwd` (a second host account approves it). Data 0.1.0 serves no task routes:
 Me's task list leaves Data out and shows the kit's hint line for it.
 
@@ -1050,8 +1051,8 @@ qdrant-mcp-rbac 0.7.0, Fidonis/papaia-me#100): the pairing `papaia-me` -> `mcp-q
 exactly the effects `r` (list, search and export the person's documents), `w` (add one) and
 `d` (delete one), fixed in `realm_sync.PAIRING_EFFECTS` like the registry's pair, because the
 search server does not limit the operations of a client either. It writes, so it waits for a
-second host account while `approvals.four_eyes` is on, and it takes effect once a bill of
-materials ships it. Me reaches `qdrant-mcp` on `papaia-net`.
+second host account while `approvals.four_eyes` is on. The bill of materials lists it since
+suite 1.15.0. Me reaches `qdrant-mcp` on `papaia-net`.
 
 The ingester of the profile `rag` reads the source credentials it owns at the registry as
 the service account `svc-rag-ingest` (Fidonis/papaia#879, papaia-connect#27). The same
@@ -1059,9 +1060,14 @@ override adds `papaia-manager` to `CONNECT_PERSON_CLIENTS` while the profile `ma
 for the administrators who manage the accounts a service owns, and adds `svc-rag-ingest=rag`
 to `CONNECT_SERVICE_CLIENTS` and `rag` to `CONNECT_PERSON_TOKEN_SERVICES` once the core's
 naming register lists `svc-rag-ingest` as a service account of `papaia-rag`; the registry
-refuses to start with a service client the register does not list. Still missing: the
-register entry (papaia-kit), the realm client with its credentials, a client certificate of
-the ingester, and the pairing `papaia-manager` -> `papaia-connect` in the bill of materials.
+refuses to start with a service client the register does not list. The realm client, its
+credential and the client certificate of the ingester are described in
+[rag.md](rag.md#source-credentials-from-the-connection-registry).
+
+Still missing: the pairing `papaia-manager` -> `papaia-connect` in the bill of materials, and a
+client certificate of the platform PKI for the manager, which also needs a later papaia-manager
+(Fidonis/papaia#1067). Until then the manager cannot manage these accounts, and the source
+credentials of the ingester stay in its `secrets.yaml`.
 
 The manager reads a person's language and appearance at `prefs` (profile `me`): the pair
 `papaia-manager` -> `papaia-prefs` with the effect `r` is a platform pairing like the one
@@ -1085,8 +1091,8 @@ keeps that pairing until the operator revokes it and approves `rw` (see "Pairing
 Flow's console reads and writes a person's language and appearance at `prefs` too (profile
 `me`), with the person's own token exchanged for `papaia-prefs`. It has no platform pairing
 either: `flow-console` -> `papaia-prefs` with `r` and `w` is a write pairing and is approved
-like any other. It is proposed for the next bill of materials of a suite. Until an installation
-holds it, the operator approves it with `papaia-ctl pairing approve --client=flow-console
+like any other. The bill of materials of suite 1.16.0 lists it. An operator who does not
+confirm it with the list approves it with `papaia-ctl pairing approve --client=flow-console
 --audience=papaia-prefs --effects=rw`; before that the exchange is refused and the choice made
 in Flow's frame is not stored. `prefs` does not limit a pairing to single fields: with `w` the
 exchanged token changes every field of the signed-in person's own record, notification channel
@@ -1595,6 +1601,7 @@ read-only; the core is their only writer.
   `exposes.yaml` next to its compose file (`src/ai/rag/exposes.yaml`,
   `src/ai/mcp-firecrawl/exposes.yaml` while the profile `librechat-websearch` is active,
   `src/ai/websearch/exposes.yaml` while `web-search-mcp` is,
+  `src/ai/knowledge-map/exposes.yaml` while `knowledge-map` is,
   `src/infra/connect/exposes.yaml`, `src/infra/work/exposes.yaml`). A core profile with
   settings or data of a person in Mein Bereich ships its `personal_settings:` section as
   `personal-settings.yaml` beside it (`src/infra/work/`), which names its entry of kind
@@ -1629,8 +1636,8 @@ read-only; the core is their only writer.
   widget with `input` and `refresh` filled with their defaults and both languages of the
   title; it is part of the entry's `content_hash`. A reader with a papaia-kit before 0.4.0
   refuses the whole catalog for a widget, so no widget is rendered while such a reader is
-  installed: a profile that is on with such a pinned server (`knowledge-map`), or an active
-  add-on known to vendor such a kit (`papaia-data`, `papaia-assist` before 0.2.0,
+  installed: a core profile whose pinned server vendors one (none since papaia-knowledge-map
+  0.4.0), or an active add-on known to vendor such a kit (`papaia-data`, `papaia-assist` before 0.2.0,
   `papaia-studio` before 0.3.0, `papaia-flow` before 0.2.0; `NO_WIDGETS_PROFILES` and
   `OLD_READER_ADDONS` in `tools/lib/catalog.py`). The render warns and names the profile or the
   add-on; an installation without such a reader keeps its widgets. The rule goes by the
@@ -1686,8 +1693,8 @@ read-only; the core is their only writer.
   `info`) per entry it lowered; consumers read the effective class unchanged. What is
   lowered also carries `data_class_declared`, the class the provider declared. A reader
   with a papaia-kit before 0.4.0 refuses the whole catalog for that field, so the render
-  leaves it out, with a warning, while such a reader is installed: the profile
-  `knowledge-map`, the add-ons `papaia-data`, `papaia-assist` before 0.2.0, `papaia-studio`
+  leaves it out, with a warning, while such a reader is installed: the
+  add-ons `papaia-data`, `papaia-assist` before 0.2.0, `papaia-studio`
   before 0.3.0 and `papaia-flow` before 0.2.0 (`NO_WIDGETS_PROFILES` and `OLD_READER_ADDONS` in
   `tools/lib/catalog.py`). The lowered class applies either way. A waiting ceiling, one
   for an entry or operation the catalog does not hold and one not below the declaration

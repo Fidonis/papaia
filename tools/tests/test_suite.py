@@ -854,15 +854,19 @@ def test_core_without_a_matrix_row_fails_closed():
         ("qdrant", "3.0.0", "1.11.0", compat.STATUS_OK),
         ("qdrant-connect", "3.0.0", "1.10.1", compat.STATUS_INCOMPATIBLE),
         ("qdrant", "1.4.0", "1.11.0", compat.STATUS_INCOMPATIBLE),
+        ("qdrant", "3.0.2", "1.16.0", compat.STATUS_OK),
+        ("qdrant-connect", "4.0.0", "1.16.0", compat.STATUS_OK),
+        ("qdrant-connect", "4.0.0", "1.15.0", compat.STATUS_INCOMPATIBLE),
     ],
-    ids=["2x-kept-on-1.11", "2x-on-a-candidate", "3x-on-1.11", "3x-needs-1.11", "1x-refused"],
+    ids=["2x-kept-on-1.11", "2x-on-a-candidate", "3x-on-1.11", "3x-needs-1.11", "1x-refused",
+         "3x-kept-on-1.16", "4x-on-1.16", "4x-needs-1.16"],
 )
 def test_the_shipped_matrix_keeps_the_qdrant_add_ons_through_the_upgrade(
     name: str, version: str, core: str, status: str
 ) -> None:
     """The Qdrant add-ons join the suite with 1.11.0 (3.x); their 2.x line is the cell of
     row 1.10.1, so core 1.11.0 still accepts an installed 2.x add-on and `upgrade` does not
-    stop at it."""
+    stop at it. Suite 1.16.0 moves them to 4.x, and an installed 3.x passes the same way."""
     matrix = suite.load_matrix(REPO)
     verdict = suite.evaluate_matrix(compat.CompatResult(name, compat.STATUS_OK), version,
                                     matrix, core)
@@ -940,6 +944,34 @@ def test_addon_check_without_matrix_is_unchanged(repo_root, config_dir, tmp_path
     assert not re.search(r"matrix", capsys.readouterr().out)
 
 
+# Images of older add-ons the bill of materials of a suite cannot name, because a new version
+# holds the same tag with another digest or the delivery left the old line behind. Each needs a
+# documented step that takes the image out of the installation before the core is upgraded
+# (docs/deployment.md, Upgrade). Suite -> "repo version: image:tag@digest" of the last bill of
+# materials that lists it. The entries hold for that suite only.
+REPLACED_BEFORE_THE_UPGRADE = {
+    (1, 16, 0): {
+        # Paperless before 3.2.0 moves to 3.2.0 on core 1.15.0, which pins 18.7-trixie.
+        "papaia-addons 1.7.0: docker.io/library/postgres:18.7@sha256:"
+        "64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328",
+        # The assistant 0.1.0 and Flow 0.1.0 leave the installation before the upgrade; the
+        # matrix of 1.16.0 refuses both versions, whatever images they run.
+        "papaia-assist 0.1.0: docker.io/library/postgres:18.7@sha256:"
+        "64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328",
+        "papaia-assist 0.1.0: ghcr.io/fidonis/papaia-assist:0.1.0@sha256:"
+        "2c53b0af47db2a3c014a009349a36312cd82421af8dcf0144d8749d5b0843d35",
+        "papaia-flow 0.1.0: postgres:18.7@sha256:"
+        "64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328",
+        "papaia-flow 0.1.0: alpine/socat:1.8.1.3@sha256:"
+        "c95c67c1b4860a195bb2ea1351cb8388e1ec1bf4636633ccac7e0d19661ed5fe",
+        "papaia-flow 0.1.0: ghcr.io/fidonis/papaia-flow:0.1.0@sha256:"
+        "49b8dc6dd555408baed7d578b77a6e86638bd7988efb7db917a05b94617d76f0",
+        "papaia-flow 0.1.0: prom/prometheus:v3.16.0@sha256:"
+        "e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06",
+    },
+}
+
+
 def test_the_newest_bom_keeps_the_images_of_installed_addons():
     """`upgrade` checks the images of the active add-ons against the bill of materials of its
     target before it changes anything, and the add-ons follow the core. An image whose
@@ -947,12 +979,13 @@ def test_the_newest_bom_keeps_the_images_of_installed_addons():
     operator accepts. So the images of the last listed release of every add-on repository stay
     listed as long as the newest bill of materials names their repository, those of a module
     the suite leaves out included (papaia-data 0.1.0 and the database image it shares with the
-    gateway)."""
+    gateway). The exceptions are the images REPLACED_BEFORE_THE_UPGRADE names for that suite."""
     by_suite = {}
     for path in SHIPPED_BOMS:
         bom = yaml.safe_load(path.read_text("utf-8"))
         by_suite[tuple(int(part) for part in bom["suite"].split("."))] = bom
     *before, newest = (by_suite[key] for key in sorted(by_suite))
+    replaced = REPLACED_BEFORE_THE_UPGRADE.get(max(by_suite), set())
     last = {repo["name"]: repo for bom in before for repo in bom["repos"]}
 
     index = images._bom_index(newest)
@@ -962,10 +995,10 @@ def test_the_newest_bom_keeps_the_images_of_installed_addons():
         if repo["role"] not in ("addon", "mcp", "module") or repo["name"] in CORE_PROFILES:
             continue
         for image in repo["images"]:
-            ref = images.parse_ref(f"{image['name']}:{image['tag']}@{image['digest']}")
-            problem = images._listed_problem(index, ref)
-            if problem not in (None, images._NOT_LISTED):
-                where = f"{repo['name']} {repo['version']}: {image['name']}:{image['tag']}"
+            text = f"{image['name']}:{image['tag']}@{image['digest']}"
+            problem = images._listed_problem(index, images.parse_ref(text))
+            where = f"{repo['name']} {repo['version']}: {text}"
+            if problem not in (None, images._NOT_LISTED) and where not in replaced:
                 refused[where] = problem
     assert refused == {}
     assert {"papaia-addons", "papaia-data", "papaia-flow", "papaia-assist"} <= set(last)

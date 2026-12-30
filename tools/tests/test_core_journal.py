@@ -1260,9 +1260,9 @@ def test_doctor_says_so_while_the_profile_lifecycle_is_off(install, journaling):
 
 
 @pytest.mark.parametrize(("profiles", "distributed"), [("work", False), ("lifecycle,work", True)])
-def test_doctor_says_nothing_new_with_the_version_pinned_today(
-        install, monkeypatch, profiles, distributed):
-    """Without `journaling`: no setting of this installation would bring the journal."""
+def test_doctor_says_nothing_new_with_a_version_without_the_journal(
+        install, not_yet, monkeypatch, profiles, distributed):
+    """With an older pin no setting of this installation would bring the journal."""
     _profiles(install, profiles)
     monkeypatch.setattr(core_journal, "_distributed", lambda _config: distributed)
 

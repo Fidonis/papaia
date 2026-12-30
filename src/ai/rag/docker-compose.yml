@@ -119,7 +119,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-mcp:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.7.0@sha256:ff741eef091c3b1c94cddd44778c254d39de90d5660a842066f8a30be81a2ba1
+    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.8.0@sha256:4021abce4e3e818e8991196ec72d6a0143fd4bcb6be7ab2aa825e21c55785f24
     restart: unless-stopped
     environment:
       OIDC_ISSUER_URL:        ${OIDC_ISSUER}
@@ -310,7 +310,7 @@ services:
   # private folders the ingester made (a hand-over with CAP_CHOWN alone stops there).
   qdrant-ingest-init:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-ingest:1.4.0@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70
+    image: ghcr.io/fidonis/qdrant-ingest:1.5.0@sha256:0d245c18e928ef480903f5aa27630b74468f81fcd04e17ec133a7caad13df0a1
     restart: "no"
     user: "0:0"
     command:
@@ -371,7 +371,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-ingest:1.4.0@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70
+    image: ghcr.io/fidonis/qdrant-ingest:1.5.0@sha256:0d245c18e928ef480903f5aa27630b74468f81fcd04e17ec133a7caad13df0a1
     restart: unless-stopped
     # Jobs stop cooperatively between documents; give them room to finish.
     stop_grace_period: 60s
@@ -499,7 +499,7 @@ services:
   #  and /tmp are in memory. Callbacks, remote services and external plugins are
   #  off, so it opens no connection of its own. No API key: its peers are the two
   #  callers on the extraction network, of which only the ingester uses it.
-  #  The pinned qdrant-ingest 1.4.0 reads QI_DOCLING_URL (Fidonis/papaia#864) and
+  #  The pinned qdrant-ingest 1.5.0 reads QI_DOCLING_URL (Fidonis/papaia#864) and
   #  calls the service for a job that selects docling.
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest-docling:
