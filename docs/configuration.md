@@ -573,6 +573,11 @@ installation, the same for both holders because Keycloak keeps it per realm:
 | `delegations.idle_days` | days without use after which a delegation ends (Offline Session Idle) | default 90, 1 to 365 | default 7, at most 7 |
 | `delegations.max_days` | days after the grant after which a delegation ends, however often it is used (Offline Session Max, always on) | default 180, 1 to 365 | default 30, at most 30 |
 
+Only an account with the realm role `offline_access` can grant one. Every account has it
+through `default-roles-papaia`, except the `admin` of a realm imported before 1.16.0
+([Keycloak README](../src/infra/keycloak/README.md#default-mode--internal-keycloak), "Realm
+account", has the step that adds it).
+
 `idle_days` is never greater than `max_days`. With an external identity provider
 (federation) 7 / 30 days are recommended in profile `standard` as well.
 
