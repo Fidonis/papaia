@@ -165,14 +165,19 @@ docker() {
             if [ -e "@DOCKER@/no-volumes" ]; then echo "volumes: no answer" >&2; return 1; fi
             for arg in "$@"; do case "$arg" in label=*) project="${arg##*=}" ;; esac; done
             [ -f "@DOCKER@/volumes" ] || return 0
-            # `name project key [erasure label]`, "-" for a label that is not there.
+            # `name project key [erasure label]`, "-" for a label that is not there. Without a
+            # filter: every volume, as `project label<TAB>name`.
+            if [ -z "$project" ]; then
+                awk '{ print ($2 == "-" ? "" : $2) "\t" $1 }' "@DOCKER@/volumes"
+                return 0
+            fi
             awk -v OFS='\t' -v p="$project" '
                 $2 == p { if ($3 == "-") $3 = ""; print $1, $2, $3, $4 }' "@DOCKER@/volumes"
             ;;
         "volume inspect")
             if [ -e "@DOCKER@/gone-${*: -1}" ]; then echo "no such volume" >&2; return 1; fi
             if [ -e "@DOCKER@/other-${*: -1}" ]; then echo other; return 0; fi
-            awk -v n="${*: -1}" '$1 == n { print $2 }' "@DOCKER@/volumes"
+            awk -v n="${*: -1}" '$1 == n { print ($2 == "-" ? "" : $2) }' "@DOCKER@/volumes"
             ;;
         "volume rm")
             echo "volume-rm $3 head=$(git -C "$REPO_ROOT" rev-parse HEAD)" >> "@LOG@"
@@ -643,6 +648,25 @@ def test_rollback_goes_on_when_the_erasure_probe_cannot_be_told(clone, case):
     assert "cannot be told (reason above)" in asked.stderr
     assert "without confirmation" in asked.stderr
     assert "Traceback" not in asked.stderr
+
+
+def test_a_commit_the_checkout_does_not_have_is_no_release_without_a_probe(clone, tmp_path):
+    _upgrade_and_fail(clone)
+    _entry(clone, "papaia-work")
+    point = us.load_state(clone["config"])["restore_point"]
+
+    def journals(commit: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "lib.cli", "--repo-root", str(clone["repo"]),
+             "--config-dir", str(clone["config"]), "upgrade-stage", "rollback-journals",
+             f"--restore-point={point}", f"--from-commit={commit}"],
+            capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(TOOLS)},
+            check=False)
+
+    missing = journals("0" * 40)
+    assert missing.returncode == 2 and "does not have the commit" in missing.stderr
+    there = journals(_tag(clone, "1.10.0"))
+    assert there.returncode == 0 and there.stdout == "", there.stderr
 
 
 def test_finalize_deletes_the_key(clone: dict):
@@ -1217,6 +1241,125 @@ def test_volumes_that_cannot_be_told_stay_and_the_command_is_named(clone: dict, 
             else "src/infra/db/docker-compose.yml of the release to go back to") in back.stderr
     assert _volumes(clone) == before
     assert not any(c.startswith("volume-rm") for c in _calls(clone))
+
+
+# ── the volumes of the add-ons R0 does not hold ─────────────────────────────
+
+
+RESTORED, MADE, COPY = "flow_pgdata", "flow_files", "flow_erasure"
+
+
+def _with_addon_volumes(clone: dict) -> set[str]:
+    """R0 holds the add-on `wiki`; `flow` and `assist` came after it, `old` was removed with
+    its data kept. A restore made RESTORED and assist_db, without the labels of Compose."""
+    (manifest,) = clone["backup"].glob(f"**/{backup.MANIFEST_NAME}")
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    manifest.write_text(yaml.safe_dump({**document, "addons": ["wiki"]}), encoding="utf-8")
+    declared = {"flow": ["pgdata", "files", "erasure"], "assist": ["db"], "wiki": ["db"],
+                "old": ["db"]}
+    _addons(clone, **{name: name for name in declared})
+    path = clone["config"] / "deployment.yaml"
+    deployed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for entry in deployed["addons"]:
+        entry["active"] = entry["name"] != "old"
+    path.write_text(yaml.safe_dump(deployed), encoding="utf-8")
+    for name, keys in declared.items():
+        folder = clone["repo"].parent / name
+        folder.mkdir()
+        labels = {"de.fidonis.erasure.volume": "erasure"} if name == "flow" else {}
+        (folder / "docker-compose.yml").write_text(yaml.safe_dump({
+            "services": {"app": {"image": "x", "labels": labels}},
+            "volumes": {key: {} for key in keys},
+        }), encoding="utf-8")
+    _has(clone, "volumes",
+         f"{RESTORED} - -", f"{MADE} flow files", f"{COPY} - -", "assist_db - -",
+         "wiki_db - -", "old_db - -", "papaia_qdrant - -",
+         "flow_scratch - -", "somebody_flow_pgdata somebody flow_pgdata")
+    clone["log"].write_text("")
+    return _volumes(clone)
+
+
+GONE = {RESTORED, MADE, "assist_db"}
+
+
+def test_the_volumes_of_add_ons_r0_does_not_hold_go_without_their_labels(clone: dict):
+    _goes_back_to(clone, {"sh/backup.sh": "_restore_teardown_addons_clean() {\n"})
+    _upgrade_and_fail(clone)
+    before = _with_addon_volumes(clone)
+    head = _head(clone)
+
+    asked = _run(clone, "rollback")
+
+    assert asked.returncode == 2 and "without confirmation" in asked.stderr
+    lines = [line.removeprefix("WARN: ") for line in asked.stderr.splitlines()]
+    at = lines.index("Their volumes:")
+    assert {line.strip() for line in lines[at + 1:at + 1 + len(GONE)]} == GONE
+    assert not lines[at + 1 + len(GONE)].startswith("    ")
+    # Nothing declares it: named, and left to the operator.
+    assert any(line.startswith("    flow_scratch (flow): it carries no label") for line in lines)
+    assert f"Kept, a module's own copy of its erasure journal: {COPY}" in lines
+    for name in ("wiki_db", "old_db", "papaia_qdrant", "somebody_flow_pgdata"):
+        assert name not in asked.stderr
+    assert _volumes(clone) == before and _head(clone) == head
+
+    back = _run(clone, "rollback", "-y")
+
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert _volumes(clone) == before - GONE
+    calls = _calls(clone)
+    # Each by its name, with the checkout already moved and the restore still to come.
+    target = _tag(clone, "1.10.0")
+    assert sorted(c for c in calls if c.startswith("volume-rm ")) == sorted(
+        f"volume-rm {name} head={target}" for name in GONE)
+    assert _index(calls, "stop ") < _index(calls, "volume-rm ") < _index(calls, "restore ")
+
+
+@pytest.mark.parametrize("marker, said", [
+    ("in-use", f"docker volume rm {RESTORED}"),
+    ("gone", f"docker volume rm {RESTORED}"),
+    # Made again under the same name by somebody else since it was named.
+    ("other", "it belongs to project other by now"),
+])
+def test_a_volume_of_an_add_on_that_cannot_be_deleted_is_named(clone: dict, marker, said):
+    _upgrade_and_fail(clone)
+    before = _with_addon_volumes(clone)
+    _mark(clone, f"{marker}-{RESTORED}")
+
+    back = _run(clone, "rollback", "-y")
+
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert f"Volume {RESTORED} was not deleted" in back.stderr and said in back.stderr
+    assert _volumes(clone) == before - GONE | {RESTORED}
+    assert any(c.startswith("restore ") for c in _calls(clone))
+
+
+def test_add_on_volumes_that_cannot_be_told_stay_and_are_named(clone: dict):
+    _upgrade_and_fail(clone)
+    before = _with_addon_volumes(clone)
+    _mark(clone, "no-volumes")
+
+    back = _run(clone, "rollback", "-y")
+
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert "Which volumes they have cannot be told (reason above)" in back.stderr
+    assert _volumes(clone) == before
+    assert not any(c.startswith("volume-rm") for c in _calls(clone))
+
+
+@pytest.mark.parametrize("stopped_by", ["teardown", "checkout"])
+def test_no_volume_of_an_add_on_goes_before_the_checkout_has_moved(clone: dict, stopped_by: str):
+    _upgrade_and_fail(clone)
+    before = _with_addon_volumes(clone)
+    head = _head(clone)
+    if stopped_by == "teardown":
+        _has(clone, "containers", "c1 flow flow-left-1")
+        _mark(clone, "stuck-c1")
+    else:
+        (clone["repo"] / ".git" / "index.lock").touch()
+
+    _still_there(clone, _run(clone, "rollback", "-y"), head)
+
+    assert _volumes(clone) == before
 
 
 @pytest.mark.parametrize("stopped_by", ["teardown", "checkout"])

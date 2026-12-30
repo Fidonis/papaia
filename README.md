@@ -1355,7 +1355,12 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
   deleted, or the volumes cannot be told apart, the command says so with the `docker volume`
   command to use and goes on. The way back step by step deletes none of them.
 - **Add-ons installed after the upgrade.** R0 does not hold them. The command names them before
-  the confirmation: they are not installed afterwards, and their data is deleted.
+  the confirmation, with their volumes: they are not installed afterwards, and their data is
+  deleted. Volumes without the labels of Compose, which a restore of an earlier release made, are
+  deleted by name like those of [`addon uninstall --purge-data`](#deleting-the-data-of-an-add-on),
+  once the checkout has moved. A volume that R0 or another add-on names, that the label of another
+  Compose project claims, or that only its name points to stays and is named with the reason. An
+  add-on's own copy of its erasure journal stays when the older release keeps it.
 - **Data written after the upgrade.** For an upgrade that already finished, the
   installation accepted writes after it; they are lost. `rollback` says so and needs
   `--accept-data-loss` (or typing `ja` at a terminal); `-y` does not replace it. While an

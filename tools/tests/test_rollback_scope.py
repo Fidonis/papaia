@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from lib import erasure_targetless
 from lib import rollback_scope as rs
 
 
@@ -182,3 +183,81 @@ def test_only_the_volumes_neither_side_knows_are_dropped(tmp_path):
         drop=("kunde_new", "spelled-out-new"),
         keep=("kunde_copy", "kunde_labelled", "kunde_work-erasure"))
     assert rs.new_volumes("\n", "kunde", manifest, repo, set()) == rs.NewVolumes((), ())
+
+
+# ── the volumes of the add-ons R0 does not hold ─────────────────────────────
+
+
+def _addon_volumes(tmp_path: Path, volumes: dict[str, str], *, compose: dict | None = None,
+                   journal=None, manifest: dict | None = None) -> dict[str, tuple[str, str]]:
+    """name -> (kind, detail) for `flow` and `twin`, which R0 does not hold, next to `wiki`,
+    which it does, and `old`, which was removed."""
+    addons = {
+        "flow": compose or {"volumes": {"db": {}, "erasure": {}}},
+        "twin": {"volumes": {"db": {}}},
+        "wiki": {"volumes": {"db": {}, "shared": {"name": "flow_shared"}}},
+        "old": {"volumes": {"db": {}}},
+    }
+    config = _config(tmp_path, "COMPOSE_PROJECT_NAME=kunde\n", [
+        {"name": name, "path": f"../{name}", "project": name, "active": name != "old"}
+        for name in addons])
+    repo = tmp_path / "papaia"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {}, "volumes": {"qdrant": {}}}), encoding="utf-8")
+    for name, document in addons.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "docker-compose.yml").write_text(
+            yaml.safe_dump({"services": {}, **document}), encoding="utf-8")
+    listing = "".join(f"{label}\t{name}\n" for name, label in volumes.items())
+    rows = rs.addon_volumes(
+        config, repo, {"core_project": "kunde", "addons": ["wiki"], **(manifest or {})}, listing,
+        journal or (lambda name: None))
+    return {row.name if row.name != "-" else row.addon: (row.kind, row.detail) for row in rows}
+
+
+def test_only_the_volumes_of_the_add_ons_without_a_restore_point_go(tmp_path):
+    found = _addon_volumes(tmp_path, {
+        "flow_db": "", "twin_db": "twin",          # with and without the label of Compose
+        "wiki_db": "", "old_db": "", "old_x": "old", "kunde_qdrant": "", "kunde_db": "kunde",
+        "other_flow_db": "", "unrelated": "",
+    })
+    # With the label it has now, which it must still have when it is deleted.
+    assert found == {"flow_db": ("DROP", ""), "twin_db": ("DROP", "twin")}
+
+
+def test_a_volume_somebody_else_may_own_stays_and_is_named(tmp_path):
+    found = _addon_volumes(tmp_path, {
+        "flow_db": "other", "flow_shared": "", "flow_erasure": "", "flow_left": ""},
+        compose={"volumes": {"db": {}, "shared": {}, "erasure": {}}},
+        manifest={"artifacts": [{"target": "flow_erasure"}]})
+    assert {name: kind for name, (kind, _why) in found.items()} == {
+        "flow_db": "KEEP", "flow_shared": "KEEP", "flow_erasure": "KEEP", "flow_left": "KEEP"}
+    assert "Compose project other" in found["flow_db"][1]
+    assert "add-on wiki uses it" in found["flow_shared"][1]
+    assert "restore point names it" in found["flow_erasure"][1]
+
+
+@pytest.mark.parametrize("key", [("erasure", "flow_erasure"), ("erasure", "")])
+@pytest.mark.parametrize("label", ["", "flow"])
+def test_the_copy_of_an_erasure_journal_stays(tmp_path, key, label):
+    found = _addon_volumes(
+        tmp_path, {"flow_db": "", "flow_erasure": label},
+        journal=lambda name: erasure_targetless.Volumes(keep=key) if name == "flow" else None)
+    assert found == {"flow_db": ("DROP", ""), "flow_erasure": ("JOURNAL", label)}
+
+
+def test_a_copy_that_cannot_be_told_apart_keeps_every_volume(tmp_path):
+    found = _addon_volumes(
+        tmp_path, {"flow_db": "", "flow_erasure": "flow", "twin_db": ""},
+        journal=lambda name: erasure_targetless.Volumes(problem="no such key")
+        if name == "flow" else None)
+    assert {name: kind for name, (kind, _why) in found.items()} == {
+        "flow_db": "KEEP", "flow_erasure": "KEEP", "twin_db": "DROP"}
+
+
+def test_one_add_on_that_cannot_be_told_does_not_hide_the_others(tmp_path):
+    found = _addon_volumes(tmp_path, {"flow_db": "", "twin_db": ""},
+                           compose={"volumes": {"db": {"name": "${X:?}"}}})
+    assert found["flow"][0] == "UNKNOWN" and "cannot be told" in found["flow"][1]
+    assert found["twin_db"] == ("DROP", "")

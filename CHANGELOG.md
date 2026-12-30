@@ -12,6 +12,21 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Fixed
+
+- **`rollback` deletes the volumes of the add-ons the restore point does not hold, also after an
+  earlier restore.** A restore of 1.15.0 or earlier made volumes without the labels of Docker
+  Compose, and Compose spares those: `rollback` named the add-ons as deleted for good and left
+  the data. It now names each of these volumes before the confirmation and deletes it by name once
+  the checkout has moved. Volumes of other add-ons, of an add-on removed before, of the core and
+  of other projects are never touched. A volume that stays is named with the reason, also when
+  Docker refuses to delete it. A rollback from 1.16.0 may have left some: look for them with
+  `docker volume ls` and remove them by name
+  ([#1076](https://github.com/Fidonis/papaia/issues/1076)).
+- **`rollback` says when it cannot tell whether the erasure probe will fail.** When the commit of
+  the release to go back to is missing in the checkout, it said nothing, as if no journal were
+  affected.
+
 ## [1.16.0] - 2026-12-30
 
 Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the
@@ -881,7 +896,7 @@ it had, there is none. Then run `papaia-ctl doctor` and delete again what must s
 "Löschprobe nach einem Rückweg"). On an installation that was restored from a backup before,
 `rollback` also leaves volumes of the add-ons it named as deleted for good: look for them with
 `docker volume ls` afterwards and remove them by name
-([#1076](https://github.com/Fidonis/papaia/issues/1076)).
+([#1076](https://github.com/Fidonis/papaia/issues/1076)). The volumes: fixed in 1.16.1.
 
 ### Known issue: a backup of 1.15.0 or earlier can leave a gap in the audit store
 
