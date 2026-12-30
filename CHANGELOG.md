@@ -12,6 +12,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Fixed
+
+- **A full distributed restore no longer reports success when the start after it failed.** In a
+  distributed installation, `papaia-ctl restore` now says that the data is restored but the
+  platform is not in order, names `papaia-ctl start` as the next step and ends with exit code 3.
+  `backup.log` records `result=partial` with `start=failed`. The same final message replaces
+  "restore failed" where a restore of the chat or model gateway data alone could not set up the
+  chat role or the model keys again ([#1057](https://github.com/Fidonis/papaia/issues/1057)).
+
 ## [1.16.0] - 2026-12-30
 
 Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the
@@ -868,6 +877,7 @@ even if the `start` it runs after the data restore failed, for example because a
 add-on did not start or the role sync failed. The errors are in the output, but not in the last
 line, the exit code or the recorded event. Read the output, run `papaia-ctl start` again and
 check with `papaia-ctl doctor` ([#1057](https://github.com/Fidonis/papaia/issues/1057)).
+Fixed in 1.16.1.
 
 ### Known issue: a rollback to 1.15.0 or earlier ends with exit 3 after deletions
 
