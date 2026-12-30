@@ -4859,10 +4859,25 @@ def _gateway_findings(ctx: Context) -> list[str]:
     return found
 
 
+# A file written this moment is loaded within a second.
+GATEWAY_FILE_WAIT_SECONDS = 3
+
+
+def _gateway_runs_earlier_file(ctx: Context, guard: str) -> bool:
+    """Whether the running agentgateway says that it has not loaded its rendered file as it is
+    now (agentgateway.take_effect, Fidonis/papaia#1098). No answer is no finding."""
+    question = agentgateway.loaded_question(ctx.files_dir, GATEWAY_FILE_WAIT_SECONDS)
+    if question is None:
+        return False
+    done = ctx.run(["docker", "exec", guard, *question], GATEWAY_PROBE_TIMEOUT_SECONDS)
+    return done.returncode == 0 and agentgateway.loaded_answer(done.stdout) is False
+
+
 def check_model_gateway(ctx: Context) -> CheckResult:
     """The model gateway that serves the consumers runs and is ready (`doctor
     model_gateway`, BE-26, BE-29 no. 1): its container state and its readiness, asked
-    inside LiteLLM's container or, for agentgateway, from model-guard."""
+    inside LiteLLM's container or, for agentgateway, from model-guard, and whether
+    agentgateway has loaded its rendered file as it is now."""
     name = "model_gateway"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4883,6 +4898,13 @@ def check_model_gateway(ctx: Context) -> CheckResult:
     if probe["ready"] != 200:
         code = probe["ready"] or "no answer"
         return CheckResult(name, FAIL, f"{product} is not ready (readiness: {code})", details)
+    if product == "agentgateway" and _gateway_runs_earlier_file(ctx, container):
+        details["configuration"] = "earlier"
+        return CheckResult(
+            name, FAIL, f"{product} is ready but still runs an earlier version of "
+            f"{agentgateway.CONFIG_FILE.as_posix()}: a module whose key was made since is "
+            "refused (HTTP 401). Run 'papaia-ctl start', which restarts it; on a node of a "
+            "distributed installation, restart its container", details)
     findings = _gateway_findings(ctx)
     if findings:
         return CheckResult(name, WARN, "; ".join([f"{product} running and ready", *findings]),

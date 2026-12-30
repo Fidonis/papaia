@@ -315,6 +315,12 @@ def explain(
         elif check.name in _FROM_CONTAINERS:
             section = _FROM_CONTAINERS[check.name]
             causes = [c for c in from_containers if section is None or c.section == section]
+            if not causes and details.get("configuration") == "earlier":
+                causes = [Cause(
+                    f"Das Modell-Gateway ({_gateway_name(serving)}) arbeitet mit einer früheren "
+                    "Konfiguration; ein Modul mit neuem Schlüssel wird abgewiesen.",
+                    "S-1",
+                )]
             if not causes and section == "S-1":
                 causes = [Cause(
                     f"Das Modell-Gateway ({_gateway_name(serving)}) antwortet nicht; Module "

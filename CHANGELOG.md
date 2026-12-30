@@ -12,6 +12,17 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Fixed
+
+- **agentgateway uses a module key as soon as it is made, also with the configuration on a
+  Windows drive.** The gateway waits for an event of the file system to load its changed
+  configuration, and none reaches a container there: after the first `start` the workplace and
+  the RAG system got `401` for every model until the gateway was restarted, and so did every
+  add-on installed later. Every command that writes the configuration now asks the
+  running gateway whether it uses that version and restarts it if not, and
+  `papaia-ctl doctor model_gateway` fails while it uses an earlier one. On a
+  distributed installation the gateway is not restarted; the check fails on its node (#1098).
+
 ## [1.16.0] - 2026-12-30
 
 Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the

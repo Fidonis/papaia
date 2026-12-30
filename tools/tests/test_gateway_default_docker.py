@@ -449,3 +449,67 @@ def test_the_shared_key_is_refused_once_no_addon_holds_it(stack):
             break
         time.sleep(1)
     assert status in (401, 403), (status, text)
+
+
+def _loaded(config: Path, stack: Stack, wait: int) -> bool | None:
+    question = agentgateway.loaded_question(config, wait)
+    assert question is not None
+    return agentgateway.loaded_answer(
+        _docker("exec", stack.container("model-guard"), *question))
+
+
+def test_the_gateway_says_which_version_of_its_file_it_runs(stack, tmp_path, monkeypatch, capsys):
+    """Against the pinned image: a changed file is loaded by the gateway itself, and a file it
+    has not loaded, as on a drive that reports no change, gets it restarted."""
+    config, repo = stack.inst.config, stack.inst.repo
+    agentgateway.render(config, repo)
+    assert _loaded(config, stack, 60) is True
+
+    # The gateway's own file stays as it is: the one asked about is another folder's.
+    other = tmp_path / "other"
+    for rel in (Path(".env"), agentgateway.CONFIG_FILE):
+        (other / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(config / rel, other / rel)
+    probe_key = (config / agentgateway.PROBE_KEY_FILE).read_text("ascii").strip()
+    path = other / agentgateway.CONFIG_FILE
+    digest = agentgateway._LOADED_RE.findall(path.read_text("utf-8"))[0]
+    path.write_text(agentgateway._with_version(
+        "# another version\n" + path.read_text("utf-8").replace(
+            digest, agentgateway._NO_DIGEST), probe_key), encoding="utf-8")
+    assert _loaded(other, stack, 0) is False
+
+    monkeypatch.setattr(agentgateway, "SETTLE_SECONDS", 2)
+    monkeypatch.setattr(agentgateway, "RESTART_SECONDS", 30)
+    started = _docker("inspect", "-f", "{{.State.StartedAt}}", stack.container("agentgateway"))
+    assert agentgateway.take_effect(config) is None
+    assert started == _docker(
+        "inspect", "-f", "{{.State.StartedAt}}", stack.container("agentgateway"))
+
+    left = agentgateway.take_effect(other)
+    said = capsys.readouterr().err
+    assert "it is restarted" in said, (left, said)
+    assert "does not answer with its new configuration" in (left or ""), left
+    assert started != _docker(
+        "inspect", "-f", "{{.State.StartedAt}}", stack.container("agentgateway"))
+    _wait(stack)
+    assert _loaded(config, stack, 60) is True
+
+
+def test_a_file_the_gateway_refuses_does_not_get_it_restarted(stack, monkeypatch):
+    config, repo = stack.inst.config, stack.inst.repo
+    probe_key = (config / agentgateway.PROBE_KEY_FILE).read_text("ascii").strip()
+    path = config / agentgateway.CONFIG_FILE
+    good = path.read_text("utf-8")
+    digest = agentgateway._LOADED_RE.findall(good)[0]
+    started = _docker("inspect", "-f", "{{.State.StartedAt}}", stack.container("agentgateway"))
+    monkeypatch.setattr(agentgateway, "SETTLE_SECONDS", 5)
+    try:
+        path.write_text(agentgateway._with_version(
+            good.replace(digest, agentgateway._NO_DIGEST) + "binds: 5\n", probe_key),
+            encoding="utf-8")
+        assert "refuses its new configuration" in (agentgateway.take_effect(config) or "")
+    finally:
+        agentgateway.render(config, repo)
+    assert started == _docker(
+        "inspect", "-f", "{{.State.StartedAt}}", stack.container("agentgateway"))
+    assert _loaded(config, stack, 60) is True
