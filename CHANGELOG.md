@@ -21,6 +21,13 @@ based on merged pull requests; this file mirrors the published releases.
   "restore failed" where a restore of the chat or model gateway data alone could not set up the
   chat role or the model keys again ([#1057](https://github.com/Fidonis/papaia/issues/1057)).
 
+### Security
+
+- **papaia-audit, papaia-memory and papaia-websearch take the fixed SQLite library.** Alpine
+  replaced `sqlite-libs` 3.54.1-r1 with 3.54.1-r2, which fixes CVE-2026-154739 and
+  CVE-2026-154740. With the earlier version gone from the repositories, the three images no
+  longer built. Their programs are unchanged.
+
 ## [1.16.0] - 2026-12-30
 
 Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the
