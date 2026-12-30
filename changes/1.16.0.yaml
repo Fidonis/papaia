@@ -710,3 +710,15 @@ entries:
       `papaia-ctl startgate open --unreplayed`; the deletions are then not made. restore says so
       before its confirmation. Check the
       placement before a restore: docs/replay.md, "Distributed installations".
+  # No `applies_to`: an active Flow 0.1.0 or assistant 0.1.0 stops the upgrade before this file
+  # is read, and a removed one is not active, so a condition on the add-ons would never hold.
+  - id: core.flow-and-assistant-reinstall
+    kind: info
+    title: Flow and the assistant removed for this upgrade are installed again after it
+    explanation: >
+      Concerns installations that ran papaia Flow or the assistant before this upgrade. The
+      suite lists Flow 0.3.0 and the assistant 0.2.0 again. Once the upgrade is through, install
+      these versions with `papaia-ctl addon install <name> --path=DIR` and start them, Flow
+      before the assistant; they use the settings and volumes of the earlier version. The way
+      back to 0.1.0 with its data is the backup made before the two were removed. See
+      docs/deployment.md, "Flow and the assistant on the way to 1.16.0".
