@@ -12,6 +12,11 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Changed
+
+- **Firecrawl 2.11.991 (was 2.11.989)**, and its MCP server is the build of 29 December 2026 (was
+  that of 28 December).
+
 ### Fixed
 
 - **The manager reaches the connection registry.** While the profiles `manager` and `connect` run
