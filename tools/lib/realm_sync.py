@@ -97,6 +97,8 @@ What it manages:
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
   so the token of its own sign-in names it; never a default scope;
+- the messenger's pages `papaia-messenger-ui`, a sign-in client without token exchange:
+  `aud-papaia-messenger-me` the same way while the messenger serves that audience;
 - a client role of a managed client includes no role but other roles of that client:
   Keycloak puts a client's own roles, with their composites, into its token scope
   whatever `fullScopeAllowed` says;
@@ -396,10 +398,13 @@ PERSON_ID_MAPPER = {
 # so this is its only `aud-*` scope and no pair policy applies to it.
 # The command line of Flow (`flow-cli`, public, device flow) calls the same API as the
 # console and exchanges no token either, so `aud-flow` is its only one (Fidonis/papaia#1134).
+# The pages of the messenger sign in with a client of their own for the audience of its
+# module API, whose client is bearer-only; that client exchanges no token either.
 SIGN_IN_AUDIENCES = {
     "flow-console": ("flow",),
     "flow-cli": ("flow",),
     "assist-api": ("assist-api",),
+    "papaia-messenger-ui": ("papaia-messenger-me",),
 }
 # A server that runs the kit's check chain takes a person's module roles only from the flat
 # claim `roles` (papaia-kit contract/authz.md, step 6), and its tokens come from clients

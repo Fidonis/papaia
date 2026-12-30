@@ -382,6 +382,9 @@ def _register_with_the_messenger() -> rs.Register:
         e for e in (
             {"name": "papaia-messenger-gate", "kind": "client", "owner": owner,
              "token_exchange": True},
+            {"name": "papaia-messenger-ui", "kind": "client", "owner": owner},
+            {"name": "papaia-messenger-me", "kind": "client", "owner": owner},
+            {"name": "papaia-messenger-me", "kind": "audience", "owner": owner},
             {"name": "messenger-member", "kind": "role", "owner": owner},
             {"name": "messenger-admin", "kind": "role", "owner": owner},
         )
@@ -422,6 +425,36 @@ def test_no_other_module_holds_the_purpose_of_the_messenger():
     delegation = dict(DELEGATION, purposes=["messenger.start"])
     with pytest.raises(rs.RealmSyncError, match="messenger.start belongs to papaia-messenger"):
         _plan([_flow(delegation=delegation)])
+
+
+def test_the_pages_of_the_messenger_sign_in_for_the_audience_of_its_module_api(monkeypatch):
+    """Like Flow's console: an optional scope from the declaration, without a pairing. The
+    client of the pages is neither the bearer-only one of the audience nor the gate."""
+    known, scope = rs.exchange_scope, "aud-papaia-messenger-me"
+    monkeypatch.setattr(
+        rs, "exchange_scope", lambda a: scope if a == "papaia-messenger-me" else known(a)
+    )
+    register = _register_with_the_messenger()
+    messenger = _messenger(["messenger.start"])
+    messenger.exposes.append(
+        {"id": "messenger.me", "kind": "me", "identity": ["person"],
+         "audience": "papaia-messenger-me"}
+    )
+    plan = rs.build_plan(register, [messenger], [])
+    pages = plan.clients["papaia-messenger-ui"]
+    assert (pages.kind, pages.token_exchange) == ("confidential", False)
+    assert pages.optional_scopes == {scope}
+    assert scope not in pages.default_scopes
+    assert plan.exchange_scopes[scope] == "papaia-messenger-me"
+    assert plan.clients["papaia-messenger-me"].kind == "bearer"
+    assert scope not in plan.clients["papaia-messenger-gate"].optional_scopes
+    realm = FakeRealm()
+    _run(realm, plan)
+    assert realm.scope_names("papaia-messenger-ui", "optional") == {scope}
+    assert _run(realm, plan) == []
+    # without the entry there is no audience and no scope for it
+    plan = rs.build_plan(register, [_messenger(["messenger.start"])], [])
+    assert plan.clients["papaia-messenger-ui"].optional_scopes == set()
 
 
 def test_a_holder_client_the_register_does_not_list_is_refused_by_name():
