@@ -544,6 +544,9 @@ def test_every_call_the_handbook_names_carries_the_flags_its_command_requires():
                 if words[: len(command)] != command:
                     continue
                 given = {token.split("=")[0] for token in words if token.startswith("--")}
+                # For an installed add-on the registered directory counts: no --path to give.
+                if command == ("addon", "install") and "--accept-unlisted-images" in given:
+                    continue
                 if missing := sorted(min(flag) for flag in flags if not flag & given):
                     problems.append(f"{path.name}:{number}: {' '.join(command)} lacks {missing}")
     assert problems == []

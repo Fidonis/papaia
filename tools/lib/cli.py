@@ -103,6 +103,7 @@ from . import (
     post_restore,
     prerelease_anchor,
     privacy_pack,
+    provenance,
     proxies,
     purge_volumes,
     rag_models,
@@ -2214,6 +2215,8 @@ def cmd_image_accept(args: argparse.Namespace) -> int:
     try:
         correlation = images.correlation_id(args.correlation_id)
         if args.forget:
+            if provenance.forget(args.addon, config_dir, "addon-uninstall", correlation):
+                print(f"Dropped the confirmation of the files of add-on {args.addon}.")
             dropped = images.forget_accepted(config_dir, args.addon)
             if dropped:
                 row = images.append_audit(
@@ -2244,7 +2247,7 @@ def cmd_image_accept(args: argparse.Namespace) -> int:
                                           anchor=getattr(args, "anchor_fingerprint", None))
         images.accept_images(config_dir, args.addon, refs, bom, keep=upgrade)
     except (images.ImageError, suite.SuiteError, prerelease_anchor.AnchorError,
-            OSError) as exc:
+            provenance.ProvenanceError, OSError) as exc:
         print(f"ERROR: image accept: {exc}", file=sys.stderr)
         return 2
     if upgrade:
@@ -4332,6 +4335,126 @@ def _extra_model_findings(config_dir: Path, litellm_text: str | None) -> list[st
     return [f"the target release would not start: {problem}" for problem in problems]
 
 
+def _provenance_findings(
+    config_dir: Path, repo_root: Path, steps: list[dict] | None = None,
+    accepted: frozenset[str] = frozenset(),
+    shown: dict[str, tuple[Path, str]] | None = None,
+) -> list[str]:
+    """The installed add-ons the target core would withhold: a name of the suite on files
+    no release of the target's suite (or the suite before it) ships and the operator did not
+    confirm (lib/provenance.py); and those its realm sync would leave out for what they
+    declare (`realm_sync.declaration_refusal`). `steps`: the stage plan; an add-on it moves
+    is judged by its new checkout, one it blocks is stopped anyway. `accepted`: the add-ons of
+    `--accept-unlisted-images`, whose files this run confirms once R0 is taken; the path and
+    digest of these files go into `shown`."""
+    planned = _planned_steps(steps)
+    try:
+        deployed = deployment.load(config_dir)
+        env = common.parse_env_file(config_dir / ".env")
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return [f"the installed add-ons cannot be read: {exc}"]
+    register_path = addon_names.register_path(repo_root)
+    try:
+        register = realm_sync.load_register(register_path, config_dir=config_dir)
+    except realm_sync.RealmSyncError:  # addon_names.preflight_findings names the fault
+        register = realm_sync.load_register(register_path)
+    modules = catalog.module_names(repo_root, deployed)
+    findings = []
+    for entry in deployment.active_addons(deployed or {}):
+        name = entry.get("name")
+        step = planned.get(str(name)) or {}
+        if not isinstance(name, str) or step.get("action") == "block":
+            continue
+        path = _planned_path(entry, step, repo_root)
+        found = provenance.verdict(name, path, repo_root, config_dir, env)
+        if not found.refused or name in accepted:
+            manifest, _ = deployment.load_addon_manifest(path)
+            refusal = (
+                None if addon_names.unverified(config_dir, name, path) is not None
+                else realm_sync.declaration_refusal(register, name, manifest or {}, modules)
+            )
+            if refusal:
+                findings.append(
+                    f"add-on {name}: the target core would leave it out of the realm sync "
+                    f"({refusal}); upgrade it to a version that does not declare this, or "
+                    "uninstall it"
+                )
+        if not found.refused:
+            continue
+        remedy = (
+            f"upgrade {name} to a release of the suite first"
+            if name in provenance.suite_addons() and not found.core_fault
+            else provenance.remedy(found)
+        )
+        if found.unlisted:
+            if name in accepted:
+                digest = ""
+                try:
+                    refusal = provenance.confirmation_refusal(name, path, config_dir)
+                    digest = provenance.files_digest(name, path, config_dir)
+                except provenance.ProvenanceError as exc:
+                    refusal = str(exc)
+                if refusal:
+                    findings.append(f"add-on {name}: its files cannot be confirmed: {refusal}")
+                elif shown is not None:
+                    shown[name] = (path, digest)
+                continue
+            remedy = (
+                f"if you trust {path}, confirm its files with "
+                f"{provenance.CONFIRM_FLAG}={name}"
+            )
+        findings.append(
+            f"add-on {name}: the target core would leave it out ({found.reason}); {remedy}"
+        )
+    return findings
+
+
+def _planned_path(entry: dict, step: dict, repo_root: Path) -> Path:
+    """Where the add-on runs from after its stage `step`."""
+    moved = step.get("path") if step.get("action") == "upgrade" else None
+    return Path(moved) if moved else deployment.resolve_addon_path(entry, repo_root)
+
+
+def _planned_steps(steps: list[dict] | None) -> dict[str, dict]:
+    """Add-on -> its stage of the plan; the core and finish stages name none."""
+    return {str(s["addon"]): s for s in steps or [] if s.get("addon")}
+
+
+def cmd_addon_files_confirm(args: argparse.Namespace) -> int:
+    """`upgrade --accept-unlisted-images=NAME`: confirm the files NAME runs from after the
+    upgrade, judged by the target (lib/provenance.py), as long as they are those the preflight
+    showed (`--files-shown`). Nothing to do for an add-on a bill of materials lists."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    try:
+        entry = next(
+            (e for e in deployment.active_addons(deployment.load(config_dir) or {})
+             if e.get("name") == args.name), None,
+        )
+        if entry is None:
+            raise provenance.ProvenanceError(f"{args.name} is not an active add-on")
+        steps = json.loads(Path(args.steps_file).read_text(encoding="utf-8"))
+        shown = json.loads(Path(args.files_shown).read_text(encoding="utf-8"))
+        step = _planned_steps(steps).get(args.name) or {}
+        if step.get("action") == "block":
+            return 0
+        path = _planned_path(entry, step, repo_root).resolve()
+        found = provenance.verdict(
+            args.name, path, repo_root, config_dir, provenance.root_env(config_dir)
+        )
+        if not (found.refused and found.unlisted):
+            return 0
+        digest = provenance.confirm(
+            args.name, path, config_dir, "upgrade",
+            images.correlation_id(args.correlation_id or None),
+            shown=shown.get(args.name, ""),
+        )
+    except (provenance.ProvenanceError, images.ImageError, OSError, ValueError) as exc:
+        print(f"ERROR: add-on {args.name}: {exc}", file=sys.stderr)
+        return 2
+    print(f"Confirmed the files of add-on {args.name} in {path} ({digest}).")
+    return 0
+
+
 def upgrade_preflight_findings(
     config_dir: Path,
     repo_root: Path,
@@ -4339,6 +4462,9 @@ def upgrade_preflight_findings(
     kept_restore_point: bool,
     migrations_due: bool,
     external_proxy_checked: bool = False,
+    steps: list[dict] | None = None,
+    accepted: frozenset[str] = frozenset(),
+    shown: dict[str, tuple[Path, str]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """What stage 1 and the render of stage 2 would refuse, as (findings, warnings).
 
@@ -4350,7 +4476,10 @@ def upgrade_preflight_findings(
     here unless the operator acknowledged it (lib/external_proxy.py). A RAG collection
     whose embedding model the upgrade would leave without an embedding route of the gateway
     stops it too; one that had none before is a warning (lib/rag_models.py). So does a
-    further model of a core module that the target's gateway configuration does not offer."""
+    further model of a core module that the target's gateway configuration does not offer,
+    and an add-on with a name of the suite the target would withhold. `steps`: the stage plan
+    of this run (upgrade_stages.plan_modules); `accepted` and `shown`: see
+    `_provenance_findings`."""
     findings: list[str] = []
     warnings: list[str] = []
     try:
@@ -4366,6 +4495,7 @@ def upgrade_preflight_findings(
     if reason:
         findings.append(reason)
     warnings.extend(_due_module_step_warnings(config_dir))
+    findings.extend(_provenance_findings(config_dir, repo_root, steps, accepted, shown))
     try:
         layers = render_core._active_layers(config_dir)
     except (render_core.RenderError, OSError, ValueError) as exc:
@@ -4426,13 +4556,34 @@ def upgrade_preflight_findings(
 def cmd_upgrade_preflight(args: argparse.Namespace) -> int:
     """Stage 0 of `upgrade`, last check: every finding at once, before anything is backed
     up, stopped or moved. Exit 3 with findings, 0 otherwise (warnings are printed)."""
+    steps = None
+    if getattr(args, "steps_file", None):
+        try:
+            steps = json.loads(Path(args.steps_file).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return _fail(exc)
+    shown: dict[str, tuple[Path, str]] = {}
     findings, warnings = upgrade_preflight_findings(
         Path(args.config_dir),
         Path(args.repo_root),
         kept_restore_point=args.kept_restore_point,
         migrations_due=args.migrations_due,
         external_proxy_checked=args.external_proxy_checked,
+        steps=steps,
+        accepted=frozenset(getattr(args, "accept_files", None) or []),
+        shown=shown,
     )
+    for name, (path, digest) in sorted(shown.items()):
+        for line in cli_addon._name_disclosure(name, path, digest):
+            print(line)
+    if getattr(args, "files_out", None):
+        try:
+            Path(args.files_out).write_text(
+                json.dumps({name: digest for name, (_, digest) in shown.items()}),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            return _fail(exc)
     for warning in warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
     for finding in findings:
@@ -5468,9 +5619,19 @@ def cmd_cluster_preflight(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="papaia-ctl-py")
+    # Options before the command are written in full: argparse compares every word of the
+    # call with them, also those of the command, and `--addon=NAME` of a command counts as
+    # short for `--addon-test-anchor` otherwise (Python 3.12.3 refuses it as ambiguous).
+    parser = argparse.ArgumentParser(prog="papaia-ctl-py", allow_abbrev=False)
     parser.add_argument("--repo-root", required=True)
     parser.add_argument("--config-dir", required=True)
+    # `--test-trust-anchor` of the papaia-ctl command this call belongs to (py_cli): where
+    # the add-ons of the suite come from is judged with it (lib/provenance.py, ADR 0030).
+    parser.add_argument(provenance.ANCHOR_OPTION, dest="addon_test_anchor", default=None)
+    parser.add_argument(
+        provenance.ANCHOR_CORRELATION_OPTION, dest="addon_test_anchor_correlation",
+        default=None,
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_sync_env = sub.add_parser("sync-env")
@@ -5709,6 +5870,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_install.add_argument("--correlation-id", default=None)
     # The hash of the confirmation of source and names (ADR 0049); --json goes with --dry-run.
     p_addon_install.add_argument("--accept-names", default=None)
+    # `--accept-unlisted-images`: it confirms the files as well (lib/provenance.py).
+    p_addon_install.add_argument("--accept-files", action="store_true")
     p_addon_install.add_argument("--dry-run", action="store_true")
     p_addon_install.add_argument("--json", action="store_true")
     p_addon_install.set_defaults(func=cli_addon.cmd_addon_install)
@@ -5823,6 +5986,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_plan.add_argument("--accept-names", default=None)
     # Where the confirmed hash goes, for the apply step.
     p_addon_upgrade_plan.add_argument("--names-out", default=None)
+    p_addon_upgrade_plan.add_argument("--accept-files", action="store_true")
+    # Where the digest of the shown files is written, for --files-shown of the apply step.
+    p_addon_upgrade_plan.add_argument("--files-out", default=None)
+    p_addon_upgrade_plan.add_argument("--withheld-ok", action="store_true")
     p_addon_upgrade_plan.set_defaults(func=cli_addon.cmd_addon_upgrade_plan)
 
     p_addon_upgrade_apply = sub.add_parser("addon-upgrade-apply")
@@ -5836,6 +6003,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_addon_upgrade_apply.add_argument("--test-trust-anchor", dest="test_trust_anchor",
                                        default=None)
     p_addon_upgrade_apply.add_argument("--accept-names", default=None)
+    p_addon_upgrade_apply.add_argument("--accept-files", action="store_true")
+    p_addon_upgrade_apply.add_argument("--files-shown", default=None)
+    p_addon_upgrade_apply.add_argument("--withheld-ok", action="store_true")
     p_addon_upgrade_apply.set_defaults(func=cli_addon.cmd_addon_upgrade_apply)
 
     p_addon_upgrade_record = sub.add_parser("addon-upgrade-record")
@@ -6368,7 +6538,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_upgrade_preflight.add_argument("--kept-restore-point", action="store_true")
     p_upgrade_preflight.add_argument("--migrations-due", action="store_true")
     p_upgrade_preflight.add_argument("--external-proxy-checked", action="store_true")
+    # The stage plan `upgrade-stage plan` wrote: which add-ons move, and to which checkout.
+    p_upgrade_preflight.add_argument("--steps-file", default=None)
+    p_upgrade_preflight.add_argument("--accept-files", action="append", default=[])
+    # Where the digests of the files shown for it are written, for addon-files-confirm.
+    p_upgrade_preflight.add_argument("--files-out", default=None)
     p_upgrade_preflight.set_defaults(func=cmd_upgrade_preflight)
+
+    p_files_confirm = sub.add_parser("addon-files-confirm")
+    p_files_confirm.add_argument("--name", required=True)
+    p_files_confirm.add_argument("--steps-file", required=True)
+    p_files_confirm.add_argument("--files-shown", required=True)
+    p_files_confirm.add_argument("--correlation-id", default=None)
+    p_files_confirm.set_defaults(func=cmd_addon_files_confirm)
 
     p_upgrade_plan = sub.add_parser("upgrade-plan")
     p_upgrade_plan.add_argument("--from", dest="from_version", required=True)
@@ -6688,6 +6870,14 @@ def main(argv: list[str] | None = None) -> int:
     # An admin step run in the one-shot container appends its rows to the outbox there,
     # so this process's counter does not see them: deliver after it as well.
     handed_off = False
+    try:
+        provenance.use_test_anchor(
+            Path(args.repo_root), Path(args.config_dir), args.addon_test_anchor,
+            args.addon_test_anchor_correlation,
+        )
+    except prerelease_anchor.AnchorError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     try:
         elsewhere = _admin_step_elsewhere(args, raw)
         if elsewhere is not None:

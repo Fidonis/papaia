@@ -770,3 +770,86 @@ entries:
       calibrated for the earlier fallback does not carry over, set it again. KM_RANKING
       (auto, lexical, embedding; default auto) chooses what ranks; lexical makes no
       embedding call at all. Both are set in ai/knowledge-map/.env.
+  - id: core.suite-addon-files
+    kind: required_action
+    automatic: false
+    after_lock: true
+    title: Add-ons with a name of the suite run from the files of a release
+    applies_to:
+      addons: [qdrant, qdrant-connect, qdrant-ingest, paperless, paperless-connect, espocrm,
+               papaia-studio, papaia-flow, papaia-assist, espocrm-mcp-rbac, mediawiki-mcp-rbac,
+               mssql-mcp-rbac, paperless-mcp-rbac, qdrant-mcp-rbac, papaia-kit, probe]
+    explanation: >
+      An add-on with a name of the suite now needs exactly the files of a release that the
+      signed bill of materials of suite 1.15.0 or 1.16.0 names: papaia-addons 1.7.0, or the
+      versions in compat/suite-1.16.0.yaml. The add-on's .env, data it keeps in its own folder
+      and .DS_Store, Thumbs.db and desktop.ini do not count. With other files (an older version,
+      a development checkout, a changed, added or missing file) this check does not stop the
+      upgrade: the add-on is withheld until it runs from such a release. Its containers, data and merged
+      configuration stay, but it is not in the platform catalog, other modules get no access to
+      it, and the clients and service accounts the realm sync made for it in Keycloak are
+      switched off; keys and assignments are kept and work again afterwards. The sign-in to the
+      add-on's own pages stays on (the clients paperless, espocrm and qdrant-ingest-ui).
+      Paperless: the list of people its MCP server may act for is empty, so the assistant cannot
+      reach documents. The records of processing keep a withheld add-on, and requests of persons
+      ask it; an erasure ends partial and the person's account stays until the add-on runs from
+      a release and a new request is filed. qdrant, qdrant-connect and qdrant-ingest do not say
+      which personal data they hold: while one of them is withheld, an information request ends
+      partial as well, also for one added file. An add-on of your own under a name of its own is
+      not concerned; but a name the platform's naming register gives to the suite is none: the
+      image repositories espocrm-mcp-rbac, mediawiki-mcp-rbac, mssql-mcp-rbac,
+      paperless-mcp-rbac and qdrant-mcp-rbac, and papaia-kit and probe. No release ships an
+      add-on with one of these, so yours is withheld until it has another name. See docs/architecture.md, "Names of the suite".
+    steps:
+      - "Before the upgrade, bring add-ons of papaia-addons to 1.7.0 (a clone at tag v1.7.0, papaia-ctl addon upgrade NAME --path=DIR) and undo changes to their files. Paperless: keep your retention table outside the add-on's folder and name it in PAPERLESS_RETENTION_TABLE_FILE."
+      - "Paperless: a folder you named in the add-on's .env (MEDIA_DIRECTORY, CONSUME_DIRECTORY, EXPORT_DIRECTORY and the like) and that lies inside the add-on's folder, but not below its data folder, or that is reached through a symbolic link, now counts as files of the add-on. Move it below ./data/ (written ./data/NAME) or outside the add-on, with the add-on stopped, and name the new place in the .env."
+      - "papaia-studio, papaia-flow and papaia-assist: the versions before the suite's stop the upgrade while they are active. Take them out before it (papaia-ctl backup, then for each papaia-ctl addon stop NAME --clean-up and papaia-ctl addon remove NAME; settings and volumes stay) and install the new version after it: papaia-ctl addon install NAME --path=DIR and papaia-ctl addon start NAME, with DIR the deploy/papaia-addon of the tag compat/suite-1.16.0.yaml names."
+      - "Studio: its data files now lie outside the add-on's folder, by default in addon-data/papaia-studio/file-sources of PAPAIA_WORKSPACE_DIR. Only an .env that still names ./file-sources in PAPAIA_STUDIO_FILE_SOURCES_HOST_DIR (Studio 0.2.0 wrote it there) is concerned: a file in that folder is one no release has, and Studio is withheld. Move the files to the new folder and leave the value empty, or name another folder outside the add-on with its full path."
+      - "An add-on of your own under a name of an image repository, papaia-kit or probe: install it under another name (its manifest names it too) and uninstall the old one."
+      - "After the upgrade, papaia-ctl doctor addon_files names every add-on that is withheld and the files that differ. Bring it to a release with papaia-ctl addon upgrade NAME --path=DIR."
+      - "Test installation only: name the add-on in PAPAIA_UNVERIFIED_SUITE_ADDONS in the root .env (not with the security profile kritis)."
+    verify:
+      ctl: [doctor, addon_files]
+  - id: core.unlisted-module-files
+    kind: required_action
+    automatic: false
+    after_lock: true
+    title: Confirm the files of Data
+    applies_to:
+      addons: [papaia-data, papaia-knowledge-map]
+    explanation: >
+      A module with a repository of its own that no bill of materials of suite 1.15.0 or 1.16.0
+      lists carries its name only on files you confirmed: papaia-data, and an add-on you run
+      under the name papaia-knowledge-map. The knowledge map of the core (profile
+      knowledge-map) is no add-on and not concerned. This upgrade confirms nothing by
+      itself: until you do, the module is withheld. Its containers and data stay, but it is not
+      in the platform catalog, other modules get no access to it, and the clients and service
+      accounts the realm sync made for it in Keycloak are switched off, with keys and
+      assignments kept. The confirmation
+      covers exactly the files the module has now; it is kept in
+      security/addon-files-confirmed.json and written to the audit log, and a changed file ends
+      it. The option is the one that accepts the module's images. Where the upgrade from 1.15.0
+      stops at Data's images, pass --accept-unlisted-images=papaia-data to it as well; the steps
+      below follow after it in any case. papaia-manager can neither give the confirmation nor install or
+      upgrade Data: run the commands on the host. See docs/architecture.md, "Names of the suite".
+    steps:
+      - "Check that the module's directory holds the version you want to run, unchanged."
+      - "papaia-ctl addon install NAME --accept-unlisted-images (NAME: papaia-data or papaia-knowledge-map), then papaia-ctl addon start NAME."
+      - "Or move it to a newer version at the same time: papaia-ctl addon upgrade NAME --path=DIR --accept-unlisted-images."
+    verify:
+      ctl: [doctor, addon_files]
+  - id: core.service-account-roles
+    kind: info
+    title: A service account of an add-on holds roles of its own module only
+    explanation: >
+      A service account an add-on declares may hold the roles its module may declare, and
+      prefs-read. An add-on that declares an account with a role of another module is left out
+      of the realm sync until the declaration is corrected: the clients and service accounts the
+      sync made for it are switched off, with keys kept, and everything else is synchronized. The
+      same holds for an add-on that declares an audience of another module, which the platform
+      catalog, and with it start, refuses as before. The sync and
+      papaia-ctl doctor addon_files name the add-on and the reason; addon install and addon
+      upgrade refuse it. The upgrade from 1.15.0 does not check this before it starts: run
+      papaia-ctl doctor addon_files after it. An add-on left out for a role stays in the
+      platform catalog and in Mein Bereich, where its calls fail. No add-on of the bill of
+      materials of suite 1.15.0 or 1.16.0 declares such a role.

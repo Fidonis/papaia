@@ -179,9 +179,30 @@ stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
+**Dateien der Module.** Ein Modul mit einem Namen der Suite braucht genau die Dateien einer
+Veröffentlichung, die eine geprüfte Stückliste nennt; das gilt auch für Studio, Flow und Assist.
+Datendateien für Studio liegen deshalb außerhalb des Moduls, ab Werk in
+`addon-data/papaia-studio/file-sources` unter `PAPAIA_WORKSPACE_DIR`. Nennt die `.env` in
+`PAPAIA_STUDIO_FILE_SOURCES_HOST_DIR` noch `./file-sources`: Dateien dorthin verschieben und den
+Wert leeren. Ein Paperless-Ordner, den die `.env` innerhalb des Moduls,
+aber nicht unter `./data/` nennt, zählt jetzt ebenfalls zu den Dateien: nach `./data/` oder nach
+außerhalb verschieben. Führt keine Stückliste das Modul (Data, oder ein Add-on
+mit dem Namen `papaia-knowledge-map`; die Wissenskarte des Kerns ist kein Add-on), bestätigen Sie
+seine Dateien mit `papaia-ctl addon install <modul> --accept-unlisted-images` und starten es mit
+`papaia-ctl addon start <modul>`, beides auf dem Host: Der Manager kann Data weder installieren
+noch aktualisieren. Sonst bleibt das Modul installiert, die Plattform bietet es aber nicht an, und
+die Clients und Dienstkonten, die der Realm-Abgleich für es angelegt hat, sind abgeschaltet
+(Schlüssel bleiben erhalten). Die Anmeldung an der eigenen Oberfläche des Moduls bleibt möglich.
+`papaia-ctl doctor addon_files` nennt Modul, Dateien und Abhilfe. Das Verzeichnis der
+Verarbeitungen umfasst es weiterhin, Auskunft und Löschung fragen es ab. Eine Löschung endet dann
+mit `teilweise`, und das Konto der Person bleibt, bis das Modul wieder geprüfte Dateien hat und ein
+neuer Antrag gestellt ist. Bei `qdrant`, `qdrant-connect` und `qdrant-ingest` endet auch eine
+Auskunft mit `teilweise`; dafür reicht eine zusätzliche Datei im Ordner.
+
 **Module außerhalb der Stückliste (Data).** Die Stückliste von 1.16.0 listet die Images von Studio,
 Flow und Assist, die von papaia Data nicht. In 1.12.0 bis 1.15.0 fehlen alle vier. Für ein Modul,
-dessen Image-Repositories die Stückliste nicht listet, gilt: Ohne weitere Angabe lehnt `addon upgrade` die neuen Digests ab, bevor es
+dessen Image-Repositories die Stückliste nicht listet, gilt: Ohne weitere Angabe lehnt
+`addon upgrade` die neuen Digests ab, bevor es
 etwas ändert. Mit `--accept-unlisted-images` zeigt es die Images der neuen Version, deren
 Repositories die Stückliste nicht kennt (mit `--dry-run` ebenfalls, ohne etwas festzuhalten). Ist
 das Modul auf die neue Version umgestellt, nimmt es genau diese Digests für dieses Modul an und
@@ -204,7 +225,10 @@ die neuen Versionen auf 1.15.0 nicht vorab installieren, weil sie Kern 1.16.0 br
    `addon uninstall --purge-data` verwenden, das löscht beides.
 3. `papaia-ctl upgrade --version=1.16.0 --dry-run`, dann ohne `--dry-run`. Nennt
    Stufe 0 papaia Data, bei beiden Aufrufen `--accept-unlisted-images=papaia-data` angeben; sonst
-   gilt die Annahme von der Installation weiter. Solange Data 0.1.0 aktiv ist, zeigt der
+   gilt die Annahme von der Installation weiter. Nach dem Upgrade die Dateien von Data auf dem Host
+   bestätigen, sonst hält der Kern das Modul zurück (siehe „Dateien der Module“):
+   `papaia-ctl addon install papaia-data --accept-unlisted-images`, dann
+   `papaia-ctl addon start papaia-data`. Solange Data 0.1.0 aktiv ist, zeigt der
    Arbeitsplatz keine Widgets auf der Startseite, von keinem Modul: Data liest den Katalog mit
    einem älteren Kit, deshalb lässt der Kern sie weg und nennt es beim Rendern.
 4. Erst Flow, dann Studio, dann Assist: `papaia-ctl addon install <modul> --path=<verzeichnis der neuen

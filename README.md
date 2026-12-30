@@ -1168,6 +1168,13 @@ tools/papaia-ctl upgrade --version=1.16.0 --accept-unlisted-images=papaia-data -
   (`addon_images_accepted`, `"command": "upgrade"`, the target version and the run's
   correlation id), only after stage 0 has passed and R0 is taken. A refused upgrade
   accepts nothing, and a rollback to R0 leaves no acceptance of the upgrade behind.
+- For a module of the suite that no bill of materials lists (Data, and an add-on under the
+  name `papaia-knowledge-map`) the option also confirms the module's files, those of
+  `--addon-path` when the run moves it. Without the confirmation the upgrade stops at stage
+  0 ([architecture](docs/architecture.md), "Names of the suite"). An upgrade started from
+  1.15.0 does not do this yet: there you confirm after it, with `papaia-ctl addon install
+  papaia-data --accept-unlisted-images` and `papaia-ctl addon start papaia-data`. Run both on
+  the host: papaia-manager cannot install or upgrade Data.
 - The option is never stored: the next upgrade asks again for what its target does not
   list. Stage 0 runs in the installed release, so the option works for upgrades started
   from a release that has it (1.13.0 or newer).
@@ -2288,7 +2295,7 @@ tools/papaia-ctl addon members list   [--json] [--config-dir=PATH]
 
 | Command | Effect |
 |---|---|
-| `install` | Registers the add-on in `deployment.yaml` as `active`, seeds `addons/<name>/.env` in the config directory, generates the network override, re-renders, and prints an identity-provider checklist. `--path` is required the first time. Before anything is registered, the add-on's images are checked against the signed bill of materials; an add-on outside it needs `--accept-unlisted-images` (see [Image pinning and signatures](#image-pinning-and-signatures)). Aborts if the add-on is incompatible with the current core; `--force` demotes INCOMPATIBLE to a warning and proceeds. Refused, whatever `--force` says, when the add-on would put a second server under an address the installation already has (see [Module selection](#module-selection)), and `paperless` only with its gate. A `--path` that re-points an installed add-on is refused, like `upgrade`, when the version there no longer meets a range another active add-on requires of it. |
+| `install` | Registers the add-on in `deployment.yaml` as `active`, seeds `addons/<name>/.env` in the config directory, generates the network override, re-renders, and prints an identity-provider checklist. `--path` is required the first time. Before anything is registered, the add-on's images are checked against the signed bill of materials; an add-on outside it needs `--accept-unlisted-images` (see [Image pinning and signatures](#image-pinning-and-signatures)). An add-on with a name of the suite is refused unless it holds exactly the files of a release; for a module no bill of materials lists, `--accept-unlisted-images` shows what the name brings and confirms its files ([architecture](docs/architecture.md), "Names of the suite"). Aborts if the add-on is incompatible with the current core; `--force` demotes INCOMPATIBLE to a warning and proceeds. Refused, whatever `--force` says, when the add-on would put a second server under an address the installation already has (see [Module selection](#module-selection)), and `paperless` only with its gate. A `--path` that re-points an installed add-on is refused, like `upgrade`, when the version there no longer meets a range another active add-on requires of it. |
 | `start` | Copies the add-on's `.env` into place, re-renders, checks the add-on's images (digest and signature) and runs `docker compose up -d` for the add-on. Re-checks compatibility before starting; `--force` to override. Refused (exit 2) while a key of the add-on's `.env` still holds a value that begins with `CHANGE_ME` or `REPLACE_WITH_` once the start has filled what it fills itself (generated secrets, secrets of managed clients, the model key); the message names the keys and the file to set them in, and a key the manifest marks `optional: true` under `env_prompts` does not count. `papaia-ctl start` leaves such an add-on out and starts the core and the other add-ons. A second server under an existing address is refused here too, not forcible. `--insecure-images` skips the image check for this one command. On a single host with the core running, it then connects the add-on to the core without a `papaia-ctl start`: the running core services the add-on attaches (such as `papaia-work-bff` or the proxy of its host names, and the services of confirmed pairings with its audiences, such as `me-web`) are recreated on its networks after the same image check `start` runs (a core service whose profile is off stays off), `npm-provision` creates its proxy hosts, and `keycloak-role-sync` with the realm sync gives the realm its clients, `aud-*` scopes and exchange policies, so a confirmed pairing takes effect. A step that fails is reported, not fatal: the add-on keeps running, and the message names the command that completes it. With the core down, or in a distributed installation, the next `papaia-ctl start` does this. |
 | `install --node=NAME` | Distributed installations only: the node the add-on runs on. Without it, the add-on goes to the node of the core services it attaches to. An add-on whose `networks.attach` names services on two nodes is **not placeable** and is refused whatever `--force` says: its network exists on one node only. On a remote node the add-on travels in the node's bundle, and `start`, `stop` and `start --addons` run it there. |
 | `upgrade` | Moves an installed add-on to another version of itself, kept in a directory of its own (`--path`). Nothing in the registered directory is touched: the registration is repointed and the old one is kept as `previous` ([ADR 0008](docs/adr/0008-upgrade-add-ons-by-repointing-to-immutable-snapshots.md)). Refused when the new version no longer meets a range another active add-on requires of it (`requires.addons`); `--force` proceeds with a warning. A `paperless` version without its gate is refused, not forcible (see [Module selection](#module-selection)). The images of the new version are checked before its containers are recreated; `--insecure-images` skips that check for this one command. Recreated containers are connected to the running core as after `start`. See [Upgrading an add-on](#upgrading-an-add-on). |
@@ -2770,6 +2777,7 @@ raw values behind its summary in `details`.
 | `mail_answer_file` | The mail answer file `smtp.env` the [question round](#question-round) named (row 9): only its path and whether it still exists are read, never its content. | `warn` while it exists (it holds the mail password the relay keeps on its own) or cannot be looked at; `pass` once it is deleted; `skip` without a mail answer file and inside a container |
 | `alerting` | Operator alerting (see [docs/alerting.md](docs/alerting.md)): `ALERT_MAIL_TO`, the mail relay and what runs `papaia-ctl checks run`. | `warn` while an address is malformed, while the mail relay is not set up, and while no timer of `checks timer enable` is active and no check ran in the last 15 minutes; `pass` otherwise; `skip` without `ALERT_MAIL_TO` and in a distributed installation |
 | `addon_compat` | The verdict [`addon check`](#addon) computes for every active add-on. | `fail` where `start` would refuse the add-on, `warn` for `UNKNOWN` |
+| `addon_files` | Every active add-on with a name of the suite holds the files of a release, or files you confirmed ([architecture](docs/architecture.md), "Names of the suite"). | `fail` for an add-on that is withheld, naming it, the files that differ and what to do, and for one the realm sync leaves out because of what it declares; `warn` for one listed in `PAPAIA_UNVERIFIED_SUITE_ADDONS` |
 | `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
 | `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `warn` for what is left to do with agentgateway, such as a `RAG_EMBEDDINGS_MODEL` that names none of its embedding routes, or a knowledge map that ranks by words only because it has none; `skip` without the `litellm` profile |
@@ -5048,7 +5056,9 @@ install`, `addon start`, `addon upgrade` and `addon rollback` take
 `--test-trust-anchor=FILE`, a P-256 public key file as `cosign generate-key-pair` writes it.
 In the four `addon` commands the option reaches only the checks of the add-on's images and,
 except in `addon start`, the offer check (Paperless only when the bill of materials lists
-its gate):
+its gate). In every one of these commands it also reaches the check of the add-ons with a name
+of the suite ([architecture](docs/architecture.md), "Names of the suite"), but not under the
+security profile `kritis`:
 
 ```bash
 papaia-ctl addon upgrade paperless --path=/opt/addons/paperless-1.7.0-rc.1 --test-trust-anchor=/path/to/test-key.pub
@@ -5179,8 +5189,11 @@ registered (a failed install accepts nothing) they are recorded in
 `$PAPAIA_CONFIG_DIR/trust/accepted-images.json` (mode `0600`) with a `papaia.audit/1` row
 (event `addon_images_accepted`). An acceptance covers only the add-on it was given for, never
 another add-on or the core; another digest of that add-on is refused again, and an image
-without a digest cannot be accepted. `addon uninstall` drops the acceptance (event
-`addon_images_forgotten`); if the file cannot be read, the add-on is still uninstalled and a
+without a digest cannot be accepted. For a module of the suite that no bill of materials
+lists, the option confirms the module's files as well, in
+`$PAPAIA_CONFIG_DIR/security/addon-files-confirmed.json` (event `addon_files_confirmed`).
+`addon uninstall` drops the acceptance (event
+`addon_images_forgotten`) and that confirmation (`addon_files_forgotten`); if the file cannot be read, the add-on is still uninstalled and a
 warning names the file to repair.
 
 **Who confirms.** Running `papaia-ctl` on the host is the `papaia-admin` role of the
@@ -5294,7 +5307,7 @@ Common failure modes — OIDC redirect mismatches, cookie loops behind oauth2-pr
 │       ├── distributed.md      # running on several machines
 │       └── adr/                # Architecture Decision Records
 │
-├── papaia-addons/             ← add-on repos cloned alongside (opt-in)
+├── papaia-addons/             ← add-on repos cloned alongside at a release tag (opt-in)
 │   └── <name>/                # papaia-app.yaml + compose + integration fragments
 │
 └── papaia-config/             ← PAPAIA_CONFIG_DIR (generated, never committed)

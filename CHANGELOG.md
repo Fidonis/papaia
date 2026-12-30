@@ -93,6 +93,44 @@ suite again; papaia-data stays outside it.
   `--gateway-forwards-removed` or the upgrade's own question: calls through such a forward
   can be taken as calls from inside. agentgateway takes six blocks of `PAPAIA_SUBNET_POOL`
   more than LiteLLM, so a new installation does not fit a pool of 16 blocks.
+- **Add-ons with a name of the suite run from the files of a release.** `qdrant`,
+  `qdrant-connect`, `qdrant-ingest`, `paperless`, `paperless-connect`, `espocrm`,
+  `papaia-studio`, `papaia-flow` and `papaia-assist` need exactly the files of a release that
+  the bill of materials of suite 1.15.0 or 1.16.0 names; the add-on's `.env` and the data it
+  keeps in its folder do not count. After the upgrade an installed one of an older version or
+  with changed files is withheld: it stays installed and running, but is left out of the
+  platform catalog, of "Mein Bereich" and of the realm sync, the clients and service accounts the
+  sync made for it are switched off with their keys kept, and Paperless admits no name from its
+  MCP server. The sign-in to the add-on's own pages stays on. The records of processing keep it
+  and requests of persons ask it, but an erasure ends `partial` and the account stays. `doctor`
+  (`addon_files`) names it, the files and what to do. A Paperless folder that the add-on's `.env`
+  places inside the add-on, but not below `./data/`, now counts as files of the add-on: move it
+  below `./data/` or outside. An add-on of your own cannot have a name the platform's naming
+  register gives to the suite (`paperless-mcp-rbac` and the other image repositories,
+  `papaia-kit`, `probe`): install it under another one.
+  Bring add-ons of papaia-addons to 1.7.0 before the upgrade; take Studio, Flow and the
+  assistant out before it and install their new versions after it. Studio 0.3.0 keeps its data
+  files outside the add-on's folder, in `addon-data/papaia-studio/file-sources` of
+  `PAPAIA_WORKSPACE_DIR`; where its `.env` still names `./file-sources`, move the files there and
+  leave `PAPAIA_STUDIO_FILE_SOURCES_HOST_DIR` empty. `addon install`, `addon upgrade` and `addon
+  rollback` refuse other files. A test installation lists its add-ons in
+  `PAPAIA_UNVERIFIED_SUITE_ADDONS` (`docs/architecture.md`, "Names of the suite").
+- **Data needs a confirmation of its files.** No bill of materials lists its repository, so it
+  is withheld after the upgrade until you run `papaia-ctl addon install papaia-data
+  --accept-unlisted-images` and `papaia-ctl addon start papaia-data`. The same holds for an
+  add-on you run under the name `papaia-knowledge-map`; the knowledge map of the core (profile
+  `knowledge-map`) is no add-on. The confirmation covers exactly the files of the module and is
+  audited; `addon install`, `addon upgrade` and, from this release on, `upgrade
+  --accept-unlisted-images=NAME` give it, for the files they showed and no others. Run them on
+  the host: papaia-manager cannot install or upgrade Data.
+- **A service account of an add-on holds roles of its own module only**, and `prefs-read`. An
+  add-on that declares a role or an audience of another module is left out of the realm sync, its
+  synchronized clients switched off, until the declaration is corrected; the rest of the realm is
+  synchronized. The platform catalog refuses a foreign audience as before, and `start` stops
+  there. `addon install` and `addon upgrade` refuse it. The upgrade from 1.15.0 does not check
+  this: run `papaia-ctl doctor addon_files` after it. An add-on left out for a role stays in the
+  catalog and in "Mein Bereich", where its calls fail. No add-on of the bill of materials
+  declares one.
 - **LiteLLM's Admin UI takes administrators only.** A person without the role
   `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
   personal keys. Keys made before keep working; a script that made keys with a person's own

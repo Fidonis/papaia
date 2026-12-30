@@ -266,6 +266,10 @@ class Source:
     compose: Path
     host_env: dict  # where `<HOST_KEY>_HOST` is looked up, most specific first
     pki: object = None  # the module's `pki:` block (lib/module_tls.py)
+    # Why an add-on is withheld (lib/provenance.py): set only on the sources
+    # `installation_sources(include_withheld=True)` adds.
+    withheld: str = ""
+    remedy: str = ""  # and what the operator does about it
 
 
 def _profiles(env: dict[str, str]) -> set[str]:
@@ -387,10 +391,19 @@ def _core_pages(repo_root: Path, env: dict[str, str], version: str) -> list[dict
     return entries
 
 
-def _trust(name: str, version: str, matrix: dict | None, core_version: str | None) -> str:
+def _trust(
+    name: str,
+    version: str,
+    matrix: dict | None,
+    core_version: str | None,
+    proven: bool = False,
+) -> str:
     """`platform` only for a module of the suite: named in the compatibility matrix of
-    this core with a version in the cell of its suite (or the one before); every other
-    add-on is `addon`. Never declared by the add-on itself."""
+    this core with a version in the cell of its suite (or the one before), and `proven`:
+    its files are those of a release of the suite (lib/provenance.py). Every other add-on
+    is `addon`. Never declared by the add-on itself."""
+    if not proven:
+        return "addon"
     if matrix is None or core_version is None or name not in matrix["components"]:
         return "addon"
     row, before = suite.matrix_rows(matrix, core_version)
@@ -410,6 +423,7 @@ def _addon_sources(
     env: dict[str, str],
     core_version: str | None,
     deployed: dict | None,
+    include_withheld: bool = False,
 ) -> list[Source]:
     try:
         matrix = suite.load_matrix(repo_root)
@@ -424,7 +438,20 @@ def _addon_sources(
         manifest, error = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             raise CatalogError(f"{name}: {error}")
-        if manifest.get("exposes") is None:
+        if manifest.get("exposes") is None and not include_withheld:
+            continue
+        from . import provenance  # it imports the realm sync and the render path
+
+        found = provenance.verdict(str(name), addon_path, repo_root, config_dir, env)
+        if found.refused and not include_withheld:
+            # Before any check of its section: nothing it declares counts, and nothing it
+            # declares stops the render. The realm sync leaves it out as well.
+            logger.warning(
+                "%s: left out of the catalog: %s; see 'papaia-ctl doctor addon_files'",
+                name, found.reason,
+            )
+            continue
+        if manifest.get("exposes") is None and not found.refused:
             continue
         version = str(manifest.get("version") or entry.get("version") or "unversioned")
         bundle = common.parse_env_file(config_dir / "addons" / str(name) / ".env")
@@ -432,12 +459,14 @@ def _addon_sources(
             Source(
                 str(name),
                 version,
-                _trust(str(name), version, matrix, core_version),
+                _trust(str(name), version, matrix, core_version, found.proven),
                 RUNNING if entry.get("state") == RUNNING else STOPPED,
-                manifest["exposes"],
+                manifest.get("exposes") or [],
                 addon_path / "docker-compose.yml",
                 addon_host_env(manifest, env, bundle),
                 manifest.get("pki"),
+                found.reason if found.refused else "",
+                provenance.remedy(found) if found.refused else "",
             )
         )
     return sources
@@ -920,16 +949,22 @@ def repository_sources(repo_root: Path) -> list[Source]:
 
 
 def installation_sources(
-    config_dir: Path, repo_root: Path, *, deployed: dict | None = None
+    config_dir: Path,
+    repo_root: Path,
+    *,
+    deployed: dict | None = None,
+    include_withheld: bool = False,
 ) -> list[Source]:
     """The `exposes:` sections of this installation: the active core profiles and the
-    installed add-ons, unchecked (callers run exposes.check). The data protection
-    package reads the same sections as the catalog."""
+    installed add-ons, unchecked (callers run exposes.check). A withheld add-on
+    (lib/provenance.py) is not among them. `include_withheld` adds it, marked and with trust
+    `addon`, for what has to know every add-on that may hold personal data: the requests of
+    persons and the data protection package."""
     env = common.parse_env_file(config_dir / ".env")
     core = compat.resolve_core_target(repo_root)
     version = core.platform_version or "unversioned"
     return _core_sources(repo_root, env, version) + _addon_sources(
-        config_dir, repo_root, env, core.platform_version, deployed
+        config_dir, repo_root, env, core.platform_version, deployed, include_withheld
     )
 
 
@@ -1443,6 +1478,20 @@ def _server(server: tuple[str, str]) -> str:
     return f"{provider}/{service}" if service else provider
 
 
+def _audit_test_grants(config_dir: Path, repo_root: Path, doc: dict) -> None:
+    """One audit row per render for what the catalog offers only because the root `.env`
+    lists the add-on as an unverified test add-on (lib/provenance.py)."""
+    from . import provenance  # it imports the realm sync and the render path
+
+    env = common.parse_env_file(config_dir / ".env")
+    listed = provenance.test_addons(env) & {e["provider"] for e in doc["services"]}
+    if listed:
+        found = provenance.installed(config_dir, repo_root, env)
+        provenance.audit_test_grants(
+            config_dir, sorted(n for n in listed if n in found and found[n].test)
+        )
+
+
 def render(config_dir: Path, repo_root: Path, now: datetime | None = None) -> bool:
     """Render `platform/services.json` (and an empty `groups.json` until `realm sync`
     writes the groups). Returns True when services.json was written. Raises
@@ -1488,6 +1537,8 @@ def render(config_dir: Path, repo_root: Path, now: datetime | None = None) -> bo
             ),
             lambda: _write(path, data),
         ))
+    if doc["services"]:
+        _audit_test_grants(config_dir, repo_root, doc)
     if not writes:
         return False
     with _audit_log(config_dir) as audit:

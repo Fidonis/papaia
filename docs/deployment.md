@@ -178,7 +178,11 @@ tools/papaia-ctl doctor
   `addon stop --clean-up` removes the containers and networks of the add-on, never its volumes.
 - None of the three needs `--accept-unlisted-images` on 1.16.0. papaia Data stays outside the suite.
   Its images pass while the acceptance given at its installation covers them; where stage 0
-  names Data, pass `--accept-unlisted-images=papaia-data` to both `upgrade` calls. While Data
+  names Data, pass `--accept-unlisted-images=papaia-data` to both `upgrade` calls. After the
+  upgrade, confirm Data's files on the host, whether or not stage 0 named it: until then the core
+  withholds the module ([architecture](architecture.md), "Names of the suite"). Run
+  `papaia-ctl addon install papaia-data --accept-unlisted-images`, then
+  `papaia-ctl addon start papaia-data`. While Data
   0.1.0 is active, the workplace shows no start page widgets of any module: its catalog reader
   is older than they are, so the core leaves them out and the render says so.
 - `addon install` keeps the values of the existing `.env`, moves the images it names to the new

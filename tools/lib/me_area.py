@@ -527,13 +527,22 @@ def registry(config_dir: Path, repo_root: Path) -> tuple[dict, dict[str, bytes]]
     # First: `me-web` takes the first of two entries of one module name.
     modules = _core_declarations(config_dir, repo_root)
     cas: dict[str, bytes] = {}
+    from . import provenance  # it imports the realm sync
+
+    env = provenance.root_env(config_dir)
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         name = addon.get("name")
         if not isinstance(name, str) or not _MODULE_RE.match(name):
             continue
-        manifest, reason = deployment.load_addon_manifest(
-            deployment.resolve_addon_path(addon, repo_root)
-        )
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        found = provenance.verdict(name, addon_path, repo_root, config_dir, env)
+        if found.refused:
+            logger.warning(
+                "personal settings of %s left out: %s; see 'papaia-ctl doctor addon_files'",
+                name, found.reason,
+            )
+            continue
+        manifest, reason = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             logger.warning("personal settings of %s left out: %s", name, reason)
             continue
