@@ -5586,6 +5586,11 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
     ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+    except cluster_data.RestoredNotReady as exc:
+        # The archives are back: the shell says so, and that this is not the whole result.
+        print(f"ID\t{exc.restore_id}")
+        print(f"RESULT\t{exc.outcome}")
+        return _fail(exc)
     except (backup.BackupError, cluster.ClusterError, nodes.NodeError) as exc:
         return _fail(exc)
     print(f"ID\t{restore_id}")
