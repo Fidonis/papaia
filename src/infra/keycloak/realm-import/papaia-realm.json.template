@@ -527,7 +527,8 @@
       "realmRoles": [
         "papaia-admin",
         "user",
-        "localai-access"
+        "localai-access",
+        "default-roles-papaia"
       ]
     }
   ],

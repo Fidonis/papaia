@@ -246,6 +246,11 @@ based on merged pull requests; this file mirrors the published releases.
   address from the catalog and trusts the platform CA. With `PAPAIA_PKI_MODE=external` supply
   the certificate below `pki/external/core/manager-tls/` before the upgrade
   ([#952](https://github.com/Fidonis/papaia/issues/952)).
+- **The account `admin` of an existing installation still cannot grant a delegation** to
+  papaia Flow or the assistant, nor open the account page of the sign-in service. The upgrade
+  does not change its roles. To use this account for either, add the role
+  `default-roles-papaia` to it once, with the commands in `src/infra/keycloak/README.md`,
+  "Realm account". Accounts created in papaia-manager or in Keycloak are not affected.
 
 ### Added
 
@@ -697,6 +702,14 @@ based on merged pull requests; this file mirrors the published releases.
   with exit 2. `restore` now removes the networks of the add-ons the point does not hold, as
   `rollback` does. One that a container still uses stays; it is named with the commands that
   remove it.
+
+- **The account `admin` of a new installation can grant a delegation and open its account
+  page.** Granting one in papaia Flow ended with "The sign-in service did not confirm the
+  sign-in", the assistant failed the same way, and the account page of the sign-in service
+  showed "Something went wrong": the imported account had no `default-roles-papaia`, which
+  every account created later gets, and so neither `offline_access` nor the rights to that
+  page. The realm file now names the role for `admin`. An existing installation needs one
+  step, see the upgrade notes.
 
 ### Known issue: a rollback to 1.15.0 or earlier ends with exit 3 after deletions
 
