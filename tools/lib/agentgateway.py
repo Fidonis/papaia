@@ -4,7 +4,9 @@ While the profile is on, `render` writes next to LiteLLM's configuration what ag
 model-guard and the memory processor read. The models come from LiteLLM's rendered
 configuration and the keys are the module keys `model-keys-sync` made, so a module sends the
 same key to either gateway. `refresh` writes it all again after a key changed; the three
-services read their files anew without a restart.
+services read their files anew without a restart. The gateway waits for an event of the file
+system to do so, and none reaches it where the configuration lies on a Windows drive:
+`take_effect` asks the running gateway whether it uses the file and restarts it if not.
 
 Written below the configuration directory:
 
@@ -28,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -106,6 +109,16 @@ CONTEXT_FORMAT = "papaia.model-context/1"
 AGAIN_PREFIX = "again-"
 CHAT_MODULE = "librechat"
 PROBE_MODULE = "doctor"
+# The key that says which version of the file the gateway has loaded: made from the content of
+# the file, so a gateway that accepts it at its metrics runs exactly that version. The file
+# holds its digest, in place of `_NO_DIGEST` while the content is hashed.
+LOADED_LABEL = "loaded-version"
+_NO_DIGEST = "0" * 64
+_LOADED_RE = re.compile(
+    rf"keyHash: sha256:([0-9a-f]{{64}})\n\s+metadata:\n\s+name: {LOADED_LABEL}\n")
+# How long a running gateway may take to load a changed file, and to come back when restarted.
+SETTLE_SECONDS = 10
+RESTART_SECONDS = 60
 PROBE_MODEL = "papaia-chat"
 WORK_MODULE = "papaia-work"
 HASH_LABEL = "org.papaia.config-hash"
@@ -713,9 +726,12 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
             "policies": {"http": {"requestTimeout": "1s"}},
         }]}
 
-    def only(key: str, name: str) -> dict:
+    def entry(digest: str, name: str) -> dict:
+        return {"keyHash": f"sha256:{digest}", "metadata": {"name": name}}
+
+    def only(key: str, name: str, *more: dict) -> dict:
         return {"apiKey": {"mode": "strict", "keys": [
-            {"keyHash": f"sha256:{model_gateway.key_id(key)}", "metadata": {"name": name}}]}}
+            entry(model_gateway.key_id(key), name), *more]}}
 
     return {
         "config": {
@@ -747,11 +763,125 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
                 "name": "metrics",
                 "gateways": ["metrics"],
                 "matches": [{"method": "GET", "path": {"exact": "/metrics"}}],
-                "policies": only(metrics_key, "prometheus"),
+                "policies": only(metrics_key, "prometheus", entry(_NO_DIGEST, LOADED_LABEL)),
                 "backends": [{"host": "127.0.0.1:15020"}],
             },
         ],
     }
+
+
+# ── which version of the file the running gateway uses ─────────────────────
+
+# Asked from model-guard, which holds the key of the probe and shares a network with the
+# gateway, whose image has no interpreter. The key of the version is made there, so neither key
+# leaves the container. Arguments: the digest of the content, that of the key in the file and
+# how long to wait for a yes. Where the two do not belong together, the file was changed by
+# hand or the container is another installation's, and the gateway is not asked.
+_LOADED_SCRIPT = (
+    "import hashlib,hmac,json,os,sys,time,urllib.error,urllib.request\n"
+    "digest,named,wait=sys.argv[1:4]\n"
+    "p=os.environ.get('PAPAIA_PROBE_KEY','').encode()\n"
+    "k='sk-'+hmac.new(p,digest.encode(),'sha256').hexdigest()\n"
+    "code=None\n"
+    "if p and hashlib.sha256(k.encode()).hexdigest()==named:\n"
+    "    q=urllib.request.Request('http://agentgateway:15022/metrics',"
+    "headers={'Authorization':'Bearer '+k})\n"
+    "    o=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+    "    end=time.monotonic()+float(wait)\n"
+    "    while True:\n"
+    "        try:\n"
+    "            with o.open(q,timeout=3) as r: code=r.status\n"
+    "        except urllib.error.HTTPError as e: code=e.code\n"
+    "        except OSError: code=0\n"
+    "        if code==200 or time.monotonic()>=end: break\n"
+    "        time.sleep(0.5)\n"
+    "print(json.dumps({'loaded':code}))\n"
+)
+
+
+def _with_version(text: str, probe_key: str) -> str:
+    """The file with the digest of the key made from its content."""
+    if text.count(_NO_DIGEST) != 1:
+        raise AgentGatewayError("the configuration of agentgateway has no place for its version")
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    key = "sk-" + hmac.new(probe_key.encode(), digest.encode(), "sha256").hexdigest()
+    return text.replace(_NO_DIGEST, model_gateway.key_id(key))
+
+
+def loaded_question(config_dir: Path, wait: float) -> list[str] | None:
+    """The command that asks, inside model-guard, whether the gateway runs the version of the
+    file in `config_dir`, or in a node's bundle. None when that cannot be told: the file is
+    missing, cannot be read here or was written by a release that did not mark it."""
+    try:
+        text = (config_dir / CONFIG_FILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = _LOADED_RE.findall(text)
+    if len(found) != 1:
+        return None
+    content = text.replace(found[0], _NO_DIGEST)
+    return ["python", "-I", "-c", _LOADED_SCRIPT, hashlib.sha256(content.encode()).hexdigest(),
+            found[0], str(wait)]
+
+
+def loaded_answer(stdout: str | None) -> bool | None:
+    """Whether the gateway runs the version on disk; None when it did not say."""
+    try:
+        code = json.loads((stdout or "").strip())["loaded"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return {200: True, 401: False}.get(code) if type(code) is int else None
+
+
+def take_effect(config_dir: Path, *, runner: model_gateway.Runner | None = None) -> str | None:
+    """Make sure that the running gateway of this host uses the file `render` wrote. It loads a
+    changed file by itself within a second where the file system reports the change. A gateway
+    that still runs an earlier version is restarted, unless it would refuse the new file and not
+    come back. Returns what is left to do, or None; a gateway that does not run or cannot be
+    asked reads the file when it starts, or is `doctor model_gateway`'s."""
+    config_dir, run = Path(config_dir), runner or model_gateway._run
+
+    def ask(wait: int) -> bool | None:
+        question = loaded_question(config_dir, wait)
+        if question is None:
+            return None
+        done = run(["docker", "exec", guard, *question], None,
+                   wait + model_gateway.DOCKER_TIMEOUT_SECONDS)
+        return loaded_answer(done.stdout) if done.returncode == 0 else None
+
+    env = common.parse_env_file(config_dir / ".env")
+    earlier = False
+    try:
+        listed = run(
+            ["docker", "ps", "--filter", "status=running", "--filter",
+             "label=com.docker.compose.project="
+             + (env.get("COMPOSE_PROJECT_NAME") or "papaia"),
+             "--format", '{{.Label "com.docker.compose.service"}} {{.ID}}'],
+            None, model_gateway.DOCKER_TIMEOUT_SECONDS)
+        running = dict(line.split() for line in (listed.stdout or "").splitlines()
+                       if len(line.split()) == 2) if listed.returncode == 0 else {}
+        gateway, guard = running.get("agentgateway"), running.get("model-guard")
+        if not gateway or not guard or ask(SETTLE_SECONDS) is not False:
+            return None
+        earlier = True
+        checked = run(["docker", "exec", gateway, "/app/agentgateway", "-f",
+                       "/etc/agentgateway/config.yaml", "--validate-only"],
+                      None, model_gateway.DOCKER_TIMEOUT_SECONDS)
+        if checked.returncode != 0:
+            return ("agentgateway refuses its new configuration and keeps the earlier one: run "
+                    "'papaia-ctl start'; if that does not help, its log names the cause")
+        print("agentgateway did not load its changed configuration; it is restarted.",
+              file=sys.stderr)
+        if run(["docker", "restart", gateway], None, RESTART_SECONDS).returncode != 0:
+            return ("agentgateway still runs its earlier configuration and could not be "
+                    "restarted: run 'papaia-ctl start'")
+        if ask(RESTART_SECONDS) is not True:
+            return "agentgateway was restarted and does not answer with its new configuration yet"
+    except model_gateway.Unavailable as exc:
+        if earlier:
+            return (f"agentgateway may still run its earlier configuration ({exc}): run "
+                    "'papaia-ctl start'")
+    return None
 
 
 def kept_content(config_dir: Path) -> str | None:
@@ -1109,8 +1239,9 @@ def _render(config_dir: Path, repo_root: Path) -> list[str]:
         agentgateway_access.serve_public(document, UNVERSIONED_PATHS)
     common.write_if_changed(
         config_dir / CONFIG_FILE,
-        "# Generated by papaia-ctl render; do not edit.\n"
-        + yaml.safe_dump(document, sort_keys=False, width=4096),
+        _with_version("# Generated by papaia-ctl render; do not edit.\n"
+                      + yaml.safe_dump(document, sort_keys=False, width=4096),
+                      consumers["probe"]),
         mode=0o644,
     )
     # 0600: it carries the provider keys and the session key.
@@ -1132,9 +1263,10 @@ def _render(config_dir: Path, repo_root: Path) -> list[str]:
 
 
 def refresh(config_dir: Path, repo_root: Path) -> bool:
-    """Write the files again after a module key changed, and in a distributed installation
-    hand them to the gateway's node. Returns False, with the reason on stderr, when that
-    fails: the gateway then keeps the keys it had."""
+    """Write the files again after a module key changed and make sure that the running gateway
+    uses them (`take_effect`); in a distributed installation, hand them to its node. Returns
+    False, with the reason on stderr, when that fails: the gateway then keeps the keys it
+    had."""
     if not enabled(config_dir):
         return True
     try:
@@ -1145,9 +1277,11 @@ def refresh(config_dir: Path, repo_root: Path) -> bool:
         return False
     if topology.is_distributed(config_dir):
         left = _hand_to_node(Path(config_dir), Path(repo_root))
-        if left:
-            print(f"WARNING: {left}", file=sys.stderr)
-            return False
+    else:
+        left = take_effect(config_dir)
+    if left:
+        print(f"WARNING: {left}", file=sys.stderr)
+        return False
     return True
 
 
@@ -1155,10 +1289,14 @@ def hand_over_after_render(config_dir: Path, repo_root: Path) -> None:
     """For a `render` that no hand-over follows, and a `start` of another node: give
     agentgateway's node the files that were rendered, so that a key removed from the
     operator's key file stops counting there. A node that never got a bundle, or runs
-    another release, is left to `start`."""
+    another release, is left to `start`. On one host, the running gateway takes them."""
     from . import cluster, envtree, nodes  # local: they build on what builds on this module
 
-    if not enabled(config_dir) or not topology.is_distributed(config_dir):
+    if not enabled(config_dir):
+        return
+    if not topology.is_distributed(config_dir):
+        if left := take_effect(config_dir):
+            print(f"WARNING: {left}", file=sys.stderr)
         return
     try:
         loaded = cluster.load(config_dir, repo_root)

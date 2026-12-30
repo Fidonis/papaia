@@ -76,7 +76,9 @@ webSearch:
   # Reranker Configuration
   jinaApiKey: "${JINA_API_KEY}"
   jinaApiUrl: "${JINA_API_URL}"
-  rerankerType: "jina" # Options: "jina", "cohere"
+  # Options: "jina", "cohere", "none". While RERANKER_MODEL in ai/jinaai/.env names no model,
+  # the render writes "none" here, unless overlay/ai/librechat/librechat.yaml sets a type.
+  rerankerType: "jina"
 
   # General Settings
   scraperTimeout: 7500 # Timeout in milliseconds for scraper requests (default: 7500)

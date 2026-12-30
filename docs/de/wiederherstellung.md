@@ -523,8 +523,11 @@ Sicherungsziel.
   erhalten. Die eigene Kopie eines Löschjournals (`work-erasure`) bleibt und wird genannt. Lässt
   sich ein Volume nicht löschen oder nicht zuordnen, nennt die Ausgabe den `docker volume`-Befehl,
   und der Rückweg läuft weiter.
-- **Add-ons, die R0 nicht enthält**, nennt `rollback` vor der Bestätigung. Sie sind danach nicht
-  mehr installiert, und ihre Daten sind gelöscht. Ausnahme: Schritt 4 im nächsten Punkt.
+- **Add-ons, die R0 nicht enthält**, nennt `rollback` vor der Bestätigung, zusammen mit ihren
+  Volumes. Sie sind danach nicht mehr installiert, und ihre Daten sind gelöscht. Bleibt ein Volume
+  stehen, etwa weil Docker es nicht löscht oder weil es auch zu einem anderen Add-on gehören kann,
+  nennt die Ausgabe es mit dem Grund. Volumes anderer Add-ons und des Kerns fasst `rollback` nicht
+  an. Ausnahme für einen Rückweg von 1.16.0: Schritt 4 im nächsten Punkt.
 - **Löschprobe nach einem Rückweg.** Ab 1.16.0 führen der Arbeitsplatz und das Gedächtnis eigene
   Löschjournale (`papaia-work.jsonl`, `papaia-memory.jsonl`). 1.15.0 kennt sie nicht. Wurde seit
   dem Upgrade in einem davon etwas gelöscht, spielt `rollback` R0 vollständig zurück und startet
@@ -542,7 +545,8 @@ Sicherungsziel.
   2. `tools/papaia-ctl doctor` ausführen; `rollback` ist nicht mehr dazu gekommen.
   3. Löschen, was gelöscht bleiben muss: Personen mit `tools/papaia-ctl person erase`, einzelne
      Unterhaltungen und Einträge in der Oberfläche.
-  4. Auch ohne Fehler der Löschprobe, wenn die Installation früher schon einmal aus einer Sicherung
+  4. Nur nach einem Rückweg von 1.16.0 (ab 1.16.1 löscht `rollback` diese Volumes selbst). Auch
+     ohne Fehler der Löschprobe, wenn die Installation früher schon einmal aus einer Sicherung
      wiederhergestellt wurde und `rollback` Add-ons als endgültig gelöscht genannt hat: Mit
      `docker volume ls` nachsehen, ob Volumes dieser Add-ons stehen geblieben sind, und jedes mit
      `docker volume rm <Name>` löschen. Sie enthalten noch die Daten der neueren Version. Die Namen

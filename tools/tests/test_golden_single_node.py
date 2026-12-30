@@ -154,6 +154,11 @@ def _tree_digests(inst: Installation) -> dict[str, str]:
             text, found = re.subn(rf"(\buser: )'?{owner.st_uid}:{owner.st_gid}'?$", r"\1<OWNER>",
                                   text, flags=re.MULTILINE)
             assert found == 1, "the user of the database upkeep"
+        if rel == "ai/agentgateway/config/config.yaml":
+            # Made from the content of the file and a key of this installation.
+            text, found = re.subn(r"(keyHash: sha256:)[0-9a-f]{64}(\n\s+metadata:\n"
+                                  r"\s+name: loaded-version\n)", r"\1<DIGEST>\2", text)
+            assert found == 1, "the version of the gateway's configuration"
         if rel == "platform/model-names.json":
             doc = json.loads(text)
             for entry in doc["models"].values():

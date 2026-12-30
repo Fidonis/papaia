@@ -1355,7 +1355,12 @@ run, removes the write lock and the rollback key, and finishes with `doctor`.
   deleted, or the volumes cannot be told apart, the command says so with the `docker volume`
   command to use and goes on. The way back step by step deletes none of them.
 - **Add-ons installed after the upgrade.** R0 does not hold them. The command names them before
-  the confirmation: they are not installed afterwards, and their data is deleted.
+  the confirmation, with their volumes: they are not installed afterwards, and their data is
+  deleted. Volumes without the labels of Compose, which a restore of an earlier release made, are
+  deleted by name like those of [`addon uninstall --purge-data`](#deleting-the-data-of-an-add-on),
+  once the checkout has moved. A volume that R0 or another add-on names, that the label of another
+  Compose project claims, or that only its name points to stays and is named with the reason. An
+  add-on's own copy of its erasure journal stays when the older release keeps it.
 - **Data written after the upgrade.** For an upgrade that already finished, the
   installation accepted writes after it; they are lost. `rollback` says so and needs
   `--accept-data-loss` (or typing `ja` at a terminal); `-y` does not replace it. While an
@@ -2780,7 +2785,7 @@ raw values behind its summary in `details`.
 | `addon_files` | Every active add-on with a name of the suite holds the files of a release, or files you confirmed ([architecture](docs/architecture.md), "Names of the suite"). | `fail` for an add-on that is withheld, naming it, the files that differ and what to do, and for one the realm sync leaves out because of what it declares; `warn` for one listed in `PAPAIA_UNVERIFIED_SUITE_ADDONS` |
 | `addon_data` | No active add-on keeps data in the [directory of its version](#data-in-the-directory-of-a-version), no files were left in the version before, and every data folder can be reached from here and is in the newest restore point of the add-on. | `warn`, naming each folder; never `fail` |
 | `container_health` | The module status from [`status`](#status), including add-ons. | `fail` for `stopped` or `unhealthy`, `warn` for `missing`, `starting`, `unknown` or an unreachable daemon |
-| `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready; `warn` for what is left to do with agentgateway, such as a `RAG_EMBEDDINGS_MODEL` that names none of its embedding routes, or a knowledge map that ranks by words only because it has none; `skip` without the `litellm` profile |
+| `model_gateway` | LiteLLM's container runs and LiteLLM answers `GET /health/readiness`, asked inside its container (the master key stays there). | `fail` for a stopped container, no answer or not ready, and for an agentgateway that still runs an earlier version of its rendered configuration; `warn` for what is left to do with agentgateway, such as a `RAG_EMBEDDINGS_MODEL` that names none of its embedding routes, or a knowledge map that ranks by words only because it has none; `skip` without the `litellm` profile |
 | `model_ready` | The default model (`PAPAIA_DEFAULT_MODEL`) answers one request for one token through the alias `papaia-chat`, bounded at 30 s; only status code and seconds are read. | `fail` for an error answer or no answer within 30 s; `skip` while the gateway does not run or no default model is set |
 | `model_gateway_content` | The rendered model gateway configuration (`ai/litellm/config.yaml`) and `ai/litellm/.env` keep no request or response content: prompts out of the spend logs, message logging off, key details redacted, no logging callback, no response cache, no `DEBUG` log level (see [docs/model-gateway.md](docs/model-gateway.md#no-stored-contents)). With the profile `agentgateway`, its rendered configuration sets the logs, the request log and the person of a row as `render` does, and holds no setting under `config` or `llm.policies` that `render` does not write. | `fail` when content would be kept or the configuration cannot be read; `skip` without a gateway |
 | `model_usage` | The request log of agentgateway (profile `agentgateway`): its database runs, the trigger that keeps it to metadata is there, no payload is stored, the columns an export reads exist, and no row is older than the retention (see [docs/model-gateway.md](docs/model-gateway.md#usage-and-personal-data)). | `fail` for a stopped database, a missing trigger or column, stored content, an unusable pseudonym key or retention setting; `warn` for rows older than the retention, or a log left on its volume while the profile is off; `skip` without the profile |
@@ -4413,7 +4418,7 @@ plans the realm role `connect-admin` (part of `papaia-admin`) and the bearer cli
 `papaia-connect`. The clients whose tokens the registry accepts (`CONNECT_PERSON_CLIENTS`,
 `CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS`) are empty in the core; a module
 that uses the registry names its entries, and `papaia-me` is added to the person clients while
-the profile `me` is on. Every setting is listed under
+the profile `me` is on, `papaia-manager` while the profile `manager` is on. Every setting is listed under
 [Connection registry variables](docs/configuration.md#connection-registry-variables). The
 registry sends its journal to `papaia-audit`, so keep the `audit` profile on. In a
 [distributed installation](#distributed-installations) the profile runs on the controller.
@@ -4421,11 +4426,24 @@ registry sends its journal to `papaia-audit`, so keep the `audit` profile on. In
 **Address.** The registry has no browser address and no administration page of its own. It
 answers at `https://connect:8080` with TLS 1.3 and, by default, mutual TLS: every caller
 needs a client certificate of the platform CA (`CONNECT_TLS_CLIENT_CA`). Only its declared
-consumers reach it: `me-web` on `papaia-connect-net`, and add-ons that list `connect`
-under `networks.attach`. It is not on `papaia-net`. `me-web` joins `papaia-connect-net`
-only while the profile `me` runs on the same host, and calls with its own client certificate of
-the platform CA (see [Mein Bereich](#mein-bereich-me), "Connection registry"). Clearing
+consumers reach it: `me-web` and `papaia-manager` on `papaia-connect-net`, and add-ons that
+list `connect` under `networks.attach`. It is not on `papaia-net`. `me-web` joins
+`papaia-connect-net` only while the profile `me` runs on the same host, and calls with its own
+client certificate of the platform CA (see [Mein Bereich](#mein-bereich-me), "Connection
+registry"); the same holds for `papaia-manager` with the profile `manager`. Clearing
 `CONNECT_TLS_CLIENT_CA` allows one-sided TLS, which the security profile `kritis` refuses.
+
+**Accounts of services.** A person with the role `connect-admin` manages the accounts that
+services own, such as the source credentials of the ingester, in the manager (papaia-manager
+1.14.1 and later). The manager gets a token for the registry only through the pairing
+`papaia-manager` -> `papaia-connect` with exactly the effects `r`, `w` and `d`. It is part of the
+bill of materials from suite 1.16.1 on; while `approvals.four_eyes` is `on` it waits for a second
+host account:
+
+```bash
+sudo tools/papaia-ctl pairing approve --client=papaia-manager --audience=papaia-connect --effects=rwd
+tools/papaia-ctl start                                          # as the owner of the config directory
+```
 
 **Disable.** Switch the profile off and remove its containers:
 

@@ -7,9 +7,9 @@
 schema: papaia.image-exceptions/1
 exceptions:
   - image: ghcr.io/firecrawl/firecrawl-mcp-server
-    digest: sha256:72c69efa530f45e41ddb4951169ae00c1c244b72130cfc8a62c46365e7ae2b1d
+    digest: sha256:804c05006318ba6f59a23a13dbe4586fc9a96d6fcaa6f9938e9db2642c25e4a5
     rule: tag
     reason: >-
       upstream moves its version tags to later builds; the pinned build
-      (of 2026-12-28, after v3.47.0) is kept by its digest
+      (of 2026-12-29, after v3.47.0) is kept by its digest
     expires: "2027-02-15"

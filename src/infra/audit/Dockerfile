@@ -27,9 +27,9 @@
 #   denial of service in the QUIC server of OpenSSL), fixed from 3.5.9-r2 on;
 # - busybox, busybox-binsh and ssl_client 1.37.0-r35: the base carries 1.37.0-r31 with
 #   CVE-2026-140044, CVE-2026-38753, CVE-2026-38754 and CVE-2026-124747;
-# - sqlite-libs 3.54.1-r1: the base carries 3.53.4-r0 with CVE-2026-119373,
+# - sqlite-libs 3.54.1-r2: the base carries 3.53.4-r0 with CVE-2026-119373,
 #   CVE-2026-119374 and CVE-2026-119379, fixed in 3.54.1-r0; 3.54.1-r1 also fixes
-#   CVE-2026-119586;
+#   CVE-2026-119586, 3.54.1-r2 CVE-2026-154739 and CVE-2026-154740;
 # - musl and musl-utils 1.2.6-r5: the base carries 1.2.6-r3, which has only the first part
 #   of the fix for CVE-2026-107891; 1.2.6-r5 has the rest and fixes OVE-20261229-0001.
 # These are the versions the repositories of the base serve, for both platforms.
@@ -56,7 +56,7 @@ RUN set -eu; \
     apk add --root=/target --arch="$arch" --no-scripts --logfile=no --no-cache --no-interactive \
         "krb5-libs=1.22.5-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
         "busybox=1.37.0-r35" "busybox-binsh=1.37.0-r35" "ssl_client=1.37.0-r35" \
-        "sqlite-libs=3.54.1-r1" "musl=1.2.6-r5" "musl-utils=1.2.6-r5"; \
+        "sqlite-libs=3.54.1-r2" "musl=1.2.6-r5" "musl-utils=1.2.6-r5"; \
     rm -f /target/var/cache/apk/APKINDEX.*
 
 FROM --platform=$BUILDPLATFORM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS wheels

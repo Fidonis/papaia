@@ -119,6 +119,9 @@ PROFILE_FRAGMENTS: dict[str, str] = {
 LITELLM_CONFIG = "ai/litellm/config.yaml"
 # LibreChat's configuration, which takes the tool servers of the catalog (chat_servers).
 LIBRECHAT_CONFIG = chat_servers.LIBRECHAT_FRAGMENT
+# The reranker of the chat's web search: its service, and the directory of its .env.
+RERANKER_SERVICE = "jina-reranker-api"
+RERANKER_DIR = "ai/jinaai"
 LOCALAI_PROFILE = "localai"
 LOCALAI_MODELS_FILE = "ai/localai/models.txt"
 LOCALAI_MODELS_DIR = "ai/localai/models"
@@ -1412,6 +1415,33 @@ def _merge_layer(merged, layer, label: str):
     return _deep_merge(merged, layer)
 
 
+def _without_missing_reranker(merged, overlay, config_dir: Path, repo_root: Path):
+    """librechat.yaml whose web search ranks nothing while the reranker of the core has no
+    model: the model gateway refuses the key of a consumer without a model, so each search
+    would log a 401 (Fidonis/papaia#1083). With `none` the chat takes the passages in the
+    order of the page, as it did after the refused request.
+
+    Left alone: a `rerankerType` the overlay sets, any type but `jina`, and a Jina address
+    other than the core's service, whose model the core does not know."""
+    search = merged.get("webSearch") if isinstance(merged, dict) else None
+    if not isinstance(search, dict) or search.get("rerankerType") != "jina":
+        return merged
+    own = overlay.get("webSearch") if isinstance(overlay, dict) else None
+    if isinstance(own, dict) and "rerankerType" in own:
+        return merged
+    address = str(search.get("jinaApiUrl") or "").strip()
+    if address in ("", "${JINA_API_URL}"):
+        chat = common.parse_env_file(config_dir / "ai" / "librechat" / ".env")
+        address = chat.get("JINA_API_URL", "").strip()
+    if address and urlsplit(address).hostname != RERANKER_SERVICE:
+        return merged
+    shipped = common.parse_env_file(repo_root / "src" / RERANKER_DIR / ".env.example")
+    model = common.parse_env_file(config_dir / RERANKER_DIR / ".env").get("RERANKER_MODEL", "")
+    if model.strip() not in ("", shipped.get("RERANKER_MODEL", "").strip()):
+        return merged
+    return {**merged, "webSearch": {**search, "rerankerType": "none"}}
+
+
 def _chat_route_class(
     repo_root: Path, config_dir: Path, active_addons: list[dict], librechat: object
 ) -> str:
@@ -1619,6 +1649,7 @@ def _effective_text(
         if rel_path == LIBRECHAT_CONFIG:
             from . import topology  # it imports this module
 
+            merged = _without_missing_reranker(merged, layer, config_dir, repo_root)
             if topology.is_distributed(config_dir):
                 merged = gateway_address.across_nodes(merged)
             # Every layer is in: a model spec may bind only the MCP servers they define.

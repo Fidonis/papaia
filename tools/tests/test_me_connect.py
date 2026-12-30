@@ -32,6 +32,7 @@ from jsonschema import Draft202012Validator
 from lib import common, gen_override, me_connect, me_profile, pki
 from lib import pairing_approval as pa
 from lib import realm_sync as rs
+from tests.realm_fake import FakeRealm
 from tests.test_suite import _bom
 
 REPO = Path(__file__).resolve().parents[2]
@@ -624,3 +625,119 @@ def test_a_register_entry_of_another_kind_or_owner_does_not_count(tmp_path):
     ):
         snapshot.write_text(json.dumps({"entries": [entry]}), encoding="utf-8")
         assert me_connect.rag_service_registered(snapshot) is expected
+
+
+# ── papaia-manager calls the registry (Fidonis/papaia#1067) ────────────────────
+
+
+MANAGER_PAIRING = {
+    "client": "papaia-manager", "audience": "papaia-connect", "effects": ["r", "w", "d"],
+}
+MANAGER_CERT_ENV = {
+    "CONNECT_TLS_CA_FILE": "/run/papaia/connect/ca.crt",
+    "CONNECT_TLS_CERT_FILE": "/run/papaia/connect/client.crt",
+    "CONNECT_TLS_KEY_FILE": "/run/papaia/connect/client.key",
+}
+MANAGER_ROOT = {"COMPOSE_PROFILES": "keycloak,manager,connect"}
+
+
+@pytest.mark.parametrize(
+    ("profiles", "wanted"),
+    [({"manager", "connect"}, [((), True)]), ({"manager"}, []), ({"connect"}, [])],
+)
+def test_the_manager_gets_a_client_certificate_only_with_both_profiles(profiles, wanted):
+    ours = [r for r in pki.core_requests(REPO, profiles) if r.name == "papaia-manager"]
+    assert [(r.dns, r.client) for r in ours] == wanted
+    # The container runs as the owner of the configuration directory, not as a fixed user.
+    assert all(r.uid is None and r.module == "core" for r in ours)
+
+
+def test_with_both_profiles_the_manager_joins_the_registry_with_its_certificate(tmp_path):
+    config = _config(tmp_path, "keycloak,manager,connect")
+    me_connect.generate_override(config)
+    services = _override(config)["services"]
+    assert set(services) == {"papaia-manager", "connect"}
+    assert services["papaia-manager"] == {
+        "networks": [NETWORK],
+        "volumes": ["${PAPAIA_PKI_DIR}/core/papaia-manager:/run/papaia/connect:ro"],
+        "environment": MANAGER_CERT_ENV,
+    }
+
+
+def test_the_paths_of_the_manager_collide_with_nothing_in_its_base_file():
+    services = yaml.safe_load(
+        (REPO / "src" / "manager" / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    manager = services["papaia-manager"]
+    assert NETWORK not in _networks(manager)
+    # Without the override the manager has none of the three and sends nothing.
+    assert not set(MANAGER_CERT_ENV) & set(manager["environment"])
+    assert not [v for v in manager["volumes"] if "/run/papaia/connect" in v]
+
+
+@pytest.mark.parametrize("profiles", ["keycloak,manager", "connect", "keycloak,me,connect"])
+def test_without_both_profiles_the_manager_stays_off_the_registry(tmp_path, profiles):
+    config = _config(tmp_path, profiles)
+    me_connect.generate_override(config)
+    assert "papaia-manager" not in (_override(config) or {"services": {}})["services"]
+
+
+@pytest.mark.parametrize("effects", [["r"], ["r", "w"], ["r", "d"], ["r", "w", "d", "x"]])
+def test_the_pairing_of_the_manager_holds_exactly_read_write_and_delete(effects):
+    doc = {"format": rs.PAIRINGS_FORMAT,
+           "pairings": [{**MANAGER_PAIRING, "effects": effects, "state": "pending"}]}
+    with pytest.raises(rs.RealmSyncError, match="effects rwd only"):
+        rs.parse_pairings(doc, REGISTER)
+
+
+def _manager_plan(root: dict[str, str], *profiles: str, confirmed: bool = True) -> rs.Plan:
+    persons = {"requested_by": "host:anna", "confirmed_by": "host:bert"} if confirmed else {}
+    pairings = rs.parse_pairings({
+        "format": rs.PAIRINGS_FORMAT,
+        "pairings": [{**MANAGER_PAIRING, "state": "confirmed" if confirmed else "pending",
+                      **persons}],
+    }, REGISTER)
+    return rs.build_plan(REGISTER, _modules(*profiles), pairings,
+                         template_pairs=me_connect.template_pairs(root))
+
+
+def test_the_confirmed_pairing_gives_the_template_client_the_one_scope():
+    plan = _manager_plan(MANAGER_ROOT, "connect")
+    assert plan.template_scopes == {"papaia-manager": {SCOPE}}
+    assert plan.exchange_scopes[SCOPE] == "papaia-connect"
+
+
+@pytest.mark.parametrize("case", ["pending", "no manager", "no registry"])
+def test_without_approval_or_one_of_the_two_sides_the_manager_gets_nothing(case):
+    root = {"COMPOSE_PROFILES": "keycloak,connect"} if case == "no manager" else MANAGER_ROOT
+    plan = _manager_plan(root, *([] if case == "no registry" else ["connect"]),
+                         confirmed=case != "pending")
+    assert plan.template_scopes == {}
+    said = "waiting for approval" if case == "pending" else "inactive until both sides"
+    assert any(said in note and "papaia-manager -> papaia-connect" in note for note in plan.notes)
+
+
+def test_the_template_pair_opens_no_other_audience():
+    pairings = [rs.Pairing("papaia-manager", "papaia-studio", ("r",), True, "host:a", "host:b")]
+    plan = rs.build_plan(REGISTER, _modules("connect"), pairings,
+                         template_pairs=me_connect.template_pairs(MANAGER_ROOT))
+    assert plan.template_scopes == {}
+
+
+def test_the_sync_assigns_the_scope_and_takes_it_back_when_the_pairing_goes():
+    fake = FakeRealm()
+    fake._add_client({"clientId": "papaia-manager", "publicClient": False,
+                      "directAccessGrantsEnabled": False,
+                      "attributes": {"login_theme": "papaia"}})
+    plan = _manager_plan(MANAGER_ROOT, "connect")
+
+    rs.reconcile(fake.call, plan, apply=True)
+
+    assert SCOPE in fake.scope_names("papaia-manager", "optional")
+    assert SCOPE not in fake.scope_names("papaia-manager", "default")
+    assert fake.by_client_id("papaia-manager")["attributes"][rs.TOKEN_EXCHANGE] == "true"
+    assert rs.reconcile(fake.call, plan, apply=False) == []
+
+    # The only pairing of the client: nothing else keeps an entry for it in the plan.
+    rs.reconcile(fake.call, _manager_plan(MANAGER_ROOT, "connect", confirmed=False), apply=True)
+
+    assert SCOPE not in fake.scope_names("papaia-manager", "optional")

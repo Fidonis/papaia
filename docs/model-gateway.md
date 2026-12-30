@@ -1098,6 +1098,14 @@ key hand the node the new files, and so does a `start --node` of another node. W
 cannot take them, the command warns and names the node, which accepts the keys it had until
 `papaia-ctl node sync <node>` or `start`.
 
+A new key and a new model work as soon as the command that made them ends. agentgateway loads
+its changed configuration by itself; where no change of a file reaches a container, as with
+`$PAPAIA_CONFIG_DIR` on a Windows drive, the command waits ten seconds and then restarts the
+gateway, which ends the requests in progress. A configuration the gateway would refuse
+restarts nothing, and the command warns. `papaia-ctl doctor model_gateway` fails while the
+gateway has not loaded the configuration on disk. On a distributed installation that check
+runs on the gateway's node; restart the gateway's container there when it fails.
+
 `render` also makes keys for the consumers that used the master key: two for the chat, one
 for conversations and one for speech, one for the chat's file search, one for the reranker
 and one for the knowledge map (`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/`), each with

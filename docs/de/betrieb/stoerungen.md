@@ -20,6 +20,10 @@ einer Fehlermeldung.
 Auf einer Installation mit `PAPAIA_MODEL_GATEWAY=agentgateway` nennt der Satz agentgateway;
 dann statt `litellm` überall `agentgateway` einsetzen (Protokolle, Profil). Die Datenbank
 des Anfrageprotokolls heißt `agentgateway-db`; der Prüfdienst `model-guard` gehört dazu.
+Lautet der Satz „Das Modell-Gateway (agentgateway) arbeitet mit einer früheren Konfiguration;
+ein Modul mit neuem Schlüssel wird abgewiesen.“, läuft der Container, hat seine geänderte
+Konfiguration aber nicht geladen. `papaia-ctl start` startet ihn dann neu; bleibt der Satz,
+nennt `papaia-ctl logs agentgateway --since=30m` den Grund.
 
 **Behebung.**
 
