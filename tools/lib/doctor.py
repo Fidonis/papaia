@@ -98,6 +98,7 @@ from . import (
     module_health,
     overlay_drift,
     pki,
+    provenance,
     render_core,
     revocations,
     security_profile,
@@ -2172,6 +2173,62 @@ def check_addon_compat(ctx: Context) -> CheckResult:
         name, overall, summary,
         {"mode": mode, "addons": items, "missing_joins": joins, "late_joins": late},
     )  # fmt: skip
+
+
+def check_addon_files(ctx: Context) -> CheckResult:
+    """Installed add-ons that are withheld from the platform: a name of the suite on files
+    that are neither those of a release nor confirmed (lib/provenance.py). And those the realm
+    sync leaves out for what they declare (`realm_sync.held_back`)."""
+    from . import realm_sync
+
+    name = "addon_files"
+    try:
+        deployed = deployment.load(ctx.config_dir)
+        if not deployed:
+            return _not_set_up(name)
+        found = provenance.installed(ctx.config_dir, ctx.repo_root, deployed=deployed)
+        left_out = realm_sync.held_back(ctx.config_dir, ctx.repo_root)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return CheckResult(name, FAIL, f"the installed add-ons cannot be read: {exc}")
+    withheld = [v for v in found.values() if v.refused]
+    tested = sorted(v.name for v in found.values() if v.test)
+    if withheld or left_out:
+        parts = []
+        for verdict in withheld:
+            parts.append(f"{verdict.name} is withheld from the platform: {verdict.reason}")
+            parts.append(provenance.remedy(verdict))
+        for addon, reason in left_out.items():
+            parts.append(
+                f"{addon} is left out of the realm sync, and its clients and service accounts "
+                f"are switched off: {reason}"
+            )
+            parts.append(
+                f"install a version of {addon} that does not declare this ('papaia-ctl addon "
+                f"upgrade {addon} --path=DIR'), or uninstall it"
+            )
+        return CheckResult(name, FAIL, "; ".join(parts), {
+            "withheld": [
+                {"addon": v.name, "reason": v.reason, "files": list(v.files),
+                 "confirmable": v.unlisted}
+                for v in withheld
+            ],
+            "left_out": [
+                {"addon": addon, "reason": reason} for addon, reason in left_out.items()
+            ],
+        })
+    if tested:
+        return CheckResult(
+            name, WARN,
+            f"{', '.join(tested)}: not verified against a release; {provenance.TEST_KEY} "
+            "lists it (test installation)",
+            {"unverified": tested},
+        )
+    confirmed = sorted(v.name for v in found.values() if v.confirmed)
+    note = f" ({', '.join(confirmed)}: confirmed by the operator)" if confirmed else ""
+    return CheckResult(
+        name, PASS, f"every add-on with a name of the suite may carry it{note}",
+        {"confirmed": confirmed},
+    )
 
 
 def check_addon_data(ctx: Context) -> CheckResult:
@@ -6328,6 +6385,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("mail_answer_file", check_mail_answer_file),
     ("alerting", check_alerting),
     ("addon_compat", check_addon_compat),
+    ("addon_files", check_addon_files),
     ("addon_data", check_addon_data),
     ("container_health", check_container_health),
     ("model_gateway", check_model_gateway),

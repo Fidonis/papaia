@@ -156,6 +156,56 @@ def _not_journaled(profile: str) -> str:
     )
 
 
+# An add-on the catalog and the realm sync withhold (lib/provenance.py) stays part of every
+# request: its action runs in its own Compose project and needs neither a client nor an
+# audience, so it is asked like any other. An erasure ends `partial` all the same and leaves
+# the account in place, since nothing but these files says what was deleted; an information
+# request is `partial` where one cannot be asked. The reasons go into the archive of an
+# information request; the files are named in the notes of the operator only.
+_WITHHELD = "the add-on runs from files no release of the suite vouches for"
+_WITHHELD_NO_ACTION = f"{_WITHHELD}, and it declares no way to answer this request"
+_WITHHELD_UNDECLARED = (
+    f"{_WITHHELD}, and it does not say which personal data it holds"
+)
+_WITHHELD_SAYS_NONE = (
+    "the add-on says that it holds no personal data, but it runs from files no release of "
+    "the suite vouches for"
+)
+
+
+class _Silent(tuple):
+    """A row of `collect` for a withheld add-on that cannot be asked; `why` it is withheld
+    and the `remedy` are for the operator only."""
+
+    why: str
+    remedy: str
+
+
+def _silent(name: str, reason: str, why: str, remedy: str) -> _Silent:
+    row = _Silent((name, "add-on", reason, reason, None))
+    row.why, row.remedy = why, remedy
+    return row
+
+
+def _withheld_note(name: str, reason: str, remedy: str, answered: bool, action: str) -> str:
+    remedy = f"what to do ('papaia-ctl doctor addon_files' names it as well): {remedy}"
+    if answered and action == ERASE:
+        return (
+            f"{name} is withheld from the platform: {reason}. It was asked to erase, but no "
+            "release vouches for its answer: the request is not complete, and the person's "
+            f"account stays; {remedy}, then file a new request"
+        )
+    if answered:
+        return (
+            f"{name} is withheld from the platform: {reason}. It was asked, and its answer is "
+            f"that of these files; {remedy}, and check what it holds of the person"
+        )
+    return (
+        f"{name} is withheld from the platform and could not be asked: {reason}. The request "
+        f"is not complete; {remedy}, then file a new request"
+    )
+
+
 # Core services that hold personal data without a module contract, by compose profile:
 # (profile, row name, entry, core path or None).
 _NO_PATH = "core service: no path for one person in this version"
@@ -388,6 +438,9 @@ class Module:
     core: str | None = None
     # False while nothing applies its erasures again after a restore.
     journaled: bool = True
+    # Why the catalog and the realm sync leave the add-on out (lib/provenance.py).
+    withheld: str = ""
+    remedy: str = ""
 
 
 @dataclass
@@ -496,10 +549,10 @@ def _profile_module(config_dir: Path, repo_root: Path, profile: str,
 
 def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple]]:
     """The add-ons with personal data, and the rows of the records of processing no module
-    action can serve (core profiles and core services) as (row name, entry, reason for
-    export, reason for erase)."""
+    action can serve (core profiles, core services and withheld add-ons that declare no
+    personal data) as (row name, entry, reason for export, reason for erase, core path)."""
     try:
-        sources = catalog.installation_sources(config_dir, repo_root)
+        sources = catalog.installation_sources(config_dir, repo_root, include_withheld=True)
     except catalog.CatalogError as exc:
         raise PersonError(str(exc)) from None
     paths = {
@@ -510,12 +563,23 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
     core: list[tuple] = []
     for source in sorted(sources, key=lambda s: s.provider):
         try:
-            exposes.check(source.section, source.provider)
+            if source.section or not source.withheld:
+                exposes.check(source.section, source.provider)
         except exposes.ExposesError as exc:
             raise PersonError(str(exc)) from None
         personal = [
             e for e in source.section if (e.get("storage") or {}).get("personal_data") is True
         ]
+        if source.withheld and not personal:
+            # Its declaration is all that says it holds none, and no release vouches for it.
+            says_none = bool(source.section) and all(
+                (e.get("storage") or {}).get("personal_data") is False for e in source.section
+            )
+            core.append(_silent(
+                source.provider, _WITHHELD_SAYS_NONE if says_none else _WITHHELD_UNDECLARED,
+                source.withheld, source.remedy,
+            ))
+            continue
         if not personal or source.provider in {
             f"core:{profile}" for profile in CORE_ACTIONS
         }:
@@ -529,7 +593,8 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
         manifest, problem = deployment.load_addon_manifest(path)
         if manifest is None:
             raise PersonError(f"add-on {source.provider}: {problem}")
-        modules.append(_module(source.provider, path, manifest, personal))
+        modules.append(replace(_module(source.provider, path, manifest, personal),
+                               withheld=source.withheld, remedy=source.remedy))
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     modules += [_profile_module(config_dir, repo_root, p, "lifecycle" in profiles)
                 for p in CORE_ACTIONS if p in profiles]
@@ -570,6 +635,21 @@ def _core_paths(core: list[tuple]) -> list[str]:
     return [p for p in pc.SERVICES if any(row[4] == p for row in core)]
 
 
+def _withheld_addons(modules: list[Module], core: list[tuple], action: str
+                     ) -> tuple[list[str], bool]:
+    """(notes on the withheld add-ons, whether they leave the request complete). An erasure
+    is not while one is withheld, answered or not; anything else is once each of them can be
+    asked for `action`."""
+    withheld = [m for m in modules if m.withheld]
+    silent = [row for row in core if isinstance(row, _Silent)]
+    notes = [_withheld_note(m.name, m.withheld, m.remedy, action in m.actions, action)
+             for m in withheld]
+    notes += [_withheld_note(row[0], row.why, row.remedy, False, action) for row in silent]
+    if action == ERASE:
+        return notes, not withheld and not silent
+    return notes, not silent and all(action in m.actions for m in withheld)
+
+
 def _rows(modules: list[Module], core: list[tuple], action: str) -> list[Row]:
     rows = []
     for module in modules:
@@ -578,7 +658,8 @@ def _rows(modules: list[Module], core: list[tuple], action: str) -> list[Row]:
                 rows.append(Row(module.name, entry, True))
             else:
                 rows.append(Row(module.name, entry, False,
-                                f"the module declares no {action} action"))
+                                _WITHHELD_NO_ACTION if module.withheld
+                                else f"the module declares no {action} action"))
     for name, entry, export_reason, erase_reason, _ in core:
         reason = erase_reason if action == ERASE else export_reason
         rows.append(Row(name, entry, reason is None, reason or ""))
@@ -1133,7 +1214,9 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
             queue.append([pc.IDENTITY, CORE_STEP + "delete"])
         if paths:
             queue.append([RECONCILE, CORE_STEP + "check"])
-    notes = []
+    # A withheld add-on: the rest of the run goes on, the account of an erasure is held as
+    # after a failed step.
+    notes, complete = _withheld_addons(modules, core, EXPORT if operation == "export" else ERASE)
     if operation == "erase":
         notes += [_not_journaled(profile) for profile in unjournaled]
     if operation == "erase" and pc.KNOWLEDGE in paths:
@@ -1157,7 +1240,7 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         "correlation_id": request,
         "queue": queue,
         "pending": None,
-        "ok": not owed,
+        "ok": complete and not owed,
         "modules": {},
         "proof": [],
         "transfers": [],

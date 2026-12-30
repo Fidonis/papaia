@@ -80,7 +80,8 @@ _py_cli_at() {
     local root="$1"; shift
     ctl_runtime_at "$root" || return 2
     PYTHONPATH="$REPO_ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \
-        "$CTL_RUNTIME_AT_PYTHON" -P -m lib.cli --repo-root "$root" --config-dir "$CONFIG_DIR" "$@"
+        "$CTL_RUNTIME_AT_PYTHON" -P -m lib.cli --repo-root "$root" --config-dir "$CONFIG_DIR" \
+        ${CTL_ANCHOR_FLAGS[@]+"${CTL_ANCHOR_FLAGS[@]}"} "$@"
 }
 
 # Print the pending migrations of a core tree as indented lines. Returns 1 when
@@ -187,12 +188,24 @@ _upgrade_accept_check() {
 # Record what stage 0 handed to the pending files of --accept-unlisted-images, with the
 # target's checks (image-accept of the worktree, under the installed release key), one
 # audit row per add-on. A failure stops the upgrade under the write lock, before the
-# stack is stopped or the checkout moves. $1 worktree, $2 target, $3 installed version,
-# rest the add-on names.
+# stack is stopped or the checkout moves. The files of a module of the suite no bill of
+# materials lists are confirmed with them (addon-files-confirm, lib/provenance.py), as
+# long as they are those the preflight showed ($_UPGRADE_TMPDIR/files-shown). $1
+# worktree, $2 target, $3 installed version, $4 stage plan, rest the add-on names.
 _upgrade_accept_record() {
-    local worktree="$1" target="$2" current="$3" name pending
-    shift 3
+    local worktree="$1" target="$2" current="$3" steps_file="$4" name pending
+    shift 4
     for name in "$@"; do
+        if ! _py_cli_at "$worktree" addon-files-confirm --name="$name" \
+                --steps-file="$steps_file" --files-shown="$_UPGRADE_TMPDIR/files-shown" \
+                --correlation-id="$IMAGES_CORRELATION_ID"; then
+            py_cli upgrade-stage record --stage=core --result=failed >/dev/null 2>&1 || true
+            error "The files of $name could not be confirmed for $target. The stack still runs"
+            error "and the checkout is unchanged; end the write lock with"
+            error "'papaia-ctl upgrade --release-lock -y' before you try again."
+            _upgrade_log "$current" "$target" failed "stage=confirm-files addon=$name"
+            exit 3
+        fi
         pending="$_UPGRADE_TMPDIR/accept-$name"
         [ -s "$pending" ] || continue
         local -a accept=(--addon="$name" --pending-file="$pending" --command=upgrade
@@ -500,6 +513,9 @@ cmd_upgrade() {
         exit 2
     fi
     IMAGES_CORRELATION_ID="$(py_cli new-correlation-id)"
+    # The audit rows of the add-on check carry the run's id as well (the last one counts).
+    [ -n "${TEST_TRUST_ANCHOR:-}" ] &&
+        CTL_ANCHOR_FLAGS+=(--addon-test-anchor-correlation="$IMAGES_CORRELATION_ID")
     PAPAIA_CORRELATION_ID="$IMAGES_CORRELATION_ID"
     export PAPAIA_CORRELATION_ID
     # Rollback keys of earlier runs whose window is over go now.
@@ -613,10 +629,14 @@ cmd_upgrade() {
     # Stage 0, last: what stage 1 (R0: recipients, confirmed target, room) and the render
     # of stage 2 (the target's configuration from the overlays as they are) would refuse,
     # every finding at once, before anything is backed up, stopped or moved.
-    local -a preflight_flags=()
+    local -a preflight_flags=(--steps-file="$steps_file")
     [ -n "$kept_point" ] && preflight_flags+=(--kept-restore-point)
     [ "$migrations_due" -eq 1 ] && preflight_flags+=(--migrations-due)
     [ "$external_proxy_checked" -eq 1 ] && preflight_flags+=(--external-proxy-checked)
+    for accept_name in ${accept_addons[@]+"${accept_addons[@]}"}; do
+        preflight_flags+=(--accept-files="$accept_name")
+    done
+    [ "${#accept_addons[@]}" -gt 0 ] && preflight_flags+=(--files-out="$_UPGRADE_TMPDIR/files-shown")
     info "Checking the restore point and the target's configuration..."
     if ! _py_cli_at "$worktree" upgrade-preflight \
             ${preflight_flags[@]+"${preflight_flags[@]}"}; then
@@ -798,7 +818,8 @@ cmd_upgrade() {
     # with --accept-unlisted-images are recorded now, checked once more against the
     # target's bill of materials, so the second phase's start runs them and a rollback to
     # R0 leaves none of them behind.
-    _upgrade_accept_record "$worktree" "$target" "$current" ${accept_addons[@]+"${accept_addons[@]}"}
+    _upgrade_accept_record "$worktree" "$target" "$current" "$steps_file" \
+        ${accept_addons[@]+"${accept_addons[@]}"}
 
     # --- stop + move the checkout -----------------------------------------
     # --clean-up, i.e. `docker compose down`: the containers are REMOVED, not
@@ -1167,7 +1188,8 @@ _upgrade_module_stages() {
         case "$action" in
             upgrade)
                 info "Stage $stage: upgrading $addon from $path..."
-                local -a flags=("$addon" --path="$path" --no-backup -y --config-dir="$CONFIG_DIR")
+                local -a flags=("$addon" --path="$path" --no-backup -y --config-dir="$CONFIG_DIR"
+                    --withheld-ok)
                 [ "$force" = "1" ] && flags+=(--force)
                 [ "$insecure_images" = "1" ] && flags+=(--insecure-images)
                 local accepted

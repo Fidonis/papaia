@@ -17,6 +17,7 @@ import pytest
 
 import kit_snapshot
 from lib import client_addresses as ca
+from lib import name_layers
 from lib import realm_sync as rs
 
 BASE = json.loads(rs.REGISTER_PATH.read_text(encoding="utf-8"))
@@ -195,6 +196,43 @@ def test_a_service_account_of_a_module_the_register_does_not_allow_is_refused():
         "declared only by paperless$",
     ):
         _plan(module)
+
+
+def test_a_service_account_holds_the_roles_its_module_may_declare():
+    plan = _plan(_paperless(service_accounts=[_account(roles=["paperless-user"])]))
+    assert plan.clients["svc-paperless-ingest"].owner == "paperless"
+
+
+def test_a_service_account_may_hold_the_shared_roles():
+    assert name_layers.SHARED_SERVICE_ACCOUNT_ROLES == frozenset({"prefs-read"})
+    plan = _plan(_paperless(service_accounts=[_account(roles=["prefs-read"])]))
+    assert "svc-paperless-ingest" in plan.clients
+
+
+@pytest.mark.parametrize("role", ["flow-member", "work-user", "studio-member"])
+def test_a_service_account_never_holds_a_role_of_another_module(role):
+    module = _paperless(service_accounts=[_account(roles=[role])])
+    with pytest.raises(
+        rs.RealmSyncError,
+        match=rf"service account svc-paperless-ingest: role {role} belongs to papaia-\w+; "
+        "a service account holds only roles of module paperless or prefs-read$",
+    ):
+        _plan(module)
+
+
+def test_a_service_account_never_holds_a_component_role_of_another_module():
+    register = _register(
+        _role("paperless-user", "paperless-mcp-rbac", ["paperless-connect"]),
+        {
+            "name": "svc-paperless-ingest",
+            "kind": "service-account",
+            "owner": "paperless-mcp-rbac",
+            "modules": ["paperless"],
+        },
+    )
+    module = _paperless(roles=(), service_accounts=[_account(roles=["paperless-user"])])
+    with pytest.raises(rs.RealmSyncError, match="may be declared only by paperless-connect; "):
+        _plan(module, register=register)
 
 
 def test_a_legacy_service_account_keeps_the_owner_rule():

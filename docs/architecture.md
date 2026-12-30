@@ -1814,8 +1814,88 @@ the public Core repo (community-usable). It reads the **deployment manifest**
 (`$PAPAIA_CONFIG_DIR/deployment.yaml`) and invokes the appropriate
 `docker compose` command for each add-on in the correct order.
 
-**New add-on = clone repo + `papaia-ctl addon install <name> --path=../papaia-addons/<name>`.**
-No Core changes required.
+**New add-on = clone the repo at a release tag + `papaia-ctl addon install <name> --path=../papaia-addons/<name>`.**
+No Core changes required. For the add-ons of the platform the tag is the one the bill of
+materials of your core names (`compat/suite-<version>.yaml`, `repos`, `papaia-addons`):
+`git clone --branch v<version> https://github.com/Fidonis/papaia-addons.git`. The branch
+`main` may already hold the next release. In the manager, set the ref of the platform catalog
+to that tag for the same reason.
+
+**Names of the suite.** Some add-on names carry what the suite gives a module: the audiences
+reserved for it, its names in the register and, for a module of the compatibility matrix,
+`trust: platform`. These are `qdrant`, `qdrant-connect`, `qdrant-ingest`, `paperless`,
+`paperless-connect`, `espocrm` and the modules with a repository of their own, `papaia-flow`,
+`papaia-assist`, `papaia-studio`, `papaia-data` and `papaia-knowledge-map`; and every other
+name the platform's naming register gives as owner or declarer, the image repositories among
+them (`paperless-mcp-rbac`). An add-on carries such a name on one of two grounds (`tools/lib/provenance.py`):
+
+- **The files of a release.** A signed bill of materials of the core's suite, or of the suite
+  before it, names the repository and commit, `compat/addon-files.yaml` lists the files of
+  the add-on at that commit with their checksums, and the add-on directory holds exactly
+  these. The directory may be a Git checkout, a snapshot of the manager or a plain copy.
+- **Files the operator confirmed**, for a module with a repository of its own that no
+  verified bill of materials lists: with suite 1.16.0 `papaia-data`, and an add-on named
+  `papaia-knowledge-map` (the suite ships the knowledge map as a profile of the core; its
+  bill of materials lists that image under `papaia`, and no repository of that name).
+  `--accept-unlisted-images` of `addon install`, of `addon upgrade` and, naming the module,
+  of `upgrade` shows what the name brings with the checksum of the files, and confirms exactly
+  the files it showed: when they changed in between, it refuses and confirms nothing. The
+  confirmation is kept in `security/addon-files-confirmed.json` with an audit row
+  (`addon_files_confirmed`), holds for the last five confirmed versions, so that `addon
+  rollback` works, and ends with the next changed file or with `addon uninstall`
+  (`addon_files_forgotten`). It never gives `trust: platform`. A bill of materials that does
+  not verify lists nothing and confirms nothing.
+
+Not counted are `.env` files (but `.env.example`), the executable bit, `.DS_Store`,
+`Thumbs.db` and `desktop.ini`, and the add-on's data: the directories the Compose file mounts
+writable as it is shipped, and one the add-on's `.env` names instead only below `data/`, written
+`./data/<name>` and reached without a symbolic link. A directory at or below `integration/` always
+counts, and so does one that is mounted read-only. Studio's data files lie outside the add-on's
+folder for that reason, by default in `addon-data/papaia-studio/file-sources` of
+`PAPAIA_WORKSPACE_DIR`; an `.env` that still names `./file-sources` in
+`PAPAIA_STUDIO_FILE_SOURCES_HOST_DIR` puts them inside, where they count.
+
+On neither ground the add-on is **withheld**. `addon install`, `addon upgrade` and `addon
+rollback` refuse such files. An add-on that is already installed keeps its containers and its
+data, but the catalog render, "Mein Bereich" and the realm sync leave it out: it has no entry, no
+audience and no trust, and the clients and service accounts the realm sync made for it are
+switched off, with keys and assignments kept, until it is on one of the two grounds again. Two
+things stay on by intent. The clients the add-on brings as `integration/keycloak/client-*.json`
+and the sync does not manage (`paperless`, `espocrm`, `qdrant-ingest-ui`) sign persons in to the
+add-on's own pages, which keep running; they open no other module. And its certificate for the
+audit trail is still issued, so that its audit rows keep arriving and the certificate can be
+revoked. `doctor` (`addon_files`) names the add-on with the files and what to do.
+
+The records of processing and the requests of persons keep a withheld add-on. It is asked like
+any other, but what it answers rests on files nobody has checked: an erasure therefore ends
+`partial` and the person's account stays, until the add-on is on one of the two grounds and a new
+request is filed. An information request is complete when the add-on answered, with a note; for an
+add-on that declares no answer (`qdrant`, `qdrant-connect`, `qdrant-ingest`) it ends `partial`.
+
+An add-on that carries its name but declares an audience of another module, or a service account
+with a role its module may not declare, is left out of the realm sync the same way; the rest of
+the realm is synchronized. The render of the catalog, and so `start`, still refuses the foreign
+audience. An add-on left out for a role keeps its entry in the catalog and in "Mein Bereich", but
+no other module may call it and its own accounts are off, so its calls fail. `doctor`
+(`addon_files`) names the add-on. `addon install`, `addon upgrade` and the preflight of `upgrade`
+refuse such a declaration; an upgrade from 1.15.0 has no such preflight, so run `papaia-ctl doctor
+addon_files` after it.
+
+`upgrade` stops before a target core would withhold
+an installed add-on (from the upgrade after 1.16.0 on: the check is part of the installed
+release). The names of the core, the manager and the core's profiles are never an add-on's.
+
+A test installation may list add-ons in `PAPAIA_UNVERIFIED_SUITE_ADDONS` in the root `.env`
+(comma separated): they carry their name without the check. Every install, upgrade and
+rollback of them writes the audit event `unverified_suite_addon_installed`, every render of
+the catalog that offers them `unverified_suite_addon_offered`, and under the security profile
+`kritis` the add-ons the key names are withheld. On a pre-release core, a command given
+`--test-trust-anchor` reads the core's own bill of materials with that key
+([ADR 0030](adr/0030-accept-a-test-trust-anchor-for-pre-release-cores.md)); a later command
+without it withholds the add-ons only that bill lists. Under `kritis` that key vouches for no
+add-on: a candidate withholds the modules only its bill lists, and you can confirm their files,
+without `trust: platform`. Your own add-on under a name of its
+own needs none of this.
 
 ### Available verbs
 

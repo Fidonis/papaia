@@ -98,18 +98,30 @@ def data_folders(addon_path: Path, config_dir: Path, module: str) -> frozenset[s
     it: they change at run time and are not part of what the add-on ships. Read with the
     shipped defaults and with the installed `.env`, so a value set at install time does not
     change what was confirmed."""
+    shipped, installed = writable_folders(addon_path, config_dir, module)
+    return frozenset(shipped) | frozenset(installed)
+
+
+def writable_folders(
+    addon_path: Path, config_dir: Path, module: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The directories below the add-on its Compose file mounts writable, as (read with the
+    shipped defaults, read with the installed `.env`): path relative to the add-on, every
+    link resolved -> the path as the mount names it."""
     root = Path(addon_path).resolve()
-    found = set()
+    found: list[dict[str, str]] = []
     for env in _environments(root, config_dir, module):
+        folders: dict[str, str] = {}
         try:
             binds = backup.addon_bind_sources(root, env, config_dir)
         except (OSError, yaml.YAMLError, AttributeError, TypeError, ValueError):
-            return frozenset()  # nothing is left out of a file that cannot be read
+            return {}, {}  # nothing is left out of a file that cannot be read
         for bind in binds:
             with contextlib.suppress(OSError):
                 if root in bind.path.parents and not bind.path.is_file():
-                    found.add(bind.path.relative_to(root).as_posix())
-    return frozenset(found)
+                    folders[bind.path.relative_to(root).as_posix()] = bind.source
+        found.append(folders)
+    return found[0], found[1]
 
 
 def _under(path: str, folders: frozenset[str]) -> bool:

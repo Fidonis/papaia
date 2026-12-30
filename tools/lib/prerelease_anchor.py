@@ -52,7 +52,9 @@ COMMANDS = ("start", "upgrade", "pairing-confirm", "pairing-list", "suite-verify
 # audited as `restore`) and the module stages of `upgrade` (audited as `addon-upgrade`) among
 # them, and the module offer of `setup` (its question round and the offer after the pairing
 # step) and of `addon install`, `addon upgrade` and `addon rollback` (lib/module_offer.py).
-AUDIT_COMMANDS = (*COMMANDS, "module-offer")
+# `addon-provenance` is the check of where the add-ons with a name of the suite come from, in
+# every step of such a command that offers or synchronises them (lib/provenance.py).
+AUDIT_COMMANDS = (*COMMANDS, "module-offer", "addon-provenance")
 
 # A SemVer 2.0.0 version with a pre-release part and no build metadata: numeric
 # identifiers without leading zeros, one optional trailing newline, nothing else.

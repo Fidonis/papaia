@@ -217,6 +217,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # mail_answer_file: no question round record
         SKIP,  # alerting: no ALERT_MAIL_TO
         PASS,  # addon_compat
+        PASS,  # addon_files: no add-on with a name of the suite on other files
         PASS,  # addon_data: the fixture add-on mounts no folder
         PASS,  # container_health
         SKIP,  # model_gateway: the fixture has no litellm profile
@@ -283,6 +284,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "mail_answer_file",
         "alerting",
         "addon_compat",
+        "addon_files",
         "addon_data",
         "container_health",
         "model_gateway",

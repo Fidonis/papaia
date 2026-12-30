@@ -67,7 +67,9 @@ version of it; the last row that names them is suite 1.11.0.
 The bills of materials of suites 1.12.0 to 1.15.0 list none of their images: `upgrade` stops
 at its first check, before any change, while one of them is active, and installing one under
 one of them takes `papaia-ctl addon install <name> --accept-unlisted-images`, which
-accepts exactly those digests for that add-on. From 1.13.0 on,
+accepts exactly those digests for that add-on. From 1.16.0 on the same option confirms the
+module's files, which a module no bill of materials lists needs to carry its name
+([architecture](architecture.md), "Names of the suite"). From 1.13.0 on,
 `papaia-ctl upgrade --accept-unlisted-images=<name>` accepts the images of such a module for
 one upgrade, recorded and audited, instead of holding the host back: exactly the digests the
 module runs, only when the target's bill of materials lists none of their repositories, and
@@ -391,6 +393,15 @@ release (and a hotfix) is not cut until all of the following hold:
    `papaia` in Markdown files and `compat/suite-*` only. The download check of
    the README compares the files against that commit and tells the operator not
    to install on any other difference.
+10. `compat/addon-files.yaml` lists the files of every add-on the bill of
+    materials delivers, at the commit it names: the add-on repository and each
+    module repository with a `deploy/papaia-addon/`. `tools/addon_files.py`
+    writes an entry from `git archive` of the release tag
+    ([commands](#pre-flight-before-the-bill-of-materials-is-signed)). It is no
+    `compat/suite-*` file, so it is committed before the bill of materials is
+    made. Without the entry the core refuses the add-ons of that release. The
+    pre-flight before the signature checks it. `tools/tests/test_addon_files.py`
+    compares the two files again.
 
 Without 1 to 3 every operator would need `--insecure-images`.
 
@@ -546,6 +557,44 @@ A pre-release `VERSION` (`1.10.0-rc.1`) is a candidate of its release: the start
 check reads the bill of materials of suite `1.10.0` (`compat/suite-1.10.0.yaml`,
 bound to suite `1.10.0`) and says "(candidate)"; add-on ranges and the
 compatibility matrix judge it as `1.10.0`.
+
+### Pre-flight before the bill of materials is signed
+
+Once papaia-addons and every module repository with a `deploy/papaia-addon/` are tagged
+(suite 1.16.0: papaia-studio, papaia-flow and papaia-assist), write their files into
+`compat/addon-files.yaml` and commit it, from a checkout of the core:
+
+```sh
+git -C ../papaia-addons -c core.autocrlf=false archive v<version> \
+    | python3 tools/addon_files.py --repository=papaia-addons --version=<version>
+# The same for each module repository, with its add-on folder only:
+git -C ../papaia-studio -c core.autocrlf=false archive v<version> deploy/papaia-addon \
+    | python3 tools/addon_files.py --repository=papaia-studio --version=<version>
+```
+
+Then make the bill of materials, and check it before it is signed:
+
+```sh
+python3 tools/addon_files.py --check=compat/suite-<version>.yaml
+```
+
+The check reads the bill without a signature and compares three things: the bill, the row of its
+suite in `compat/suite.yaml`, and the list. Exit code 0: the bill names a repository for every
+add-on of the row, each version lies in its range, and the list holds the entry of that commit and
+version with the add-ons of the row. Exit code 1: it names each fault, for example
+
+- `compat/suite.yaml` has no row for the suite: write the row first;
+- the row names a module with a repository of its own that the bill does not hold;
+- `compat/suite-kit.yaml`, once it is of the same suite, names such a module and the row does not;
+- a commit has no entry in the list, the entry is that of another version, or it lacks an add-on
+  (for papaia-addons every one it ships, also `qdrant-ingest` and `paperless-connect`);
+- the commit of papaia-addons is the one the suite before delivered, although the row moves its
+  add-ons.
+
+Do not sign then: correct it and commit it, and make the bill again (its `papaia` commit has to
+hold the list). With exit code 0 it prints each repository with version and commit: compare them
+with the tags. Exit code 2: the bill, the matrix or the list cannot be read. A script that signs
+runs the check before it touches the key and ends on every code but 0.
 
 ## Own images of the core
 

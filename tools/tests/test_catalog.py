@@ -258,6 +258,8 @@ def test_addon_install_with_a_colliding_id_changes_nothing(tmp_path, capsys):
     shutil.copytree(FIXTURES / "addon-probe", second)
     manifest = yaml.safe_load((second / "papaia-app.yaml").read_text())
     manifest["name"] = "probe2"
+    for entry in manifest["exposes"]:  # its account holds a role of `probe`, refused earlier
+        entry.pop("service_accounts", None)
     (second / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
 
     def run() -> None:
