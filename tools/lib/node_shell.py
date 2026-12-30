@@ -101,6 +101,21 @@ BACKUP_IMAGE = (
 RESTORE_LIMIT = 1024 * 1024 * MiB
 # `backup-stream` of a volume that does not exist: nothing to archive, not a failure.
 EXIT_MISSING = 4
+# `startgate-state put` while a container uses the volume: nothing was written.
+EXIT_BUSY = 5
+# The state of the core start gate in the volume of papaia-lifecycle, and how the archive of
+# lib/startgate_seed.py replaces it (as _STARTGATE_REWIND_WRITE in lib/sh/backup.sh).
+STARTGATE_VOLUME = "papaia-lifecycle-key"
+STARTGATE_LIMIT = 64 * MiB
+# A request of `startgate`: an action, account ids and one line of reason.
+STARTGATE_REQUEST_LIMIT = 8192
+STARTGATE_READ = (
+    "if [ -f /volume/startgate-state.json ]; then cat /volume/startgate-state.json; fi"
+)
+STARTGATE_WRITE = (
+    "rm -f /volume/startgate-seed && tar xf - -C /volume &&\n"
+    "mv -f /volume/startgate-state.json.rewind /volume/startgate-state.json"
+)
 
 # Hook name -> the catalogue service that has to run on the node for it.
 HOOKS = {
@@ -457,7 +472,8 @@ def verb_links(ctx: Context, args: list[str]) -> int:
 
 def materialize(ctx: Context) -> None:
     """Hand the bundle to Compose: the `.env` files into the checkout, the state
-    directories created, and the gateway told which user it runs as.
+    directories created, and the services that read files of their own told which user they
+    run as.
 
     A `.env` the bundle does not carry is removed from the checkout: it belongs to a
     service that no longer runs on this node, and its secrets have no business here."""
@@ -473,11 +489,25 @@ def materialize(ctx: Context) -> None:
         common.ensure_dir(ctx.config_dir / rel)
     if link.GATEWAY_PROFILE in ctx.profiles:
         # The gateway reads the node's key file, which belongs to the user running this.
-        override = {"services": {link.GATEWAY_SERVICE: {"user": f"{os.getuid()}:{os.getgid()}"}}}
+        user = f"{os.getuid()}:{os.getgid()}"
+        override = {"services": {link.GATEWAY_SERVICE: {"user": user}}}
+        if ctx.remote and topology.AGENTGATEWAY_SERVICE in ctx.services:
+            # Likewise the files the bundle brought for these two: `UID` of the root .env
+            # and the override of `render` name the controller's account.
+            override["services"].update(
+                {name: {"user": user} for name in _reads_bundle_files(ctx)})
         common.atomic_write(
             ctx.bundle / "overrides" / RUNTIME_OVERRIDE,
             common.with_generated_marker(json.dumps(override, indent=2) + "\n"),
         )
+
+
+def _reads_bundle_files(ctx: Context) -> list[str]:
+    """The services of agentgateway on this node that run as the owner of its files."""
+    names = ["agentgateway-db-maintenance"]
+    if topology.MEMORY_PROCESSOR_PROFILE in ctx.profiles:
+        names.append(topology.MEMORY_PROCESSOR_PROFILE)
+    return names
 
 
 def _network_exists(name: str) -> bool:
@@ -632,7 +662,14 @@ def compose_targets(ctx: Context, names: list[str]) -> list[str]:
         if name == link.GATEWAY_SERVICE and link.GATEWAY_PROFILE in ctx.profiles:
             candidates = [link.GATEWAY_SERVICE]
         elif name in ctx.services:
-            candidates = [s.name for s in topology.services_of(ctx.checkout, [name])]
+            # Naming a service switches its profile on, which would start the memory
+            # processor of an installation without the memory.
+            candidates = [
+                s.name
+                for s in topology.services_of(ctx.checkout, [name])
+                if s.profiles != (topology.MEMORY_PROCESSOR_PROFILE,)
+                or topology.MEMORY_PROCESSOR_PROFILE in ctx.profiles
+            ]
         else:
             raise Refused(f"'{name}' does not run on node '{ctx.node}'")
         services += [c for c in candidates if c not in services]
@@ -673,7 +710,27 @@ def verb_compose_up(ctx: Context, args: list[str]) -> int:
     addon = _addon_target(names)
     if addon:
         return _addon_compose(ctx, addon, "up", "-d")
-    return _compose(ctx, "up", "-d", *compose_targets(ctx, names))
+    targets = compose_targets(ctx, names)
+    if ctx.remote and "lifecycle" in (names or ctx.services):
+        _ensure_journal_folder(ctx)
+    return _compose(ctx, "up", "-d", *targets)
+
+
+def _ensure_journal_folder(ctx: Context) -> None:
+    """papaia-lifecycle mounts the erasure journal folder of its node and Compose does not
+    create it. On the controller `render` does; on another node it is made here, once, under
+    the rule of `render`: a folder that went missing afterwards stops the start."""
+    from . import render_core
+
+    target = common.parse_env_file(ctx.bundle / ".env").get("PAPAIA_BACKUP_DIR", "")
+    if not target:
+        return  # Compose names the missing mount
+    try:
+        if not (ctx.config_dir / render_core.JOURNAL_TARGET_FILE).is_file():
+            Path(target).mkdir(mode=0o700, parents=True, exist_ok=True)
+        render_core._ensure_journal_folder(ctx.config_dir, Path(target))
+    except (render_core.RenderError, OSError) as exc:
+        raise Failed(str(exc)) from exc
 
 
 def verb_compose_down(ctx: Context, args: list[str]) -> int:
@@ -706,6 +763,18 @@ def verb_compose_prune(ctx: Context, args: list[str]) -> int:
     volumes stay. Every profile the files declare is set for the listing and the removal,
     so Compose finds a service whatever its profile, as `start` does on one host."""
     _no_args(args)
+    return _prune(ctx, None)
+
+
+def verb_gateway_prune(ctx: Context, args: list[str]) -> int:
+    """Remove the model gateway that is switched off, or placed elsewhere. It answers under
+    the name the other one takes (`litellm`), so `start` runs this before the core services
+    and stops when it fails."""
+    _no_args(args)
+    return _prune(ctx, (topology.LITELLM_SERVICE, topology.AGENTGATEWAY_SERVICE))
+
+
+def _prune(ctx: Context, only: tuple[str, ...] | None) -> int:
     materialize(ctx)
     declared = ",".join(_listing(compose_argv(ctx, "config", "--profiles")))
     if not declared:
@@ -713,7 +782,8 @@ def verb_compose_prune(ctx: Context, args: list[str]) -> int:
     active = set(_listing(compose_argv(ctx, "config", "--services")))
     env = {**os.environ, "COMPOSE_PROFILES": declared}
     running = _listing(compose_argv(ctx, "ps", "--all", "--format", "{{.Service}}"), env)
-    gone = [s for i, s in enumerate(running) if s not in active and s not in running[:i]]
+    gone = [s for i, s in enumerate(running) if s not in active and s not in running[:i]
+            and (only is None or s in only)]
     if not gone:
         return 0
     print(
@@ -816,16 +886,26 @@ def verb_bundle_put(ctx: Context, args: list[str]) -> int:
     return 0
 
 
+# Written on the node by the services that run there: a bundle only brings the empty files.
+_NODE_WRITTEN = "audit/outbox/"
+
+
 def _swap_bundle(ctx: Context, incoming: Path, files: list[str], previous: set[str]) -> None:
     """Move the unpacked bundle into the config dir. Every file it replaces or retires is
     set aside first, so a failure halfway puts the previous bundle back."""
     saved = ctx.staging / "bundle-previous"
     shutil.rmtree(saved, ignore_errors=True)
-    stale = [rel for rel in sorted(previous - set(files)) if not rel.startswith("..")]
+    stale = [
+        rel
+        for rel in sorted(previous - set(files))
+        if not rel.startswith(("..", _NODE_WRITTEN))
+    ]
     moved: list[tuple[Path, Path | None]] = []  # (installed path, its saved original)
     try:
         for rel in files:
             dest = ctx.config_dir / rel
+            if rel.startswith(_NODE_WRITTEN) and dest.is_file():
+                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             original = None
             if dest.exists() or dest.is_symlink():
@@ -1033,6 +1113,24 @@ def _project(ctx: Context) -> str:
     return common.parse_env_file(ctx.bundle / ".env").get("COMPOSE_PROJECT_NAME") or "papaia"
 
 
+def _retained_names(ctx: Context) -> list[str]:
+    project = _project(ctx)
+    return [f"{project}_{key}" for key in ctx.manifest.get("retained_volumes") or []]
+
+
+def verb_retained_volumes(ctx: Context, args: list[str]) -> int:
+    """Which volumes of a switched-off model gateway this node holds. `known` are the ones
+    its node.json names: a bundle from before a switch names none, and the controller must
+    not take that for an empty answer."""
+    _no_args(args)
+    known = _retained_names(ctx)
+    # A listing that fails ends the verb: "no volume" would leave it out of the restore point.
+    listed = set(_listing(["docker", "volume", "ls", "-q"])) if known else set()
+    found = [name for name in known if name in listed]
+    print(json.dumps({"volumes": found, "known": known}), flush=True)
+    return 0
+
+
 def node_volumes(ctx: Context) -> dict[str, list[str]]:
     """Volume name -> the Compose services that mount it, for every volume of this node:
     the core volumes of the profiles that run here and the add-ons placed here."""
@@ -1042,6 +1140,8 @@ def node_volumes(ctx: Context) -> dict[str, list[str]]:
     for key, owner in backup.resolve_core_volume_owners(ctx.checkout).items():
         if profiles.intersection(owner.profiles):
             found[f"{project}_{key}"] = list(owner.services)
+    for name in _retained_names(ctx):
+        found[name] = []
     projects = node_addon_projects(ctx)
     for name, path in node_addons(ctx).items():
         for key in backup._top_level_volumes(path / "docker-compose.yml"):
@@ -1220,6 +1320,117 @@ def verb_restore_put(ctx: Context, args: list[str]) -> int:
     return proc.wait()
 
 
+def verb_startgate_state(ctx: Context, args: list[str]) -> int:
+    """The state of the core start gate, for a restore that replaced Keycloak's database
+    under it. `get`: the state file on stdout, nothing without one, exit 4 without the
+    volume. `put`: the archive on stdin replaces it, exit 5 while a container uses the
+    volume. `journal`: the erasure journal `identity` of this node on stdout, exit 4 without
+    one. Nothing else of the volume is read or written: it holds the service's signing key,
+    so it is no part of `backup-stream` and `restore-put`."""
+    if args not in (["get"], ["put"], ["journal"]):
+        raise Refused("startgate-state takes 'get', 'put' or 'journal'")
+    if "lifecycle" not in ctx.services:
+        raise Refused(f"papaia-lifecycle does not run on node '{ctx.node}'")
+    if args == ["journal"]:
+        return _identity_journal(ctx)
+    volume = f"{_project(ctx)}_{STARTGATE_VOLUME}"
+
+    def listed(done: subprocess.CompletedProcess) -> list[str]:
+        # A failed call is no answer: "nothing there" would open the gate on the old state.
+        if done.returncode != 0:
+            raise Failed(f"{' '.join(done.args[:3])} failed: {done.stderr.strip()}")
+        return done.stdout.replace(",", " ").split()
+
+    volumes = subprocess.run(
+        ["docker", "volume", "ls", "-q"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if volume not in listed(volumes):
+        return EXIT_MISSING
+    run = ["docker", "run", "--rm", "--log-driver=none"]
+    if args == ["get"]:
+        return ctx.run(
+            [*run, "-v", f"{volume}:/volume:ro", BACKUP_IMAGE, "sh", "-c", STARTGATE_READ]
+        )
+    # What the running containers mount, one line per container, names separated by commas.
+    mounts = subprocess.run(
+        ["docker", "ps", "--no-trunc", "--format", "{{.Mounts}}"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if volume in listed(mounts):
+        return EXIT_BUSY
+    archive = ctx.stdin.read(STARTGATE_LIMIT + 1)
+    if len(archive) > STARTGATE_LIMIT:
+        raise Refused("the state of the start gate is larger than its limit")
+    return ctx.run(
+        [*run, "-i", "-v", f"{volume}:/volume", BACKUP_IMAGE, "sh", "-c", STARTGATE_WRITE],
+        input=archive,
+    )
+
+
+def verb_startgate(ctx: Context, args: list[str]) -> int:
+    """The start gate requests that need the identity provider and the running service
+    (lib/startgate_unreplayed.py), sent by the controller: one JSON object on stdin, so
+    that nothing a person typed is a word of the command. Only on the node of
+    papaia-lifecycle; what may be done is decided there."""
+    _no_args(args)
+    if "lifecycle" not in ctx.services:
+        raise Refused(f"papaia-lifecycle does not run on node '{ctx.node}'")
+    raw = ctx.stdin.read(STARTGATE_REQUEST_LIMIT + 1)
+    if len(raw) > STARTGATE_REQUEST_LIMIT:
+        raise Refused("request too large")
+    try:
+        request = json.loads(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise Refused("not a start gate request") from None
+    if not isinstance(request, dict) or not isinstance(request.get("action"), str):
+        raise Refused("not a start gate request")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(ctx.checkout / "tools")
+    return ctx.run(
+        [
+            sys.executable,
+            "-m",
+            "lib.cli",
+            "--repo-root",
+            str(ctx.checkout),
+            "--config-dir",
+            str(ctx.config_dir),
+            "startgate-node",
+        ],
+        env=env,
+        input=raw,
+    )
+
+
+def _identity_journal(ctx: Context) -> int:
+    target = common.parse_env_file(ctx.bundle / ".env").get("PAPAIA_BACKUP_DIR", "")
+    folder = Path(target) / "erasure-journal"
+    if not target or not folder.is_dir():
+        raise Failed(f"the erasure journal folder {folder} is missing (is the backup target "
+                     "mounted?)")
+    path = folder / "identity.jsonl"
+    if not path.exists():
+        return EXIT_MISSING
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(STARTGATE_LIMIT + 1)
+    except OSError as exc:
+        raise Failed(f"{path} cannot be read: {exc}") from exc
+    if len(data) > STARTGATE_LIMIT:
+        raise Failed(f"{path} is larger than its limit")
+    sys.stdout.flush()
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    return 0
+
+
 def verb_upgrade_step(ctx: Context, args: list[str]) -> int:
     """`migrate ID FROM TO`: one release migration whose data lives on this node, run from
     the node's checkout (the target release) with the stack stopped."""
@@ -1268,6 +1479,7 @@ VERBS: dict[str, Verb] = {
     "compose-down": verb_compose_down,
     "compose-stop": verb_compose_stop,
     "compose-prune": verb_compose_prune,
+    "gateway-prune": verb_gateway_prune,
     "compose-restart": verb_compose_restart,
     "gateway-reload": verb_gateway_reload,
     "compose-ps": verb_compose_ps,
@@ -1280,8 +1492,11 @@ VERBS: dict[str, Verb] = {
     "audit-outbox-read": verb_audit_outbox_read,
     "audit-outbox-drop": verb_audit_outbox_drop,
     "model-admin": verb_model_admin,
+    "retained-volumes": verb_retained_volumes,
     "backup-stream": verb_backup_stream,
     "restore-put": verb_restore_put,
+    "startgate": verb_startgate,
+    "startgate-state": verb_startgate_state,
     "upgrade-step": verb_upgrade_step,
 }
 

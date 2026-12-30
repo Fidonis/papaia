@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import re
+import secrets as stdlib_secrets
 import stat
 import subprocess
 import sys
@@ -48,7 +49,7 @@ from urllib.parse import quote
 
 import yaml
 
-from . import common, images, model_routes, rag_images
+from . import common, images, memory_profile, model_routes, rag_images
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,18 @@ CORE_MODULES: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
     "papaia-rag-ingest": (
         "rag", "src/ai/rag", "ai/rag", "QI_EMBEDDING_API_KEY", ("qdrant-ingest",),
     ),
+    # papaia-memory reads its key from a file of its own at every call (KEY_FILES), so a new
+    # key restarts nothing.
+    "papaia-memory": ("memory", "src/infra/memory", "infra/memory", "model-key", ()),
+}
+# Core modules whose key is no line of a `.env`: module -> the file that holds it alone.
+KEY_FILES: dict[str, Path] = {memory_profile.MODULE: memory_profile.MODEL_KEY_FILE}
+# Core modules whose key the operator can give further chat models of the gateway, beyond the
+# needs of their declaration (Fidonis/papaia#926): module -> (variable of its .env with those
+# names, comma-separated; variable of its own list of offered models, which hides what it
+# does not name).
+EXTRA_MODEL_VARS: dict[str, tuple[str, str]] = {
+    "papaia-work": ("WORK_EXTRA_MODELS", "WORK_MODELS"),
 }
 # Core modules whose model needs follow the rendered gateway configuration: module ->
 # (the feature of the routes it needs, the class it declares for each). The RAG servers
@@ -91,7 +104,8 @@ ROUTE_NEEDS: dict[str, tuple[str, str]] = {
 # the gateway (lib/model_routes.py rerank_aliases), with the same class as their embeddings.
 RERANK_NEEDS = frozenset({"papaia-rag-search"})
 # The search server keeps a personal collection per person from qdrant-mcp-rbac 0.7.0 on,
-# embedded with one model (PERSONAL_EMBEDDING_MODEL) and with the class `personal` in
+# embedded with the model it records (`papaia-embed` or the model behind it,
+# personal_embedding_model) and with the class `personal` in
 # `x-papaia-data-class`. From that pinned release on its need of that model declares at
 # least `personal`, so `start` and `doctor model_gateway_classes` name a route below it,
 # which would refuse those requests with `class_exceeded`. Before it the need stays at
@@ -116,6 +130,17 @@ CLASS_HEADER_RELEASES: dict[str, tuple[str, tuple[int, int, int]]] = {
     "papaia-rag-search": (rag_images.SEARCH_SERVICE, rag_images.SEARCH_PERSONAL),
     "papaia-rag-ingest": (rag_images.INGEST_SERVICE, rag_images.INGEST_CLASS_HEADER),
 }
+# The speech routes of the profile voice (src/ai/voice/integration/ai/litellm/config.yaml):
+# while the profile is on, the key of the workplace holds them beside its chat aliases, and
+# these variables of its .env name them. That is how the workplace knows the routes are there:
+# the gateway hides them from every model listing (papaia_hooks), and a module key reaches no
+# other listing.
+VOICE_PROFILE = "voice"
+VOICE_MODULE = "papaia-work"
+VOICE_MODELS: dict[str, str] = {
+    "WORK_VOICE_STT_MODEL": "voice-stt",
+    "WORK_VOICE_TTS_MODEL": "voice-tts",
+}
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
 # The reranking model of the search server (`papaia-rerank`); empty: no reranking.
@@ -130,6 +155,14 @@ ALIASES: dict[str, str] = {
 }
 EMBED_ALIAS = "papaia-embed"
 RERANK_ALIAS = "papaia-rerank"
+# A need of a core module's exposes.yaml that it runs without: module -> (alias, the setting
+# of its .env that switches the use off). It counts only while the setting is not `off` and
+# the rendered gateway configuration has an embedding route of that name. The workplace
+# searches attached files by words where it may not embed them (Fidonis/papaia-work#74), so a
+# route below the class of files is named, not warned about.
+OPTIONAL_EMBEDDING_NEEDS: dict[str, tuple[str, str]] = {
+    "papaia-work": (EMBED_ALIAS, "WORK_FILE_SEARCH"),
+}
 
 # The shipped default models (E-32) and where LocalAI downloads them. Each has a model
 # description in src/ai/localai/models/ whose `parameters.model` is the file name.
@@ -159,15 +192,21 @@ NO_CONTENT_SETTINGS: tuple[tuple[str, str, bool], ...] = (
     ("litellm_settings", "turn_off_message_logging", True),
     ("litellm_settings", "redact_user_api_key_info", True),
 )
-# prometheus counts, the listing filter hides routes, the halt hook refuses requests while
-# the platform halt is active (docs/halt.md), the class guard refuses a module request
-# above the class of its route (ADR 0031); none of them passes on a request body.
-ALLOWED_CALLBACKS = frozenset({
+# The gateway's callbacks in the order they run: prometheus counts, the listing filter
+# hides routes, the memory hook hands the person's token to papaia-memory (ADR 0052), the
+# halt hook refuses requests while the platform halt is active (docs/halt.md), the class
+# guard refuses a module request above the class of its route (ADR 0031); none of them
+# passes on a request body. Every render registers these. src/ai/litellm/config.yaml does
+# not name the memory hook: stage 0 of `upgrade` checks that file with the allowlist of the
+# installed release, and 1.15.0 does not know the hook.
+GATEWAY_CALLBACKS = (
     "prometheus",
     "papaia_hooks.papaia_listing_filter",
+    "papaia_hooks.papaia_person_memory",
     "papaia_hooks.papaia_platform_halt",
     "papaia_hooks.papaia_class_guard",
-})
+)
+ALLOWED_CALLBACKS = frozenset(GATEWAY_CALLBACKS)
 # The routes a module key may call (LiteLLM's `allowed_routes` of the key, ADR 0031): the
 # model calls the class guard judges, with their unversioned twins, and the listing, which
 # sends nothing to a model. Every other route is refused for a module key. The text
@@ -183,6 +222,14 @@ MODULE_ROUTES = (
     "/rerank",
     "/v1/models",
     "/models",
+)
+# The speech routes of the gateway, on a module key only beside a speech model
+# (module_routes): transcription and speech, with their unversioned twins.
+AUDIO_ROUTES = (
+    "/v1/audio/transcriptions",
+    "/audio/transcriptions",
+    "/v1/audio/speech",
+    "/audio/speech",
 )
 # The gateway's own audit outbox, its counter and the quarantine of the rows papaia-audit
 # refused (papaia_hooks, docs/model-gateway.md), mounted read-write into the gateway
@@ -213,7 +260,6 @@ _NEED_FIELDS = frozenset({"alias", "features", "min_context", "max_class"})
 _FEATURES = frozenset({"chat", "tools", "json_schema", "json_object", "stream", "embeddings"})
 _MIN_CONTEXT = 1024
 
-_ALIAS_RE = model_routes.ALIAS_RE
 _MODULE_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 _TOKEN_RE = re.compile(r"[0-9a-f]{64}")
 _PENDING_FIELDS = frozenset({"key_id", "module"})
@@ -227,6 +273,16 @@ JOURNAL_LOCAL_DIR = Path("state") / "erasure-journal"
 # How many keys one `/key/delete` takes and one page of `/key/list` holds.
 _REPLAY_BATCH = 100
 PENDING_FILE = Path("state") / "model-gateway" / "pending-revocations.json"
+# The ids of the revoked keys of the operator's key file. Unlike the pending revocations it is
+# never emptied, and `restore` leaves state/ as it is.
+REVOKED_FILE = Path("state") / "model-gateway" / "revoked-keys.json"
+# The shortest key LiteLLM makes: `sk-` and 16 random bytes. A shorter value in a module's
+# key setting is no key where papaia-ctl makes the module keys.
+_MADE_KEY = re.compile(r"sk-[A-Za-z0-9_-]{22,}")
+# What `setup` leaves in the key setting of a core module: the marker of `.env.example`, or
+# the value common.generate_secret puts in its place. The key sync of `start` takes it out
+# (drop_foreign_key) and makes the key, after the render that finds it here.
+_SETUP_VALUE = re.compile(r"GENERATE_\w+|[0-9a-f]{48}")
 _LIFECYCLE = Path("src") / "infra" / "lifecycle" / "lifecycle.py"
 EXEC_TIMEOUT_SECONDS = 60
 DOCKER_TIMEOUT_SECONDS = 30
@@ -237,6 +293,8 @@ _ADMIN_PATHS = (
     ("POST", "/key/delete"),
     ("GET", "/key/list?"),
     ("GET", "/health/readiness"),
+    # The models of LiteLLM's database, for `papaia-ctl model-gateway migrate-report`.
+    ("GET", "/model/info"),
     # Usage per end user, for `papaia-ctl person export|erase` (lib/person_core.py).
     ("GET", "/customer/info?"),
     ("POST", "/customer/delete"),
@@ -269,6 +327,10 @@ class ModelGatewayError(Exception):
 
 class Unavailable(ModelGatewayError):
     """LiteLLM does not run here or does not answer."""
+
+
+class ReservedNameError(ModelGatewayError):
+    """A model need names one of model_routes.RESERVED_ALIASES."""
 
 
 # ── render ─────────────────────────────────────────────────────────────────
@@ -395,12 +457,18 @@ def _alias_entries(model_list: list, env: dict[str, str]) -> tuple[list[dict], l
     return added, warnings
 
 
+def register_callbacks(settings: dict) -> None:
+    """Register the gateway's callbacks in `litellm_settings`, in their order."""
+    settings["callbacks"] = list(GATEWAY_CALLBACKS)
+
+
 def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
     """The merged LiteLLM configuration with the no-content settings checked and the
-    aliases added; returns it and the warnings for the operator."""
+    callbacks and the aliases added; returns it and the warnings for the operator."""
     if not isinstance(config, dict):
         raise ModelGatewayError("model gateway: the configuration must be a mapping")
     _check_no_contents(config)
+    register_callbacks(config["litellm_settings"])
     model_list = config.get("model_list")
     if model_list is None:
         model_list = []
@@ -459,8 +527,10 @@ def _check_need(need: object) -> str:
         raise ModelGatewayError(f"models.needs: {need!r} is not a mapping")
     _unknown(need, _NEED_FIELDS, "models.needs")
     alias = need.get("alias")
-    if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
-        raise ModelGatewayError(f"models.needs: {alias!r} is not a model name of the gateway")
+    if not model_routes.is_model_name(alias):
+        reserved = isinstance(alias, str) and alias in model_routes.RESERVED_ALIASES
+        error = ReservedNameError if reserved else ModelGatewayError
+        raise error(f"models.needs: {alias!r} is not a model name of the gateway")
     if "features" in need:
         features = need["features"]
         if not isinstance(features, list) or not all(
@@ -696,6 +766,12 @@ def admin_for(config_dir: Path):
         return Offline(str(exc))
 
 
+def issuer_for(config_dir: Path):
+    """Who makes the module keys, as `admin` of the key functions: None when papaia-ctl
+    does (model_routes.issues_own_keys), else the management connection of LiteLLM."""
+    return None if model_routes.issues_own_keys(config_dir) else admin_for(config_dir)
+
+
 def wait_ready(admin, timeout: int = 120) -> None:
     """Wait until LiteLLM answers its readiness check (database connected)."""
     deadline = time.monotonic() + timeout
@@ -784,6 +860,13 @@ def _audit(config_dir: Path, event: str, detail: dict, correlation: str) -> None
     images.append_audit(config_dir, images._row(command, event, detail, correlation))
 
 
+def audit_key(config_dir: Path, event: str, alias: str, key: str, models: list[str],
+              correlation: str) -> None:
+    """The audit row of a key that is no module's (the operator's keys of agentgateway)."""
+    _audit(config_dir, event,
+           {"key_alias": alias, "key_id": key_id(key), "models": sorted(models)}, correlation)
+
+
 def new_correlation(value: str | None = None) -> str:
     """The correlation id of one command run (the given one, checked, or a new one), so
     every audit row of that run carries the same id."""
@@ -807,12 +890,27 @@ def _key_var(module: str) -> str:
 
 
 def _current_key(config_dir: Path, module: str) -> str | None:
+    if module in KEY_FILES:
+        try:
+            text = (Path(config_dir) / KEY_FILES[module]).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return None
+        return text or None
     value = common.parse_env_file(_env_path(config_dir, module)).get(_key_var(module), "")
     value = value.strip()
     return None if value in _PLACEHOLDERS else value
 
 
 def _write_key(config_dir: Path, module: str, key: str | None) -> None:
+    memory_profile.note_module_key(Path(config_dir), module, key_id(key) if key else None)
+    if module in KEY_FILES:
+        target = Path(config_dir) / KEY_FILES[module]
+        if key is None:
+            target.unlink(missing_ok=True)
+        else:
+            # Readable for the service's own user; the folder above is the owner's alone.
+            common.atomic_write(target, key, mode=0o644)
+        return
     path = _env_path(config_dir, module)
     var = _key_var(module)
     values = common.parse_env_file(path)
@@ -829,6 +927,90 @@ def _write_key(config_dir: Path, module: str, key: str | None) -> None:
         common.write_env_file(path, values)
         text = path.read_text(encoding="utf-8")
     common.write_env_text(path, text)
+
+
+def _names_setting(config_dir: Path, module: str, var: str) -> list[str]:
+    """The model names of a comma-separated setting of a core module's .env, each once, in
+    the order written."""
+    value = common.parse_env_file(_env_path(config_dir, module)).get(var, "")
+    return list(dict.fromkeys(n for n in (part.strip() for part in value.split(",")) if n))
+
+
+def extra_models(config_dir: Path, module: str) -> list[str]:
+    """The further models the operator gives a core module (EXTRA_MODEL_VARS); empty without
+    the setting and for every other module."""
+    if module not in EXTRA_MODEL_VARS:
+        return []
+    return _names_setting(config_dir, module, EXTRA_MODEL_VARS[module][0])
+
+
+def key_extra_models(config_dir: Path, module: str) -> list[str]:
+    """The named further models of a core module that go on its key: those the rendered
+    gateway configuration offers (model_routes.chat_aliases). `start` refuses every other
+    name before it renders (extra_model_problems); this judges what the key is made from, so
+    that a value changed since then never reaches it, where `all-proxy-models` would open
+    every model of the gateway."""
+    named = extra_models(config_dir, module)
+    if not named:
+        return []
+    try:
+        offered = set(model_routes.chat_aliases(model_routes.load_rendered(config_dir)))
+    except model_routes.ModelRoutesError as exc:
+        logger.warning("%s: no further model goes on its key: %s", module, exc)
+        return []
+    left_out = [name for name in named if name not in offered]
+    if left_out:
+        logger.warning(
+            "%s: not on its key, no chat model of the rendered gateway configuration: %s",
+            module, ", ".join(model_routes.shown(name) for name in left_out),
+        )
+    return [name for name in named if name in offered]
+
+
+def extra_model_problems(config_dir: Path, config: object) -> list[str]:
+    """One message for each further model of an active core module that is no chat model of
+    the rendered configuration `config` the module could offer."""
+    named = [(module, name) for module in active_core_modules(config_dir)
+             for name in extra_models(config_dir, module)]
+    if not named:
+        return []
+    usable = set(model_routes.chat_aliases(config))
+    models = config.get("model_list") if isinstance(config, dict) else None
+    known = {e.get("model_name") for e in models or [] if isinstance(e, dict)}
+    problems: list[str] = []
+    for module, name in named:
+        if name in usable:
+            continue
+        if not model_routes.CATALOG_ALIAS_RE.fullmatch(name):
+            why = ("is not a name the workplace can offer: it starts with 'papaia-', "
+                   "followed by 1 to 40 lowercase letters, digits or hyphens")
+        elif name not in known:
+            why = ("is not a model of the gateway: define it in "
+                   f"$PAPAIA_CONFIG_DIR/overlay/{model_routes.LITELLM_CONFIG} (a model "
+                   "added in LiteLLM's Admin UI does not count)")
+        else:
+            why = "is not a chat model the gateway lists"
+        problems.append(
+            f"{EXTRA_MODEL_VARS[module][0]} in $PAPAIA_CONFIG_DIR/{CORE_MODULES[module][2]}"
+            f"/.env: {model_routes.shown(name)} {why} (docs/model-gateway.md)"
+        )
+    return problems
+
+
+def hidden_extra_models(config_dir: Path, module: str) -> str | None:
+    """A warning when the module's own list of offered models leaves out a further model,
+    which persons then cannot choose; None otherwise."""
+    extra = extra_models(config_dir, module)
+    if not extra:
+        return None
+    var, offered_var = EXTRA_MODEL_VARS[module]
+    offered = _names_setting(config_dir, module, offered_var)
+    hidden = [name for name in extra if name not in offered]
+    if not offered or not hidden:
+        return None
+    return (f"{offered_var} in $PAPAIA_CONFIG_DIR/{CORE_MODULES[module][2]}/.env does not name "
+            f"{', '.join(hidden)} of {var}, so it is not offered; add it there or leave "
+            f"{offered_var} empty")
 
 
 def _listed(admin, module: str) -> list[dict]:
@@ -873,7 +1055,16 @@ def _check_need_classes(need_classes: dict[str, str] | None, aliases: list[str]
     return dict(sorted(classes.items()))
 
 
-def _key_matches(row: dict, wanted: list[str], classes: dict[str, str]) -> bool:
+def module_routes(module: str, aliases: list[str]) -> tuple[str, ...]:
+    """The `allowed_routes` of the key of `module` with these models: MODULE_ROUTES, and for
+    the workplace with a speech route also AUDIO_ROUTES."""
+    if module == VOICE_MODULE and set(aliases) & set(VOICE_MODELS.values()):
+        return MODULE_ROUTES + AUDIO_ROUTES
+    return MODULE_ROUTES
+
+
+def _key_matches(row: dict, wanted: list[str], classes: dict[str, str],
+                 routes: tuple[str, ...]) -> bool:
     """A key stays while its aliases and its stored need classes are the declaration and
     it reaches the judged routes only; a key without stored classes or without the route
     list was made before the class guard and is replaced."""
@@ -882,7 +1073,7 @@ def _key_matches(row: dict, wanted: list[str], classes: dict[str, str]) -> bool:
         sorted(row.get("models") or []) == wanted
         and isinstance(metadata, dict)
         and metadata.get(NEED_CLASSES_KEY) == classes
-        and row.get("allowed_routes") == list(MODULE_ROUTES)
+        and row.get("allowed_routes") == list(routes)
     )
 
 
@@ -909,6 +1100,11 @@ def _revoked_ids(config_dir: Path, repo_root: Path) -> list[str]:
     entries = [e for place in places for e in place.entries.values()]
     ids = {str(e["object_ref"]).removeprefix("key:") for e in entries if e["kind"] == "key_revoke"}
     return sorted(i for i in ids if _TOKEN_RE.fullmatch(i))
+
+
+def revoked_key_ids(config_dir: Path, repo_root: Path) -> list[str]:
+    """`_revoked_ids` for the manual check of `startgate open --unreplayed`."""
+    return _revoked_ids(config_dir, repo_root)
 
 
 def _known_ids(admin) -> set[str]:
@@ -960,26 +1156,34 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     (LiteLLM does not answer). With `unavailable` the `.env` keeps its key, unless LiteLLM
     stopped after old keys were deleted: then the key leaves the `.env`, so no add-on
     starts with a deleted key (a key cannot be made before the old one goes, since LiteLLM
-    keeps key aliases unique)."""
+    keeps key aliases unique).
+
+    With `admin` None papaia-ctl makes the key (issuer_for): the `.env` is the record of
+    it, the models and classes of a key are read from the declaration at every render, so a
+    key stays when the needs change."""
     module = _check_module(module)
     correlation = new_correlation(correlation)
     for alias in aliases:
-        if not isinstance(alias, str) or not _ALIAS_RE.fullmatch(alias):
+        if not model_routes.is_model_name(alias):
             raise ModelGatewayError(f"{alias!r} is not a model name of the gateway")
     wanted = sorted(set(aliases))
     classes = _check_need_classes(need_classes, wanted)
+    routes = module_routes(module, wanted)
     current = _current_key(config_dir, module)
     if not wanted:
         if current is None:
             return "none"
         return revoke_module_key(config_dir, repo_root, module, admin,
                                  reason="model_need_removed", correlation=correlation)
+    if admin is None:
+        return _ensure_own_key(config_dir, repo_root, module, wanted, current, correlation)
     stale: list[str] = []
     try:
         rows = _listed(admin, module)
         current_id = key_id(current) if current else None
         matching = [r for r in rows if r["token"] == current_id]
-        if matching and len(rows) == 1 and _key_matches(matching[0], wanted, classes):
+        if matching and len(rows) == 1 and _key_matches(matching[0], wanted, classes, routes):
+            memory_profile.note_module_key(Path(config_dir), module, current_id)
             return "unchanged"
         stale = [r["token"] for r in rows]
         _revoke_tokens(config_dir, repo_root, admin, module, stale, "key_replaced", correlation)
@@ -987,7 +1191,7 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
             "key_alias": key_alias(module),
             "models": wanted,
             "metadata": {"tags": [f"module:{module}"], NEED_CLASSES_KEY: classes},
-            "allowed_routes": list(MODULE_ROUTES),
+            "allowed_routes": list(routes),
         })
     except Unavailable:
         if stale and current is not None:
@@ -1003,6 +1207,90 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
     return "replaced" if stale else "created"
 
 
+def gone_ids(config_dir: Path, repo_root: Path) -> set[str]:
+    """The ids of the keys that are revoked: those the journal records, those LiteLLM has
+    still to delete and those of the operator's key file."""
+    pending = {p["key_id"] for p in pending_revocations(config_dir)}
+    return pending | set(_revoked_ids(config_dir, repo_root)) | _revoked_file_ids(config_dir)
+
+
+def _revoked_file_ids(config_dir: Path) -> set[str]:
+    path = Path(config_dir) / REVOKED_FILE
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        raise ModelGatewayError(f"{path} cannot be read: {exc}") from None
+    items = doc.get("key_ids") if isinstance(doc, dict) else None
+    if not isinstance(items, list) or not all(
+            isinstance(i, str) and _TOKEN_RE.fullmatch(i) for i in items):
+        raise ModelGatewayError(f"{path} is malformed")
+    return set(items)
+
+
+def revoke_file_key(config_dir: Path, repo_root: Path, label: str, path: Path, *,
+                    reason: str, correlation: str) -> None:
+    """Revoke the key that stands in the file `path` and remove the file. Its id is recorded
+    first (journal and REVOKED_FILE), so the same value is never accepted again."""
+    token = key_id(path.read_text(encoding="utf-8", errors="replace").strip())
+    place = None
+    known = _revoked_file_ids(config_dir)
+    if token not in known:
+        place = _journal_revocation(config_dir, repo_root, label, token, reason)
+        record = Path(config_dir) / REVOKED_FILE
+        # The next run without sudo reads it too.
+        common.ensure_owned_dir(record.parent)
+        common.restrict(record.parent, 0o700)
+        common.write_env_text(record, json.dumps({"key_ids": sorted(known | {token})}) + "\n")
+    path.unlink()
+    _audit(config_dir, "model_key_revoked",
+           {"key_alias": label, "key_id": token, "reason": reason, "journal": place},
+           correlation)
+
+
+def _virtual_key(config_dir: Path, value: str) -> bool:
+    """Whether a value has the form of a key of a module: not the master key."""
+    return value.startswith("sk-") and value != master_key(config_dir)
+
+
+def _ensure_own_key(config_dir: Path, repo_root: Path, module: str, wanted: list[str],
+                    current: str | None, correlation: str) -> str:
+    """ensure_module_key without LiteLLM. A key LiteLLM made stays: agentgateway knows a
+    key by its SHA-256 alone."""
+    if (current is not None and _virtual_key(config_dir, current)
+            and _MADE_KEY.fullmatch(current)
+            and key_id(current) not in gone_ids(config_dir, repo_root)):
+        memory_profile.note_module_key(Path(config_dir), module, key_id(current))
+        return "unchanged"
+    key = "sk-" + stdlib_secrets.token_urlsafe(32)
+    _write_key(config_dir, module, key)
+    _audit(config_dir, "model_key_created",
+           {"module": module, "key_alias": key_alias(module), "key_id": key_id(key),
+            "models": wanted}, correlation)
+    return "replaced" if current else "created"
+
+
+def _revoke_own_key(config_dir: Path, repo_root: Path, module: str, current: str | None,
+                    reason: str, correlation: str) -> str:
+    """revoke_module_key without LiteLLM. The id is kept for LiteLLM as well: its database
+    still holds a key it made, and takes it again should the profile return."""
+    if current is None:
+        return "none"
+    if _virtual_key(config_dir, current) and key_id(current) not in gone_ids(
+            config_dir, repo_root):
+        token = key_id(current)
+        place = _journal_revocation(config_dir, repo_root, module, token, reason)
+        _save_pending(
+            config_dir, pending_revocations(config_dir) + [{"key_id": token, "module": module}]
+        )
+        _audit(config_dir, "model_key_revoked",
+               {"module": module, "key_alias": key_alias(module), "key_id": token,
+                "reason": reason, "journal": place}, correlation)
+    _write_key(config_dir, module, None)
+    return "revoked"
+
+
 def _pending_item(item: object) -> bool:
     return (
         isinstance(item, dict)
@@ -1016,7 +1304,8 @@ def _pending_item(item: object) -> bool:
 
 
 def pending_revocations(config_dir: Path) -> list[dict[str, str]]:
-    """The revocations kept while LiteLLM was down: `{key_id, module}` each."""
+    """The revocations LiteLLM has still to carry out, kept while it was down or switched
+    off: `{key_id, module}` each."""
     path = Path(config_dir) / PENDING_FILE
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1045,10 +1334,13 @@ def revoke_module_key(config_dir: Path, repo_root: Path, module: str, admin, *, 
                       correlation: str | None = None) -> str:
     """Revoke the key of `module` (journal entry first, then the deletion) and take it out
     of the `.env`. Returns `none` (it has none), `revoked`, or `pending` when LiteLLM does
-    not answer: the entry is journaled and the deletion is done by the next `sync`."""
+    not answer: the entry is journaled and the deletion is done by the next `sync`. With
+    `admin` None (issuer_for) the key goes at once."""
     module = _check_module(module)
     correlation = new_correlation(correlation)
     current = _current_key(config_dir, module)
+    if admin is None:
+        return _revoke_own_key(config_dir, repo_root, module, current, reason, correlation)
     tokens = [key_id(current)] if current else []
     try:
         rows = _listed(admin, module)
@@ -1078,13 +1370,16 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
     """Delete the revocations kept while LiteLLM was down and every key the erasure journal
     records as revoked (`replay_revocations`), then give every active module the key its
     needs call for. Returns the modules whose key changed (their containers
-    must be recreated to see it) and the modules whose key could not be checked (a
+    must be recreated to see it; never a core module whose profile is off) and the modules
+    whose key could not be checked (a
     malformed manifest or a refused key operation; logged, the others go on). Raises
     Unavailable when LiteLLM stops answering. One correlation id covers every row."""
     from . import deployment
 
     correlation = new_correlation(correlation)
-    pending = pending_revocations(config_dir)
+    # Without LiteLLM (`admin` None) nothing is deleted: the lists stay for its return,
+    # and a revoked key is left out of agentgateway's keys (module_grants).
+    pending = pending_revocations(config_dir) if admin is not None else []
     if pending:
         _delete(admin, [p["key_id"] for p in pending])
         for item in pending:
@@ -1092,7 +1387,8 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
                    {"module": item["module"], "key_alias": key_alias(item["module"]),
                     "key_id": item["key_id"], "reason": "pending_revocation"}, correlation)
         _save_pending(config_dir, [])
-    replay_revocations(config_dir, repo_root, admin, correlation)
+    if admin is not None:
+        replay_revocations(config_dir, repo_root, admin, correlation)
     changed: list[str] = []
     failed: list[str] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
@@ -1104,7 +1400,16 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             logger.warning("add-on %s: %s", name, reason)
             continue
         try:
-            aliases = module_aliases(manifest)
+            try:
+                aliases = module_aliases(manifest)
+            except ReservedNameError as exc:
+                # `addon start` refuses this add-on, so it holds no model key. `start` names
+                # it among the add-ons that did not start, not as a key left unchecked. It
+                # stays out of `changed`: starting it again would fail.
+                logger.error("add-on %s: model key: %s", name, exc)
+                revoke_module_key(config_dir, repo_root, name, admin,
+                                  reason="model_need_refused", correlation=correlation)
+                continue
             if not aliases and _current_key(config_dir, name) is None:
                 continue
             outcome = ensure_module_key(config_dir, repo_root, name, aliases, admin,
@@ -1129,8 +1434,10 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             # Its services still hold the value until they are started again.
             dropped = drop_foreign_key(config_dir, module) and profile in profiles
             if profile in profiles:
-                manifest = core_manifest_for(config_dir, Path(repo_root), module)
-                aliases, classes = module_aliases(manifest), module_need_classes(manifest)
+                aliases, classes = core_key_needs(config_dir, Path(repo_root), module)
+                hidden = hidden_extra_models(config_dir, module)
+                if hidden:
+                    logger.warning("%s", hidden)
             else:
                 aliases, classes = [], {}
             if profile in profiles and module in ROUTE_NEEDS and not aliases:
@@ -1154,9 +1461,106 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
             continue
         if outcome == "unavailable":
             raise Unavailable("LiteLLM stopped answering")
-        if dropped or outcome in ("created", "replaced", "revoked"):
+        # The key and the route names change together, so the workplace never offers
+        # speech with a key that does not hold the routes.
+        renamed = (
+            module == VOICE_MODULE and profile in profiles and _name_voice_models(config_dir)
+        )
+        # A module whose profile is off has no containers to start again: naming it would
+        # bring them back.
+        if profile in profiles and (
+            dropped or renamed or outcome in ("created", "replaced", "revoked")
+        ):
             changed.append(module)
     return changed, failed
+
+
+def core_key_needs(config_dir: Path, repo_root: Path, module: str
+                   ) -> tuple[list[str], dict[str, str]]:
+    """The models on the key of an active core module and its declared classes: the needs
+    of its declaration and the operator's further models."""
+    manifest = core_manifest_for(config_dir, repo_root, module)
+    # The further models carry no declared class: a request that names none is judged as
+    # the highest one, and the route decides.
+    aliases = sorted({*module_aliases(manifest), *key_extra_models(config_dir, module)})
+    return aliases, module_need_classes(manifest)
+
+
+def module_grants(config_dir: Path, repo_root: Path
+                  ) -> list[tuple[str, str, list[str], dict[str, str]]]:
+    """(module, key, models, declared classes) of every active add-on and core module that
+    holds a key of its own, with the models `sync` puts on that key. A key that is to be
+    revoked (kept while LiteLLM was down, or journaled as revoked) is left out, as are the
+    master key and a value too short to be a key the gateway made. The last is named, unless
+    `setup` left it in a core module: the key sync of the same start replaces it. A module
+    whose declaration cannot be read is left out with a warning."""
+    from . import deployment
+
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    gone = gone_ids(config_dir, repo_root)
+    master = master_key(config_dir)
+    needs: list[tuple[str, list[str], dict[str, str]]] = []
+    for addon in deployment.active_addons(deployment.load(config_dir) or {}):
+        name = str(addon.get("name"))
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(addon, repo_root)
+        )
+        if manifest is None:
+            continue  # `sync` names it
+        try:
+            needs.append((name, module_aliases(manifest), module_need_classes(manifest)))
+        except ModelGatewayError as exc:
+            logger.warning("add-on %s: no key for agentgateway: %s", name, exc)
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    for module, (profile, *_rest) in CORE_MODULES.items():
+        if profile not in profiles:
+            continue
+        try:
+            needs.append((module, *core_key_needs(config_dir, repo_root, module)))
+        except ModelGatewayError as exc:
+            logger.warning("core module %s: no key for agentgateway: %s", module, exc)
+    found = []
+    for module, aliases, classes in needs:
+        key = _current_key(config_dir, module)
+        if key is None or key == master:
+            continue
+        if not _MADE_KEY.fullmatch(key):
+            if module in CORE_MODULES and _SETUP_VALUE.fullmatch(key):
+                continue
+            logger.warning(
+                "%s: its key setting holds a value that is too short to be a key, so "
+                "agentgateway does not accept it; empty the setting and run "
+                "'papaia-ctl start'", module)
+        elif key_id(key) not in gone:
+            found.append((module, key, aliases, classes))
+    return found
+
+
+def voice_models(config_dir: Path) -> dict[str, str]:
+    """Variable of the workplace's .env -> the speech route it names (VOICE_MODELS): the
+    route while the profile voice is on and the rendered gateway configuration lists it,
+    else empty."""
+    root = common.parse_env_file(Path(config_dir) / ".env")
+    listed: set[str] = set()
+    path = Path(config_dir) / model_routes.LITELLM_CONFIG
+    if VOICE_PROFILE in common.cluster_profiles(root) and path.is_file():
+        try:
+            listed = set(model_routes.routes_of(model_routes.load_rendered(Path(config_dir))))
+        except model_routes.ModelRoutesError as exc:
+            raise ModelGatewayError(str(exc)) from None
+    return {var: alias if alias in listed else "" for var, alias in VOICE_MODELS.items()}
+
+
+def _name_voice_models(config_dir: Path) -> bool:
+    """Write the speech routes into the .env of the workplace; whether a value changed. Every
+    other line of the file stays as it is."""
+    path = _env_path(config_dir, VOICE_MODULE)
+    wanted = voice_models(config_dir)
+    values = common.parse_env_file(path)
+    if all(values.get(var, "") == value for var, value in wanted.items()):
+        return False
+    common.write_env_file(path, wanted)
+    return True
 
 
 def core_manifest(repo_root: Path, directory: str) -> dict:
@@ -1172,6 +1576,35 @@ def core_manifest(repo_root: Path, directory: str) -> dict:
     return {"exposes": doc["exposes"]}
 
 
+def _without_unrouted(config_dir: Path | None, module: str, manifest: dict) -> dict:
+    """`manifest` without the module's optional need (OPTIONAL_EMBEDDING_NEEDS) where no
+    configuration is given, the module's setting is `off` or the rendered configuration has
+    no embedding route of that name."""
+    if module not in OPTIONAL_EMBEDDING_NEEDS:
+        return manifest
+    optional, switch = OPTIONAL_EMBEDDING_NEEDS[module]
+    if (
+        config_dir is not None
+        and common.parse_env_file(_env_path(Path(config_dir), module)).get(switch) != "off"
+        and (Path(config_dir) / model_routes.LITELLM_CONFIG).is_file()
+    ):
+        try:
+            config = model_routes.load_rendered(Path(config_dir))
+            if optional in model_routes.embedding_aliases(config):
+                return manifest
+        except model_routes.ModelRoutesError as exc:
+            raise ModelGatewayError(str(exc)) from None
+    exposes = manifest["exposes"]
+    for entry in exposes if isinstance(exposes, list) else []:
+        models = entry.get("models") if isinstance(entry, dict) else None
+        if isinstance(models, dict) and isinstance(models.get("needs"), list):
+            models["needs"] = [
+                need for need in models["needs"]
+                if not (isinstance(need, dict) and need.get("alias") == optional)
+            ]
+    return manifest
+
+
 def names_request_class(repo_root: Path, module: str) -> bool:
     """Whether the pinned release of a module of ROUTE_NEEDS names the class of each request
     (CLASS_HEADER_RELEASES)."""
@@ -1181,14 +1614,25 @@ def names_request_class(repo_root: Path, module: str) -> bool:
 
 def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
                       judged: bool = False) -> dict:
-    """The model needs of a core module in the form of a manifest: its exposes.yaml, or for a
-    module of ROUTE_NEEDS one need per route of the rendered gateway configuration that
+    """The model needs of a core module in the form of a manifest: its exposes.yaml (without
+    an optional need that has no route, OPTIONAL_EMBEDDING_NEEDS), for the workplace with the
+    speech routes of the profile voice while they are there (voice_models, declared as the
+    top of the scale: dictated text and answers take the class of what they are part of), or
+    for a module of ROUTE_NEEDS one need per route of the rendered gateway configuration that
     offers the feature, with the declared class. Without a rendered configuration such a
     module needs nothing yet. A module that names the class of each request declares the
     top of the scale (CLASS_HEADER_RELEASES); `judged` gives the class it is judged by in
     the warnings instead."""
     if module not in ROUTE_NEEDS:
-        return core_manifest(Path(repo_root), CORE_MODULES[module][1])
+        manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+        if module == VOICE_MODULE:
+            speech = [
+                {"alias": alias, "max_class": model_routes.scale()[-1]}
+                for alias in voice_models(config_dir).values() if alias
+            ]
+            if speech:
+                manifest["exposes"] = [*manifest["exposes"], {"models": {"needs": speech}}]
+        return _without_unrouted(config_dir, module, manifest)
     feature, declared = ROUTE_NEEDS[module]
     path = Path(config_dir) / model_routes.LITELLM_CONFIG
     if not path.is_file():
@@ -1212,8 +1656,10 @@ def core_manifest_for(config_dir: Path, repo_root: Path, module: str, *,
                   if alias not in aliases]
     personal = PERSONAL_NEEDS.get(module)
     if personal is not None and rag_images.at_least(Path(repo_root), personal[2], personal[3]):
+        # New personal collections record the model behind the alias, earlier ones the alias.
+        names = {personal[0], personal_embedding_model(Path(config_dir))}
         for need in needs:
-            if need["alias"] == personal[0]:
+            if need["alias"] in names:
                 need["max_class"] = model_routes.highest((need["max_class"], personal[1]))
     if not judged and names_request_class(Path(repo_root), module):
         top = model_routes.scale()[-1]
@@ -1231,6 +1677,45 @@ def search_reranker(config_dir: Path) -> str:
     except model_routes.ModelRoutesError:
         return ""
     return RERANK_ALIAS if RERANK_ALIAS in aliases else ""
+
+
+def _deployments(config: object, name: str) -> list[str]:
+    """What LiteLLM calls for a model name: the parameters of its entries, comparable."""
+    models = config.get("model_list") if isinstance(config, dict) else None
+    return sorted(
+        json.dumps(entry.get("litellm_params"), sort_keys=True, default=str)
+        for entry in (models if isinstance(models, list) else [])
+        if isinstance(entry, dict) and entry.get("model_name") == name
+    )
+
+
+def personal_embedding_model(config_dir: Path) -> str:
+    """The model name new personal collections of the search server record: the model behind
+    `papaia-embed`, so that another default model later does not mix vectors of two models in
+    one collection (Fidonis/papaia#984); the override of lib/rag_network.py sets it as
+    `PERSONAL_EMBEDDING_MODEL`. A model is the one behind the alias when it is an embedding
+    route with the same deployments; of several, the one `PAPAIA_DEFAULT_EMBED_MODEL` names.
+
+    The alias itself stays where no single model is known to be behind it, and where the
+    route of the model takes a lower class than that of the alias, up to `personal`: an
+    operator who raised the alias alone would else have personal documents refused."""
+    alias = rag_images.PERSONAL_EMBEDDING_MODEL
+    try:
+        config = model_routes.load_rendered(Path(config_dir))
+        names = model_routes.embedding_aliases(config)
+        classes = model_routes.routes_of(config)
+    except model_routes.ModelRoutesError:
+        return alias
+    if alias not in names:
+        return alias
+    behind = _deployments(config, alias)
+    same = [name for name in names if name != alias and _deployments(config, name) == behind]
+    default = common.parse_env_file(Path(config_dir) / ".env").get(DEFAULT_EMBED_VAR, "").strip()
+    model = default if default in same else same[0] if len(same) == 1 else alias
+    needed = model_routes.lowest((classes[alias], "personal"))
+    if model_routes.rank(classes[model]) < model_routes.rank(needed):
+        return alias
+    return model
 
 
 def master_key(config_dir: Path) -> str | None:
@@ -1275,43 +1760,57 @@ def core_module_needs(repo_root: Path, module: str, config_dir: Path | None = No
     when its exposes.yaml cannot be read or declares a malformed need."""
     if config_dir is None:
         manifest = core_manifest(Path(repo_root), CORE_MODULES[module][1])
+        manifest = _without_unrouted(None, module, manifest)
     else:
         manifest = core_manifest_for(config_dir, Path(repo_root), module)
     return module_aliases(manifest), module_need_classes(manifest)
 
 
 # The settings of a core module that make each of its model requests name a class in
-# `x-papaia-data-class` (papaia-work 0.2.0, Fidonis/papaia-work#5): module -> the variables
-# of its .env. Its compose file gives each the highest class of the scale as the default. A
-# request names the highest of the settings that apply to it, the classes of its tool
-# results and the class its conversation already holds, so the settings are the least a
-# request names.
-CORE_REQUEST_CLASSES: dict[str, tuple[str, ...]] = {
-    "papaia-work": ("WORK_INPUT_DATA_CLASS", "WORK_MAIL_DATA_CLASS"),
+# `x-papaia-data-class` (papaia-work, Fidonis/papaia-work#5 and #56): module -> variable of
+# its .env -> (the class the module takes while nothing sets it, None for the highest class
+# of the scale, "" for a setting that is judged only where it is set; the variable that
+# applies instead where this one is not set, or None). A
+# request names the highest of the settings that apply to it, the classes of its tool results
+# and the class its conversation already holds, so the highest setting is what the routes of
+# the module have to take.
+CORE_REQUEST_CLASSES: dict[str, dict[str, tuple[str | None, str | None]]] = {
+    "papaia-work": {
+        "WORK_TEXT_DATA_CLASS": ("internal", "WORK_INPUT_DATA_CLASS"),
+        "WORK_FILE_DATA_CLASS": (None, "WORK_INPUT_DATA_CLASS"),
+        # Passed on as well: a workplace before 0.6.0 names it in every request, a later one
+        # in conversations without a class of their own. Set, it reaches the module whatever
+        # the two above say.
+        "WORK_INPUT_DATA_CLASS": ("", None),
+        "WORK_MAIL_DATA_CLASS": (None, None),
+    },
 }
 
 
 def core_request_classes(config_dir: Path, module: str) -> dict[str, str]:
     """The settings of a core module that name the class of its requests
-    (CORE_REQUEST_CLASSES), variable -> class, as its compose file passes them: a missing or
-    empty value is the default, the highest class of the scale. Empty for a module without
-    such settings. Raises ModelGatewayError for a value off the scale, which stops the
-    module's start."""
-    names = CORE_REQUEST_CLASSES.get(module, ())
-    if not names:
+    (CORE_REQUEST_CLASSES), variable -> class, as its compose file passes them: an empty value
+    counts as not set, a setting not set takes its fallback's value and else the default.
+    Each class is listed under the variable that supplies it, so a message names what the
+    operator set. Empty for a module without such settings. Raises ModelGatewayError for a
+    value off the scale that reaches the module, which stops its start."""
+    settings = CORE_REQUEST_CLASSES.get(module)
+    if not settings:
         return {}
-    default = model_routes.scale()[-1]
     path = _env_path(config_dir, module)
     env = common.parse_env_file(path)
     found: dict[str, str] = {}
-    for var in names:
-        value = env.get(var) or default
+    for var, (default, fallback) in settings.items():
+        source = fallback if fallback and not env.get(var) and env.get(fallback) else var
+        value = env.get(source) or (model_routes.scale()[-1] if default is None else default)
+        if not value:
+            continue
         if value not in model_routes.scale():
             raise ModelGatewayError(
-                f"{var}={value!r} in {path} is not a data class of the scale "
+                f"{source}={value!r} in {path} is not a data class of the scale "
                 f"({', '.join(model_routes.scale())})"
             )
-        found[var] = value
+        found[source] = value
     return found
 
 
@@ -1332,7 +1831,22 @@ def core_module_judged(config_dir: Path, repo_root: Path, module: str
         return aliases, declared, settings
     named = model_routes.highest(settings.values())
     judged = {alias: model_routes.lowest((cls, named)) for alias, cls in declared.items()}
+    optional = OPTIONAL_EMBEDDING_NEEDS.get(module)
+    if optional and optional[0] in judged:
+        # It gets the content of files, sent with the class of files or with that of typed
+        # text where that is higher, and never anything of a mailbox.
+        sent = model_routes.highest(
+            settings.get(var) or settings["WORK_INPUT_DATA_CLASS"]
+            for var in ("WORK_TEXT_DATA_CLASS", "WORK_FILE_DATA_CLASS")
+        )
+        judged[optional[0]] = model_routes.lowest((declared[optional[0]], sent))
     return aliases, judged, settings
+
+
+def optional_alias(module: str) -> str | None:
+    """The alias of the module's optional need (OPTIONAL_EMBEDDING_NEEDS), if it has one."""
+    optional = OPTIONAL_EMBEDDING_NEEDS.get(module)
+    return optional[0] if optional else None
 
 
 def core_services(module: str) -> tuple[str, ...]:

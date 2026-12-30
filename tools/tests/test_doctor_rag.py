@@ -326,3 +326,100 @@ def test_the_encryption_check_is_skipped_off_linux_and_without_the_profile(tmp_p
     other.mkdir()
     off = _config(other, profiles="litellm")
     assert doctor.check_rag_encryption(_ctx(off, Host({}))).summary == "the rag profile is off"
+
+
+# ── the file papaia-manager writes for the knowledge map (platform/rag-collections.json) ──
+
+
+def _collections_file(config: Path, generated_at: str) -> None:
+    path = config / "platform" / "rag-collections.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "format": "papaia.rag-collections/1",
+        "generated_at": generated_at,
+        "collections": [{"collection": "contracts", "data_class": "confidential",
+                         "read_roles": ["legal"], "last_success_at": None}],
+    }), encoding="utf-8")
+
+
+def _map_check(config: Path) -> doctor.CheckResult:
+    return doctor.check_rag(_ctx(config, Docker({}, {})))
+
+
+def test_a_missing_collections_file_is_named_without_a_warning(tmp_path, containers):
+    result = _map_check(_config(tmp_path, profiles="rag,litellm,knowledge-map"))
+    assert result.status == doctor.PASS, result.summary
+    assert "no platform/rag-collections.json" in result.summary
+    assert result.details["rag_collections_file"] == {"state": "missing", "collections": 0}
+
+
+def test_a_current_collections_file_is_counted(tmp_path, containers):
+    config = _config(tmp_path, profiles="rag,litellm,knowledge-map")
+    _collections_file(config, datetime.now(timezone.utc).isoformat())
+    result = _map_check(config)
+    assert result.status == doctor.PASS, result.summary
+    assert "rag-collections" not in result.summary
+    assert result.details["rag_collections_file"] == {"state": "ok", "collections": 1}
+
+
+@pytest.mark.parametrize(
+    "generated_at", ["2020-01-01T00:00:00Z", "not a time"], ids=["stale", "malformed"]
+)
+def test_a_stale_or_malformed_collections_file_warns(tmp_path, containers, generated_at):
+    config = _config(tmp_path, profiles="rag,litellm,knowledge-map")
+    _collections_file(config, generated_at)
+    result = _map_check(config)
+    assert result.status == doctor.WARN
+    assert "platform/rag-collections.json" in result.summary
+    assert "administrators only" in result.summary
+
+
+def test_the_collections_file_is_of_no_interest_without_the_map(tmp_path, containers):
+    config = _config(tmp_path)
+    _collections_file(config, "not a time")
+    result = _map_check(config)
+    assert result.status == doctor.PASS, result.summary
+    assert "rag_collections_file" not in result.details
+
+
+WORK_NET = "papaia-papaia-rag-work"
+
+
+def _workplace(containers, attached: dict[str, list[str]]) -> Docker:
+    """The workplace and the two bridges as running containers with these networks."""
+    for service in ("papaia-work-bff", "qdrant-mcp-tls", "qdrant-ingest-tls"):
+        containers[service] = (f"papaia-{service}-1", "running")
+    return Docker(
+        {f"papaia-{s}-1": attached.get(s, [WORK_NET]) for s in containers},
+        {WORK_NET: True, "papaia-net": False, "papaia_papaia-rag-net": True},
+    )
+
+
+def test_the_opening_to_the_workplace_is_named(tmp_path, containers):
+    config = _config(tmp_path, profiles="rag,litellm,work")
+    docker = _workplace(containers, {"papaia-work-bff": ["papaia-net", WORK_NET]})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.PASS, result.summary
+    assert f"open to the workplace over {WORK_NET}" in result.summary
+    assert "qdrant-mcp-tls and qdrant-ingest-tls" in result.summary
+    assert result.details["rag_workplace_network"] == {
+        "network": WORK_NET, "from": "papaia-work-bff",
+        "to": ["qdrant-mcp-tls", "qdrant-ingest-tls"],
+    }
+
+
+@pytest.mark.parametrize("absent", ["papaia-work-bff", "qdrant-mcp-tls"])
+def test_a_workplace_or_bridge_outside_the_network_is_a_warning(tmp_path, containers, absent):
+    config = _config(tmp_path, profiles="rag,litellm,work")
+    docker = _workplace(containers, {absent: ["papaia_papaia-rag-net"]})
+    result = doctor.check_rag(_ctx(config, docker))
+    assert result.status == doctor.WARN
+    assert f"not on {WORK_NET}: {absent};" in result.summary
+
+
+def test_without_the_workplace_nothing_is_said_about_an_opening(tmp_path, containers):
+    config = _config(tmp_path, profiles="rag,litellm")
+    result = doctor.check_rag(_ctx(config, Docker({}, {})))
+    assert result.status == doctor.PASS, result.summary
+    assert "workplace" not in result.summary
+    assert "rag_workplace_network" not in result.details

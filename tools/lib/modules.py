@@ -1,5 +1,5 @@
-"""The optional modules (the chat, LocalAI, web search, RAG, the mail relay, voice, the
-knowledge map, Mein Bereich, the connection registry): what each owns.
+"""The modules (the chat, the model gateways, LocalAI, web search, RAG, the mail relay, voice,
+the knowledge map, Mein Bereich, the connection registry): what each owns.
 
 Switching a module off removes its containers and keeps everything else (`stop --clean-up`,
 then `setup --no-<module>`). Two things can follow, and they are separate on purpose:
@@ -59,9 +59,12 @@ from . import (
     common,
     direct_ports,
     envtree,
+    gateway_address,
     knowledge_map,
     localai_native,
     me_profile,
+    memory_profile,
+    model_usage,
     resolve,
     secrets,
 )
@@ -123,6 +126,23 @@ MODULES: dict[str, ModuleSpec] = {
         # Kept, they leave the chat's data readable after a settings reset, so the
         # settings do not need the data.
     ),
+    "agentgateway": ModuleSpec(
+        name="agentgateway",
+        profile=gateway_address.AGENTGATEWAY,
+        env_dirs=(),
+        # The model gateway of the stack: no setting switches it off. Beside LiteLLM it runs
+        # for as long as the installation may switch to it.
+        mandatory=True,
+    ),
+    "litellm": ModuleSpec(
+        name="litellm",
+        profile=gateway_address.LITELLM,
+        # Nothing to reset: ai/litellm/.env holds the keys of the model providers, which
+        # agentgateway reads as well, the master key the stack shares and the key that
+        # opens what the database holds. Its data, the keys, models, budgets and usage
+        # history of its database, can be deleted once it is switched off.
+        env_dirs=(),
+    ),
     "localai": ModuleSpec(
         name="localai",
         profile="localai",
@@ -142,7 +162,7 @@ MODULES: dict[str, ModuleSpec] = {
     ),
     "web-search": ModuleSpec(
         name="web-search",
-        profile="librechat-websearch",
+        profile=resolve.WEB_SEARCH_PROFILE,
         env_dirs=("services/searxng", "services/firecrawl", "ai/jinaai"),
     ),
     "rag": ModuleSpec(
@@ -195,6 +215,15 @@ MODULES: dict[str, ModuleSpec] = {
             knowledge_map.GOLDSET_REL_PATH,
         ),
         operator_derived=(f"{knowledge_map.MAP_DIR}/**",),
+    ),
+    "memory": ModuleSpec(
+        name="memory",
+        profile="memory",
+        env_dirs=(),
+        files=tuple(rel.as_posix() for rel in memory_profile.FILE_SECRETS),
+        # The owner's password opened the database: a new one with the data kept would lock
+        # the schema step out.
+        settings_need_data=True,
     ),
     "me": ModuleSpec(
         name="me",
@@ -440,6 +469,9 @@ def purge_data(
             failed.append(f"{real}: {lines[-1] if lines else 'failed'}"[:200])
     if failed:
         raise ModuleError("could not remove " + "; ".join(failed))
+    if module.name == "litellm":
+        # No record of a person is left in it to name (lib/person.py).
+        (config_dir / model_usage.LITELLM_SEEN_FILE).unlink(missing_ok=True)
     return removed
 
 

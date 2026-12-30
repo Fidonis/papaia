@@ -20,6 +20,9 @@ e.g. paperless-connect) declares no volumes and no data bind mounts of its own,
 so iterating what an add-on declares excludes the external instance by
 construction -- there is deliberately no "is this a connector?" predicate.
 
+The archives are written one after another while everything runs, so their order counts for
+one store: the audit store comes last (`audit_store_last`).
+
 Timestamps: the restore-point id uses *local* time, because that is what an
 operator reads off `ls` and correlates with an incident. `created_at` in the
 catalogue is UTC so sorting and retention stay unambiguous across DST.
@@ -174,10 +177,16 @@ KEY_VOLUMES: dict[str, str] = {
     "flow-delegation-key": "delegation signing key of flow (RE-05)",
     "papaia-lifecycle-key": "signing key of the revocation list (RE-05)",
     "papaia-erasure": "local copy of the erasure journal; the journal is kept at the target",
+    # The workplace (lib/core_journal.py).
+    "work-erasure": "local copy of the erasure journal; the journal is kept at the target",
 }
 # The copy of the revocation list the add-ons read: papaia-lifecycle writes it again every
 # 15 s, and it names persons, so no archive needs it.
 EXCLUDED_CORE_VOLUMES = frozenset(KEY_VOLUMES) | {"papaia-revocations"}
+
+
+# The database of papaia-audit (src/infra/audit/docker-compose.yml), without the project prefix.
+AUDIT_STORE_VOLUME = "papaia-audit-pgdata"
 
 
 def _key_volume(name: str) -> str | None:
@@ -658,6 +667,19 @@ def _project_volumes(
     return sorted(selected), skipped
 
 
+def audit_store_last(artifacts: list[Artifact], core_project: str) -> list[Artifact]:
+    """The artifacts in the order they are archived: the audit store after every source.
+
+    A source (an outbox in the configuration directory, in a core volume or in an add-on's
+    volume or folder) goes on delivering while the backup runs. Archived after them, the
+    store holds at least all they had delivered when they were archived. After a restore a
+    source can then only meet a number that is taken, which `doctor siem` names and
+    `audit continue` solves. Archived before one of them, the store would lack rows that the
+    source has dropped as delivered, and it would refuse the source for that gap for good."""
+    store = f"{core_project}_{AUDIT_STORE_VOLUME}"
+    return sorted(artifacts, key=lambda a: a.kind == "volume" and a.source == store)
+
+
 def build_plan(
     config_dir: Path,
     repo_root: Path,
@@ -797,6 +819,7 @@ def build_plan(
                 )
             )
 
+    plan.artifacts = audit_store_last(plan.artifacts, core_project)
     return plan
 
 
@@ -1114,6 +1137,9 @@ def write_manifest(
         "version": MANIFEST_VERSION,
         "id": plan.backup_id,
         "created_at": _utc_now(),
+        # `created_at` is the end of the backup: what was erased since its start may be in
+        # it (lib/host_restore.py).
+        **_started_at(plan.backup_id),
         "papaia_version": papaia_version,
         "core_project": plan.core_project,
         "config_dir": str(plan.config_dir),
@@ -1437,6 +1463,15 @@ def validate_target(artifact: Artifact, config_dir: Path) -> None:
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _started_at(backup_id: str) -> dict[str, str]:
+    """The id as the UTC time it names, in the zone of the host that took the backup."""
+    try:
+        local = datetime.strptime(backup_id, _ID_FORMAT).astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return {}
+    return {"started_at": local.isoformat(timespec="seconds").replace("+00:00", "Z")}
 
 
 def _parse_ts(value: str) -> datetime | None:

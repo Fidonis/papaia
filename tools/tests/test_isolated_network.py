@@ -36,6 +36,11 @@ READER = "${PAPAIA_PROJECT:-papaia}-reader-reader-net"
 PARSER = "${PAPAIA_PROJECT:-papaia}-reader-parse-net"
 
 
+def _gateway(*networks: str) -> dict:
+    """LiteLLM in an override: its neutral name on each network (addon_api 32)."""
+    return {"networks": {network: {"aliases": ["model-gateway"]} for network in networks}}
+
+
 def _manifest(isolated: object = None, **networks: object) -> dict:
     body: dict = {
         "app_network": "${PAPAIA_PROJECT:-papaia}-reader-net",
@@ -85,7 +90,7 @@ def test_litellm_joins_the_isolated_network_and_no_other_addon_network(tmp_path)
     manifest = _manifest([{"network": READER, "attach": ["litellm"]}])
     override = _render(manifest, tmp_path / "config", addon)
 
-    assert override["services"]["litellm"] == {"networks": ["papaia-reader-reader-net"]}
+    assert override["services"]["litellm"] == _gateway("papaia-reader-reader-net")
     # The app network keeps exactly the attachments it had; nothing else joins the
     # isolated network.
     assert override["services"]["nginx-proxy-manager"] == {"networks": ["papaia-reader-net"]}
@@ -104,9 +109,9 @@ def test_litellm_on_the_app_network_as_well_keeps_both(tmp_path):
     )
     override = _render(manifest, tmp_path / "config", addon)
 
-    assert override["services"]["litellm"] == {
-        "networks": ["papaia-reader-net", "papaia-reader-reader-net"]
-    }
+    assert override["services"]["litellm"] == _gateway(
+        "papaia-reader-net", "papaia-reader-reader-net"
+    )
     assert override["services"]["nginx-proxy-manager"] == {"networks": ["papaia-reader-net"]}
 
 
@@ -131,9 +136,9 @@ def test_two_isolated_networks_render_independently(tmp_path):
     )
     override = _render(manifest, tmp_path / "config", addon)
 
-    assert override["services"]["litellm"] == {
-        "networks": ["papaia-reader-reader-net", "papaia-reader-parse-net"]
-    }
+    assert override["services"]["litellm"] == _gateway(
+        "papaia-reader-reader-net", "papaia-reader-parse-net"
+    )
     for service in ("nginx-proxy-manager", "keycloak"):
         assert override["services"][service] == {"networks": ["papaia-reader-net"]}
     assert set(override["networks"]) == {
@@ -152,7 +157,7 @@ def test_the_isolated_network_follows_the_deployment_scope(config_dir, repo_root
     override = _render(
         _manifest([{"network": READER, "attach": ["litellm"]}]), config_dir, addon
     )
-    assert override["services"]["litellm"] == {"networks": ["acme-reader-reader-net"]}
+    assert override["services"]["litellm"] == _gateway("acme-reader-reader-net")
     assert override["services"]["keycloak"] == {"networks": ["acme-reader-net"]}
 
 
@@ -164,7 +169,7 @@ def test_the_ingress_proxy_stays_on_the_app_network_only(tmp_path):
 
     assert override["services"] == {
         "nginx-proxy-manager": {"networks": ["papaia-reader-net"]},
-        "litellm": {"networks": ["papaia-reader-reader-net"]},
+        "litellm": _gateway("papaia-reader-reader-net"),
     }
 
 
@@ -176,7 +181,7 @@ def test_an_isolated_network_without_app_attachments_still_renders(tmp_path):
         addon,
     )
     assert override == {
-        "services": {"litellm": {"networks": ["papaia-reader-reader-net"]}},
+        "services": {"litellm": _gateway("papaia-reader-reader-net")},
         "networks": {"papaia-reader-reader-net": {"external": True}},
     }
 
@@ -355,7 +360,7 @@ def test_a_service_outside_the_allow_list_is_refused(tmp_path, attach, named):
 
 def test_every_never_attachable_service_is_outside_the_allow_list():
     assert not compat.ISOLATED_ATTACHABLE & compat.NEVER_ATTACHABLE
-    assert compat.ISOLATED_ATTACHABLE == frozenset({"litellm"})
+    assert compat.ISOLATED_ATTACHABLE == frozenset({"litellm", "model-gateway"})
 
 
 @pytest.mark.parametrize(

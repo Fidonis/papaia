@@ -35,7 +35,8 @@ strict one: a missing folder is never an empty journal, a malformed line stops t
 `confirm_generation` records the generation of `epoch` at the target that the last
 `recover-snapshot` (or `restore`) confirmed, in `state/state-epoch.json` (not backed up,
 so a restore never brings an older one back while a VM snapshot does). `doctor
-state_epoch` warns while the start gate has raised the generation beyond it.
+state_epoch` warns while the start gate has raised the generation beyond it. A restore
+after which the gate replays records the generation that replay reaches.
 
 Every write is one row of the host's audit journal with counts only, never journal
 content.
@@ -295,8 +296,9 @@ def _floor(target: Path, module: str, now: datetime) -> str | None:
 
 
 def union_into_target(config_dir: Path, target_dir: Path, mirror_dir: Path, *,
-                      now: datetime | None = None) -> dict[str, int]:
-    """Bring the entries only the mirror holds to the target; {module: added}."""
+                      now: datetime | None = None, dry_run: bool = False) -> dict[str, int]:
+    """Bring the entries only the mirror holds to the target; {module: added}. With
+    `dry_run`, only say what would be added."""
     target = _require_dir(Path(target_dir), "journal folder at the backup target")
     mirror = _require_dir(Path(mirror_dir), "erasure journal mirror")
     now = now or datetime.now(timezone.utc)
@@ -310,6 +312,8 @@ def union_into_target(config_dir: Path, target_dir: Path, mirror_dir: Path, *,
         if added:
             plan.append((module, present, added))
     # Every journal is read and checked before the first write.
+    if dry_run:
+        return {module: len(added) for module, _present, added in plan}
     try:
         for module, present, added in plan:
             _store(target / f"{module}.jsonl", present, added)
@@ -382,28 +386,35 @@ def retain_mirror(config_dir: Path, mirror_dir: Path, *, oldest_point: datetime 
 # ── the generation recover-snapshot confirmed ───────────────────────────────
 
 
-def confirm_generation(config_dir: Path, target_dir: Path, *, by: str) -> int | None:
+def confirm_generation(
+    config_dir: Path, target_dir: Path, *, by: str, replay_of: int | None = None
+) -> int | None:
     """Record the generation of `epoch` at the target; None (nothing written) when the
-    target has no journal folder or no epoch yet."""
+    target has no journal folder or no epoch yet. `replay_of` says that the start gate has a
+    replay ahead and from which generation of its own state (0 for none): it raises the
+    generation once (lifecycle.py `_replay`), and that raise is recorded with this one."""
     if by not in _BY:
         raise MirrorError("confirmed by recover-snapshot or restore only")
-    if not Path(target_dir).exists():
-        # No journal on this installation (the lifecycle profile never ran): nothing to
-        # confirm. An unmounted target shows in `doctor state_epoch` itself.
+    epoch = None
+    # No journal on this installation (the lifecycle profile never ran): nothing to read.
+    # An unmounted target shows in `doctor state_epoch` itself.
+    if Path(target_dir).exists():
+        try:
+            epoch = read_epoch(Path(target_dir))
+        except JournalUnavailableError as exc:
+            raise MirrorError(f"the backup target is not reachable: {exc}") from None
+        except JournalError as exc:
+            raise MirrorError(f"epoch at the backup target: {exc}") from None
+    if epoch is None and not replay_of:
         return None
-    try:
-        epoch = read_epoch(Path(target_dir))
-    except JournalUnavailableError as exc:
-        raise MirrorError(f"the backup target is not reachable: {exc}") from None
-    except JournalError as exc:
-        raise MirrorError(f"epoch at the backup target: {exc}") from None
-    if epoch is None:
-        return None
+    generation = epoch.generation if epoch is not None else 0
+    if replay_of is not None:
+        generation = max(generation, replay_of) + 1
     common.atomic_write_private(Path(config_dir) / CONFIRMED_FILE, json.dumps({
-        "format": CONFIRMED_FORMAT, "generation": epoch.generation, "by": by,
+        "format": CONFIRMED_FORMAT, "generation": generation, "by": by,
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }, sort_keys=True) + "\n")
-    return epoch.generation
+    return generation
 
 
 def confirmed_generation(config_dir: Path) -> int | None:

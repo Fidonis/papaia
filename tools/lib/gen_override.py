@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -27,6 +28,7 @@ from . import (
     egress,
     erasure_journal,
     federation,
+    gateway_address,
     gpu_detect,
     hosted_model,
     images,
@@ -36,6 +38,7 @@ from . import (
     revocations,
     sql_uplink,
     subnet_pool,
+    work_settings,
 )
 
 # `${VAR}` / `${VAR:-default}` — the two interpolation forms an add-on's
@@ -105,7 +108,7 @@ def generate_override(
     name = addon_manifest.get("name")
     networks = addon_manifest.get("networks") or {}
     app_network = networks.get("app_network")
-    attach = list(networks.get("attach") or [])
+    attach = gateway_address.services_of(networks.get("attach") or [])
     if _serves_ingress(addon_manifest, config_dir) and INGRESS_PROXY not in attach:
         # Generation 12: the bundled proxy reaches the interfaces of `integration.nginx`
         # on the add-on's network (lib/ingress.py), without the manifest attaching it.
@@ -199,6 +202,21 @@ def generate_override(
 
 
 def _write_override(name: str, override: dict, config_dir: Path) -> Path:
+    # Which gateway joins where the manifest names one, and under which names, follows the
+    # installation: the one that serves the consumers answers to the neutral name
+    # (addon_api 32) on the add-on's network, whichever of the two names the manifest used.
+    if gateway_address.LITELLM in override["services"]:
+        root = common.parse_env_file(config_dir / ".env")
+        services: dict = {}
+        for service, body in override["services"].items():
+            if service != gateway_address.LITELLM:
+                services[service] = body
+                continue
+            for gateway in gateway_address.running(root):
+                services[gateway] = {
+                    "networks": gateway_address.on_networks(gateway, root, body["networks"])
+                }
+        override["services"] = services
     out_path = override_path(config_dir, name)
     common.atomic_write(
         out_path, common.generated_override_text(override)
@@ -490,6 +508,16 @@ def generate_overrides(config_dir: Path, repo_root: Path | None = None) -> list[
     tls = generate_module_tls_override(config_dir)
     if tls is not None:
         written.append(tls)
+    # Web search of the workplace: what is preselected, and the revocation list for its
+    # server where it can have one.
+    try:
+        search = generate_web_search_override(config_dir)
+    except work_settings.WorkSettingsError as exc:
+        from .render_core import RenderError  # render_core does not import this module
+
+        raise RenderError(str(exc)) from None
+    if search is not None:
+        written.append(search)
     # The services that read the identity provider's configuration at its public address
     # reach the bundled proxy's edge and trust its CA (lib/edge_reach.py).
     from . import edge_reach  # edge_pki reaches this module through the render path
@@ -578,24 +606,26 @@ def _paired_client_services(config_dir: Path) -> dict[str, str]:
 
 # The audiences of core profiles whose server an add-on reaches through a core service on
 # the add-on's network, once a pairing of one of the add-on's clients with the audience
-# counts: audience -> (profile, service). The search server of `rag` has no TLS listener,
-# and a module sends a person's token only over TLS: its TLS bridge joins the network of
-# the add-on whose client (papaia Flow's `flow-engine`) is paired with `mcp-qdrant`
-# (docs/rag.md, ADR 0048 decision 14). The plain search server never does. The manager's
-# service routes (`rag.uploads`, audience papaia-manager-api) are reached on
-# `papaia-manager:8000` itself: it joins the network of an add-on whose client is paired
-# with that audience (Fidonis/papaia#881, ADR 0048 decision 16).
+# counts: audience -> (profile, service). The search server and the ingester of `rag` and
+# the manager have no TLS listener, and a module sends a person's token only over TLS:
+# their TLS bridges join the network of the add-on whose client (papaia Flow's
+# `flow-engine`) is paired with `mcp-qdrant`, `mcp-qdrant-ingest` (docs/rag.md, ADR 0048
+# decision 14) or `papaia-manager-api` (the manager's service routes, `rag.uploads`;
+# Fidonis/papaia#881 and #952, ADR 0048 decision 16). The plain servers never do.
 PAIRED_CORE_SERVERS: dict[str, tuple[str, str]] = {
     "mcp-qdrant": ("rag", "qdrant-mcp-tls"),
-    "papaia-manager-api": ("manager", "papaia-manager"),
+    "mcp-qdrant-ingest": ("rag", "qdrant-ingest-tls"),
+    "papaia-manager-api": ("manager", "manager-tls"),
 }
 # A paired core server that joins another network of the add-on than its app network:
 # (add-on, core service) -> network. papaia Flow sends a person's token only from its
 # component `provider-link`, which is on its network `flow-p-link` alone
-# (Fidonis/papaia-flow#69); the TLS bridge joins that network, not Flow's app network
+# (Fidonis/papaia-flow#69); the TLS bridges join that network, not Flow's app network
 # (ADR 0048 decision 14, amendment).
 PAIRED_SERVER_NETWORKS: dict[tuple[str, str], str] = {
     ("papaia-flow", "qdrant-mcp-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
+    ("papaia-flow", "qdrant-ingest-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
+    ("papaia-flow", "manager-tls"): "${PAPAIA_PROJECT:-papaia}-papaia-flow-p-link",
 }
 
 
@@ -684,7 +714,9 @@ def paired_services(config_dir: Path, repo_root: Path) -> dict[str, list[str]]:
     reaches the add-on's server once the pairing is confirmed, and no longer after it is
     revoked. The other way round, the server of a core profile in PAIRED_CORE_SERVERS
     joins the network of the add-on whose client is paired with its audience (papaia
-    Flow's `flow-engine -> mcp-qdrant`: the TLS bridge `qdrant-mcp-tls`).
+    Flow's `flow-engine -> mcp-qdrant`: the TLS bridge `qdrant-mcp-tls`; `flow-engine ->
+    mcp-qdrant-ingest`: `qdrant-ingest-tls`; `flow-engine -> papaia-manager-api`:
+    `manager-tls`).
 
     A pairings file the realm sync would refuse joins nothing; the warning names it and
     the realm sync itself fails on it."""
@@ -1130,7 +1162,8 @@ def usable_addon_override_files(config_dir: Path, name: str) -> list[Path]:
                 print(
                     f"NOTE: addon '{name}': '{target}' is not running (network"
                     f" {', '.join(missing)} missing); '{name}' starts without docking onto"
-                    f" it. After '{target}' starts, 'papaia-ctl addon start {name}' docks.",
+                    f" it. Once '{target}' runs, 'papaia-ctl start' or 'papaia-ctl addon start"
+                    f" {name}' docks.",
                     file=sys.stderr,
                 )
                 continue
@@ -1144,6 +1177,67 @@ def usable_addon_override_files(config_dir: Path, name: str) -> list[Path]:
                 continue
         usable.append(path)
     return usable
+
+
+# `docker ps` of one Compose project: the service and the networks of each running or
+# restarting container, without the one-off containers of `compose run`.
+_PS_NETWORKS = '{{.Label "com.docker.compose.service"}}\t{{.Networks}}'
+
+
+def late_joins(
+    config_dir: Path,
+    name: str,
+    project: str,
+    run: Callable[[list[str], float], Any] | None = None,
+    timeout: float = 15,
+) -> list[dict[str, str]]:
+    """The offered networks (addon_api 17) that exist while a running container of add-on
+    `name` (Compose project `project`) is not on them: it started before the add-on that
+    offers them, so `usable_addon_override_files` left the join out. One {service, network,
+    target} each; empty when Docker cannot be asked. A service without a running container
+    is not named, so whatever is stopped stays stopped."""
+    from . import status  # status reads deployment state; imported where it is needed
+
+    run = run or status.run_command
+    wanted: dict[tuple[str, str], str] = {}
+    for path in deployment.addon_override_files(config_dir, name):
+        target = offer_target(path, name)
+        if target is None:
+            continue
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        networks = external_networks(path)
+        # As usable_addon_override_files: `up` takes this file whole or not at all, so a
+        # service is named only once every network of the file exists.
+        if any(run(["docker", "network", "inspect", n], timeout).returncode for n in networks):
+            continue
+        for network in networks:
+            for service, body in (doc.get("services") or {}).items():
+                if network in ((body or {}).get("networks") or []):
+                    wanted[(service, network)] = target
+    if not wanted:
+        return []
+    listed = run(
+        [
+            "docker", "ps", "--no-trunc",
+            "--filter", f"label=com.docker.compose.project={project}",
+            "--filter", "label=com.docker.compose.oneoff=False",
+            # A service that keeps restarting may do so for lack of the network.
+            "--filter", "status=running", "--filter", "status=restarting",
+            "--format", _PS_NETWORKS,
+        ],
+        timeout,
+    )  # fmt: skip
+    if listed.returncode != 0:
+        return []
+    missing: set[tuple[str, str]] = set()
+    for line in listed.stdout.splitlines():
+        service, _, networks = line.strip().partition("\t")
+        joined = networks.split(",")
+        missing |= {key for key in wanted if key[0] == service and key[1] not in joined}
+    return [
+        {"service": service, "network": network, "target": wanted[(service, network)]}
+        for service, network in sorted(missing)
+    ]
 
 
 # Services that mount the local Keycloak CA cert via SSL_CERT_FILE.  For
@@ -1174,6 +1268,7 @@ _LOCAL_CA_VARIABLES: dict[str, tuple[str, ...]] = {
     # run: cleared, the servers read the keys of the provider's discovery document.
     "qdrant-mcp": ("OIDC_JWKS_URL",),
     "qdrant-ingest": ("QI_OIDC_JWKS_URL",),
+    "mcp-websearch": ("OIDC_JWKS_URL",),
 }
 
 
@@ -1565,6 +1660,86 @@ def generate_module_tls_override(config_dir: Path) -> Path | None:
     common.atomic_write(
         out_path, common.generated_override_text(override)
     )
+    return out_path
+
+
+WEB_SEARCH_OVERRIDE = "docker-compose.web-search.override.yml"
+
+
+def web_search_revocations(config_dir: Path) -> str:
+    """Whether the web search server of the workplace (profile `web-search-mcp`) can read the
+    signed revocation list (ADR 0043): "on" while papaia-lifecycle writes it on the server's
+    host, "elsewhere" while it does on another node (the volume is local to a host), "off"
+    without the server or without papaia-lifecycle."""
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    if not {"web-search-mcp", "lifecycle"} <= profiles:
+        return "off"
+    from . import topology  # it imports this module through the render path
+
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError:
+        # Reported by `topology validate`; without a placement the list is not required.
+        return "elsewhere"
+    here = not topo.distributed or topo.node_of("lifecycle") == topo.controller
+    return "on" if here else "elsewhere"
+
+
+def chat_safe_search(config_dir: Path) -> str | None:
+    """`webSearch.safeSearch` of the rendered librechat.yaml, the operator's overlay included,
+    as SearXNG's `safesearch`; None without a usable value: the web search server of the
+    workplace then takes LibreChat's default."""
+    path = config_dir / "ai" / "librechat" / "librechat.yaml"
+    try:
+        value = yaml.safe_load(path.read_text(encoding="utf-8"))["webSearch"]["safeSearch"]
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError):
+        return None
+    return str(value) if type(value) is int and value in (0, 1, 2) else None
+
+
+def generate_web_search_override(config_dir: Path) -> Path | None:
+    """Write or remove the override of the workplace's web search (profile `web-search-mcp`):
+    the value of `work.web_search_default` in effect for the workplace, the chat's safe search
+    value for the server (chat_safe_search), and, where the server can have it
+    (web_search_revocations), the revocation list, which makes the server refuse every call
+    without a current one."""
+    out_path = config_dir / "overrides" / WEB_SEARCH_OVERRIDE
+    if "web-search-mcp" not in common.cluster_profiles(
+        common.parse_env_file(config_dir / ".env")
+    ):
+        out_path.unlink(missing_ok=True)
+        return None
+    services: dict[str, dict] = {
+        "papaia-work-bff": {
+            "environment": {"WORK_WEB_SEARCH_DEFAULT": work_settings.in_effect(config_dir)}
+        }
+    }
+    environment: dict[str, str] = {}
+    server: dict[str, object] = {"environment": environment}
+    safe_search = chat_safe_search(config_dir)
+    if safe_search is not None:
+        environment["WEBSEARCH_SAFE_SEARCH"] = safe_search
+    state = web_search_revocations(config_dir)
+    if state == "elsewhere":
+        print(
+            "WARNING: papaia-lifecycle runs on another node: the web search server of the "
+            "workplace does not read the revocation list, so a deactivated person keeps web "
+            "search until their token expires (docs/web-search.md).",
+            file=sys.stderr,
+        )
+    elif state == "on":
+        environment["WEBSEARCH_REVOCATIONS_DIR"] = "/run/papaia/revocations"
+        server["volumes"] = [
+            {
+                "type": "volume",
+                "source": "papaia-security-state",
+                "target": "/run/papaia/revocations",
+                "read_only": True,
+            }
+        ]
+    if environment:
+        services["mcp-websearch"] = server
+    common.atomic_write(out_path, common.generated_override_text({"services": services}))
     return out_path
 
 

@@ -71,6 +71,9 @@ ADMIN_COMMANDS = frozenset(
         # standard input and shows it on its own terminal once Keycloak holds it; the step
         # never sees a terminal (lib/breakglass.py).
         "breakglass-step",
+        # `work clear-history`: the account ids of one e-mail address, the address on
+        # standard input (lib/work_history.py).
+        "work-account-step",
     }
 )
 
@@ -246,6 +249,17 @@ def oneshot_argv(
         if path != config
         for arg in ("--volume", f"{path}:{path}:ro")
     ]
+    from . import provenance  # here, so that this module stays free of import cycles
+
+    # `--test-trust-anchor` of this command: the step judges the add-ons with it as well.
+    anchor = provenance.test_anchor_arguments()
+    options: list[str] = []
+    if anchor is not None:
+        key_file, options = anchor
+        if not _MOUNT.match(str(key_file)):
+            raise AdminPathError(f"cannot mount {key_file}: the path carries ':' or ','")
+        if not any(key_file.is_relative_to(p) for p in (repo, config)):
+            read_only += ["--volume", f"{key_file}:{key_file}:ro"]
     uid, gid = _runner_ids(root, config)
     return [
         "docker", "run", "--rm",
@@ -268,6 +282,7 @@ def oneshot_argv(
         "-c", PREFLIGHT,
         "--repo-root", str(repo),
         "--config-dir", str(config),
+        *options,
         *command,
     ]
 

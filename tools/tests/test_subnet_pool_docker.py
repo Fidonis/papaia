@@ -11,7 +11,7 @@ pinned base image (a test overlay resets its image, mounts, secrets and dependen
 the test is about the networks Compose creates, not about the services behind them.
 The full stack with its smoke test runs in the joint test of the release.
 
-Needs Docker; skipped without it. The Compose project and the pool (a /24) can be set
+Needs Docker; skipped without it. The Compose project and the pool (a /23) can be set
 with PAPAIA_SUBNET_POOL_TEST_PROJECT and PAPAIA_SUBNET_POOL_TEST_SUBNET so the test does not
 collide with other stacks on the same host.
 """
@@ -33,8 +33,10 @@ from test_doctor import NOW, probes, result
 from lib import common, doctor, images, status, subnet_pool
 
 PROJECT = live_names.project("subnet-pool-test", "PAPAIA_SUBNET_POOL_TEST_PROJECT")
-SUBNET = live_names.subnet("PAPAIA_SUBNET_POOL_TEST_SUBNET")
-# The pool of the installation under test (a /24 by default).
+# A /23 holds 32 blocks of /28: the networks of the default profile set take 16, so blocks
+# stay free for `doctor network` to pass and for the network of another stack.
+SUBNET = live_names.subnet("PAPAIA_SUBNET_POOL_TEST_SUBNET", prefix=23)
+# The pool of the installation under test.
 POOL = str(SUBNET)
 BLOCK = 28
 # The pinned base image of the core's own images (src/infra/egress/Dockerfile).
@@ -193,10 +195,6 @@ def test_the_networks_of_the_project_lie_in_the_pool(installation, tmp_path, cap
         free = [
             str(b) for b in pool.subnets(new_prefix=BLOCK) if str(b) not in expected.values()
         ]
-        if not free:
-            # The networks of the installation fill the smallest pool (16 blocks).
-            assert subnet_pool.free_blocks(inst.config, inst.repo)[0] == 0
-            return
         _docker("network", "create", "--subnet", free[-1], foreign)
         problems = subnet_pool.start_problems(inst.config, inst.repo)
         assert any(foreign in p and free[-1] in p for p in problems), problems

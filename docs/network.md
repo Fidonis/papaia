@@ -23,8 +23,8 @@ example, SMTP cannot be tunnelled through the exit, so the mail relay still send
 The file is checked strictly: unknown fields, a missing `via`, a direct route other than the
 three above or a malformed port stop every command that reads it.
 
-The operator's model server is row K-20: LiteLLM reaches a model server that papaia does not
-run only through the exit, and `setup` says so in its summary:
+The operator's model server is row K-20: a model gateway (LiteLLM, and agentgateway while it
+runs) reaches a model server that papaia does not run only through the exit, and `setup` says so in its summary:
 
 ```
 Model source: outside the installation (models.example.org:443).
@@ -165,27 +165,38 @@ tools/papaia-ctl setup --subnet-pool=10.240.0.0/16
 tools/papaia-ctl start
 ```
 
-- **The pool** (`PAPAIA_SUBNET_POOL` in the root `.env`, sticky) is a private IPv4 range
-  inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. It is cut into blocks of
-  `/PAPAIA_SUBNET_BLOCK` (24 to 28, default 24, `--subnet-block=N`) and must hold at least
-  16 of them: /8 to /20 for blocks of /24, up to /24 for blocks of /28. The core networks
-  take 15 of them, the profile `rag` one more for `papaia-rag-extract-net` while it is on;
-  the exits and the networks of add-ons need further blocks, so choose a pool of at least 32
-  blocks (/19 for blocks of /24, /23 for blocks of /28). When the pool is too small, `setup`
-  and `start` refuse and name both settings; `doctor network` warns once no block is left.
-- **The core networks** take the first blocks in a fixed order: `papaia-net` the first,
-  then `papaia-egress-net`, the three audit networks, `papaia-lifecycle-net`, the three
-  replay networks, `papaia-chat-relay-net`, `papaia-docker-gate-net`,
-  `papaia-prefs-db-net`, the two networks of the connection registry and
-  `papaia-work-db-net`. A network of a profile (`papaia-rag-extract-net` of `rag`) takes the
-  next free block only while its profile is on. Their addresses
-  depend on the pool alone and do not change from start to start.
+- **The pool** (`PAPAIA_SUBNET_POOL` in the root `.env`, sticky) is a private IPv4 range inside
+  10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. It is cut into blocks of `/PAPAIA_SUBNET_BLOCK` (24
+  to 28, default 24, `--subnet-block=N`) and must hold at least 16 of them: /8 to /20 for blocks
+  of /24, up to /24 for blocks of /28. The core networks take 15 of them, `papaia-extract-net` of
+  the workplace a sixteenth, and the profile `rag` four more while it is on (`papaia-rag-net`,
+  `papaia-rag-extract-net`, the ingester's exit and the network of the TLS bridges with the
+  workplace; a fifth while the ingester is linked to the connection registry): a pool of 16
+  blocks holds neither `rag` nor an add-on nor an exit. The
+  exits and the networks of add-ons need further blocks, and agentgateway, the model gateway of
+  a new installation, takes six more than LiteLLM, so choose a pool of at least 32 blocks
+  (/19 for blocks of /24, /23 for blocks of /28). When the pool is too small, `setup` and `start`
+  refuse and name both settings; `doctor network` warns once no block is left.
+- **The core networks** take the first blocks in a fixed order: `papaia-net` the first, then
+  `papaia-egress-net`, the three audit networks, `papaia-lifecycle-net`, the three replay
+  networks, `papaia-chat-relay-net`, `papaia-docker-gate-net`, `papaia-prefs-db-net`, the two
+  networks of the connection registry and `papaia-work-db-net`. A network of a profile
+  (`papaia-extract-net` of `work` and `rag`, `papaia-rag-net` and `papaia-rag-extract-net` of
+  `rag`, and the six of `agentgateway`: `papaia-model-guard-net`, `papaia-memory-gateway-net`,
+  `papaia-memory-processor-net`, `papaia-model-metrics-net`, `papaia-model-db-net`,
+  `papaia-replay-usage-net`) takes the next free block only while its profile is on. Their
+  addresses depend on the pool alone and do not change from start to start.
 - **Every other network** gets the next free block once and keeps it
-  (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, papaia-audit and
-  papaia-lifecycle while they are on, and every network an active add-on's compose file
+  (`$PAPAIA_CONFIG_DIR/subnet-pool.json`): the exits of LiteLLM, agentgateway,
+  papaia-audit and papaia-lifecycle while they are on, and every network an active add-on's compose file
   creates without a range of its own (its app, egress, isolated and offered networks, its
-  `default` network). The block of a core exit is freed again when it is switched off,
-  the blocks of an add-on when it leaves `deployment.yaml`.
+  `default` network). The block of a core exit is given back when it is switched off,
+  the blocks of an add-on when it leaves `deployment.yaml`. Docker keeps the network of an
+  exit that was switched off and refuses a second network with its range, so another
+  network gets the block only after that one is gone (`docker network rm <network>`, or the
+  next `stop --clean-up`). An assigned block changes only for a network that does not exist
+  yet while another one holds its block. `doctor network` names such a leftover network;
+  when only blocks of such networks are left, `setup` and `start` name what to remove.
 - **A network with a range of its own** keeps it: an add-on network that declares `ipam`
   in its compose file (the variables of the root `.env` and of the add-on's `.env`
   resolved), and the SQL uplink with `PAPAIA_SQL_UPLINK_SUBNET`. Such a network is not
@@ -203,6 +214,8 @@ tools/papaia-ctl start
   network of the installation without a range of its own lies outside the pool.
   `doctor network` reports both as
   `fail` with the fix. papaia-ctl never removes or changes a network that is not its own.
+  `restore` removes the networks of an add-on the restore point does not hold, since the
+  start would count them as another stack's; one still in use stays and is named.
 - **Addresses that follow the pool.** The mail relay accepts mail from the pool only
   (instead of every private range) unless `SMTP_RELAY_ALLOWED_CLIENTS` is set in
   `infra/smtp-relay/.env` or the root `.env`; an operator's list is kept as it is. An
@@ -243,9 +256,11 @@ add-on that declares no range takes one from Docker's default address pools, nex
 networks of every other Compose project on the host. Paperless 3.1.0 (papaia-addons 1.6.0)
 declares seven networks, three more than 3.0.0 (`paperless-model-net`,
 `paperless-bridge-net`, `paperless-bridge-out`). Once the default pools are used up,
-`start`, `addon start` or `addon upgrade` cannot create a network, and Docker answers:
+`start`, `addon start` or `addon upgrade` cannot create a network, and Docker answers with one of
+these, depending on the Docker Engine release:
 
 ```text
+all predefined address pools have been fully subnetted
 could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network
 ```
 
@@ -268,7 +283,9 @@ directory of the upstream provider (K-17, while federation is on), the corporate
 and a model server outside the stack (K-20). Rows still pending in this release are left
 out. Below the table come the host rules of the SQL source and the command that loads them;
 `--format=json` gives `routes`, `host_rules` and `rules_file`. In a distributed installation it
-lists the connections between the nodes ([distributed.md](distributed.md#the-firewall)).
+lists the connections between the nodes and those to model servers outside the stack (K-20),
+through the corporate proxy (K-18) where one is in front of them
+([distributed.md](distributed.md#the-firewall)).
 
 Limits: the uplink is IPv4 only; IPv6 addresses of a SQL source are refused. The host rules
 cover containers; the host's own processes are not filtered.

@@ -1,0 +1,12 @@
+# The certificate the TLS bridge of the manager's API requests from the platform PKI
+# (docs/pki.md, contract papaia.platform-pki/1): a server certificate for
+# https://manager-tls:8443, the address of the catalog entry rag.uploads
+# (docs/rag.md, ADR 0048 decision 16). Issued while the profile `manager` is on, into
+# $PAPAIA_CONFIG_DIR/pki/core/manager-tls/. No `uid`: the bridge runs as the user
+# that owns the configuration directory, the same user that runs papaia-ctl.
+profile: manager
+pki:
+  services:
+    - name: manager-tls
+      server:
+        dns: [manager-tls]

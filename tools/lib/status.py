@@ -31,7 +31,7 @@ Decisions that are easy to get wrong:
   knowing is not the same as knowing it is gone.
 
 A "module" is a `de.fidonis.module` label, not a Compose profile. The mapping
-is many-to-many (`librechat-websearch` brings up four modules, `oauth2-proxy`
+is many-to-many (`web-search` brings up two modules, `oauth2-proxy`
 is labelled `auth`), so it is read out of the fragments, never derived from the
 profile name.
 
@@ -546,7 +546,14 @@ def active_profiles(config_dir: Path) -> set[str]:
     empty core inventory, which is right: Compose would start nothing either.
     """
     env = common.parse_env_file(config_dir / ".env")
-    return {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
+    profiles = {p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
+    # The processor of the memory behind agentgateway is switched on by a generated
+    # override, not by a profile of the installation (lib/agentgateway.py).
+    from . import agentgateway  # noqa: PLC0415 - it imports this module
+
+    if agentgateway.runs_processor(profiles):
+        profiles.add(agentgateway.PROCESSOR)
+    return profiles
 
 
 def compose_project(config_dir: Path) -> str:

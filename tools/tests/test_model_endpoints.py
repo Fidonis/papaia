@@ -24,6 +24,7 @@ import yaml
 from lib import (
     cli_pki,
     comm_matrix,
+    deployment,
     doctor,
     egress,
     gen_override,
@@ -32,7 +33,6 @@ from lib import (
     render_core,
     reporting,
     subnet_pool,
-    topology,
 )
 from tests.test_hosted_model import (
     HOSTED,
@@ -44,6 +44,7 @@ from tests.test_hosted_model import (
     _set_root,
     _setup,
 )
+from tests.test_topology import dmz_split, two_nodes, write_topology
 
 REAL_REPO = Path(__file__).resolve().parents[2]
 HOST = "inference.example.lan"
@@ -441,11 +442,38 @@ def test_a_declaration_is_read_as_hosts_and_ports():
     }
 
 
-def test_a_distributed_installation_is_refused(repo_root, config_dir, monkeypatch):
+def test_a_distributed_installation_keeps_the_route_with_litellm_on_the_controller(
+    repo_root, config_dir
+):
     _declared(repo_root, config_dir)
-    monkeypatch.setattr(topology, "is_distributed", lambda _config_dir: True)
+    write_topology(config_dir, two_nodes(nginx="edge"))
 
-    with pytest.raises(render_core.RenderError, match="declared inference host .* single host"):
+    _render(repo_root, config_dir)
+
+    assert model_routes.read_route_file(config_dir)["inside-large"] == "professional_secret"
+    assert _override(config_dir)["services"]["litellm"]["environment"]["HTTPS_PROXY"]
+    [source] = _egress_sources(config_dir)
+    assert source["allow"] == [{"host": HOST, "ports": [8443]}]
+
+
+def test_litellm_on_another_node_than_the_controller_is_refused(repo_root, config_dir):
+    _declared(repo_root, config_dir)
+    write_topology(config_dir, dmz_split())
+
+    with pytest.raises(
+        render_core.RenderError,
+        match="needs LiteLLM on the controller node 'internal'.*on node 'edge'",
+    ):
+        render_core.render(config_dir, repo_root)
+
+
+def test_a_broken_topology_block_refuses_the_route(repo_root, config_dir):
+    _declared(repo_root, config_dir)
+    manifest = deployment.load(config_dir)
+    manifest["topology"] = {"mode": "sideways"}
+    deployment.save(config_dir, manifest)
+
+    with pytest.raises(render_core.RenderError, match="topology of deployment.yaml is unusable"):
         render_core.render(config_dir, repo_root)
 
 

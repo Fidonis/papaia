@@ -29,7 +29,9 @@ From generation 7 on, a manifest key of a generation is never silently
 ignored by an older core: `manifest_generation_features` lists the keys a
 manifest uses, and a core whose window ends below one of them reports the
 addon INCOMPATIBLE with the missing generation named, whatever
-`requires.addon_api` lists.
+`requires.addon_api` lists. The exception is `work.presets` (generation 31):
+an add-on runs the same without it, so a core below 31 ignores it and the
+add-on stays installable there.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from pathlib import Path
 
 import yaml
 
-from . import client_addresses, exposes, revocations, semver
+from . import client_addresses, decision_clients, exposes, gateway_address, revocations, semver
 
 STATUS_OK = "OK"
 STATUS_INCOMPATIBLE = "INCOMPATIBLE"
@@ -172,6 +174,19 @@ ADDON_API_GENERATIONS: dict[int, str] = {
         " source and names and register them only once the operator confirmed them"
         " (`--accept-names`), and it starts only unchanged (docs/addon-names.md)"
     ),
+    31: (
+        "`work.presets`: presets for the workplace, one file each, which the core checks at"
+        " `addon install` and `addon upgrade` and renders into `platform/presets.json`; a"
+        " core below 31 ignores the block, so an add-on does not require 31 for it"
+        " (docs/architecture.md)"
+    ),
+    32: (
+        "`model-gateway`, the neutral name of the model gateway: `networks.attach` and"
+        " `networks.isolated` may name it, `http://model-gateway:4000` answers on every"
+        " add-on network the core attaches the gateway to, and `PAPAIA_MODEL_GATEWAY_URL`"
+        " carries its address"
+        " (ADR 0026 addendum, docs/model-gateway.md)"
+    ),
 }
 
 # Manifest keys that need a core of at least this generation. A core below it
@@ -225,6 +240,8 @@ GENERATION_FEATURES: dict[str, int] = {
     # A core below 29 would start the add-on without putting papaia-audit on the network,
     # and the tool server's audit rows would wait in its outbox for good.
     "networks.audit": 29,
+    # A core below 32 has no service of that name and gives the gateway no such alias.
+    "networks.model-gateway": 32,
 }
 
 INGRESS_AXIS = "integration.nginx"
@@ -238,6 +255,17 @@ EVENTS_AXIS = "events"
 CHECKS_AXIS = "checks"
 REVOCATIONS_AXIS = revocations.MANIFEST_KEY
 CLIENT_ADDRESSES_AXIS = client_addresses.KEY
+DECISION_CLIENTS_AXIS = decision_clients.KEY
+
+# Every top-level key of a manifest this core reads or that describes the add-on. A key
+# outside the set has no effect here, which the operator is told.
+MANIFEST_KEYS = frozenset({
+    "actions", "addon_repo", "checks", "client_addresses", "client_keys", "components",
+    "decision_clients", "description", "env_prompts", "env_replace_secrets", "events",
+    "exports", "exposes", "install_notes", "integration", "knowledge", "local_ca_env",
+    "module_members", "name", "networks", "papaia_compat", "personal_settings", "pki",
+    "requires", "revocations", "version", "volumes", "work",
+})
 
 MODE_ENFORCE = "enforce"
 MODE_WARN = "warn"
@@ -310,9 +338,9 @@ def resolve_addon_api_window(repo_root: Path) -> tuple[int, int] | None:
     return (minimum, current)
 
 
-def compose_files(root_compose: Path) -> list[Path]:
-    doc = yaml.safe_load(root_compose.read_text(encoding="utf-8")) or {}
-    files = [root_compose]
+def include_paths(doc: dict) -> list[str]:
+    """The files the `include:` list of a Compose document names, as written there."""
+    paths: list[str] = []
     for entry in doc.get("include") or []:
         if isinstance(entry, str):
             rel_paths = [entry]
@@ -321,8 +349,13 @@ def compose_files(root_compose: Path) -> list[Path]:
             rel_paths = path_value if isinstance(path_value, list) else [path_value or ""]
         else:
             rel_paths = []
-        files.extend(root_compose.parent / rel for rel in rel_paths if rel)
-    return files
+        paths.extend(rel for rel in rel_paths if rel)
+    return paths
+
+
+def compose_files(root_compose: Path) -> list[Path]:
+    doc = yaml.safe_load(root_compose.read_text(encoding="utf-8")) or {}
+    return [root_compose, *(root_compose.parent / rel for rel in include_paths(doc))]
 
 
 # Core services no add-on network may reach: the audit database is on
@@ -337,6 +370,9 @@ NEVER_ATTACHABLE = frozenset(
         "papaia-audit-schema",
         "papaia-docker-gate",
         "prefs-db",
+        # The memory of persons and the step holding its owner login (ADR 0052).
+        "papaia-memory-db",
+        "papaia-memory-schema",
         # The workplace's database: papaia-work-bff alone uses it.
         "work-db",
         # The registry's database and the container holding its owner login (ADR 0021).
@@ -352,6 +388,19 @@ NEVER_ATTACHABLE = frozenset(
         # The layout extractor of the RAG system reads foreign documents on an internal
         # network with the ingester as its one peer (docs/rag.md).
         "qdrant-ingest-docling",
+        # The workplace's text extraction has no authentication of its own: the backend of
+        # the workplace is its one caller (docs/extraction.md, ADR 0050).
+        "papaia-extract",
+        # The web search server of the workplace: the workplace alone calls it.
+        "mcp-websearch",
+        # agentgateway and what serves it (docs/model-gateway.md): no add-on attaches to
+        # them.
+        "agentgateway",
+        "agentgateway-db",
+        "agentgateway-db-maintenance",
+        "model-guard",
+        "model-gateway-prometheus",
+        "papaia-memory-gateway",
     }
 )
 
@@ -361,7 +410,8 @@ NEVER_ATTACHABLE = frozenset(
 # runs there and must not reach the proxy, the identity provider, the audit store, the
 # mail relay or anything of the add-on. The set is closed on purpose: widening it is a
 # new contract generation with its own decision record.
-ISOLATED_ATTACHABLE = frozenset({"litellm"})
+# Generation 32 adds the gateway's neutral name (lib/gateway_address.py), not a service.
+ISOLATED_ATTACHABLE = frozenset({"litellm", gateway_address.NAME})
 
 # The one core service on an add-on's audit network (addon_api 29): the tool server
 # reaches papaia-audit there, and papaia-audit reaches nothing else of the add-on.
@@ -481,7 +531,9 @@ def isolated_networks(
             raise ValueError(f"{where}.attach must list at least one service")
         if not all(isinstance(service, str) for service in attach):
             raise ValueError(f"{where}.attach must list service names")
-        twice = sorted({service for service in attach if attach.count(service) > 1})
+        # The neutral name and the service behind it are one service.
+        resolved_names = [gateway_address.service_of(service) for service in attach]
+        twice = sorted({s for s in resolved_names if resolved_names.count(s) > 1})
         if twice:
             raise ValueError(f"{where}.attach names {', '.join(twice)} twice")
         sealed = [service for service in attach if service in NEVER_ATTACHABLE]
@@ -497,7 +549,7 @@ def isolated_networks(
                 + ", ".join(sorted(ISOLATED_ATTACHABLE)) + " may"
             )
         taken[resolved] = where
-        result.append((network, list(attach)))
+        result.append((network, resolved_names))
     return result
 
 
@@ -1028,6 +1080,16 @@ def _lists_persons(exposes: object) -> bool:
     return False
 
 
+def _names_the_neutral_gateway(networks: object) -> bool:
+    if not isinstance(networks, dict):
+        return False
+    lists = [networks.get("attach")]
+    isolated = networks.get("isolated")
+    if isinstance(isolated, list):
+        lists += [entry.get("attach") for entry in isolated if isinstance(entry, dict)]
+    return any(isinstance(names, list) and gateway_address.NAME in names for names in lists)
+
+
 def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     """The generation-gated keys a manifest uses, as (key, generation) in
     GENERATION_FEATURES order. Raises ValueError for a malformed
@@ -1066,6 +1128,8 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
         used.append(("networks.isolated", GENERATION_FEATURES["networks.isolated"]))
     if isinstance(networks, dict) and networks.get("audit") is not None:
         used.append(("networks.audit", GENERATION_FEATURES["networks.audit"]))
+    if _names_the_neutral_gateway(networks):
+        used.append(("networks.model-gateway", GENERATION_FEATURES["networks.model-gateway"]))
     joins = networks.get("join_addons") if isinstance(networks, dict) else None
     for index, entry in enumerate(joins if isinstance(joins, list) else ()):
         # Named per entry, so the generation gate names the entry it refuses.
@@ -1265,6 +1329,12 @@ def evaluate_addon(
     except client_addresses.ClientAddressError as exc:
         return CompatResult(name, STATUS_ERROR, axis=CLIENT_ADDRESSES_AXIS, reason=str(exc))
 
+    # The clients that may ask for the right to decide approvals: the same rule for a client.
+    try:
+        decision_clients.check_manifest(manifest, name)
+    except decision_clients.DecisionClientError as exc:
+        return CompatResult(name, STATUS_ERROR, axis=DECISION_CLIENTS_AXIS, reason=str(exc))
+
     # The erasure journals at the backup target (PLT-66): the core alone mounts them, each
     # module its own file. A compose file that mounts the target would let the add-on write
     # the journal of another module, so not even --force lets it in.
@@ -1306,6 +1376,21 @@ def evaluate_addon(
         return CompatResult(name, STATUS_ERROR, axis=REVOCATIONS_AXIS, reason=str(exc))
 
     warnings: list[str] = []
+    unread = sorted(str(key) for key in set(manifest) - MANIFEST_KEYS)
+    if unread:
+        # A key is text of the add-on: one with control characters is printed escaped.
+        named = ", ".join(
+            f"`{key[:64]}`" if key[:64].isprintable() else repr(key[:64]) for key in unread
+        )
+        warnings.append(
+            f"this core does not read {named}: what the add-on declares there has no effect"
+        )
+    if manifest.get("exposes") is not None:
+        # Not an error: an installed add-on keeps running without the widget.
+        warnings += [
+            f"{fault}; the catalog leaves this widget out"
+            for fault in exposes.widget_faults(manifest["exposes"]).values()
+        ]
     # ADR 0043, 6: an entry that accepts persons is served by a server that runs the kit's check
     # chain, whose revocation step has no list without the mount `revocations:` asks for.
     persons = revocations.person_entries(manifest)
@@ -1357,6 +1442,8 @@ def evaluate_addon(
     if audit:
         attach = [*attach, AUDIT_SERVICE]
     if attach and core.services is not None and status in (STATUS_OK, STATUS_UNKNOWN):
+        # The neutral name (generation 32) is no service of its own.
+        attach = gateway_address.services_of(attach)
         unknown = [service for service in attach if service not in core.services]
         sealed = [service for service in attach if service in NEVER_ATTACHABLE]
         if sealed:
@@ -1376,6 +1463,12 @@ def evaluate_addon(
             for service in attach:
                 profiles = core.services.get(service) or []
                 if SOFT_DOCKING_PROFILES.intersection(profiles):
+                    continue
+                # `setup` lets LiteLLM off only while agentgateway serves the consumers.
+                if gateway_address.AGENTGATEWAY in active and gateway_address.answering(
+                    service, {gateway_address.SETTING: gateway_address.AGENTGATEWAY,
+                              "COMPOSE_PROFILES": ",".join(sorted(active))}
+                ) != service:
                     continue
                 if profiles and not active.intersection(profiles):
                     warnings.append(

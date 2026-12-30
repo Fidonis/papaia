@@ -45,7 +45,8 @@ events:
 ```
 
 `{provider}` is the provider's add-on name, `{entry}` the entry id (`paperless.documents`),
-`{entry_slug}` the id with `-` for `.` (`paperless-documents`).
+`{entry_slug}` the id with `-` for `.` and `_` (`paperless-documents`), the link name Flow
+derives from the entry.
 
 A receiver whose listener is no `exposes` entry names its service instead of `entry`
 (exactly one of the two). That is needed when the listener is no API of the catalog: papaia
@@ -101,7 +102,7 @@ sorted by entry, the entries separated by `;`:
 FLOW_EVENT_SECRETS=paperless-documents:<secret>;other-entry:<secret>:<previous>:<not after>
 ```
 
-Each entry is the entry slug (the id with `-` for `.`, the `{entry_slug}` of the path),
+Each entry is the entry slug (the id with `-` for `.` and `_`, the `{entry_slug}` of the path),
 the secret and, while a rotation window is open, the old secret and the end of the
 window in Unix seconds. Without a delivery the key is empty. There is no escaping: none
 of the parts can contain `;` or `:` (slugs are `[a-z0-9-]`, secrets standard base64 of 32
@@ -150,7 +151,7 @@ the next `papaia-ctl start`.
 
 The ingester's entry `qdrant.ingest` declares `document.added@1`, `document.updated@1` and
 `document.removed@1` (`data_class_max: internal`) in `src/ai/rag/exposes.yaml`, and the
-pinned qdrant-ingest 1.4.0 sends them (Fidonis/papaia#864, Fidonis/papaia#868). The ingester
+pinned qdrant-ingest 1.5.0 sends them (Fidonis/papaia#864, Fidonis/papaia#868). The ingester
 runs on `papaia-rag-net`. While the send counts, the core override of the receiving add-on puts
 `qdrant-ingest` on every internal network with a name that the receiver's own service
 (`events.receive.address`) is on, except the add-on's app network and egress network: for

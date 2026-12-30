@@ -162,6 +162,47 @@ def test_the_profile_off_makes_no_key(config_dir):
     assert gateway.keys == {}
 
 
+RAG_KEYS = {"QDRANT_MCP_EMBEDDING_API_KEY", "QI_EMBEDDING_API_KEY"}
+ISSUERS = pytest.mark.parametrize("gateway", ["litellm", "agentgateway"])
+
+
+def _with_keys(config_dir: Path, gateway: str) -> FakeLiteLLM | None:
+    """Both modules with their keys, made by LiteLLM or by papaia-ctl; what `sync` takes as
+    `admin`."""
+    _config(config_dir, profiles=f"{gateway},rag", models=MODELS)
+    admin = FakeLiteLLM() if gateway == "litellm" else None
+    changed, failed = model_gateway.sync(config_dir, REAL_REPO, admin)
+    assert set(changed) == {SEARCH, INGEST} and failed == []
+    assert set(_rag_env(config_dir)) >= RAG_KEYS
+    return admin
+
+
+@ISSUERS
+def test_the_profile_off_takes_the_keys_and_starts_nothing_again(config_dir, gateway):
+    admin = _with_keys(config_dir, gateway)
+    ids = {model_gateway.key_id(_rag_env(config_dir)[name]) for name in RAG_KEYS}
+    _config(config_dir, profiles=gateway, models=MODELS)
+
+    assert model_gateway.sync(config_dir, REAL_REPO, admin) == ([], [])
+
+    assert not RAG_KEYS & set(_rag_env(config_dir))
+    if admin is not None:
+        assert admin.keys == {}
+    else:
+        assert {p["key_id"] for p in model_gateway.pending_revocations(config_dir)} == ids
+
+
+@ISSUERS
+def test_a_module_that_runs_and_lost_its_routes_is_started_again(config_dir, gateway):
+    admin = _with_keys(config_dir, gateway)
+    _config(config_dir, profiles=f"{gateway},rag", models=[_model("papaia-chat")])
+
+    changed, failed = model_gateway.sync(config_dir, REAL_REPO, admin)
+
+    assert set(changed) == {SEARCH, INGEST} and failed == []
+    assert not RAG_KEYS & set(_rag_env(config_dir))
+
+
 def _pinned_search(monkeypatch, release: tuple[int, int, int],
                    ingest: tuple[int, int, int] | None = None) -> None:
     from lib import rag_images

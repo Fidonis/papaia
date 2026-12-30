@@ -16,6 +16,9 @@ handbook, sections S-1 to S-9):
     S-8  certificate expired                   certs
     S-9  mail server not reachable             smtp
 
+S-11 is the one for a `siem` failure because the rows of an audit source are refused for a
+number that is taken.
+
 A failing check none of them explains gets a general sentence that points at the
 diagnosis section of the guide. Nothing here probes anything: the sentences are built
 from the check results and the container states `status` already read, so they never
@@ -45,8 +48,10 @@ MODULE_NAMES = {
     "work": "Work",
     "data": "Data",
     "connect": "Connect",
+    "extract": "Textextraktion",
     "paperless": "Paperless",
     "knowledge-map": "Wissenslandkarte",
+    "memory": "Gedächtnis",
 }
 
 # Roles (`de.fidonis.role`) of the core services the sentences name.
@@ -69,7 +74,7 @@ _PATH_MAX = 1024
 @dataclass(frozen=True)
 class Cause:
     text: str
-    section: str | None  # "S-1" ... "S-9"; None: the general diagnosis section
+    section: str | None  # "S-1" ... "S-11"; None: the general diagnosis section
 
     @property
     def reference(self) -> str:
@@ -137,7 +142,14 @@ def _is_database(container: status.Container) -> bool:
     return container.role == DATABASE_ROLE or bool(_DATABASE_SERVICE.search(container.service))
 
 
-def container_causes(report: status.StatusReport | None) -> list[Cause]:
+def _gateway_name(serving: str) -> str:
+    return "agentgateway" if serving == "agentgateway" else "LiteLLM"
+
+
+def container_causes(report: status.StatusReport | None, serving: str = "litellm") -> list[Cause]:
+    """The causes the stopped containers name. `serving` is the gateway that serves the
+    consumers (lib/gateway_address.py): the other one may run beside it, and its stop
+    takes no model away."""
     causes: list[Cause] = []
     seen: set[str] = set()
 
@@ -148,10 +160,12 @@ def container_causes(report: status.StatusReport | None) -> list[Cause]:
 
     for module, container in _down_containers(report):
         if container.role == GATEWAY_ROLE or container.service == "litellm":
-            add(Cause(
-                "Das Modell-Gateway (LiteLLM) läuft nicht; Module können keine Modelle nutzen.",
-                "S-1",
-            ))
+            if container.service == serving:
+                add(Cause(
+                    f"Das Modell-Gateway ({_gateway_name(serving)}) läuft nicht; Module können "
+                    "keine Modelle nutzen.",
+                    "S-1",
+                ))
         elif container.role == IDENTITY_ROLE or container.service == "keycloak":
             add(Cause(
                 "Der Anmeldedienst (Keycloak) ist nicht erreichbar; niemand kann sich anmelden.",
@@ -217,6 +231,18 @@ def _model_ready(details: dict[str, Any]) -> list[Cause]:
     return [Cause(f"Das Modell {model} ist nicht geladen; Anfragen schlagen fehl.", "S-2")]
 
 
+def _siem(details: dict[str, Any]) -> list[Cause]:
+    return [
+        Cause(
+            f"papaia-audit lehnt die Zeilen von {_shown(entry.get('source', '?'))} ab: Die "
+            f"Nummer {_shown(entry.get('source_seq', '?'))} ist vergeben oder gehört zu einer "
+            "früheren Nummerierung.",
+            "S-11",
+        )
+        for entry in details.get("refused_sources") or []
+    ]
+
+
 def _halt(details: dict[str, Any]) -> list[Cause]:
     if details.get("problem"):
         return [Cause(
@@ -259,6 +285,7 @@ _BY_CHECK = {
     "model_ready": _model_ready,
     "halt": _halt,
     "realm": _realm,
+    "siem": _siem,
 }
 # Checks whose failure is a container that does not run: their sentence comes from the
 # container states, so both rows name the same cause.
@@ -273,10 +300,10 @@ def general(name: str) -> Cause:
 
 
 def explain(
-    checks: Iterable[Any], report: status.StatusReport | None
+    checks: Iterable[Any], report: status.StatusReport | None, serving: str = "litellm"
 ) -> dict[str, list[Cause]]:
     """{check name: causes} for every failing check; a failing check always has one."""
-    from_containers = container_causes(report)
+    from_containers = container_causes(report, serving)
     out: dict[str, list[Cause]] = {}
     for check in checks:
         if check.status != "fail":
@@ -290,8 +317,8 @@ def explain(
             causes = [c for c in from_containers if section is None or c.section == section]
             if not causes and section == "S-1":
                 causes = [Cause(
-                    "Das Modell-Gateway (LiteLLM) antwortet nicht; Module können keine "
-                    "Modelle nutzen.",
+                    f"Das Modell-Gateway ({_gateway_name(serving)}) antwortet nicht; Module "
+                    "können keine Modelle nutzen.",
                     "S-1",
                 )]
         out[check.name] = causes or [general(check.name)]

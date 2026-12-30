@@ -54,7 +54,15 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
         "ghcr.io/fidonis/papaia-people",
         "ghcr.io/fidonis/papaia-chat-relay",
         "ghcr.io/fidonis/papaia-docker-gate",
+        "ghcr.io/fidonis/papaia-memory",
+        "ghcr.io/fidonis/papaia-extract",
+        "ghcr.io/fidonis/papaia-websearch",
     }
+    assert declared["ghcr.io/fidonis/papaia-memory"].services == (
+        "papaia-memory",
+        "papaia-memory-schema",
+        "papaia-memory-gateway",
+    )
     assert declared["ghcr.io/fidonis/papaia-egress"].services == ("papaia-egress",)
     assert declared["ghcr.io/fidonis/papaia-lifecycle"].services == (
         "papaia-lifecycle",
@@ -67,8 +75,10 @@ def test_the_core_builds_its_own_images_for_the_services_that_run_its_code():
         "papaia-audit-schema",
     )
     assert declared["ghcr.io/fidonis/papaia-people"].services == ("papaia-people",)
+    assert declared["ghcr.io/fidonis/papaia-websearch"].services == ("mcp-websearch",)
     assert declared["ghcr.io/fidonis/papaia-chat-relay"].services == ("papaia-chat-relay",)
     assert declared["ghcr.io/fidonis/papaia-docker-gate"].services == ("papaia-docker-gate",)
+    assert declared["ghcr.io/fidonis/papaia-extract"].services == ("papaia-extract",)
     for image in declared.values():
         assert image.license == "MIT"
         assert image.license_class == "P"
@@ -156,6 +166,7 @@ DEBIAN_IMAGES = {
     "ghcr.io/fidonis/papaia-people",
     "ghcr.io/fidonis/papaia-chat-relay",
     "ghcr.io/fidonis/papaia-docker-gate",
+    "ghcr.io/fidonis/papaia-extract",
 }
 
 
@@ -207,7 +218,9 @@ def test_every_debian_own_image_takes_the_fixed_packages():
 # busybox-binsh and ssl_client 1.37.0-r35 (CVE-2026-140044, CVE-2026-38753,
 # CVE-2026-38754, CVE-2026-124747; the base carries 1.37.0-r31) and sqlite-libs 3.54.1-r1
 # (CVE-2026-119373, CVE-2026-119374, CVE-2026-119379, CVE-2026-119586; the base carries
-# 3.53.4-r0), the versions the repositories serve. An Alpine-based own image
+# 3.53.4-r0) and musl and musl-utils 1.2.6-r5 (the rest of the fix for CVE-2026-107891,
+# and OVE-20261229-0001; the base carries 1.2.6-r3), the versions the repositories serve.
+# An Alpine-based own image
 # either builds on a base digest listed in ALPINE_FIXED_BASES (one that carries these
 # versions) or takes them in exactly these versions in an alpine-fixes stage. The live test
 # (test_own_images_registry.py) reads them back from the built image on both platforms.
@@ -219,9 +232,12 @@ ALPINE_FIXES: dict[str, str | dict[str, str]] = {
     "busybox-binsh": "1.37.0-r35",
     "ssl_client": "1.37.0-r35",
     "sqlite-libs": "3.54.1-r1",
+    "musl": "1.2.6-r5",
+    "musl-utils": "1.2.6-r5",
 }
 ALPINE_FIXED_BASES: frozenset[str] = frozenset()
-ALPINE_IMAGES = {"ghcr.io/fidonis/papaia-audit"}
+ALPINE_IMAGES = {"ghcr.io/fidonis/papaia-audit", "ghcr.io/fidonis/papaia-memory",
+                 "ghcr.io/fidonis/papaia-websearch"}
 
 
 def alpine_fixes(arch: str) -> dict[str, str]:
@@ -298,6 +314,29 @@ def test_the_inventory_documents_the_own_images():
     inventory = (REPO / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
     for image in own_images.load(REPO):
         assert f"`{image.name}`" in inventory
+
+
+def test_the_memory_image_ships_the_texts_of_what_grpcio_is_built_from():
+    """The grpcio wheel carries no license text of the libraries in it, and its root
+    certificates and certifi (both MPL-2.0) are not part of the image."""
+    folder = REPO / "src" / "infra" / "memory"
+    image = next(i for i in own_images.load(REPO) if i.name.endswith("/papaia-memory"))
+    dockerfile = (folder / "Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    notice = (folder / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
+    texts = sorted(p.name for p in (folder / "texts").iterdir())
+    assert {"grpc-boringssl.txt", "grpc-abseil.txt", "grpc-re2.txt", "grpc-c-ares.txt",
+            "grpc-zlib.txt"} <= set(texts)
+    copy = next(line for line in dockerfile.splitlines()
+                if line.startswith("COPY src/infra/memory/texts/"))
+    assert copy.split()[-1] == "/usr/share/licenses/papaia-memory/texts/"
+    assert copy.split()[1:-1] == [f"src/infra/memory/texts/{name}" for name in texts]
+    for name in texts:
+        assert f"src/infra/memory/texts/{name}" in image.inputs
+        assert f"/usr/share/licenses/papaia-memory/texts/{name}`" in notice
+    assert "rm /opt/wheels/grpc/_cython/_credentials/roots.pem" in dockerfile
+    requirements = (folder / "requirements.txt").read_text(encoding="utf-8")
+    assert not re.search(r"^certifi\b", requirements, re.MULTILINE)
+    assert "| certifi" not in notice
 
 
 # ── a synthetic tree ─────────────────────────────────────────────────────────

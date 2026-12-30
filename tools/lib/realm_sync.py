@@ -34,10 +34,12 @@ What it manages:
   `papaia-admin`, nor a role whose composite reaches beyond that set or into client
   roles); every such scope (sign-in and service-account scopes included) also carries the
   `roles` mapper of `papaia-person`, which shows only the realm roles of the token scope
-  (the ones `realm_access` names) as the flat claim `roles`; a managed client's optional
-  scopes are exactly its confirmed pairings (at most 12), never a default scope; an
-  `aud-*` scope is removed from the realm's default scopes and from every unmanaged
-  client that can obtain a token;
+  (the ones `realm_access` names) as the flat claim `roles`, and the scopes of
+  `papaia-studio`, `papaia-studio-builder-mcp` and `mcp-qdrant` a `groups` mapper (full
+  paths, access token and introspection only), no other one; a managed client's optional scopes are
+  exactly its confirmed pairings (at most 12), never a default scope; an `aud-*` scope is
+  removed from the realm's default scopes and from every unmanaged client that can obtain
+  a token;
 - `offline_access` only at `flow-engine` and `assist-gate`, and only when Flow or the
   assistant declare `delegation` with purposes of their own; it is removed from every other
   client and from the realm's default scopes;
@@ -56,7 +58,8 @@ What it manages:
   never includes `papaia-auditor`, `papaia-operator` or `papaia-legal-hold` (separation of
   duties);
 - the token scope of each sign-in client: its module's roles, the roles of every
-  `visible_for_roles` that exist and `papaia-confirm`. `papaia-admin` never enters it, nor
+  `visible_for_roles` of a page that exist, the roles a module's widgets name among its
+  own and `papaia-confirm`. `papaia-admin` never enters it, nor
   any role whose composite reaches beyond that set or into client roles: an admin's token
   of a module client carries that module's admin role and nothing of `realm-management`;
 - no client-level mapper on a managed client that adds an audience or a role, and no
@@ -86,7 +89,8 @@ What it manages:
   `papaia-person` and Keycloak's `roles` scope (Flow reads module roles from
   `realm_access`) as its default scopes, `aud-flow` as an optional sign-in scope while
   Flow serves `flow`, and pairings only for the task sources `papaia-data` and
-  `papaia-studio`; no client with token exchange keeps an `aud-*` default scope;
+  `papaia-studio` and for `papaia-prefs` (the language and appearance its frame reads and
+  writes); no client with token exchange keeps an `aud-*` default scope;
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
   so the token of its own sign-in names it; never a default scope;
@@ -104,6 +108,10 @@ What it manages:
   (the sync account holds no `view-users`); the list is the only thing that reads them.
   With an external identity provider the list follows the names the operator keeps in
   `security/paperless-gate-users.yaml` instead (lib/paperless_gate_users.py).
+- the scope `<module>:approval.decide` of an add-on that names `decision_clients[]`
+  (lib/decision_clients.py), without mapper or role, as an optional scope of these clients
+  and of no other; it goes with the declaration. A scope of that form that no add-on declares
+  and the sync never managed is left as it is;
 - the public keys of module clients (`client_keys[]` of a manifest, lib/client_keys.py):
   for each client the module owns and declares, `client-jwt` and exactly the public JWK
   set of the file the module wrote to its add-on configuration folder; a changed file is
@@ -213,12 +221,15 @@ from . import (
     config_owner,
     delegation_lifetime,
     deployment,
+    exposes,
     kit_names,
+    memory_profile,
     name_layers,
     uninstall_journal,
 )
 from . import client_addresses as ca
 from . import client_keys as ck
+from . import decision_clients as dc
 from . import keycloak_role_sync as kcs
 from . import realm_hardening as rh
 from . import service_account_keys as sak
@@ -329,8 +340,8 @@ _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,254}$")
 # assertion (private_key_jwt, RFC 7523; the key pair is Flow's, Keycloak holds the public
 # key Flow registers), its default scopes are the shared person scope and Keycloak's
 # `roles`, `aud-flow` is an optional scope it asks for at sign-in, and it exchanges its own
-# tokens only for the task sources Data and Studio. It is never an audience (an exchange
-# client).
+# tokens only for the task sources Data and Studio and for `prefs`, where its frame keeps
+# the person's language and appearance. It is never an audience (an exchange client).
 # Clients that authenticate with a signed JWT (RFC 7523, `private_key_jwt`): Data's own
 # interface and Flow's console.
 PRIVATE_KEY_JWT = frozenset({DATA_UI, "flow-console"})
@@ -380,7 +391,22 @@ SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
 # carries the `roles` mapper of the shared person claims (`_exchange_mappers`). It shows only
 # the realm roles of the token scope, the ones `realm_access` already names, and the scope
 # still maps no role but its pairing roles: no token gets a role it would not have had.
-EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio")}
+EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-prefs")}
+# Studio decides by the person's groups which apps a person may see and, where the level of
+# qualification is a group `papaia-studio-q<level>`, which reviews a person may do. Mein
+# Bereich and the workplace read its task and app lists, and the workplace calls its builder
+# server, with tokens they exchange, and neither client maps groups (Fidonis/papaia#965). So
+# the scopes of these two audiences also carry a `groups` mapper (`_exchange_groups_mapper`:
+# full paths, as Flow's console names them). A token for any other audience gets no group
+# from its scope. The level of qualification arrives as a group; the attribute `ty_qual` is
+# not mapped. The search server of the profile `rag` (`mcp-qdrant`) checks a person's rights
+# on collections against the grants of the person's groups (`group:/<path>`) and the
+# `acl_groups` of the documents, both full paths, and reads the groups from the same claim;
+# Me, the workplace, Flow's engine and the manager (platform pair below) reach it with
+# exchanged tokens (Fidonis/papaia#992). The chat names the server through a mapper of its
+# own client and gets no group. Without the claim the server counts no group: nothing is
+# shown to the wrong person, but a group's grant has no effect.
+GROUP_AUDIENCES = frozenset({"papaia-studio", "papaia-studio-builder-mcp", "mcp-qdrant"})
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
 # of a share notice, by Studio's gateway, effect x; the service binds each to its route.
@@ -413,7 +439,14 @@ PLATFORM_AUDIENCES = frozenset({"papaia-audit"})
 # (a write) stays an ordinary pairing that waits for a second person.
 # The manager also searches the RAG search server with the signed-in person's token while
 # the profile rag is on (lib/rag_manager_access.py).
-PLATFORM_PAIRS = frozenset({("papaia-manager", "papaia-prefs"), ("papaia-manager", "mcp-qdrant")})
+# Mein Bereich and the manager reach papaia-memory with the person's token while the profile
+# memory is on (lib/memory_profile.py); the service checks person, membership and role. The
+# workplace hands its exchanged token to the model gateway, which asks the memory with it.
+PLATFORM_PAIRS = frozenset({
+    ("papaia-manager", "papaia-prefs"), ("papaia-manager", "mcp-qdrant"),
+    ("papaia-me", "papaia-memory"), ("papaia-manager", "papaia-memory"),
+    ("papaia-work", "papaia-memory"),
+})
 PLATFORM_PERSON = "platform"
 
 # Delegation (offline sessions) is held at exactly one client per purpose family.
@@ -476,6 +509,9 @@ _ACCOUNT_REQUIRED = _ACCOUNT_KEYS - {"roles", "realm_management_roles"}
 
 # Declared service accounts (security 1.9): one client per account, kind attribute below.
 KIND = "papaia.kind"
+# On a client the sync switched off because its add-on is withheld (lib/provenance.py); the
+# sync switches it on again, and takes the mark off, once the add-on carries its name.
+WITHHELD = "papaia.withheld"
 SERVICE_ACCOUNT = "service-account"
 ACCOUNT_EFFECTS = ("read", "write", "send", "delete", "check")
 MAX_ACCOUNT_AUDIENCES = 12
@@ -486,6 +522,16 @@ MAX_ACCOUNT_ROLES = 20
 # refusal of client_credentials for the audience.
 MEMBERS_AUDIENCE = "papaia-people"
 MEMBERS_ATTRIBUTE = "papaia.people_members"
+# The tool server of the knowledge base admits persons only, too, with one declared account
+# per audience beside them, for reads only (Fidonis/papaia#1000): the identity of workflows
+# that read documents. It holds the audience only while its declared effects are `read`, it
+# declares no role, and the server of the core profile `rag` serves the audience; the
+# attribute takes it, and no other client, out of the refusal of client_credentials. That
+# server limits it to reads again (lib/addon_azp.py) and checks its grant per collection.
+# The servers of the add-ons have no client effects and take no grant for one account, so
+# the audience of one of them stays closed to it.
+READ_ONLY_ACCOUNTS = {"mcp-qdrant": "svc-flow-knowledge"}
+READ_ONLY_ATTRIBUTE = "papaia.read_only_account"
 # `module_members.fields` of the add-on's manifest: what such a list carries per person in
 # addition to `sub`, `active` and `roles`, which every list carries.
 MEMBERS_KEY = "module_members"
@@ -499,9 +545,11 @@ ROTATED_AT = "papaia.key_rotated_at"
 ACCOUNT_DEFAULT_SCOPES = frozenset({"basic", "roles", "service_account"})
 # The Paperless MCP server names the caller by preferred_username, which only the
 # `profile` scope carries; for a service account Keycloak sets it to
-# service-account-<client id>, the name the Paperless gate admits (#619). Only an
-# account with an installed mcp-paperless audience gets it.
+# service-account-<client id>, the name the Paperless gate admits (#619). The search server
+# tells a service account from a person in its audit rows by the same prefix. Only an
+# account with an installed audience of these two gets it.
 ACCOUNT_NAME_SCOPE = "profile"
+ACCOUNT_NAME_AUDIENCES = frozenset({PAPERLESS_AUDIENCE, *READ_ONLY_ACCOUNTS})
 # Last use of an account is Keycloak's CLIENT_LOGIN event (a client_credentials grant).
 # Kept 180 days, two rotation intervals, when the realm stores no events yet.
 # The audit event of a client key change. The kit's papaia.audit/1 schema (1.1.0) has no
@@ -660,7 +708,10 @@ class Register:
 
     def exchange_scope(self, audience: str) -> str:
         """The client scope of `audience`: from the kit's snapshot for a registered one,
-        built by the vendored kit for the audience of an installed add-on."""
+        built by the vendored kit for the audience of an installed add-on, written out for
+        one of a core profile (PROFILE_EXCHANGE_SCOPES)."""
+        if audience in PROFILE_EXCHANGE_SCOPES:
+            return PROFILE_EXCHANGE_SCOPES[audience]
         if not self.is_installed(audience, "audience"):
             return exchange_scope(audience)
         try:
@@ -699,12 +750,16 @@ class Register:
         return name
 
 
-# Names a core profile declares that the kit's register does not list yet. The kit's
-# naming rule admits them (`<module>-<role>`); they are merged into the snapshot when it
-# is loaded. An entry goes once the kit lists the name (tests/test_connect_profile.py
-# checks that). None at present: the register lists the role `connect-admin` of the
-# profile `connect` itself.
+# Names a core profile declares, or the core admits, that the kit's register does not list
+# yet. The kit's naming rule admits them (`<module>-<role>`); they are merged into the
+# snapshot when it is loaded. An entry goes once the kit lists the name
+# (tests/test_connect_profile.py and tests/test_websearch_profiles.py check that). The kit
+# of this release lists every name the core needs.
 PROFILE_ENTRIES: tuple[dict, ...] = ()
+# The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
+# (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
+# installation runs on Keycloak's node, which has no kit to build it with.
+PROFILE_EXCHANGE_SCOPES: dict[str, str] = {}
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
@@ -713,10 +768,25 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     "connect": ("papaia-connect", "src/infra/connect"),
     # Mein Bereich: the sign-in client papaia-me, the audience papaia-prefs, prefs-read.
     "me": ("papaia-me", "src/infra/me"),
+    # Web search for persons of the workplace: the audience mcp-websearch and its client.
+    "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
     # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),
+    # The memory of persons, teams and the company: the audience papaia-memory and the role
+    # memory-editor (ADR 0052).
+    "memory": ("papaia-memory", "src/infra/memory"),
 }
+
+
+# Core profiles without a module of their own whose declaration gives the realm sync its
+# roles and nothing else: profile -> the module that owns them in the naming register. A
+# role of their `roles[]` is created like a module's, and one their widgets name joins the
+# token scope like a module's (core_profile_roles). Their servers stay with
+# core_profile_audiences and their clients and service accounts with the realm template:
+# as a module of CORE_PROFILE_MODULES the profile `rag` would make the sync take over the
+# template's clients `mcp-qdrant` and `mcp-qdrant-ingest`.
+CORE_PROFILE_ROLE_OWNERS: dict[str, str] = {"rag": "papaia-rag"}
 
 
 # Servers of core profiles whose bearer-only client the sync keeps itself, because the
@@ -1286,6 +1356,8 @@ class Module:
     client_addresses: object = None
     host_keys: frozenset[str] = frozenset()
     hosts: dict[str, str] = field(default_factory=dict)
+    # `decision_clients:` of the manifest as declared (None: not declared).
+    decision_clients: object = None
     # `module_members:` of the manifest as declared (None: not declared).
     module_members: object = None
     # Set where the add-on is not what was confirmed (ADR 0049): why. Its manifest is not
@@ -1303,27 +1375,55 @@ def load_modules(
     root: dict[str, str] | None = None,
     keep: frozenset[str] = frozenset(),
 ) -> list[Module]:
-    """The active add-ons that declare `exposes:`, `client_keys:` or `client_addresses:`
-    and that `start` starts (an add-on whose `.env` still holds CHANGE_ME is left out with
-    a warning naming the keys), with their install input (the add-on's `.env` in the
-    configuration directory), and the core profiles of CORE_PROFILE_MODULES that are on.
+    """The active add-ons that declare `exposes:`, `client_keys:`, `client_addresses:` or
+    `decision_clients:` and that `start` starts (an add-on whose `.env` still holds
+    CHANGE_ME is left out with a warning naming the keys), with their install input (the
+    add-on's `.env` in the configuration directory), and the core profiles of
+    CORE_PROFILE_MODULES that are on.
     `root` is the root `.env` (read from the configuration directory when not given): it
     names the host of each interface of an add-on that declares `client_addresses`.
-    `keep`: add-ons that are loaded also when their manifest declares none of the three
+    `keep`: add-ons that are loaded also when their manifest declares none of the four
     (those the installation register holds names of, `Register.installed_modules`).
 
     The module identity decides which clients a module owns, whether it may hold a
     delegation and which roles join papaia-admin. It is the deployment entry's name, and
     the manifest must carry the same `name`: an add-on installed as `foo` cannot claim to
     be `papaia-flow`."""
-    from . import addon_names  # it imports this module
+    from . import addon_names, provenance  # they import this module
 
     modules = []
-    for addon in deployment.active_addons(deployment.load(config_dir) or {}):
+    active = deployment.active_addons(deployment.load(config_dir) or {})
+    for addon in active:  # before any file of an add-on is read
         name = addon.get("name")
         if not isinstance(name, str) or len(name) > 64 or not _NAME_RE.match(name):
             raise RealmSyncError(f"add-on {name!r}: not a module name")
+    held = held_back(config_dir, repo_root, root)
+    for addon in active:
+        name = addon["name"]
         addon_path = deployment.resolve_addon_path(addon, repo_root)
+        if root is None:
+            root = common.parse_env_file(config_dir / ".env")
+        origin = provenance.verdict(name, addon_path, repo_root, config_dir, root)
+        if origin.refused:
+            # A withheld add-on gets none of what the name carries (its roles, accounts and
+            # audiences), confirmed names of its own included; the rest of the realm is
+            # synced without it, and its clients are switched off (`Plan.withheld`).
+            print(
+                f"WARNING: add-on {name} is left out of the realm sync: {origin.reason}; "
+                "see 'papaia-ctl doctor addon_files'",
+                file=sys.stderr,
+                flush=True,
+            )
+            continue
+        if name in held:
+            print(
+                f"WARNING: add-on {name} is left out of the realm sync, and its clients and "
+                f"service accounts are switched off: {held[name]}; see 'papaia-ctl doctor "
+                "addon_files'",
+                file=sys.stderr,
+                flush=True,
+            )
+            continue
         if (found := addon_names.unverified(config_dir, name, addon_path)) is not None:
             why, record = found
             print(
@@ -1349,7 +1449,7 @@ def load_modules(
         manifest, reason = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             raise RealmSyncError(f"add-on {name}: {reason}")
-        if not {"exposes", "client_keys", ca.KEY} & set(manifest) and name not in keep:
+        if not {"exposes", "client_keys", ca.KEY, dc.KEY} & set(manifest) and name not in keep:
             continue
         unset = _unset_values(config_dir, name, manifest)
         if unset:
@@ -1367,8 +1467,8 @@ def load_modules(
         declared = manifest.get("name")
         if not isinstance(declared, str) or not declared:
             raise RealmSyncError(
-                f"add-on {name}: the manifest declares exposes, client_keys or "
-                "client_addresses but no name"
+                f"add-on {name}: the manifest declares exposes, client_keys, "
+                "client_addresses or decision_clients but no name"
             )
         if len(declared) > 64 or not _NAME_RE.match(declared):
             raise RealmSyncError(
@@ -1385,8 +1485,6 @@ def load_modules(
         if manifest.get(ca.KEY) is not None:
             from . import ingress  # it imports federation, which imports this module
 
-            if root is None:
-                root = common.parse_env_file(config_dir / ".env")
             try:
                 routes = ingress.addon_routes(manifest, root)
             except ingress.IngressError as exc:
@@ -1402,6 +1500,7 @@ def load_modules(
                 client_addresses=manifest.get(ca.KEY),
                 host_keys=ca.host_keys_of(manifest),
                 hosts=hosts,
+                decision_clients=manifest.get(dc.KEY),
                 module_members=manifest.get(MEMBERS_KEY),
             )
         )
@@ -1479,6 +1578,33 @@ def core_profile_audiences(
             identity = _check_identity(entry, f"core profile {profile}, entry {entry.get('id')}")
             found.setdefault(audience, set()).update(identity or ())
     return {audience: frozenset(kinds) for audience, kinds in found.items()}
+
+
+def core_profile_roles(config_dir: Path, repo_root: Path) -> list[Module]:
+    """The core profiles of CORE_PROFILE_ROLE_OWNERS that are on, each as the module that
+    owns its roles, with the profile's whole `exposes.yaml` (its widgets are checked against
+    it). `build_plan(profile_roles=...)` reads only their roles and the roles their widgets
+    name. Without the profile nothing of it is planned."""
+    from . import catalog  # it imports this module through the render path
+
+    active = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    found = []
+    for profile, owner in CORE_PROFILE_ROLE_OWNERS.items():
+        if profile not in active:
+            continue
+        path = repo_root / catalog.CORE_PROFILES[profile] / "exposes.yaml"
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise RealmSyncError(f"core profile {profile}: {path} cannot be read: {exc}") from None
+        if (
+            not isinstance(doc, dict)
+            or set(doc) != {"exposes"}
+            or not isinstance(doc["exposes"], list)
+        ):
+            raise RealmSyncError(f"core profile {profile}: {path} must hold exactly exposes")
+        found.append(Module(owner, doc["exposes"], {}))
+    return found
 
 
 @dataclass
@@ -1591,6 +1717,26 @@ def _declared_identity(entries: list[dict], audience: str) -> list[str]:
     return sorted(found)
 
 
+def _widget_roles(module: Module) -> set[str]:
+    """The roles named by the widgets of `module` that pass the widget rules
+    (exposes.widget_faults). A section the catalog refuses, or a widget with a fault,
+    names none; whether a profile holds the widgets back does not matter here. Never
+    raises: the sync does not fail over a widget."""
+    try:
+        exposes.check(module.exposes, module.name)
+    except exposes.ExposesError:
+        return set()
+    assert isinstance(module.exposes, list)  # the check says so
+    faults = exposes.widget_faults(module.exposes)
+    return {
+        role
+        for index, entry in enumerate(module.exposes)
+        for number, widget in enumerate(entry.get("widgets") or ())
+        if (index, number) not in faults
+        for role in widget["visible_for_roles"]
+    }
+
+
 def _confirmed_only(register: Register, module: Module) -> Module:
     """`module` as far as it is confirmed: its confirmed roles and audiences and, of the
     manifest, only who may use those. Nothing else the manifest declares counts."""
@@ -1600,7 +1746,7 @@ def _confirmed_only(register: Register, module: Module) -> Module:
     declared = [e for e in module.exposes if isinstance(e, dict)] if isinstance(
         module.exposes, list
     ) else []
-    visible: set[str] = set()
+    visible: set[str] = _widget_roles(module) & set(roles)
     for entry in declared:
         surfaces = entry.get("ui")
         for surface in surfaces if isinstance(surfaces, list) else []:
@@ -1670,12 +1816,22 @@ class Plan:
     # `papaia.owner` values of modules `addon uninstall` removed and nobody installed again
     # (lib/uninstall_journal.py): their managed clients are deleted, not left in place.
     uninstalled: frozenset[str] = frozenset()
+    # `papaia.owner` values of the installed add-ons that are withheld (lib/provenance.py) or
+    # left out for what they declare (`held_back`), and the registered legacy accounts only
+    # they may use: their clients are switched off, with every key and assignment kept, and
+    # on again once neither holds any more.
+    withheld: frozenset[str] = frozenset()
+    withheld_accounts: frozenset[str] = frozenset()
+    # `papaia.owner` values of the installed add-ons that carry their name.
+    standing: frozenset[str] = frozenset()
     # Platform pairings whose client is still a client of the realm template (the
     # manager): the `aud-*` scopes it keeps as optional scopes, with token exchange on.
     template_scopes: dict[str, set[str]] = field(default_factory=dict)
     # The sign-in addresses add-ons declare for their clients (`client_addresses`),
     # applied as the clients' configured hosts by the hardening step.
     client_addresses: dict[str, rh.ClientUris] = field(default_factory=dict)
+    # The scopes for deciding the approvals of an add-on (`decision_clients`).
+    decision_scopes: frozenset[str] = frozenset()
     # Clients of the core that exist only while something needs them and are deleted
     # otherwise: the chat relay without a confirmed opt-in or a chat (ADR 0029).
     retired: frozenset[str] = frozenset()
@@ -1809,6 +1965,87 @@ def account_limits(
     return [r for r in roles if may_hold(r)], [a for a in audiences if own(a)], notes
 
 
+def _account_role_refusal(register: Register, module: str, role: str) -> str | None:
+    """Why a service account of `module` never holds the registered `role`, None when it may.
+    The kit checks the same where an add-on is built; an installation holds every add-on to
+    it: roles its module may declare, and the shared ones."""
+    entry = register.roles[role]
+    if entry.owner == "papaia" or role.endswith("-admin"):
+        return f"{role} is a platform or admin role; a service account never holds one"
+    shared = name_layers.SHARED_SERVICE_ACCOUNT_ROLES
+    if role not in shared and not entry.declared_by(module):
+        return (
+            f"role {role} {entry.refusal()}; a service account holds only roles of module "
+            f"{module} or {', '.join(sorted(shared))}"
+        )
+    return None
+
+
+def declaration_refusal(
+    register: Register, name: str, manifest: dict, modules: frozenset[str] | set[str]
+) -> str | None:
+    """Why the realm is synced without the add-on `name` as its manifest declares it, None
+    when nothing is against it: it serves an audience of another module
+    (`audience_claim_refusal`), or a service account of it names a role it may not hold.
+    `modules`: the active add-ons and the components of the suite. Every other fault of a
+    declaration, a name the register does not list among them, is left to the plan.
+
+    An add-on with names of its own (ADR 0049) is planned without such an audience or role
+    instead (`_foreign_audience`, `account_limits`)."""
+    exposes = manifest.get("exposes")
+    own_names = name in register.installed_modules()
+    for entry in exposes if isinstance(exposes, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        if not own_names:
+            reason = audience_claim_refusal(
+                register, name, entry.get("audience"), set(modules) - {name}
+            )
+            if reason is not None:
+                return reason
+        accounts = entry.get("service_accounts")
+        for account in accounts if isinstance(accounts, list) else ():
+            if not isinstance(account, dict):
+                continue
+            account_id, roles = account.get("id"), account.get("roles")
+            if register.is_installed(account_id, "service-account"):
+                continue
+            for role in roles if isinstance(roles, list) else ():
+                if not isinstance(role, str) or role not in register.roles:
+                    continue
+                reason = _account_role_refusal(register, name, role)
+                if reason is not None:
+                    return f"service account {account_id}: {reason}"
+    return None
+
+
+def held_back(
+    config_dir: Path, repo_root: Path, root: dict[str, str] | None = None,
+    register: Register | None = None,
+) -> dict[str, str]:
+    """The active add-ons that carry their name and are still left out of the realm sync
+    because of what they declare: name -> `declaration_refusal`. Their clients are switched
+    off like those of a withheld add-on, and the rest of the realm is synced."""
+    from . import addon_names, catalog, provenance  # they import this module
+
+    deployed = deployment.load(config_dir) or {}
+    register = reading_register(config_dir) if register is None else register
+    modules = catalog.module_names(repo_root, deployed)
+    found = {}
+    for name, origin in provenance.installed(config_dir, repo_root, root, deployed).items():
+        if origin.refused:
+            continue
+        entry = next(e for e in deployment.active_addons(deployed) if e.get("name") == name)
+        path = deployment.resolve_addon_path(entry, repo_root)
+        if addon_names.unverified(config_dir, name, path) is not None:
+            continue  # only its confirmed names are planned
+        manifest, _ = deployment.load_addon_manifest(path)
+        reason = declaration_refusal(register, name, manifest or {}, modules)
+        if reason is not None:
+            found[name] = reason
+    return found
+
+
 def _parse_accounts(
     accounts: object,
     module: Module,
@@ -1875,11 +2112,10 @@ def _parse_accounts(
         roles = []
         for role in declared_roles:
             role = register.check(role, "role", f"{sa_label}: roles")
-            if register.roles[role].owner == "papaia" or role.endswith("-admin"):
-                raise RealmSyncError(
-                    f"{sa_label}: {role} is a platform or admin role; a service account never "
-                    "holds one"
-                )
+            # An installed add-on is left out for it before the plan (`held_back`).
+            refusal = _account_role_refusal(register, module.name, role)
+            if refusal is not None:
+                raise RealmSyncError(f"{sa_label}: {refusal}")
             roles.append(role)
         audiences = []
         for audience in declared_audiences:
@@ -1911,7 +2147,7 @@ def _account_spec(
     account: Account, audiences: list[str], scope_of: Callable[[str], str]
 ) -> ClientSpec:
     default_scopes = set(ACCOUNT_DEFAULT_SCOPES)
-    if PAPERLESS_AUDIENCE in audiences:
+    if ACCOUNT_NAME_AUDIENCES & set(audiences):
         default_scopes.add(ACCOUNT_NAME_SCOPE)
     return ClientSpec(
         account.id,
@@ -2066,10 +2302,12 @@ def _client_policies(
     origins: tuple[str, ...],
     chat_clients: tuple[str, ...] = (),
     members: bool = False,
+    readers: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     """The client policies and profiles the identity provider enforces (security 1.4,
     1.5, 1.9). A `client-scopes` condition may only name a scope that exists, so every
-    policy here names planned exchange scopes only."""
+    policy here names planned exchange scopes only. `readers` are the audiences whose
+    account of READ_ONLY_ACCOUNTS is planned with them."""
     policies: dict[str, dict] = {}
     scope_of = {audience: scope for scope, audience in exchange_scopes.items()}
 
@@ -2111,6 +2349,9 @@ def _client_policies(
         if audience == MEMBERS_AUDIENCE and members:
             refused.append(_attribute_condition(MEMBERS_ATTRIBUTE, "true", negative=True))
             purpose += ", except the accounts confirmed to list their module's persons"
+        if audience in readers:
+            refused.append(_attribute_condition(READ_ONLY_ATTRIBUTE, "true", negative=True))
+            purpose += f", except {READ_ONLY_ACCOUNTS[audience]}, which reads it"
         policies[name] = _policy(
             name,
             purpose,
@@ -2214,6 +2455,25 @@ def _list(mapping: dict, key: str, label: str) -> list:
     return value
 
 
+def _declared_roles(register: Register, module: str, entry: dict, label: str) -> set[str]:
+    """The roles the exposes entry declares in `roles[]` for `module`; RealmSyncError for
+    one the module may not declare."""
+    found: set[str] = set()
+    for role in _list(entry, "roles", label):
+        if not isinstance(role, dict):
+            raise RealmSyncError(f"{label}: a role must be a mapping")
+        unknown = sorted(str(k) for k in set(role) - _ROLE_KEYS)
+        if unknown:
+            raise RealmSyncError(f"{label}: role: unknown field {', '.join(unknown)}")
+        name = register.check(role.get("name"), "role", label)
+        if not register.roles[name].declared_by(module):
+            raise RealmSyncError(f"{label}: role {name} {register.roles[name].refusal()}")
+        if register.roles[name].test_profile_only:
+            raise RealmSyncError(f"{label}: role {name} exists only in the test profile")
+        found.add(name)
+    return found
+
+
 def build_plan(
     register: Register,
     modules: list[Module],
@@ -2221,6 +2481,7 @@ def build_plan(
     *,
     core_audiences: frozenset[str] = frozenset(),
     profile_audiences: dict[str, frozenset[str]] | None = None,
+    profile_roles: list[Module] | tuple[Module, ...] = (),
     platform_pairings: list[Pairing] | tuple[Pairing, ...] = (),
     relay_eligible: dict[str, str] | None = None,
     relay_jwks: list[dict] | None = None,
@@ -2233,7 +2494,9 @@ def build_plan(
     the audiences the core serves itself under its active profiles (persons only);
     `profile_audiences` the audiences of the servers of core profiles without a module,
     with the identity kinds they admit (core_profile_audiences), served like an add-on's
-    but with the client of the realm template;
+    but with the client of the realm template; `profile_roles` the core profiles of
+    CORE_PROFILE_ROLE_OWNERS that are on (core_profile_roles), of which only the roles and
+    the roles their widgets name are planned;
     `platform_pairings` the exchange rights the sync sets itself for them.
     `relay_eligible` are the audiences an opt-in of the chat relay may name ({audience:
     add-on}, lib/chat_relay.eligible), `relay_jwks` the public keys of the relay's key
@@ -2273,6 +2536,8 @@ def build_plan(
     }
     # Roles an installed add-on wants in the token scope: its own only.
     installed_visible: dict[str, set[object]] = {}
+    # Roles the widgets of a module name (of every module: its own roles only).
+    widget_visible: dict[str, set[str]] = {}
 
     chain_owner = register.clients[CHAIN_HOLDER].owner
     person_audiences: set[str] = set()
@@ -2336,22 +2601,7 @@ def build_plan(
                     register.check(audience, "audience", entry_label)
                 else:
                     notes.append(f"{entry_label}: audience {audience!r} is not registered")
-            for role in _list(entry, "roles", entry_label):
-                if not isinstance(role, dict):
-                    raise RealmSyncError(f"{entry_label}: a role must be a mapping")
-                unknown = sorted(str(k) for k in set(role) - _ROLE_KEYS)
-                if unknown:
-                    raise RealmSyncError(f"{entry_label}: role: unknown field {', '.join(unknown)}")
-                name = register.check(role.get("name"), "role", entry_label)
-                if not register.roles[name].declared_by(module.name):
-                    raise RealmSyncError(
-                        f"{entry_label}: role {name} {register.roles[name].refusal()}"
-                    )
-                if register.roles[name].test_profile_only:
-                    raise RealmSyncError(
-                        f"{entry_label}: role {name} exists only in the test profile"
-                    )
-                roles.add(name)
+            roles |= _declared_roles(register, module.name, entry, entry_label)
             for surface in _list(entry, "ui", entry_label):
                 if not isinstance(surface, dict):
                     raise RealmSyncError(f"{entry_label}: a ui surface must be a mapping")
@@ -2366,11 +2616,31 @@ def build_plan(
                 accounts += _parse_accounts(
                     entry["service_accounts"], module, register, entry_label, notes
                 )
+        widget_visible[module.name] = _widget_roles(module)
         if module.name in register.declarers:
             for client_id, entry in product_clients.items():
                 if entry.declared_by(module.name):
                     manage(client_id, module.name)
 
+    # The roles of core profiles without a module (`rag-user` of `rag`): created and in the
+    # token scope like a module's; nothing else of the profile is planned here.
+    for module in profile_roles:
+        label = f"core profile module {module.name}"
+        if module.name in own_roles:
+            raise RealmSyncError(f"{label}: also installed as a module")
+        if not isinstance(module.exposes, list):
+            raise RealmSyncError(f"{label}: exposes must be a list")
+        roles = own_roles.setdefault(module.name, set())
+        for entry in module.exposes:
+            if not isinstance(entry, dict):
+                raise RealmSyncError(f"{label}: an exposes entry must be a mapping")
+            entry_label = f"{label}, entry {entry.get('id')}"
+            roles |= _declared_roles(register, module.name, entry, entry_label)
+        widget_visible[module.name] = _widget_roles(module)
+
+    # A widget's roles reach the workplace like the roles of a page: in the token scope.
+    for name, wanted_roles in sorted(widget_visible.items()):
+        visible |= wanted_roles & own_roles[name]
     for name, wanted_roles in sorted(installed_visible.items()):
         visible |= wanted_roles & own_roles[name]
         for role in sorted(wanted_roles - own_roles[name]):
@@ -2489,10 +2759,12 @@ def build_plan(
 
     _plan_client_keys(register, modules, clients, notes)
     client_addresses = _plan_client_addresses(register, modules, clients, notes)
+    decision_scopes = _plan_decision_scopes(register, modules, clients)
 
     # Service accounts: one client each, with the scopes of its installed audiences only.
     # It obtains an audience with client_credentials and scope=aud-<a>; no exchange.
     members: dict[str, Account] = {}
+    readers: dict[str, str] = {}  # audience of READ_ONLY_ACCOUNTS -> the account holding it
     for account in accounts:
         if account.id in clients:
             raise RealmSyncError(f"service account {account.id} is declared twice")
@@ -2515,6 +2787,22 @@ def build_plan(
                         "needs the operator's confirmation "
                         f"('papaia-ctl addon members allow {account.module}')"
                     )
+            elif (
+                account.id == READ_ONLY_ACCOUNTS.get(audience)
+                and account.effects == ("read",)
+                and not account.roles
+                and audience not in held_audiences
+            ):
+                if audience in (profile_audiences or {}):
+                    readers[audience] = account.id
+                    active.append(audience)
+                    exchange_scopes[register.exchange_scope(audience)] = audience
+                else:
+                    notes.append(
+                        f"service account {account.id}: audience {audience} is assigned only "
+                        "while the core's profile rag serves it; the server of an add-on does "
+                        "not limit the account to reading"
+                    )
             elif "service" not in identities.get(audience, set()):
                 if audience in held_audiences:
                     notes.append(
@@ -2522,8 +2810,13 @@ def build_plan(
                         "while its add-on differs from its confirmed names"
                     )
                     continue
+                only = (
+                    f"; {account.id} may hold it with effects [read] and no role only"
+                    if account.id == READ_ONLY_ACCOUNTS.get(audience)
+                    else ""
+                )
                 raise RealmSyncError(
-                    f"service account {account.id}: audience {audience} accepts persons only"
+                    f"service account {account.id}: audience {audience} accepts persons only{only}"
                 )
             else:
                 active.append(audience)
@@ -2532,6 +2825,23 @@ def build_plan(
         if MEMBERS_AUDIENCE in account.audiences:
             clients[account.id].record[MEMBERS_ATTRIBUTE] = (
                 "true" if account.id in members else "false"
+            )
+        if account.id in READ_ONLY_ACCOUNTS.values():
+            clients[account.id].record[READ_ONLY_ATTRIBUTE] = (
+                "true" if account.id in readers.values() else "false"
+            )
+    # The user of a service account keeps the default roles of the realm (`account_users`).
+    # A role that the scope of a reading account mapped would reach its token, and with it
+    # every grant made to that role, without a grant to the account itself. A role the
+    # account does not hold is no safer: the identity provider leaves a scope that maps roles
+    # out of the token of a user who holds none of them, audience included. So the scope
+    # maps no role at all, for none of the clients that hold it.
+    for audience, account_id in sorted(readers.items()):
+        withheld = scope_roles.pop(register.exchange_scope(audience), None)
+        if withheld:
+            notes.append(
+                f"audience {audience}: the roles {', '.join(sorted(withheld))} of its pairings "
+                f"are not mapped while the service account {account_id} holds its scope"
             )
 
     roles = {name: "papaia" for name in PLATFORM_ROLES}
@@ -2583,7 +2893,7 @@ def build_plan(
     relay_chats = chat_clients if chat_relay.RELAY in clients else ()
     policies, profiles = _client_policies(
         clients, exchange_scopes, person_audiences, origins or CHAIN_ORIGINS, relay_chats,
-        members=bool(members),
+        members=bool(members), readers=frozenset(readers),
     )
     never = register.exchange_clients() - {CHAIN_HOLDER}
     return Plan(
@@ -2608,6 +2918,7 @@ def build_plan(
         person_scope=any(PERSON_SCOPE in s.default_scopes for s in clients.values()),
         template_scopes=template_scopes,
         client_addresses=client_addresses,
+        decision_scopes=decision_scopes,
         retired=frozenset() if chat_relay.RELAY in clients else frozenset({chat_relay.RELAY}),
         chat_clients=relay_chats,
         scope_roles=scope_roles,
@@ -2671,8 +2982,9 @@ def _plan_scope_roles(
     holds it. A scope therefore maps only the roles that every client able to widen its
     tokens with it declares in its confirmed pairing: a managed client, a client of the
     realm template (its platform pairing declares none) and a sign-in client (none
-    either). A service account is no such client: its user holds exactly the roles of its
-    own token scope (`account_users`), so a mapped role adds nothing to its tokens."""
+    either). A service account does not count here: it declares no pairing. Its user keeps
+    the default roles of the realm beside those of its own token scope (`account_users`),
+    so `build_plan` maps no role for a scope that a reading account holds."""
     holders: dict[str, set[str]] = {}
     for spec in clients.values():
         if spec.service_account:
@@ -2812,6 +3124,33 @@ def _plan_client_addresses(
                 declared=True,
             )
     return planned
+
+
+def _plan_decision_scopes(
+    register: Register, modules: list[Module], clients: dict[str, ClientSpec]
+) -> frozenset[str]:
+    """`decision_clients[]`: the scope of the module's approvals as an optional scope of the
+    confidential clients it names and owns. Checked here, before any write."""
+    planned: set[str] = set()
+    for module in modules:
+        if module.decision_clients is None:
+            continue
+        label = f"module {module.name}"
+        try:
+            names = dc.parse(module.decision_clients)
+            dc.check_owner(names, module.name, register)
+        except dc.DecisionClientError as exc:
+            raise RealmSyncError(f"{label}: {exc}") from None
+        for name in names:
+            spec = clients.get(name)
+            if spec is None or spec.kind != "confidential":
+                raise RealmSyncError(
+                    f"{label}: {dc.KEY}: {name} is not a sign-in client the sync manages"
+                )
+            scope = dc.scope_name(module.name)
+            planned.add(scope)
+            spec.optional_scopes.add(scope)
+    return frozenset(planned)
 
 
 def _plan_client_keys(
@@ -3501,6 +3840,9 @@ _SCOPE_ATTRIBUTES = {
     "display.on.consent.screen": "false",
 }
 _AUDIENCE_MAPPERS = frozenset({"oidc-audience-mapper", "oidc-audience-resolve-mapper"})
+# What a claim mapper of an exchange scope writes, for the change the sync reports.
+_CLAIM_TEXTS = {"roles": "the realm roles of the token scope", "groups": "the person's groups",
+                "papaia-memory-groups": "the person's groups"}
 
 _IN_TOKENS = {
     "access.token.claim": "true",
@@ -3589,10 +3931,18 @@ def _same_mapper(mapper: dict, wanted: dict) -> bool:
     )
 
 
+def _assigned_per_client(scope_name: str) -> bool:
+    """A scope that carries a right, by the form of its name (`_Reconciler._taken_back`
+    says which of them the sync removes)."""
+    return (
+        scope_name == OFFLINE or is_exchange_scope(scope_name) or dc.is_decision_scope(scope_name)
+    )
+
+
 def _exchange_event(scope_name: str) -> str:
     return (
         "exchange_right_changed"
-        if is_exchange_scope(scope_name) or scope_name == OFFLINE
+        if _assigned_per_client(scope_name)
         else "config_changed"
     )
 
@@ -3627,18 +3977,44 @@ def _mapper_matches(mapper: dict, audience: str) -> bool:
     )
 
 
+def _shared_person_mapper(name: str) -> dict:
+    """The mapper `name` of the shared person claims, as an exchange scope carries it."""
+    mapper = _named(_person_mappers(), name)
+    assert mapper is not None
+    return mapper
+
+
 def _exchange_roles_mapper() -> dict:
-    """The `roles` mapper of the shared person claims, as every exchange scope carries it:
-    the realm roles of the token scope as the flat claim `roles`."""
-    roles = _named(_person_mappers(), "roles")
-    assert roles is not None
-    return roles
+    """The `roles` mapper every exchange scope carries: the realm roles of the token scope
+    as the flat claim `roles`."""
+    return _shared_person_mapper("roles")
+
+
+def _exchange_groups_mapper() -> dict:
+    """The `groups` mapper of the exchange scopes of GROUP_AUDIENCES: that of the shared
+    person claims (full paths), in access token and introspection only. The ID token and
+    userinfo are the asking client's own: it gets no group there from a scope it asks for."""
+    mapper = _shared_person_mapper("groups")
+    mapper["config"].update({"id.token.claim": "false", "userinfo.token.claim": "false"})
+    return mapper
+
+
+def _exchange_claim_mappers(audience: str) -> list[dict]:
+    """The claims of the person the scope `aud-<audience>` adds: the flat `roles` of the
+    token scope and, for Studio's audiences and the search server of `rag`
+    (GROUP_AUDIENCES) and the memory, the groups."""
+    claims = [_exchange_roles_mapper()]
+    if audience in GROUP_AUDIENCES:
+        claims.append(_exchange_groups_mapper())
+    if audience == memory_profile.AUDIENCE:
+        # Under a claim of its own, and only in the token made for papaia-memory alone.
+        claims.append(memory_profile.groups_mapper(access=True))
+    return claims
 
 
 def _exchange_mappers(audience: str) -> list[dict]:
-    """The mappers of the scope `aud-<audience>`: its audience mapper and the flat `roles`
-    of the token scope."""
-    return [_audience_mapper(audience), _exchange_roles_mapper()]
+    """The mappers of the scope `aud-<audience>`: its audience mapper and its claims."""
+    return [_audience_mapper(audience), *_exchange_claim_mappers(audience)]
 
 
 def _adds_audience(mapper: dict) -> bool:
@@ -3737,12 +4113,15 @@ class _Reconciler(_Actions):
         self.roles()
         self.exchange_scopes()
         self.exchange_scope_roles()
+        self.decision_scopes()
         self.realm_defaults()
         self.shared_scopes()
         self.person_scope()
         scopes = self._scopes()
         clients = self._clients()
         self.client_names = {c["id"]: client_id for client_id, c in clients.items()}
+        if self.withheld_clients(clients) and self.apply:
+            clients = self._clients()
         for client_id in sorted(self.plan.clients):
             self.client(self.plan.clients[client_id], clients.get(client_id), scopes)
         self.exchange_elsewhere(clients, scopes)
@@ -3750,11 +4129,13 @@ class _Reconciler(_Actions):
         self.undeclared_accounts(clients)
         self.never_audience()
         self.chat_relay_mapper(clients)
+        self.chat_memory_mappers(clients)
         self.chain_holder_mark()
         self.chat_relay_mark()
         # Policies before stale scopes: a policy may only name a scope that exists.
         self.client_policies()
         self.stale_exchange_scopes()
+        self.stale_decision_scopes()
         # Fresh: an update names all attributes, and `client` may just have changed some.
         self.harden_clients(self._clients() if self.apply else clients)
         # Last: the policy refuses an update of a managed client without PKCE S256, which
@@ -3795,6 +4176,8 @@ class _Reconciler(_Actions):
                         "DELETE",
                         f"/clients/{client['id']}",
                     )
+                    continue
+                if self._is_withheld(client_id, client):
                     continue
                 print(
                     f"WARNING: managed client {client_id} has no declaration any more; it is "
@@ -4097,20 +4480,23 @@ class _Reconciler(_Actions):
                 continue
             self.scope_settings(name, scope)
             # An exchange scope carries an audience and no role but its pairing roles
-            # (also when adopted; `exchange_scope_roles` maps those), and shows the token
-            # scope's realm roles as the flat claim `roles`. A scope of an earlier core
-            # without that mapper gets it here; any other mapper, a changed `roles` mapper
-            # included, is removed.
+            # (also when adopted; `exchange_scope_roles` maps those), and the claims of
+            # `_exchange_claim_mappers`: the token scope's realm roles as the flat claim
+            # `roles`, for GROUP_AUDIENCES the person's groups. A scope of an earlier core without
+            # one of them gets it here; any other mapper, a changed one of these included,
+            # is removed.
             self.scope_roles(name, scope["id"], self._scope_mapping(name),
                              "exchange_right_changed")
-            roles = _exchange_roles_mapper()
-            has_audience = has_roles = False
+            claims = {m["name"]: m for m in _exchange_claim_mappers(audience)}
+            has_audience = False
+            kept: set[str] = set()
             stale = []
             for mapper in scope.get("protocolMappers") or []:
+                wanted = claims.get(mapper.get("name"))
                 if not has_audience and _mapper_matches(mapper, audience):
                     has_audience = True
-                elif not has_roles and _same_mapper(mapper, roles):
-                    has_roles = True
+                elif wanted and wanted["name"] not in kept and _same_mapper(mapper, wanted):
+                    kept.add(wanted["name"])
                 else:
                     stale.append(mapper)
             base = f"/client-scopes/{scope['id']}/protocol-mappers/models"
@@ -4140,18 +4526,20 @@ class _Reconciler(_Actions):
                     base,
                     _audience_mapper(audience),
                 )
-            if not has_roles:
+            for claim, mapper in claims.items():
+                if claim in kept:
+                    continue
                 self.do(
                     Change(
                         "client-scope",
                         name,
-                        "mapper roles set (the realm roles of the token scope)",
+                        f"mapper {claim} set ({_CLAIM_TEXTS[claim]})",
                         "set_mapper",
                         "exchange_right_changed",
                     ),
                     "POST",
                     base,
-                    roles,
+                    mapper,
                 )
 
     def _holds_policy(self, policy: dict) -> bool:
@@ -4181,6 +4569,72 @@ class _Reconciler(_Actions):
                         "client-scope",
                         name,
                         "removed, no confirmed pairing",
+                        "delete_scope",
+                        "exchange_right_changed",
+                        "delete",
+                    ),
+                    "DELETE",
+                    f"/client-scopes/{scope['id']}",
+                )
+
+    # decision scopes ------------------------------------------------------
+    def _taken_back(self, name: str, scopes: dict[str, dict]) -> bool:
+        """Whether the sync takes the scope from whoever the plan does not give it to:
+        `offline_access`, an exchange scope, and a decision scope an add-on declares or the
+        sync manages. Any other scope of that form is the operator's own."""
+        if not dc.is_decision_scope(name):
+            return _assigned_per_client(name)
+        attributes = (scopes.get(name) or {}).get("attributes") or {}
+        return name in self.plan.decision_scopes or attributes.get(MANAGED) == "true"
+
+    def decision_scopes(self) -> None:
+        """The scopes of `decision_clients`: a name in the token and nothing else. Every
+        mapper and every role mapping is removed, also from a scope that was created by
+        hand and is adopted here."""
+        scopes = self._scopes()
+        for name in sorted(self.plan.decision_scopes):
+            scope = scopes.get(name)
+            if scope is None:
+                self.do(
+                    Change(
+                        "client-scope", name, "created", "create_scope", "exchange_right_changed"
+                    ),
+                    "POST",
+                    "/client-scopes",
+                    {
+                        "name": name,
+                        "protocol": "openid-connect",
+                        "attributes": dict(_SCOPE_ATTRIBUTES),
+                        "protocolMappers": [],
+                    },
+                )
+                continue
+            self.scope_settings(name, scope)
+            self.scope_roles(name, scope["id"], set(), "exchange_right_changed")
+            for mapper in scope.get("protocolMappers") or []:
+                self.do(
+                    Change(
+                        "client-scope",
+                        name,
+                        f"mapper {mapper.get('name')} removed",
+                        "remove_mapper",
+                        "exchange_right_changed",
+                        "delete",
+                    ),
+                    "DELETE",
+                    f"/client-scopes/{scope['id']}/protocol-mappers/models/{mapper['id']}",
+                )
+
+    def stale_decision_scopes(self) -> None:
+        """A managed decision scope no installed add-on declares is removed."""
+        for name, scope in sorted(self._scopes().items()):
+            managed = (scope.get("attributes") or {}).get(MANAGED) == "true"
+            if managed and dc.is_decision_scope(name) and name not in self.plan.decision_scopes:
+                self.do(
+                    Change(
+                        "client-scope",
+                        name,
+                        "removed, no installed add-on declares it",
                         "delete_scope",
                         "exchange_right_changed",
                         "delete",
@@ -4381,12 +4835,13 @@ class _Reconciler(_Actions):
         return self.client_names.get(uid or "", "client")
 
     def realm_defaults(self) -> None:
-        """Neither `offline_access` nor an exchange scope is a default or optional scope
-        of new clients: both are assigned per client only."""
+        """Neither `offline_access` nor an exchange or decision scope is a default or
+        optional scope of new clients: they are assigned per client only."""
+        scopes = self._scopes()
         for kind in ("default", "optional"):
             for scope in self.call("GET", f"/default-{kind}-client-scopes") or []:
                 name = scope["name"]
-                if name == OFFLINE or is_exchange_scope(name):
+                if self._taken_back(name, scopes):
                     self.do(
                         Change(
                             "realm",
@@ -4636,6 +5091,46 @@ class _Reconciler(_Actions):
         body["attributes"] = dict(attributes, **body["attributes"])
         self.do(change, "PUT", f"/clients/{current['id']}", body)
 
+    def _is_withheld(self, client_id: str, client: dict) -> bool:
+        """Whether the client belongs to a withheld add-on and to nothing that is planned."""
+        attributes = client.get("attributes") or {}
+        if client_id in self.plan.clients:
+            return False
+        if attributes.get(MANAGED) == "true":
+            return attributes.get(OWNER) in self.plan.withheld
+        return client_id in self.plan.withheld_accounts
+
+    def withheld_clients(self, clients: dict[str, dict]) -> bool:
+        """Switch off the clients of withheld add-ons, and on again those an earlier sync
+        switched off once their add-on carries its name. Nothing is deleted, so neither a
+        key nor an assignment has to be made again. One switched off by hand stays as it
+        is. True when there was something to do."""
+        found = False
+        for client_id, client in sorted(clients.items()):
+            marked = (client.get("attributes") or {}).get(WITHHELD) == "true"
+            if self._is_withheld(client_id, client):
+                if client.get("enabled") is False:
+                    continue
+                action, changes = "switched off, its add-on is withheld", {
+                    "enabled": False, "attributes": {WITHHELD: "true"}}
+            elif marked and (
+                client_id in self.plan.clients
+                or client_id in self.plan.legacy_accounts
+                or (client.get("attributes") or {}).get(OWNER) in self.plan.standing
+            ):
+                action, changes = "switched on, its add-on is no longer withheld", {
+                    "enabled": True, "attributes": {WITHHELD: ""}}
+            else:
+                continue
+            found = True
+            self.do(
+                Change("client", client_id, action, "update_client"),
+                "PUT",
+                f"/clients/{client['id']}",
+                rh.client_update(client, **changes),
+            )
+        return found
+
     def undeclared_accounts(self, clients: dict[str, dict]) -> None:
         """Clients with an active service account are exactly the declared ones (and the
         sync account). A managed account without declaration is deleted with its key
@@ -4643,7 +5138,7 @@ class _Reconciler(_Actions):
         A registered legacy account of a module's own setup is named, not changed."""
         kept = set(self.plan.clients) | set(CORE_ACCOUNTS) | self.plan.held_accounts
         for client_id, client in sorted(clients.items()):
-            if client_id in kept:
+            if client_id in kept or self._is_withheld(client_id, client):
                 continue
             attributes = client.get("attributes") or {}
             if attributes.get(MANAGED) == "true" and attributes.get(KIND) == SERVICE_ACCOUNT:
@@ -4884,6 +5379,7 @@ class _Reconciler(_Actions):
         `aud-*` scope (managed clients get exactly their planned scopes in `client`;
         pairings name only register clients, which are managed once installed). A holder
         or register client without an installed module is treated like any other client.
+        A decision scope has only the clients its add-on names (`decision_clients`).
         Bearer-only clients never obtain a token, so a scope there has no effect, unless
         the client has token exchange switched on: no client with token exchange keeps an
         `aud-*` scope. Keycloak's own `realm-management` is bearer-only without exchange
@@ -4901,7 +5397,7 @@ class _Reconciler(_Actions):
             kept = self.plan.template_scopes.get(client_id, set())
             for kind in ("default", "optional"):
                 for name in sorted(client.get(f"{kind}ClientScopes") or []):
-                    if name != OFFLINE and not is_exchange_scope(name):
+                    if not self._taken_back(name, scopes):
                         continue
                     if kind == "optional" and name in kept:
                         continue
@@ -4965,10 +5461,11 @@ class _Reconciler(_Actions):
     def never_audience(self) -> None:
         """No client that exchanges tokens is an audience, the chain holder aside: no
         scope `aud-<client>` and no audience mapper naming it, on any client scope or any
-        client. Managed clients, Keycloak's shared scopes and the exchange scopes are
-        already checked above (they carry no foreign audience at all)."""
+        client. Managed clients, Keycloak's shared scopes, the exchange scopes and the
+        decision scopes are already checked above (they carry no foreign audience at all)."""
         never = self.plan.never_audiences
         checked = DEFAULT_SCOPES | {OFFLINE} | set(self.plan.exchange_scopes)
+        checked |= self.plan.decision_scopes
         if self.plan.person_scope:
             checked |= {PERSON_SCOPE}
         for name, scope in sorted(self._scopes().items()):
@@ -5058,6 +5555,28 @@ class _Reconciler(_Actions):
             chat = clients.get(client_id)
             if chat is not None:
                 self._chat_relay_mapper(client_id, chat)
+
+    def chat_memory_mappers(self, clients: dict[str, dict]) -> None:
+        """With the profile `memory` off the chat client carries none of its mappers, so
+        nobody who holds a chat token reads the groups of a person. With it on the role sync
+        makes them from the rendered realm (lib/render_core.py)."""
+        chat = clients.get(memory_profile.CHAT_CLIENT)
+        if chat is None or memory_profile.AUDIENCE in self.plan.clients:
+            return
+        for mapper in chat.get("protocolMappers") or []:
+            if mapper.get("name") in memory_profile.CHAT_MAPPERS:
+                self.do(
+                    Change(
+                        "client",
+                        memory_profile.CHAT_CLIENT,
+                        f"mapper {mapper['name']} removed (the profile memory is off)",
+                        "remove_mapper",
+                        "exchange_right_changed",
+                        "delete",
+                    ),
+                    "DELETE",
+                    f"/clients/{chat['id']}/protocol-mappers/models/{mapper['id']}",
+                )
 
     def _chat_relay_mapper(self, client_id: str, chat: dict) -> None:
         wanted = chat_servers.audience_mapper(chat_relay.RELAY)
@@ -5531,6 +6050,9 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
         print("Realm sync skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
+        from . import restore_compare  # it imports this module
+
+        restore_compare.external_provider(config_dir, clear=not check)
         return sync_external_allowlist(tree, config_dir, repo_root, check=check)
     keycloak = tree.get(kcs._KEYCLOAK_NODE, {})
     try:
@@ -5560,6 +6082,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             core_audiences=people_account.core_audiences(tree)
             | audit_report_account.core_audiences(tree),
             profile_audiences=core_profile_audiences(config_dir, repo_root, register),
+            profile_roles=core_profile_roles(config_dir, repo_root),
             platform_pairings=audit_report_account.platform_pairings(tree)
             + me_area.platform_pairings(tree)
             + rag_manager_access.platform_pairings(tree),
@@ -5597,6 +6120,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             if problem is not None:
                 raise rh.HardeningError(f"back-channel logout of {client_id}: {problem}")
         removed = _uninstalled(config_dir, plan)
+        _withheld(config_dir, repo_root, root, register, plan)
         from . import federation  # it imports this module
 
         upstream = federation.load(config_dir)
@@ -5657,6 +6181,13 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             changes += sync_platform_groups(
                 master.call, config_dir, apply=not check, audit=audit
             )
+            from . import restore_compare  # it imports this module
+
+            # Before the first change to roles and clients, which would hide differences.
+            restore_compare.after_restore(
+                MasterAdmin(base_url, ctx, admin_password).call, plan, config_dir,
+                clear=not check,
+            )  # fmt: skip
             api = AdminApi(base_url, ctx, token)
             reconciler = _Reconciler(
                 api.call,
@@ -5907,6 +6438,7 @@ def installation_plan(
         core_audiences=people_account.core_audiences(tree)
         | audit_report_account.core_audiences(tree),
         profile_audiences=core_profile_audiences(config_dir, repo_root, register),
+        profile_roles=core_profile_roles(config_dir, repo_root),
         platform_pairings=audit_report_account.platform_pairings(tree)
         + me_area.platform_pairings(tree)
         + rag_manager_access.platform_pairings(tree),
@@ -6059,6 +6591,24 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
         f"Client keys of {module} applied: {len(reconciler.changes)} change(s).", flush=True
     )
     return 0
+
+
+def _withheld(
+    config_dir: Path, repo_root: Path, root: dict[str, str], register: Register, plan: Plan
+) -> None:
+    """Set `plan.withheld`, `plan.withheld_accounts` and `plan.standing` from the installed
+    add-ons. One left out for what it declares (`held_back`) counts as withheld here."""
+    from . import provenance  # it imports this module
+
+    found = provenance.installed(config_dir, repo_root, root)
+    names = {name for name, origin in found.items() if origin.refused}
+    names |= held_back(config_dir, repo_root, root, register).keys()
+    plan.withheld = frozenset(_owner_value(name) for name in names)
+    plan.standing = frozenset(_owner_value(name) for name in found.keys() - names)
+    plan.withheld_accounts = frozenset(
+        account for account in plan.legacy_accounts
+        if names and set(register.service_accounts[account].declarers) <= names
+    )
 
 
 def _uninstalled(config_dir: Path, plan: Plan) -> set[str]:

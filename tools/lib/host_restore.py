@@ -21,23 +21,32 @@ from, and must be able to see that deletions made after that point did not come 
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+import yaml
 
 from . import (
     backup,
     backup_crypt,
     common,
+    compat,
+    core_journal,
     deployment,
     envtree,
+    erasure_journal,
     erasure_targetless,
     images,
+    model_usage,
     module_actions,
     suite,
+    topology,
 )
 
 RELEASE_NAME = "RELEASE"
@@ -45,6 +54,8 @@ LATEST_DIR = "latest"
 POINT_NAME = "POINT"
 JOURNAL_FOLDER = "erasure-journal"
 CORE_SOURCES = ("identity", "core-chat", "model-gateway")
+# Core services that apply their own journal before they serve.
+SELF_REPLAYED = frozenset(name for name, _ in erasure_journal.CORE_MODULES.values())
 
 MAX_RELEASE_BYTES = 2048
 MAX_JOURNAL_BYTES = 64 * 1024 * 1024
@@ -250,15 +261,27 @@ def _timestamp(value: object) -> datetime | None:
 def _since(path: Path, module: str, created: datetime) -> int:
     """How many entries of the journal were written at or after `created`. ValueError
     when the file cannot be read as the journal of `module`."""
+    return sum(at >= created for _line, at in _lines(path, module))
+
+
+def _lines(path: Path, module: str) -> list[tuple[dict, datetime]]:
+    """The entries of the journal of `module` with their times; ValueError when the file
+    cannot be read as that journal."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
         raise ValueError("unreadable") from None
     with os.fdopen(fd, "rb") as fh:
         data = fh.read(MAX_JOURNAL_BYTES + 1)
+    return journal_entries(data, module)
+
+
+def journal_entries(data: bytes, module: str) -> list[tuple[dict, datetime]]:
+    """The entries of the journal of `module` in `data`; ValueError when it cannot be read
+    as that journal."""
     if len(data) > MAX_JOURNAL_BYTES:
         raise ValueError("too large")
-    count = 0
+    entries = []
     # A last line without a line break is a write that never completed.
     for raw in data[: data.rfind(b"\n") + 1].splitlines():
         if len(raw) > MAX_JOURNAL_LINE:
@@ -278,9 +301,205 @@ def _since(path: Path, module: str, created: datetime) -> int:
         at = _timestamp(line.get("at"))
         if at is None:
             raise ValueError("no valid time")
-        if at >= created:
-            count += 1
-    return count
+        entries.append((line, at))
+    return entries
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# erased data must not come back
+# ─────────────────────────────────────────────────────────────────────────
+
+# The start gate applies the journals `core-chat` and `model-gateway` again only when it is
+# set back with Keycloak's database, and it needs the accounts of that database to find the
+# people in them. The request log of agentgateway names a person by the pseudonym of the
+# chat account id, so its erasures are found only with the chat's accounts of the same
+# time as well (lib/model_usage.py).
+_USAGE_STORE = model_usage.VOLUME
+_CHAT_STORE = "librechat-mongodb"
+_ERASED_STORES = {
+    _CHAT_STORE: ("core-chat", "chat data"),
+    "litellm-postgresql": ("model-gateway", "model gateway data"),
+    _USAGE_STORE: ("model-gateway", "the request log of agentgateway"),
+}
+_IDENTITY_STORE = "keycloak-postgresql"
+_STORE_TITLES = {_IDENTITY_STORE: "Keycloak's database", _CHAT_STORE: "the chat's database"}
+
+
+class ErasedDataError(backup.BackupError):
+    """The restore would bring erased data back."""
+
+
+def point_start(manifest: dict) -> datetime:
+    """When the backup of the point began: an erasure after that may be missing in it."""
+    started = _timestamp(manifest.get("started_at"))
+    if started is not None:
+        return started
+    # A point of an earlier release: the id is the host's local time at the start and
+    # `created_at` the end. The earlier one of the two, so that a doubt refuses.
+    found = [_timestamp(manifest.get("created_at"))]
+    try:
+        found.append(datetime.strptime(str(manifest.get("id")), backup._ID_FORMAT)
+                     .astimezone(timezone.utc))
+    except ValueError:
+        pass
+    times = [t for t in found if t is not None]
+    if not times:
+        raise ErasedDataError(
+            "Restore refused: the restore point does not say when it was taken, so it cannot "
+            "be ruled out that it brings erased data back. Restore it with Keycloak's database."
+        )
+    return min(times)
+
+
+# papaia-replay applies the journal `model-gateway` to the request log of agentgateway only
+# if its image can. A checkout says that the pinned image can by passing this option to the
+# service: an image without support for the request log refuses the option and does not
+# start, so the option cannot outrun the image.
+_REPLAY_SERVICE = "papaia-replay"
+_REPLAY_USAGE_OPTION = "--usage-db"
+
+
+def replay_knows_request_log(repo_root: Path) -> bool:
+    """Whether this checkout runs a papaia-replay that applies erasures to the request log.
+    Whatever cannot be read counts as not."""
+    try:
+        for path in compat.compose_files(Path(repo_root) / "src" / "docker-compose.yml"):
+            services = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("services")
+            body = (services or {}).get(_REPLAY_SERVICE)
+            if not isinstance(body, dict):
+                continue
+            command = body.get("command") or []
+            words = command.split() if isinstance(command, str) else [str(w) for w in command]
+            return any(w == _REPLAY_USAGE_OPTION or w.startswith(f"{_REPLAY_USAGE_OPTION}=")
+                       for w in words)
+    except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError):
+        return False
+    return False
+
+
+def check_request_log_can_be_erased(
+    config_dir: Path, repo_root: Path, artifacts: list, *, whole: bool = False
+) -> None:
+    """Refuse to restore the request log of agentgateway while papaia-replay cannot apply
+    erasures to it: the erased rows would come back and nothing would say so. It does not
+    depend on what the journals hold. Without the profile `lifecycle` no journal is applied
+    at all, which check_erased_stay_erased answers; a whole restore brings the point's own
+    profiles, so the current ones do not count for it."""
+    if not any(a.kind == "volume" and a.source.endswith(f"_{model_usage.VOLUME}")
+               for a in artifacts):
+        return
+    if replay_knows_request_log(repo_root):
+        return
+    profiles = common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env"))
+    if profiles and not whole and not {"lifecycle", model_usage.PROFILE} <= profiles:
+        return
+    raise ErasedDataError(
+        "Restore refused: the papaia-replay of this release cannot apply erasures to the "
+        "request log of agentgateway, so restoring the request log could bring erased data "
+        "back unnoticed. Use a release whose papaia-replay handles the request log, or name "
+        "the other databases to restore with --only."
+    )
+
+
+def check_erased_stay_erased(
+    config_dir: Path, backup_dir: Path, manifest: dict, artifacts: list, *, whole: bool = False
+) -> list[str]:
+    """Refuse a restore that replaces chat or model gateway data without Keycloak's database
+    (for the request log of agentgateway also without the chat's) while a journal records
+    an erasure after the restore point, or cannot be read. Revoked model keys do not
+    count: they are deleted again after the gateway is back, by the `start` that follows a
+    restore on one host and by a distributed restore itself
+    (model_gateway.replay_revocations).
+
+    Only the profile `lifecycle` applies those journals again, the request log only while
+    the profile `agentgateway` is on: without them the databases in the selection change
+    nothing. A selection is refused all the same; a restore of a whole point, which cannot
+    leave data out, goes through with the warnings returned."""
+    volumes = [a.source for a in artifacts if a.kind == "volume"]
+    env = common.parse_env_file(Path(config_dir) / ".env")
+    profiles = common.cluster_profiles(env)
+    replayed = "lifecycle" in profiles
+
+    def selected(name: str) -> bool:
+        return any(v.endswith(f"_{name}") for v in volumes)
+
+    # (journal, what, whether the journal is applied again at all, the databases it needs)
+    stores = []
+    for name, (source, label) in _ERASED_STORES.items():
+        if not selected(name):
+            continue
+        usage = name == _USAGE_STORE
+        possible = replayed and (not usage or model_usage.PROFILE in profiles)
+        needed = [_IDENTITY_STORE]
+        if usage and "librechat" in profiles:
+            needed.append(_CHAT_STORE)
+        if not (possible and all(selected(n) for n in needed)):
+            stores.append((source, label, possible, needed))
+    if not stores:
+        return []
+    project = manifest.get("core_project") or "papaia"
+    held = {a.get("target") for a in manifest.get("artifacts") or [] if isinstance(a, dict)}
+    warnings: list[str] = []
+
+    def refuse(reason: str, possible: bool, needed: list[str]) -> None:
+        if whole and not possible:
+            warnings.append(f"{reason} Erase those persons again after the restore.")
+            return
+        missing = [n for n in needed if not selected(n)]
+        out = ("the chat, model gateway and request log data" if selected(_USAGE_STORE)
+               else "the chat and model gateway data")
+        if not possible:
+            way_out = f"Leave {out} out with --only, or choose a later restore point."
+        elif all(f"{project}_{n}" in held for n in missing):
+            added = " and ".join(f"'volume:{project}_{n}'" for n in missing)
+            way_out = f"Add {added} to --only, or restore the whole point."
+        else:
+            without = " and ".join(_STORE_TITLES[n] for n in missing
+                                   if f"{project}_{n}" not in held)
+            way_out = (f"This point holds no copy of {without}: choose a point that does, "
+                       f"or leave {out} out with --only.")
+        raise ErasedDataError(f"Restore refused: {reason} {way_out}")
+
+    # The installation's own journal knows of later erasures than a copy of the target does;
+    # the local copy holds what could not be written to the target yet.
+    installed = env.get("PAPAIA_BACKUP_DIR", "")
+    folders = [Path(backup_dir) / JOURNAL_FOLDER, Path(config_dir) / "state" / JOURNAL_FOLDER]
+    if installed and not common.is_placeholder(installed):
+        own = Path(installed) / JOURNAL_FOLDER
+        if replayed and not own.is_dir():
+            refuse(f"the erasure journal {own} is missing (is the backup target mounted?), so "
+                   "it cannot be ruled out that this brings erased data back.",
+                   stores[0][2], stores[0][3])
+        folders.append(own)
+
+    start = point_start(manifest)
+    for source, label, possible, needed in stores:
+        erased = set()
+        for folder in folders:
+            path = folder / f"{source}.jsonl"
+            try:
+                os.stat(path)
+                lines = _lines(path, source)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                refuse(f"the erasure journal {path} cannot be read, so it cannot be ruled out "
+                       "that this brings erased data back.", possible, needed)
+                continue
+            erased.update(line.get("id") or line["seq"] for line, at in lines
+                          if at >= start and line["kind"] != "key_revoke")
+        if erased:
+            if not replayed:
+                why = "and without the profile lifecycle the erasure journal is not applied again"
+            elif not possible:
+                why = ("and without the profile agentgateway the erasure journal is not "
+                       "applied to it")
+            else:
+                without = " and ".join(_STORE_TITLES[n] for n in needed if not selected(n))
+                why = f"without {without}, and the erasure journal is then not applied again"
+            refuse(f"{len(erased)} erasure(s) recorded after this restore point would be "
+                   f"undone: the selection replaces {label} {why}.", possible, needed)
+    return warnings
 
 
 def _replays(config_dir: Path, restore_point: str, correlation_id: str) -> dict[str, str]:
@@ -325,7 +544,8 @@ def erasure_probe(
     addons: list[str] | None = None,
 ) -> ProbeResult:
     """Check every journal at the target after a restore of `restore_point` (taken at
-    `created_at`). `addons` narrows it to the add-ons of a scoped restore."""
+    `created_at`). `addons` narrows it to the add-ons of a scoped restore, and to the core
+    modules that restore left due (lib/core_journal.py)."""
     if not _POINT_RE.match(restore_point or ""):
         raise backup.BackupError("restore point id is not valid")
     if not _UUID_RE.match(correlation_id or ""):
@@ -362,7 +582,10 @@ def erasure_probe(
 
     result = ProbeResult()
     for module in sorted(modules):
-        if wanted is not None and module not in wanted:
+        core = core_journal.module(module)
+        if wanted is not None and module not in wanted and not (
+                core is not None
+                and (module in replays or module in (pending or {}).get("modules", {}))):
             continue
         if not _MODULE_RE.match(module):
             result.modules.append(ModuleProbe(module[:64], 0, "fail", "journal_unreadable"))
@@ -376,14 +599,15 @@ def erasure_probe(
         except ValueError:
             result.modules.append(ModuleProbe(module, 0, "fail", "journal_unreadable"))
             continue
-        if module in CORE_SOURCES:
+        if module in CORE_SOURCES or module in SELF_REPLAYED:
             result.modules.append(ModuleProbe(module, count, "core", "core_source"))
             continue
         if count == 0:
             result.modules.append(ModuleProbe(module, 0, "pass", "nothing_journaled"))
             continue
-        result.modules.append(ModuleProbe(module, count, *_module_state(
-            module, installed, repo_root, pending, replays)))
+        state = _module_state(module, installed, repo_root, pending, replays) if core is None \
+            else _core_state(core, Path(config_dir), Path(repo_root), pending, replays)
+        result.modules.append(ModuleProbe(module, count, *state))
     return result
 
 
@@ -401,6 +625,22 @@ def _module_state(module: str, installed: dict, repo_root: Path, pending: dict |
         declared = []
     if "erasure-replay" not in declared:
         return "fail", "no_replay_action"
+    return _replay_state(module, pending, replays)
+
+
+def _core_state(core: core_journal.CoreModule, config_dir: Path, repo_root: Path,
+                pending: dict | None, replays: dict[str, str]) -> tuple[str, str]:
+    if not core_journal.profile_on(config_dir, core):
+        # Nothing of it runs. The render that brings it back with its journal marks the
+        # replay due (core_journal.generate_override).
+        return "pass", "applied_when_enabled"
+    if not core_journal.supported(repo_root, core) or topology.is_distributed(config_dir):
+        return "fail", "no_replay_action"
+    return _replay_state(core.name, pending, replays)
+
+
+def _replay_state(module: str, pending: dict | None,
+                  replays: dict[str, str]) -> tuple[str, str]:
     if replays.get(module) == "error":
         return "fail", "replay_failed"
     if replays.get(module) != "allowed":
@@ -408,6 +648,43 @@ def _module_state(module: str, installed: dict, repo_root: Path, pending: dict |
     if pending and "erasure-replay" in (pending.get("modules") or {}).get(module, []):
         return "fail", "replay_pending"
     return "pass", "replayed"
+
+
+# Where a release names the journals its core applies or lists.
+_JOURNAL_NAMES_IN = ("host_restore.py", "erasure_journal.py", "core_journal.py")
+
+
+def failing_after_rollback(backup_dir: Path, manifest: dict,
+                           show: Callable[[str], bytes | None]) -> list[tuple[str, int]]:
+    """(module, entries) of the journals the erasure probe of another release will fail
+    for once restore point `manifest` is back: entries since the point, of a module that
+    is neither an add-on of the point nor named in the core of that release. `show` gives
+    a file of that release by its path in the repository, None when there is none."""
+    if show("tools/lib/host_restore.py") is None:
+        return []  # that release has no probe
+    known = {str(name) for name in manifest.get("addons") or []}
+    for name in _JOURNAL_NAMES_IN:
+        source = show(f"tools/lib/{name}")
+        try:
+            tree = ast.parse(source or b"")
+        except SyntaxError as exc:
+            raise backup.BackupError(f"{name} of the release cannot be read: {exc}") from None
+        known |= {node.value for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    created = _timestamp(manifest.get("created_at"))
+    if created is None:
+        raise backup.BackupError("the restore point has no valid creation time")
+    found = []
+    for path in sorted((Path(backup_dir) / JOURNAL_FOLDER).glob("*.jsonl")):
+        if path.stem in known:
+            continue
+        try:
+            count = _since(path, path.stem, created)
+        except ValueError as exc:
+            raise backup.BackupError(f"{path} cannot be read as a journal: {exc}") from None
+        if count:
+            found.append((path.stem, count))
+    return found
 
 
 def record_probe(config_dir: Path, restore_point: str, result: ProbeResult,

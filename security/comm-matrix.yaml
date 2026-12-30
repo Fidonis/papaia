@@ -80,10 +80,13 @@ rows:
     direction: internal
     from: add-ons, librechat
     from_network: papaia-net or the add-on's network
-    to: litellm
+    to: litellm, agentgateway
     ports: [4000]
     protocol: tcp
-    purpose: model calls through the model gateway
+    purpose: >-
+      model calls through the model gateway, at the one that serves the consumers
+      (PAPAIA_MODEL_GATEWAY). The other ports of agentgateway listen on the same networks, the
+      add-ons' included (K-25)
     when: always
     required: true
 
@@ -260,8 +263,8 @@ rows:
 
   - id: K-20
     direction: outbound
-    from: litellm
-    from_network: litellm-egress
+    from: litellm, agentgateway
+    from_network: litellm-egress, agentgateway-egress
     to: model server outside the installation
     ports: [443]
     protocol: tcp
@@ -288,3 +291,181 @@ rows:
       route out
     when: always (profile audit, bundled Keycloak)
     required: true
+
+  - id: K-22
+    direction: internal
+    from: papaia-work-bff
+    from_network: papaia-extract-net
+    to: papaia-extract
+    ports: [8000]
+    protocol: tcp
+    purpose: >-
+      the text of a document or picture handed to the workplace (docs/extraction.md); the
+      network holds the workplace's backend, papaia-extract and Tika alone and has no
+      route out
+    when: always (profile work)
+    required: true
+
+  - id: K-23
+    direction: internal
+    from: papaia-extract
+    from_network: papaia-extract-net
+    to: qdrant-ingest-tika
+    ports: [9998]
+    protocol: tcp
+    purpose: parsing and OCR of that file by the platform's Apache Tika server
+    when: always (profile work)
+    required: true
+
+  - id: K-24
+    direction: internal
+    from: papaia-work-bff
+    from_network: papaia-rag-work
+    to: qdrant-mcp-tls, qdrant-ingest-tls
+    ports: [8443]
+    protocol: tcp
+    purpose: >-
+      the tool servers of the RAG system, called with the person's token over TLS at the
+      addresses the platform catalog names (docs/rag.md); the network holds the workplace's
+      backend and the two TLS bridges alone and has no route out
+    when: profiles rag and work
+    required: true
+
+  - id: K-25
+    direction: internal
+    from: containers on papaia-net
+    from_network: papaia-net
+    to: agentgateway
+    ports: [4000, 15001, 15002, 15021, 15022]
+    protocol: tcp
+    purpose: >-
+      model calls with a module key, from the consumers while agentgateway serves them (K-05).
+      The other ports listen there too: the read routes of the management with a key of their
+      own (15001, papaia-manager), the administration UI behind the sign-in (15002), readiness
+      (15021) and the metrics with a key of their own (15022)
+    when: profile agentgateway
+    required: false
+
+  - id: K-26
+    direction: internal
+    from: agentgateway
+    from_network: papaia-net
+    to: localai, speaches, chatterbox (or the native LocalAI on host.docker.internal)
+    ports: [8080, 8000, 8004]
+    protocol: tcp
+    purpose: the local model and the voice engines
+    when: profile agentgateway
+    required: false
+
+  - id: K-27
+    direction: internal
+    from: agentgateway
+    from_network: papaia-model-guard-net
+    to: model-guard
+    ports: [8000]
+    protocol: tcp
+    purpose: every request is checked before it goes to a model
+    when: profile agentgateway
+    required: false
+
+  - id: K-28
+    direction: internal
+    from: agentgateway
+    from_network: papaia-memory-gateway-net
+    to: papaia-memory-gateway
+    ports: [9001]
+    protocol: tcp
+    purpose: the memory of a person, for requests that carry its headers
+    when: profiles agentgateway and memory
+    required: false
+
+  - id: K-29
+    direction: internal
+    from: papaia-memory-gateway
+    from_network: papaia-memory-gateway-net
+    to: agentgateway
+    ports: [4000]
+    protocol: tcp
+    purpose: the second model call of an answer the processor holds back
+    when: profiles agentgateway and memory
+    required: false
+
+  - id: K-30
+    direction: internal
+    from: papaia-memory-gateway
+    from_network: papaia-memory-processor-net
+    to: papaia-memory
+    ports: [8080]
+    protocol: tcp
+    purpose: the entries a request may be told and what is learned from it
+    when: profiles agentgateway and memory
+    required: false
+
+  - id: K-31
+    direction: internal
+    from: model-gateway-prometheus
+    from_network: papaia-model-metrics-net
+    to: agentgateway
+    ports: [15022]
+    protocol: tcp
+    purpose: the metrics of agentgateway, with a key of their own
+    when: profile agentgateway
+    required: false
+
+  - id: K-32
+    direction: internal
+    from: agentgateway
+    from_network: papaia-model-db-net
+    to: agentgateway-db
+    ports: [5432]
+    protocol: tcp
+    purpose: the request log, metadata only
+    when: profile agentgateway
+    required: false
+
+  - id: K-33
+    direction: internal
+    from: agentgateway-db-maintenance
+    from_network: papaia-model-db-net
+    to: agentgateway-db
+    ports: [5432]
+    protocol: tcp
+    purpose: the roles of the database and the retention of the request log
+    when: profile agentgateway
+    required: false
+
+  - id: K-34
+    direction: internal
+    from: papaia-replay
+    from_network: papaia-replay-usage-net
+    to: agentgateway-db
+    ports: [5432]
+    protocol: tcp
+    purpose: after a restore, the erasures of persons in the request log
+    when: profiles agentgateway and lifecycle
+    required: false
+
+  - id: K-35
+    direction: internal
+    from: edge proxy
+    from_network: papaia-net
+    to: agentgateway
+    ports: [15002]
+    protocol: tcp
+    purpose: >-
+      the read-only administration UI of agentgateway, behind the sign-in of the realm, and,
+      while agentgateway serves the consumers, model calls under /v1 with a key
+      (docs/model-gateway.md, "The public address")
+    when: profile agentgateway
+    required: false
+
+  - id: K-36
+    direction: internal
+    from: agentgateway
+    from_network: papaia-net
+    to: keycloak
+    ports: [8443]
+    protocol: tcp
+    purpose: the token exchange of a sign-in to the administration UI (TLS)
+    when: profile agentgateway
+    required: false

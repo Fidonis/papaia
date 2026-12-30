@@ -53,7 +53,7 @@ before you enable it. Use it for research on public information, not for questio
 contain personal or confidential data.
 
 The bundled alternative that keeps search inside the installation is LibreChat's web
-search with SearXNG and Firecrawl (the `librechat-websearch` profile and the
+search with SearXNG and Firecrawl ([web search](web-search.md); in the chat also the
 `FirecrawlMCP` server).
 
 ## Enable it

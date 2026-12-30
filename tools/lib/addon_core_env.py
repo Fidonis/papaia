@@ -2,8 +2,9 @@
 
 `papaia-ctl setup` writes them into the root `.env`, and modules read them from there
 (docs/architecture.md, "Keys the core owns"): the project of the installation, its
-configuration directory, the directory of the platform PKI, the security profile (ADR 0022)
-and the mode of the installation. A module's `.env.example` may still name them, for its
+configuration directory, the directory of the platform PKI, the security profile (ADR 0022),
+the mode of the installation and the address of the model gateway (lib/gateway_address.py).
+A module's `.env.example` may still name them, for its
 own operation without the core; in the core's installation an add-on's `.env` cannot shadow
 or blank them:
 
@@ -27,20 +28,21 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import common, security_profile
+from . import common, gateway_address, security_profile
 
 PROJECT = "PAPAIA_PROJECT"
 CONFIG_DIR = "PAPAIA_CONFIG_DIR"
 PKI_DIR = "PAPAIA_PKI_DIR"
 PROFILE = security_profile.KEY
 MODE = "PAPAIA_MODE"
+MODEL_GATEWAY = gateway_address.KEY
 # The mode of every add-on in the core's installation: it runs in the suite (platform
 # kit: with `suite`, a module refuses to start without what the suite gives it, such as
 # the halt folder).
 SUITE = "suite"
 
 # The keys, in the order the env file names them.
-KEYS: tuple[str, ...] = (PROJECT, CONFIG_DIR, PKI_DIR, PROFILE, MODE)
+KEYS: tuple[str, ...] = (PROJECT, CONFIG_DIR, PKI_DIR, PROFILE, MODE, MODEL_GATEWAY)
 
 _PLAIN = re.compile(r"\A[A-Za-z0-9_./:@+,=-]*\Z")
 
@@ -58,7 +60,9 @@ def values(root: Mapping[str, str]) -> dict[str, str]:
     * `PAPAIA_PKI_DIR`: as written by setup, else `<PAPAIA_CONFIG_DIR>/pki` (always that);
     * the security profile (`security_profile.KEY`): `standard` when empty, as
       security_profile has it;
-    * `PAPAIA_MODE`: what the root `.env` says, else `suite`.
+    * `PAPAIA_MODE`: what the root `.env` says, else `suite`;
+    * `PAPAIA_MODEL_GATEWAY_URL`: what the root `.env` says (a node of a distributed
+      installation carries it in its bundle), else `http://model-gateway:4000`.
 
     Any other key the root `.env` lacks is empty, so an add-on's `.env` cannot set it
     either."""
@@ -74,6 +78,7 @@ def values(root: Mapping[str, str]) -> dict[str, str]:
         PKI_DIR: str(root.get(PKI_DIR) or (f"{config_dir.rstrip('/')}/pki" if config_dir else "")),
         PROFILE: profile,
         MODE: str(root.get(MODE) or SUITE),
+        MODEL_GATEWAY: str(root.get(MODEL_GATEWAY) or gateway_address.URL),
     }
 
 

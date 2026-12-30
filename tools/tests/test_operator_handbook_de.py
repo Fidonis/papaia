@@ -16,7 +16,7 @@ These tests hold the handbook to those facts, so it cannot drift from the code:
   direction, ports, protocol, duty and way; every row that leaves the host is in the egress
   list;
 - the module matrix holds one of three values per pair and no cycle of "nötig";
-- every section S-1 to S-10 and "Diagnose" exists with the five parts the specification
+- every section S-1 to S-11 and "Diagnose" exists with the five parts the specification
   names, and every section the code cites is there;
 - every `papaia-ctl` command and every `doctor` check the handbook names exists: the usage
   text is read by running `papaia-ctl help`.
@@ -353,7 +353,7 @@ def test_the_module_matrix_equals_the_requires_of_the_manifests():
 
 # --- troubleshooting guide (BE-29, BE-16a) -------------------------------------------
 
-_GUIDE_SECTIONS = [f"S-{n}" for n in range(1, 11)]
+_GUIDE_SECTIONS = [f"S-{n}" for n in range(1, 12)]
 _PARTS = ("Anzeichen.", "Prüfung.", "Behebung.", "Rückkehr.", "Eskalation.")
 
 
@@ -544,6 +544,9 @@ def test_every_call_the_handbook_names_carries_the_flags_its_command_requires():
                 if words[: len(command)] != command:
                     continue
                 given = {token.split("=")[0] for token in words if token.startswith("--")}
+                # For an installed add-on the registered directory counts: no --path to give.
+                if command == ("addon", "install") and "--accept-unlisted-images" in given:
+                    continue
                 if missing := sorted(min(flag) for flag in flags if not flag & given):
                     problems.append(f"{path.name}:{number}: {' '.join(command)} lacks {missing}")
     assert problems == []

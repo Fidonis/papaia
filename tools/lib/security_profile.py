@@ -74,6 +74,9 @@ class Profile:
     # The default of chat.default_tools holds web search (lib/chat_tools.py). Queries the
     # model builds from a chat leave the installation; an explicit setting still decides.
     chat_web_search_default: bool
+    # `work.web_search_default` while the operator set none (lib/work_settings.py): web
+    # search on in a new conversation of the workplace.
+    work_web_search_default: bool
 
 
 PROFILES = {
@@ -90,6 +93,7 @@ PROFILES = {
         idp_console_window=True,
         overlay_drift_fails=False,
         chat_web_search_default=True,
+        work_web_search_default=True,
     ),
     "kritis": Profile(
         name="kritis",
@@ -104,6 +108,7 @@ PROFILES = {
         idp_console_window=False,
         overlay_drift_fails=True,
         chat_web_search_default=False,
+        work_web_search_default=False,
     ),
 }
 
@@ -139,6 +144,11 @@ TABLE = (
     (
         "Web search preselected in a new chat (model specs, `chat.default_tools`)",
         "by default, while its profile is on",
+        "only if the operator sets it",
+    ),
+    (
+        "Web search on in a new conversation of the workplace (`work.web_search_default`)",
+        "by default",
         "only if the operator sets it",
     ),
 )

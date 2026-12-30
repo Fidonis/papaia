@@ -55,7 +55,7 @@ correlation id: the request id.
 | `rejected` | abgelehnt | — |
 | `running` | läuft | the run ends with `done` or `partial` |
 | `done` | erledigt | — |
-| `partial` | teilweise | file a new request after the failure is fixed |
+| `partial` | teilweise | file a new request after the failure is fixed. An add-on that is withheld ([architecture](architecture.md), "Names of the suite") is asked like any other, but an erasure ends here whatever it answered, and the account stays: bring the add-on to a release or confirm its files, then file a new request. An information request ends here when such an add-on declares no way to answer. The report names the add-on, the files and what to do |
 | (open after 7 days, confirmed after 24 hours) | abgelaufen | file a new request |
 
 1. **File.** `person export|erase` sends the request to `papaia-audit` through
@@ -124,7 +124,8 @@ checked the case enables the account again; the service does not disable it a se
 
 `person run` prints one line per row of the records of processing (every `exposes` entry with
 `personal_data: true`): `included`, or `not included` with the reason. A row is never left
-out. Chat, model gateway and identity provider are included through the core paths
+out. Chat, model gateway, identity provider and, with the profile `rag`, the person's own
+documents in the search server are included through the core paths
 ([below](#the-core-services)); `papaia-lifecycle` (its tombstone stays as long as the
 erasure journal), `papaia-audit` (the audit trail is kept on erasure as evidence), the
 contents of uploaded chat files with their text sections in the file search, the gateway's
@@ -133,14 +134,17 @@ reason ([what the core paths do not reach](#the-core-services)).
 
 ## The core services
 
-Chat, model gateway and identity provider keep personal data without a module contract.
-The core brings one export and one erasure path for each; the operator never reaches into
+Chat, model gateway, identity provider and the search server of the profile `rag` keep
+personal data without a module contract. The core brings one export and one erasure path
+for each; the operator never reaches into
 a database. Each path runs where its service runs, through `docker exec`:
 
 | Service | Export | Erasure | Path |
 |---|---|---|---|
 | Chat (`core-chat`) | the chat accounts whose OIDC id is the `sub` (name, user name, mail, provider, times), conversations, messages, file records, presets, prompts, shared links, tags, tool calls, memories, balances and transactions | all of these, plus stored keys, plugin settings, tokens and sessions, then the accounts | a `mongosh` script in the chat database container. It creates a role and a login for this one call (read only for an export, find and remove for an erasure, on the chat's collections only), signs in with it and drops both before it ends. The password is made for the call and lives only in memory and on the script's standard input |
 | Model gateway (`model-gateway`) | the usage sum (`spend`) of every end user that is the `sub`, a chat account id of the person or her mail address | the end-user records of those end users | the gateway's management API inside its container: `GET /customer/info`, `POST /customer/delete`. The per-request spend-log rows and the daily sums are not reached; see "What the core paths do not reach" below |
+| Request log of agentgateway (`model-gateway`, profile `agentgateway`) | the rows under a pseudonym of her `sub`, a chat account id or her mail address, with every column (metadata only) | those rows, and again after a restore ([ledger of erasures](model-gateway.md#usage-and-personal-data)) | `psql` inside the database's container; the ids of the person become pseudonyms first and are passed on its standard input ([model gateway](model-gateway.md#usage-and-personal-data)). While the profile is off and the log exists, it is listed as not included; while `librechat` is off and the chat ran beside the log at some time, the rows under chat account ids are (`agentgateway-chat-ids`, in the erasure proof `not erased model-gateway/usage_rows_of_chat_ids`), unless the ids are still known from an unfinished erasure |
+| Knowledge base (`knowledge-base`, profile `rag`) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (title, metadata, time added, the text put back together from its pieces) and the grants that name her as `user:<sub>` | that collection with its entry in the meta collection, and those grants (as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does). It reports them as erased only after the search server's store holds none of them any more, and fails otherwise | a script run with the search server's interpreter inside its container (`python -I`), which calls Qdrant directly with the api-key of that container's environment; the person is named on its standard input only. Documents of shared collections are not touched (below) |
 | Identity provider (`identity`) | the account (user name, name, mail, attributes, state, creation), groups, realm roles, linked upstream identities, consents (no tokens), stored sign-in events (time, type, client, address) | the account, last | `papaia-lifecycle`'s command `person` as `svc-papaia-lifecycle`, the one account that may end sessions and delete persons; no other account gets these rights |
 
 Stored keys, plugin settings, tokens and sessions of the chat are sign-in material, not data
@@ -148,9 +152,13 @@ about the person: they are erased, never exported. A `sub` that cannot be an id 
 identity provider has no account there.
 
 **Order of an erasure.** First the account is disabled and its sessions and consents end
-(`person.identity_revoke`); then the transfers, the modules, the chat and the gateway; the
-core writes the journal entries `core-chat` and `model-gateway` (`erase_subject`,
-`object_ref` `person_request:<request>`, the person as `subject_ref` only); the account is
+(`person.identity_revoke`); then the transfers, the modules, the chat, the gateway and the
+knowledge base; the core writes the journal entries `core-chat` and `model-gateway`
+(`erase_subject`, `object_ref` `person_request:<request>`, the person as `subject_ref`
+only). The knowledge base has no journal source yet: its erasure is proven as `not
+journaled: a restore can bring it back`, and a `note` line says that a restore of Qdrant
+from before the erasure brings the documents back, so the erasure must be run again; the
+account is
 deleted last (`person.identity_delete`). The running `papaia-lifecycle` journals the
 deactivation and the deletion in `identity` from their admin events and keeps the
 tombstone. When any step before fails, the account is not deleted: it stays disabled, the
@@ -162,10 +170,46 @@ core cannot reach the identity provider: the account is not disabled before the 
 the person could still sign in and add data while it runs, and the output says so in a
 `note` line; disable the account in the identity provider and file a new request.
 
+**Chat account ids of an unfinished erasure.** The chat's erasure removes the accounts, the
+only place their ids come from, while the gateway keeps end users and request log rows under
+them. So an erasure first asks the chat for ids and mail addresses alone (`lookup`, read
+only), writes them to
+`$PAPAIA_CONFIG_DIR/state/person-chat-ids/<SHA-256 of the sub>.json` (folder 0700, file
+0600; ids and addresses in clear) and only then deletes. When they cannot be written, nothing
+of the chat is deleted (`ids_not_kept`). A later request for the person reads the file: an
+erasure deletes under these ids, an export finds the usage under them and names them in
+`model-gateway.json` (`kept_for_an_unfinished_erasure`). The file is removed once chat and
+gateway have erased and the reconciliation finds nothing of the person in either; until then
+the output names it in a `note` line.
+
+The file's mode keeps other accounts of the host out, not every service: those that mount
+`state/` or the whole configuration directory and run as root (LiteLLM, model-guard) or as the
+account that owns that directory (the manager) can read it.
+
+* Was LiteLLM part of the installation when the ids were written and is the profile
+  `litellm` off when the next erasure runs, that erasure erases everything else, keeps the
+  account and the file and ends `partial`: LiteLLM's database still holds the records. Turn
+  the profile on and file a new request. If that database was removed for good, delete the
+  file named in the output first.
+* Two erasures of one person can run at the same time. Each reads the file again before every
+  step of chat and gateway, and removes it only when it holds no id and no address the run
+  did not erase under.
+* A file that cannot be read stops `person export` and `person erase` of this person before
+  anything runs. Check its owner and mode, or repair it. Removing it is no repair: once it is
+  gone and the chat accounts are deleted, no request finds the gateway's records under their
+  ids.
+* `state/` is in no backup and `restore` leaves it as it is. A restore to a point before the
+  erasure brings the chat account back, and the next request finds its ids there; the start
+  gate applies the journaled erasures ([replay.md](replay.md)). After the loss of the host
+  the file is gone: where the restored chat database no longer holds the account, its ids are
+  not known any more, and the gateway's records under them are not found by a request.
+
 **Reconciliation (governance GV-30 for the core services).** After an erasure the core
-asks chat, gateway and identity provider once more for anything that still names the
-person: chat documents filed under her accounts, chat accounts with her `sub` or mail
-address, gateway end users with her `sub`, account id or mail, her account. The output
+asks chat, gateway, knowledge base and identity provider once more for anything that
+still names the person: chat documents filed under her accounts, chat accounts with her
+`sub` or mail address, gateway end users with her `sub`, account id or mail, points of her
+own collection, the collection itself, its entry in the meta collection and grants to
+`user:<sub>`, her account. The output
 names the place and the number, never content (`left core-chat/chat_messages: 2`). Every
 find, and every service that cannot be asked, makes the request `partial`. Every core row
 without a path is named `not checked`; the reconciliation never says that nothing is left
@@ -183,33 +227,51 @@ reason and the retention, in the output and in `not_connected[]` of an archive:
 | Row | What names the person | Retention | Why not reached |
 |---|---|---|---|
 | `core:model-gateway` (`litellm-usage`) | per-request usage rows (`LiteLLM_SpendLogs.end_user`) and daily usage sums (`LiteLLM_DailyEndUserSpend`) under her chat account id; counts and cost, never content | as long as the gateway database; no retention period is set | the gateway's erase removes only the end-user record (proof MN-17); no narrower erase path for these tables is countersigned. The erasure proof says `not erased model-gateway/usage_rows` |
+| `core:model-gateway` (`litellm`) | end-user record and usage rows in the database of LiteLLM, when the profile `litellm` is off and the database exists | as long as that database | LiteLLM does not run, so it cannot be asked: switch the profile on and file a new request. [Deleting the database](model-gateway.md#which-gateway-serves-the-consumers) takes the row with it |
+| `core:model-gateway` (`litellm-chat-ids`) | records of LiteLLM under a chat account id, when the profile `librechat` is off: the ids are not known | as long as that database | switch the chat on and file a new request, unless an earlier erasure noted the ids |
 | `core:chat` (`librechat-logs`) | the chat logs `sub`, user name and mail at sign-in, in its container log and in its log files on the volume `librechat-logs` | container log: rotated by size, 5 x 10 MiB per container, no period, removed with the container; log files: the chat's own rotation | no path for one person; retention of logs is governance GV-24 |
 | `core:model-gateway` (`litellm-logs`) | the chat account id of a request, in the gateway's container log | rotated by size, 5 x 10 MiB per container, no period, removed with the container | as above |
-| `core:rag` (`qdrant-personal`) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (qdrant-mcp-rbac 0.7.0 on) | until deleted by the person (`delete_personal_document`) or with `erase_personal_data` | `export_personal_data` and `erase_personal_data` need a token with the search server's global manage right, which no identity of the core holds yet (Fidonis/papaia#864, #866); an administrator of the search server runs them by `sub`. Erasing the account does not remove the documents |
+| `core:model-gateway` (`agentgateway-logs`) | the pseudonym of a request, in the container log of agentgateway (only with the profile `agentgateway`) | rotated by size, 5 x 10 MiB per container, no period, removed with the container | as above |
 | `core:rag` (`qdrant-shared`) | documents in shared collections whose grant names her user name in `acl_users` | as long as the source the ingester reads | the documents belong to their source and would be written again; they are named, not deleted, and the grant ends with the account |
 
 **Audit.** Every call of a core path is one row with the request id as the correlation id:
 `person.export` (`detail.bytes`), `person.identity_revoke` and `person.identity_delete`
-(`detail.count`), one `person.erase` row per chat collection or gateway kind
-(`detail.objects`, `count`, the journal `kind` and `seq`), and `person.reconcile`. A failed
+(`detail.count`), one `person.erase` row per chat collection, gateway kind or part of the
+knowledge base (`detail.objects`, `count`, and, where a journal entry was written, its
+`kind` and `seq`), and `person.reconcile`. A failed
 call is a row with `result: error` and a code (`backend_failed`, `not_running`,
-`invalid_answer`, `journal_failed`).
+`invalid_answer`, `journal_failed`, `ids_not_kept`). The `lookup` before the chat's erasure
+is part of that step and has no row of its own.
 
 **The workplace** (`work`). `papaia-work-bff` answers the person actions of the module
 contract itself ([The module side](#the-module-side-contract-generation-15)). `papaia-ctl` runs them with the core's Compose
 files (`docker compose run --rm -T --no-deps papaia-work-bff person-export|person-erase`), so
 the workplace and its database have to run. Its part of an archive is `papaia-work.json`; its
 erasure is checked and listed like the one of an add-on (module `papaia-work`, the categories
-of `src/infra/work/exposes.yaml`). One thing differs: **the workplace keeps no erasure journal
-yet.** The proof says `not journaled`, and a `note` line says so as well: restoring a restore
-point taken before the erasure, or going back to an earlier VM snapshot, brings the data back,
-so erase that person again afterwards. `person verify-erasures` does not check the workplace
-and says so in its result; `restore` warns when it brings back the workplace database.
+of `src/infra/work/exposes.yaml`).
+
+**Its erasure journal** is kept from papaia-work 0.6.0 on, with the profiles `work` and
+`lifecycle` on one host ([lifecycle.md](lifecycle.md#the-journal-of-the-workplace)). The
+proof then names the journal entries, and `restore`, `rollback` and `recover-snapshot` apply
+them again before the workplace starts. While that is due, or the journal cannot be used,
+`person export` and `person erase` do not run the workplace step and report it as failed
+(`replay_due`, `journal_unusable`): run `papaia-ctl start` first. A person erased while no
+journal was kept is in none: after restoring a point from before that erasure, erase that
+person again.
+
+Without the journal (an older pinned version, no `lifecycle` profile, a distributed
+installation) the proof says `not journaled`, and a `note` line says so as well: restoring a
+restore point taken before the erasure, or going back to an earlier VM snapshot, brings the
+data back, so erase that person again afterwards; `restore` warns when it brings back the
+workplace database.
+
+`person verify-erasures` does not check the workplace and says so in its result.
 
 **Content in the gateway.** `doctor model_gateway_content` fails when the rendered gateway
 configuration would keep request or response content (prompts in the spend logs, message
-logging, a logging callback, a response cache, the log level `DEBUG`): the usage the core
-exports and erases must not hold any.
+logging, a logging callback, a response cache, the log level `DEBUG`; for agentgateway, log
+and request log settings other than those `render` writes): the usage the core exports and erases must not
+hold any.
 
 ## The module side (contract generation 15)
 
@@ -302,8 +364,8 @@ of `backup --retention-period-days` or `--keep`, or by `backup-delete`). Until t
 erased data is still in the backups. The erasure journal keeps it from coming back:
 `restore` and `rollback` run every module's `erasure-replay` before the module starts, so
 the entries the modules wrote here are applied again (see
-[Wiederherstellung](de/wiederherstellung.md)). The workplace is the exception: it writes no
-entry yet ("The workplace" above).
+[Wiederherstellung](de/wiederherstellung.md)). The workplace does so only where it keeps its
+journal ("The workplace" above).
 
 ## Erasure check after a restore
 
@@ -375,6 +437,6 @@ know it offers it as a plain action, which only reads.
 - The reconciliation over every volume, log and backup (governance GV-30 in full); the
   reconciliation after an erasure covers the core services.
 - A central deletion lock in the core; modules report their own (`legal_hold`).
-- The erasure journal of the workplace: an erasure there is not applied again after a restore
-  (see "The workplace" above).
+- A check of the workplace by `person verify-erasures`; where it keeps no erasure journal,
+  an erasure there is also not applied again after a restore (see "The workplace" above).
 - Distributed installations.

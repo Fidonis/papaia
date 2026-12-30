@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, ingress, me_profile, smtp
+from . import common, gateway_address, ingress, me_profile, smtp
 from .envtree import EnvTree
 
 _HOSTLIKE_NO_FQDN = {"localhost", "127.0.0.1", "host.docker.internal"}
@@ -39,6 +39,15 @@ class SetupArgs:
     librechat_host: str | None = None  # public LibreChat URL (DOMAIN_SERVER/DOMAIN_CLIENT)
     localai_host: str | None = None  # public LocalAI URL (LOCALAI_PUBLIC_URL)
     litellm_host: str | None = None  # public LiteLLM proxy URL (LITELLM_PUBLIC_URL)
+    # Which gateway serves the consumers: "agentgateway" | "litellm"; None = sticky, on a
+    # first setup agentgateway (resolve_model_gateway)
+    model_gateway: str | None = None
+    # LiteLLM (profile litellm); None = sticky, off on a first setup with agentgateway
+    enable_litellm: bool | None = None
+    # The operator's word about the forwards of an own reverse proxy (gateway_address)
+    gateway_forwards_removed: bool = False
+    # A distributed installation, which runs one of the two gateways only
+    distributed: bool = False
     manager_host: str | None = None  # public papaia-manager URL (MANAGER_PUBLIC_URL)
     qdrant_host: str | None = None  # public Qdrant URL (QDRANT_PUBLIC_URL)
     npm_admin_host: str | None = None  # public NPM admin URL (NPM_ADMIN_HOST)
@@ -62,6 +71,7 @@ class SetupArgs:
     enable_rag_docling: bool | None = None
     enable_voice: bool | None = None  # None = sticky / no change
     enable_knowledge_map: bool | None = None  # None = sticky / no change
+    enable_memory: bool | None = None  # None = sticky / no change
     # None = on for a first setup (fresh_init), sticky / no change afterwards
     enable_me: bool | None = None
     # The account page of an external identity provider (ME_ACCOUNT_URL); None = sticky.
@@ -566,6 +576,39 @@ def _work_public_url(
     return current[0] if derived and current else stored
 
 
+def _agentgateway_public_url(
+    root: dict[str, str],
+    args: SetupArgs,
+    edge: ingress.HostScheme | None,
+    app_host: str,
+    sticky_app_host: str,
+) -> str:
+    """AGENTGATEWAY_PUBLIC_URL, the browser-facing address of agentgateway's administration
+    UI (profile agentgateway): `agentgateway.<domain>` on the edge and behind an external
+    proxy, the browser host with AGENTGATEWAY_EXT_PORT with direct port access. A value the
+    operator chose is kept."""
+    port = root.get("AGENTGATEWAY_EXT_PORT", "8201")
+    hosts = (app_host, sticky_app_host)
+    direct = _legacy(lambda h, p: f"{browser_host(h)}:{p}", port, *hosts)
+    stored = "" if args.fresh_init else root.get("AGENTGATEWAY_PUBLIC_URL", "")
+    if common.is_placeholder(stored):
+        stored = ""
+    if edge is not None:
+        return _edge_default(edge, "agentgateway", stored, direct) or stored
+    external = _external_proxy_url(root, "agentgateway", *hosts)
+    derived = (
+        not stored
+        or is_edge_derivation(stored, "agentgateway")
+        or stored.rstrip("/") in (*direct, *external)
+    )
+    if not derived:
+        return stored
+    if args.allow_direct_port_access or _effective_proxy_provider(root, args) == "no_proxy":
+        return f"{browser_host(app_host)}:{port}"
+    current = _external_proxy_url(root, "agentgateway", app_host)
+    return current[0] if current else stored
+
+
 def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     root = tree.setdefault("", {})
     keycloak = tree.setdefault("infra/keycloak", {})
@@ -831,6 +874,11 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     # --- Workplace public URL (host name only, see _work_public_url) ---
     root["WORK_PUBLIC_URL"] = _work_public_url(root, args, edge, app_host, sticky_app_host)
 
+    # --- agentgateway's administration UI (see _agentgateway_public_url) ---
+    root["AGENTGATEWAY_PUBLIC_URL"] = _agentgateway_public_url(
+        root, args, edge, app_host, sticky_app_host
+    )
+
     # --- Domain of the frame cookies pk_ui and pk_sidebar (see cookie_domain) ---
     root[COOKIE_DOMAIN_KEY] = cookie_domain(root)
 
@@ -971,8 +1019,17 @@ def resolve_reverse_proxy(tree: EnvTree, args: SetupArgs) -> EnvTree:
 # on by default: resolve_reverse_proxy puts it into a first setup's profiles, and an
 # installation that has it keeps it until `--no-librechat`.
 CHAT_PROFILE = "librechat"
-_WEB_SEARCH_PROFILE = "librechat-websearch"
+# Web search. `web-search` (SearXNG and Firecrawl) is the operator's switch; the other two
+# follow from it (derive_web_search_profiles): the server through which persons of the
+# workplace search, and what only the chat needs (its tool server and the reranker).
+WEB_SEARCH_PROFILE = "web-search"
+WEB_SEARCH_MCP_PROFILE = "web-search-mcp"
+CHAT_WEB_SEARCH_PROFILE = "librechat-websearch"
 _WEB_SEARCH_LEGACY_PROFILES = {"searxng", "firecrawl", "jinaai"}
+# Every name under which a stored configuration says that web search is on.
+WEB_SEARCH_NAMES = frozenset(
+    {WEB_SEARCH_PROFILE, CHAT_WEB_SEARCH_PROFILE, *_WEB_SEARCH_LEGACY_PROFILES}
+)
 
 # (dir, old_key) -> (dir, new_key). Renames and relocations of env keys that
 # shipped in earlier releases. Values carry over; the old key is dropped.
@@ -1098,18 +1155,24 @@ def migrate_env_keys(tree: EnvTree) -> EnvTree:
     return tree
 
 
+def _before_proxy(profiles: list[str], profile: str) -> None:
+    """Add `profile` unless it is listed, before the bundled proxy, which
+    resolve_reverse_proxy keeps last: behind it, the profile would move on every later run."""
+    if profile not in profiles:
+        profiles.insert(profiles.index("nginx") if "nginx" in profiles else len(profiles), profile)
+
+
 def migrate_web_search_profiles(tree: EnvTree) -> EnvTree:
-    """Replace legacy per-component web search profiles with the unified
-    `librechat-websearch` profile.  Runs unconditionally so that existing
-    config dirs are migrated transparently on the next `papaia-ctl setup`."""
+    """Give an installation that has web search under an earlier name the profile
+    `web-search`: the per-component names are dropped, `librechat-websearch` (all of web
+    search up to 1.15) stays for what the chat needs. Runs unconditionally, so existing
+    config dirs are migrated on the next `papaia-ctl setup`."""
     root = tree.setdefault("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
-    legacy_present = any(p in _WEB_SEARCH_LEGACY_PROFILES for p in profiles)
-    if not legacy_present:
+    if not WEB_SEARCH_NAMES.intersection(profiles):
         return tree
     profiles = [p for p in profiles if p not in _WEB_SEARCH_LEGACY_PROFILES]
-    if _WEB_SEARCH_PROFILE not in profiles:
-        profiles.append(_WEB_SEARCH_PROFILE)
+    _before_proxy(profiles, WEB_SEARCH_PROFILE)
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 
@@ -1118,8 +1181,8 @@ def resolve_librechat(tree: EnvTree, args: SetupArgs) -> EnvTree:
     """Add or remove the `librechat` Compose profile (the chat, its stores and the chat
     relay) based on the operator's choice; None keeps what a prior run wrote (sticky), so
     a first setup and an upgrade keep the chat on. A profile already listed keeps its
-    place. Switching the chat off keeps its data and settings and also switches off the
-    web search, which serves only the chat (resolve_web_search)."""
+    place. Switching the chat off keeps its data and settings; web search stays for the
+    workplace, only the chat's part of it goes."""
     if args.enable_librechat is None:
         return tree
     root = tree.setdefault("", {})
@@ -1127,21 +1190,19 @@ def resolve_librechat(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_librechat:
         if CHAT_PROFILE in profiles:
             return tree
-        # Before the bundled proxy, which resolve_reverse_proxy keeps last: behind it, the
-        # profile would move on every later run.
-        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
-        profiles.insert(at, CHAT_PROFILE)
+        _before_proxy(profiles, CHAT_PROFILE)
     else:
-        dropped = {CHAT_PROFILE, _WEB_SEARCH_PROFILE, *_WEB_SEARCH_LEGACY_PROFILES}
+        dropped = {CHAT_PROFILE, CHAT_WEB_SEARCH_PROFILE, *_WEB_SEARCH_LEGACY_PROFILES}
         profiles = [p for p in profiles if p not in dropped]
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 
 
 def resolve_web_search(tree: EnvTree, args: SetupArgs) -> EnvTree:
-    """Add or remove the `librechat-websearch` Compose profile based on the
-    operator's web-search choice. Web search serves only the chat: switching it on while
-    the profile `librechat` is off is refused (resolve_librechat runs before).
+    """Add or remove the `web-search` Compose profile (SearXNG and Firecrawl) based on the
+    operator's choice. Web search serves the chat and the workplace: switching it on with
+    neither is refused (resolve_librechat runs before; the workplace is switched on after,
+    by resolve_work, in every checkout that ships it).
 
     When `enable_web_search` is None the call is a no-op — whatever was
     already written to COMPOSE_PROFILES on a prior run is preserved (sticky)."""
@@ -1149,17 +1210,34 @@ def resolve_web_search(tree: EnvTree, args: SetupArgs) -> EnvTree:
         return tree
     root = tree.setdefault("", {})
     profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
-    if args.enable_web_search and CHAT_PROFILE not in profiles:
-        raise SetupError(
-            "web search serves the chat and needs it: switch the chat on with "
-            "--librechat or leave out --web-search"
-        )
-    profiles = [
-        p for p in profiles
-        if p != _WEB_SEARCH_PROFILE and p not in _WEB_SEARCH_LEGACY_PROFILES
-    ]
     if args.enable_web_search:
-        profiles.append(_WEB_SEARCH_PROFILE)
+        if CHAT_PROFILE not in profiles and "work" not in profiles and WORK_ENV_DIR not in tree:
+            raise SetupError(
+                "web search serves the chat and the workplace and needs one of them: switch "
+                "the chat on with --librechat or leave out --web-search"
+            )
+        profiles = [p for p in profiles if p not in _WEB_SEARCH_LEGACY_PROFILES]
+        _before_proxy(profiles, WEB_SEARCH_PROFILE)
+    else:
+        dropped = WEB_SEARCH_NAMES | {WEB_SEARCH_MCP_PROFILE}
+        profiles = [p for p in profiles if p not in dropped]
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
+def derive_web_search_profiles(tree: EnvTree) -> EnvTree:
+    """The profiles that follow from web search: the server for persons while the workplace
+    runs, what only the chat needs while the chat does. Runs after every profile is
+    decided, so flags, stored values and upgrades end alike."""
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    on = WEB_SEARCH_PROFILE in profiles
+    hosts = ((WEB_SEARCH_MCP_PROFILE, "work"), (CHAT_WEB_SEARCH_PROFILE, CHAT_PROFILE))
+    for derived, host in hosts:
+        if on and host in profiles:
+            _before_proxy(profiles, derived)
+        else:
+            profiles = [p for p in profiles if p != derived]
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 
@@ -1275,7 +1353,7 @@ _SHIPPED_APP_HOST = "http://host.docker.internal"
 
 # Add-ons that ship the same services as the `rag` profile. Both cannot run on one
 # host: ports 6333 and 8300 and the service names qdrant-mcp and qdrant-ingest collide.
-_RAG_CONFLICTING_ADDONS = ("qdrant", "qdrant-connect", "qdrant-ingest")
+RAG_CONFLICTING_ADDONS = ("qdrant", "qdrant-connect", "qdrant-ingest")
 
 
 def sticky_service_url(value: str, derive, port: str) -> str:
@@ -1341,7 +1419,7 @@ def _refuse_conflicting_rag_addons(config_dir: Path) -> None:
     from . import deployment
 
     active = {a.get("name") for a in deployment.active_addons(deployment.load(config_dir))}
-    clash = sorted(active & set(_RAG_CONFLICTING_ADDONS))
+    clash = sorted(active & set(RAG_CONFLICTING_ADDONS))
     if clash:
         names = ", ".join(clash)
         steps = "; ".join(
@@ -1477,6 +1555,106 @@ def resolve_knowledge_map(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if args.enable_knowledge_map is None:
         return tree
     return _toggle_profile(tree, "knowledge-map", args.enable_knowledge_map)
+
+
+def resolve_memory(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Add or remove the `memory` Compose profile (ADR 0052) based on the operator's choice;
+    sticky when `enable_memory` is None."""
+    if args.enable_memory is None:
+        return tree
+    return _toggle_profile(tree, "memory", args.enable_memory)
+
+
+def resolve_model_gateway(tree: EnvTree, args: SetupArgs) -> EnvTree:
+    """Which gateway serves the consumers (PAPAIA_MODEL_GATEWAY) and which of the profiles
+    `agentgateway` and `litellm` run.
+
+    A first setup chooses agentgateway and leaves LiteLLM off; `--model-gateway=litellm`
+    and `--enable-litellm=true` decide otherwise. An installation from before has no value
+    and keeps LiteLLM: a repeated setup changes nothing unless it is asked. Switching to
+    agentgateway adds its profile and keeps LiteLLM beside it until `--enable-litellm=false`;
+    switching back adds LiteLLM's profile and keeps agentgateway.
+
+    A distributed installation runs one of the two, since both answer to the same address
+    across nodes: a switch takes the other profile out, and its database stays. A first
+    setup of one chooses as above, so `--enable-litellm=true` there means LiteLLM."""
+    root = tree.setdefault("", {})
+    stored = str(root.get(gateway_address.SETTING) or "").strip()
+    if stored and stored not in gateway_address.GATEWAYS:
+        raise SetupError(
+            f"{gateway_address.SETTING} in $PAPAIA_CONFIG_DIR/.env is not a model gateway: "
+            f"it takes {' or '.join(gateway_address.GATEWAYS)}"
+        )
+    asked = args.model_gateway
+    agentgateway, litellm = gateway_address.AGENTGATEWAY, gateway_address.LITELLM
+    if args.distributed:
+        first = litellm if args.enable_litellm is True else agentgateway
+        gateway = asked or stored or (first if args.fresh_init else litellm)
+        if gateway == agentgateway and args.enable_litellm is True:
+            raise SetupError(
+                "LiteLLM and agentgateway do not run side by side on a distributed "
+                "installation; --model-gateway=litellm switches back"
+            )
+        if gateway == litellm and args.enable_litellm is False:
+            raise SetupError(
+                "LiteLLM serves the consumers and cannot be switched off; switch first "
+                "with --model-gateway=agentgateway"
+            )
+    else:
+        gateway = asked or stored or (agentgateway if args.fresh_init else "")
+
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if gateway == agentgateway:
+        if agentgateway not in profiles:
+            at = profiles.index(litellm) if litellm in profiles else (
+                profiles.index("nginx") if "nginx" in profiles else len(profiles))
+            profiles.insert(at, agentgateway)
+        wanted = args.enable_litellm
+        if wanted is None and (args.fresh_init or args.distributed):
+            wanted = False
+        if wanted is False:
+            profiles = [p for p in profiles if p != litellm]
+    else:
+        wanted = True if asked == litellm else args.enable_litellm
+        if args.distributed:
+            profiles = [p for p in profiles if p != agentgateway]
+        if args.enable_litellm is False and (asked == litellm or litellm in profiles):
+            raise SetupError(
+                "LiteLLM serves the consumers and cannot be switched off; switch first "
+                "with --model-gateway=agentgateway"
+            )
+    if wanted is True and litellm not in profiles:
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, litellm)
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    if gateway:
+        root[gateway_address.SETTING] = gateway
+    root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    if args.gateway_forwards_removed:
+        root[gateway_address.FORWARDS_KEY] = "true"
+    # It holds for agentgateway behind an own proxy only: after anything else, asked again.
+    if root.get(gateway_address.FORWARDS_KEY) and (
+            gateway != agentgateway
+            or root.get("REVERSE_PROXY_PROVIDER") != "external_proxy"):
+        root[gateway_address.FORWARDS_KEY] = ""
+    return tree
+
+
+def keep_litellm(tree: EnvTree, *, drop_agentgateway: bool) -> EnvTree:
+    """`tree` with LiteLLM serving the consumers, for a move to agentgateway that cannot be
+    made. The profile `agentgateway` goes unless it ran before the move was asked for."""
+    root = dict(tree.get("", {}))
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p
+                and not (drop_agentgateway and p == gateway_address.AGENTGATEWAY)]
+    if gateway_address.LITELLM not in profiles:
+        at = profiles.index("nginx") if "nginx" in profiles else len(profiles)
+        profiles.insert(at, gateway_address.LITELLM)
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    root[gateway_address.SETTING] = gateway_address.LITELLM
+    root[gateway_address.ALIAS_KEY] = gateway_address.litellm_alias(root)
+    if root.get(gateway_address.FORWARDS_KEY):
+        root[gateway_address.FORWARDS_KEY] = ""
+    return {**tree, "": root}
 
 
 # The settings of the profile `me` (src/infra/me/.env.example).

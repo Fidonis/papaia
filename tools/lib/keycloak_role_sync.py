@@ -88,6 +88,8 @@ ADMIN_CLIENT_ROLES = "papaia.admin-composite-client-roles"
 PROFILE_CLIENTS: dict[str, tuple[str, ...]] = {
     "rag": ("mcp-qdrant", "mcp-qdrant-ingest"),
     "knowledge-map": ("mcp-knowledge-map",),
+    "memory": ("papaia-memory",),
+    "agentgateway": ("agentgateway",),
 }
 
 
@@ -608,16 +610,26 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
     A client whose export cannot be read, or whose secret is not generated yet, is left out
     with a warning: the next run picks it up once it is in place. So is a client the add-on
     may not export (lib/client_bounds.py, ADR 0049)."""
-    from . import addon_names, client_bounds  # they import this module
+    from . import addon_names, client_bounds, provenance, realm_sync  # they import this module
 
     clients: list[dict] = []
     deployed = deployment.load(config_dir)
     known, unread = None, False
+    left_out = realm_sync.held_back(config_dir, repo_root)
     for addon in deployment.active_addons(deployed):
         name = addon.get("name")
         if not name or (names is not None and name not in names):
             continue
         addon_path = deployment.resolve_addon_path(addon, repo_root)
+        origin = provenance.verdict(
+            name, addon_path, repo_root, config_dir, provenance.root_env(config_dir)
+        )
+        if origin.refused:
+            print(f"  clients of add-on {name} skipped: {origin.reason}", file=sys.stderr)
+            continue
+        if name in left_out:
+            print(f"  clients of add-on {name} skipped: {left_out[name]}", file=sys.stderr)
+            continue
         if (found := addon_names.unverified(config_dir, name, addon_path)) is not None:
             print(f"  clients of add-on {name} skipped: {found[0]}", file=sys.stderr)
             continue
@@ -1032,6 +1044,28 @@ def _migrate_legacy_admins(base_url, ctx, token, existing_roles: dict[str, dict]
         who = user.get("username", user_id)
         print(f"  migrated to {_MIGRATION_TARGET_ROLE}: {who}", flush=True)
     return migrated
+
+
+def role_holders(tree: EnvTree, config_dir: Path, roles: tuple[str, ...]) -> int | None:
+    """How many accounts are assigned one of the realm roles; None when Keycloak cannot be
+    asked. Assignments through groups are not counted. Reads only."""
+    root = tree.get("", {})
+    if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
+        return None
+    password = _compose_value(tree.get(_KEYCLOAK_NODE, {}).get("KC_ADMIN_PASSWORD", ""))
+    if not password or password.startswith("GENERATE_"):
+        return None
+    try:
+        base_url, ctx = _admin_connection(root, config_dir)
+        token = _get_admin_token(base_url, ctx, password)
+        found = {
+            user["id"]
+            for role in roles
+            for user in _api(base_url, ctx, token, "GET", f"/roles/{role}/users?max=100") or []
+        }
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return None
+    return len(found)
 
 
 def sync_roles(tree: EnvTree, config_dir: Path, repo_root: Path | None = None) -> bool:

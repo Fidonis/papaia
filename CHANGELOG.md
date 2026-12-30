@@ -12,6 +12,900 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.16.0] - 2026-12-30
+
+Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the
+workplace gets web search, document text, presets and an erasure journal, and the knowledge map
+answers through the platform catalog. papaia-manager 1.14.0, papaia-me 0.5.0, the workplace
+papaia-work 0.6.0 and the connection registry papaia-connect 0.3.0 are pinned. Studio, Flow and
+the assistant (papaia-studio 0.3.0, papaia-flow 0.3.0, papaia-assist 0.2.0) are part of the
+suite again; papaia-data stays outside it.
+
+### Release
+
+- `VERSION` is `1.16.0`. The own images papaia-audit, papaia-chat-relay, papaia-docker-gate,
+  papaia-egress, papaia-extract, papaia-lifecycle, papaia-memory, papaia-people, papaia-replay
+  and papaia-websearch are built reproducibly with `tools/build-images build` and pinned as
+  `<name>:1.16.0@sha256:<digest>`.
+- The signed bill of materials `compat/suite-1.16.0.yaml` lists every image of the delivery.
+- Suite 1.16.0 serves the add-on contract window 1..32. It names papaia-manager
+  `>=1.14.0,<1.15.0`, papaia-me `>=0.5.0,<0.6.0`, papaia-work `>=0.6.0,<0.7.0`, papaia-connect
+  `>=0.3.0,<0.4.0`, papaia-studio and papaia-flow `>=0.3.0,<0.4.0`, papaia-assist
+  `>=0.2.0,<0.3.0`, paperless `>=3.0.0,<4.0.0`, qdrant and qdrant-connect `>=4.0.0,<5.0.0` and
+  espocrm `>=0.2.0,<0.3.0`. `compat/suite-kit.yaml` describes the same suite.
+- The images papaia-manager 1.14.0, papaia-me 0.5.0, papaia-work-bff and papaia-work-web 0.6.0,
+  papaia-connect 0.3.0, papaia-knowledge-map 0.4.0, qdrant-mcp-rbac 0.8.0 and qdrant-ingest 1.5.0
+  are pinned by digest.
+- `tools/check-image-pins check --mode=release` checks that every pin resolves.
+
+### Upgrade notes
+
+- **The knowledge map ranks by words where it has no embedding endpoint.** With
+  papaia-knowledge-map 0.4.0 the fallback for an embedding outage, and the ranking of a map
+  without an endpoint, is a word matcher; its floor `KM_LEXICAL_ABSTENTION_THRESHOLD` now
+  defaults to 0.3 (it was 0.2) and measures a share of words, not a cosine, so a value you
+  calibrated before does not carry over. `KM_RANKING` (`auto`, `lexical`, `embedding`)
+  chooses what ranks; `lexical` makes no embedding call at all.
+- **After an upgrade in the management panel, the first `papaia-ctl` command on the host
+  builds its runtime environment again.** It needs the package index, or `PIP_INDEX_URL` or
+  `PIP_FIND_LINKS`, and write access to `tools/`: run `papaia-ctl doctor ctl_runtime` once
+  after the upgrade, before a scheduled `backup` on the host needs it. **An installation that
+  stays on 1.15.0**, because the upgrade in the panel failed or was rolled back, has to run
+  `papaia-ctl setup -y` on the host first: until then `restore`, `status`, `doctor` and
+  `backup` are refused there.
+- **The state database of the RAG ingester moves forward only.** qdrant-ingest 1.5.0 moves it
+  from schema version 6 to 7, and 1.4.0 refuses it afterwards. The restore point of
+  `papaia-ctl upgrade` holds the volume `qdrant-ingest-state` and `rollback` puts it back; with
+  `--no-backup`, back that volume up before the upgrade. No document is embedded again.
+- **`papaia-ctl upgrade` does not confirm pairings.** The bill of materials of 1.16.0 lists 26
+  pairings, 16 of them new: for Flow, Studio and the assistant, and for the workplace with the web
+  search and the knowledge map. After the upgrade, `papaia-ctl pairing list` shows them
+  and `papaia-ctl pairing confirm --approve-pairings=<sha256>` records them. While
+  `approvals.four_eyes` is on, a pairing that writes then waits for `papaia-ctl pairing approve`
+  by a second host account. A pairing with the ingester (`mcp-qdrant-ingest`) is not in the list:
+  approve it by hand with its role (`docs/rag.md`, "The ingester's tool server").
+- **Studio, Flow and the assistant: remove them before the upgrade, install them after it.** The
+  suite lists Studio 0.3.0, Flow 0.3.0 and the assistant 0.2.0, and the upgrade from 1.15.0 stops
+  at stage 0 while Studio 0.2.0 or the 0.1.0 of the other two is active. Their settings and
+  volumes stay (`docs/deployment.md`, "Studio, Flow and the assistant on the way to 1.16.0").
+- **Paperless 3.1.0 or older moves to 3.2.0 before the upgrade.** The bill of materials holds
+  its `postgres:18.7` image with a newer digest, so stage 0 stops while such a version is active
+  (`docs/deployment.md`, "Paperless before 3.2.0 on the way to 1.16.0").
+- **The chat asks Firecrawl for API v2.** `FIRECRAWL_VERSION` in `ai/librechat/.env` has no
+  effect any more. Only two cases need a step, both in `overlay/ai/librechat/librechat.yaml`:
+  if `FIRECRAWL_API_URL` names a server of your own that serves only v1, set
+  `webSearch.firecrawlVersion: "v1"`; if `webSearch.firecrawlOptions` there sets `parsePDF`,
+  `storeInCache`, `maxAge` or `changeTrackingOptions`, take them out, because v2 refuses a
+  request with them. Then run `papaia-ctl start`.
+- **Distributed installations: copy the gateway's waiting audit rows first.** Where LiteLLM
+  runs on another node than the controller, rows that earlier installs of the bundle replaced
+  are readable only in its running container, and the upgrade removes it. Copy them before the
+  next `start` on the earlier release and before the upgrade
+  (`docs/audit.md`, "Rows of other nodes").
+- **This installation keeps LiteLLM unless the switch is chosen.** A script that runs a first
+  `setup`, on one host or distributed, and expects LiteLLM passes `--model-gateway=litellm`. Before a switch, read what
+  agentgateway does not have (`docs/model-gateway.md`): nothing kept in LiteLLM's database
+  moves, there are no budgets and no image generation, and Ollama's own API is not served. An
+  upgrade whose switch cannot be made keeps LiteLLM and says why. A tool or workflow that
+  calls `litellm.<domain>` with the master key moves to `agentgateway.<domain>/v1` with a key
+  of `keys.yaml` before LiteLLM is switched off. With a reverse proxy of your own, remove its
+  forwards to port 4000 of the gateway before the switch and confirm it with
+  `--gateway-forwards-removed` or the upgrade's own question: calls through such a forward
+  can be taken as calls from inside. agentgateway takes six blocks of `PAPAIA_SUBNET_POOL`
+  more than LiteLLM, so a new installation does not fit a pool of 16 blocks.
+- **Add-ons with a name of the suite run from the files of a release.** `qdrant`,
+  `qdrant-connect`, `qdrant-ingest`, `paperless`, `paperless-connect`, `espocrm`,
+  `papaia-studio`, `papaia-flow` and `papaia-assist` need exactly the files of a release that
+  the bill of materials of suite 1.15.0 or 1.16.0 names; the add-on's `.env` and the data it
+  keeps in its folder do not count. After the upgrade an installed one of an older version or
+  with changed files is withheld: it stays installed and running, but is left out of the
+  platform catalog, of "Mein Bereich" and of the realm sync, the clients and service accounts the
+  sync made for it are switched off with their keys kept, and Paperless admits no name from its
+  MCP server. The sign-in to the add-on's own pages stays on. The records of processing keep it
+  and requests of persons ask it, but an erasure ends `partial` and the account stays. `doctor`
+  (`addon_files`) names it, the files and what to do. A Paperless folder that the add-on's `.env`
+  places inside the add-on, but not below `./data/`, now counts as files of the add-on: move it
+  below `./data/` or outside. An add-on of your own cannot have a name the platform's naming
+  register gives to the suite (`paperless-mcp-rbac` and the other image repositories,
+  `papaia-kit`, `probe`): install it under another one.
+  Bring add-ons of papaia-addons to 1.7.0 before the upgrade; take Studio, Flow and the
+  assistant out before it and install their new versions after it. Studio 0.3.0 keeps its data
+  files outside the add-on's folder, in `addon-data/papaia-studio/file-sources` of
+  `PAPAIA_WORKSPACE_DIR`; where its `.env` still names `./file-sources`, move the files there and
+  leave `PAPAIA_STUDIO_FILE_SOURCES_HOST_DIR` empty. `addon install`, `addon upgrade` and `addon
+  rollback` refuse other files. A test installation lists its add-ons in
+  `PAPAIA_UNVERIFIED_SUITE_ADDONS` (`docs/architecture.md`, "Names of the suite").
+- **Data needs a confirmation of its files.** No bill of materials lists its repository, so it
+  is withheld after the upgrade until you run `papaia-ctl addon install papaia-data
+  --accept-unlisted-images` and `papaia-ctl addon start papaia-data`. The same holds for an
+  add-on you run under the name `papaia-knowledge-map`; the knowledge map of the core (profile
+  `knowledge-map`) is no add-on. The confirmation covers exactly the files of the module and is
+  audited; `addon install`, `addon upgrade` and, from this release on, `upgrade
+  --accept-unlisted-images=NAME` give it, for the files they showed and no others. Run them on
+  the host: papaia-manager cannot install or upgrade Data.
+- **A service account of an add-on holds roles of its own module only**, and `prefs-read`. An
+  add-on that declares a role or an audience of another module is left out of the realm sync, its
+  synchronized clients switched off, until the declaration is corrected; the rest of the realm is
+  synchronized. The platform catalog refuses a foreign audience as before, and `start` stops
+  there. `addon install` and `addon upgrade` refuse it. The upgrade from 1.15.0 does not check
+  this: run `papaia-ctl doctor addon_files` after it. An add-on left out for a role stays in the
+  catalog and in "Mein Bereich", where its calls fail. No add-on of the bill of materials
+  declares one.
+- **LiteLLM's Admin UI takes administrators only.** A person without the role
+  `litellm-admin` or `papaia-admin` can no longer sign in to it, and only administrators make
+  personal keys. Keys made before keep working; a script that made keys with a person's own
+  key needs an administrator's.
+- **LocalAI on a Mac (`LOCALAI_RUNTIME=native`): upgrade its backend too.** LocalAI 5.3.1 fixes
+  high memory use in its llama.cpp backend, not in the server. `start` replaces the server and
+  keeps the backend that LocalAI downloaded earlier. After the upgrade, run on the Mac, as the
+  account that runs `papaia-ctl` and with the project name (`COMPOSE_PROJECT_NAME`) for
+  `<project>`:
+
+  ```bash
+  cd "$PAPAIA_WORKSPACE_DIR/localai/<project>"
+  LOCALAI_BACKENDS_PATH="$PWD/backends" DOCKER_CONFIG="$PWD/docker" \
+    bin/local-ai-v5.3.1 backends upgrade
+  launchctl kickstart -k "gui/$(id -u)/de.fidonis.papaia.<project>.localai"
+  ```
+
+  The LocalAI container needs nothing: `papaia-ctl upgrade` removes it, and the new one
+  downloads the current backend at its first start. Where the checkout was moved without
+  `upgrade`, the backend stays; `papaia-ctl stop --clean-up` before `start` replaces it.
+- **A copy of the chat endpoint `Private-LLM` in an overlay** that repeats the former shipped
+  entry, with `http://litellm:4000`, now shows a second endpoint of that name: remove it from
+  the overlay of `ai/librechat/librechat.yaml`, or change its address.
+- **The knowledge map records no question texts by default.** `KM_LEARNING_MODE` now defaults
+  to `off` instead of `aggregate`, because masking does not catch names. Where the variable is
+  set neither in `ai/knowledge-map/.env` nor in the root `.env`, the update changes the mode.
+  Counts, abstention rates, the feedback of `report_outcome` and the suggestions that need no
+  text (source of truth, declarations for undeclared servers) keep working. No new question
+  texts reach the other suggestions (example questions, delimitations, gold questions) or the
+  list of unanswered questions on the management page. New records keep the full time stamp
+  instead of the day and remain personal data. Texts recorded before stay, and are still
+  shown, until `KM_TELEMETRY_RETENTION_DAYS` (30) ends; delete them at once as described in
+  `docs/knowledge-map.md` ("Refinement and telemetry"). Backups taken before still hold them.
+  To record texts again, set `KM_LEARNING_MODE=aggregate` and run `papaia-ctl start`; names in
+  questions can then be stored.
+- **The workplace no longer offers `papaia-structured`.** As shipped it is the same model as
+  `papaia-chat`, so persons had one model twice in the model choice. What persons chose before
+  stays stored. From papaia-work 0.6.0 on such a choice counts as none, and the conversation
+  goes on with the default model; an older papaia-work refuses further messages in a
+  conversation held with `papaia-structured`, and a person who made it their default model
+  cannot start a conversation from the start page. Where an installation gave
+  `papaia-structured` a model of its own that persons should choose, set
+  `WORK_EXTRA_MODELS=papaia-structured` in `infra/work/.env` and run `papaia-ctl start`; a list
+  in `WORK_MODELS` must name it too. The alias stays for modules.
+- **`papaia-chat` lists more features in the platform catalog.** papaia-flow binds the passed
+  test sets of a language model step to the route of its alias, features included: releases with
+  a step on `papaia-chat` report a changed model route after the upgrade and need their test
+  sets run again.
+- **`doctor siem` may name an audit source after the upgrade.** A source whose numbering
+  started over earlier (an add-on installed again, or only its database restored) has had its
+  rows acknowledged and dropped. From now on they are refused and wait in its outbox:
+  `papaia-ctl audit continue --source=<source> --at=<number> --reason=<text>` stores them from
+  there on.
+  Rows dropped before are not recovered (`docs/audit.md`,
+  [#988](https://github.com/Fidonis/papaia/issues/988)).
+- **The workplace reaches the profile `rag` at its catalog addresses.** Since 1.15.0 the
+  services of the profile sit on an internal network, and the workplace had no route to
+  `https://qdrant-mcp-tls:8443/mcp` or `https://qdrant-ingest-tls:8443/mcp`. While `rag` and
+  `work` run, the workplace's backend and the two TLS bridges now share an internal network of
+  their own, `<project>-papaia-rag-work`; it opens nothing else of the profile. The network
+  takes one more block of the address pool: an installation that sets `PAPAIA_SUBNET_POOL` and
+  has no free block enlarges the pool **before** the upgrade, as described below
+  ([#868](https://github.com/Fidonis/papaia/issues/868)).
+- **The speech routes take every data class, and the workplace can use them.** With the
+  profile `voice`, `voice-stt` and `voice-tts` change from the default class (`internal`) to
+  `professional_secret`, since both engines run inside the stack, unless the overlay names a
+  class for them; `PAPAIA_MODEL_MAX_CLASS` does not apply to them. The workplace's model key
+  now holds both routes while the profile is on, and it offers dictation and reading aloud
+  from papaia-work 0.6.0. Virtual keys that name no data class can use the two routes now.
+  Where every other route is declared above the default, the class the chat names to the
+  search server of `rag` rises with them, so the chat searches collections up to it; where
+  that class was `public`, the model specs that name the server lose web search. LibreChat is
+  not needed for the profile
+  ([#956](https://github.com/Fidonis/papaia/issues/956)).
+- **A new chat that searches the knowledge base no longer starts with web search.** While
+  the chat's route class is above `public`, a model spec that names the search server
+  `Qdrant`, itself or through `chat.default_mcp_servers`, gets no web search and no scraper
+  from the installation defaults. A person can still switch the web search on in a chat, and
+  a spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps them
+  ([#862](https://github.com/Fidonis/papaia/issues/862)).
+- **The chat names its route class to the search server of an add-on too.** With the add-on
+  `qdrant` or `qdrant-connect`, the chat's entry `mcp-qdrant` now carries
+  `X-Papaia-Route-Class` with the lowest route class of the chat's models, as the entry
+  `Qdrant` of the profile `rag` does; until now the chat named none for it. From
+  qdrant-mcp-rbac 0.7.0 on the server reads it: where a model route is `public`, the chat then
+  finds only `public` collections; where every route is above `internal`, it also finds the
+  collections above `internal` up to that class. The default of
+  [#862](https://github.com/Fidonis/papaia/issues/862) covers this entry as well: while that
+  class is above `public`, a model spec that names `mcp-qdrant` starts without web search
+  and scraper unless it sets them itself. To keep another value, set the header under
+  `mcpServers.mcp-qdrant` in the overlay of `ai/librechat/librechat.yaml`; the render and
+  `doctor rag` report a value above the computed one ([docs/rag.md](docs/rag.md#route-class-of-the-chat),
+  [#860](https://github.com/Fidonis/papaia/issues/860)).
+- **Remove a `groups` mapper added by hand to `papaia-me` or `papaia-work`**, if one was added
+  so that Studio or the search server of `rag` sees the person's groups: the exchange scopes
+  carry them now (below). The sync leaves such a mapper, Keycloak joins both in one claim, and
+  one without full paths puts short names beside the paths
+  ([#965](https://github.com/Fidonis/papaia/issues/965),
+  [#992](https://github.com/Fidonis/papaia/issues/992)).
+- **Check the group grants on collections before the upgrade.** With the profile `rag`, the
+  tokens that the workplace, Mein Bereich, the manager and Flow's engine use for the search
+  server now name the person's groups. Grants for `group:/<path>` and the `acl_groups` of
+  documents, which had no effect there, apply after the next `papaia-ctl realm sync`, write and
+  manage grants included. The chat gets no groups
+  ([#992](https://github.com/Fidonis/papaia/issues/992)).
+- **The search server of `rag` has to be approved again in the workplace.** Its catalog entry
+  `qdrant.collections` gets a role and a start page widget and with that a new content hash. A
+  module that bound an approval to that hash asks for it again
+  ([#869](https://github.com/Fidonis/papaia/issues/869)).
+- **Modules write into shared collections of `rag` only up to `internal`.** The operations
+  `upsert_documents` and `upsert_points` of `qdrant.collections` now have the highest data class
+  `internal` instead of `confidential`. Modules that go by the class of the catalog, such as the
+  workplace, refuse these writes from a conversation above `internal`. The search server does not
+  check this class itself, and the chat (LibreChat) does not go by it: there a person with a
+  write grant writes as before. Reading, the person's own documents and the jobs of the ingester
+  are as before. The search server has to be approved again, as above
+  ([docs/rag.md](docs/rag.md#operations-of-the-search-server)).
+- **Entries below a data class ceiling get a new content hash.** With the field
+  `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
+  changes, at this upgrade and again when a reader that holds the field back is installed or
+  removed. A module that bound an approval to the hash of such an entry asks for it again.
+  Installations without a ceiling are not affected
+  ([#623](https://github.com/Fidonis/papaia/issues/623)).
+- **The workplace sends typed text as `internal` by default.** It separates the data class of
+  typed messages and notes (`WORK_TEXT_DATA_CLASS`, default `internal`) from the one of
+  uploaded files and tables (`WORK_FILE_DATA_CLASS`, default `professional_secret`), from
+  papaia-work 0.6.0 on.
+  Every model route of class `internal` or higher, also one of an external provider, now
+  receives typed text that the gateway refused before. A route up to `internal` still refuses a
+  conversation that holds a file, mail or a higher tool result. Typed text can also reach a
+  search query while web search is on. An installation that set `WORK_INPUT_DATA_CLASS` keeps
+  that value for text and files. To keep the former behaviour, set
+  `WORK_TEXT_DATA_CLASS=professional_secret` in `$PAPAIA_CONFIG_DIR/infra/work/.env`, then run
+  `papaia-ctl start` ([#939](https://github.com/Fidonis/papaia/issues/939)).
+- **Every installation gets the network and the parser for document text.** The profile `work` now
+  brings `papaia-extract` and Apache Tika, with or without `rag`: an image of 2.1 GB, about 0.9 GB
+  of memory at rest and up to about 2 GB while scans are read. Their internal network
+  `papaia-extract-net` takes one more block of the address pool. An installation that sets
+  `PAPAIA_SUBNET_POOL` and has no free block, such as one with a pool of 16 blocks (/20) and
+  an add-on or an exit (SIEM, federation, a model server outside the installation),
+  enlarges the pool **before** the upgrade: `papaia-ctl setup --subnet-pool=CIDR`, `papaia-ctl
+  stop --clean-up --addons`, `papaia-ctl start` (`docs/network.md`); otherwise `start` refuses
+  after the upgrade ([#924](https://github.com/Fidonis/papaia/issues/924)).
+- **Without root, the upgrade that first brings papaia-work 0.6.0 stops once at the
+  workplace.** With the profiles `work` and `lifecycle` on one host and `PAPAIA_BACKUP_DIR` set,
+  on Linux without root, the TLS and audit keys of the workplace still belong to the user of its
+  image, and only root can hand them to the account the workplace then runs as. The upgrade ends
+  with exit 3 and keeps its write lock: run `sudo tools/papaia-ctl pki renew`, then `papaia-ctl
+  upgrade --resume`; running `pki renew` before the upgrade does not help. An upgrade started
+  from this release on says so before it stops anything
+  ([#1015](https://github.com/Fidonis/papaia/issues/1015)).
+- **Web search is the profile `web-search` and runs without the chat.** An installation with
+  web search gets the profile at the upgrade. `librechat-websearch` now holds only the chat's
+  Firecrawl tool server and the reranker; a Compose override or script of your own that
+  addresses SearXNG or Firecrawl by the old profile names `web-search`. Switching the chat
+  off leaves web search on while the workplace runs; `--no-web-search` switches it off.
+- **An installation with web search also starts `mcp-websearch`** for persons of the
+  workplace. Nobody reaches it before the pairing `papaia-work -> mcp-websearch` is confirmed
+  (`papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx`)
+  and a workplace administrator approves the server.
+- **The manager's API is addressed over TLS.** The platform catalog names the upload operation
+  `rag.uploads` as `https://manager-tls:8443`, a TLS bridge that runs with the profile
+  `manager` (certificate of the platform PKI, issued by `papaia-ctl start`). A counted pairing
+  with `papaia-manager-api` puts the bridge on the calling add-on's network instead of
+  `papaia-manager`: an add-on that has `http://papaia-manager:8000` written down takes the
+  address from the catalog and trusts the platform CA. With `PAPAIA_PKI_MODE=external` supply
+  the certificate below `pki/external/core/manager-tls/` before the upgrade
+  ([#952](https://github.com/Fidonis/papaia/issues/952)).
+- **The account `admin` of an existing installation still cannot grant a delegation** to
+  papaia Flow or the assistant, nor open the account page of the sign-in service. The upgrade
+  does not change its roles. To use this account for either, add the role
+  `default-roles-papaia` to it once, with the commands in `src/infra/keycloak/README.md`,
+  "Realm account". Accounts created in papaia-manager or in Keycloak are not affected.
+
+### Added
+
+- **agentgateway is the model gateway of a new installation** (`PAPAIA_MODEL_GATEWAY`). A
+  first `setup` chooses it and leaves LiteLLM off; an installation from before keeps LiteLLM,
+  and `upgrade` offers the switch with "no" as its default. `setup --model-gateway=litellm`
+  switches back, and LiteLLM can be switched off and its database purged. The chat, the
+  reranker and the knowledge map call agentgateway with keys of their own; an add-on that
+  still holds LiteLLM's master key reaches embedding and rerank models there, from inside the
+  installation only. The public address of the models is `agentgateway.<domain>/v1` (port 8201
+  with direct port access), with a key per caller; the keys of the core's own consumers are
+  refused there. This holds for a new distributed installation too; one from before keeps
+  LiteLLM until it is switched (`docs/model-gateway.md`, "Which gateway serves the consumers",
+  [#1009](https://github.com/Fidonis/papaia/issues/1009)).
+- **agentgateway in a distributed installation.** A first `setup` of one chooses it
+  (`--model-gateway=litellm` decides otherwise). It takes LiteLLM's node unless placed
+  itself, the other nodes keep calling `http://litellm:4000` through the link, and restore
+  points keep the database of the switched-off gateway. A distributed installation runs one
+  of the two gateways, never both: the next `start` after a switch removes the containers of
+  the other one, its database and keys stay. Run `model-gateway migrate-report` before the
+  switch (`docs/distributed.md`, "The model gateway").
+- **The model gateway answers to `model-gateway`** (add-on contract generation 32). The
+  services of the stack call `http://model-gateway:4000` (`PAPAIA_MODEL_GATEWAY_URL`), an
+  add-on may name `model-gateway` under `networks.attach` and `networks.isolated`, and
+  `litellm` keeps working. In a distributed installation the address stays
+  `http://litellm:4000` (`docs/model-gateway.md`, "The name of the gateway").
+- **`model-guard` checks the calls to agentgateway** (profile `agentgateway`): platform halt,
+  class guard and its audit rows, for the same module keys as with LiteLLM. With the profile
+  `memory`, the new processor `papaia-memory-gateway` adds the memory to a request. Six refusal
+  codes come with the guard: `unknown_key`, `key_file_unavailable`, `route_refused`,
+  `invalid_request`, `request_too_large` and `guard_unavailable` (`docs/model-gateway.md`,
+  "agentgateway").
+- **A request log for agentgateway** in its own PostgreSQL (profile `agentgateway`): metadata
+  only, the person as a pseudonym, kept `PAPAIA_MODEL_USAGE_RETENTION_DAYS` days (90).
+  `person export` and `person erase` cover it, erased rows are deleted again after a
+  restore, `doctor model_usage` checks it and the manager's analytics request answers from it
+  (`docs/model-gateway.md`, "Usage and personal data").
+- **agentgateway runs without LiteLLM.** `papaia-ctl` then makes the module keys itself, and keys LiteLLM made stay valid. It also
+  serves declared inference hosts and the hosted test model, through `papaia-egress`
+  (`docs/model-gateway.md`, "Without LiteLLM").
+- **A model file and a key file of the operator** under `overlay/ai/model-gateway/`: models
+  with a fixed set of fields for both gateways, and keys of agentgateway for tools of your
+  own. A model names a key variable only where that key belongs, and removing the line of a
+  key revokes it. `papaia-ctl model-gateway migrate-report` lists what LiteLLM holds in its
+  database (`docs/model-gateway.md`, "Models and keys of your own").
+- **The administration UI of agentgateway behind the sign-in of the realm** (profile
+  `agentgateway`): read-only, for the new realm role `agentgateway-admin`, part of
+  `papaia-admin`, at `AGENTGATEWAY_PUBLIC_URL` (`agentgateway.<domain>`, or port 8201 with
+  direct port access). The gateway signs in to its database with a role of its own instead of
+  the superuser (`docs/model-gateway.md`, "Administration UI").
+- **A memory for the company, teams and persons** (core profile `memory`, off until
+  `papaia-ctl setup --memory`). The model gateway adds rules and facts of the company, of the
+  person's teams and of the person to a request, as far as the data class of the model route
+  allows. Persons keep their entries in Mein Bereich; holders of the new realm role
+  `memory-editor` keep those of the company and the teams in the manager. Learning from
+  conversations is a switch of its own and off (`papaia-ctl settings set memory.learning on`).
+  Settle the legal basis, the information of the persons and the co-determination of a works
+  council before (`docs/memory.md`, ADR 0052).
+- **The knowledge map in the platform catalog.** While the profile `knowledge-map` is on,
+  `platform/services.json` lists its tool server as the entry `knowledge-map` (audience
+  `mcp-knowledge-map`, persons only, every operation with its effect and data class); with
+  the profile off it is not listed. With that, an administrator can release the map for the workplace: `papaia-ctl pairing approve
+  --client=papaia-work --audience=mcp-knowledge-map --effects=rx`, then `papaia-ctl start`, and
+  a workplace administrator approves the server. A person then asks `find_knowledge_source`
+  there and sees what the roles in the exchanged token allow; a reader role that only entries of
+  the map ask for is named with the pairing (`--roles`). The workplace offers
+  `find_knowledge_source` only while its knowledge map binding (`WORK_KNOWLEDGE_MAP_BINDING`) is
+  off, which is the default. LibreChat keeps its direct path, its
+  server entry and its allow-list entry. One default changes: `chat.default_mcp_servers` now
+  treats `KnowledgeMap` as data class `internal`, as the catalog describes it, instead of
+  `professional_secret`. The entry also declares `describe_access`, `check_access` and
+  `list_candidates`, which papaia-knowledge-map offers from 0.4.0 on, the release the core
+  pins. The entry declares no `storage`: the
+  routing telemetry is personal data, but the schema then asks for a per-person export that
+  cannot exist, so enter it in the record of processing by hand
+  ([#927](https://github.com/Fidonis/papaia/issues/927)).
+- **A workflow can read the knowledge base without a person.** The core registers Flow's
+  service account `svc-flow-knowledge` and lets exactly this declared account hold the
+  audience `mcp-qdrant` of the search server, which admits persons only, while it declares
+  the effect `read` and no role, on the search server of the profile `rag` (the add-ons
+  `qdrant` and `qdrant-connect` leave the audience closed to it). The search server limits
+  it to reads through its client effects and returns only collections the account holds a
+  grant on; the grant to
+  `user:<user id>` stays the administrator's step, and `service-account list` now shows that
+  id. While the account holds the audience, its scope maps no role of a pairing, for the
+  other clients of the audience as well: the account's user keeps the default roles of the
+  realm, and a mapped role would open every grant to that role
+  ([docs/rag.md](docs/rag.md#workflows-that-read-the-knowledge-base),
+  [#1000](https://github.com/Fidonis/papaia/issues/1000)).
+- **The person's own documents on the workplace's start page.** With the profile `rag` the
+  catalog declares the widget "Meine Dokumente" and the role `rag-user` ("Use the knowledge
+  base"), which decides who sees it. The number shows where the workplace holds the search server
+  up to `personal` (`docs/rag.md`, [#869](https://github.com/Fidonis/papaia/issues/869)).
+- **Clearing one person's history in the workplace.** `papaia-ctl work clear-history <email>`
+  removes the conversations of an account with their messages, files and tool results, with
+  `--dry-run` for the counts, `--before=YYYY-MM-DD` and `-y`; the account, its settings,
+  connections, mail accounts and analyses stay. It needs papaia-work 0.6.0 or later and the
+  bundled Keycloak, and leaves an audit row with the counts
+  ([#957](https://github.com/Fidonis/papaia/issues/957)).
+- **A retention period for the workplace.** `WORK_RETENTION_DAYS` in
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` (default `0`: none) deletes conversations and analyses
+  without activity for longer, from papaia-work 0.6.0 on
+  ([#957](https://github.com/Fidonis/papaia/issues/957)).
+- **Settings of the workplace for answers and files.** From papaia-work 0.6.0 on,
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` takes `WORK_TOOL_CHOICE` (the automatic choice of tool
+  servers, one model request more for each question), `WORK_CALCULATION_TOOLS`,
+  `WORK_OWN_PRESETS` (presets people write for themselves), `WORK_TURN_TOKEN_BUDGET` (tokens one
+  answer may use), `WORK_FILE_MAX_BYTES` and `WORK_FILES_PERSON_MAX_BYTES`. The defaults are those
+  of the workplace ([docs/configuration.md](docs/configuration.md)).
+- **Page numbers for documents and an embedding model for the workplace.** `papaia-extract`
+  answers `page_offsets` for a PDF, where its pages lie in the text, and the key of the
+  workplace holds `papaia-embed` where the gateway has that route. papaia-work 0.6.0 uses both
+  to search long attached files and to name file and page; `WORK_FILE_SEARCH=off` switches the
+  search off. Where the route takes the class of files, the workplace sends the stored files to
+  it after the start ([papaia-work#74](https://github.com/Fidonis/papaia-work/issues/74)).
+- **Web search for persons of the workplace**, with and without LibreChat: a server of the
+  core with its own audience that offers `web_search`, checks the person's token and writes
+  one audit row per search without the search text. New setting `work.web_search_default`
+  (off under `kritis` while unset). See `docs/web-search.md` and ADR 0051
+  ([#925](https://github.com/Fidonis/papaia/issues/925)).
+- **The knowledge base in a person's information and erasure request.** With the profile
+  `rag`, `papaia-ctl person export` holds the documents of the person's own collection of the
+  search server and the grants that name the person, and `person erase` removes the
+  collection, its meta entry and those grants before it deletes the account. The erasure has
+  no journal entry yet: a restore of Qdrant from before it brings the documents back.
+  Documents of shared collections are named, not removed (`docs/person-requests.md`,
+  [#866](https://github.com/Fidonis/papaia/issues/866)).
+- **The platform catalog says when the operator lowered a data class.** An operation or event
+  below a confirmed ceiling now names the class its module declared (`data_class_declared`)
+  beside the effective `data_class_max`. The field is left out, and the lowered class applies
+  as before, while a reader with a papaia-kit before 0.4.0 is installed: the add-on
+  Data, Assist before 0.2.0, Studio before 0.3.0 and Flow before 0.2.0.
+  The documentation now says that a ceiling needs a second host account only while
+  `approvals.four_eyes` is on ([#623](https://github.com/Fidonis/papaia/issues/623)).
+- **Presets for the workplace.** An add-on declares presets (instructions, tools, model) in its
+  manifest under `work.presets` (contract generation 31), and the operator places own ones in
+  `$PAPAIA_CONFIG_DIR/overlay/platform/presets/`. The core renders them into
+  `platform/presets.json` for the workplace (`WORK_PRESETS_FILE`, read by papaia-work 0.6.0 and
+  later). `addon install` and `addon upgrade` refuse presets of a wrong form or size, with an id
+  that is taken or a tool nothing declares. An older core ignores the block, so the add-on
+  stays installable there; the files for LibreChat are unchanged
+  ([#955](https://github.com/Fidonis/papaia/issues/955)).
+- **Start page widgets in the platform catalog.** `platform/services.json` now carries the
+  `widgets` an add-on or core profile declares in `exposes`, so a workplace that renders them can
+  show them, and the roles a widget names are part of the token scope of the workplace. A widget
+  must name an operation of its own entry with effect `read`, roles the manifest declares and
+  carry an `input` that has a JSON form. Another widget is left out of the catalog with a
+  warning, so an add-on that is already installed keeps running; `addon check` names it, and
+  `addon install` of a new version and `addon upgrade` refuse it. A module that reads the
+  catalog with a kit older than 0.4.0 refuses a catalog that carries a widget: while such a
+  module is installed, no widget is rendered and the render warns with its name. That is
+  an active add-on out of Data, Assist before 0.2.0, Studio before
+  0.3.0 and Flow before 0.2.0. An entry with widgets gets a new content hash when such a module
+  is installed or removed, and a module that bound an approval to that hash asks for it again
+  ([#938](https://github.com/Fidonis/papaia/issues/938),
+  [#966](https://github.com/Fidonis/papaia/issues/966)).
+- **Outlines, quotation checks and search options of the search server.** The catalog entry
+  `qdrant.collections` declares `outline_document`, `check_quotes` and the optional
+  parameters `mode`, `rerank`, `max_per_document` and `phrase` of qdrant-mcp-rbac 0.8.0; the
+  three searches that take them have version 2. The entry's `content_hash` changes, so
+  modules that approved the search server ask for a new approval (`docs/rag.md`).
+- **Roles a new version of an add-on drops can be deleted.** `papaia-ctl addon upgrade` and
+  `addon rollback` list a realm role the version they switch to no longer declares, with the
+  users and groups that hold it, and delete it once that version runs, only after confirmation
+  on a terminal or with the new `--delete-roles`, never through `-y`. Without it the role and
+  its assignments stay. A role is deleted only when a register gives it to the add-on, the
+  core created it for the add-on and nothing else installed needs it, and only once no
+  container of the version before can be left; a distributed installation keeps the roles.
+  Without a terminal the list of roles gives numbers only, and `--delete-roles` stops before
+  anything changes where the roles cannot be listed, both for `addon uninstall` too
+  (`docs/addon-names.md`, [#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Add-on names are checked after a restore.** The first realm sync after a restore of the
+  configuration or of Keycloak's database reports where the realm and the records of the core
+  differ: unknown names in the realm, missing ones, and objects of an uninstalled add-on whose
+  name is held. It deletes nothing ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Tokens exchanged for papaia Studio name the person's groups.** A token that Mein Bereich or
+  the workplace exchanges for `papaia-studio` or `papaia-studio-builder-mcp` carries the claim
+  `groups` with full paths, as a token of the Flow console does, so their lists show what is
+  shared with the person's teams also before a first sign-in to Studio. Tokens for other
+  audiences get no groups from their scope. The level of qualification reaches these tokens as
+  the group `papaia-studio-q<level>` (read by papaia Studio 0.3); the user attribute `ty_qual` is
+  not mapped. The next `papaia-ctl realm sync` adds the mapper to the two scopes and removes
+  nothing an operator set on a client, group or account (`docs/architecture.md`,
+  [#965](https://github.com/Fidonis/papaia/issues/965)).
+- **`addon uninstall` and `addon forget` keep a role a knowledge source names.** A role that a
+  knowledge source of another add-on lists is not deleted, and a reference that cannot be read
+  keeps the role too ([#903](https://github.com/Fidonis/papaia/issues/903)).
+- **Text of documents and pictures for the workplace.** `papaia-extract` takes a PDF, an office
+  file, a picture or a text file and returns its text, scans and pictures by OCR in German and
+  English, within limits for size, pages and time, without keeping anything. The workplace's
+  backend finds it as `WORK_EXTRACT_URL`; `papaia-ctl doctor extract` checks it
+  (`docs/extraction.md`, ADR 0050, [#924](https://github.com/Fidonis/papaia/issues/924)).
+- **Further models for the workplace.** `WORK_EXTRA_MODELS` in
+  `$PAPAIA_CONFIG_DIR/infra/work/.env` names chat models of the gateway, each starting with
+  `papaia-`, that the workplace may use besides `papaia-chat` and `papaia-structured`. `start`
+  adds them to the key of the workplace and refuses a name that is no chat model of the gateway
+  before it starts anything; `papaia-ctl doctor model_gateway_classes` reports a named model that
+  has disappeared. The class of the route applies as for every model, and a new conversation
+  still starts on `papaia-chat`. Without the setting nothing changes
+  (`docs/model-gateway.md`, [#926](https://github.com/Fidonis/papaia/issues/926)).
+- **The ingester's tool server over TLS.** With the profile `rag`, `qdrant-ingest-tls` stands
+  in front of the ingester, and the catalog entry `qdrant.ingest` names
+  `https://qdrant-ingest-tls:8443/mcp` with a certificate of the platform PKI, as
+  `qdrant-mcp-tls` does for the search server. A pairing of `flow-engine` with
+  `mcp-qdrant-ingest` puts the bridge on papaia Flow's link network. The chat keeps the plain
+  address inside the stack (`docs/rag.md`, ADR 0048,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
+- **The knowledge map takes data class, read roles and last run of a RAG collection from
+  papaia-manager.** With a current `platform/rag-collections.json` the entry
+  `rag.<collection>` carries `data_class`, is visible to the roles that may read the
+  collection and names the last successful ingest run. A missing, stale or unreadable file
+  leaves the entry as before, and `doctor rag` says so. A manager release that writes the
+  file is needed; the contract is in `docs/knowledge-map.md`
+  ([#951](https://github.com/Fidonis/papaia/issues/951)).
+- **An erasure in the workplace survives a restore, from papaia-work 0.6.0 on.** With the
+  profiles `work` and `lifecycle` on one host, the workplace keeps an erasure journal at the
+  backup target. `restore`, `rollback` and `recover-snapshot` leave its replay due, and
+  `start` applies it to the database before the workplace comes up; a replay that fails, or a
+  journal that is gone, keeps the workplace down and ends `start` with exit 3. Its service
+  then runs as the account that owns the configuration directory (on Linux without root,
+  `sudo tools/papaia-ctl pki renew` hands its keys to that account once), with the volume
+  `work-erasure` for its own copy of the journal; of `state/` it reads only copies of the halt
+  file and the write lock (`state/signals/`). A person erased while no journal was kept is in
+  none: erase that person again after restoring an older point. With an older pinned version
+  nothing changes; with the profile `lifecycle` on in an installation on one host, `doctor
+  erasure_journal` says that a restore can undo an erasure there. From 0.6.0 on it also says
+  so with the profile off, without `PAPAIA_BACKUP_DIR` and in a distributed installation
+  ([#521](https://github.com/Fidonis/papaia/issues/521),
+  [#1015](https://github.com/Fidonis/papaia/issues/1015)).
+- **An inference host of your own in a distributed installation.** A host declared in
+  `PAPAIA_MODEL_TRUSTED_ENDPOINTS` is no longer refused there while LiteLLM runs on the controller
+  node: the controller starts LiteLLM behind `papaia-egress`, and `papaia-ctl topology firewall`
+  lists the connection to the model server. With LiteLLM on another node, as in both presets, the
+  route stays refused ([#829](https://github.com/Fidonis/papaia/issues/829)).
+
+- **Data classes for models of LiteLLM's database.** `PAPAIA_MODEL_DATABASE_ROUTES` in the root
+  `.env` gives a model registered in the admin interface a class, `internal` at most, so virtual
+  keys can call it. Until now every render dropped such a route from `model-routes.json`
+  (`docs/model-gateway.md`, "Data class of a route").
+- **Persons read the name of the model that answers.** The render writes the models behind the
+  aliases to `platform/model-names.json`, without addresses or keys, and the workplace shows them
+  from papaia-work 0.6.0 on instead of `papaia-chat`. It could not ask the gateway: a module key
+  opens no information route. With the same file it notices another model behind `papaia-embed`
+  and knows which models see pictures (`docs/model-gateway.md`, "Names persons read").
+- **Access facts per tool server of the chat in the knowledge map's `lints.yaml`.** The new
+  block `servers`, keyed by the id the manifests use, says for every server how it signs in,
+  whether free chat offers it and which entries it reaches, never a credential value. A model
+  in `governance.yaml` may name its `operator`
+  ([#1006](https://github.com/Fidonis/papaia/issues/1006)).
+- **No routing telemetry of the knowledge map by default under professional secrecy.**
+  `PAPAIA_PROFESSIONAL_SECRECY=true` in the root `.env` makes 0 the default of
+  `KM_TELEMETRY_RETENTION_DAYS`; a value set there or in `ai/knowledge-map/.env` wins, and
+  other installations keep 30 days. It deletes no record
+  ([#1007](https://github.com/Fidonis/papaia/issues/1007)).
+- **Declared list items an override of the knowledge map leaves out are reported.** A low
+  finding per entry names them; `accepted_omissions` in `overrides.yaml` accepts the state
+  until the declaration changes ([#1008](https://github.com/Fidonis/papaia/issues/1008)).
+- **Another model behind an alias can be noticed.** Every entry of `platform/model-names.json`
+  carries `target`, a digest of what answers behind the alias: provider, model, address and order
+  of its deployments and fallbacks, without keys and URL user parts. It changes with the model or
+  the endpoint and stays through restarts and renders. It is keyed with a new key of the
+  installation (`security/model-names-hmac.key`, part of the backup). An alias whose requests can
+  reach a model the model list does not hold is left out of the file, and persons read the alias.
+
+### Changed
+
+- **Breaking change for distributed installations with the profile `lifecycle`: the core start
+  gate stays closed where a replay cannot run.** After a restored server snapshot, and after a
+  restore that replaces Keycloak's database, also when nothing was erased since: where
+  `papaia-replay` cannot reach or sign in to a backend the installation has (chat database or
+  model gateway), its job answers as failed and the start gate stays closed (`replay_failed`).
+  This is the case on another node than the controller, and on the controller for a backend that
+  runs elsewhere. A backend the installation does not have is reported with nothing deleted.
+  `start` now sets up the chat role of `papaia-replay` there too, where both run on the
+  controller. Where a job cannot run in the installation at all, two administrators can open the
+  gate without it after checking by hand (`papaia-ctl startgate open --unreplayed`); `doctor
+  startgate` warns until the checks are acknowledged. Where this applies, `restore` says so
+  before its confirmation. Read `docs/replay.md`, "Distributed installations", before a restore.
+  Installations on one host are not affected
+  ([#1047](https://github.com/Fidonis/papaia/pull/1047)).
+- **The render registers the model gateway's callbacks itself**, the same ones in the same
+  order on every installation (`docs/model-gateway.md`, "No stored contents").
+- `papaia-chat` lists `json_schema` and `json_object` in the platform catalog while
+  `papaia-structured` leads to the same deployments, so a module needs one alias for both.
+- The Tika server is the `-full` image with an OCR engine; the ingester and the search server read
+  their files as before. It now runs read-only with a memory limit (`QI_TIKA_MEM_LIMIT`, default
+  6 GB), and `QI_TIKA_HEAP` (default 2 GB for each of its JVMs) takes effect again, which it had not
+  with Tika 4. Until now a parser took up to 18 % of the host's memory instead; a RAG catalog with
+  very large files may need a higher value, with `QI_TIKA_MEM_LIMIT` raised along with it, as the
+  heaps of the five JVMs together can exceed the container limit.
+- The core vendors papaia-kit 0.6.0, and the image of the web search is built with it. The
+  naming register of this release lists the names the core carried itself until now
+  (`mcp-websearch`, `papaia-memory`, `memory-editor`, `rag-user`, `svc-flow-knowledge`), so
+  the realm sync takes them from the register.
+- **Third-party images are updated.**
+  - Firecrawl 2.11.989 (was 2.11.987).
+  - LibreChat's RAG API v0.10.0 (was v0.9.2): error answers carry a fixed text instead of the
+    cause, and a failed search no longer writes the question to the log.
+  - LiteLLM 1.115.1 (was 1.114.2). Its new chat and its artifacts would keep contents in the
+    gateway's database. The shipped configuration sets both to off, and the Admin UI cannot
+    turn them on (`docs/model-gateway.md`, "No stored contents").
+  - LocalAI v5.3.1 (was v5.2.0) for the CPU image, the five GPU variants and the native runtime
+    on Apple Silicon.
+  - The MCP server of Firecrawl is the build of 28 December 2026, after 3.47.0 (was 3.47.0).
+
+### Fixed
+
+- **Other modules link to the pages of Mein Bereich.** The catalog listed Mein Bereich
+  without the addresses of its pages, so no link to one of them resolved: the page "In my
+  name" had no button to grant or renew a delegation, after a grant the person did not come
+  back to it, and papaia Assist showed no way to memory, reminders and notifications there.
+  The next `start` or `papaia-ctl catalog render` writes the addresses.
+- **The knowledge map ranks by meaning with agentgateway too.** It asked for the embedding
+  model `nomic-embed-text`, which agentgateway refuses when it has no route of that name, and
+  then ranked by words only. While `KM_EMBEDDING_MODEL` is not set and that model is not served,
+  it now gets an embedding route inside the installation, and `papaia-embed` in any case where
+  that one is inside. No route to an outside provider is chosen, because the questions of
+  persons would go there (one you named `nomic-embed-text` is used as before): `doctor
+  model_gateway` names the map that ranks by words only and the setting that changes it. A
+  value of your own is not changed, and with LiteLLM nothing changes
+  (`docs/model-gateway.md`).
+- **Deleting data after a restore deletes it, and says so when it does not.** A restore created its
+  volumes without the labels of Compose, and Compose from 5.7 on leaves such a volume out of
+  `down -v`: `addon uninstall --purge-data` reported success while the databases of the add-on
+  stayed. The same held for `uninstall --clean-up` and `stop --clean-up --volumes
+  --profiles=LIST`, and with any Compose for a volume that was still in use. The three commands
+  now delete the volumes the Compose files declare by their real names, and check. One that stays
+  is named with its reason, and the command does not end with success (exit 3, `uninstall` 1); an
+  add-on then stays installed, so the command can run again. A volume that is external, that
+  another installed module uses or that belongs to another Compose project is never deleted, also
+  not by an older Compose, which would. A restore on one host now creates volumes with the
+  labels.
+  **Look for leftovers if you deleted data after a restore:** `docker volume ls --filter
+  name=<project>_` lists the volumes of a project (it finds the text anywhere in the name), and
+  the README says how to tell which are left over ("Deleting the data of an add-on").
+- **An add-on that calls `litellm` is not warned about while agentgateway answers there.**
+  Without LiteLLM, `addon install` and `addon check` named the profile `litellm` as inactive and
+  `doctor` a neighbour that does not run, although agentgateway answers to that name. `doctor`
+  now checks agentgateway in its place. With no gateway on, the warning stays.
+- **The refusal of the Qdrant add-ons next to the profile `rag` names the way.** It says to run
+  `papaia-ctl setup --no-rag` and `papaia-ctl start` first, and that the volumes of the built-in
+  search and their data stay.
+- **A core module that was switched off is not started again.** After `setup --no-rag` the next
+  `start` removed the containers of the search server and the ingester, revoked their model keys
+  and then started both again. With `PAPAIA_SUBNET_POOL` their networks came back outside the
+  pool, and the `start` after that stopped with exit 2. The keys are still revoked and leave the
+  settings. The workplace behaved the same; a distributed installation reported the module as
+  still running with the old key. A release without this fix that already refuses to start is
+  repaired with `papaia-ctl stop --clean-up --addons`,
+  `papaia-ctl stop --clean-up --profiles=rag` and `papaia-ctl start`, in this order.
+- **`stop --clean-up` takes services of a switched-off profile down too.** Without `--profiles`
+  it left their containers and networks and still reported success, so a `start` that refused
+  over such a network named a command that did not remove it. Volumes stay, and with
+  `--profiles=LIST` only the named profiles are taken down, as before.
+- **`addon forget` says what is possible where papaia-connect keeps the name held.** It refuses
+  an add-on with a service account while `connect` is on, because the next holder of the name
+  would take over its bindings. The message and the README now say so, and that the same add-on
+  can be installed again under the name unless it came from a local directory with names of its
+  own (README, "Names of an uninstalled add-on").
+- **The first steps after `setup` name the embedding model for the gateway in use.** The
+  printed step and the README spoke of LiteLLM only. On a new installation with agentgateway,
+  LibreChat's file search answered with an error until `RAG_EMBEDDINGS_MODEL` in
+  `ai/librechat/.env` (default `nomic-embed-text`) named an embedding route of the gateway. The
+  step now names the file, the setting and a route that exists, and `doctor model_gateway`
+  warns about it with agentgateway. The setting is not changed by itself: files embedded with
+  another model have to be embedded again (README, "RAG system").
+- **The first start no longer reports the values `setup` generated as keys that are too short.**
+  The settings of the search server and the ingester hold such a value until the same start
+  makes their model keys. A value that was typed is still reported.
+- **`rollback` takes the running release down before it moves the checkout.** With
+  `PAPAIA_SUBNET_POOL` a rollback stopped half-way when an add-on had been installed after the
+  upgrade: the release it goes back to left the network of that add-on in place, and its start
+  refused over it ("overlaps the Docker network", post-restore still due). Without a pool, or
+  without such an add-on, the rollback went through. The running release now removes the
+  containers and networks of the core and its add-ons first, never a volume and never
+  another project, also after an interrupted upgrade or without a usable `src/.env`. What cannot
+  be removed stops the command before the checkout, and a second `rollback` finishes it. It names
+  the add-ons the restore point does not hold, whose data goes, before the confirmation, and
+  prints the end of the upgrade as local date and time. The ways back printed step by step start
+  with `papaia-ctl stop --clean-up --addons` (README, "rollback").
+- **`rollback` deletes the volumes only the newer release knows.** The release it goes back to
+  deletes the volumes of its own Compose files, so for example the databases of agentgateway and
+  of the profile `memory` stayed, with data of persons, and a second upgrade found them with
+  passwords that no longer fit. `rollback` now names the volumes of the core that neither the
+  restore point nor the older release knows before the confirmation, and deletes them once the
+  checkout has moved. A module's own copy of its erasure journal (`work-erasure`) stays, as with
+  `restore --restart-clean`. A volume that cannot be deleted is named with the command, and the
+  rollback goes on.
+- **`rollback` says when the older release will ask for `recover-snapshot` by mistake.** With the
+  profile `lifecycle` on, a rollback to a release up to 1.15.0 says so before the confirmation
+  (see the known issue below).
+- **The model gateway's waiting audit rows stay on their node.** In a distributed installation
+  whose gateway runs on another node than the controller, each install of that node's bundle
+  (every `start`) replaced the rows of refused requests that waited there with empty files.
+  Releases 1.10.0 to 1.15.0 are affected. The rows stay on the node now; they are still not
+  delivered to `papaia-audit` from there.
+- **`person erase` keeps the chat account ids until the model gateway has erased under
+  them.** When the gateway did not answer, the chat accounts were already gone, and a later
+  request reported done while the gateway kept its records under their ids. The ids are now
+  written to `state/person-chat-ids/` before the chat deletes, and removed once chat and
+  gateway have erased. Records left behind by a request affected before this change are not
+  found by a new request. A root run also hands `state/` to the owner of the configuration
+  directory, `doctor model_usage` names a damaged ledger of erasures, and the gap of chat ids
+  in the request log of agentgateway is named only where the chat ran beside the log
+  (`docs/person-requests.md`).
+- **The quick start says how to check a download and names the address pools before the first
+  `setup`.** The release tags are not signed; the README now shows how to check the signature
+  of the bill of materials and the files against the commit it names, with `openssl` and
+  `git`. It tells to decide `--subnet-pool` before the first `setup`, names both error texts of
+  used-up address pools, and reads the first passwords with anchored `grep` commands: the
+  former ones also printed a comment line of the same file
+  ([#991](https://github.com/Fidonis/papaia/issues/991)).
+- **Group rights on collections reach a person who searches from the workplace or Mein
+  Bereich.** Tokens exchanged for `mcp-qdrant` name the person's groups with full paths; before,
+  a group's grant had no effect there, and nothing was shown to the wrong person
+  ([#992](https://github.com/Fidonis/papaia/issues/992)).
+- **The entry slug of an event provider matches Flow's link name** for an id with `_`. No entry
+  of the core or of an add-on with events has one
+  ([#975](https://github.com/Fidonis/papaia/issues/975)).
+- **Persons can decide the approvals of papaia Flow.** The core ignored `decision_clients` of
+  an add-on's manifest, so the scope `flow:approval.decide` never existed, every decision was
+  refused, and a scope created by hand went with the next `start`. The realm sync now creates
+  `<module>:approval.decide` and gives it to the clients the add-on names, and to no other
+  client. An add-on may name only confidential sign-in clients of its own. A scope created by
+  hand is adopted ([#989](https://github.com/Fidonis/papaia/issues/989)).
+- **`addon check` and `addon install` name manifest keys the core does not read.** It is a
+  warning; until now such a key was ignored without a word
+  ([#989](https://github.com/Fidonis/papaia/issues/989)).
+- **An add-on that starts before the one whose network it joins gets that network.** Two
+  add-ons that dock onto each other, such as papaia Studio and Flow, have no order that serves
+  both, so after `restore` or a start that created the networks anew one ran without the
+  other's network. `start` and a scoped `restore` now recreate the services that lack an
+  offered network once it exists, and only those, and `doctor addon_compat` names a running
+  service that still lacks one, with the command that repairs it (`docs/offered-networks.md`,
+  [#990](https://github.com/Fidonis/papaia/issues/990)).
+- **`restore` does not replace chat or model gateway data over a later erasure.** The core start
+  gate applies the journals `core-chat` and `model-gateway` again only together with Keycloak's
+  database. A restore of `librechat-mongodb` or `litellm-postgresql` without that database is
+  now refused, before anything is touched, while the store's journal records an erasure after
+  the restore point, or cannot be read; add Keycloak's database to `--only`, or restore the
+  whole point. Chat and gateway data that go back together with Keycloak's database are not
+  written when that database is not. Without the profile `lifecycle` nothing applies these
+  erasures again: such a selection is refused with the database as well, and a restore of a
+  whole point warns ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **A distributed restore sets the core start gate back.** When it replaces Keycloak's
+  database, the state of `papaia-lifecycle` is set back before the platform opens, and a
+  `start` makes up what a cut off restore left. Distributed restore points do not record what
+  the erasure journal held, so the time decides: of the journal on Keycloak's node, every
+  deleted account and removed group and every change since the day before the point was taken
+  is applied again, and everyone is signed out. Accounts whose password or directly assigned
+  role changed in that time are deactivated; `restore` says so before the confirmation.
+  The gate also resets the chat sessions and applies the erasures and key revocations of the
+  chat and model gateway journals again, where `papaia-replay` can run these jobs. A restore of
+  the gateway data without Keycloak's database now deletes the revoked model keys again. The
+  node's checkout has to be of this release. A distributed restore still opens unencrypted
+  restore points only, while a distributed `backup` encrypts what it writes: this takes effect
+  for points without encryption ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **Audit rows of a source that started over are no longer lost.** `papaia-audit`
+  acknowledged every `source_seq` it already held without comparing the event. A repeat is
+  now the same event only; another event under a taken number is refused with
+  `audit.source_seq_conflict`, stays in the sender's outbox and is reported by `doctor siem`.
+  `papaia-ctl audit continue` starts a new numbering of the source in the store. A removed
+  event cannot be compared: a repeat of one is told by its age
+  ([#988](https://github.com/Fidonis/papaia/issues/988)).
+- **A Keycloak node other than the controller gets what `papaia-lifecycle` mounts.** Its
+  erasure journal folder is created on that node, and the certificates of `papaia-lifecycle` and
+  `papaia-replay` travel with the node's bundle. Known limit: the files belong to the account
+  of the node, while the services run as `UID`/`GID` of the installation. Where the two differ,
+  the services cannot read the private ones.
+- **`doctor state_epoch` no longer warns about the replay a restore causes.** It asked for
+  `recover-snapshot` after every restore that made the start gate replay
+  ([#641](https://github.com/Fidonis/papaia/issues/641)).
+- **A distributed installation gets the networks of the profile `rag`.** The override that
+  holds them was written but not part of the node bundles, so no node applied it. The
+  services of the profile still reach peers on the controller only (`docs/distributed.md`,
+  [#868](https://github.com/Fidonis/papaia/issues/868)).
+- **The Flow console can be paired with the preference store.** `papaia-ctl pairing approve
+  --client=flow-console --audience=papaia-prefs --effects=rw` was refused, so the language and
+  appearance a person chose in the frame of the console were never stored. It is a write pairing
+  and is approved like any other; the bill of materials of 1.16.0 lists it
+  ([#933](https://github.com/Fidonis/papaia/issues/933)).
+- **New personal collections record the model that made their vectors.** They recorded the alias
+  `papaia-embed`; after a change of `PAPAIA_DEFAULT_EMBED_MODEL` to a model with the same vector
+  size, vectors of two models would have ended up in one collection unnoticed. The search server
+  now gets the name of the model behind the alias. Collections that record `papaia-embed` keep
+  it, and so does an installation that raised only the route of `papaia-embed` to `personal`.
+  A recorded model has to stay in the gateway. An overlay entry for `papaia-embed` with only
+  `model_info`, as the documentation of 1.15.0 showed, needs its `litellm_params`
+  ([#984](https://github.com/Fidonis/papaia/issues/984)).
+- **Input checks for role lists and model names.** `required_roles` of a knowledge map entry is
+  a list of role names: one name written as text counts as that role, and the render reports
+  every other value and keeps the entry restricted (`docs/knowledge-map.md`). A model need
+  cannot name `all-proxy-models`, `all-team-models` or `no-default-models`, which LiteLLM
+  reserves; an add-on with such a need does not start and holds no module key.
+- **The first `addon start` of an add-on with service accounts succeeds.** The key folder of
+  each declared account, which a service may mount, was made by the realm sync, which runs
+  after the containers are started, so the first start failed and a second one succeeded.
+  `addon start`, `addon upgrade`, `addon rollback` and a restore that starts add-ons now
+  create a missing folder, empty, before the containers; the sync puts the key in
+  ([#995](https://github.com/Fidonis/papaia/issues/995)).
+- **`doctor model_gateway_content` checks agentgateway too.** With LiteLLM off it said the
+  model gateway was not part of the installation; it now holds the rendered configuration of
+  agentgateway to what `render` writes about logs and the request log.
+- **`papaia-ctl` works on the host after an upgrade in the management panel.** The panel's
+  container built the runtime environment on its own Python in the place of the host's, and
+  every command on the host but `setup`, `upgrade` and `rollback` stopped with "The runtime
+  environment of papaia-ctl is refused", `restore`, `status`, `doctor` and `backup` included.
+  In a container the three commands now build in `tools/.runtime-container/` and leave
+  `tools/.runtime` alone. Where a container left the host without a usable environment, also
+  by an upgrade that 1.15.0 began, the next command on the host builds it again; an unsafe or
+  changed environment is refused as before. Two builds at the same time wait for each other
+  (README, "Prerequisites"). The way back that a failed upgrade prints names the step that
+  builds the environment of the earlier release, which refused its `restore` without it.
+- `doctor`, `upgrade` and `rollback` no longer warn that `PAPAIA_DEFAULT_MODEL` names no model
+  when only the overlay of `ai/litellm/config.yaml` defines that model.
+- **A backup archives the audit database last.** It was archived before the database of the
+  workplace and before every add-on. Rows delivered in between were missing in the restored
+  store, and papaia-audit refused the source for that gap from then on. Now the store holds
+  every row a source had delivered when it was archived, also in the restore point of an
+  upgrade and across the nodes of a distributed installation. A source that delivered during
+  the backup still has to be continued after a restore, and nothing is lost: `restore` ends
+  with that hint, `papaia-ctl doctor siem` names the sources, and `papaia-ctl audit continue`
+  stores their rows (`docs/audit.md`, "A source that started over").
+- **An add-on starts after a profile or an exit of the core was switched off** in an installation
+  with `PAPAIA_SUBNET_POOL`. Docker keeps the networks of what was switched off, for example
+  after `setup --no-rag`, the step before the add-on `qdrant` is installed, or after `setup
+  --enable-litellm=false`. The next new network got the block of one of them: Docker refused it
+  with "Pool overlaps with other one on this address space", and `start` ended with exit 4. A new
+  network now gets a block that no Docker network holds, also when it was assigned such a block
+  before: the next `start` or `addon start` helps. The blocks of existing networks do not change,
+  and `papaia-ctl doctor network` names the leftover network (`docs/network.md`, "Address range
+  of the networks").
+- **`papaia-ctl restore` of a point older than an add-on starts again** in an installation with
+  `PAPAIA_SUBNET_POOL`. The network of an add-on installed after the point was taken stayed on
+  the host, and once all data was restored, `start` took it for one of another stack and ended
+  with exit 2. `restore` now removes the networks of the add-ons the point does not hold, as
+  `rollback` does. One that a container still uses stays; it is named with the commands that
+  remove it.
+
+- **The account `admin` of a new installation can grant a delegation and open its account
+  page.** Granting one in papaia Flow ended with "The sign-in service did not confirm the
+  sign-in", the assistant failed the same way, and the account page of the sign-in service
+  showed "Something went wrong": the imported account had no `default-roles-papaia`, which
+  every account created later gets, and so neither `offline_access` nor the rights to that
+  page. The realm file now names the role for `admin`. An existing installation needs one
+  step, see the upgrade notes.
+- **The rest of the musl fix for CVE-2026-107891.** The own images papaia-audit, papaia-memory
+  and papaia-websearch take musl and musl-utils 1.2.6-r5 on both platforms, which also fix
+  OVE-20261229-0001. The 1.2.6-r3 of their base has only the first part of the fix.
+- **The web search of the chat reads the pages it finds again.** The chat asked Firecrawl for
+  its API v1, which the shipped Firecrawl 2.x does not serve: each page ended with HTTP 404, and
+  the answer rested on the titles and short texts of the hits alone. `librechat.yaml` now names
+  API v2 and no longer sets `parsePDF`, which v2 refuses; PDF files are still read. With
+  the shipped Firecrawl and no Firecrawl settings in your overlay, an existing installation
+  needs no step beyond the upgrade: `FIRECRAWL_VERSION` in `ai/librechat/.env` has no effect
+  any more, and the line can stay. The other cases are in the upgrade notes.
+
+### Known issue: a full distributed restore reports success although the start after it failed
+
+In a distributed installation, a full `papaia-ctl restore` ends with `RESULT ok` and exit code 0
+even if the `start` it runs after the data restore failed, for example because a service or an
+add-on did not start or the role sync failed. The errors are in the output, but not in the last
+line, the exit code or the recorded event. Read the output, run `papaia-ctl start` again and
+check with `papaia-ctl doctor` ([#1057](https://github.com/Fidonis/papaia/issues/1057)).
+
+### Known issue: a rollback to 1.15.0 or earlier ends with exit 3 after deletions
+
+From 1.16.0 on the workplace and the company memory keep erasure journals of their own, which an
+earlier release does not know. When something was deleted there since the upgrade,
+`papaia-ctl rollback` restores the data, then ends with exit 3 and `erasure probe failed`, and
+asks for another restore. Do not follow that. What was deleted there since the upgrade is back.
+If the upgrade had not finished, `papaia-ctl upgrade --release-lock -y` ends the write lock; if
+it had, there is none. Then run `papaia-ctl doctor` and delete again what must stay deleted.
+`rollback` now says this before it asks for confirmation (`docs/de/wiederherstellung.md`,
+"Löschprobe nach einem Rückweg"). On an installation that was restored from a backup before,
+`rollback` also leaves volumes of the add-ons it named as deleted for good: look for them with
+`docker volume ls` afterwards and remove them by name
+([#1076](https://github.com/Fidonis/papaia/issues/1076)).
+
+### Known issue: a backup of 1.15.0 or earlier can leave a gap in the audit store
+
+A restore point made by 1.15.0 or earlier while the installation ran can lack audit rows that
+a source had delivered and no longer holds; the restore point an upgrade from such a release
+makes is one of them. After its restore, papaia-audit refuses that source with
+`audit.source_seq_gap`. `papaia-ctl doctor siem` does not name the source, and there is no
+command yet that continues it; its rows wait in its outbox until a later release brings one.
+Make a new backup after the upgrade.
+
+### Known issue: the manager cannot manage the accounts of services
+
+The manager still cannot manage the accounts that services own in the connection registry
+(papaia-connect): the function needs a later release (Fidonis/papaia#1067,
+Fidonis/papaia-manager#372). The source credentials of the ingester stay in its `secrets.yaml`.
+
+### Known issue: doctor of 1.15.0 asks for `recover-snapshot` after a rollback
+
+With the profile `lifecycle` on, `papaia-ctl doctor` of 1.15.0 warns under `state_epoch` after a
+rollback or a restore that a returned snapshot is not finished: it takes the start gate's own
+replay for one. The warning can be ignored. Do not run `papaia-ctl recover-snapshot`
+unless a snapshot of the VM or of a volume really came back: with papaia Flow 0.1.0 it fails and
+Flow stays down, and it deletes the rollback key. See `rollback` in the README.
+
 ## [1.15.0] - 2026-12-24
 
 Release of suite 1.15.0: the RAG system (profile `rag`) runs on internal networks of its own

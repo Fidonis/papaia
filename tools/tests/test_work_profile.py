@@ -17,6 +17,9 @@ import argparse
 import hashlib
 import json
 import logging
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -24,15 +27,20 @@ import yaml
 
 from lib import (
     addon_azp,
+    backup_crypt,
     catalog,
     cli,
+    cli_addon,
     common,
     compat,
+    doctor,
     gen_override,
     ingress,
     me_area,
     model_gateway,
+    model_routes,
     modules,
+    render_core,
     resolve,
     sign_in,
     topology,
@@ -40,6 +48,8 @@ from lib import (
 from lib import realm_hardening as rh
 from lib.compat import CoreTarget
 from tests.test_catalog import NOW, ROOT_ENV, _install, _services, _write_env
+from tests.test_ctl_localai_launchd import BASHES
+from tests.test_ctl_localai_launchd import _run as _lifecycle
 from tests.test_me_setup import _profiles, _setup, real_repo  # noqa: F401  (fixture)
 from tests.test_me_sign_in import _config as _me_config
 from tests.test_me_sign_in import _pairings as _me_pairings
@@ -53,6 +63,7 @@ WORK_SETTINGS = WORK_COMPOSE.with_name("personal-settings.yaml")
 ME_COMPOSE = REAL_REPO / "src" / "infra" / "me" / "docker-compose.yml"
 URL = "https://work.papaia.test"
 BACKCHANNEL = "http://papaia-work-bff:8000/auth/backchannel-logout"
+REQUIRE_COMPOSE = os.environ.get("PAPAIA_REQUIRE_GOLDEN_COMPOSE") == "1"
 
 
 # ── the profile ──────────────────────────────────────────────────────────────
@@ -221,7 +232,7 @@ def test_the_workplace_gets_a_key_of_its_own_for_its_needs(tmp_path):
     assert changed == (["papaia-work"], [])
     (row,) = gateway.keys.values()
     assert row["key_alias"] == "module-papaia-work"
-    assert row["models"] == ["papaia-chat", "papaia-structured"]
+    assert row["models"] == ["papaia-chat"]
     assert row["metadata"]["tags"] == ["module:papaia-work"]
     env = _work_env(config_dir)
     assert hashlib.sha256(env["WORK_LITELLM_API_KEY"].encode()).hexdigest() == row["token"]
@@ -231,13 +242,113 @@ def test_the_workplace_gets_a_key_of_its_own_for_its_needs(tmp_path):
     assert model_gateway.sync(config_dir, REAL_REPO, gateway) == ([], [])
 
 
+@pytest.mark.parametrize(("models", "embeds"), [
+    ([{"model_name": "papaia-chat"}], False),
+    ([{"model_name": "papaia-chat"}, {"model_name": "papaia-embed"}], True),
+    # Another embedding model under another name is not the one the workplace asks for.
+    ([{"model_name": "local-embed", "model_info": {"mode": "embedding"}}], False),
+], ids=["no embedding route", "papaia-embed", "another name"])
+def test_the_workplace_needs_the_embedding_model_only_where_it_has_a_route(
+    tmp_path, models, embeds
+):
+    config_dir = _key_config(tmp_path, "litellm,work")
+    rendered = config_dir / model_routes.LITELLM_CONFIG
+    rendered.parent.mkdir(parents=True, exist_ok=True)
+    models = [{**m, "litellm_params": {"model": "hosted_vllm/x"}} for m in models]
+    rendered.write_text(yaml.safe_dump({"model_list": models}), encoding="utf-8")
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    expected = ["papaia-chat", "papaia-embed"] if embeds else ["papaia-chat"]
+    assert row["models"] == expected
+    aliases, judged, _ = model_gateway.core_module_judged(config_dir, REAL_REPO, "papaia-work")
+    assert sorted(aliases) == expected
+    assert set(judged.values()) == {"professional_secret"}
+
+
+def _with_routes(tmp_path: Path, embed: str, settings: str = "") -> Path:
+    """A stack with the workplace whose chat routes take everything and whose embedding route
+    takes `embed`; `settings` are further lines of the workplace's .env."""
+    config_dir = _key_config(tmp_path, "litellm,work")
+    with (config_dir / "infra" / "work" / ".env").open("a", encoding="utf-8") as env:
+        env.write(settings)
+    rendered = config_dir / model_routes.LITELLM_CONFIG
+    rendered.parent.mkdir(parents=True, exist_ok=True)
+    classes = {"papaia-chat": "professional_secret",
+               "papaia-structured": "professional_secret", "papaia-embed": embed}
+    models = [{"model_name": name, "litellm_params": {"model": "hosted_vllm/x"},
+               "model_info": {"papaia_max_class": value}} for name, value in classes.items()]
+    rendered.write_text(yaml.safe_dump({"model_list": models}), encoding="utf-8")
+    model_routes.render(config_dir)
+    return config_dir
+
+
+def test_an_embedding_route_below_the_files_is_named_without_a_warning(tmp_path, capsys):
+    config_dir = _with_routes(tmp_path, "internal")
+
+    cli_addon.report_core_route_classes(config_dir, REAL_REPO)
+    out = capsys.readouterr()
+
+    # Nothing is wrong and nothing has to be done: no file goes there.
+    assert out.out == "" and "WARNING" not in out.err
+    assert "NOTE" in out.err and "papaia-embed" in out.err and "words" in out.err
+    assert "lowered" not in out.err
+
+    result = doctor.check_model_gateway_classes_file(config_dir, REAL_REPO)
+    assert result.status == doctor.PASS, result.summary
+    assert "papaia-embed" in result.summary
+    (item,) = result.details["optional_below_route"]
+    assert (item["alias"], item["route_class"]) == ("papaia-embed", "internal")
+
+
+def test_the_embedding_route_is_judged_by_the_class_of_files(tmp_path, capsys):
+    # Mail keeps its higher class; it never goes to the embedding model as a file does.
+    config_dir = _with_routes(tmp_path, "internal", "WORK_FILE_DATA_CLASS=internal\n")
+
+    cli_addon.report_core_route_classes(config_dir, REAL_REPO)
+    out = capsys.readouterr()
+
+    assert "papaia-embed" not in out.out + out.err
+    result = doctor.check_model_gateway_classes_file(config_dir, REAL_REPO)
+    assert result.status == doctor.PASS and "papaia-embed" not in result.summary
+
+
+def test_a_class_of_typed_text_above_that_of_files_counts_for_the_embedding_route(
+    tmp_path, capsys
+):
+    # The workplace sends a file with at least the class of typed text.
+    config_dir = _with_routes(
+        tmp_path, "internal",
+        "WORK_FILE_DATA_CLASS=internal\nWORK_TEXT_DATA_CLASS=personal\n")
+
+    cli_addon.report_core_route_classes(config_dir, REAL_REPO)
+
+    notes = [line for line in capsys.readouterr().err.splitlines() if "papaia-embed" in line]
+    assert len(notes) == 1 and notes[0].startswith("NOTE") and "personal" in notes[0]
+
+
+def test_with_the_file_search_off_no_embedding_model_is_asked_for(tmp_path, capsys):
+    config_dir = _with_routes(tmp_path, "internal", "WORK_FILE_SEARCH=off\n")
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+    cli_addon.report_core_route_classes(config_dir, REAL_REPO)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat"]
+    assert "papaia-embed" not in "".join(capsys.readouterr())
+
+
 def test_the_key_goes_with_the_profile(tmp_path):
     gateway = FakeLiteLLM()
     model_gateway.sync(_key_config(tmp_path, "litellm,work"), REAL_REPO, gateway)
     assert len(gateway.keys) == 1
 
     config_dir = _key_config(tmp_path, "litellm")
-    assert model_gateway.sync(config_dir, REAL_REPO, gateway) == (["papaia-work"], [])
+    # Not named as changed: its containers are gone and must not be started again.
+    assert model_gateway.sync(config_dir, REAL_REPO, gateway) == ([], [])
     assert gateway.keys == {}
     assert "WORK_LITELLM_API_KEY" not in _work_env(config_dir)
 
@@ -255,6 +366,59 @@ def test_a_new_key_restarts_the_workplace_service(tmp_path, monkeypatch, capsys)
     assert "MODEL_KEY_CHANGED=papaia-work" not in out
 
 
+def _bff_environment(tmp_path: Path, work_env: str) -> dict:
+    """The environment of papaia-work-bff as `docker compose config` resolves it with
+    `work_env` as infra/work/.env: through `include:`, as in the core's compose file."""
+    if shutil.which("docker") is None or subprocess.run(
+        ["docker", "compose", "version"], capture_output=True, check=False
+    ).returncode != 0:
+        if REQUIRE_COMPOSE:
+            pytest.fail("PAPAIA_REQUIRE_GOLDEN_COMPOSE is set but Docker Compose is missing")
+        pytest.skip("docker compose is not available")
+    (tmp_path / "work").mkdir()
+    shutil.copy(WORK_COMPOSE, tmp_path / "work" / "docker-compose.yml")
+    (tmp_path / "work" / ".env").write_text(work_env, encoding="utf-8")
+    (tmp_path / "root.env").write_text("", encoding="utf-8")
+    (tmp_path / "compose.yml").write_text(
+        "include:\n  - path: ./work/docker-compose.yml\n"
+        "networks:\n  papaia-net: {}\n  papaia-audit-ingest-net: {}\n  papaia-extract-net: {}\n",
+        encoding="utf-8",
+    )
+    clean = {k: v for k, v in os.environ.items() if not k.endswith("_DATA_CLASS")}
+    done = subprocess.run(
+        ["docker", "compose", "-p", "work-settings", "-f", str(tmp_path / "compose.yml"),
+         "--env-file", str(tmp_path / "root.env"), "--profile", "work",
+         "config", "--format", "json"],
+        capture_output=True, text=True, timeout=120, check=False, env=clean,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)["services"]["papaia-work-bff"]["environment"]
+
+
+HIGHEST = "professional_secret"
+
+
+@pytest.mark.parametrize(
+    ("work_env", "text", "file", "single"),
+    [
+        ("", "internal", HIGHEST, HIGHEST),
+        ("WORK_INPUT_DATA_CLASS=personal\n", "personal", "personal", "personal"),
+        ("WORK_INPUT_DATA_CLASS=personal\nWORK_TEXT_DATA_CLASS=public\n",
+         "public", "personal", "personal"),
+        ("WORK_INPUT_DATA_CLASS=\nWORK_FILE_DATA_CLASS=confidential\n",
+         "internal", "confidential", HIGHEST),
+    ],
+)
+def test_the_backend_gets_the_data_classes(tmp_path, work_env, text, file, single):
+    environment = _bff_environment(tmp_path, work_env)
+
+    assert environment["WORK_TEXT_DATA_CLASS"] == text
+    assert environment["WORK_FILE_DATA_CLASS"] == file
+    # The only one a workplace before 0.6.0 reads: never empty, and what the operator set.
+    assert environment["WORK_INPUT_DATA_CLASS"] == single
+    assert environment["WORK_MAIL_DATA_CLASS"] == HIGHEST
+
+
 def test_the_compose_file_reads_the_key_the_sync_writes():
     service = yaml.safe_load(WORK_COMPOSE.read_text(encoding="utf-8"))["services"][
         "papaia-work-bff"
@@ -262,6 +426,181 @@ def test_the_compose_file_reads_the_key_the_sync_writes():
     module = model_gateway.CORE_MODULES["papaia-work"]
     assert service["environment"]["WORK_LITELLM_API_KEY"] == f"${{{module[3]}:-}}"
     assert module[4] == ("papaia-work-bff", "work-web")
+
+
+# ── further models of the operator (Fidonis/papaia#926) ──────────────────────
+
+
+# The chat models of the rendered gateway configuration of `_naming`.
+SERVED = ("papaia-chat", "papaia-structured", "papaia-big", "papaia-code")
+
+
+def _naming(tmp_path: Path, **values: str) -> Path:
+    """The gateway and the workplace on, rendered with the models SERVED and with `values`
+    in infra/work/.env."""
+    config_dir = _key_config(tmp_path, "litellm,work")
+    env = config_dir / "infra" / "work" / ".env"
+    common.write_env_file(env, {**common.parse_env_file(env), **values})
+    rendered = config_dir / model_routes.LITELLM_CONFIG
+    rendered.parent.mkdir(parents=True, exist_ok=True)
+    rendered.write_text(yaml.safe_dump({"model_list": [
+        {"model_name": name, "litellm_params": {"model": f"hosted_vllm/{name}"}}
+        for name in SERVED
+    ]}), encoding="utf-8")
+    return config_dir
+
+
+def test_a_named_model_is_on_the_key_and_no_other(tmp_path):
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS=" papaia-big,papaia-code , papaia-big,")
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-big", "papaia-chat", "papaia-code"]
+    # No class is declared for them: a request that names none is judged as the highest.
+    assert sorted(row["metadata"]["papaia_need_classes"]) == ["papaia-chat"]
+    assert model_gateway.sync(config_dir, REAL_REPO, gateway) == ([], [])
+
+    _naming(tmp_path, WORK_EXTRA_MODELS="")
+    assert model_gateway.sync(config_dir, REAL_REPO, gateway) == (["papaia-work"], [])
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat"]
+
+
+def test_the_structured_alias_is_back_on_the_key_when_it_is_named(tmp_path):
+    # The way an upgraded installation keeps what persons chose before 1.16.0.
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-structured")
+    rendered = yaml.safe_load((config_dir / model_routes.LITELLM_CONFIG).read_text("utf-8"))
+    assert model_gateway.extra_model_problems(config_dir, rendered) == []
+    gateway = FakeLiteLLM()
+
+    model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat", "papaia-structured"]
+
+
+@pytest.mark.parametrize("name", ["all-proxy-models", "papaia-gone"])
+def test_a_value_changed_since_the_render_does_not_reach_the_key(tmp_path, caplog, name):
+    # `start` refuses such a name before it renders; the key is made minutes later.
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS=f"{name},papaia-big")
+    gateway = FakeLiteLLM()
+
+    with caplog.at_level(logging.WARNING):
+        model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-big", "papaia-chat"]
+    assert f"'{name}'" in caplog.text
+
+
+def test_without_a_rendered_configuration_no_further_model_goes_on_the_key(tmp_path, caplog):
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-big")
+    (config_dir / model_routes.LITELLM_CONFIG).unlink()
+    gateway = FakeLiteLLM()
+
+    with caplog.at_level(logging.WARNING):
+        model_gateway.sync(config_dir, REAL_REPO, gateway, correlation=CORRELATION)
+
+    (row,) = gateway.keys.values()
+    assert row["models"] == ["papaia-chat"]
+    assert "no further model goes on its key" in caplog.text
+
+
+@pytest.fixture
+def preflight(monkeypatch, tmp_path):
+    """The upgrade's preflight over the gateway configuration of this repository, the target,
+    with every other check passing."""
+    monkeypatch.setattr(render_core, "BASE_RENDER_TARGETS", [model_routes.LITELLM_CONFIG])
+    monkeypatch.setattr(backup_crypt, "require_recipients", lambda _config: ["ops"])
+    monkeypatch.setattr(cli, "_resolve_backup_dir", lambda _config, _override: tmp_path)
+    monkeypatch.setattr(backup_crypt, "check_target", lambda _config, _dir: "id")
+    monkeypatch.setattr(backup_crypt, "check_free_space", lambda _dir: None)
+
+    def run(profiles="litellm,work", *, migrations_due=False):
+        # The installed rendering serves papaia-big; the target's render does not.
+        config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-big")
+        (config_dir / ".env").write_text(f"COMPOSE_PROFILES={profiles}\n", encoding="utf-8")
+        (config_dir / "deployment.yaml").write_text("addons: []\n", encoding="utf-8")
+        return cli.upgrade_preflight_findings(
+            config_dir, REAL_REPO, kept_restore_point=False, migrations_due=migrations_due
+        )
+
+    return run
+
+
+def test_the_upgrade_stops_at_once_for_a_named_model_the_target_lacks(preflight):
+    findings, warnings = preflight()
+
+    assert warnings == []
+    [finding] = findings
+    assert finding.startswith("the target release would not start: WORK_EXTRA_MODELS")
+    assert "'papaia-big' is not a model of the gateway" in finding
+
+
+def test_with_migrations_due_the_upgrade_only_warns_about_it(preflight):
+    findings, warnings = preflight(migrations_due=True)
+
+    assert findings == []
+    assert "'papaia-big' is not a model of the gateway" in warnings[0]
+
+
+@pytest.mark.parametrize("profiles", ["litellm", "work"])
+def test_without_the_workplace_or_the_gateway_the_upgrade_does_not_judge_the_names(
+    preflight, profiles
+):
+    assert preflight(profiles) == ([], [])
+
+
+@pytest.mark.parametrize(("offered", "warned"), [
+    ("", False),
+    ("papaia-chat,papaia-big", False),
+    ("papaia-chat", True),
+])
+def test_a_list_of_the_workplace_that_hides_a_named_model_is_warned_about(
+    tmp_path, caplog, offered, warned
+):
+    config_dir = _naming(tmp_path, WORK_EXTRA_MODELS="papaia-big", WORK_MODELS=offered)
+
+    with caplog.at_level(logging.WARNING):
+        model_gateway.sync(config_dir, REAL_REPO, FakeLiteLLM(), correlation=CORRELATION)
+
+    assert ("does not name papaia-big" in caplog.text) is warned
+
+
+@pytest.mark.parametrize(("work_env", "default"), [
+    ("", ""),
+    ("WORK_EXTRA_MODELS=\n", ""),
+    ("WORK_EXTRA_MODELS=papaia-big\n", "papaia-chat"),
+    ("WORK_EXTRA_MODELS=papaia-big\nWORK_DEFAULT_MODEL=papaia-big\n", "papaia-big"),
+])
+def test_a_conversation_still_starts_on_papaia_chat(tmp_path, work_env, default):
+    assert _bff_environment(tmp_path, work_env)["WORK_DEFAULT_MODEL"] == default
+
+
+@pytest.mark.skipif(not BASHES, reason="bash is not available")
+@pytest.mark.parametrize("bash", BASHES)
+def test_a_refused_render_starts_nothing_also_where_errexit_is_off(bash, tmp_path):
+    # As the upgrade calls `start`: in a subshell of a `||` list, where `set -e` is off.
+    done, calls = _lifecycle(
+        bash, tmp_path,
+        'py_cli() { echo "py_cli $*" >> "$LOG"; [ "$1" != render ] || return 3; }\n'
+        'rc=0; ( cmd_start ) || rc=$?; echo "rc=$rc"',
+    )
+
+    assert "rc=3" in done.stdout, done.stdout + done.stderr
+    assert calls[-1] == "py_cli render --push-follows", calls
+
+
+def test_a_later_setup_keeps_the_named_models(real_repo, config_dir):  # noqa: F811
+    assert _setup(real_repo, config_dir) == 0
+    env = config_dir / "infra" / "work" / ".env"
+    assert _work_env(config_dir)["WORK_EXTRA_MODELS"] == ""
+    common.write_env_file(env, {**_work_env(config_dir), "WORK_EXTRA_MODELS": "papaia-big"})
+
+    assert cli.main(["--repo-root", str(real_repo), "--config-dir", str(config_dir), "setup"]) == 0
+    assert _work_env(config_dir)["WORK_EXTRA_MODELS"] == "papaia-big"
 
 
 # ── the module API for Mein Bereich ──────────────────────────────────────────
@@ -537,7 +876,8 @@ def test_no_service_publishes_a_port_and_the_halt_folder_is_read_only():
         assert "ports" not in service, name
         assert service["profiles"] == ["work"], name
     bff = doc["services"]["papaia-work-bff"]
-    (halt,) = [v for v in bff["volumes"] if isinstance(v, dict)]
+    halt, memory = [v for v in bff["volumes"] if isinstance(v, dict)]
+    assert memory["target"] == "/run/papaia-memory" and memory["read_only"] is True
     assert halt["target"] == bff["environment"]["PAPAIA_HALT_DIR"] == "/run/papaia-halt"
     assert halt["read_only"] is True and halt["bind"]["create_host_path"] is False
 
@@ -569,3 +909,27 @@ def test_a_new_key_starts_the_front_of_the_backend_again_too(tmp_path, monkeypat
     lines = capsys.readouterr().out.splitlines()
     # `start` recreates these with --no-deps, which Compose's restart-on-dependency ignores.
     assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff work-web" in lines
+
+
+# The settings for answers and files with the defaults of papaia-work 0.6.0 (its `Settings`).
+OPERATOR_SETTINGS = {
+    "WORK_TOOL_CHOICE": "on",
+    "WORK_CALCULATION_TOOLS": "on",
+    "WORK_OWN_PRESETS": "true",
+    "WORK_TURN_TOKEN_BUDGET": "0",
+    "WORK_FILE_MAX_BYTES": str(20 * 1024 * 1024),
+    "WORK_FILES_PERSON_MAX_BYTES": str(200 * 1024 * 1024),
+}
+
+
+@pytest.mark.parametrize(("name", "default"), OPERATOR_SETTINGS.items())
+def test_the_settings_for_answers_and_files_reach_the_workplace(name, default):
+    """`:-`, not `-`: the workplace refuses an empty number, so an emptied line keeps the
+    default. The example file and the documentation name each setting."""
+    module = REAL_REPO / "src" / "infra" / "work"
+    compose = yaml.safe_load((module / "docker-compose.yml").read_text(encoding="utf-8"))
+    environment = compose["services"]["papaia-work-bff"]["environment"]
+    assert environment[name] == f"${{{name}:-{default}}}"
+    assert common.parse_env_file(module / ".env.example")[name] == default
+    documented = (REAL_REPO / "docs" / "configuration.md").read_text(encoding="utf-8")
+    assert f"| `{name}` |" in documented

@@ -13,7 +13,7 @@ x-papaia-logging: &papaia-logging
 services:
   litellm:
     logging: *papaia-logging
-    image: ghcr.io/berriai/litellm:1.114.2@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3
+    image: ghcr.io/berriai/litellm:1.115.1@sha256:77a5829661ef3bcf03ba661ce9e59668ceaab6e1d1dc6dc52b14811209c43110
     restart: unless-stopped
     # Root, as the image ran up to 1.110. From 1.112 it starts as uid 65532, which can
     # neither append to the audit outbox and its counter nor read the client key of the
@@ -32,6 +32,9 @@ services:
       # litellm, over mutual TLS with the client certificate mounted at /run/papaia/audit
       # (docs/audit.md). Without the certificate the rows wait in the outbox.
       PAPAIA_AUDIT_URL: https://papaia-audit:8443/v1/ingest
+      # The memory of the person (docs/adr/0052), asked only while its key is there: render
+      # writes the key into the folder mounted below with the profile `memory`.
+      PAPAIA_MEMORY_URL: http://papaia-memory:8080
       # The public address of the gateway (root .env, derived by setup). LiteLLM builds the
       # callback of its UI sign-in from it; without it from the request, which behind the
       # edge arrives as plain http, and the identity provider refuses that callback
@@ -90,6 +93,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # The folder, not the file: the key comes and goes with the profile `memory`. `render`
+      # makes the folder; Compose must not.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/infra/memory/gateway
+        target: /run/papaia-memory
+        read_only: true
+        bind:
+          create_host_path: false
     entrypoint: ["/bin/sh", "-c"]
     # SSL_CERT_FILE replaces Python's trust store, so the bundle starts from the
     # public roots. The local CA is generated only for the bundled Keycloak. The override of
@@ -101,11 +112,18 @@ services:
         condition: service_healthy
     # No host port: served by the edge proxy (or an external one, papaia-ctl proxy list).
     networks:
-      - papaia-net
+      papaia-net:
+        # The neutral name the consumers use, while LiteLLM serves them
+        # (docs/model-gateway.md, "The name of the gateway"). With agentgateway in its
+        # place setup and render set PAPAIA_LITELLM_ALIAS to a name nobody calls, and
+        # agentgateway takes this one. Every other network where a consumer reaches the
+        # gateway gets it from the generated override.
+        aliases:
+          - ${PAPAIA_LITELLM_ALIAS:-model-gateway}
       # papaia-replay: usage per end user and keys, for the core start gate (docs/replay.md).
-      - papaia-replay-gw-net
+      papaia-replay-gw-net: {}
       # papaia-audit-ingest-net: only for papaia-audit:8443, the delivery of its outbox.
-      - papaia-audit-ingest-net
+      papaia-audit-ingest-net: {}
     labels:
       de.fidonis.module: papaia-litellm
       de.fidonis.role:   llm-proxy

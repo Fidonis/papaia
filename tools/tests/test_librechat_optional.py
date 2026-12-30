@@ -77,10 +77,10 @@ def test_switching_it_on_keeps_its_place_and_the_bundled_proxy_last(repo_root):
     assert _resolved(repo_root, "keycloak,litellm", True) == "keycloak,litellm,librechat"
 
 
-def test_switching_it_off_takes_the_web_search_with_it(repo_root):
+def test_switching_it_off_takes_the_chats_part_of_the_web_search_with_it(repo_root):
     assert _resolved(
-        repo_root, "keycloak,librechat,litellm,librechat-websearch,searxng,nginx", False
-    ) == ("keycloak,litellm,nginx")
+        repo_root, "keycloak,librechat,litellm,web-search,librechat-websearch,searxng,nginx", False
+    ) == ("keycloak,litellm,web-search,nginx")
 
 
 def _web_search(repo_root: Path, profiles: str, choice: bool) -> str:
@@ -90,14 +90,14 @@ def _web_search(repo_root: Path, profiles: str, choice: bool) -> str:
     return resolve.resolve_web_search(tree, args)[""]["COMPOSE_PROFILES"]
 
 
-def test_web_search_needs_the_chat(repo_root):
+def test_web_search_needs_the_chat_or_the_workplace(repo_root):
+    # The synthetic checkout ships no workplace.
     with pytest.raises(resolve.SetupError, match="--librechat"):
         _web_search(repo_root, "keycloak,litellm", True)
-    # Switching it off never needs the chat.
+    # Switching it off never needs either.
     assert _web_search(repo_root, "keycloak,litellm", False) == "keycloak,litellm"
-    assert _web_search(repo_root, "keycloak,librechat", True) == (
-        "keycloak,librechat,librechat-websearch"
-    )
+    assert _web_search(repo_root, "keycloak,librechat", True) == "keycloak,librechat,web-search"
+    assert _web_search(repo_root, "keycloak,work", True) == "keycloak,work,web-search"
 
 
 def test_defaults_report_the_stored_choice_for_the_wizard(repo_root, config_dir):
@@ -279,18 +279,19 @@ def test_it_is_switched_off_and_on_again_with_its_settings_kept(
     assert chat_env.read_bytes() == before
 
 
-def test_web_search_without_the_chat_is_refused_and_nothing_written(
+def test_web_search_without_the_chat_serves_the_workplace(
     real_repo,  # noqa: F811
     config_dir,
-    capsys,
 ):
     assert _setup(real_repo, config_dir, "--enable-librechat=false") == 0
-    before = (config_dir / ".env").read_bytes()
-    capsys.readouterr()
-
-    assert _setup(real_repo, config_dir, "--enable-web-search=true") == 3
-    assert "web search serves the chat" in capsys.readouterr().err
-    assert (config_dir / ".env").read_bytes() == before
+    assert _setup(real_repo, config_dir, "--enable-web-search=true") == 0
+    profiles = _profiles(config_dir)
+    assert {"web-search", "web-search-mcp"} <= set(profiles)
+    assert "librechat-websearch" not in profiles
+    # What the server and the search engine start with.
+    assert (config_dir / "services" / "searxng" / ".env").is_file()
+    assert (config_dir / "services" / "firecrawl" / ".env").is_file()
+    assert (config_dir / "security" / "addon-azp" / "mcp-websearch").is_dir()
 
 
 # ── the Bash front end ───────────────────────────────────────────────────────
@@ -359,11 +360,13 @@ def test_setup_asks_for_it_with_on_as_the_default(sticky, default):
 
 
 @needs_bash
-def test_with_the_chat_off_neither_its_address_nor_web_search_is_asked():
+def test_with_the_chat_off_web_search_is_asked_and_the_chats_address_is_not():
     out = _cmd_setup(_OPEN, interactive=True, answer="2")
-    assert "SETUP_PY chat=<--enable-librechat=false> host=<> web=<>" in out
+    assert "SETUP_PY chat=<--enable-librechat=false> host=<> web=<" in out
     assert "Public URL of LibreChat" not in out
-    assert "Enable Web Search" not in out
+    assert "Enable Web Search" in out
+    # Only the chat reranks results.
+    assert "reranker" not in out.lower()
 
 
 @needs_bash

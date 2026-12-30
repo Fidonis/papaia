@@ -12,6 +12,8 @@
 #   papaia-ctl setup    [--config-dir=PATH] [--env=NAME] [--host-ip=IP]
 #                       [--app-host=URL] [--auth-host=URL] [--librechat-host=URL]
 #                       [--litellm-host=URL] [--npm-admin-host=URL]
+#                       [--model-gateway=agentgateway|litellm] [--enable-litellm=true|false]
+#                       [--gateway-forwards-removed]
 #                       [--auth-provider=internal_keycloak|external_oidc]
 #                       [--oidc-issuer=URL]
 #                       [--reverse-proxy-provider=internal_nginx|external_proxy|no_proxy]
@@ -109,9 +111,13 @@
 #   papaia-ctl realm keys apply <module> [--config-dir=PATH] — register the public keys
 #                            a module wrote for the clients in its client_keys
 #   papaia-ctl catalog render [--config-dir=PATH] — write platform/services.json from
-#                            the exposes declarations (setup, start and addon do it too)
+#                            the exposes declarations and platform/presets.json from the
+#                            workplace presets (setup, start and addon do it too)
 #   papaia-ctl rag egress    [--config-dir=PATH] — the RAG ingester's allow list at
 #                            papaia-egress follows its job catalog (after a new source)
+#   papaia-ctl model-gateway migrate-report [--config-dir=PATH] — what LiteLLM holds in its
+#                            database that agentgateway does not read: the models, as a
+#                            proposal for the model file, and the keys made there
 #   papaia-ctl catalog ceiling list [--json] [--config-dir=PATH] — the ceilings that lower
 #                            the data class of a catalog entry (the catalog never raises
 #                            a declared class)
@@ -139,10 +145,13 @@
 #                            contact.name, contact.mail, contact.phone, approvals.four_eyes
 #                            (on|off; always on in security profile kritis),
 #                            chat.default_tools (webSearch,fileSearch,... or none),
-#                            chat.default_mcp_servers (servers of the chat, or none)
+#                            chat.default_mcp_servers (servers of the chat, or none),
+#                            work.web_search_default (on|off; web search on in a new
+#                            conversation of the workplace)
 #   papaia-ctl settings unset <key> [--config-dir=PATH] — branding.name, branding.suffix,
 #                            branding.logo, contact, contact.mail, contact.phone,
-#                            chat.default_tools, chat.default_mcp_servers
+#                            chat.default_tools, chat.default_mcp_servers,
+#                            work.web_search_default
 #   papaia-ctl overlay drift [--json] [--config-dir=PATH] — how far the overlay files and
 #                            the Compose overrides you added are from the standard:
 #                            redundant, overriding, conflicting, additive, orphaned;
@@ -183,11 +192,17 @@
 #   papaia-ctl breakglass create|rotate|status [--address=EMAIL] [--config-dir=PATH]
 #                            — the emergency account; its password is shown once
 #                            (create and rotate on a pre-release core: --test-password-file=FILE)
-#   papaia-ctl startgate open --unverified --reason=TEXT --requested-by=SUB
-#                            --confirmed-by=SUB [--config-dir=PATH] — open the core start
-#                            gate without the erasure journal (two persons with papaia-admin)
-#   papaia-ctl startgate acknowledge --reason=TEXT --by=SUB [--config-dir=PATH]
-#                            — acknowledge an override whose persons were locked afterwards
+#   papaia-ctl startgate open --unverified|--unreplayed --reason=TEXT --requested-by=SUB
+#                            --confirmed-by=SUB [--checked=CODE] [--config-dir=PATH]
+#                            — open the core start gate (two persons with papaia-admin):
+#                            --unverified without the erasure journal; --unreplayed (only a
+#                            distributed installation, with --checked) without the jobs that
+#                            cannot run there. 'startgate open --unreplayed' alone lists
+#                            these jobs, the code and what to check by hand
+#   papaia-ctl startgate acknowledge [--unreplayed] --reason=TEXT --by=SUB
+#                            [--config-dir=PATH] — acknowledge an override whose persons
+#                            were locked afterwards; with --unreplayed, record that the
+#                            checks by hand were done
 #   papaia-ctl keycloak-console open --minutes=N --reason=TEXT [--requested-by=SUB]
 #                            [--config-dir=PATH] — the edge serves Keycloak's admin console
 #                            until the window ends (off until KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES)
@@ -249,11 +264,11 @@
 #   papaia-ctl addon components [<name>] [--json] [--config-dir=PATH]
 #   papaia-ctl addon upgrade   <name> --path=DIR|--catalog=NAME [--dry-run [--json]]
 #                              [--no-backup] [--no-restart] [--answers-file=FILE]
-#                              [--accept-names=HASH] [--force]
+#                              [--accept-names=HASH] [--delete-roles] [--force]
 #                              [--insecure-images | --accept-unlisted-images] [-y]
 #                              [--config-dir=PATH]
 #   papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--force]
-#                              [--insecure-images] [-y] [--config-dir=PATH]
+#                              [--delete-roles] [--insecure-images] [-y] [--config-dir=PATH]
 #   papaia-ctl addon list      [--json] [--config-dir=PATH]
 #   papaia-ctl addon stop      <name> [--clean-up] [--config-dir=PATH]
 #   papaia-ctl addon remove    <name> [--force] [--config-dir=PATH]
@@ -287,6 +302,8 @@
 #   papaia-ctl paperless-gate revoke --account=svc-<module>-<purpose> [--config-dir=PATH]
 #   papaia-ctl librechat clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
 #                              [--config-dir=PATH]
+#   papaia-ctl work clear-history <email> [--before=YYYY-MM-DD] [--dry-run] [-y]
+#                              [--config-dir=PATH]
 #   papaia-ctl audit cert    <source> [--config-dir=PATH]
 #   papaia-ctl audit verify  [--source=NAME] [--against=FILE] [--json] [--config-dir=PATH]
 #   papaia-ctl audit heads   [--config-dir=PATH]
@@ -294,6 +311,8 @@
 #   papaia-ctl audit retention [--config-dir=PATH]
 #   papaia-ctl audit siem status [--config-dir=PATH]
 #   papaia-ctl audit siem skip --source=NAME --until=SEQ --reason=TEXT [--target=TARGET]
+#   papaia-ctl audit continue --source=NAME --at=SEQ --reason=TEXT — after a source was set up
+#                            again or restored alone: stores its rows refused from SEQ on
 #   papaia-ctl audit idmap --ticket=ID (--pseud=P-XXXXXXXX | --tid=ID --oid=ID)
 #       (token of the auditor in PAPAIA_AUDIT_TOKEN) [--config-dir=PATH]
 #   papaia-ctl audit deliver [--config-dir=PATH] — papaia-ctl's audit rows to papaia-audit
@@ -329,7 +348,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,322p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,341p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
@@ -366,6 +385,8 @@ source "$SH_LIB/topology.sh"
 source "$SH_LIB/node.sh"
 # shellcheck source=lib/sh/librechat.sh
 source "$SH_LIB/librechat.sh"
+# shellcheck source=lib/sh/work.sh
+source "$SH_LIB/work.sh"
 # shellcheck source=lib/sh/secrets.sh
 source "$SH_LIB/secrets.sh"
 # shellcheck source=lib/sh/halt.sh
@@ -414,7 +435,8 @@ py_cli() {
         printf '[debug] lib.cli %s runs on %s\n' "${1:-}" "$PYTHON_BIN" >&2
     fi
     PYTHONPATH="$REPO_ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \
-        "$PYTHON_BIN" -P -m lib.cli --repo-root "$REPO_ROOT" --config-dir "$CONFIG_DIR" "$@"
+        "$PYTHON_BIN" -P -m lib.cli --repo-root "$REPO_ROOT" --config-dir "$CONFIG_DIR" \
+        ${CTL_ANCHOR_FLAGS[@]+"${CTL_ANCHOR_FLAGS[@]}"} "$@"
 }
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -466,6 +488,7 @@ case "$cmd" in
     node)          cmd_node "$@" ;;
     node-shell)    cmd_node_shell "$@" ;;
     librechat)     cmd_librechat "$@" ;;
+    work)          cmd_work "$@" ;;
     audit)         cmd_audit "$@" ;;
     pairing)       cmd_pairing "$@" ;;
     paperless-gate) cmd_paperless_gate "$@" ;;
@@ -505,6 +528,13 @@ case "$cmd" in
             ceiling)   cmd_catalog_ceiling "$@" ;;
             add|confirm|refresh|detach|list) cmd_catalog_attached "$sub" "$@" ;;
             *) error "Unknown 'catalog' subcommand: '${sub:-<none>}'. Valid: render, ceiling, add, confirm, refresh, detach, list."; exit 2 ;;
+        esac
+        ;;
+    model-gateway)
+        sub="${1:-}"; shift || true
+        case "$sub" in
+            migrate-report) cmd_model_migrate_report "$@" ;;
+            *) error "Unknown 'model-gateway' subcommand: '${sub:-<none>}'. Valid: migrate-report."; exit 2 ;;
         esac
         ;;
     rag)

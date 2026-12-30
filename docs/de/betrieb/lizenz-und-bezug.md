@@ -31,7 +31,7 @@ Nutzung nötig ist, Hinweis zum Bezug.
 | Assistant | MIT | ja | nein | Images über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Mein Bereich | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-me` (persönlicher Bereich `me-web` und Einstellungsspeicher `prefs`, Profil `me`) über die Zugangsdaten der Lieferung (Abschnitt 3) |
 | Arbeitsplatz | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-work`, Images `ghcr.io/fidonis/papaia-work-web` (Oberfläche `work-web`) und `ghcr.io/fidonis/papaia-work-bff` (Anmeldung, Unterhaltungen, Werkzeuge und Modellaufrufe), Profil `work` |
-| Kit | MIT | ja | nein | Bibliothek der Module; Version 0.5.0 (Commit `6ca6c8a`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
+| Kit | MIT | ja | nein | Bibliothek der Module; Version 0.6.0 (Commit `a4323c7`) liegt im Kern als Paket unter `tools/vendor/papaia-kit/<version>/` (nur Entwicklungswerkzeug, nicht Teil von `papaia-ctl` oder eines Images); `LICENSE` liegt im Paket |
 | Verbindungsregister | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-connect`, Image `ghcr.io/fidonis/papaia-connect` (Verbindungsregister `connect` und Migrationsschritt `connect-migrate`, Profil `connect`) |
 | KI-Landkarte | MIT | ja | nein | Image `ghcr.io/fidonis/papaia-knowledge-map` |
 | Add-on-Sammlung | MIT | ja | nein | öffentliches Repo `Fidonis/papaia-addons`; die Fremdprodukte der Add-ons stehen in Abschnitt 1.2, n8n in Abschnitt 2 |
@@ -48,9 +48,12 @@ Eigene Images des Kerns (MIT, Hinweisdateien im Image unter `/usr/share/licenses
 | `ghcr.io/fidonis/papaia-lifecycle` | MIT | Kontolebenszyklus; Basis `python` (PSF-2.0) |
 | `ghcr.io/fidonis/papaia-replay` | MIT | Löschungen in Chat und Modell-Gateway für die Kern-Startsperre; Basis `python` (PSF-2.0) |
 | `ghcr.io/fidonis/papaia-audit` | MIT | Audit-Speicher; enthält psycopg (LGPL-3.0-only, unverändert) |
+| `ghcr.io/fidonis/papaia-memory` | MIT | Gedächtnis von Personen, Teams und Unternehmen |
 | `ghcr.io/fidonis/papaia-people` | MIT | Personensuche für die Assistenz |
 | `ghcr.io/fidonis/papaia-chat-relay` | MIT | Chat-Relais zu Werkzeug-Servern außerhalb der Suite; Basis `python` (PSF-2.0) |
 | `ghcr.io/fidonis/papaia-docker-gate` | MIT | Vermittler zum Docker-Socket für den Manager |
+| `ghcr.io/fidonis/papaia-extract` | MIT | Textextraktion für den Arbeitsplatz; Basis `python` (PSF-2.0) |
+| `ghcr.io/fidonis/papaia-websearch` | MIT | Websuche für Personen des Arbeitsplatzes; Basis `python` (PSF-2.0); Komponenten in der Hinweisdatei des Images |
 | `ghcr.io/fidonis/jina-reranker-api` | Apache-2.0 | Umsortierung der Suchtreffer; Modell nach Abschnitt 1.3 |
 | `ghcr.io/fidonis/qdrant-ingest` | MIT | geplante Übernahme von Dokumenten in Qdrant |
 
@@ -65,7 +68,7 @@ Abschnitt 8.
 | Keycloak (`quay.io/keycloak/keycloak`) | Apache-2.0 | ja | nein | keine |
 | PostgreSQL (`postgres`) | PostgreSQL | ja | nein | keine |
 | pgvector (`pgvector/pgvector`) | PostgreSQL | ja | nein | keine |
-| Python (`python`) | PSF-2.0 | ja | nein | Basis der eigenen Images; Debian-Pakete mit Quellangebot (Abschnitt 6) |
+| Python (`python`) | PSF-2.0 | ja | nein | Basis der eigenen Images und Laufzeit von `model-guard`; Debian-Pakete mit Quellangebot (Abschnitt 6) |
 | Nginx Proxy Manager (`jc21/nginx-proxy-manager`) | MIT | ja | nein | keine |
 | oauth2-proxy (`quay.io/oauth2-proxy/oauth2-proxy`) | MIT | ja | nein | keine |
 | Postfix-Relay (`boky/postfix`) | MIT; enthält Postfix (IPL-1.0 oder EPL-2.0), OpenDKIM und rsyslog (GPL-3.0-or-later) | ja | nein | unverändert betreiben |
@@ -75,11 +78,12 @@ Abschnitt 8.
 | MongoDB (`mongo`) | SSPL-1.0 | ja | nein | nur als interne Datenbank von LibreChat, unverändert, kein Angebot als Dienst an Dritte |
 | Meilisearch (`getmeili/meilisearch`) | MIT; Enterprise-Teile BUSL-1.1 | ja | nein | nur die Community-Funktionen; Sharding bleibt aus |
 | LiteLLM (`ghcr.io/berriai/litellm`) | MIT außerhalb `enterprise/` | ja | nein | keine Enterprise-Funktion einschalten |
+| agentgateway (`ghcr.io/agentgateway/agentgateway`) | Apache-2.0 | ja | nein | nur mit dem Profil `agentgateway` |
 | Prometheus (`prom/prometheus`) | Apache-2.0 | ja | nein | keine |
 | LocalAI (`localai/localai`) | MIT | ja | nein | Modelle nach Abschnitt 1.3 |
 | curl (`curlimages/curl`) | curl (MIT-artig) | ja | nein | keine |
 | Qdrant (`qdrant/qdrant`) | Apache-2.0 | ja | nein | keine |
-| Apache Tika (`docker.io/apache/tika`) | Apache-2.0 | ja | nein | keine |
+| Apache Tika (`docker.io/apache/tika`) | Apache-2.0 | ja | nein | Variante `-full` mit Tesseract (Apache-2.0); enthält Ubuntu-Pakete unter GPL und LGPL und eine Java-Laufzeit (GPL-2.0 mit Classpath-Ausnahme), als Netzdienst genutzt |
 | docling-serve (`quay.io/docling-project/docling-serve-cpu`) | MIT; enthält HAProxy (GPL-2.0, Paket `ray-haproxy`) und LGPL-Bibliotheken | ja | nein | unverändert betreiben; nur mit dem Profil `rag-docling` |
 | speaches (`ghcr.io/speaches-ai/speaches`) | MIT; enthält espeak-ng (GPL-3.0) und ffmpeg (GPL) | ja | nein | unverändert betreiben; nur mit dem Profil `voice` |
 | Chatterbox TTS Server (`ghcr.io/devnen/chatterbox-tts-server`) | MIT | ja | nein | nur mit dem Profil `voice` |

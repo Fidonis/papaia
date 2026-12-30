@@ -39,6 +39,8 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import (
+    agentgateway,
+    agentgateway_access,
     catalog,
     chat_optin,
     chat_relay,
@@ -50,6 +52,7 @@ from . import (
     egress,
     erasure_journal,
     federation,
+    gateway_address,
     halt,
     hosted_model,
     keycloak_role_sync,
@@ -57,8 +60,12 @@ from . import (
     local_ca,
     localai_native,
     me_profile,
+    memory_profile,
+    model_file,
     model_gateway,
+    model_names,
     model_routes,
+    model_usage,
     name_layers,
     rag_chat,
     realm_hardening,
@@ -66,6 +73,7 @@ from . import (
     service_account_keys,
     smtp,
     sql_uplink,
+    work_presets,
 )
 
 logger = logging.getLogger(__name__)
@@ -358,6 +366,34 @@ def _open_names_folder(config_dir: Path, folder: Path) -> None:
         os.close(fd)
 
 
+def ensure_gateway_alias(config_dir: Path, repo_root: Path) -> None:
+    """Which gateway serves the consumers (PAPAIA_MODEL_GATEWAY), checked, and the alias of
+    LiteLLM's service that follows from it (lib/gateway_address.py), written into the root
+    .env and its copy in the checkout before `up`: the value is an edit of one line, by
+    hand or by an upgrade's change, and the alias must never stay behind it."""
+    root = common.parse_env_file(config_dir / ".env")
+    value = str(root.get(gateway_address.SETTING) or "").strip()
+    if value and value not in gateway_address.GATEWAYS:
+        raise RenderError(
+            f"{gateway_address.SETTING} takes {' or '.join(gateway_address.GATEWAYS)}; "
+            "set it with 'papaia-ctl setup --model-gateway=...'"
+        )
+    if value == gateway_address.AGENTGATEWAY and (
+        gateway_address.AGENTGATEWAY not in common.cluster_profiles(root)
+    ):
+        raise RenderError(
+            f"{gateway_address.SETTING}=agentgateway, but the profile agentgateway is off; "
+            "run 'papaia-ctl setup --model-gateway=agentgateway'"
+        )
+    alias = gateway_address.litellm_alias(root)
+    for path in (config_dir / ".env", repo_root / "src" / ".env"):
+        if not path.is_file():
+            continue
+        stored = common.parse_env_file(path).get(gateway_address.ALIAS_KEY, "")
+        if (stored or gateway_address.NAME) != alias:
+            common.write_env_file(path, {gateway_address.ALIAS_KEY: alias})
+
+
 def render(config_dir: Path, repo_root: Path) -> None:
     # First: the realm (bake_realm_secrets) and Mein Bereich (ensure_me_mail) read the
     # relay's sender name, so it follows a renamed installation before either is rendered.
@@ -366,6 +402,15 @@ def render(config_dir: Path, repo_root: Path) -> None:
     # release or restore point keeps them there), before any of them starts.
     for name in local_ca.secure(config_dir):
         print(f"Moved certs/{name} to {local_ca.KEYS_DIR}/{name}.", file=sys.stderr)
+    from . import realm_sync  # it imports the render path
+
+    try:
+        memory_profile.ensure_files(
+            config_dir, _active_profiles(config_dir),
+            four_eyes=not realm_sync.self_approval_allowed(config_dir),
+        )
+    except memory_profile.MemoryProfileError as exc:
+        raise RenderError(str(exc)) from exc
     active_addons = _active_layers(config_dir)
 
     for target in BASE_RENDER_TARGETS:
@@ -376,6 +421,9 @@ def render(config_dir: Path, repo_root: Path) -> None:
         else:
             _render_file(target, repo_root, config_dir, active_addons)
 
+    ensure_gateway_alias(config_dir, repo_root)
+    model_usage.note_litellm(
+        config_dir, common.cluster_profiles(common.parse_env_file(config_dir / ".env")))
     try:
         model_gateway.check_gateway_env(
             common.parse_env_file(config_dir / "ai" / "litellm" / ".env")
@@ -396,6 +444,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
         raise RenderError(f"model gateway: {exc}") from exc
 
     render_litellm_config_label(config_dir)
+    _render_memory_tools(config_dir, repo_root)
     render_librechat_config_label(config_dir)
     render_librechat_addon_content(config_dir, repo_root)
     for warning in render_docker_gate_projects(config_dir, repo_root):
@@ -419,6 +468,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
     ensure_lifecycle_key(config_dir)
     ensure_lifecycle_journal(config_dir, repo_root)
     render_manager_journal_mount(config_dir)
+    render_memory_journal(config_dir)
     # The logins of papaia-replay (chat role password, gateway key), in the folder its
     # container mounts; Compose must not create it (docs/replay.md).
     try:
@@ -439,6 +489,19 @@ def render(config_dir: Path, repo_root: Path) -> None:
         halt.ensure_dir(config_dir)
     except (halt.HaltError, OSError) as exc:
         raise RenderError(f"the folder of the platform halt: {exc}") from exc
+    # The ledger of erasures in agentgateway's request log, mounted by its upkeep. Made also
+    # while the profile is off: a restore can switch it on, and state/ is not restored.
+    try:
+        model_usage.ensure_ledger_dir(config_dir)
+    except OSError as exc:
+        raise RenderError(f"the folder of the request log's erasures: {exc}") from exc
+    # agentgateway, the second model gateway: after the gateway configuration, the route
+    # file and the folders its services mount.
+    try:
+        for warning in agentgateway.render(config_dir, repo_root):
+            logger.warning("agentgateway: %s", warning)
+    except (agentgateway.AgentGatewayError, OSError) as exc:
+        raise RenderError(f"agentgateway: {exc}") from exc
     # The status sync of the federation (security/idp.yaml): its key and the file
     # papaia-lifecycle reads, both in the folder the container mounts.
     try:
@@ -468,6 +531,7 @@ def render(config_dir: Path, repo_root: Path) -> None:
             raise RenderError(str(exc)) from exc
         for warning in warnings:
             logger.warning("%s", warning)
+    render_knowledge_map_telemetry(config_dir)
 
     # The platform catalog follows every change of the add-ons, their state and the
     # active profiles; it is written only when its content changed.
@@ -475,6 +539,17 @@ def render(config_dir: Path, repo_root: Path) -> None:
         catalog.render(config_dir, repo_root)
     except catalog.CatalogError as exc:
         raise RenderError(f"platform catalog: {exc}") from exc
+    # The models behind the aliases, for what a module shows to persons.
+    try:
+        model_names.render(config_dir)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"platform folder: {exc}") from exc
+    # The workplace presets next to it. A preset that does not pass is left out with a
+    # warning and never stops a render.
+    try:
+        work_presets.render(config_dir, repo_root)
+    except catalog.CatalogError as exc:
+        raise RenderError(f"workplace presets: {exc}") from exc
     # Mein Bereich (profile `me`): its module list and the module CAs, and the folder of
     # the azp allow-list of prefs, before `up` mounts them (Compose must not create them).
     from . import me_area  # it imports realm_sync, which imports the render path
@@ -871,6 +946,85 @@ def render_manager_journal_mount(config_dir: Path) -> None:
     common.atomic_write(override_path, _dump_override(override))
 
 
+MEMORY_JOURNAL_OVERRIDE = "overrides/docker-compose.memory-erasure-journal.override.yml"
+_MEMORY_JOURNAL_KEY = "/run/papaia/erasure-hmac"
+
+
+def _hand_over(path: Path, owner: int) -> None:
+    """After a `start` as root: the service runs as `owner` and has to open its file."""
+    if getattr(os, "geteuid", lambda: -1)() != 0 or not path.is_file():
+        return
+    try:
+        if os.lstat(path).st_uid != owner:
+            os.chown(path, owner, -1, follow_symlinks=False)
+    except OSError as exc:  # a target that does not let root change owners
+        print(f"WARNING: {path} cannot be handed to user {owner} ({exc.strerror}); "
+              "papaia-memory cannot open it until it belongs to that user", file=sys.stderr)
+
+
+def render_memory_journal(config_dir: Path) -> None:
+    """papaia-memory's own journal file and the installation key, mounted into its two
+    services while the `lifecycle` and `memory` profiles are on; nothing without them."""
+    override_path = config_dir / MEMORY_JOURNAL_OVERRIDE
+    try:
+        folder = erasure_journal.journal_folder(config_dir)
+        found = erasure_journal.core_modules(config_dir)
+        if folder is None or not found:
+            override_path.unlink(missing_ok=True)
+            return
+        ((module, services),) = found.items()
+        problem = erasure_journal.missing_journal(folder, module)
+        if problem is not None:
+            raise RenderError(problem)
+        owner = os.stat(config_dir).st_uid
+        erasure_journal.ensure_journal_file(
+            folder, module, owner, create=erasure_journal.lifecycle_creator(config_dir))
+        _hand_over(folder / f"{module}.jsonl", owner)
+    except erasure_journal.ErasureJournalError as exc:
+        raise RenderError(str(exc)) from exc
+    override = erasure_journal.module_override(folder, module, list(services))
+    for body in override["services"].values():
+        body["volumes"].append({
+            "type": "bind", "source": str(config_dir / ERASURE_KEY_FILE),
+            "target": _MEMORY_JOURNAL_KEY, "read_only": True,
+            "bind": {"create_host_path": False}})
+        body["environment"] = {
+            "MEMORY_JOURNAL": f"{erasure_journal.CONTAINER_DIR}/{module}.jsonl",
+            "MEMORY_JOURNAL_KEY": _MEMORY_JOURNAL_KEY}
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(override_path, _dump_override(override))
+
+
+# How long the map server keeps routing telemetry is resolved by
+# lib/knowledge_map.telemetry_retention: 0 by default under professional secrecy, which
+# Compose cannot derive from the setting. Where the result is not the compose file's own
+# default, an override carries it. It wins over the compose file, so it only sets a default:
+# a value of the shell or the root `.env` still counts, and the module's `.env`, which an
+# override does not read, is taken into that default.
+KNOWLEDGE_MAP_TELEMETRY_OVERRIDE = "overrides/docker-compose.knowledge-map-telemetry.override.yml"
+KNOWLEDGE_MAP_SERVICE = "knowledge-map-mcp"
+
+
+def render_knowledge_map_telemetry(config_dir: Path) -> None:
+    """Write the override of the map's retention while the `knowledge-map` profile is on
+    and the retention is not the compose file's default; remove it otherwise."""
+    override_path = config_dir / KNOWLEDGE_MAP_TELEMETRY_OVERRIDE
+    days = None
+    if "knowledge-map" in _active_profiles(config_dir):
+        try:
+            # None for a value that is no number: the map server refuses that one.
+            days = knowledge_map.telemetry_retention(config_dir)["retention_days"]
+        except knowledge_map.KnowledgeMapError as exc:
+            raise RenderError(str(exc)) from exc
+    if days in (None, knowledge_map.DEFAULT_RETENTION_DAYS):
+        override_path.unlink(missing_ok=True)
+        return
+    environment = {knowledge_map.RETENTION_VAR: f"${{{knowledge_map.RETENTION_VAR}:-{days}}}"}
+    override = {"services": {KNOWLEDGE_MAP_SERVICE: {"environment": environment}}}
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    common.atomic_write(override_path, _dump_override(override))
+
+
 def _check_erasure_key(key: Path) -> None:
     st = os.lstat(key)
     if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) & 0o077:
@@ -920,14 +1074,32 @@ def render_librechat_config_label(config_dir: Path) -> None:
     except FileNotFoundError:
         override_path.unlink(missing_ok=True)
         return
-    override = {
-        "services": {
-            "librechat": {
-                "labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}
-            }
-        }
-    }
-    common.atomic_write(override_path, _dump_override(override))
+    service: dict = {"labels": {"org.papaia.config-hash": hashlib.sha256(content).hexdigest()[:16]}}
+    environment = memory_profile.chat_environment(config_dir)
+    if environment:
+        service["environment"] = environment
+    # With a secret in it the file is the owner's alone; only Compose reads it.
+    common.atomic_write(override_path, _dump_override({"services": {"librechat": service}}),
+                        mode=0o600 if environment else common.SHARED_FILE_MODE)
+
+
+def _render_memory_tools(config_dir: Path, repo_root: Path) -> None:
+    """The classes of the chat's tool servers for the memory hook of the gateway. Whatever
+    keeps them from being read leaves the servers out: their calls then carry no memory."""
+    if memory_profile.PROFILE not in _active_profiles(config_dir):
+        memory_profile.write_tools(config_dir, {})
+        return  # without the profile no catalog is built for nothing
+    from . import chat_tools  # it imports the catalog, which imports the render path
+
+    try:
+        servers = chat_tools.available_servers(config_dir, repo_root) or []
+    except chat_tools.ChatToolsError as exc:
+        logger.warning("memory: no classes of the chat's tool servers (%s)", exc)
+        servers = []
+    memory_profile.write_tools(config_dir,
+                               {s.name: s.data_class for s in servers
+                                if s.described and not s.outside},
+                               chat_tools.catalog_servers(config_dir, repo_root))
 
 
 def render_litellm_config_label(config_dir: Path) -> None:
@@ -1247,7 +1419,8 @@ def _chat_route_class(
     class of the gateway configuration this render writes, `public` when it has none or
     cannot be rendered (its own render then reports why)."""
     return rag_chat.chat_route_class(
-        librechat, _gateway_config(repo_root, config_dir, active_addons)
+        librechat, _gateway_config(repo_root, config_dir, active_addons),
+        common.parse_env_file(config_dir / ".env"),
     )
 
 
@@ -1274,6 +1447,96 @@ def _gateway_routes(
         return model_routes.routes_of(_gateway_config(repo_root, config_dir, active_addons) or {})
     except model_routes.ModelRoutesError:
         return {}
+
+
+def planned_gateway_config(config_dir: Path, repo_root: Path) -> object | None:
+    """The gateway configuration the next render would write from the layers on disk; None
+    without the gateway or when it cannot be rendered."""
+    return _gateway_config(repo_root, config_dir, _active_layers(config_dir))
+
+
+def check_extra_models(config_dir: Path, repo_root: Path) -> None:
+    """Refuse a further model of a core module (model_gateway.EXTRA_MODEL_VARS) that is no
+    chat model of the gateway, before anything is rendered or started. Judged on the
+    configuration this render would write; without the gateway, or when that cannot be
+    rendered (the render then says why), nothing is checked."""
+    if not any(model_gateway.extra_models(config_dir, module)
+               for module in model_gateway.active_core_modules(config_dir)):
+        return
+    config = planned_gateway_config(config_dir, repo_root)
+    if config is None:
+        return
+    try:
+        problems = model_gateway.extra_model_problems(config_dir, config)
+    except model_routes.ModelRoutesError:
+        return  # malformed model_info: the render names it
+    if problems:
+        raise RenderError("; ".join(problems) + ". Nothing was rendered or started.")
+
+
+def _mark_addon_models(fragment: object) -> None:
+    """Mark the models of an add-on's fragment that take their key from a variable, so the
+    rendered configuration still tells them apart from the stack's and the operator's."""
+    entries = fragment.get("model_list") if isinstance(fragment, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        params = entry.get("litellm_params") if isinstance(entry, dict) else None
+        key = params.get("api_key") if isinstance(params, dict) else None
+        if isinstance(key, str) and key.startswith("os.environ/"):
+            info = entry.get("model_info")
+            entry["model_info"] = {
+                **(info if isinstance(info, dict) else {}), model_routes.ADDON_KEY: True}
+
+
+def _check_model_file_keys(own: list[dict], config_dir: Path, names: frozenset[str]) -> None:
+    """A model of the model file names a variable only where its key belongs
+    (hosted_model.may_take_key); this holds for every gateway that reads the render."""
+    env = common.parse_env_file(config_dir / ".env")
+    for entry in own:
+        params = entry["litellm_params"]
+        if not params["api_key"].startswith("os.environ/"):
+            continue
+        variable = params["api_key"].removeprefix("os.environ/")
+        local = hosted_model.is_local(entry, config_dir, env, names)
+        if not hosted_model.may_take_key(variable, params["api_base"], local, env):
+            raise RenderError(
+                f"{model_file.MODELS_FILE}: model {entry['model_name']}: {variable} is not a "
+                "key for its `url`. MODEL_KEY_<NAME> is for a model server inside the "
+                "installation, INFERENCE_HOST_<NAME> and TEST_HOSTED_<NAME> for one outside "
+                "it, LOCALAI_API_KEY and VOICE_API_KEY for the stack's own server of that key "
+                "while it runs"
+            )
+
+
+def _with_model_file(config_dir: Path, overlay) -> tuple[object, list[dict]]:
+    """The LiteLLM overlay with the models of the operator's model file (model_file) after
+    its own, and those alone."""
+    try:
+        own = model_file.models(config_dir)
+    except model_file.ModelFileError as exc:
+        raise RenderError(str(exc)) from None
+    if not own:
+        return overlay, []
+    if overlay is None:
+        overlay = {}
+    if not isinstance(overlay, dict) or not isinstance(overlay.get("model_list") or [], list):
+        raise RenderError(f"overlay/{LITELLM_CONFIG}: model_list must be a list")
+    return {**overlay, "model_list": [*(overlay.get("model_list") or []), *own]}, own
+
+
+def _refuse_defined_twice(own: list[dict], below: list, base, overlay) -> None:
+    """A model of the model file under a name the LiteLLM layers define as well would be
+    served by either. A model LocalAI's list generates gives way to it instead."""
+    if not own:
+        return
+    others = overlay["model_list"][: -len(own)]
+    taken = {e.get("model_name") for e in [*below, *others] if isinstance(e, dict)}
+    taken |= model_routes.group_aliases(base) | model_routes.group_aliases(overlay)
+    repeated = sorted(e["model_name"] for e in own if e["model_name"] in taken)
+    if repeated:
+        raise RenderError(
+            f"{model_file.MODELS_FILE}: already a model of another layer: "
+            f"{', '.join(repeated)}; keep one definition"
+        )
 
 
 def _effective_text(
@@ -1304,7 +1567,10 @@ def _effective_text(
             frag_path = repo_root / addon["path"] / "integration" / rel_path
             if frag_path.is_file():
                 label = f"{addon['path']}/integration/{rel_path}"
-                merged = _merge_layer(merged, _load_structured(frag_path, label), label)
+                fragment = _load_structured(frag_path, label)
+                if rel_path == LITELLM_CONFIG and addon.get("name"):  # a profile has none
+                    _mark_addon_models(fragment)
+                merged = _merge_layer(merged, fragment, label)
         layer = None
         if overlay_text is _ON_DISK:
             if overlay_path.is_file():
@@ -1312,19 +1578,25 @@ def _effective_text(
         elif overlay_text is not None:
             layer = _parse_structured(base_path.suffix, overlay_text, overlay_label)
         computed: str | None = None
+        own_models: list[dict] = []
+        if rel_path == LITELLM_CONFIG:
+            layer, own_models = _with_model_file(config_dir, layer)
         if rel_path == LIBRECHAT_CONFIG:
             generated_chat = _chat_layer(config_dir, repo_root)
             if generated_chat:
                 merged = _merge_layer(merged, generated_chat, "platform catalog (generated)")
-            if rag_chat.server_entry(merged) is not None:
-                # The route class of the chat for the RAG search server, below the overlay so
-                # the operator can set it; judged on the endpoints the overlay leaves.
+            search = rag_chat.search_servers(merged)
+            if search:
+                # The route class of the chat for the RAG search server, the profile's or an
+                # add-on's, below the overlay so the operator can set it; judged on the
+                # endpoints the overlay leaves.
                 whole = copy.deepcopy(merged)
                 if layer is not None:
                     whole = _merge_layer(whole, copy.deepcopy(layer), overlay_label)
                 computed = _chat_route_class(repo_root, config_dir, active_addons, whole)
                 merged = _merge_layer(
-                    merged, rag_chat.header_layer(computed), "route class of the chat (generated)"
+                    merged, rag_chat.header_layer(computed, search),
+                    "route class of the chat (generated)",
                 )
         if rel_path == LITELLM_CONFIG:
             generated = _localai_models(repo_root, config_dir, active_addons)
@@ -1341,16 +1613,22 @@ def _effective_text(
                     logger.warning("%s", report)
             # Only an entry the overlay adds may address a declared inference host.
             below = hosted_model.layer_entries(merged)
+            _refuse_defined_twice(own_models, below, merged, layer)
         if layer is not None:
             merged = _merge_layer(merged, layer, overlay_label)
         if rel_path == LIBRECHAT_CONFIG:
+            from . import topology  # it imports this module
+
+            if topology.is_distributed(config_dir):
+                merged = gateway_address.across_nodes(merged)
             # Every layer is in: a model spec may bind only the MCP servers they define.
+            merged = memory_profile.chat_configuration(merged, _active_profiles(config_dir))
             problems = _model_spec_problems(merged)
             if problems:
                 raise RenderError(f"{rel_path}: " + "; ".join(problems))
-            if rag_chat.server_entry(merged) is not None:
+            for server in rag_chat.search_servers(merged):
                 try:
-                    rendered = rag_chat.check_rendered(merged)
+                    rendered = rag_chat.check_rendered(merged, server)
                 except rag_chat.RagChatError as exc:
                     raise RenderError(f"{rel_path}: {exc}") from exc
                 if computed is None:  # the overlay alone defines the server
@@ -1360,16 +1638,25 @@ def _effective_text(
                         "%s: the overlay sets %s of the MCP server %s to %s, above %s, the "
                         "lowest route class of the chat's models: the search server returns "
                         "collections up to %s to every model the chat offers (docs/rag.md)",
-                        rel_path, rag_chat.HEADER, rag_chat.SERVER, rendered, computed, rendered,
+                        rel_path, rag_chat.HEADER, server, rendered, computed, rendered,
                     )
             # What a new chat starts with (installation settings chat.default_tools and
             # chat.default_mcp_servers, the servers only where the model's class allows).
             try:
+                own = chat_tools.own_settings(merged)
                 merged = chat_tools.apply(merged, chat_tools.for_specs(config_dir))
                 merged = chat_tools.apply_servers(
                     merged, config_dir, repo_root,
                     functools.partial(_gateway_routes, repo_root, config_dir, active_addons),
                 )
+                # No web tools by default beside the RAG search server (Fidonis/papaia#862).
+                separated = chat_tools.separate_web(merged, own)
+                if separated and not quiet:
+                    logger.info(
+                        "%s: no web search or scraper by default in the model spec(s) %s, "
+                        "which start with the RAG search server (docs/rag.md)",
+                        rel_path, ", ".join(separated),
+                    )
                 notice = chat_tools.web_search_notice(config_dir)
                 if notice and chat_tools.has_specs(merged) and not quiet:
                     logger.warning("%s", notice)
@@ -1397,6 +1684,7 @@ def _effective_text(
                 )
             except hosted_model.HostedModelError as exc:
                 raise RenderError(str(exc)) from exc
+            _check_model_file_keys(own_models, config_dir, names)
             # The data class of every route, after the aliases and the hosted marks.
             try:
                 merged, reports = model_routes.apply(
@@ -1573,6 +1861,7 @@ _BROWSER_URL_KEYS = (
     "PAPAIA_HOST",
     "MANAGER_PUBLIC_URL",
     "LITELLM_PUBLIC_URL",
+    "AGENTGATEWAY_PUBLIC_URL",
     "LOCALAI_PUBLIC_URL",
     "QDRANT_PUBLIC_URL",
     "NPM_ADMIN_HOST",
@@ -1621,12 +1910,23 @@ def bake_realm_secrets(repo_root: Path, config_dir: Path) -> None:
             raise RenderError(f"Realm template references undefined ${{env.{var}}}: {var}")
         return env[var]
 
+    # Without its secret the client of agentgateway's administration UI is left out, not
+    # the render refused: with an external identity provider `start` adds no new secret
+    # of the bundled Keycloak, and nothing imports this realm. `setup` makes the secret.
+    no_secret = not env.get(agentgateway_access.SECRET_KEY)
+    if no_secret:
+        env[agentgateway_access.SECRET_KEY] = ""
     resolved = re.sub(r"\$\{env\.([^}]+)\}", replace, template)
     realm = json.loads(resolved)  # validate the substitution didn't break the JSON
+    if no_secret:
+        realm["clients"] = [client for client in realm.get("clients", [])
+                            if client.get("clientId") != agentgateway_access.CLIENT_ID]
 
     # The audience of every tool server the chat reaches from the catalog: the core is
     # the one writer of these mappers (V-10 step 13), the add-ons ship none.
     chat_servers.add_audience_mappers(realm, _chat_servers(config_dir, repo_root))
+    if memory_profile.PROFILE not in _active_profiles(config_dir):
+        memory_profile.without_chat_mappers(realm)
 
     # Realm settings of the security profile and the redirect URIs of the template's
     # sign-in clients from the configured hosts (realm_hardening); `realm sync` applies

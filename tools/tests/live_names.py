@@ -156,13 +156,15 @@ def _release() -> None:
             pass
 
 
-def subnet(variable: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
-    """The address range of one live module for this session."""
+def subnet(
+    variable: str, prefix: int | None = None
+) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
+    """The address range of one live module for this session, `prefix` long when given."""
     override = os.environ.get(variable, "").strip()
     if override:
         return ipaddress.ip_network(override)
     pool, size = _pool()
-    blocks = list(pool.subnets(new_prefix=size))
+    blocks = list(pool.subnets(new_prefix=prefix or size))
     taken = _docker_subnets()
     CLAIMS.mkdir(mode=0o700, exist_ok=True)
     with open(CLAIMS / ".lock", "a", encoding="utf-8") as lock:

@@ -14,24 +14,42 @@ that reads it.
 |---|---|---|
 | `qdrant` | `papaia-rag-net` | no |
 | `qdrant-mcp` | `papaia-rag-net`, `papaia-audit-ingest-net`, `papaia-rag-extract-net` | no |
-| `qdrant-mcp-tls` | `papaia-rag-net` | no |
+| `qdrant-mcp-tls` | `papaia-rag-net`, `<project>-papaia-rag-work` (with profile `work`) | no |
 | `qdrant-ingest` | `papaia-rag-net`, `papaia-rag-extract-net`, `<project>-papaia-rag-egress` | only through papaia-egress, to the hosts of its catalog |
-| `qdrant-ingest-tika` | `papaia-rag-extract-net` | no |
+| `qdrant-ingest-tls` | `papaia-rag-net`, `<project>-papaia-rag-work` (with profile `work`) | no |
+| `qdrant-ingest-tika` (also profile `work`) | `papaia-extract-net`, `papaia-rag-extract-net` | no |
 | `qdrant-ingest-docling` (profile `rag-docling`) | `papaia-rag-extract-net` | no |
 
 Every network above is internal (`internal: true`): Docker gives it no route out of the host
 (ADR 0048 decisions 19 and 20).
 
-- **`papaia-rag-net`** holds Qdrant, the search server, its TLS bridge and the ingester. The
+- **`papaia-rag-net`** holds Qdrant, the search server, the ingester and their TLS bridges. The
   services that call into the profile, or that it calls, join it through the generated
   override `overrides/docker-compose.rag-net.override.yml` (lib/rag_network.py), each only
   while its profile runs on the host: Keycloak (the signing keys at `OIDC_JWKS_URL`; `iss` is
   still checked against the public issuer), LiteLLM (embeddings, reranking), LibreChat,
-  papaia-manager, me-web, the edge proxy (Qdrant's dashboard) and the link gateway. Nothing
-  else reaches the profile.
+  papaia-manager, me-web, the edge proxy (Qdrant's dashboard) and the link gateway. No other
+  service joins it.
+- **`<project>-papaia-rag-work`**: the two TLS bridges and the workplace's backend
+  `papaia-work-bff`, nothing else. The override writes it while the profiles `rag` and `work`
+  run on the host. The workplace calls the addresses the catalog names
+  (`https://qdrant-mcp-tls:8443/mcp`, `https://qdrant-ingest-tls:8443/mcp`) with the person's
+  token and checks the certificate against the platform CA; the servers check the token. It
+  does not join `papaia-rag-net`, so this network opens neither Qdrant nor the ingester's plain port.
+  The ingester's bridge passes the whole port, so its REST API (`/v1`, with a static token of
+  its own that the workplace does not hold) and `/health` answer on it too. `papaia-ctl doctor
+  rag` names the opening and warns while the workplace or a bridge is not on the network. An
+  installation with an address pool needs one more block
+  ([network.md](network.md#address-range-of-the-networks)).
 - **`papaia-rag-extract-net`**: the text extractors read foreign documents, so they share it
   only with their two callers, the ingester and the search server. `papaia-ctl doctor rag`
-  fails when an extractor runs on a network that is not internal.
+  fails when an extractor runs on a network that is not internal. The Tika server also reads
+  files for the workplace ([extraction.md](extraction.md)): it runs for the profiles `rag` and
+  `work`, once for both, lies on the workplace's internal `papaia-extract-net` and joins this
+  network through the override below while `rag` runs on the host. Its OCR engine is used for
+  the workplace only; the ingester and the search server read files as without it. The four
+  parser processes are shared, so a file of the workplace can wait for an ingestion run, and
+  `papaia-ctl stop --profiles=rag` stops the server until the next `papaia-ctl start`.
 - **`<project>-papaia-rag-egress`**: the ingester and papaia-egress, nothing else. The
   ingester's `HTTPS_PROXY` points to the proxy (`egress-papaia-rag:3128`); names inside the
   stack are in `NO_PROXY`. See [the ingester's way out](#the-ingesters-way-out).
@@ -138,21 +156,44 @@ judging the keys by `internal` (`personal` for the personal model), the class ev
 installation sends.
 
 **Personal collections.** From qdrant-mcp-rbac 0.7.0 on the search server keeps one
-collection per person (`add_personal_document`), embedded with `PERSONAL_EMBEDDING_MODEL`, set
-to the gateway's local embedding alias `papaia-embed`, and with the class `personal` in
-`x-papaia-data-class`. From that pinned release on, the need of `papaia-rag-search` for
-`papaia-embed` declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor
-model_gateway_classes` name the route while its class is below `personal`; the gateway would
-refuse those requests with `class_exceeded`. Give the route that class only when it stays
-inside the installation:
+collection per person (`add_personal_document`) with the class `personal` in
+`x-papaia-data-class`. A new collection records the model in `PERSONAL_EMBEDDING_MODEL` and is
+filled and searched with that name from then on. `start` sets it to the **model behind
+`papaia-embed`** (for example `nomic-embed-text`), so another `PAPAIA_DEFAULT_EMBED_MODEL` later
+does not mix vectors of two models in one collection. It stays `papaia-embed` where
+
+- no single embedding route has the same `litellm_params` as the alias, or
+- the route of the model takes a lower class than the alias, up to `personal`: set
+  `papaia_max_class` for the model, not only for the alias.
+
+From that pinned release on, the need of `papaia-rag-search` for `papaia-embed` and for that
+model declares `personal`, so `papaia-ctl start` and `papaia-ctl doctor model_gateway_classes`
+name each of the two routes while its class is below `personal`; the gateway would refuse those
+requests with `class_exceeded`. Give a route that class only when it stays inside the
+installation. The alias copies the entry of the model, with its class; an overlay entry
+replaces the generated one, so it repeats the parameters. One that holds only `model_info`
+leaves the model, or the alias it names, without parameters. Take the whole `litellm_params`
+of the model from the rendered `$PAPAIA_CONFIG_DIR/ai/litellm/config.yaml`:
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
 model_list:
-  - model_name: papaia-embed
+  - model_name: nomic-embed-text      # the model PAPAIA_DEFAULT_EMBED_MODEL names
+    litellm_params:                   # every key of the rendered entry
+      model: <model>
+      api_base: <api_base>
+      api_key: <api_key>
     model_info:
+      mode: embedding
       papaia_max_class: personal
 ```
+
+A collection that already records `papaia-embed` keeps that name. While one exists
+(`papaia-ctl doctor rag --json` lists the model of each collection), keep the alias on the
+model that filled it: a model with the same vector size is not noticed, and the search then
+compares vectors of two models. A collection that records the name of a model needs that
+route as long as it exists: keep the model in the gateway after another one became the
+default (`papaia-ctl doctor rag` fails for a recorded model without a route).
 
 `papaia-ctl doctor rag` warns while `QDRANT_MCP_EMBEDDING_API_KEY` or `QI_EMBEDDING_API_KEY`
 in `ai/rag/.env` still holds the gateway's master key; `papaia-ctl start` replaces it.
@@ -209,9 +250,10 @@ Admin UI and with the entries of the overlay:
 
 **The overlay entry.** Add the model under the name the collection records, with
 `model_info.mode: embedding`. A model server outside the stack must be declared
-([model-gateway.md](model-gateway.md#an-inference-host-of-your-own); single-host
-installations only) and reachable over `https`, or over plain `http` at a private address of
-the LAN (below). For a model `bge-m3` that the Admin UI sent to a vLLM server:
+([model-gateway.md](model-gateway.md#an-inference-host-of-your-own); in a distributed
+installation only with LiteLLM on the controller node) and reachable over `https`, or over
+plain `http` at a private address of the LAN (below). For a model `bge-m3` that the Admin UI
+sent to a vLLM server:
 
 ```
 # $PAPAIA_CONFIG_DIR/.env
@@ -270,9 +312,20 @@ class it is given in `X-Papaia-Route-Class` (without the header it takes
 `RBAC_DEFAULT_ROUTE_CLASS`, `internal` by default; it never accepts more than
 `RBAC_MAX_ROUTE_CLASS`). The chat calls the gateway with one key and offers every model the
 gateway routes, and LibreChat sends the same headers to an MCP server whichever model a
-conversation uses. So the render gives the chat's MCP entry `Qdrant` one static header: the
-**lowest** route class among the models of the gateway
+conversation uses. So the render gives the chat's MCP entry of the search server one static
+header: the **lowest** route class among the models of the gateway
 ([model-gateway.md](model-gateway.md#data-class-of-a-route)).
+
+The search server may come from the profile `rag` or from an add-on, and the value and the
+rules of this section are the same for both. Only the name of the entry differs:
+
+| Search server | MCP entry of the chat |
+|---|---|
+| profile `rag` | `Qdrant` |
+| add-on `qdrant` or `qdrant-connect` | `mcp-qdrant`, generated from the platform catalog and named after the audience |
+
+No other tool server gets the header. A search server older than qdrant-mcp-rbac 0.7.0 does
+not read it.
 
 - One hosted model at `public` lowers the class for the whole chat: from then on the chat
   finds only `public` collections. Keep hosted models in a separate installation, or set the
@@ -288,15 +341,18 @@ The operator may set the header in the overlay of the chat configuration:
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/librechat/librechat.yaml
 mcpServers:
-  Qdrant:
+  Qdrant:        # mcp-qdrant with the search server of an add-on
     headers:
       X-Papaia-Route-Class: confidential
 ```
 
 A value off the scale stops the render. A value above the computed one is rendered, and both
 the render and `papaia-ctl doctor rag` warn about it, because collections up to that class
-then reach every model of the chat. The change of the overlay is a configuration change like
-any other and belongs in the change record of the installation.
+then reach every model of the chat. With the search server of an add-on and the profile `rag`
+off, `doctor rag` reports this route class while the profile `librechat` is on, and leaves out
+the checks of the profile `rag`. The
+change of the overlay is a configuration change like any other and belongs in the change
+record of the installation.
 
 **Follow-up.** LibreChat binds MCP servers to model specs (`modelSpecs.list[].mcpServers`). A
 later step can offer the search server only in model specs whose models all have a route at
@@ -355,13 +411,62 @@ the realm sync sets that exchange right itself: the platform pairing
 manager's client (`lib/rag_manager_access.py`). Without it Keycloak refuses the exchange and
 those pages report that the manager could not sign in at the search server.
 
+## Workflows that read the knowledge base
+
+A workflow that starts without a person, for example on a changed document, reads the
+knowledge base as Flow's service account `svc-flow-knowledge`. It is the one account that
+may hold the audience `mcp-qdrant`, for reads only (Fidonis/papaia#1000;
+[architecture.md](architecture.md#declared-service-accounts)). The realm sync creates it
+once the installed Flow release declares it. While the profile `rag` is on, it assigns the
+account the audience and lists it with the effect `read` in the client effects of the search
+server. The search servers of the add-ons `qdrant` and `qdrant-connect` have no client
+effects, so their audience stays closed to the account.
+
+Two steps stay with the administrator:
+
+1. **Pair Flow with the search server**, as for workflows that act as a person:
+   `papaia-ctl pairing approve --client=flow-engine --audience=mcp-qdrant --effects=r`.
+   Flow asks for a token of this audience only while the pairing stands. The pairing does
+   not open or close the audience for the account in the realm; to take the access away,
+   revoke its grants.
+2. **Grant the account read access per collection.** The account holds no role, so the grant
+   names the account itself: `user:<user id>`, with access `r`. The user id is shown by
+   `papaia-ctl service-account list`. In papaia-manager, add a holder of the type *person*
+   with that id to the access rights of the collection; through the tools, a collection
+   administrator calls `grant_access` with `role: user:<user id>`. The name
+   `service-account-svc-flow-knowledge` as a holder is read as a role and grants nothing.
+
+The grant names the id, not the name: after the account was removed and created again, for
+example by uninstalling and installing Flow, grant it again. On a collection filtered by
+identity, the account sees only the documents whose persons name
+`service-account-svc-flow-knowledge`. Flow names no route class, so the search server
+applies its default, `internal`, and refuses a collection above it. That is what Flow sends,
+not a limit on the account: grant only collections that the workflows may read.
+
+While the account holds the audience, the scope `aud-mcp-qdrant` maps no role that a pairing
+names (`--roles`,
+[ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)), for no client:
+a mapped role would reach the account's token if the account holds it, and would take the
+audience from that token if it does not. `papaia-ctl realm sync` names the roles it leaves
+out. A collection that persons reach through the workplace only by such a role needs a grant
+that names the person (`user:<user id>`) or a role the workplace's tokens carry anyway.
+
 ## Web search beside the RAG system
 
-The profile `librechat-websearch` gives the chat a web search and a scraper (`FirecrawlMCP`),
+Web search gives the chat a search and a scraper (`FirecrawlMCP`, profile `librechat-websearch`),
 which fetch pages from outside. A conversation can use them and the search server together.
 While both run and the chat's route class is above `public`, `papaia-ctl doctor rag` warns.
 Keep the web search in an installation whose collections are `public`, or set the header to
 `public` while it runs.
+
+The render keeps the two apart where a new chat starts (Fidonis/papaia#862): a model spec
+that names the search server (`Qdrant`, or `mcp-qdrant` of an add-on), itself or through
+`chat.default_mcp_servers`, gets no web search and no scraper from the installation defaults
+while the header of that entry is above `public`; without a header the search server's
+default class `internal` applies, so they are left out too. A spec that sets `webSearch: true` or names `FirecrawlMCP` itself keeps
+them; the warning of `doctor rag` stays. A person can still switch the web search on in a chat:
+LibreChat offers every tool of the configuration, so the preselection is a default, not a
+barrier.
 
 ## Audit rows of the search server
 
@@ -381,39 +486,83 @@ audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it alread
 The same release reads `RBAC_DEFAULT_ROUTE_CLASS=internal`, `RBAC_MAX_ROUTE_CLASS=
 professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator operation
 `set_collection_class`, which sets `data_class` of a collection in `_collection_meta`
-(catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
+(catalog entry `qdrant.collections`). They take effect from 0.7.0 on; the core pins 0.8.0
 (Fidonis/papaia#864).
+
+## Group rights from the workplace and Mein Bereich
+
+The search server checks a person's rights on a collection against the grants of the
+person's groups (`group:/<path>`, set in the manager) and the `acl_groups` of the documents,
+both as full paths (`/sales/purchasing`). It reads the groups from the claim `groups` of the
+token. The workplace, Mein Bereich and Flow's engine call it with a token they exchange for
+`mcp-qdrant`, and none of these clients maps groups, so the realm sync gives the scope
+`aud-mcp-qdrant` the `groups` mapper of the shared person claims, in the access token and
+the introspection answer only (`realm_sync.GROUP_AUDIENCES`, Fidonis/papaia#992). An
+installation of an earlier core gets it on the next realm sync (`mapper groups set`). Before,
+a person whose group holds a grant found nothing; a missing claim counts as no group, so
+nobody saw what was not theirs. Grants of groups apply from that sync on, `rw` and manage
+grants included. The ingester's scope `aud-mcp-qdrant-ingest` gets no groups.
+`acl_groups` must name the groups with their full paths as Keycloak does.
+
+The manager holds the same scope through the platform pair `papaia-manager` -> `mcp-qdrant`,
+so its search counts the grants of the person's groups too. The chat gets no groups: its
+token names `mcp-qdrant` through a mapper of its own client, not through this scope, so a
+group's grant has no effect in the chat.
 
 ## Operations of the search server
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
 the search server; its `operations.json` is generated from that file. Besides the operations
-of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
+of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0 and, marked
+below, two of 0.8.0:
 
 | Operation | Effect | Highest data class | What it does |
 |---|---|---|---|
 | `search_my_collections` | read | `confidential` | one text query over every collection the person may read, or the ones named |
 | `search_collection_by_keyword` | read | `confidential` | full-text match on the stored text of one collection, paged |
 | `read_document` | read | `confidential` | the pieces of one document in order, paged |
-| `upsert_documents` | write | `confidential` | writes documents as text; the server embeds them with the collection's model |
+| `outline_document` | read | `confidential` | the headings of one document in order, from qdrant-mcp-rbac 0.8.0 on |
+| `check_quotes` | read | `confidential` | whether quotations stand in one document word for word, from qdrant-mcp-rbac 0.8.0 on |
+| `upsert_documents` | write | `internal` | writes documents as text into a shared collection; the server embeds them with the collection's model |
 | `add_personal_document` | write | `personal` | stores a text in the person's own collection |
 | `list_personal_documents`, `search_personal_documents`, `export_personal_documents` | read | `personal` | lists, searches and exports the person's own documents |
 | `delete_personal_document` | delete | `personal` | deletes one of the person's own documents |
 | `export_personal_data`, `erase_personal_data` | read, delete | `personal` | the personal collection of one person, by `sub`; collection administrators only |
 
+From qdrant-mcp-rbac 0.8.0 on the searches take further, optional parameters, and their
+operations have version 2. `mode` (`hybrid` or `dense`) and `rerank` choose how
+`search_collection_by_text` searches, `max_per_document` (also `search_my_collections`)
+limits the hits of one document, and `phrase` makes `search_collection_by_keyword` find the
+words side by side in their order. `phrase` needs a full-text index made for phrases; a
+collection without one answers `phrase_not_supported`.
+
+The operations that write into a shared collection, `upsert_documents` and `upsert_points`,
+have the highest data class `internal` (before core 1.16.0 `confidential`). A module that
+goes by the class of the catalog, such as the workplace, refuses such a write from a
+conversation above `internal`. The class of the collection does not change this, and a
+ceiling of the operator can only lower it further. The search server does not check this
+class itself, and the chat (LibreChat) does not go by it: there a person with a write grant
+writes as before. Reading, the person's own documents and the jobs of the ingester are as
+before.
+
 Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
 and d (a write pairing; Fidonis/papaia-me#100). The personal operations take no collection name: the server derives the collection
 (`personal-<SHA-256 of sub>`) from the token, and no operation that names a collection reaches
-it, not even for an administrator. The pinned 0.7.0 offers them (Fidonis/papaia#864).
+it, not even for an administrator. The pinned 0.8.0 offers them (Fidonis/papaia#864).
 
-**Pairings for the next bill of materials.** The pairings come from the signed bill of
-materials of a suite; the core proposes these with the pin of 0.7.0 (Fidonis/papaia#864):
+**Pairings of the search server and the ingester.** The signed bill of materials of suite
+1.16.0 lists these; `papaia-ctl pairing list` shows them with the sha256 to confirm:
 
 | Pairing | Effects | Why |
 |---|---|---|
+| `papaia-work` -> `mcp-qdrant` | `r`, `w`, `d`, `x` | the workplace offers the search server's tools to the person |
 | `papaia-me` -> `mcp-qdrant` | `r`, `w`, `d` (fixed, `realm_sync.PAIRING_EFFECTS`) | Mein Bereich keeps the person's own documents (Fidonis/papaia-me#100) |
 | `flow-engine` -> `mcp-qdrant` | `r` | a workflow searches a collection as the delegating person (Fidonis/papaia-flow#69) |
+
+It lists no pairing with `mcp-qdrant-ingest`: the ingester admits only persons with the role
+`qdrant-ingest-operator`, and a bill of materials cannot name roles. To let the workplace or
+Flow call it, see [The ingester's tool server](#the-ingesters-tool-server).
 
 **Approved callers and client effects** (ADR 0048 decision 11, Fidonis/papaia#880). The
 catalog names in `azp` of `qdrant.collections` the clients of the pairings with `mcp-qdrant`
@@ -436,7 +585,7 @@ pairing, whatever the person holds.
 The file holds the clients with the effects of their pairing in the kit's format, for
 example `{"version": 1, "audiences": {"mcp-qdrant": {"flow-engine": ["read"]}}}`; `start`
 writes an empty list before the first realm sync. With an external identity provider the
-list follows the confirmed pairings whose sides are both installed. The pinned 0.7.0 reads
+list follows the confirmed pairings whose sides are both installed. The pinned 0.8.0 reads
 the file and both settings (Fidonis/qdrant-mcp-rbac#127): a token for `mcp-qdrant` reaches
 only the operations of the letters of its pairing.
 
@@ -467,24 +616,73 @@ checks every token itself. The search server is unchanged.
   it (`docker restart <project>-qdrant-mcp-tls-1`) within the 30 days before the old
   certificate ends, as for the other services that do not watch `generation`
   ([pki.md](pki.md)).
+- **The ingester's tool server** gets the same bridge, `qdrant-ingest-tls` (Fidonis/papaia#868):
+  `https://qdrant-ingest-tls:8443/mcp` in front of `qdrant-ingest:8300`, with a server
+  certificate for that name (`src/ai/rag/pki.yaml`). The catalog entry `qdrant.ingest` names
+  it; the chat keeps `http://qdrant-ingest:8300/mcp` (`chat_servers._CHAT_ADDRESSES`). It passes
+  the whole port through, not only `/mcp`: the ingester's REST API (`/v1`, its own static token)
+  and `/health` answer on the bridge too, on every network it joins. It joins
+  Flow's `papaia-flow-p-link` while the pairing `flow-engine` -> `mcp-qdrant-ingest` counts.
+  Renewal and placement as for `qdrant-mcp-tls`; Mein Bereich does not call the ingester, the
+  workplace does over `<project>-papaia-rag-work`.
+- **Workplace.** The bridge joins `<project>-papaia-rag-work`, the network it shares with
+  `papaia-work-bff` while `rag` and `work` run ([networks](#networks)).
 - **Distributed installations:** the bridge runs on the controller, like every service of the
-  profile `rag`, and so do Mein Bereich and, without `--node`, papaia Flow: both reach it
-  there without a route of the link gateway. Flow installed on another node cannot reach it;
+  profile `rag`, and so do Mein Bereich, the workplace and, without `--node`, papaia Flow:
+  they reach it there without a route of the link gateway. Flow installed on another node cannot reach it;
   the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
   [distributed.md](distributed.md#add-ons)).
 
-**Not declared yet:** a start page widget listing the person's collections (Fidonis/papaia#869).
-The kit contract allows widgets (Fidonis/papaia-kit#104), but three parts are missing:
+## Start page widget
 
-- the core's catalog does not copy `widgets[]` into `services.json` yet, and a workplace with
-  an older kit refuses a catalog that carries them;
-- the workplace does not render widgets yet (Fidonis/papaia-work#34);
-- no operation of `qdrant.collections` answers in a shape a widget reads (`count`, or `items`
-  with `title`): `list_collections` answers with `collections`, and the search over all of a
-  person's collections is still open (Fidonis/qdrant-mcp-rbac#109).
+The entry `qdrant.collections` declares one widget for the start page of the workplace
+(Fidonis/papaia#869, kit contract `exposes.md`, section Widgets):
 
-The widget is declared once all three are released; until then the start page shows nothing for
-the profile `rag`.
+| Field | Value |
+|---|---|
+| `id` | `my-documents` (known as `qdrant.collections/my-documents`) |
+| `title` | "Meine Dokumente" / "My documents" |
+| `operation` | `list_personal_documents`, with `input: {limit: 1000}` |
+| `content_type` | `count`: the answer's `count` |
+| `refresh` | 300 seconds (the default) |
+| `visible_for_roles` | `rag-user` |
+
+- **The number is capped.** `list_personal_documents` counts the documents of one page, and
+  1000 is the largest page the operation takes: a person with more documents would see 1000.
+  The workplace also refuses an answer larger than its result limit (256 KiB by default),
+  which the listing reaches at several hundred documents; the widget then shows its error
+  state. A true total needs a counting operation of the search server.
+- **The role `rag-user`** ("Use the knowledge base") is declared in `roles[]` of the same
+  entry. It decides only whether the start page shows the widget; the search server still
+  checks the person on every call against its grant list. The realm sync creates it while the
+  profile `rag` is on, as a role of `papaia-rag` (`realm_sync.CORE_PROFILE_ROLE_OWNERS`), and
+  puts it into the token scope of the module clients like the role of a module's widget. It
+  is no composite and joins neither `papaia-admin` nor the default roles: operators assign
+  it, like `work-user`. With an external identity provider, create it there (`setup` names
+  it). The profile has no module of its own: the sync plans only its roles, the clients
+  `mcp-qdrant` and `mcp-qdrant-ingest` stay the realm template's.
+  The sync creates roles and does not delete them: once the profile is off again, the role
+  stays in the realm with its assignments, out of every token scope; delete it there if it is
+  no longer wanted.
+- **The call.** The workplace calls the operation as the person who looks at the start page,
+  with the person's token exchanged for `mcp-qdrant`. Without a confirmed pairing
+  `papaia-work` -> `mcp-qdrant` with at least the effect `r`, the widget shows its error state.
+- **The data class of the call.** A personal collection holds data of class `personal`, so the
+  call needs a route class of at least `personal` (header `X-Papaia-Route-Class`); without the
+  header the server applies `RBAC_DEFAULT_ROUTE_CLASS` (`internal`) and refuses it with
+  `class_exceeded`. papaia-work sends the header with a widget call from 0.6.0 on, with no more
+  than the maximum class an administrator approved the search server with. Approved up to
+  `internal`, the widget shows 0 to a person without documents and its error state to a person
+  who has some: raise the class to `personal` in the workplace (*Verwaltung › Werkzeuge*).
+- **Rendering.** The catalog carries the widget while the profile is on, except while a
+  reader of an older kit is installed that refuses a catalog with widgets: a core
+  profile with such a pinned image (`catalog.NO_WIDGETS_PROFILES`, none today) or an active add-on
+  such as Data, Assist before 0.2.0, Flow before 0.2.0 or Studio before 0.3.0
+  (`catalog.OLD_READER_ADDONS`). Then the core leaves every widget out. The workplace shows
+  widgets from papaia-work 0.6.0 on.
+
+A widget listing the person's collections needs an operation that answers in a shape a widget
+reads (`items` with `title`); `list_collections` answers with `collections`.
 
 ## Documents from other modules
 
@@ -494,34 +692,61 @@ document into the folder of an ingest job, and the job runs. The core wires it w
 `manager` is on (ADR 0048 decision 16, Fidonis/papaia#881):
 
 - **Catalog.** `src/manager/exposes.yaml`, a copy of the manager's `catalog/exposes.yaml`,
-  declares the entry `rag.uploads` (kind `rest`, `http://papaia-manager:8000`, audience
+  declares the entry `rag.uploads` (kind `rest`, `https://manager-tls:8443`, audience
   `papaia-manager-api`, persons and services, effect `write`, `data_class_max: confidential`).
+- **TLS bridge.** The manager has no TLS listener and a caller sends a person's token only
+  over TLS, so the profile `manager` runs `manager-tls`, built like the bridge of the
+  search server (HAProxy in TCP mode, `src/manager/manager-tls/haproxy.cfg`), with a
+  server certificate of the platform PKI for that name (`src/manager/pki.yaml`, Fidonis/papaia#952).
+  It sits on the core network, where the manager is, and passes the whole port through: the
+  manager's pages (behind their own sign-in) and `/health` answer on it as well. The manager's
+  own pages stay behind the edge proxy at `MANAGER_PUBLIC_URL`. After `papaia-ctl pki renew`
+  restart it (`docker restart <project>-manager-tls-1`) within the 30 days before the old
+  certificate ends. With `PAPAIA_PKI_MODE=external` supply the certificate below
+  `pki/external/core/manager-tls/` ([pki.md](pki.md)).
 - **Allow list.** The manager checks every token with the kit's check chain against
   `security/manager-api/azp-allowlist.json`, which it reads through its mount of the
   configuration directory. `start` writes it empty before the first realm sync, so the manager
   refuses every token; the realm sync names the clients of confirmed, assigned pairings with
   their effects (`flow-engine` with `w` becomes `{"flow-engine": ["write"]}`) and takes a
   revoked one out on the same run. The list goes with the profile.
-- **Realm.** The naming register of the vendored kit 0.5.0 lists `papaia-manager-api`, so the
+- **Realm.** The naming register of the vendored kit 0.6.0 lists `papaia-manager-api`, so the
   realm sync keeps its bearer-only client and gives paired clients the exchange scope
   `aud-papaia-manager-api`.
-- **Network.** While a pairing of an add-on's client with the audience counts, `papaia-manager`
-  joins that add-on's network, so `papaia-manager:8000` resolves there (for Flow:
-  `flow-engine -> papaia-manager-api` with `w`, proposed for the next bill of materials).
+- **Network.** While a pairing of an add-on's client with the audience counts,
+  `manager-tls` joins that add-on's network, so the catalog address resolves there; the
+  manager itself joins no add-on network. For Flow it is the network `papaia-flow-p-link` of its
+  link bridge (`flow-engine -> papaia-manager-api` with `w`, in the bill of materials since
+  1.15.0). Flow's link bridge must trust the platform CA for the name `manager-tls`
+  and reach the address from its own network; that is Flow's side.
 - **Approval per job.** The manager admits a client for a job only after an administrator
   approves it on the job's Overview tab; the pairing alone puts no document anywhere.
-
-Open: the address is `http`. A caller that sends a person's token only over TLS (Flow's link
-bridge for run tokens) needs a TLS address, as the search server got with `qdrant-mcp-tls`.
 
 ## The ingester's tool server
 
 The catalog lists the ingester as `qdrant.ingest` (`src/ai/rag/exposes.yaml`, the entry of the
-ingester's `docs/catalog.md`, Fidonis/papaia#868): its jobs and runs, `trigger_reindex`, the
+ingester's `docs/catalog.md`, Fidonis/papaia#868) at `https://qdrant-ingest-tls:8443/mcp`, the
+TLS bridge above: its jobs and runs, `trigger_reindex`, the
 standard operations `describe_access` and `check_access`, and the events `document.added`,
 `document.updated` and `document.removed`. The chat reaches it through the server the core
 generates from that entry (`mcp-qdrant-ingest`); the profile's chat fragment names only the
 search server. Every operation needs the realm role `qdrant-ingest-operator`.
+
+The workplace and Flow reach it only through a pairing you approve by hand, because the bill of
+materials lists none. Name the role with it, or the exchanged token does not carry it and the
+ingester refuses the call:
+
+```sh
+papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant-ingest --effects=r \
+    --roles=qdrant-ingest-operator
+papaia-ctl start
+```
+
+For Flow, use `--client=flow-engine`. If both are paired, name the role in both: only roles that
+every pairing with the audience names take effect. A token carries the role only if the person
+holds it. A pairing recorded without the role has to be revoked first
+(`papaia-ctl pairing revoke`). The ingester does not check which client calls it, so `r` does
+not keep a paired client from `trigger_reindex`; the person's role decides there.
 
 ## Source credentials from the connection registry
 
@@ -530,7 +755,7 @@ A job of the ingester may name a credential of the connection registry
 asks the registry with the service account `svc-rag-ingest` for the accounts that account owns,
 never for a person's account (ADR 0048 decision 17, Fidonis/papaia#879):
 
-In 1.15.0 the management panel cannot add such accounts yet: the pairing `papaia-manager` ->
+In 1.16.0 the management panel cannot add such accounts yet: the pairing `papaia-manager` ->
 `papaia-connect` comes with a later release. Keep the source credentials in `secrets.yaml`.
 
 - **Account.** While `rag` and `connect` are on and the core's naming register lists
@@ -548,8 +773,8 @@ In 1.15.0 the management panel cannot add such accounts yet: the pairing `papaia
   sets `QI_CONNECT_URL=https://connect:8080`, `QI_CONNECT_TOKEN_URL` (the bundled Keycloak)
   and the paths. Only with the bundled identity provider.
 
-The register entry comes with the kit release that contains Fidonis/papaia-kit#123; the core
-and papaia-connect must both vendor it.
+The register entry comes with papaia-kit 0.5.0 and later; the core and the pinned papaia-connect
+both vendor such a release.
 
 ## Text of personal documents
 
@@ -562,14 +787,14 @@ declares `file`, which `src/ai/rag/exposes.yaml` does.
 
 | Setting of `qdrant-mcp` | Value | Meaning |
 |---|---|---|
-| `RBAC_EXTRACT_URL` | `http://qdrant-ingest-tika:9998` | Tika on `papaia-rag-extract-net`, the same extractor as the ingester's |
+| `RBAC_EXTRACT_URL` | `http://qdrant-ingest-tika:9998` | Tika on `papaia-rag-extract-net`, the same server as the ingester's and the workplace's |
 | `RBAC_EXTRACT_MAX_BYTES` | `20971520` (20 MiB) | a larger file is refused before Tika sees it |
 
 The search server joins `papaia-rag-extract-net` for it. The network stays internal: no route
 out of the host, and the extractors still reach nothing but their callers. A file that makes
 Tika fail harms Tika, not the search server, which only receives the text.
 
-The pinned qdrant-mcp-rbac 0.7.0 reads both settings and accepts a file in
+The pinned qdrant-mcp-rbac 0.8.0 reads both settings and accepts a file in
 `add_personal_document` (Fidonis/papaia#864).
 
 ## Encryption at rest
@@ -600,4 +825,4 @@ they were fetched once (30 s later at the latest), and one document may take 900
 and 1000 pages. It has no API key: the ingester is its only peer. `papaia-ctl doctor rag`
 fails when it runs on a network that is not internal.
 
-The pinned ingester 1.4.0 reads `QI_DOCLING_URL` (Fidonis/papaia#864).
+The pinned ingester 1.5.0 reads `QI_DOCLING_URL` (Fidonis/papaia#864).

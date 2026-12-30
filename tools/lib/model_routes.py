@@ -9,6 +9,10 @@ schema `platform-services.v1`, `$defs.DataClass`; this module keeps no list of i
 * otherwise `PAPAIA_MODEL_MAX_CLASS` of the root `.env`, for every alias;
 * otherwise `internal`, so a route the operator decided nothing about stays low.
 
+A route to one of the speech engines of the profile voice (LOCAL_SPEECH_ENGINES) is the
+exception: they run inside the stack, so without a value of its own it takes the highest
+class, whatever `PAPAIA_MODEL_MAX_CLASS` says.
+
 A value outside the scale (another spelling, empty, surrounding text) stops the render with
 the model and the value; it never falls back to the default. A value written by a layer
 below the overlay (repo base, profile or add-on fragment) is dropped and reported, so an
@@ -49,16 +53,31 @@ LITELLM_CONFIG = "ai/litellm/config.yaml"
 ROUTES_FILE = "ai/litellm/model-routes.json"
 FORMAT = "papaia.model-routes/1"
 ROOT_VAR = "PAPAIA_MODEL_MAX_CLASS"
+# Models the operator registered in LiteLLM's admin interface, as `name=class` pairs. The render
+# does not see them, so the operator names their class here; without it the route file leaves
+# them out and the class guard refuses every request to them.
+DATABASE_VAR = "PAPAIA_MODEL_DATABASE_ROUTES"
+# Neither the rules for hosts outside the stack nor papaia-egress were checked for such a
+# model, so it receives no more than a hosted test backend.
+DATABASE_CEILING = "internal"
 CLASS_KEY = "papaia_max_class"
 FEATURES_KEY = "papaia_features"
 CONTEXT_KEY = "papaia_context"
+# Set by the render on a model an add-on brings that names a variable as its key.
+ADDON_KEY = "papaia_addon_model"
 PROFILE = "litellm"
+AGENTGATEWAY_PROFILE = "agentgateway"
 DEFAULT_CLASS = "internal"
 # A hosted test backend sees synthetic data only (M-04, docs/hosted-test-model.md).
 TEST_BACKEND_CEILING = "internal"
 # A route over plain http carries its requests unencrypted through the LAN (ADR 0031,
 # amendment 3).
 PLAIN_HTTP_CEILING = "internal"
+# The speech engines of the profile voice (src/ai/voice), which run inside the stack: a route
+# to one of them takes every class unless its entry names one, whatever
+# PAPAIA_MODEL_MAX_CLASS says for the other routes, so dictated text and answers of the
+# workplace reach them (ADR 0031, amendment 5).
+LOCAL_SPEECH_ENGINES = frozenset({"http://speaches:8000/v1", "http://chatterbox:8004/v1"})
 # The smallest context of a shipped model, for a route that names none.
 DEFAULT_CONTEXT = 4096
 MAX_CONTEXT = 16_777_216
@@ -67,6 +86,8 @@ MAX_CONTEXT = 16_777_216
 # `models.needs[].alias`). No `*`: a wildcard route would reach any model of a provider.
 # src/ai/litellm/papaia_hooks.py carries the same pattern.
 ALIAS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+# Names LiteLLM reserves (its `SpecialModelNames`): they are not model names.
+RESERVED_ALIASES = frozenset({"all-proxy-models", "all-team-models", "no-default-models"})
 # The model names the catalog lists. A reader of kit 0.4.0 or older refuses the whole
 # catalog when it meets a model name without the prefix, so the core lists only the
 # prefixed names until every module of a suite reads the catalog with a kit that takes any
@@ -78,8 +99,13 @@ PURPOSE_FEATURES: dict[str, tuple[str, ...]] = {
     "papaia-structured": ("chat", "json_schema", "json_object", "stream"),
     "papaia-embed": ("embeddings",),
 }
+CHAT_ALIAS = "papaia-chat"
+STRUCTURED_ALIAS = "papaia-structured"
 # LiteLLM's `model_info.mode` of a reranking deployment (the `/rerank` route).
 RERANK_MODE = "rerank"
+# The values of `model_info.mode` that can hold a conversation; a deployment without one is
+# a chat model.
+CHAT_MODES = frozenset({"chat", "completion", "responses"})
 # Where LiteLLM's configuration sends a request of one model to another.
 _FALLBACK_SECTIONS = ("router_settings", "litellm_settings")
 _FALLBACK_KEYS = ("fallbacks", "context_window_fallbacks", "content_policy_fallbacks")
@@ -130,6 +156,16 @@ def shown(value: object) -> str:
     """A value for a message: its repr, cut short."""
     text = repr(value)
     return text if len(text) <= 48 else text[:45] + "..."
+
+
+def is_model_name(value: object) -> bool:
+    """Whether `value` can stand on a module key as a model: it has the form of ALIAS_RE
+    and is none of RESERVED_ALIASES."""
+    return (
+        isinstance(value, str)
+        and ALIAS_RE.fullmatch(value) is not None
+        and value not in RESERVED_ALIASES
+    )
 
 
 def check_class(value: object, where: str) -> str:
@@ -196,9 +232,20 @@ def _matched(key: str, names: set[str]) -> set[str]:
     return {key} | {n for n in names if n.endswith(f"/{key}") or key.endswith(f"/{n}")}
 
 
-def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
-    """Model name -> the model names a request to it may end at besides itself."""
+def _serves(pattern: str, name: str) -> bool:
+    """Whether the wildcard route `pattern` matches the model name `name`."""
+    return "*" in pattern and re.fullmatch(
+        ".*".join(map(re.escape, pattern.split("*"))), name
+    ) is not None
+
+
+def _edges(config: dict, names: set[str], declared: Iterable[str] = ()) -> dict[str, set[str]]:
+    """Model name -> the model names a request to it may end at besides itself. A model of
+    `declared` (DATABASE_VAR) that LiteLLM does not hold is served by a wildcard entry that
+    matches its name."""
     edges: dict[str, set[str]] = {name: set() for name in names}
+    for name in declared:
+        edges[name].update(p for p in names if _serves(p, name))
     for section in _FALLBACK_SECTIONS:
         part = config.get(section)
         if part is None:
@@ -234,9 +281,39 @@ def _edges(config: dict, names: set[str]) -> dict[str, set[str]]:
     return edges
 
 
-def _reach(config: dict, names: set[str]) -> dict[str, set[str]]:
+def targets(config: dict, names: set[str]) -> set[str]:
+    """Every model name the routing settings send requests to, held by `names` or not."""
+    return set().union(*_edges(config, names).values())
+
+
+def group_aliases(config: object) -> set[str]:
+    """Every name a `model_group_alias` of the routing settings sends to another model."""
+    found: set[str] = set()
+    for section in _FALLBACK_SECTIONS:
+        part = config.get(section) if isinstance(config, dict) else None
+        aliases = part.get(_GROUP_ALIAS) if isinstance(part, dict) else None
+        if isinstance(aliases, dict):
+            found.update(aliases)
+    return found
+
+
+def served_by(config: dict, name: str) -> str:
+    """The model name whose deployments take a request for `name` first: `model_group_alias`
+    may map it onto another. Call after `reach`, which refuses settings of another shape."""
+    for section in _FALLBACK_SECTIONS:
+        target = ((config.get(section) or {}).get(_GROUP_ALIAS) or {}).get(name)
+        if isinstance(target, dict):
+            target = target.get("model")
+        if target:
+            return target
+    return name
+
+
+def reach(
+    config: dict, names: set[str], declared: Iterable[str] = ()
+) -> dict[str, set[str]]:
     """Every model name of `names` a request to each name of `names` can end at."""
-    edges = _edges(config, names)
+    edges = _edges(config, names, declared)
     found: dict[str, set[str]] = {}
     for start in names:
         seen = {start}
@@ -248,6 +325,19 @@ def _reach(config: dict, names: set[str]) -> dict[str, set[str]]:
                     todo.append(nxt)
         found[start] = seen & names
     return found
+
+
+def _effective(
+    config: dict, own: dict[str, list[str]], declared: dict[str, str]
+) -> dict[str, str]:
+    """Model name -> the lowest class of every model a request to it can end at, for the
+    models of the configuration (`own`: their classes) and the `declared` ones of LiteLLM's
+    database. A fallback or group counts both ways between the two."""
+    classes = {**own, **{name: [value] for name, value in declared.items()}}
+    reached = reach(config, set(classes), declared)
+    return {
+        name: lowest(c for target in reached[name] for c in classes[target]) for name in classes
+    }
 
 
 def _check_features(value: object, where: str) -> list[str]:
@@ -289,8 +379,11 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         name = entry["model_name"]
         info = _info(entry)
         where = f"model '{name}': model_info"
+        params = entry.get("litellm_params")
         if CLASS_KEY in info:
             value = check_class(info[CLASS_KEY], f"{where}.{CLASS_KEY}")
+        elif isinstance(params, dict) and params.get("api_base") in LOCAL_SPEECH_ENGINES:
+            value = scale()[-1]
         else:
             value = default
         if FEATURES_KEY in info:
@@ -307,18 +400,77 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
             reports.append(plain_http_warning(name, value))
             value = lowest((value, PLAIN_HTTP_CEILING))
         own.setdefault(name, []).append(value)
+    declared = database_routes(env, own)  # refused before anything is written
+    if declared and database_unread(env):
+        reports.append(
+            f"{DATABASE_VAR}: agentgateway does not read the models of LiteLLM's database, "
+            f"so no route is listed for {', '.join(sorted(declared))} "
+            "(docs/model-gateway.md#without-litellm)")
+        declared = {}
     if not own:
         return config, reports
     if not isinstance(config, dict):
         raise ModelRoutesError("the configuration must be a mapping")
-    reach = _reach(config, set(own))
-    final = {
-        name: lowest(c for target in reach[name] for c in own[target]) for name in own
-    }
+    final = _effective(config, own, declared)
     for entry in entries:
         info = entry.get("model_info")
         entry["model_info"] = {**(info or {}), CLASS_KEY: final[entry["model_name"]]}
     return config, reports
+
+
+def database_routes(env: dict[str, str], rendered: Iterable[str]) -> dict[str, str]:
+    """Model name -> class of DATABASE_VAR. ModelRoutesError for a pair that is not
+    `name=class`, a class above DATABASE_CEILING, a name twice, a name of the shipped aliases
+    (`papaia-`) and one of the `rendered` configuration, whose class the overlay sets."""
+    where = f"{DATABASE_VAR} in $PAPAIA_CONFIG_DIR/.env"
+    listed = frozenset(rendered)
+    found: dict[str, str] = {}
+    for pair in (part.strip() for part in env.get(DATABASE_VAR, "").split(",")):
+        if not pair:
+            continue
+        name, separator, value = (part.strip() for part in pair.partition("="))
+        if not separator or not is_model_name(name):
+            raise ModelRoutesError(f"{where}: {shown(pair)} is not '<model name>=<class>'")
+        if name in found:
+            raise ModelRoutesError(f"{where} names {shown(name)} twice")
+        if name.startswith("papaia-") or name in listed:
+            raise ModelRoutesError(
+                f"{where}: {shown(name)} is a name of the rendered configuration or of the "
+                f"shipped aliases; its class belongs in $PAPAIA_CONFIG_DIR/overlay/"
+                f"{LITELLM_CONFIG} (model_info.{CLASS_KEY})"
+            )
+        check_class(value, f"{where}: {name}")
+        if rank(value) > rank(DATABASE_CEILING):
+            raise ModelRoutesError(
+                f"{where}: {name} receives at most '{DATABASE_CEILING}', not '{value}': the "
+                "render cannot check where a model of LiteLLM's database runs. Add it to the "
+                "overlay for a higher class"
+            )
+        found[name] = value
+    return found
+
+
+def all_routes(config: object, env: dict[str, str]) -> dict[str, str]:
+    """Model name -> class of a rendered configuration and of the models of LiteLLM's database
+    the root `env` declares, sorted. A declared model receives no more than the routes of the
+    configuration it can end at (fallbacks, groups, a wildcard entry matching its name)."""
+    routes = routes_of(config)
+    declared = database_routes(env, routes)
+    if not declared or database_unread(env):
+        return routes
+    own: dict[str, list[str]] = {}
+    for entry in _entries(config):
+        name = entry["model_name"]
+        own.setdefault(name, []).append(
+            check_class(_info(entry).get(CLASS_KEY), f"model '{name}': model_info.{CLASS_KEY}")
+        )
+    final = _effective(config, own, declared)
+    return dict(sorted({**routes, **{name: final[name] for name in declared}}.items()))
+
+
+def gateway_routes(config_dir: Path, config: object) -> dict[str, str]:
+    """Every route of the route file (all_routes with the root `.env` of the installation)."""
+    return all_routes(config, common.parse_env_file(Path(config_dir) / ".env"))
 
 
 def plain_http_warning(name: str, value: str | None = None) -> str:
@@ -331,6 +483,13 @@ def plain_http_warning(name: str, value: str | None = None) -> str:
     if value is not None and rank(value) > rank(PLAIN_HTTP_CEILING):
         text += f", not '{value}'"
     return text + " (docs/model-gateway.md#an-inference-host-of-your-own)"
+
+
+def database_unread(env: dict[str, str]) -> bool:
+    """Whether the installation runs agentgateway without LiteLLM: nothing then reads the
+    models of LiteLLM's database, so DATABASE_VAR names no route."""
+    profiles = set(common.cluster_profiles(env))
+    return AGENTGATEWAY_PROFILE in profiles and PROFILE not in profiles
 
 
 def routes_of(config: object) -> dict[str, str]:
@@ -365,9 +524,25 @@ def load_rendered(config_dir: Path) -> dict:
     return config
 
 
+def _active(config_dir: Path) -> set[str]:
+    return set(common.cluster_profiles(common.parse_env_file(Path(config_dir) / ".env")))
+
+
 def gateway_on(config_dir: Path) -> bool:
-    env = common.parse_env_file(Path(config_dir) / ".env")
-    return PROFILE in common.cluster_profiles(env)
+    """Whether the installation runs a model gateway: the routes, their classes and the
+    module keys then exist."""
+    return bool(_active(config_dir) & {PROFILE, AGENTGATEWAY_PROFILE})
+
+
+def litellm_on(config_dir: Path) -> bool:
+    return PROFILE in _active(config_dir)
+
+
+def issues_own_keys(config_dir: Path) -> bool:
+    """Whether papaia-ctl makes the module keys itself: agentgateway runs without LiteLLM.
+    While LiteLLM runs it makes them, and agentgateway takes the same ones."""
+    active = _active(config_dir)
+    return AGENTGATEWAY_PROFILE in active and PROFILE not in active
 
 
 # ── route file ─────────────────────────────────────────────────────────────
@@ -465,7 +640,7 @@ def render(config_dir: Path, now: datetime | None = None) -> list[str]:
     config_dir = Path(config_dir)
     if not gateway_on(config_dir):
         return []
-    routes = routes_of(load_rendered(config_dir))
+    routes = gateway_routes(config_dir, load_rendered(config_dir))
     path = config_dir / ROUTES_FILE
     try:
         before: dict[str, str] | None = read_route_file(config_dir)
@@ -511,6 +686,18 @@ def _shipped_contexts(models_dir: Path) -> dict[str, int]:
     return found
 
 
+def _same_model(config: object, first: str, second: str) -> bool:
+    """Whether both names lead to the same deployments with the same parameters."""
+    def deployments(name: str) -> list[str]:
+        return sorted(
+            json.dumps(entry.get("litellm_params"), sort_keys=True, default=str)
+            for entry in _entries(config) if entry["model_name"] == name
+        )
+
+    behind = deployments(first)
+    return bool(behind) and behind == deployments(second)
+
+
 def _entry_features(alias: str, info: dict) -> list[str]:
     if info.get("mode") == RERANK_MODE:
         return []  # no feature of the kit's ModelAlias; the catalog does not list it
@@ -539,7 +726,7 @@ def rerank_aliases(config: object) -> list[str]:
     found: set[str] = set()
     for entry in _entries(config):
         name = entry["model_name"]
-        if ALIAS_RE.fullmatch(name) and _info(entry).get("mode") == RERANK_MODE:
+        if is_model_name(name) and _info(entry).get("mode") == RERANK_MODE:
             found.add(name)
     return sorted(found)
 
@@ -552,9 +739,27 @@ def embedding_aliases(config: object) -> list[str]:
     found: set[str] = set()
     for entry in _entries(config):
         name = entry["model_name"]
-        if ALIAS_RE.fullmatch(name) and "embeddings" in _entry_features(name, _info(entry)):
+        if is_model_name(name) and "embeddings" in _entry_features(name, _info(entry)):
             found.add(name)
     return sorted(found)
+
+
+def chat_aliases(config: object) -> list[str]:
+    """The model names of a rendered configuration a module can offer for conversations,
+    sorted: names the catalog lists (CATALOG_ALIAS_RE, so their class is known in advance)
+    of which every deployment serves `chat`, in a mode of CHAT_MODES, and is listed
+    (`discoverable` not false)."""
+    found: dict[str, bool] = {}
+    for entry in _entries(config):
+        name = entry["model_name"]
+        info = _info(entry)
+        chats = (
+            str(info.get("mode") or "chat") in CHAT_MODES
+            and info.get("discoverable") is not False
+            and "chat" in _entry_features(name, info)
+        )
+        found[name] = found.get(name, True) and chats
+    return sorted(n for n, ok in found.items() if ok and CATALOG_ALIAS_RE.fullmatch(n))
 
 
 def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:
@@ -588,6 +793,14 @@ def catalog_models(config_dir: Path, repo_root: Path) -> list[dict]:
             contexts.append(_entry_context(alias, entry, info, shipped))
             test_backend = test_backend or info.get(hosted_model.MARK) is True
         common_features = [f for f in feature_sets[0] if all(f in s for s in feature_sets)]
+        if alias == CHAT_ALIAS and not any(
+            FEATURES_KEY in _info(e) for e in grouped[alias] + grouped.get(STRUCTURED_ALIAS, [])
+        ) and _same_model(config, CHAT_ALIAS, STRUCTURED_ALIAS):
+            # One model behind both: what the second alias declares holds for the first, so a
+            # module needs papaia-chat alone.
+            common_features += [
+                f for f in PURPOSE_FEATURES[STRUCTURED_ALIAS] if f not in common_features
+            ]
         models.append({
             "alias": alias,
             "features": common_features,

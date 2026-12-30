@@ -118,3 +118,22 @@ def test_a_fragment_describes_only_the_servers_it_names():
     # The catalog names the TLS bridge of the search server; the fragment names the server.
     bridged = dataclasses.replace(search, url="https://qdrant-mcp-tls:8443/mcp")
     assert chat_servers.fragment([bridged], shipped) == {}
+
+
+def test_the_chat_calls_the_ingester_and_not_its_tls_bridge(monkeypatch, tmp_path):
+    # The catalog names the ingester's TLS bridge for other modules (Fidonis/papaia#868);
+    # the chat keeps the plain address, so it needs neither the platform CA nor the bridge.
+    entry = {
+        "id": "qdrant.ingest", "kind": "mcp", "trust": "platform", "identity": ["person"],
+        "provider": "core:rag", "audience": "mcp-qdrant-ingest",
+        "address": "https://qdrant-ingest-tls:8443/mcp",
+        "title": {"en": "Document ingestion"},
+    }
+    monkeypatch.setattr(
+        chat_servers.catalog, "build", lambda config_dir, repo_root: {"services": [entry]}
+    )
+    (server,) = chat_servers.servers(tmp_path, tmp_path)
+    assert server.url == "http://qdrant-ingest:8300/mcp"
+    layer = chat_servers.fragment([server], {"core:rag": {"http://qdrant-mcp:8000/mcp"}})
+    assert layer["mcpServers"]["mcp-qdrant-ingest"]["url"] == "http://qdrant-ingest:8300/mcp"
+    assert layer["mcpSettings"]["allowedDomains"] == ["http://qdrant-ingest:8300"]

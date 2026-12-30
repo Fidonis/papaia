@@ -45,11 +45,13 @@ Only the SQL uplink had a fixed range of its own (`PAPAIA_SQL_UPLINK_SUBNET`).
    networks an active add-on's compose file creates without a range of its own (app,
    egress and isolated networks, ADR 0026; offered networks, ADR 0027). An add-on's
    blocks are freed when it leaves `deployment.yaml`, the block of a core exit network
-   when the exit is switched off. A network that declares its own range (`ipam` in the
-   add-on's compose file or the core's, such as the SQL uplink with its variable) keeps
-   it: it is not placed, is never reported as outside the pool, and the render refuses
-   such a range of the core or of an active add-on when it overlaps an assigned block
-   (Docker would refuse to create one of the two).
+   when the exit is switched off. A freed block goes to another network only when no Docker
+   network of the host holds it any more: Docker keeps the network of a switched-off exit,
+   and papaia-ctl does not remove a network in a render. A network that declares its own
+   range (`ipam` in the add-on's compose file or the core's, such as the SQL uplink with
+   its variable) keeps it: it is not placed, is never reported as outside the pool, and the
+   render refuses such a range of the core or of an active add-on when it overlaps an
+   assigned block (Docker would refuse to create one of the two).
 4. **Overrides, not edits.** The blocks reach Compose through generated overrides: one
    for the core project beside the image mirror override, one per add-on in
    `overrides/addons/`. Without the variable none is written and an installation behaves

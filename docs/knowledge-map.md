@@ -13,7 +13,9 @@ served to the chat layer by `knowledge-map-mcp` through these tools:
 | `list_topics()` | Compact role-trimmed index of all usable sources and agents. |
 | `plan_lookup(needs)` | Route the parts of a multi-subject question at once. |
 | `find_agent(task)` | Agents to delegate a whole task to. |
-| `report_outcome(need, source_id, outcome)` | Feedback after using a source; feeds the refinement suggestions. |
+| `report_outcome(need, source_id, outcome, better_source_id?)` | Feedback after using a source; feeds the refinement suggestions. |
+| `list_candidates(questions?, data_class?)` | Which tool servers may be offered to the person for a data class, ranked by up to three questions. From papaia-knowledge-map 0.4.0 on. |
+| `describe_access()`, `check_access(resources, right)` | The standard operations of a tool server for persons: what the person may do, and whether they may read named sources. From papaia-knowledge-map 0.4.0 on. |
 
 The server also offers the resource `knowledge-map://index` (the compact
 index for a system prompt), the prompt `navigator` (the working rules), and
@@ -53,7 +55,7 @@ and its audience mapper on the `librechat` client; on an existing realm `start`
 creates the client once the profile is on. External OIDC providers need an
 equivalent audience claim (see `src/infra/keycloak/README.md`).
 
-The server (papaia-knowledge-map 0.3.1) needs the identity provider at an
+The server (papaia-knowledge-map 0.4.0) needs the identity provider at an
 **https** issuer (`OIDC_ISSUER`): it refuses to start with a plain http one,
 and `setup` warns about it while the profile is on.
 
@@ -97,15 +99,24 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   becomes an entry `rag.<collection>` beside `rag.qdrant`: its access path names the
   collection (`via: rag`, `collection`), and its freshness names the jobs that refresh it and
   their schedules. The grants and the data class of a collection are kept in Qdrant, which
-  the render does not read: an entry is therefore visible to `qdrant-admin` only and
-  suggests `internal`, until the operator names its roles in `overrides.yaml` and its class
-  in `governance.yaml`. A collection removed from the catalog leaves the map on the next
+  the render does not read. It takes them from a file papaia-manager writes
+  ([The collections file](#the-collections-file)): with a current file the entry carries the
+  class as `data_class`, is visible to `qdrant-admin` and to the roles that may read the
+  collection, and its freshness names the last successful ingest run. Without one an entry
+  is visible to `qdrant-admin` only and says no class, until the operator names its roles in
+  `overrides.yaml`; a missing `data_class` means unknown, never `internal`. Either way the
+  entry only suggests `internal` as governance class; `governance.yaml` decides the
+  `handling` the map serves. A collection removed from the catalog leaves the map on the next
   render; a collection whose id would collide with another entry gets none and a render
   warning. An operator declaration in `sources.yaml` with the same id (papaia-manager saves a
   drafted entry for a collection there) is merged: its texts (system, coverage, topics, example
-  queries, not covered) win, and `access`, `required_roles` and `governance_proposal` stay
-  as the render derives them; a module or add-on declaration with the same id wins with a
-  warning.
+  queries, not covered) win, and `access`, `required_roles`, `data_class` and
+  `governance_proposal` stay as the render derives them; a module or add-on declaration with
+  the same id wins with a warning. Where the access path of that operator entry names another
+  collection than the one now under the id (renamed, replaced, or a second name that gives
+  the same id, such as `kb.sales` beside `kb-sales`), the entry stays visible to
+  `qdrant-admin` only and says no class. An override of `overrides.yaml` is tied to the id
+  alone: remove it when the collection under the id is replaced.
 - **Inventory** — every MCP server in the merged LibreChat configuration
   becomes an entry of kind `mcp`, every agent file in `LIBRECHAT_AGENTS_DIR`
   and every agent an add-on ships one of kind `agent`. Two servers or agents
@@ -162,6 +173,93 @@ Nothing on the map is hand-maintained in place. Entries are rendered on every
   entries; an override for an entry that no longer exists is ignored with a
   render warning.
 
+  A replaced list hides what a later release of a module or add-on adds to
+  the declared one. So where an override's list lacks a declared item, the
+  render reports it once per entry, as the low finding
+  `override_omits_declared`, which names the items. Add them to the
+  override's list, or keep the list as it is: the finding names the entry and
+  a fingerprint for the mapping `accepted_omissions`, beside `sources` (one
+  mapping for all entries):
+
+  ```yaml
+  accepted_omissions:
+    wiki.main: sha256:1a2b3c4d5e6f7a8b   # taken from the finding
+  sources:
+    wiki.main:
+      not_covered:
+        - { what: "customer contacts", instead: crm.main }
+  ```
+
+  The fingerprint holds one digest per list that lacks an item. The finding
+  returns once the declared items of one of these lists change, or the
+  override leaves items out of a further list; completing one of the lists
+  does not bring the others back. Items are compared by what names them (a
+  topic's `id`, the `what` of a "not covered" note, the kind and target of a
+  path), so an item edited in place is not reported. `required_roles` is not
+  reported, since narrowing it is what such an override is for, and entries of
+  the inventory are not checked.
+
+  For the entries of RAG collections (`rag.<collection>`), an own entry in
+  `sources.yaml` keeps its texts, while every render sets `access`,
+  `required_roles` and the class proposal anew from the ingest catalog and the
+  [collections file](#the-collections-file). To open such an entry for more
+  roles, name them in `overrides.yaml`.
+
+### The collections file
+
+`$PAPAIA_CONFIG_DIR/platform/rag-collections.json` is the contract between papaia-manager,
+which writes it, and the render and `doctor rag`, which read it. A manager release that
+writes it does so shortly after its start, then once an hour, and after a change of a
+collection's grants or data class on its Collections page. The render records what it took
+from the file in `knowledge-map/lints.yaml` (`rag_collections`: the state of the file and,
+per collection, class, roles and last run). While the map server runs, the manager queues a
+render when classes, roles or the day of a last run differ from that record; a stopped map
+is not started, and a render that did not bring the record up to date is tried again after a
+day at the earliest. Without the record it queues none. When it cannot write the file after
+a change, it deletes the file, so that the map drops the roles taken from it. A later run of
+the same day reaches the map with its next render (`setup`, `start`, `addon`), so an entry
+may name an earlier run of that day. While the ingester cannot be asked, the manager keeps
+the run times it knows.
+
+```json
+{
+  "format": "papaia.rag-collections/1",
+  "generated_at": "2026-12-24T10:00:00Z",
+  "collections": [
+    {
+      "collection": "contracts",
+      "data_class": "confidential",
+      "read_roles": [
+        "legal"
+      ],
+      "last_success_at": "2026-12-24T02:00:12Z"
+    },
+    {
+      "collection": "handbook",
+      "data_class": "internal",
+      "read_roles": [],
+      "last_success_at": null
+    }
+  ]
+}
+```
+
+| Field | |
+|---|---|
+| `format` | `papaia.rag-collections/1` |
+| `generated_at` | when the file was written (RFC 3339 with a time zone); older than 7 days, the file does not count |
+| `collections[].collection` | the name of the collection in Qdrant |
+| `collections[].data_class` | the class on the platform's scale, `public` to `professional_secret` |
+| `collections[].read_roles` | the realm roles with a read or write grant; the map cannot express a grant to a group or a person, so it is left out |
+| `collections[].last_success_at` | the end of the last successful ingest run of a job that fills the collection, or `null` |
+
+The manager lists the collections of the integrated Qdrant that a job of the ingest catalog
+fills; a name that a job also writes to another connection is left out, because the render
+groups the jobs by the name alone. A file the render cannot trust as a whole counts as none: another format, a class
+outside the scale, a group or a person among the roles, a collection listed twice, a time in
+the future or broken JSON. The render warns and `doctor rag` says so; a missing file is
+named by `doctor rag` without a warning.
+
 ### Entry kinds and access paths
 
 | kind | What | Found by |
@@ -195,8 +293,9 @@ a key tool the entry does not declare as `key_tools_not_in_catalog` in
 Each render writes `knowledge-map/lints.yaml` with what weakens the map —
 undeclared servers, paths to servers that are not connected, paths and key
 tools the catalog does not know, dangling references, sources without
-negative knowledge or examples, undelimited shared topics — plus the
-governance findings described below, all shown on the management page.
+negative knowledge or examples, undelimited shared topics, declared items an
+override leaves out — plus the governance findings described below, all shown
+on the management page.
 
 Map entries are model-facing text, so every string of a declaration or
 override is scanned for instruction-injection patterns. The scan is a
@@ -244,6 +343,14 @@ entry does not exist in any response, because the existence of a source can
 itself be sensitive. Sources whose existence is common knowledge can declare
 `on_denied: acknowledge` to surface as an explicit "exists, requires role X"
 stub instead of a confusing miss.
+
+`required_roles` is a list of role names, on an entry and on an access path, in a
+declaration and in `overrides.yaml`. One role name written as text counts as that one role.
+The render reports every other value, on the terminal and under `warnings` in `lints.yaml`,
+and the entry or path stays restricted: a list keeps the role names it holds, any other
+text is read as one role, and a value without a role name gives nobody access; a
+`required_roles:` left without a value is such a value. The one exception: left without a
+value on an entry of `overrides.yaml`, it changes no roles.
 
 Inventoried entries inherit visibility from what they reach, so a hidden
 source cannot leak through them: a server entry that is an access path of
@@ -300,10 +407,11 @@ invalid):
 - `librechat` with `read`, while the profile `librechat` is on;
 - every client of a confirmed pairing with `mcp-knowledge-map` that the realm
   sync assigned, with the pairing's effects (the same rule as for `prefs` of
-  Mein Bereich). A pairing becomes assignable once the map declares its
-  audience in the platform catalog, which follows with its catalog entry
-  (#435); until then only the chat reaches the map. The chain holder
-  `papaia-data` is never released: the map configures no upstream origin.
+  Mein Bereich). A pairing becomes assignable once the map's audience is
+  served, which it is while the profile is on: the map has an entry in the
+  platform catalog (see [In the workplace](#in-the-workplace)). The chain
+  holder `papaia-data` is never released: the map configures no upstream
+  origin.
 
 `setup` and `start` create the folder and, while there is no list yet, write
 the chat client's list before the server starts; the realm sync rewrites it
@@ -321,9 +429,85 @@ a confirmed pairing of its client with `mcp-knowledge-map`). Forwarding a
 token of another audience no longer works (see [Upgrading from
 papaia-knowledge-map 0.2.0](#upgrading-from-papaia-knowledge-map-020)).
 
+## In the workplace
+
+While the profile is on, the platform catalog (`platform/services.json`) lists the
+map as the entry `knowledge-map` (kind `mcp`, audience `mcp-knowledge-map`, identity
+`person`, address `http://knowledge-map-mcp:8200/mcp`), declared in
+`src/ai/knowledge-map/exposes.yaml`; with the profile off it is not listed. The entry
+names each operation of the server with its effect and its highest data class
+(`internal`: a lookup receives a need or an id and returns descriptions of sources,
+never their content). All lookups are reads; `report_outcome` keeps a report for the
+evaluation of the map and is declared with the effect `write`. The entry also
+declares `describe_access` and `check_access`, the standard operations of every tool
+server for persons; the server offers them, and `list_candidates`, from papaia-knowledge-map
+0.4.0 on, the release the core pins. The entry declares no `storage`, so the
+routing telemetry the map keeps does not appear in the generated records of processing; see
+[Refinement and telemetry](#refinement-and-telemetry).
+
+The workplace reaches the map with the person's token, exchanged for the audience, only
+after an administrator released it. Three steps, each by a different role:
+
+1. The operator confirms the pairing of the workplace with the map and starts, so the
+   realm follows. The bill of materials of suite 1.16.0 lists the pairing, so it is
+   confirmed with the list; `papaia-ctl pairing list` shows its state and the sha256:
+
+       papaia-ctl pairing confirm --approve-pairings=<sha256>
+       papaia-ctl start
+
+   To release this pairing alone:
+
+       papaia-ctl pairing approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx
+       papaia-ctl start
+
+   The effects are read and check; neither needs a second person. What the server
+   enforces today: papaia-knowledge-map 0.4.0 checks every call with the effect `read`
+   only (the allow list must release `read` for the client), so any pairing that
+   releases `read` also lets the workplace call `report_outcome`, although the entry
+   declares it as a write, and `check` is not enforced separately. The effects of the
+   pairing decide only what the allow list names and whether a second person is needed
+   (`w` and `d` need one).
+   `start` renders the exchange scope `aud-mcp-knowledge-map` for the workplace, the
+   allow list of the map (see [Who may call the map](#who-may-call-the-map)) and the
+   catalog, which then names `papaia-work` as an approved caller of the entry.
+2. A workplace administrator approves the server `knowledge-map` and its tools
+   (`/admin/integrations`).
+3. A person with the realm role `work-user` asks `find_knowledge_source`. The map answers
+   with what the roles in the exchanged token allow. That token does not carry every realm
+   role of the person, unlike the one of the chat: it has the roles of the workplace, those
+   the installed modules name in `visible_for_roles`, `papaia-confirm`, and the roles the
+   pairing names. A role that only entries of the map ask for, such as a reader role created
+   for one collection, is named with the pairing; otherwise the map answers as if the person
+   did not hold it, although the chat shows the entry. The bill of materials names no roles,
+   so such a pairing is approved by itself:
+
+       papaia-ctl pairing approve --client=papaia-work --audience=mcp-knowledge-map --effects=rx --roles=<role>,<role>
+
+   A confirmed pairing keeps its roles, also one confirmed with the list: for other roles,
+   run `papaia-ctl pairing revoke` and approve it again
+   ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)).
+
+The workplace offers `find_knowledge_source` and the map's other tools only while its
+knowledge map binding (`WORK_KNOWLEDGE_MAP_BINDING`, [configuration](configuration.md)) is
+off, which is the default. With the binding on, the workplace asks the map itself which tool
+servers it may offer, and the map's own tools are not offered to the model. In both cases the
+map's highest data class applies: a conversation above `internal`, for example (by default) one with an
+uploaded file, is not offered the map's tools.
+
+LibreChat keeps its access: the entry's address is the one of the chat fragment, so the
+core generates no second server entry and no second audience mapper for the chat, and the
+allow list keeps `librechat` with `read`. One thing changes for the chat's defaults: the
+catalog now describes the server `KnowledgeMap`, so `chat.default_mcp_servers` treats it as
+data class `internal` instead of the class for servers the catalog does not describe
+(`professional_secret`), as for every other core server. An operator who names `KnowledgeMap`
+there gets it preselected for models whose route takes `internal`, not only for those that
+take everything. The map has no TLS listener, unlike the other tool servers for persons,
+which sit behind TLS bridges: the workplace reaches it by its service name inside the
+stack's network over plain http.
+
 ## Upgrading from papaia-knowledge-map 0.2.0
 
-The core pins papaia-knowledge-map 0.3.1. An installation that ran 0.2.0
+The core pins papaia-knowledge-map 0.4.0. An installation that ran 0.2.0
 (core `1.10.0-rc.1` and older with the profile on) needs no step of its own:
 `papaia-ctl upgrade` runs `setup`, which
 
@@ -372,7 +556,7 @@ Enforcement lives elsewhere:
 | Block | Content |
 |---|---|
 | `sources` | Per entry id (any kind): `owner` (a role, not a person), `classification` (`public` < `internal` < `confidential` < `strictly_confidential`), `personal_data` (`none`, `ordinary`, `special`, `criminal`, `unknown`), optional `data_subjects`, optional `ropa_ref` |
-| `models` | Per LiteLLM model name: `tier` (`local`, `eu_hosted`, `third_country_contracted`, `third_country`), optional `role` |
+| `models` | Per LiteLLM model name: `tier` (`local`, `eu_hosted`, `third_country_contracted`, `third_country`), optional `role`, optional `operator` (who runs the model: a company or a team, not a person; a record only, no check reads it, and `lints.yaml` repeats it next to `tier`) |
 | `policy` | `allowed_tiers` per classification, `personal_data_tiers` for special and criminal data, `broad_roles` (roles that mean "practically everyone", default `[user]`), `embedding_model` (default `nomic-embed-text`) |
 | `exceptions` | Accepted risk: `finding`, `subject`, `expires` (required), optional `reason`, `accepted_by_role` and `risk_ref` (a pointer into your risk register or wiki) |
 
@@ -411,7 +595,8 @@ server, whether it is selectable in free chat and whether a header named
 `Authorization` or containing `api-key`/`token`, or an admin `apiKey`, holds a
 credential that is the same for every user (no `{{LIBRECHAT_...}}` placeholder
 and no `customUserVars` variable). These facts stay in the renderer and
-`lints.yaml`; the credential value itself is never read.
+`lints.yaml`, per server in its `servers` block; the credential value itself
+is never written there.
 
 ### Policy findings
 
@@ -460,6 +645,8 @@ implemented twice. Besides `generated_at`, `findings` and `warnings`,
 | `policy` | the effective policy, defaults filled in |
 | `exceptable` | the finding codes an exception may name (renderer and manager codes) |
 | `agents` | per agent `{model: {provider, name} or null, tier, tier_declared, result, reached}`; `result` is `ok`, `attention` (a reached entry the tier does not allow, or a model without a declared tier) or `not_assessable` (no model, e.g. an Agent2Agent agent — never `ok`); `reached` lists `{entry, classification, personal_data, via, allowed}` with the effective values the checks used (`allowed` is null without a model) |
+| `servers` | per tool server of the chat, keyed by the id the manifests name it with (its catalog id, else its name in the chat), also without a finding: `{chat_servers, server_entries, credential, free_chat, entries}`. `credential` is `shared` (one credential for every caller), `person` (the person's token, own key or own OAuth sign-in) or `not_determined` (the render finds neither where it looks: headers named `Authorization` or containing `api-key`/`token`, `apiKey`, OAuth). `free_chat` says whether free chat offers the server; `entries` what it reaches, as for the findings. Two chat servers of one catalog entry share a record with the weaker facts. The map's own server is not listed, and the block is left out while the chat configuration cannot be read |
+| `telemetry` | `{retention_days, source}`: how long the map server keeps routing telemetry, and why (`explicit`, `professional_secrecy`, `default`; see [Refinement and telemetry](#refinement-and-telemetry)). `retention_days` is null where the set value is no number |
 
 Each finding has `severity`, `code`, `target`, `message`, `origin: render`
 and `category` (`quality` or `governance`). Governance findings add a `fix`
@@ -467,6 +654,8 @@ and `params` — the structured values of `message` and `fix`, so the
 management view can phrase them in its own language — and, under an active
 exception, `exception: {expires, reason?, accepted_by_role?, risk_ref?}`.
 `classification_open` has no target and lists its entries in `subjects`.
+The quality finding `override_omits_declared` carries `params` too: `entry`,
+`left_out` (field to items) and `fingerprint`.
 
 | code | `target` | `params` keys |
 |---|---|---|
@@ -511,10 +700,16 @@ Two honesty mechanisms need deployment-specific calibration in
 - `KM_AMBIGUITY_MARGIN` — top-2 results closer than this are reported as
   ambiguous instead of silently resolved.
 
-During an embedding outage the server keeps answering with a lexical fallback
+During an embedding outage the server keeps answering with the word matcher
 (responses carry `degraded: true` and their own floor,
-`KM_LEXICAL_ABSTENTION_THRESHOLD`) instead of erroring out or abstaining on
-everything.
+`KM_LEXICAL_ABSTENTION_THRESHOLD`, default 0.3) instead of erroring out or
+abstaining on everything. Its score is the share of the need's weighted words a
+source accounts for, not a cosine, so a floor calibrated for the earlier fallback
+(default 0.2 before papaia-knowledge-map 0.4.0) does not carry over.
+`KM_RANKING` chooses what ranks: `auto` (default: embeddings where an embedding
+endpoint is configured, else the word matcher), `lexical` (the word matcher only;
+no embedding call is made, so questions never leave the map) or `embedding`
+(embeddings only; the server does not start without an endpoint).
 
 Calibrate both against a gold set of real questions with expected sources:
 
@@ -552,16 +747,56 @@ checked against the gold set. It carries no caller identifiers (the role
 set is stored only as a hash). What happens to the distilled need texts,
 which routinely derive from user questions, follows `KM_LEARNING_MODE`:
 
-- `off` — no need texts are kept, only counts;
-- `aggregate` (default) — need texts are masked when they are written and
-  shown only aggregated (pseudonymised, aggregated — not anonymised);
-- `full` — need texts are kept verbatim.
+- `off` (default) — no need texts are kept: records hold only the shortlist
+  with scores, the abstention code, the outcome, a role hash and the time;
+- `aggregate` — need texts are masked when they are written (mail addresses,
+  phone numbers, IBAN-like strings, long digit runs; **not names**) and shown
+  only aggregated (pseudonymised, aggregated — not anonymised); the time is
+  kept at day precision;
+- `full` — need texts are kept verbatim, with the full time.
 
-Treat the volume as personal data in every mode but `off`:
+With `off` the counts, the abstention rates and the feedback of `report_outcome`
+(which source answered, was empty or was wrong) keep working, and so do the
+suggestions that need no text: source-of-truth decisions and declarations for
+undeclared servers. What needs the question texts stops: the suggestions of
+example questions, delimitations and gold questions, and the list of unanswered
+questions on the management page. The records are not time-coarsened either:
+`off` keeps the full time stamp, where `aggregate` keeps the day. Where a set of
+roles belongs to one person only, role hash and time can point to that person,
+and otherwise the time can be matched with the time of a chat message;
+`KM_TELEMETRY_RETENTION_DAYS=0` records nothing at all. To turn the texts on,
+set `KM_LEARNING_MODE=aggregate` in `ai/knowledge-map/.env` and run
+`papaia-ctl start`; from then on names in
+questions can be stored, because masking does not catch them.
+
+Installations that did not set `KM_LEARNING_MODE` change from `aggregate` to
+`off` with the update. The mode acts when a record is written: texts recorded
+before stay in the volume until the retention ends, and until then they still
+show in the list of unanswered questions and in the suggestions. The command
+that deletes them at once is given below (it also removes the recorded outcomes
+and counts). It reaches the volume only: backups taken before still hold the
+texts, and texts accepted from a suggestion stay in `overlay/knowledge-map/`.
+
+Treat the volume as personal data in every mode, `off` included:
 `KM_TELEMETRY_RETENTION_DAYS` (default 30) deletes older records, and the
-volume belongs in the record of processing activities. For professions bound
-by professional secrecy (in Germany § 203 StGB: tax advisers, lawyers,
-doctors) `off` is recommended.
+volume belongs in the record of processing activities.
+
+**Professional secrecy.** An installation that works under professional
+secrecy (in Germany § 203 StGB: tax advisers, lawyers, doctors) states it once
+with `PAPAIA_PROFESSIONAL_SECRECY=true` in the root `.env`. From the next
+`papaia-ctl start` the retention then defaults to 0: no routing telemetry, and
+with it no suggestions and no list of unmatched questions; decisions on
+suggestions and the history of evaluation runs are not kept either. A
+`KM_TELEMETRY_RETENTION_DAYS` set in `ai/knowledge-map/.env` (or the root
+`.env`) always wins; keep `KM_LEARNING_MODE` at its default `off` under professional
+secrecy, also where telemetry is switched on there. `lints.yaml` names the value in effect
+and why (`telemetry`).
+
+A retention of 0 deletes nothing: records written before stay in the volume
+`knowledge-map-telemetry` and are no longer pruned. The same holds for the question
+texts an earlier `aggregate` run recorded. To remove all of them at once, run
+`docker compose -p <COMPOSE_PROJECT_NAME> exec knowledge-map-mcp sh -c 'rm -f /telemetry/routing-*.jsonl'`,
+or switch the module off and delete its data ([Switching off](#switching-off)).
 
 Where employee representation applies (in Germany the works council), the
 telemetry is a technical facility that can observe how people work; settle
@@ -576,3 +811,23 @@ these points before enabling it:
   3), so no single person's questions surface.
 - **Retention** — at most 30 days.
 - **`full`** — only with the works council's consent, e.g. a works agreement.
+
+### Records of processing
+
+The catalogue entry of the map declares no `storage`: the schema asks for a per-person export
+wherever personal data is declared, and the telemetry cannot give one. So the generated records
+of processing do not list it; the operator enters this processing by hand.
+
+- **What is kept** depends on `KM_LEARNING_MODE` (default `off`) and
+  `KM_TELEMETRY_RETENTION_DAYS`: per routing decision and per reported outcome the shortlist
+  with scores, the abstention code, the outcome, a keyed hash of the caller's roles and the
+  time; with `aggregate` or `full` also the distilled need and the domain, and with `aggregate`
+  the time at day precision only. The masking of `aggregate` covers mail addresses, phone
+  numbers, IBAN-like strings and long digit runs, **not names**. Where a set of roles belongs
+  to one person only, role hash and time can point to that person.
+- **How long.** Records are deleted after `KM_TELEMETRY_RETENTION_DAYS` days (30 by default,
+  0 under `PAPAIA_PROFESSIONAL_SECRECY=true`; set explicitly, the value wins). `0` records
+  nothing; records written before stay until they are deleted as described above.
+- **Erasure and export.** The records are kept per role profile, not per person, so the store
+  cannot be searched for what belongs to one person: there is no export and no erasure per
+  person, only erasure by retention or by deleting the volume `knowledge-map-telemetry`.

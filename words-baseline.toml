@@ -2610,12 +2610,6 @@ reason = "product vocabulary present before the word check (chat feature names, 
 [[entry]]
 path = "tools/tests/test_render_core.py"
 term = "openai"
-fingerprint = "8a21cfeb71aa4e23abc428913cc88ea09ed5eb2cf732e7d7d9776e049cf8a646"
-reason = "product vocabulary present before the word check (chat feature names, provider API name, product term); frozen, texts unchanged"
-
-[[entry]]
-path = "tools/tests/test_render_core.py"
-term = "openai"
 fingerprint = "ef7dd2cf5395eb9440948442c64d52722633986b0779094328d0b48b72134e56"
 reason = "product vocabulary present before the word check (chat feature names, provider API name, product term); frozen, texts unchanged"
 
@@ -2907,3 +2901,9 @@ path = "tools/tests/test_render_core.py"
 term = "agents"
 fingerprint = "92f3b0148013a6a4171244a777e5bb13d4a8441b5f24450ae4099a7a7de53d2c"
 reason = "LibreChat product vocabulary (a feature name of the chat UI) and the provisioning file names built on it, from the merged 1.10.0 milestone"
+
+[[entry]]
+path = "tools/tests/test_memory_gateway_docker.py"
+term = "openai"
+fingerprint = "a99cff0de1b41a72b9fd9a1b3969d1cb3a7c815dac4763c2458c8210c4819b1d"
+reason = "the name of the provider form in the model gateway's configuration"

@@ -25,32 +25,32 @@ BUMPED = {
         "@sha256:4a3967a47031c1fdba8302a6a341be7671101e40b617f7934ba25aac69fcea2b"
     ),
     ("ai/librechat", "librechat-ragapi"): (
-        "ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.9.2"
-        "@sha256:d26428698ca3cf06e51b9d35fabe3742def3d01fb1a7b0f101589053cf31b141"
+        "ghcr.io/librechat-ai/librechat-rag-api-dev-lite:v0.10.0"
+        "@sha256:903293fec42f214ecfd2f5ef927c2fb6c0e6c09ddbe4edfe6499a6fd510be72e"
     ),
     ("ai/litellm", "litellm"): (
-        "ghcr.io/berriai/litellm:1.114.2"
-        "@sha256:bbd6a42197374609fba9da8ca2e4a48d96cae2c60662d94ecd4627fe3481bec3"
+        "ghcr.io/berriai/litellm:1.115.1"
+        "@sha256:77a5829661ef3bcf03ba661ce9e59668ceaab6e1d1dc6dc52b14811209c43110"
     ),
     ("ai/rag", "qdrant"): (
         "qdrant/qdrant:v1.20.4"
         "@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439"
     ),
     ("ai/rag", "qdrant-ingest"): (
-        "ghcr.io/fidonis/qdrant-ingest:1.4.0"
-        "@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70"
+        "ghcr.io/fidonis/qdrant-ingest:1.5.0"
+        "@sha256:0d245c18e928ef480903f5aa27630b74468f81fcd04e17ec133a7caad13df0a1"
     ),
     ("ai/rag", "qdrant-ingest-tika"): (
-        "docker.io/apache/tika:4.3.0-1"
-        "@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864"
+        "docker.io/apache/tika:4.3.0-1-full"
+        "@sha256:e1355a6497d8250d76e62ec7e71eb9e48f3c6a713b2130a5ca1dd85c61a30aff"
     ),
     ("ai/rag", "qdrant-ingest-docling"): (
         "quay.io/docling-project/docling-serve-cpu:v1.40.0"
         "@sha256:b41479e52136ae0d0d9aeb1fa68fcb49f022393b3b6472a080c3d7359c7052b6"
     ),
     ("services/firecrawl", "firecrawl"): (
-        "ghcr.io/firecrawl/firecrawl:2.11.987"
-        "@sha256:5ea949a60c33ac44b646cb620c8a28ba8a24262b2afc86abce5c81cbe81bce1c"
+        "ghcr.io/firecrawl/firecrawl:2.11.989"
+        "@sha256:053461b2b10601404a3079ac3cc9270ac10b53a7613c749ae6ba94347c6b57ea"
     ),
 }
 
@@ -58,7 +58,7 @@ BUMPED = {
 TAGLESS = {
     ("ai/mcp-firecrawl", "mcp-firecrawl"): (
         "ghcr.io/firecrawl/firecrawl-mcp-server"
-        "@sha256:7736e52bc922dd22a7462cc51872c0c1471b543af822abb9656d5323a2a80b71"
+        "@sha256:72c69efa530f45e41ddb4951169ae00c1c244b72130cfc8a62c46365e7ae2b1d"
     ),
 }
 

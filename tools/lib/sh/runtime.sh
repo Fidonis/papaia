@@ -10,8 +10,14 @@
 # is missing, stale or unsafe. lib.cli always runs as tools/.runtime/current/bin/python, by
 # absolute path and with -P (the caller's working directory is not on its path): PATH and
 # sudo's secure_path only matter while an environment is built.
+#
+# In a container (the management panel) the three commands build in
+# tools/.runtime-container instead, on the container's interpreter, and never change
+# tools/.runtime, which belongs to the host. When a container left the host without a usable
+# environment, any command on the host builds it again (ctl_runtime.rebuild_reason).
 
 CTL_RUNTIME_DIR="$REPO_ROOT/tools/.runtime"
+CTL_RUNTIME_CONTAINER_DIR="$REPO_ROOT/tools/.runtime-container"
 
 # The numeric owner of a path (portable: GNU and BSD `ls -n` agree on the columns).
 _ctl_runtime_uid() {
@@ -73,18 +79,18 @@ _ctl_runtime_unsafe_base() {
 # Prints why the environment the link $1 names cannot run lib.cli for the tools/ directory
 # $2; nothing when it can.
 _ctl_runtime_problem() {
-    local link="$1" tools="$2" target env problem rc=0
+    local link="$1" tools="$2" dir="${1%/*}" target env problem rc=0
     if [ ! -L "$link" ]; then
         echo "missing ($link)"
         return 0
     fi
     target="$(readlink "$link")"
-    if ! [[ "$target" =~ ^[0-9a-f]{64}$ ]] || [ ! -d "$CTL_RUNTIME_DIR/$target" ]; then
+    if ! [[ "$target" =~ ^[0-9a-f]{64}$ ]] || [ ! -d "$dir/$target" ]; then
         echo "missing ($link points nowhere)"
         return 0
     fi
-    env="$CTL_RUNTIME_DIR/$target"
-    problem="$(_ctl_runtime_unsafe "$CTL_RUNTIME_DIR" 1)"
+    env="$dir/$target"
+    problem="$(_ctl_runtime_unsafe "$dir" 1)"
     [ -z "$problem" ] && problem="$(_ctl_runtime_unsafe "$link" 1)"
     [ -z "$problem" ] && problem="$(_ctl_runtime_unsafe "$env")"
     [ -z "$problem" ] && problem="$(_ctl_runtime_unsafe_base "$env")"
@@ -153,30 +159,109 @@ _ctl_runtime_use_container_python() {
     fi
 }
 
-# Every command but setup, upgrade, rollback and (on a checkout without one) hostnames,
-# doctor and restore: use the environment, never change it. In a container, an environment
-# built on the host's interpreter is not used but replaced by the container's own.
-ctl_runtime_require() {
-    local problem
-    problem="$(_ctl_runtime_problem "$CTL_RUNTIME_DIR/current" "$REPO_ROOT/tools")"
+# In a container: the environment a container built (tools/.runtime-container) when it fits
+# this checkout, else the host's when it runs here, else (it was built on the host's
+# interpreter) the container's own interpreter. An environment of the container that is
+# missing, built for another runtime.lock or on another image's interpreter is passed over;
+# an unsafe one is refused. Nothing is built.
+_ctl_runtime_require_in_container() {
+    local problem link="$CTL_RUNTIME_CONTAINER_DIR/current"
+    if [ -L "$link" ]; then
+        problem="$(_ctl_runtime_problem "$link" "$REPO_ROOT/tools")"
+        case "$problem" in
+            "")
+                # shellcheck disable=SC2034  # consumed by tools/papaia-ctl and the libraries
+                PYTHON_BIN="$link/bin/python"
+                return 0
+                ;;
+            refused:*)
+                if ! _ctl_runtime_built_elsewhere "$link"; then
+                    error "The runtime environment of papaia-ctl for containers is $problem; remove $CTL_RUNTIME_CONTAINER_DIR on the host."
+                    exit 2
+                fi
+                ;;
+        esac
+    fi
+    link="$CTL_RUNTIME_DIR/current"
+    problem="$(_ctl_runtime_problem "$link" "$REPO_ROOT/tools")"
+    if [ -z "$problem" ]; then
+        # shellcheck disable=SC2034  # consumed by tools/papaia-ctl and the libraries
+        PYTHON_BIN="$link/bin/python"
+    elif _ctl_runtime_built_elsewhere "$link"; then
+        _ctl_runtime_use_container_python
+    else
+        error "The runtime environment of papaia-ctl is $problem; run 'papaia-ctl setup' to build it."
+        exit 2
+    fi
+}
+
+# On the host: use tools/.runtime/current, or stop with one line. $1 1 to build it again
+# first where a container left it unusable.
+_ctl_runtime_require_on_host() {
+    local rebuild="${1:-0}" problem link="$CTL_RUNTIME_DIR/current"
+    problem="$(_ctl_runtime_problem "$link" "$REPO_ROOT/tools")"
+    if [ -n "$problem" ] && [ "$rebuild" = "1" ]; then
+        # Looked at again in every case: another command may have built it in the meantime.
+        _ctl_runtime_rebuild_on_host || true
+        problem="$(_ctl_runtime_problem "$link" "$REPO_ROOT/tools")"
+    fi
     if [ -n "$problem" ]; then
-        if _ctl_runtime_in_container && _ctl_runtime_built_elsewhere "$CTL_RUNTIME_DIR/current"; then
-            _ctl_runtime_use_container_python
-            return 0
-        fi
         error "The runtime environment of papaia-ctl is $problem; run 'papaia-ctl setup' to build it."
         exit 2
     fi
     # shellcheck disable=SC2034  # consumed by tools/papaia-ctl and the libraries
-    PYTHON_BIN="$CTL_RUNTIME_DIR/current/bin/python"
+    PYTHON_BIN="$link/bin/python"
+}
+
+# Builds the host's environment again when a container left the host without a usable one
+# (ctl_runtime.rebuild_reason, run by the base interpreter; nothing of the old environment
+# runs). Returns 1 for every other problem, which only `setup` repairs, and stops when the
+# build is due and fails. All output goes to stderr.
+_ctl_runtime_rebuild_on_host() {
+    local reason ctl="$REPO_ROOT/tools/papaia-ctl" where="$CTL_RUNTIME_DIR"
+    find_python 2>/dev/null || return 1
+    reason="$("$PYTHON_BIN" -I "$REPO_ROOT/tools/lib/ctl_runtime.py" rebuild-reason \
+        --tools="$REPO_ROOT/tools" 2>/dev/null)" || return 1
+    [ -n "$reason" ] || return 1
+    [ -e "$where" ] || where="$REPO_ROOT/tools"
+    if [ ! -w "$where" ]; then
+        error "The runtime environment of papaia-ctl has to be built again ($reason), and this account cannot write $where. Run once: sudo $ctl doctor ctl_runtime"
+        exit 2
+    fi
+    warn "The runtime environment of papaia-ctl is built again: $reason."
+    if ! _ctl_runtime_build "$REPO_ROOT/tools" 0 >/dev/null; then
+        error "The runtime environment of papaia-ctl could not be built again (see above); nothing else was done."
+        error "With the package index reachable, run: $ctl doctor ctl_runtime"
+        error "Without it, from a directory of the wheels: PIP_NO_INDEX=1 PIP_FIND_LINKS=/path/to/wheels $ctl doctor ctl_runtime"
+        exit 2
+    fi
+}
+
+# Every command but setup, upgrade, rollback and (on a checkout without one) hostnames,
+# doctor and restore: use the environment. Only the host's is ever built here, and only
+# when a container left it unusable.
+ctl_runtime_require() {
+    if _ctl_runtime_in_container; then
+        _ctl_runtime_require_in_container
+    else
+        _ctl_runtime_require_on_host 1
+    fi
 }
 
 # Builds (hash-checked) or reuses the environment of the tools/ directory $1 under this
-# checkout's tools/.runtime and prints its interpreter. $2 1 to leave `current` alone (the
-# target tree of an upgrade). The base interpreter is PAPAIA_PYTHON or the first one on PATH.
+# checkout's tools/.runtime, in a container under tools/.runtime-container, and prints its
+# interpreter. $2 1 to leave `current` alone (the target tree of an upgrade). The base
+# interpreter is PAPAIA_PYTHON or the first one on PATH.
 _ctl_runtime_build() {
     local tools="$1" no_switch="${2:-0}" base
-    local -a flags=(--tools="$tools" --runtime="$CTL_RUNTIME_DIR")
+    local -a flags=(--tools="$tools")
+    if _ctl_runtime_in_container; then
+        # An upgrade that a release up to 1.15.0 began here left the target's environment in
+        # tools/.runtime: it is copied, so its second phase needs no package index.
+        flags+=(--runtime="$CTL_RUNTIME_CONTAINER_DIR" --copy-from="$CTL_RUNTIME_DIR")
+    else
+        flags+=(--runtime="$CTL_RUNTIME_DIR")
+    fi
     [ "$no_switch" = "1" ] && flags+=(--no-switch)
     find_python || return 2
     if ! base="$(command -v "$PYTHON_BIN")"; then
@@ -195,17 +280,22 @@ ctl_runtime_ensure() {
         exit 2
     fi
     [ -n "$line" ] || exit 2
-    ctl_runtime_require
+    if _ctl_runtime_in_container; then
+        _ctl_runtime_require_in_container
+    else
+        _ctl_runtime_require_on_host
+    fi
 }
 
 # hostnames, doctor, restore: the commands the README runs before setup (the fresh
 # installation) or without one (after the loss of the host). On a checkout that has no
 # environment yet they build it exactly as setup does; once there is one they only use it.
 ctl_runtime_bootstrap() {
-    if [ ! -L "$CTL_RUNTIME_DIR/current" ]; then
-        ctl_runtime_ensure
-    else
+    if [ -L "$CTL_RUNTIME_DIR/current" ] ||
+            { _ctl_runtime_in_container && [ -L "$CTL_RUNTIME_CONTAINER_DIR/current" ]; }; then
         ctl_runtime_require
+    else
+        ctl_runtime_ensure
     fi
 }
 

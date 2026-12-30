@@ -121,6 +121,8 @@ cmd_addon_install() {
     [ "$force" -eq 1 ]      && extra+=(--force)
     [ -n "$node" ]          && extra+=(--node="$node")
     [ -n "$accept_names" ]  && extra+=(--accept-names="$accept_names")
+    # Confirms the files too, for a module of the suite no bill of materials lists.
+    [ "$accept_unlisted" -eq 1 ] && extra+=(--accept-files)
     [ "$dry_run" -eq 1 ]    && extra+=(--dry-run)
     [ "$json" -eq 1 ]       && extra+=(--json)
     # The offer check (Paperless only with its gate in the bill of materials) reads the
@@ -131,7 +133,7 @@ cmd_addon_install() {
     local rc=0
     py_cli addon-install --name="$addon_name" ${extra[@]+"${extra[@]}"} || rc=$?
     if [ "$rc" -ne 0 ]; then
-        [ -s "$pending" ] && error "The add-on was not installed; no image was accepted."
+        [ -s "$pending" ] && error "addon install did not complete; no image was accepted."
         exit "$rc"
     fi
     [ "$dry_run" -eq 0 ] || return 0
@@ -785,6 +787,7 @@ _addon_attach_core() {
             services+=("$service")
         fi
     done <<< "$listed"
+    _core_journal_leave_blocked
     [ "${#services[@]}" -gt 0 ] || return 0
     _add_fronts_of_services
     info "Joining ${services[*]} to the networks of $addon_name"
@@ -849,6 +852,7 @@ _core_rejoin_addon_networks() {
             services+=("$service")
         fi
     done <<< "$listed"
+    _core_journal_leave_blocked
     [ "${#services[@]}" -gt 0 ] || return 0
     _add_fronts_of_services
     info "Bringing ${services[*]} onto the networks of the add-ons and their pairings"
@@ -1147,6 +1151,9 @@ _addon_recreate() {
     # is a failed recreate, reported with the way back like any other.
     ADDON_RECREATE_STEP=images
     ( _verify_addon_images "$command" "$insecure" "$addon_name" "$addon_path" ) || return 2
+    # A version that adds a service account mounts a key folder no realm sync has made yet.
+    # Still the step `images`: no container has started when a folder cannot be made.
+    py_cli addon-account-folders --name="$addon_name" || return 2
     ADDON_RECREATE_STEP=up
     _addon_switch_certificates "$addon_name"
     info "Recreating addon $addon_name from $addon_path..."
@@ -1178,7 +1185,7 @@ _addon_switch_certificates() {
 cmd_addon_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" new_path="" answers_file=""
     local dry_run=0 json=0 no_backup=0 no_restart=0 force=0 assume_yes=0 insecure_images=0
-    local accept_unlisted=0 catalog="" accept_names=""
+    local accept_unlisted=0 catalog="" accept_names="" delete_roles=0 withheld_ok=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
@@ -1187,7 +1194,13 @@ cmd_addon_upgrade() {
             --path=*) new_path="${1#*=}" ;;
             --catalog=*) catalog="${1#*=}" ;;
             --accept-names=*) accept_names="${1#*=}" ;;
+            # Realm roles the new version drops are deleted only with this, or a yes to the
+            # question about them; -y is neither.
+            --delete-roles) delete_roles=1 ;;
             --answers-file=*) answers_file="${1#*=}" ;;
+            # A stage of `papaia-ctl upgrade`: the add-on may stay withheld until its files
+            # are confirmed (lib/provenance.py).
+            --withheld-ok) withheld_ok=1 ;;
             --dry-run) dry_run=1 ;;
             --json) json=1 ;;
             --no-backup) no_backup=1 ;;
@@ -1201,9 +1214,10 @@ cmd_addon_upgrade() {
         shift
     done
     if [ -z "$addon_name" ] || { [ -z "$new_path" ] && [ -z "$catalog" ]; }; then
-        error "Usage: papaia-ctl addon upgrade <name> (--path=DIR | --catalog=NAME) [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--accept-names=HASH] [--force] [--insecure-images | --accept-unlisted-images] [-y]"
+        error "Usage: papaia-ctl addon upgrade <name> (--path=DIR | --catalog=NAME) [--dry-run [--json]] [--no-backup] [--no-restart] [--answers-file=FILE] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images | --accept-unlisted-images] [-y]"
         exit 2
     fi
+    _addon_refuse_delete_without_restart "$delete_roles" "$no_restart"
     if [ -n "$catalog" ] && [ -n "$new_path" ]; then
         error "Give --path or --catalog, not both."
         exit 2
@@ -1219,6 +1233,8 @@ cmd_addon_upgrade() {
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    local roles_here=0
+    _addon_roles_deletable_here "$delete_roles" && roles_here=1
     # One correlation id for the checks, the switch and its outcome in the audit journal.
     _addon_correlation_id
     if [ -n "$catalog" ]; then
@@ -1230,6 +1246,8 @@ cmd_addon_upgrade() {
     # The offer check (Paperless) reads the bill of materials with the same anchor as the
     # image check.
     [ -n "${TEST_TRUST_ANCHOR:-}" ] && target+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
+    [ "$accept_unlisted" -eq 1 ] && target+=(--accept-files)
+    [ "$withheld_ok" -eq 1 ] && target+=(--withheld-ok)
     local -a correlated=()
     [ -n "$IMAGES_CORRELATION_ID" ] && correlated+=(--correlation-id="$IMAGES_CORRELATION_ID")
     local -a record=(--name="$addon_name" --path="$new_path" ${correlated[@]+"${correlated[@]}"})
@@ -1274,16 +1292,18 @@ cmd_addon_upgrade() {
 
     # The values the new version asks for travel from the plan step to the apply
     # step in a private file, never on a command line.
-    local answers_out names_out accepted=""
+    local answers_out names_out files_out accepted=""
     answers_out="$(mktemp)"
     names_out="$(mktemp)"
-    _ADDON_TMPFILES+=("$answers_out" "$names_out")
+    files_out="$(mktemp)"
+    _ADDON_TMPFILES+=("$answers_out" "$names_out" "$files_out")
     trap _addon_cleanup EXIT INT TERM
 
     # The names of the new version are confirmed with the plan (ADR 0049), before anything
     # changes. `|| exit`: the module stages of `upgrade` call this function where `set -e`
     # does not apply, and a refusal ends here there as well.
-    local -a plan_extra=(--answers-out="$answers_out" --names-out="$names_out")
+    local -a plan_extra=(--answers-out="$answers_out" --names-out="$names_out"
+        --files-out="$files_out")
     [ -n "$answers_file" ] && plan_extra+=(--answers-file="$answers_file")
     [ -n "$accept_names" ] && plan_extra+=(--accept-names="$accept_names")
     py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} \
@@ -1318,6 +1338,16 @@ cmd_addon_upgrade() {
         fi
     fi
 
+    # The realm roles the new version drops are listed and confirmed before anything
+    # changes; they are deleted once the new version is in place.
+    local roles_plan
+    roles_plan="$(mktemp)"
+    _ADDON_TMPFILES+=("$roles_plan")
+    if _addon_review_dropped_roles "$addon_name" "$new_path" "$roles_plan" "$delete_roles" \
+            "$(( assume_yes || no_restart || ! roles_here ))"; then
+        delete_roles=1
+    fi
+
     if [ "$no_backup" -eq 0 ]; then
         info "Creating a restore point of $addon_name..."
         _addon_backup "$addon_name" || {
@@ -1331,6 +1361,8 @@ cmd_addon_upgrade() {
     local -a apply_extra=(--answers-file="$answers_out")
     [ -n "$ADDON_RESTORE_POINT" ] && apply_extra+=(--restore-point="$ADDON_RESTORE_POINT")
     [ -n "$accepted" ] && apply_extra+=(--accept-names="$accepted")
+    # The files the plan step showed: the apply step confirms these and no others.
+    [ "$accept_unlisted" -eq 1 ] && apply_extra+=(--files-shown="$(cat "$files_out")")
     # The apply step renders the egress attachment of the new version; whether the version
     # before had one is read first (see _egress_follow).
     local egress_had=0
@@ -1348,12 +1380,14 @@ cmd_addon_upgrade() {
         if ! py_cli image-accept ${accept[@]+"${accept[@]}"}; then
             ADDON_RECREATE_STEP=images
             error "The images of the new version of $addon_name could not be accepted."
+            [ "$delete_roles" -eq 0 ] || warn "No realm role of $addon_name was deleted."
             _addon_upgrade_failed "$addon_name" "$force" ${record[@]+"${record[@]}"}
         fi
     fi
 
     if [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-upgrade "$insecure_images"; then
+            [ "$delete_roles" -eq 0 ] || warn "No realm role of $addon_name was deleted."
             _addon_upgrade_failed "$addon_name" "$force" ${record[@]+"${record[@]}"}
         fi
     elif [ "$no_restart" -eq 0 ]; then
@@ -1367,11 +1401,136 @@ cmd_addon_upgrade() {
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
+    delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
+    _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
+        || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     if [ -n "$ADDON_RESTORE_POINT" ]; then
         info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
     fi
     _me_web_reload_module_ca
     success "addon upgrade complete: $addon_name"
+}
+
+# --delete-roles ($1) does not go with --no-restart ($2): containers that run keep the old
+# version, which uses the roles the new one drops.
+_addon_refuse_delete_without_restart() {
+    if [ "$1" -eq 1 ] && [ "$2" -eq 1 ]; then
+        error "--delete-roles does not go with --no-restart: running containers keep the old"
+        error "version, which uses the roles to be deleted. Nothing was changed."
+        exit 2
+    fi
+}
+
+# Whether dropped roles can be deleted on this installation ($1 = 1 with --delete-roles,
+# which is refused where they cannot): in a distributed installation the containers of an
+# add-on run on its node and are not recreated here, so they may still use the roles.
+_addon_roles_deletable_here() {
+    local mode
+    mode="$(_topology_mode 2>/dev/null)" || mode=unknown
+    [ "$mode" != single ] || return 0
+    if [ "$1" -eq 1 ]; then
+        error "--delete-roles needs a single-host installation: elsewhere the add-on's containers"
+        error "run on a node and may still use the roles. Nothing was changed."
+        exit 2
+    fi
+    return 1
+}
+
+# Print 1 where the roles of add-on $1 confirmed for deletion ($2 = 1) are unused: its
+# containers were recreated from the new version ($3 = 1), or docker says that none of its
+# project runs. Any doubt prints 0, so the roles stay.
+_addon_roles_unused() {
+    local project ids
+    if [ "$2" -ne 1 ]; then echo 0; return 0; fi
+    if [ "$3" -eq 1 ]; then echo 1; return 0; fi
+    if project="$(_addon_project "$1")" &&
+        ids="$(docker ps -q --filter "label=com.docker.compose.project=$project")" &&
+        [ -z "${ids//[$'\r\n']/}" ]; then
+        echo 1
+        return 0
+    fi
+    warn "Containers of $1 may still run the version before; its dropped realm roles stay."
+    echo 0
+}
+
+# The same after `rollback --restore-data` ($2 = 1 for confirmed roles), where the restore
+# took add-on $1 down and started it from the version at $3, also when it was stopped
+# before. Print 1 only where every archive was restored and no container of a service
+# runs that this version does not have: the restore's `down` leaves those.
+_addon_roles_after_restore() {
+    if [ "$2" -ne 1 ]; then echo 0; return 0; fi
+    if [ "${RESTORE_RESULT:-}" != ok ]; then
+        warn "The data of $1 was not restored completely; its dropped realm roles stay."
+    elif _addon_only_services_of "$1" "$3"; then
+        echo 1
+        return 0
+    else
+        warn "Containers of $1 that the restore did not replace may still run; its dropped realm roles stay."
+    fi
+    echo 0
+}
+
+# Whether every running container of add-on $1 belongs to a service of the version at $2.
+# What cannot be told counts as not.
+_addon_only_services_of() {
+    local project running known service
+    project="$(_addon_project "$1")" &&
+        running="$(docker ps --filter "label=com.docker.compose.project=$project" \
+            --format '{{.Label "com.docker.compose.service"}}')" || return 1
+    running="${running//$'\r'/}"
+    [ -n "${running//$'\n'/}" ] || return 0
+    known="$(_addon_compose config "$1" "$2" --services)" || return 1
+    known="${known//$'\r'/}"
+    while IFS= read -r service; do
+        grep -Fxq -- "$service" <<< "$known" || return 1
+    done <<< "$running"
+}
+
+# List the realm roles the version at $2 of add-on $1 no longer declares, with their
+# assignments, and decide about them (lib/addon_dropped_roles.py). $3 = plan file, $4 = 1
+# with --delete-roles, $5 = 1 where no question is asked. Returns 0 when they are to be
+# deleted (--delete-roles, or a yes on a terminal) and 1 when they stay.
+_addon_review_dropped_roles() {
+    local addon_name="$1" path="$2" plan="$3" delete="$4" quiet="$5" rc=0
+    local -a flags=(--name="$addon_name" --path="$path" --plan-file="$plan")
+    [ "$delete" -eq 1 ] && flags+=(--delete-roles)
+    py_cli addon-dropped-roles-review ${flags[@]+"${flags[@]}"} || rc=$?
+    case "$rc" in
+        0) ;;
+        # 11: the roles cannot be listed now, so nobody is asked about them, and a
+        # deletion that was asked for has nothing to take.
+        11)
+            if [ "$delete" -eq 1 ]; then
+                error "--delete-roles needs the list of the roles $addon_name drops, which cannot be had now. Nothing was changed."
+                info "Run the command without --delete-roles to go on and keep the roles."
+                exit 2
+            fi
+            ;;
+        10)
+            if [ "$delete" -eq 0 ] && [ "$quiet" -eq 0 ] && is_tty \
+                && confirm "Delete these realm roles and their assignments afterwards? This cannot be undone; neither the restore point nor 'addon rollback' brings the assignments back." "N"; then
+                delete=1
+            fi
+            ;;
+        *)
+            [ "$delete" -eq 0 ] || exit "$rc"
+            warn "The realm roles $addon_name drops could not be listed; none is deleted."
+            ;;
+    esac
+    [ "$delete" -eq 1 ]
+}
+
+# Once the new version is in place: delete the confirmed roles, or say that they stay.
+# $1 = addon name, $2 = plan file, $3 = 1 to delete
+_addon_settle_dropped_roles() {
+    local -a flags=(--name="$1" --plan-file="$2")
+    local rc=0
+    if [ -s "$2" ]; then  # the review found roles that are dropped
+        if [ "$3" -eq 1 ]; then flags+=(--delete-roles); fi
+        py_cli addon-dropped-roles-settle ${flags[@]+"${flags[@]}"} || rc=$?
+    fi
+    rm -f "$2"
+    return "$rc"
 }
 
 # The correlation id of one add-on command: the one the banner of --test-trust-anchor names
@@ -1453,13 +1612,14 @@ _addon_upgrade_failed() {
 # configuration directory).
 cmd_addon_rollback() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" accept_names=""
-    local restore_data=0 no_restart=0 force=0 assume_yes=0 insecure_images=0
+    local restore_data=0 no_restart=0 force=0 assume_yes=0 insecure_images=0 delete_roles=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --insecure-images) insecure_images=1 ;;
             --restore-data) restore_data=1 ;;
             --accept-names=*) accept_names="${1#*=}" ;;
+            --delete-roles) delete_roles=1 ;;
             --no-restart) no_restart=1 ;;
             --force) force=1 ;;
             -y) assume_yes=1 ;;
@@ -1470,9 +1630,10 @@ cmd_addon_rollback() {
         shift
     done
     if [ -z "$addon_name" ]; then
-        error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--force] [--insecure-images] [-y]"
+        error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images] [-y]"
         exit 2
     fi
+    _addon_refuse_delete_without_restart "$delete_roles" "$no_restart"
     if [ "$restore_data" -eq 1 ] && [ "$no_restart" -eq 1 ]; then
         error "--restore-data replaces the add-on's volumes, which needs its containers down; it cannot be combined with --no-restart."
         exit 2
@@ -1480,6 +1641,8 @@ cmd_addon_rollback() {
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    local roles_here=0
+    _addon_roles_deletable_here "$delete_roles" && roles_here=1
 
     local -a target=(--name="$addon_name")
     [ "$force" -eq 1 ] && target+=(--force)
@@ -1536,6 +1699,16 @@ cmd_addon_rollback() {
         was_running=1
     fi
 
+    # The realm roles the previous version does not have, as for an upgrade.
+    local roles_plan
+    roles_plan="$(mktemp)"
+    _ADDON_TMPFILES+=("$roles_plan")
+    trap _addon_cleanup EXIT
+    if _addon_review_dropped_roles "$addon_name" "$to_path" "$roles_plan" "$delete_roles" \
+            "$(( assume_yes || no_restart || ! roles_here ))"; then
+        delete_roles=1
+    fi
+
     # The apply step renders the egress attachment of the old version; whether the version
     # before had one is read first (see _egress_follow).
     local egress_had=0
@@ -1559,11 +1732,19 @@ cmd_addon_rollback() {
     elif [ "$was_running" -eq 1 ]; then
         if ! _addon_recreate "$addon_name" addon-rollback "$insecure_images"; then
             error "The containers of $addon_name could not be recreated from the old version."
+            _addon_settle_dropped_roles "$addon_name" "$roles_plan" 0 || true
             exit 3
         fi
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     fi
+    if [ "$restore_data" -eq 1 ]; then
+        delete_roles="$(_addon_roles_after_restore "$addon_name" "$delete_roles" "$to_path")"
+    else
+        delete_roles="$(_addon_roles_unused "$addon_name" "$delete_roles" "$was_running")"
+    fi
+    _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
+        || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     _me_web_reload_module_ca
     success "addon rollback complete: $addon_name"
 }
@@ -1669,6 +1850,32 @@ _addon_has_chat_content() {
     return 1
 }
 
+# Take the add-on $1 at $2 down and delete its volumes, also those `down -v` leaves
+# (_purge_plan and _purge_volumes in lifecycle.sh). While one has to stay, `down` runs
+# without -v, which could delete it; the anonymous volumes go with the containers. Returns 3
+# when nothing was done or a volume is left. In a distributed installation the volumes stay
+# on the node, as _addon_compose says.
+_addon_down_purge() {
+    local addon_name="$1" addon_path="$2" mode plan
+    mode="$(_topology_mode)" || return 3
+    if [ "$mode" = "distributed" ]; then
+        _addon_compose down "$addon_name" "$addon_path" -v < /dev/null
+        return
+    fi
+    if ! plan="$(_purge_plan --name="$addon_name")"; then
+        error "Cannot tell which volumes belong to addon $addon_name (see above). None was removed."
+        return 3
+    fi
+    if _purge_spares "$plan"; then
+        _addon_compose rm "$addon_name" "$addon_path" --stop --force --volumes < /dev/null \
+            || warn "The anonymous volumes of addon $addon_name were not removed."
+        _addon_compose down "$addon_name" "$addon_path" < /dev/null || return
+    else
+        _addon_compose down "$addon_name" "$addon_path" -v < /dev/null || return
+    fi
+    _purge_volumes --name="$addon_name"
+}
+
 cmd_addon_uninstall() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" purge_data=0 force=0 delete_roles=0
     while [ $# -gt 0 ]; do
@@ -1726,7 +1933,16 @@ cmd_addon_uninstall() {
     addon_project="$(_addon_project "$addon_name")" || addon_project=""
     info "Removing containers and networks of addon $addon_name..."
     if [ "$purge_data" -eq 1 ]; then
-        _addon_compose down "$addon_name" "$addon_path" -v
+        # Before the entry goes: a second run then still knows what belongs to the add-on.
+        local purged=0
+        _addon_down_purge "$addon_name" "$addon_path" || purged=$?
+        if [ "$purged" -ne 0 ]; then
+            rm -f "$roles_plan"
+            error "Addon $addon_name is not uninstalled: not all of its data is deleted. Run the same"
+            error "command again after that; --force goes on when its clean-up action fails without"
+            error "the data. 'addon uninstall $addon_name' without --purge-data leaves the volumes."
+            exit "$purged"
+        fi
     else
         _addon_compose down "$addon_name" "$addon_path"
     fi
@@ -1737,7 +1953,8 @@ cmd_addon_uninstall() {
     # add-on is gone by now, so a file that cannot be updated is reported, not a failure.
     if ! py_cli image-accept --addon="$addon_name" --forget; then
         warn "Addon $addon_name is uninstalled, but its accepted images could not be removed from"
-        warn "$CONFIG_DIR/trust/accepted-images.json. Repair or remove the file; an acceptance"
+        warn "$CONFIG_DIR/trust/accepted-images.json, or the confirmation of its files from"
+        warn "$CONFIG_DIR/security/addon-files-confirmed.json. Repair or remove the file; what is"
         warn "left in it applies only if an add-on named $addon_name is installed again."
     fi
     if [ "$chat_content" -eq 1 ]; then
@@ -1763,8 +1980,17 @@ _addon_review_roles() {
     py_cli join-stack-network || true
     py_cli addon-roles-review --name="$addon_name" --plan-file="$plan" || rc=$?
     case "$rc" in
-        # 11: the roles cannot be listed now, so nobody is asked about them.
-        0|11) ;;
+        0) ;;
+        # 11: the roles cannot be listed now, so nobody is asked about them, and a
+        # deletion that was asked for has nothing to take.
+        11)
+            if [ "$delete" -eq 1 ]; then
+                rm -f "$plan"
+                error "--delete-roles needs the list of the realm roles of $addon_name, which cannot be had now. Nothing was changed."
+                info "Run the command without --delete-roles to go on and keep the roles; they can be deleted later."
+                exit 2
+            fi
+            ;;
         10)
             if [ "$delete" -eq 0 ] && is_tty \
                 && confirm "Delete these realm roles and their assignments? This cannot be undone." "N"; then
@@ -1841,6 +2067,47 @@ cmd_addon_forget() {
         fi
     fi
     py_cli addon-forget --name="$addon_name" --apply
+}
+
+# The containers or networks ($1 = container or network) of Compose project $2, one
+# `id<TAB>name` per line. Fails when Docker does not list them: that is never "none".
+_project_listing() {
+    local kind="$1" project="$2" label="com.docker.compose.project" listing owner id name
+    if [ "$kind" = "container" ]; then
+        listing="$(docker ps --all --filter "label=$label=$project" \
+            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Names}}" < /dev/null)" || return 1
+    else
+        listing="$(docker network ls --filter "label=$label=$project" \
+            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Name}}" < /dev/null)" || return 1
+    fi
+    while IFS=$'\t' read -r owner id name; do
+        # Filtered by the label already; checked again, so nothing of another project gets
+        # through even if the filter was not applied.
+        if [ "$owner" = "$project" ] && [ -n "$id" ]; then
+            printf '%s\t%s\n' "$id" "$name"
+        fi
+    done <<< "${listing//$'\r'/}"
+    return 0
+}
+
+# Remove the networks $2 of Compose project $1, the lines of `_project_listing network`. No
+# container is disconnected, and Docker refuses a network that a running one uses. What stays
+# is in _NETWORKS_LEFT, one `name<TAB>containers on it` per line.
+_NETWORKS_LEFT=""
+_remove_networks() {
+    local project="$1" rows="$2" id name holders
+    _NETWORKS_LEFT=""
+    while IFS=$'\t' read -r id name; do
+        [ -n "$id" ] || continue
+        if docker network rm "$id" < /dev/null > /dev/null; then
+            info "Removed network $name of project $project."
+            continue
+        fi
+        holders="$(docker network inspect \
+            --format '{{range .Containers}}{{.Name}} {{end}}' "$id" < /dev/null)" || holders=""
+        holders="${holders%"${holders##*[![:space:]]}"}"
+        _NETWORKS_LEFT+="$name"$'\t'"$holders"$'\n'
+    done <<< "$rows"
 }
 
 # Core services that joined a network of the add-on keep it after the add-on's own `down`

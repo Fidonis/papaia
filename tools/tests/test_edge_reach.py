@@ -18,7 +18,7 @@ from lib import common, edge_pki, edge_reach, gen_override
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not available")
 
 ISSUER = "https://auth.itest.papaia.localhost:52143/realms/papaia"
-ALL_PROFILES = "keycloak,nginx,librechat,localai,rag,connect,knowledge-map,work"
+ALL_PROFILES = "keycloak,nginx,librechat,localai,rag,connect,knowledge-map,work,memory"
 PLATFORM_CA = (
     "-----BEGIN CERTIFICATE-----\nUExBVEZPUk0=\n-----END CERTIFICATE-----\n"  # not parsed
 )
@@ -159,6 +159,7 @@ def test_the_trust_variables_are_the_ones_the_compose_files_use():
         "connect": "infra/connect",
         "knowledge-map-mcp": "ai/knowledge-map",
         "papaia-work-bff": "infra/work",
+        "papaia-memory": "infra/memory",
     }
     assert set(files) == set(edge_reach.SERVICES)
     for name, directory in files.items():

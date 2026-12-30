@@ -391,6 +391,98 @@ def test_the_root_template_documents_the_route_class():
     assert template.get("PAPAIA_MODEL_MAX_CLASS", "internal") == "internal"
 
 
+# ── models of LiteLLM's database ───────────────────────────────────────────
+
+
+def test_a_declared_database_model_keeps_its_route_through_every_render(repo_root, config_dir):
+    _install(repo_root, config_dir, _model("checker-model"),
+             PAPAIA_DEFAULT_MODEL="checker-model", PAPAIA_MODEL_MAX_CLASS="confidential",
+             PAPAIA_MODEL_DATABASE_ROUTES="db-model=internal, other/model=public,")
+    render_core.render(config_dir, repo_root)
+    routes = _route_file(config_dir)["routes"]
+    assert (routes["db-model"], routes["other/model"]) == ("internal", "public")
+    assert routes["papaia-chat"] == "confidential"
+    assert {r["object_ref"]["id"] for r in _route_rows(config_dir)} >= {"db-model", "other/model"}
+
+    # A line added by hand goes with the next render; the declared ones stay.
+    path = config_dir / model_routes.ROUTES_FILE
+    doc = json.loads(path.read_text("utf-8"))
+    doc["routes"]["by-hand"] = "internal"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    render_core.render(config_dir, repo_root)
+    assert _route_file(config_dir)["routes"] == routes
+
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.PASS, result.summary
+    assert result.details["routes"] == routes
+    catalog_names = {m["alias"] for m in model_routes.catalog_models(config_dir, repo_root)}
+    assert catalog_names == {"papaia-chat", "papaia-structured"}
+
+
+@pytest.mark.parametrize("router", [
+    {"default_fallbacks": ["low"]},
+    {"fallbacks": [{"*": ["low"]}]},
+    {"fallbacks": [{"db-model": ["low"]}]},
+    {"context_window_fallbacks": [{"db-model": ["second-db"]}],
+     "fallbacks": [{"second-db": ["low"]}]},
+    {"model_group_alias": {"db-model": "low"}},
+])
+def test_a_database_model_takes_no_more_than_a_route_it_can_end_at(
+    repo_root, config_dir, router
+):
+    _install(repo_root, config_dir, _model("low", papaia_max_class="public"),
+             extra={"router_settings": router},
+             PAPAIA_MODEL_DATABASE_ROUTES="db-model=internal,second-db=internal")
+    render_core.render(config_dir, repo_root)
+    assert _route_file(config_dir)["routes"]["db-model"] == "public"
+    assert _doctor(config_dir, repo_root).status == doctor.PASS
+
+
+def test_a_fallback_to_a_database_model_lowers_the_configured_alias(repo_root, config_dir):
+    _install(repo_root, config_dir, _model("high", papaia_max_class="confidential"),
+             _model("other", papaia_max_class="confidential"),
+             extra={"router_settings": {"fallbacks": [{"high": ["db-model"]}]}},
+             PAPAIA_MODEL_DATABASE_ROUTES="db-model=public")
+    render_core.render(config_dir, repo_root)
+    routes = _route_file(config_dir)["routes"]
+    assert (routes["high"], routes["other"]) == ("public", "confidential")
+    assert _classes(config_dir)["high"] == {"public"}
+
+
+def test_a_database_name_a_wildcard_serves_takes_no_more_than_the_wildcard(
+    repo_root, config_dir
+):
+    _install(repo_root, config_dir, _model("vendor/*", papaia_max_class="public"),
+             PAPAIA_MODEL_DATABASE_ROUTES="vendor/one=internal,elsewhere/one=internal")
+    render_core.render(config_dir, repo_root)
+    routes = _route_file(config_dir)["routes"]
+    assert (routes["vendor/one"], routes["elsewhere/one"]) == ("public", "internal")
+
+
+@pytest.mark.parametrize(("value", "message"), [
+    ("db-model", "is not '<model name>=<class>'"),
+    ("*=internal", "is not '<model name>=<class>'"),
+    ("all-proxy-models=internal", "is not '<model name>=<class>'"),
+    ("db-model=secret", "not a data class"),
+    ("db-model=", "not a data class"),
+    ("db-model=confidential", "at most 'internal'"),
+    ("db-model=public,db-model=internal", "twice"),
+    ("papaia-extra=internal", "shipped aliases"),
+    ("checker-model=internal", "rendered configuration"),
+])
+def test_a_wrong_database_route_stops_the_render_before_a_file_changes(
+    repo_root, config_dir, value, message
+):
+    _install(repo_root, config_dir, _model("checker-model"), PAPAIA_DEFAULT_MODEL="checker-model")
+    render_core.render(config_dir, repo_root)
+    before = _written(config_dir)
+    hosted._set_root(config_dir, COMPOSE_PROFILES="litellm", PAPAIA_MODEL_DATABASE_ROUTES=value)
+    with pytest.raises(render_core.RenderError, match="PAPAIA_MODEL_DATABASE_ROUTES") as caught:
+        render_core.render(config_dir, repo_root)
+    assert message in str(caught.value)
+    assert _written(config_dir) == before
+
+
 # ── catalog ────────────────────────────────────────────────────────────────
 
 
@@ -456,6 +548,30 @@ def test_the_catalog_lists_every_alias_with_its_route_class(tmp_path):
     schema = exposes.load_schema(exposes.SERVICES_SCHEMA)
     for model in models:
         schema_check.validate(model, schema, "#/$defs/ModelAlias")
+
+
+def _shipped_aliases(chat: str, structured: str, **info) -> dict:
+    return {"model_list": [
+        {"model_name": name, "litellm_params": {"model": f"hosted_vllm/{model}"},
+         "model_info": {"papaia_max_class": "internal", **info}}
+        for name, model in (("papaia-chat", chat), ("papaia-structured", structured))
+    ]}
+
+
+def test_the_chat_alias_carries_structured_output_while_one_model_is_behind_both(tmp_path):
+    config_dir = _gateway_install(tmp_path, config=_shipped_aliases("one", "one"))
+    chat, structured = _models(config_dir)
+    assert chat["features"] == ["chat", "tools", "stream", "json_schema", "json_object"]
+    assert structured["features"] == ["chat", "json_schema", "json_object", "stream"]
+
+
+@pytest.mark.parametrize("config", [
+    _shipped_aliases("one", "two"),
+    _shipped_aliases("one", "one", papaia_features=["chat", "tools"]),
+])
+def test_another_model_or_named_features_leave_the_chat_alias_as_declared(tmp_path, config):
+    chat = _models(_gateway_install(tmp_path, config=config))[0]
+    assert "json_schema" not in chat["features"]
 
 
 def test_the_catalog_with_the_gateway_matches_its_golden_file(tmp_path):
@@ -736,9 +852,8 @@ def test_doctor_reports_the_workplace_above_its_routes(repo_root, config_dir):
     result = _doctor(config_dir, repo_root)
     assert result.status == doctor.WARN
     assert result.details["above_route"] == [
-        {"module": "papaia-work", "alias": alias, "need_class": "professional_secret",
+        {"module": "papaia-work", "alias": "papaia-chat", "need_class": "professional_secret",
          "route_class": "internal"}
-        for alias in ("papaia-chat", "papaia-structured")
     ]
     assert "papaia-work needs papaia-chat up to professional_secret" in result.summary
 
@@ -766,6 +881,133 @@ def test_doctor_leaves_the_workplace_out_while_its_profile_is_off(repo_root, con
     assert result.status == doctor.PASS, result.summary
 
 
+# ── further models of the workplace (Fidonis/papaia#926) ───────────────────
+
+# What a gateway can hold besides the two aliases of the workplace.
+FURTHER = (
+    _model("papaia-big", papaia_max_class="professional_secret"),
+    _model("papaia-vectors", mode="embedding"),
+    _model("papaia-ranker", mode="rerank"),
+    _model("papaia-speech", mode="audio_transcription"),
+    _model("papaia-unlisted", discoverable=False),
+)
+
+
+def _naming_workplace(repo_root: Path, config_dir: Path, named: str, **work: str) -> None:
+    """A rendered gateway with the models FURTHER, the workplace on and `named` in its
+    WORK_EXTRA_MODELS."""
+    _install(repo_root, config_dir, _model("checker-model"), *FURTHER,
+             PAPAIA_DEFAULT_MODEL="checker-model",
+             PAPAIA_MODEL_MAX_CLASS="professional_secret")
+    declaration = repo_root / "src" / "infra" / "work" / "exposes.yaml"
+    declaration.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(REAL_REPO / "src" / "infra" / "work" / "exposes.yaml", declaration)
+    hosted._set_root(config_dir, COMPOSE_PROFILES="litellm,work")
+    render_core.render(config_dir, repo_root)
+    env = config_dir / "infra" / "work" / ".env"
+    env.parent.mkdir(parents=True, exist_ok=True)
+    values = {"WORK_EXTRA_MODELS": named, **work}
+    env.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+
+
+def _render_command(config_dir: Path, repo_root: Path) -> int:
+    return cli.main(["--repo-root", str(repo_root), "--config-dir", str(config_dir), "render"])
+
+
+def _written(config_dir: Path) -> tuple[bytes, bytes]:
+    return ((config_dir / render_core.LITELLM_CONFIG).read_bytes(),
+            (config_dir / model_routes.ROUTES_FILE).read_bytes())
+
+
+def test_a_named_chat_model_of_the_gateway_passes(repo_root, config_dir):
+    _naming_workplace(repo_root, config_dir, "papaia-big")
+    render_core.check_extra_models(config_dir, repo_root)
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.PASS, result.summary
+    assert "further_models" not in result.details
+
+
+@pytest.mark.parametrize(
+    ("name", "why"),
+    [
+        ("papaia-gone", "is not a model of the gateway"),
+        ("checker-model", "is not a name the workplace can offer"),
+        ("papaia-Big", "is not a name the workplace can offer"),
+        ("papaia-vectors", "is not a chat model"),
+        ("papaia-ranker", "is not a chat model"),
+        ("papaia-speech", "is not a chat model"),
+        ("papaia-unlisted", "is not a chat model"),
+    ],
+)
+def test_a_name_that_is_no_chat_model_stops_the_render_before_anything_is_written(
+    repo_root, config_dir, capsys, name, why
+):
+    _naming_workplace(repo_root, config_dir, f"papaia-big,{name}")
+    # A change the render would write, had it got that far.
+    hosted._set_root(config_dir, PAPAIA_MODEL_MAX_CLASS="special")
+    before = _written(config_dir)
+    capsys.readouterr()
+
+    assert _render_command(config_dir, repo_root) == 3
+
+    err = capsys.readouterr().err
+    assert "WORK_EXTRA_MODELS" in err and name in err and why in err
+    assert "papaia-big" not in err
+    assert _written(config_dir) == before
+
+
+@pytest.mark.parametrize("profiles", ["litellm", "work"])
+def test_without_the_workplace_or_the_gateway_the_names_are_not_judged(
+    repo_root, config_dir, profiles
+):
+    _naming_workplace(repo_root, config_dir, "papaia-gone")
+    hosted._set_root(config_dir, COMPOSE_PROFILES=profiles)
+    render_core.check_extra_models(config_dir, repo_root)
+
+
+def test_a_render_that_is_no_start_goes_on_and_doctor_names_the_missing_model(
+    repo_root, config_dir
+):
+    # As after the removal of an add-on that brought the model: its removal renders.
+    _naming_workplace(repo_root, config_dir, "papaia-gone")
+    render_core.render(config_dir, repo_root)
+
+    result = _doctor(config_dir, repo_root)
+
+    assert result.status == doctor.WARN
+    assert "'papaia-gone' is not a model of the gateway" in result.summary
+    assert len(result.details["further_models"]) == 1
+
+
+def test_doctor_names_a_model_the_next_start_would_refuse(repo_root, config_dir):
+    # Taken out of the overlay since the last start: the rendered file still holds it, and
+    # `start` refuses before it renders, so the file keeps holding it.
+    _naming_workplace(repo_root, config_dir, "papaia-big")
+    hosted._overlay(config_dir, _model("checker-model"))
+
+    result = _doctor(config_dir, repo_root)
+
+    assert result.status == doctor.WARN, result.summary
+    assert "'papaia-big' is not a model of the gateway" in result.summary
+
+
+def test_doctor_judges_the_rendered_file_where_there_is_no_overlay(repo_root, config_dir):
+    # A node's bundle holds the rendered configuration, not the layers it came from.
+    _naming_workplace(repo_root, config_dir, "papaia-big")
+    shutil.rmtree(config_dir / "overlay")
+
+    result = _doctor(config_dir, repo_root)
+
+    assert result.status == doctor.PASS, result.summary
+
+
+def test_doctor_reports_a_named_model_the_workplaces_own_list_hides(repo_root, config_dir):
+    _naming_workplace(repo_root, config_dir, "papaia-big", WORK_MODELS="papaia-chat")
+    result = _doctor(config_dir, repo_root)
+    assert result.status == doctor.WARN
+    assert "WORK_MODELS" in result.summary and "does not name papaia-big" in result.summary
+
+
 def test_the_start_check_warns_about_the_workplace_above_its_routes(
     repo_root, config_dir, monkeypatch, capsys
 ):
@@ -781,14 +1023,13 @@ def test_the_start_check_warns_about_the_workplace_above_its_routes(
 
     out, err = capsys.readouterr()
     assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff" in out
-    for alias in ("papaia-chat", "papaia-structured"):
-        assert (f"WARNING: core module 'papaia-work': its requests of {alias} name up to "
-                "professional_secret (WORK_INPUT_DATA_CLASS=professional_secret, "
-                "WORK_MAIL_DATA_CLASS=professional_secret in infra/work/.env), above the "
-                "class of the route (internal)") in err
+    assert ("WARNING: core module 'papaia-work': its requests of papaia-chat name up to "
+            "professional_secret (WORK_FILE_DATA_CLASS=professional_secret, "
+            "WORK_MAIL_DATA_CLASS=professional_secret, WORK_TEXT_DATA_CLASS=internal "
+            "in infra/work/.env), above the class of the route (internal)") in err
     (row,) = gateway.keys.values()  # the key is made all the same
     assert row["metadata"]["papaia_need_classes"] == {
-        "papaia-chat": "professional_secret", "papaia-structured": "professional_secret"}
+        "papaia-chat": "professional_secret"}
 
 
 def _sync_workplace(repo_root, config_dir, monkeypatch, work_env: str = "", **root: str):
@@ -827,7 +1068,7 @@ def test_the_start_check_is_silent_when_the_workplace_settings_meet_the_routes(
     assert "WARNING" not in capsys.readouterr().err
     (row,) = gateway.keys.values()
     assert row["metadata"]["papaia_need_classes"] == {
-        "papaia-chat": "professional_secret", "papaia-structured": "professional_secret"}
+        "papaia-chat": "professional_secret"}
 
 
 def test_the_start_check_names_the_setting_that_stays_above_the_routes(
@@ -868,16 +1109,15 @@ def test_doctor_judges_the_workplace_by_the_class_its_requests_name(repo_root, c
     _work_env(config_dir, "WORK_INPUT_DATA_CLASS=personal\nWORK_MAIL_DATA_CLASS=\n")
     result = _doctor(config_dir, repo_root)
     assert result.status == doctor.WARN
-    # An empty value is the compose default, the highest class.
+    # An empty value is the default, for mail the highest class.
     assert {i["need_class"] for i in result.details["above_route"]} == {"professional_secret"}
 
     _work_env(config_dir, "WORK_INPUT_DATA_CLASS=internal\nWORK_MAIL_DATA_CLASS=personal\n")
     result = _doctor(config_dir, repo_root)
     assert result.status == doctor.WARN
     assert result.details["above_route"] == [
-        {"module": "papaia-work", "alias": alias, "need_class": "personal",
+        {"module": "papaia-work", "alias": "papaia-chat", "need_class": "personal",
          "route_class": "internal"}
-        for alias in ("papaia-chat", "papaia-structured")
     ]
 
 
@@ -889,10 +1129,62 @@ def test_doctor_fails_on_a_workplace_setting_off_the_scale(repo_root, config_dir
     assert result.summary.startswith("papaia-work: WORK_MAIL_DATA_CLASS='secret'")
 
 
-def test_the_default_of_the_workplace_settings_is_the_one_of_its_compose_file():
-    compose = (REAL_REPO / "src/infra/work/docker-compose.yml").read_text(encoding="utf-8")
-    for var in model_gateway.CORE_REQUEST_CLASSES["papaia-work"]:
-        assert f"{var}: ${{{var}:-{model_routes.scale()[-1]}}}" in compose, var
+def test_the_workplace_settings_are_the_ones_of_its_compose_file():
+    compose = yaml.safe_load(
+        (REAL_REPO / "src/infra/work/docker-compose.yml").read_text(encoding="utf-8")
+    )
+    environment = compose["services"]["papaia-work-bff"]["environment"]
+    for var, (default, fallback) in model_gateway.CORE_REQUEST_CLASSES["papaia-work"].items():
+        # A setting judged only where set still has a default in compose: the highest class,
+        # since a workplace before 0.6.0 refuses an empty value.
+        default = default or model_routes.scale()[-1]
+        expected = (
+            f"${{{var}:-${{{fallback}:-{default}}}}}" if fallback else f"${{{var}:-{default}}}"
+        )
+        assert environment[var] == expected, var
+
+
+@pytest.mark.parametrize(
+    ("work_env", "expected"),
+    [
+        ("", {"TEXT": "internal", "FILE": "professional_secret"}),
+        ("WORK_INPUT_DATA_CLASS=\nWORK_TEXT_DATA_CLASS=\nWORK_FILE_DATA_CLASS=\n",
+         {"TEXT": "internal", "FILE": "professional_secret"}),
+        ("WORK_INPUT_DATA_CLASS=personal\n", {"INPUT": "personal"}),
+        ("WORK_INPUT_DATA_CLASS=personal\nWORK_TEXT_DATA_CLASS=public\n",
+         {"TEXT": "public", "INPUT": "personal"}),
+        ("WORK_INPUT_DATA_CLASS=personal\nWORK_FILE_DATA_CLASS=confidential\n",
+         {"INPUT": "personal", "FILE": "confidential"}),
+        # Both set themselves: the single setting is still passed on, and still judged.
+        ("WORK_INPUT_DATA_CLASS=special\nWORK_TEXT_DATA_CLASS=public\n"
+         "WORK_FILE_DATA_CLASS=internal\n",
+         {"TEXT": "public", "FILE": "internal", "INPUT": "special"}),
+    ],
+)
+def test_the_workplace_text_and_file_classes(repo_root, config_dir, work_env, expected):
+    _work_env(config_dir, work_env)
+
+    assert model_gateway.core_request_classes(config_dir, "papaia-work") == {
+        **{f"WORK_{name}_DATA_CLASS": value for name, value in expected.items()},
+        "WORK_MAIL_DATA_CLASS": "professional_secret",
+    }
+
+
+def test_the_single_setting_off_the_scale_is_reported_beside_the_newer_ones(
+    repo_root, config_dir
+):
+    _work_env(config_dir, "WORK_INPUT_DATA_CLASS=Secret\nWORK_TEXT_DATA_CLASS=public\n"
+              "WORK_FILE_DATA_CLASS=internal\n")
+
+    with pytest.raises(model_gateway.ModelGatewayError, match="WORK_INPUT_DATA_CLASS='Secret'"):
+        model_gateway.core_request_classes(config_dir, "papaia-work")
+
+
+def test_a_text_class_off_the_scale_is_named_by_its_setting(repo_root, config_dir):
+    _work_env(config_dir, "WORK_INPUT_DATA_CLASS=internal\nWORK_TEXT_DATA_CLASS=open\n")
+
+    with pytest.raises(model_gateway.ModelGatewayError, match="WORK_TEXT_DATA_CLASS='open'"):
+        model_gateway.core_request_classes(config_dir, "papaia-work")
 
 
 def test_the_workplace_is_never_judged_above_its_declared_class(repo_root, config_dir):
@@ -900,9 +1192,9 @@ def test_the_workplace_is_never_judged_above_its_declared_class(repo_root, confi
     declaration = repo_root / "src" / "infra" / "work" / "exposes.yaml"
     declaration.write_text(
         declaration.read_text("utf-8").replace(
-            "alias: papaia-structured\n          features: [chat, json_schema]\n"
+            "alias: papaia-chat\n          features: [chat, tools, stream]\n"
             "          min_context: 16384\n          max_class: professional_secret",
-            "alias: papaia-structured\n          features: [chat, json_schema]\n"
+            "alias: papaia-chat\n          features: [chat, tools, stream]\n"
             "          min_context: 16384\n          max_class: personal",
         ),
         encoding="utf-8",
@@ -911,8 +1203,8 @@ def test_the_workplace_is_never_judged_above_its_declared_class(repo_root, confi
     aliases, judged, settings = model_gateway.core_module_judged(
         config_dir, repo_root, "papaia-work"
     )
-    assert aliases == ["papaia-chat", "papaia-structured"]
-    assert judged == {"papaia-chat": "professional_secret", "papaia-structured": "personal"}
+    assert aliases == ["papaia-chat"]
+    assert judged == {"papaia-chat": "personal"}
     assert settings == {"WORK_INPUT_DATA_CLASS": "confidential",
                         "WORK_MAIL_DATA_CLASS": "professional_secret"}
 

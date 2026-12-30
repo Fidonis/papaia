@@ -18,7 +18,10 @@ and rules come from papaia-kit, whose schemas are vendored under tools/schemas/k
   `delegations`, the delegation lifetime in effect (delegation_lifetime; holders compute
   expiry dates from it). An operation carries the lower of its declared `data_class_max`
   and the operator's confirmed ceilings for it (lib/class_ceiling.py); each entry lowered
-  that way has a platform notice `class-ceiling.<id>`.
+  that way has a platform notice `class-ceiling.<id>`, and each lowered operation and event
+  names the declared class as `data_class_declared`. That field and the `widgets` of the
+  entries are left out while a reader of an older kit is installed (NO_WIDGETS_PROFILES,
+  OLD_READER_ADDONS).
 - `azp` of an entry with an `audience`: the approved callers, the clients of the pairings
   with that audience that the realm sync counts (`realm_sync.counted_pairings`: confirmed,
   a self-approved write pairing only while approvals.four_eyes is off) and assigns (the
@@ -87,11 +90,30 @@ MAX_BYTES = 1024 * 1024
 CORE_PROFILES: dict[str, str] = {
     "rag": "src/ai/rag",
     "librechat-websearch": "src/ai/mcp-firecrawl",
+    "web-search-mcp": "src/ai/websearch",
     "connect": "src/infra/connect",
     "work": "src/infra/work",
+    "memory": "src/infra/memory",
+    # The knowledge map's tool server for persons (audience mcp-knowledge-map).
+    "knowledge-map": "src/ai/knowledge-map",
     # papaia-manager's service routes for other modules (`rag.uploads`, audience
     # papaia-manager-api; Fidonis/papaia#881).
     "manager": "src/manager",
+}
+# Core profiles whose pinned reader of the catalog is a vendored kit before 0.4.0, which
+# refuses the whole file when it meets a field of that release (`widgets` of an entry,
+# `data_class_declared` of an operation or event): profile -> the image. While one of them
+# is on, neither is written. An entry goes with the image pin that reads them.
+# No profile is held back now; the mechanism stays for the next one.
+NO_WIDGETS_PROFILES: dict[str, str] = {}
+# Add-ons with such a reader: name -> the first version of the add-on that reads the fields
+# of kit 0.4.0, None while no version does. An active add-on below it holds both fields
+# back as well.
+OLD_READER_ADDONS: dict[str, str | None] = {
+    "papaia-assist": "0.2.0",
+    "papaia-data": None,
+    "papaia-flow": "0.2.0",
+    "papaia-studio": "0.3.0",
 }
 # Pages of the core for every signed-in person, listed by the core itself while their
 # profile is on: profile -> file holding the `ui` entry in the catalog's own form
@@ -134,6 +156,7 @@ TEST_MODE_NOTICE = {
 }
 
 TEXT_LIMIT = 200  # characters per language of a catalog text
+WIDGET_REFRESH_SECONDS = 300  # of a widget that declares no `refresh` (exposes.v1)
 AZP_MAX = 100  # approved callers per entry (schema platform-services.v1)
 WRITER = "papaia-ctl/catalog"
 GROUP_PAGE = 100
@@ -180,11 +203,11 @@ def _canonical(value: object, out: list[str]) -> None:
         # control characters (\b \t \n \f \r short, the others as lower-case \u00xx).
         out.append(json.dumps(value, ensure_ascii=False))
     elif isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("object keys must be strings")
         keys = sorted(value, key=lambda k: k.encode("utf-16-be", "surrogatepass"))
         out.append("{")
         for index, key in enumerate(keys):
-            if not isinstance(key, str):
-                raise ValueError("object keys must be strings")
             out.append(("," if index else "") + json.dumps(key, ensure_ascii=False) + ":")
             _canonical(value[key], out)
         out.append("}")
@@ -243,6 +266,10 @@ class Source:
     compose: Path
     host_env: dict  # where `<HOST_KEY>_HOST` is looked up, most specific first
     pki: object = None  # the module's `pki:` block (lib/module_tls.py)
+    # Why an add-on is withheld (lib/provenance.py): set only on the sources
+    # `installation_sources(include_withheld=True)` adds.
+    withheld: str = ""
+    remedy: str = ""  # and what the operator does about it
 
 
 def _profiles(env: dict[str, str]) -> set[str]:
@@ -364,10 +391,19 @@ def _core_pages(repo_root: Path, env: dict[str, str], version: str) -> list[dict
     return entries
 
 
-def _trust(name: str, version: str, matrix: dict | None, core_version: str | None) -> str:
+def _trust(
+    name: str,
+    version: str,
+    matrix: dict | None,
+    core_version: str | None,
+    proven: bool = False,
+) -> str:
     """`platform` only for a module of the suite: named in the compatibility matrix of
-    this core with a version in the cell of its suite (or the one before); every other
-    add-on is `addon`. Never declared by the add-on itself."""
+    this core with a version in the cell of its suite (or the one before), and `proven`:
+    its files are those of a release of the suite (lib/provenance.py). Every other add-on
+    is `addon`. Never declared by the add-on itself."""
+    if not proven:
+        return "addon"
     if matrix is None or core_version is None or name not in matrix["components"]:
         return "addon"
     row, before = suite.matrix_rows(matrix, core_version)
@@ -387,6 +423,7 @@ def _addon_sources(
     env: dict[str, str],
     core_version: str | None,
     deployed: dict | None,
+    include_withheld: bool = False,
 ) -> list[Source]:
     try:
         matrix = suite.load_matrix(repo_root)
@@ -401,7 +438,20 @@ def _addon_sources(
         manifest, error = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             raise CatalogError(f"{name}: {error}")
-        if manifest.get("exposes") is None:
+        if manifest.get("exposes") is None and not include_withheld:
+            continue
+        from . import provenance  # it imports the realm sync and the render path
+
+        found = provenance.verdict(str(name), addon_path, repo_root, config_dir, env)
+        if found.refused and not include_withheld:
+            # Before any check of its section: nothing it declares counts, and nothing it
+            # declares stops the render. The realm sync leaves it out as well.
+            logger.warning(
+                "%s: left out of the catalog: %s; see 'papaia-ctl doctor addon_files'",
+                name, found.reason,
+            )
+            continue
+        if manifest.get("exposes") is None and not found.refused:
             continue
         version = str(manifest.get("version") or entry.get("version") or "unversioned")
         bundle = common.parse_env_file(config_dir / "addons" / str(name) / ".env")
@@ -409,12 +459,14 @@ def _addon_sources(
             Source(
                 str(name),
                 version,
-                _trust(str(name), version, matrix, core_version),
+                _trust(str(name), version, matrix, core_version, found.proven),
                 RUNNING if entry.get("state") == RUNNING else STOPPED,
-                manifest["exposes"],
+                manifest.get("exposes") or [],
                 addon_path / "docker-compose.yml",
                 addon_host_env(manifest, env, bundle),
                 manifest.get("pki"),
+                found.reason if found.refused else "",
+                provenance.remedy(found) if found.refused else "",
             )
         )
     return sources
@@ -622,6 +674,89 @@ def _ui(item: dict, host_env: dict, where: str) -> dict:
     return result
 
 
+def _widget(widget: dict) -> dict:
+    """One widget as the catalog carries it: `input` and `refresh` filled with their defaults
+    and both languages of the title, so a reader needs no defaults of its own."""
+    result = {
+        "id": widget["id"],
+        "title": _text(widget["title"]),
+        "operation": widget["operation"],
+        "input": widget.get("input", {}),
+        "content_type": widget["content_type"],
+        "refresh": widget.get("refresh", WIDGET_REFRESH_SECONDS),
+        "visible_for_roles": list(widget["visible_for_roles"]),
+    }
+    if "link_target" in widget:
+        result["link_target"] = widget["link_target"]
+    return result
+
+
+def _offered(
+    declared: dict, index: int, faults: dict[tuple[int, int], str], provider: str
+) -> dict:
+    """`declared` with only the widgets a start page may offer; each one left out is named
+    in a warning. Without any widget left the entry carries no `widgets`."""
+    kept = []
+    for number, widget in enumerate(declared.get("widgets") or ()):
+        reason = faults.get((index, number))
+        if reason is None:
+            kept.append(widget)
+        else:
+            logger.warning("%s: widget left out of the catalog: %s", provider, reason)
+    rest = {key: value for key, value in declared.items() if key != "widgets"}
+    return {**rest, "widgets": kept} if kept else rest
+
+
+def _without_widgets(entries: dict[str, dict], readers: list[str]) -> None:
+    """Leave every widget out while one of `readers` (_old_readers) is installed: it would
+    refuse the whole catalog, not the widget."""
+    carrying = sorted(entry_id for entry_id, entry in entries.items() if "widgets" in entry)
+    if not readers or not carrying:
+        return
+    for entry_id in carrying:
+        del entries[entry_id]["widgets"]
+        entries[entry_id]["content_hash"] = content_hash(entries[entry_id])
+    logger.warning(
+        "widgets left out of the catalog (%s): %s refuses a catalog that carries them",
+        ", ".join(carrying),
+        ", ".join(readers),
+    )
+
+
+def _old_readers(
+    config_dir: Path, repo_root: Path, env: dict[str, str], deployed: dict | None
+) -> list[str]:
+    """The readers installed here that would refuse the whole catalog for a field of kit
+    0.4.0 (`widgets`, `data_class_declared`), as the warnings name them: the server of a
+    core profile that is on, and an active add-on."""
+    held = [
+        f"{NO_WIDGETS_PROFILES[profile]} (profile {profile})"
+        for profile in sorted(NO_WIDGETS_PROFILES.keys() & common.cluster_profiles(env))
+    ]
+    if deployed is None:
+        deployed = deployment.load(config_dir)
+    for addon in deployment.active_addons(deployed):
+        name = str(addon.get("name") or "")
+        if name not in OLD_READER_ADDONS:
+            continue
+        path = deployment.resolve_addon_path(addon, repo_root)
+        manifest, _ = deployment.load_addon_manifest(path)
+        version = str((manifest or {}).get("version") or addon.get("version") or "")
+        first = OLD_READER_ADDONS[name]
+        if first is None or not _at_least(version, first):
+            held.append(f"add-on {name} {version}".rstrip())
+    return held
+
+
+def _at_least(version: str, first: str) -> bool:
+    """False for a version that cannot be compared and for a pre-release: the fields
+    stay out when in doubt."""
+    try:
+        return semver.satisfies(version, f">={first}")
+    except ValueError:
+        return False
+
+
 def _entry(
     source: Source, index: int, declared: dict, services: dict, tls: dict | None = None
 ) -> dict:
@@ -651,6 +786,8 @@ def _entry(
             _ui(item, source.host_env, f"{where}/ui/{number}")
             for number, item in enumerate(declared["ui"])
         ]
+    if "widgets" in declared:
+        entry["widgets"] = [_widget(widget) for widget in declared["widgets"]]
     for key in ("downstream", "standard_operations"):
         if key in declared:
             entry[key] = declared[key]
@@ -812,16 +949,22 @@ def repository_sources(repo_root: Path) -> list[Source]:
 
 
 def installation_sources(
-    config_dir: Path, repo_root: Path, *, deployed: dict | None = None
+    config_dir: Path,
+    repo_root: Path,
+    *,
+    deployed: dict | None = None,
+    include_withheld: bool = False,
 ) -> list[Source]:
     """The `exposes:` sections of this installation: the active core profiles and the
-    installed add-ons, unchecked (callers run exposes.check). The data protection
-    package reads the same sections as the catalog."""
+    installed add-ons, unchecked (callers run exposes.check). A withheld add-on
+    (lib/provenance.py) is not among them. `include_withheld` adds it, marked and with trust
+    `addon`, for what has to know every add-on that may hold personal data: the requests of
+    persons and the data protection package."""
     env = common.parse_env_file(config_dir / ".env")
     core = compat.resolve_core_target(repo_root)
     version = core.platform_version or "unversioned"
     return _core_sources(repo_root, env, version) + _addon_sources(
-        config_dir, repo_root, env, core.platform_version, deployed
+        config_dir, repo_root, env, core.platform_version, deployed, include_withheld
     )
 
 
@@ -868,6 +1011,7 @@ def build(
             raise CatalogError(f"{source.provider}: {'; '.join(refused)}")
         services = _compose_services(source.compose, source.provider)
         tls = _tls_names(source) if module_tls_on else None
+        faults = exposes.widget_faults(source.section)
         for index, declared in enumerate(source.section):
             if declared["id"] in entries:
                 raise CatalogError(
@@ -880,7 +1024,8 @@ def build(
             if reason is not None:
                 logger.warning("%s: left out of the catalog: %s", source.provider, reason)
                 continue
-            entries[declared["id"]] = _entry(source, index, declared, services, tls)
+            offered = _offered(declared, index, faults, source.provider)
+            entries[declared["id"]] = _entry(source, index, offered, services, tls)
     for page in _core_pages(repo_root, env, core.platform_version or "unversioned"):
         if page["id"] in entries:
             raise CatalogError(
@@ -888,12 +1033,14 @@ def build(
                 f"and {page['provider']}"
             )
         entries[page["id"]] = page
+    old_readers = _old_readers(config_dir, repo_root, env, deployed)
+    _without_widgets(entries, old_readers)
     if deployed is None:
         # Only for the installation as saved: an add-on verb's check builds a registration
         # that is not saved yet, and the pairings follow the saved one.
         _apply_azp(config_dir, repo_root, entries)
     notices = [TEST_MODE_NOTICE] if hosted_model.enabled(env) else []
-    notices += _apply_ceilings(config_dir, entries)
+    notices += _apply_ceilings(config_dir, entries, old_readers)
 
     assert core.addon_api is not None  # skip_reason
     branding, _ = _branding(config_dir)
@@ -997,9 +1144,12 @@ def _apply_azp(config_dir: Path, repo_root: Path, entries: dict[str, dict]) -> N
         entry["content_hash"] = content_hash(entry)
 
 
-def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
+def _apply_ceilings(
+    config_dir: Path, entries: dict[str, dict], old_readers: list[str]
+) -> list[dict]:
     """Lower the classes of `entries` to the operator's confirmed ceilings (never raise
-    one) and return the notices of the entries lowered."""
+    one) and return the notices of the entries lowered. What is lowered also names the
+    declared class, unless one of `old_readers` would refuse the catalog for it."""
     from . import class_ceiling
 
     try:
@@ -1012,9 +1162,19 @@ def _apply_ceilings(config_dir: Path, entries: dict[str, dict]) -> list[dict]:
     except (CatalogError, OSError):
         self_approval = False  # an unreadable setting keeps the second person
     notices = []
-    for entry_id in class_ceiling.apply(entries, ceilings, self_approval=self_approval):
+    lowered = class_ceiling.apply(
+        entries, ceilings, self_approval=self_approval, mark=not old_readers
+    )
+    for entry_id in lowered:
         entries[entry_id]["content_hash"] = content_hash(entries[entry_id])
         notices.append(class_ceiling.notice(entry_id))
+    if lowered and old_readers:
+        logger.warning(
+            "data_class_declared left out of the catalog (%s): %s refuses a catalog "
+            "that carries it; the lowered class applies",
+            ", ".join(lowered),
+            ", ".join(old_readers),
+        )
     return notices
 
 
@@ -1113,6 +1273,22 @@ def _audit_log(config_dir: Path):
         return rs.AuditLog(rs.audit_path(config_dir), rs.new_correlation_id(), writer=WRITER)
     except (rs.RealmSyncError, OSError) as exc:
         raise CatalogError(f"the audit outbox cannot be written: {exc}") from None
+
+
+def write_platform_file(
+    config_dir: Path, name: str, data: bytes, action: str, operation: str
+) -> None:
+    """Write another file of `platform/` the way the catalog writes its own: atomically,
+    readable for the modules, with one audit row."""
+    path = platform_dir(config_dir) / name
+    with _audit_log(config_dir) as audit:
+        change = _change(name, action, operation)
+        try:
+            _write(path, data)
+        except OSError:
+            audit.write(change, "error", "io", host=True)
+            raise
+        audit.write(change, "allowed", host=True)
 
 
 def check(config_dir: Path, repo_root: Path, deployed: dict) -> None:
@@ -1302,6 +1478,20 @@ def _server(server: tuple[str, str]) -> str:
     return f"{provider}/{service}" if service else provider
 
 
+def _audit_test_grants(config_dir: Path, repo_root: Path, doc: dict) -> None:
+    """One audit row per render for what the catalog offers only because the root `.env`
+    lists the add-on as an unverified test add-on (lib/provenance.py)."""
+    from . import provenance  # it imports the realm sync and the render path
+
+    env = common.parse_env_file(config_dir / ".env")
+    listed = provenance.test_addons(env) & {e["provider"] for e in doc["services"]}
+    if listed:
+        found = provenance.installed(config_dir, repo_root, env)
+        provenance.audit_test_grants(
+            config_dir, sorted(n for n in listed if n in found and found[n].test)
+        )
+
+
 def render(config_dir: Path, repo_root: Path, now: datetime | None = None) -> bool:
     """Render `platform/services.json` (and an empty `groups.json` until `realm sync`
     writes the groups). Returns True when services.json was written. Raises
@@ -1347,6 +1537,8 @@ def render(config_dir: Path, repo_root: Path, now: datetime | None = None) -> bo
             ),
             lambda: _write(path, data),
         ))
+    if doc["services"]:
+        _audit_test_grants(config_dir, repo_root, doc)
     if not writes:
         return False
     with _audit_log(config_dir) as audit:

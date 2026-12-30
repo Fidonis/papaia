@@ -44,6 +44,15 @@ regexes = [
   '''TOKEN = "eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJ4In0\.c2lnbmF0dXJl"''',
 ]
 
+# The memory tests of the model gateway search a request for this token. Its parts are the
+# beginnings of a header and of a claim set, and its signature is the word signature.
+[[allowlists]]
+description = "fake token of the gateway's memory tests"
+condition = "AND"
+paths = ['''^tools/tests/test_model_gateway_memory\.py$''']
+regexTarget = "line"
+regexes = ['''TOKEN = "eyJhbGciOi\.eyJzdWIiOi\.c2lnbmF0dXJl"''']
+
 # The doctor's cookie test sends a cookie whose value is the base64 of the readable marker
 # "session-value-never-shown" and checks that no finding repeats it. It is not a credential.
 # Only this exact value, only in that test file.

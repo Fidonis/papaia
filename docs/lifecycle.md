@@ -409,6 +409,83 @@ The writer also accepts the core sources `core-chat` (`erase`, `erase_subject`) 
 of a person in chat and model gateway and the revocation of gateway keys write them.
 After a restored snapshot, papaia-replay deletes there again ([replay.md](replay.md)).
 
+`papaia-memory` writes and applies its own journal, `papaia-memory.jsonl`, like a module, and
+mounts that file alone (`overrides/docker-compose.memory-erasure-journal.override.yml`). It
+applies it at every start before it serves, whenever the file changed and after its database
+was away, so the start gate counts its entries in `epoch` and never waits for them
+([memory.md](memory.md#after-a-restore)).
+When its journal is gone although `epoch` counts entries, `render` stops with
+`journal_missing`: restore the file, or accept the loss as above (`--module=papaia-memory`,
+with `papaia-ctl stop --profiles=lifecycle,memory` first).
+
+A release before 1.16.0 knows neither this journal nor that of the workplace. When one of them
+has entries since restore point R0, `papaia-ctl rollback` to such a release brings R0 back and
+then ends with exit 3 and `erasure probe failed`; it names the journals before it asks for
+confirmation. How to go on:
+[Löschprobe nach einem Rückweg](de/wiederherstellung.md#rückweg-nach-einem-upgrade).
+
+### The journal of the workplace
+
+The workplace (profile `work`) keeps its own journal, `erasure-journal/papaia-work.jsonl`,
+written by `papaia-work-bff` like an add-on writes its own. It is kept when all of this holds:
+
+- the profiles `work` and `lifecycle` are on,
+- `PAPAIA_BACKUP_DIR` is set and the installation runs on one host,
+- the pinned papaia-work is 0.6.0 or newer.
+
+Otherwise an erasure or a deletion in the workplace is not applied again after a restore.
+With the profile `work` on, `doctor erasure_journal` warns then: from papaia-work 0.6.0 on it
+names which of the others is missing; about an older pinned version it warns only where the
+others hold. An erasure of a person run while no journal was kept is in none, also after the
+journal is switched on: after restoring a point from before that erasure, erase the person
+again.
+
+`render` then writes `overrides/core-erasure-journal.compose.yml`, which only a release with
+the journal loads. In it,
+`papaia-work-bff` runs as the account that owns the configuration directory (its image names
+another user), reads the installation key and sees its own journal file, nothing else of the
+backup target. At `/run/papaia-halt` it gets `state/signals/`, which holds only copies of the
+halt file and the write lock ([halt.md](halt.md#in-the-core)), in place of `state/`, also where
+the configuration directory belongs to root and the service runs as `0:0` without
+capabilities. Its TLS key and its audit key are handed to that account with it. Its own copy
+of the journal lives in the volume `work-erasure`, which no backup holds; the one-shot service
+`papaia-work-erasure-init` hands that volume to the account at each `start`.
+
+On Linux without root, `start` had the TLS and audit keys of `papaia-work-bff` handed to the
+user of its image before. The first `start` with the journal therefore holds the workplace
+until `sudo tools/papaia-ctl pki renew` handed them to the owner of the configuration
+directory; the rest of the core starts. After an upgrade that stopped there, go on with
+`papaia-ctl upgrade --resume`. Running `pki renew` before that upgrade does not help: the
+release in place still hands the keys to the user of the image. An `upgrade` started from
+papaia 1.16.0 or newer says so before it stops anything. Switching the profile `lifecycle` off
+later moves the keys back: `start` then asks for the same command before anything starts.
+
+`restore`, `rollback` and `recover-snapshot` leave `erasure-replay` and `post-restore` of
+`papaia-work` due, like those of an add-on: every restore that writes `work-pgdata`, whole or
+with `--only`, and `recover-snapshot` always. `start` stops the workplace, brings up its
+database alone, runs both commands and only then starts the workplace. The first `start` with
+the journal also marks them due when the journal at the target already has entries, for
+example after an older release ran in between. `restore` and `rollback` record the two steps
+before they write `work-pgdata`, so a run that is cut off leaves them due as well; where that
+cannot be recorded, the volume is not written. While `restore` or `recover-snapshot` take
+entries from the mirror into this journal, a running workplace is stopped for that time.
+
+While a step is due, or the journal cannot be used, `start` does not create
+`papaia-work-bff` and `work-web`, reports the workplace as not started and exits 3; the rest
+of the core starts. Causes: a replay that failed, a backup target that is not mounted, a
+journal file that is gone although `epoch` records entries (restore it from the mirror or
+the local copy, or record the loss with `papaia-ctl stop --profiles=lifecycle,work` and then
+`papaia-ctl erasure-journal accept-loss --module=papaia-work --confirm`), and a `lifecycle`
+profile switched off while a step is due. `person export` and `person erase` report the
+workplace as failed in that state.
+
+The core start gate counts the entries of this journal in `epoch` and never waits for them.
+After a returned VM or volume snapshot the workplace answers 503 while its database is behind
+the journal; `papaia-ctl recover-snapshot` applies it.
+
+A `rollback` to a release without this journal brings back what was deleted or erased there
+since the restore point; `rollback` says so before it asks for the confirmation.
+
 ## Core start gate
 
 A VM or volume snapshot rolls back the service's own volume (state, local copy of the
@@ -444,9 +521,30 @@ The change is kept as `startgate-rewind.pending` in the configuration directory 
 written, so a restore that stopped on the way is made up by the next `start`. With
 `--no-restart` a running service is left alone and the next `start` sets the state back;
 run `papaia-ctl stop` first, so that Keycloak reads the restored database. When the state
-cannot be written the service stays stopped and the edge closed. Not covered: a restore of a
-distributed installation, and an `--only` that replaces chat or gateway data without
-Keycloak's database; repeat the erasures since the restore point there.
+cannot be written the service stays stopped and the edge closed.
+
+In a distributed installation state and journal lie on the node of Keycloak; the controller
+reads and writes them through the verb `startgate-state` of the node shell and does the rest as
+on one host ([distributed](./distributed.md#backups)). Its restore points do not record what
+the journal held, so the time of the backup decides instead of a position: of `identity` every
+deleted account and removed group, and every entry since a day before the backup began, is
+applied again. The positions in the journals stay, so nothing of chat or gateway is replayed.
+
+**Chat or gateway data alone is not restored over an erasure.** The journals `core-chat` and
+`model-gateway` are applied again only together with Keycloak's database, whose accounts name
+the people in them. A restore that replaces the volume `librechat-mongodb` or
+`litellm-postgresql` without that database is therefore refused, before anything is touched,
+while the journal of the store records an erasure after the restore point. The request log
+of agentgateway (`agentgateway-postgresql`) names a person only by a pseudonym of the chat
+account id: it needs Keycloak's database and, while the profile `librechat` is on, the
+chat's (`librechat-mongodb`), or it is refused the same way (journal `model-gateway`). It is also refused
+when that journal cannot be read or, with the profile `lifecycle`, its folder at the backup
+target is missing. Add Keycloak's database to `--only`, or restore the whole point. When the
+database is selected but not written, the chat and gateway data are not written either.
+Without the profile `lifecycle` no journal is applied again: a selection with such a volume is
+then refused with the database as well, and a restore of a whole point goes through and warns.
+Revoked model keys do not count: every `start` deletes them again
+([model gateway](./model-gateway.md#revocation-and-the-erasure-journal)).
 
 **The hold after a restore.** When `papaia-ctl person verify-erasures` finds data of erased
 persons back after `restore`, `rollback` or `recover-snapshot`
@@ -520,10 +618,15 @@ clients (`flow-engine`, `assist-gate`) are removed, and `global_since` is set to
 papaia-replay deletes in chat and model gateway (`chat_sessions_reset`, `erase_subject`
 for entries of `core-chat` and `model-gateway`, `key_revoke`); every module whose seq is
 higher gets `POST /internal/lifecycle` `erasure-replay` (its answer must report the
-seq) and then `post-restore`. Each finished step is kept; a failure repeats only what is
-left. The generation rises to max(own, epoch) + 1; the own state is saved before
-`epoch`. Accounts disabled by the replay leave the lists of `doctor startgate` once the
-administration activates them.
+seq) and then `post-restore`. While a part of the core has failed, every comparison tries
+again. Entries of `identity` after the position in the gate's state are applied again each
+time: after a rolled-back snapshot all that were recorded since; after a distributed restore
+that position stays, so its entries are applied once. The logout of every account and the jobs
+repeat while a journal of the core is ahead of the gate's state. Once the core is done, only
+the modules that failed are repeated. The next comparison starts 60 s after the one before it
+ended. The generation rises to max(own, epoch) + 1; the own state is saved before `epoch`.
+Accounts disabled by the replay leave the lists of `doctor startgate` once the administration
+activates them.
 
 **After a restore into an empty volume** (`restore --restart-clean`, `rollback`, a lost host)
 the service has no state of its own, and the whole journal `identity` would be its backlog,
@@ -550,12 +653,13 @@ options `--replay-url`, `--modules-file` (`{"modules": {name: "https://host:port
 (`pki/core/papaia-lifecycle`, mounted read-only); papaia-replay is its own service on
 `papaia-replay-net`, which the two share alone ([replay.md](replay.md)). This version does
 not set `--modules-file`: a backlog in a module keeps that module's host closed until it
-is configured. The override does not open a failed replay: its backlog is still due, and
-the next comparison would replay it again.
+is configured. `startgate open --unverified` does not open a failed replay: its backlog is
+still due, and the next comparison would replay it again. For jobs that cannot run in this
+installation see [below](#jobs-that-cannot-run-in-this-installation).
 
 **Override.** `papaia-ctl startgate open --unverified --reason=TEXT --requested-by=SUB
 --confirmed-by=SUB` opens a gate held closed by `unverified` (an unreachable backup
-target) only; it is refused for every other state. Both accounts hold `papaia-admin`
+target) only; it is refused for every other state, and in a distributed installation. Both accounts hold `papaia-admin`
 and are enabled; the confirming one signed in within the last 300 s (a `LOGIN` user
 event, for example by signing in at the proxy admin host, see above). One person is enough only with the four-eyes rule off
 and never in the profile `kritis`. papaia-ctl writes `startgate.startgate_override`
@@ -568,8 +672,8 @@ audited as `lifecycle.startgate_override_revoked_actor` and mailed; `doctor star
 fails until an administrator acknowledges the review:
 `papaia-ctl startgate acknowledge --reason=TEXT --by=SUB`. `by` holds `papaia-admin`,
 is enabled, signed in within the last 300 s and is not one of the locked persons.
-papaia-ctl writes `startgate.startgate_override_acknowledged`, the service
-`lifecycle.startgate_override_acknowledged` with `{by, reason, actors}`. A new override
+papaia-ctl writes `startgate.startgate_override_acknowledged` (the object is the person),
+the service `lifecycle.startgate_override_acknowledged` with `{by, reason, actors}`. A new override
 watches its own two persons; an earlier alarm stays until it is acknowledged.
 `papaia-ctl` writes its requests into the gate state from another process; the service
 keeps them when it saves a state it loaded before a comparison.
@@ -579,21 +683,103 @@ relay (`--mail-relay`, `--alert-to`, `--alert-from`; today set with the federati
 otherwise they are `ALERT` lines in the service's log. `papaia-ctl doctor startgate`
 shows every state with its id (`CORE-STARTGATE-CHECK`, `-BEHIND`, `-UNVERIFIED`,
 `-REPLAY-FAILED`, `-OVERRIDE`, `-CREDENTIAL-REPLAY`, `-ROLE-REPLAY`,
-`-OVERRIDE-REVOKED-ACTOR`).
+`-OVERRIDE-REVOKED-ACTOR`, `-UNREPLAYED`, `-UNREPLAYED-UNREADABLE`). In a distributed
+installation where `papaia-lifecycle` runs on another node, `doctor` on the controller shows
+that node's result.
 
 **After the gate: `recover-snapshot`.** The gate replays the core's own journals; the
 add-ons' data and the realm-wide not-before are left to `papaia-ctl recover-snapshot`
 (README), which an operator runs after a returned VM or volume snapshot. It records the
 generation of `epoch` it found in `$PAPAIA_CONFIG_DIR/state/state-epoch.json`
-(`papaia.state-epoch-confirmed/1`); `restore` does the same. `doctor state_epoch` warns while
+(`papaia.state-epoch-confirmed/1`); `restore` does the same, and where it makes the gate
+replay (the state set back, or an empty volume) it records the generation that replay
+reaches. `doctor state_epoch` warns while
 the gate has raised the generation beyond that value, so a replay of the gate after a
 snapshot is visible until `recover-snapshot` ran. The command does not raise the
 generation itself: a raise would make the gate compare and replay again on its next start.
 
 **Deviations.** papaia.audit/1 1.4.0 has no events `startgate_override`,
-`startgate_override_revoked_actor` and `startgate_override_acknowledged`; they are
-written as event `operation` with those operations. The realm-wide not-before is not used: the logout per account and the
+`startgate_override_revoked_actor`, `startgate_override_acknowledged` and
+`startgate_override_settled`; they are written as event `operation` with those
+operations. The realm-wide not-before is not used: the logout per account and the
 consent removal reach the same sessions with the service's narrow permission.
+
+### Jobs that cannot run in this installation
+
+In a distributed installation `papaia-replay` may have no way to the chat database or the
+model gateway ([replay.md](replay.md#distributed-installations)). The jobs for them fail at
+every comparison, so the gate stays closed however often they are repeated. After checking
+by hand, two administrators can open it without these jobs. Nothing is deleted by that, and
+no login moves to another node. Where this applies, `restore` says so before its confirmation.
+
+```sh
+# on the controller: lists the open jobs, what to check and how, and a code; changes nothing
+papaia-ctl startgate open --unreplayed
+
+# opens the gate without exactly those jobs
+papaia-ctl startgate open --unreplayed --checked=CODE --reason=TEXT \
+  --requested-by=SUB --confirmed-by=SUB
+
+# records that the checks by hand were done
+papaia-ctl startgate acknowledge --unreplayed --reason=TEXT --by=SUB
+```
+
+The second command is refused:
+
+- where every backend is in reach, which is always so on one host;
+- while a comparison is running, while a job is open that can run in this installation, or
+  while the replay in Keycloak has failed: a failure that a repeat can solve is repeated;
+- when the open jobs are no longer those the code was made for, or `papaia-lifecycle` was
+  restarted since: the code holds for one start of the service, so a code from before a
+  restart, a restore or a rolled-back snapshot is not taken;
+- unless the two persons are different, both hold `papaia-admin`, are enabled and signed in
+  within the last 300 s. The four-eyes setting does not change that. The sign-in shows that
+  the account is in use at that moment; that the person agrees rests on the two working
+  together, as for `startgate open --unverified`.
+
+Which jobs cannot run is decided from the placement alone, never from a failure.
+`papaia-lifecycle` then repeats the comparison once. Listed jobs that still fail are recorded
+as not replayed, in `startgate-unreplayed.json` in its volume, and the gate opens; when all
+of them succeed, it opens and nothing is taken over. If anything else of the core fails, it
+stays closed and nothing is taken over. A module that fails keeps only its own address
+closed, as always, and the jobs are still taken over. The request is used up in either
+case; a restart drops it, and so does a service that could not take it up within
+300 s. A comparison that takes long is waited for, so that the audit trail says what became
+of the request. A later backlog closes the gate again and needs a new confirmation. The two
+persons are watched like those of an override (`CORE-STARTGATE-OVERRIDE-REVOKED-ACTOR`,
+`startgate acknowledge`).
+
+**Which administrators.** While the gate is `replay_failed`, a comparison can log every
+account out again (see above). After a rolled-back snapshot it also applies the journal
+`identity` since the snapshot again each time: an account that was deactivated, got a new
+credential or lost a role or group since then is changed again at every comparison, an
+administrator's account too. After a distributed restore these changes are applied once.
+Choose two administrators without such an entry. `doctor startgate` names the accounts
+deactivated for a changed credential or an unnamed role, not those deactivated by an
+`account_disable` entry and not those that lost a group. A sign-in at the proxy admin host
+still counts after the logout. After a rolled-back snapshot, enabling an account while the
+gate is closed does not last: enable the accounts once the gate is open. After a distributed
+restore an administrator can be enabled again before the gate is opened. Give new
+credentials where theirs were changed (German guide, commands:
+[Konten nach dem Rückweg freigeben](de/wiederherstellung.md#konten-nach-dem-rückweg-freigeben)).
+If no administrator is without such an entry, give `papaia-admin` to an account that has
+none, in Keycloak with the administrator of the realm `master`.
+
+`doctor startgate` warns (`CORE-STARTGATE-UNREPLAYED`) until `acknowledge --unreplayed`, by
+one person with `papaia-admin` signed in within the last 300 s. A record that cannot be read
+is reported as a failure, and nothing is taken over while it is like that.
+
+Audit: papaia-ctl writes `startgate.startgate_override` (with the number of jobs),
+`startgate.startgate_override_requested_by` and `…_confirmed_by` (the object is the person),
+`startgate.startgate_override_not_replayed` per job (`denied`, `not_replayed`) and
+`startgate.startgate_override_settled`. The service writes `lifecycle.startgate_override`
+with `{requested_by, confirmed_by, reason, single_person, not_replayed}`, one
+`lifecycle.startgate_replay` row per job (`denied`, `not_replayed`) and
+`lifecycle.startgate_override_settled`, and mails the operations address.
+
+The commands reach the node of `papaia-lifecycle` through its node shell, where the persons
+are checked. The image of `papaia-lifecycle` has to know the request: an older one refuses it
+and the gate stays closed.
 
 ## Name index and tombstones
 

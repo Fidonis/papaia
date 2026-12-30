@@ -58,6 +58,8 @@ next to it, even when it has an inline `:-` default.
 | `DOCKER_NETWORK` | Name of the shared bridge network |
 | `PAPAIA_PROJECT` | Mirrors `COMPOSE_PROJECT_NAME` under a key Compose does not special-case; scopes add-on Seam-1 networks per deployment (`${PAPAIA_PROJECT:-papaia}-<addon>-net`) |
 | `PAPAIA_CONFIG_DIR` | Absolute host path holding all generated state and operator-editable config |
+| `PAPAIA_GATEWAY_FORWARDS_REMOVED` | With an own reverse proxy (`external_proxy`) on agentgateway: `true` once the operator has confirmed that none of its forwards reaches the gateway inside the installation (`setup --gateway-forwards-removed`, or the answer yes of `upgrade`). Without it `setup` refuses the switch to agentgateway and `doctor` warns ([model gateway](./model-gateway.md#the-public-address)). Emptied on the way back to LiteLLM |
+| `PAPAIA_MODEL_GATEWAY_URL` | Where the services and add-ons send model calls. Commented out as shipped: `http://model-gateway:4000`; a node of a distributed installation gets `http://litellm:4000` in its bundle ([the name of the gateway](./model-gateway.md#the-name-of-the-gateway)) |
 | `PAPAIA_WORKSPACE_DIR` | Parent directory containing the papaia checkout and add-ons. Stamped by setup only when the checkout's directory is named `papaia` (papaia-manager imports `lib.*` from `${PAPAIA_WORKSPACE_DIR}/papaia/tools`); under another name the placeholder `/srv/papaia/workspace` stays, so set it by hand to a directory whose entry `papaia` is the checkout and pass `--backup-dir` (README, papaia-manager, "Host requirements") |
 | `PAPAIA_BACKUP_DIR` | Directory `papaia-ctl backup` writes to; derived by setup as `$PAPAIA_WORKSPACE_DIR/backup` unless `--backup-dir` was passed. A backup only runs once the directory was confirmed with `papaia-ctl backup target init`. It must exist before `start`: the audit store keeps its signed chain heads in `audit-heads/` there |
 | `PAPAIA_AUDIT_RETENTION_MONTHS` | Months the audit store keeps events, 6 to 36, default 12 ([audit.md](audit.md#retention)) |
@@ -67,6 +69,7 @@ next to it, even when it has an inline `:-` default.
 | `PAPAIA_BACKUP_RECIPIENTS` | Public age keys every backup archive is encrypted to (`NAME:age1...`, comma-separated); empty means `backup` refuses to run. Set with `papaia-ctl backup keys generate` or `backup recipients add` |
 | `PAPAIA_ERASURE_MIRROR_DIR` | Optional. Folder in a second place (a mounted share outside the house) that every backup copies the erasure journal to; `restore` and `recover-snapshot` read the union. An absolute path outside the backup target; empty: no mirror. Set with `papaia-ctl backup mirror --erasure-mirror=PATH\|none` ([wiederherstellung.md](de/wiederherstellung.md#kopien-außer-haus)) |
 | `PAPAIA_OFFSITE_RETENTION_DAYS` | The longest time a copy of the backup target is kept outside the house, 0 to 3650 days, default 90; the mirror keeps journal entries at least this long plus 30 days. Set with `papaia-ctl backup mirror --offsite-retention=DAYS` |
+| `PAPAIA_PROFESSIONAL_SECRECY` | `true`: the installation works under professional secrecy; the knowledge map then records no routing telemetry unless `KM_TELEMETRY_RETENTION_DAYS` is set. Default `false`. While the profile `knowledge-map` is on, a value other than `true`, `false` or empty stops the render ([knowledge map](knowledge-map.md#refinement-and-telemetry)) |
 | `UID` / `GID` | Host ownership for bind-mounted files (Linux only) |
 | `HOST_IP` | Bind address of the edge ports and, with direct port access, of the core ports — the network layer |
 | `INGRESS_HTTP_EXT_PORT` / `INGRESS_HTTPS_EXT_PORT` | Host ports of the edge proxy (`internal_nginx`), default 80/443; bound to `HOST_IP` |
@@ -91,6 +94,7 @@ next to it, even when it has an inline `:-` default.
 | `REVERSE_PROXY_PROVIDER` | `internal_nginx`, `external_proxy` or `no_proxy` |
 | `*_EXT_PORT` | Host ports of the core services with direct port access only (`no_proxy` or `--allow-direct-port-access`, written to the generated `overrides/docker-compose.direct-ports.override.yml`); behind the edge no core service publishes a port |
 | `LITELLM_PUBLIC_URL` | Browser-facing LiteLLM URL, derived by setup. The gateway receives it as `PROXY_BASE_URL` and builds the callback of its UI sign-in from it (`<URL>/sso/callback`, the same address as `GENERIC_REDIRECT_URI`) |
+| `AGENTGATEWAY_PUBLIC_URL` | Browser-facing URL of agentgateway's administration UI (profile `agentgateway`), derived by setup; empty, the UI is off ([model gateway](model-gateway.md#administration-ui)). While agentgateway serves, the public address of the models under `/v1` ([model gateway](model-gateway.md#the-public-address)) |
 | `LOCALAI_PUBLIC_URL` | Browser-facing LocalAI URL, derived by setup |
 | `LOCALAI_IMAGE_VARIANT` | LocalAI accelerator image chosen during setup (`cpu`, `nvidia-cuda-12`, `nvidia-cuda-13`, `intel`, `hipblas`, `vulkan`); drives the generated GPU override |
 | `PAPAIA_DEFAULT_MODEL` | Model the aliases `papaia-chat` and `papaia-structured` map onto (a `model_name` of LiteLLM's model list). `setup --local-ai` names the shipped default model when it is empty (`qwen2.5-7b-instruct-q4`, or `qwen2.5-7b-instruct-q8` with an accelerator variant), and the render adds its download to LocalAI's list; `--no-local-ai` drops a shipped default. See [model gateway](./model-gateway.md) |
@@ -150,7 +154,8 @@ must not be set in this file.
 | `QDRANT_MCP_OIDC_JWKS_CACHE_TTL`, `QDRANT_MCP_QDRANT_JWT_TTL`, `QDRANT_MCP_RBAC_ACL_CACHE_TTL`, `QDRANT_MCP_RBAC_SERVICE_TOKEN_TTL`, `QDRANT_MCP_LOG_LEVEL` | Optional tuning of `qdrant-mcp`, commented out with their defaults |
 | `EMBEDDING_META_COLLECTION`, `RBAC_ACL_COLLECTION` | Names of the metadata and the ACL collection, commented out with their defaults `_collection_meta` and `_rbac_acl`. One key each reaches both `qdrant-mcp` and `qdrant-ingest` (as `QI_EMBED_META_COLLECTION` and `QI_RBAC_ACL_COLLECTION`, which are set by the compose file and therefore not to be set here). Renaming on an installation with data moves nothing, see [`src/ai/README.md`](../src/ai/README.md#renaming-the-system-collections). |
 | `QI_OIDC_OPERATOR_ROLE` | Not configurable: fixed to `qdrant-ingest-operator` in the compose file, because the realm template, `keycloak_role_sync` and the `papaia-admin` composite name that role |
-| `QI_LOCAL_MOUNT`, `QI_TIKA_HEAP` | Document directory for local sources and the Tika heap, interpolated in the compose file |
+| `QI_LOCAL_MOUNT` | Document directory for local sources, interpolated in the compose file |
+| `QI_TIKA_HEAP`, `QI_TIKA_MEM_LIMIT` | Heap of each JVM of the Tika server (default `2g`; the server and its four parsers) and the memory limit of its container (default `6g`). The heaps together can exceed that limit, so a higher heap needs a higher limit. The server also reads files for the workplace, so both apply without the profile `rag` ([extraction](extraction.md)) |
 | `QI_*` | Every other ingester setting (scheduling, extraction, embedding batches, metrics) is read straight from this file; the list is in the `qdrant-ingest` repository's `docs/operations.md` |
 
 ## Voice variables
@@ -260,6 +265,20 @@ rows.
 The volume `prefs-pgdata` belongs to the module `me` in a backup
 (`papaia-ctl restore --only=module:me`).
 
+## Text extraction variables
+
+Root `.env` (profile `work`), read by `papaia-extract` ([extraction](extraction.md)). Empty
+values mean the default; a value out of range stops the start of the service.
+
+| Variable | Purpose |
+|---|---|
+| `EXTRACT_MAX_BYTES` | Largest file in bytes (default 20971520, at most 104857600) |
+| `EXTRACT_MAX_PAGES` | Most pages of a PDF (default 500, at most 1000) |
+| `EXTRACT_MAX_OCR_PAGES` | Most pages of a PDF that have to be read by OCR (scans), and most pages of a TIFF (default 50, at most 200) |
+
+The workplace receives the address as `WORK_EXTRACT_URL=http://papaia-extract:8000`, set in
+its compose file.
+
 ## Workplace variables
 
 `src/infra/work/.env` (profile `work`), the workplace papaia-work: a mandatory component like
@@ -269,23 +288,43 @@ database `work-pgdata` and the stored mail and tool credentials readable. The co
 reads every key through `${VAR}` interpolation (path 1). The browser address is
 `WORK_PUBLIC_URL` in the root `.env` (above).
 
+The presets the workplace offers are not set here: add-ons declare them, and the operator
+places one file per preset in `$PAPAIA_CONFIG_DIR/overlay/platform/presets/`. The compose
+file points the workplace at the rendered `platform/presets.json` (`WORK_PRESETS_FILE`), see
+[architecture, "Workplace presets"](./architecture.md#workplace-presets-platformpresetsjson).
+
 | Variable | Purpose |
 |---|---|
 | `WORK_SECRET_KEY` | Generated. Signing key of the session cookie |
 | `WORK_OIDC_CLIENT_SECRET` | Generated. Secret of the confidential client `papaia-work`, which signs the person in and exchanges the person's token per target |
 | `WORK_DB_PASSWORD` | Generated. Password of `work-db`; the database was created with it |
 | `WORK_MAIL_CREDENTIALS_KEY`, `WORK_MCP_CREDENTIALS_KEY` | Generated, each at least 32 characters. Encrypt the passwords and tokens of mail accounts, and the provider tokens, personal keys and client secrets of MCP servers. Comma-separated keys rotate: the first encrypts, all decrypt |
-| `WORK_LITELLM_API_KEY` | Written by `papaia-ctl model-keys sync` on every `start` — do not edit. The workplace's own key of the model gateway, limited to the aliases its declaration needs (`papaia-chat`, `papaia-structured`); never the master key ([model gateway](model-gateway.md)) |
+| `WORK_LITELLM_API_KEY` | Written by `papaia-ctl model-keys sync` on every `start` — do not edit. The workplace's own key of the model gateway, limited to the aliases its declaration needs (`papaia-chat`, and `papaia-embed` where the gateway has that route) and the models of `WORK_EXTRA_MODELS`; never the master key ([model gateway](model-gateway.md)) |
+| `WORK_VOICE_STT_MODEL`, `WORK_VOICE_TTS_MODEL` | Written by `papaia-ctl model-keys sync` — do not edit. The speech routes of the gateway the workplace's key holds while the profile `voice` is on (`voice-stt`, `voice-tts`); empty, the workplace shows no button to dictate or to read aloud ([model gateway](model-gateway.md)) |
+| `WORK_VOICE_TTS_VOICE_DE`, `WORK_VOICE_TTS_VOICE_EN` | The voice an answer is read in, by the language of the interface. Empty: `Karlsson.wav` and `Emily.wav` of the shipped speech engine. A speech route elsewhere takes the names of its provider |
 | `WORK_INSTALLATION_NAME` | Name of the installation without a platform catalog, also on the page after signing out; 1 to 60 visible characters. Empty: `papaia`, the name the image ships |
 | `WORK_TIME_ZONE` | Time zone the workplace shows dates in until a person picks one in Mein Bereich (default `Europe/Berlin`) |
-| `WORK_MODELS`, `WORK_DEFAULT_MODEL` | Models offered in the workplace (comma-separated aliases of the gateway) and the one a new conversation starts with. Empty: every model the key may use |
+| `WORK_EXTRA_MODELS` | Further models the workplace may use besides `papaia-chat` (comma-separated model names of the gateway, each starting with `papaia-`). `start` adds them to the workplace's key and refuses a name that is no chat model of the gateway ([further models](model-gateway.md#further-models-of-the-workplace)). Empty: `papaia-chat` only |
+| `WORK_MODELS`, `WORK_DEFAULT_MODEL` | Models offered in the workplace (comma-separated aliases of the gateway) and the one a new conversation starts with. Empty: every model the key may use, starting with `papaia-chat` while `WORK_EXTRA_MODELS` names models. A `WORK_MODELS` list must name those models too |
 | `WORK_PARTNER_NAME` | Name of the default conversation partner (default `papaia`) |
-| `WORK_INPUT_DATA_CLASS`, `WORK_MAIL_DATA_CLASS` | Data class of what people put in (messages, uploaded tables, personal notes) and of mail, sent with every model request in `x-papaia-data-class` (default `professional_secret`; see [the workplace in the model gateway](model-gateway.md)). A value off the scale stops the start of `papaia-work-bff` |
+| `WORK_TEXT_DATA_CLASS`, `WORK_FILE_DATA_CLASS` | Data class of what a person types (messages, personal notes) and of uploaded files and tables, sent with every model request in `x-papaia-data-class` (papaia-work 0.6.0 and later). Not set or empty: `internal` for text, `professional_secret` for files ([the workplace in the model gateway](model-gateway.md)). A value off the scale stops the start of `papaia-work-bff` |
+| `WORK_INPUT_DATA_CLASS` | The one setting for text and files of earlier releases: where set, it applies to each of the two that is not set itself. A papaia-work before 0.6.0 reads only it, a later one takes it for conversations that carry no class of their own (`professional_secret` while not set). A value off the scale stops the start of `papaia-work-bff` |
+| `WORK_MAIL_DATA_CLASS` | Data class of mail, sent the same way (default `professional_secret`) |
+| `WORK_RETENTION_DAYS` | Retention period of the workplace in days (default 0: none; papaia-work 0.6.0 and later). Conversations and analyses without activity for longer are deleted for good with their files and tool results, from a minute after the next start on also those that exist already; mail accounts, settings and connections stay. Opening or reading is no activity, and a person cannot exempt a conversation. The workplace states the period and marks what goes within a week |
+| `WORK_FILE_SEARCH` | Search in attached files, from papaia-work 0.6.0 on: `on` (default) starts new conversations with it, `off` offers it nowhere, a long file is cut and the key of the workplace holds no `papaia-embed` |
 | `WORK_ANALYSIS_MAX_BYTES`, `WORK_ANALYSIS_MAX_ROWS` | Largest upload of an analysis in bytes and most rows per file (defaults 10485760 and 20000; `work-web` takes at most 12 MB) |
+| `WORK_TOOL_CHOICE` | The automatic choice of tool servers for each question, one model request more each time: `on` (default) or `off`, for everybody. This and the five settings below are read from papaia-work 0.6.0 on |
+| `WORK_CALCULATION_TOOLS` | The calculation tools of the workplace: `on` (default) starts new conversations with them, `off` offers them nowhere |
+| `WORK_OWN_PRESETS` | Whether people may write presets of their own, visible to them only (default `true`). `false`: none can be created or used; the existing ones are kept and can be listed, deleted and exported |
+| `WORK_TURN_TOKEN_BUDGET` | Tokens (prompt and answer) all model calls of one answer may use before no further tool runs and the model writes its answer. `0` (default): no limit |
+| `WORK_FILE_MAX_BYTES` | Largest file of a conversation in bytes (default and highest value 20971520, 20 MiB; with more the workplace does not start). A lower `EXTRACT_MAX_BYTES` of the text extraction applies as well |
+| `WORK_FILES_PERSON_MAX_BYTES` | What the files of one person and their text may take in `work-db`, in bytes (default 209715200, 200 MiB). A lower value deletes nothing; it stops further uploads |
 | `WORK_MAIL_PORTS`, `WORK_MAIL_HOSTS` | Ports and, optionally, servers people may enter for a mail account (`.example.org` allows every host below it) |
 | `WORK_MAIL_ALLOW_PRIVATE_HOSTS`, `WORK_MAIL_ALLOW_PLAINTEXT` | `true` allows a mail server in a private network, and plain connections without TLS (for internal relays only); both `false` by default |
 | `WORK_MAIL_MICROSOFT_CLIENT_ID`, `WORK_MAIL_MICROSOFT_CLIENT_SECRET`, `WORK_MAIL_MICROSOFT_TENANT` | outlook.com accounts: the app registration at Microsoft with the redirect URI `<WORK_PUBLIC_URL>/api/v1/mail/oauth/microsoft/callback`. Empty: outlook.com is not offered |
 | `WORK_MCP_INTERNAL_HOSTS` | Hosts besides container names without a dot where a person's papaia token may go (comma-separated; `.example.org` allows every host below it) |
+| `WORK_KNOWLEDGE_MAP_BINDING`, `WORK_KNOWLEDGE_MAP_URL` | **Experimental**, papaia-work 0.6.0 and later (an earlier workplace ignores them). `true` binds the workplace's tool servers to the [knowledge map](knowledge-map.md): the workplace asks the map (`POST <URL>/api/v1/candidates`, the person's token exchanged for `mcp-knowledge-map`) which servers may be offered for the person and the class of the conversation, and offers nothing else from outside. Default `false`: the map is never called. The URL defaults to `http://knowledge-map-mcp:8200` (an internal service, without `/mcp`) and is required with `true`. Needs the profile `knowledge-map`, papaia-knowledge-map 0.4.0 and the confirmed pairing `papaia-work` -> `mcp-knowledge-map`; costs of switching it on (the class check, servers added by hand, the map's own tools not offered) are in the workplace's documentation, section "Bound to the knowledge map" |
+| `WORK_KNOWLEDGE_MAP_AUDIENCE`, `WORK_KNOWLEDGE_MAP_TIMEOUT`, `WORK_KNOWLEDGE_MAP_CACHE_SECONDS`, `WORK_KNOWLEDGE_MAP_FAILURE_SECONDS`, `WORK_KNOWLEDGE_MAP_ALLOW_UNVERIFIED`, `WORK_KNOWLEDGE_MAP_REQUIRE_CLASS_CHECK`, `WORK_KNOWLEDGE_MAP_TEXT_CHARS` | Experimental, with the binding: the map's audience (`mcp-knowledge-map`), seconds a request may take (2), seconds an answer is reused (60), seconds a failure is remembered (10), whether servers the map marks `unverified` and servers added by hand are offered (`false`), whether servers whose class limits the map does not know are left out (`true`) and characters of the map's text per server that go to the model (1600) |
 | `WORK_MCP_ALLOW_EXTERNAL` | `true` allows MCP servers outside the installation; they need outgoing internet through the egress (default `false`) |
 
 Set in the compose file, not in `.env`:
@@ -409,7 +448,9 @@ Root `.env`, read by `papaia-ctl` when it renders LiteLLM's configuration
 
 | Variable | Purpose |
 |---|---|
-| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. Single-host installations only |
+| `PAPAIA_MODEL_DATABASE_ROUTES` | Data classes of models registered in LiteLLM's admin interface, comma-separated `<model name>=<class>`, at most `internal`. Without an entry the gateway refuses the requests of virtual keys to such a model. Empty (default): none. Any other value stops the render ([data class of a route](./model-gateway.md#data-class-of-a-route)) |
+| `PAPAIA_MODEL_TRUSTED_ENDPOINTS` | Inference hosts of your own outside the stack, comma-separated `https://host[:port]`, or `http://address[:port]` for a private IP address of the LAN (RFC 1918, `fc00::/7`; such a route receives at most `internal`), at most eight. An entry of the LiteLLM overlay may route to them; their keys are `INFERENCE_HOST_<NAME>` in `$PAPAIA_CONFIG_DIR/ai/litellm/.env`. In a distributed installation only while LiteLLM runs on the controller node |
+| `PAPAIA_MODEL_USAGE_RETENTION_DAYS` | Profile `agentgateway`: days its request log is kept, 1 to 3650. Empty (default): 90. Any other value stops the render ([usage and personal data](./model-gateway.md#usage-and-personal-data)) |
 
 ## Hosted test model variable
 
@@ -435,6 +476,7 @@ is no variable but a setting, see [Delegation lifetime](#delegation-lifetime).
 | Variable | Purpose |
 |---|---|
 | `PAPAIA_SECURITY_PROFILE` | `standard` (default) or `kritis`. Any other value stops the render and the realm sync |
+| `PAPAIA_UNVERIFIED_SUITE_ADDONS` | Root `.env`, test installations only. Add-ons with a name of the suite (comma separated) that run from other files than those of a release, such as a development checkout. Empty by default; under `kritis` the add-ons it names are withheld ([architecture](architecture.md), "Names of the suite") |
 | `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` | Root `.env`. The longest window in which the bundled proxy serves Keycloak's admin console under `/admin` (`papaia-ctl keycloak-console open`, papaia-manager's *Users* page; [README](../README.md#keycloak-admin-console-window)): 1 to 120 minutes. `0` (the default) refuses every window and ends a running one at the next `start`; refused under `kritis` whatever the value |
 | `KC_REALM_ADMIN_PASSWORD` | Password of the realm account `admin` (role `papaia-admin`), generated by setup. The rendered realm gives it to `admin` as a temporary password, to be changed at the first sign-in; unset, `admin` gets no password. A value shorter than 16 characters or a template password stops the render and the realm sync |
 
@@ -456,6 +498,7 @@ switch of their own. The table is the same as in that module (a test compares th
 | Admin console window at the edge (`papaia-ctl keycloak-console`) | up to `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` (default 0: off) | refused |
 | A key of the overlay or override files conflicts with the standard or names what the standard lost (`papaia-ctl doctor overlay_drift`) | warns | fails |
 | Web search preselected in a new chat (model specs, `chat.default_tools`) | by default, while its profile is on | only if the operator sets it |
+| Web search on in a new conversation of the workplace (`work.web_search_default`) | by default | only if the operator sets it |
 
 The table says what the core enforces today. Under `kritis` an add-on cannot run without
 certificates of the platform PKI ([pki.md](pki.md)). The proxy forwards to the interfaces
@@ -538,6 +581,11 @@ installation, the same for both holders because Keycloak keeps it per realm:
 |---|---|---|---|
 | `delegations.idle_days` | days without use after which a delegation ends (Offline Session Idle) | default 90, 1 to 365 | default 7, at most 7 |
 | `delegations.max_days` | days after the grant after which a delegation ends, however often it is used (Offline Session Max, always on) | default 180, 1 to 365 | default 30, at most 30 |
+
+Only an account with the realm role `offline_access` can grant one. Every account has it
+through `default-roles-papaia`, except the `admin` of a realm imported before 1.16.0
+([Keycloak README](../src/infra/keycloak/README.md#default-mode--internal-keycloak), "Realm
+account", has the step that adds it).
 
 `idle_days` is never greater than `max_days`. With an external identity provider
 (federation) 7 / 30 days are recommended in profile `standard` as well.

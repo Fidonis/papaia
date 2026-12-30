@@ -1,9 +1,177 @@
 # Model gateway
 
-Modules reach language models through LiteLLM (profile `litellm`) and nothing else. They
-name a **model name of the gateway** (a shipped alias or a name the operator gives a model),
-never a provider, and each module calls with a **key of its own**. The gateway keeps usage counts per key and **stores no request or response
-contents**.
+Modules reach language models through the model gateway and nothing else:
+[agentgateway](#agentgateway) on a new installation, LiteLLM (profile `litellm`) on one that
+has not switched ([which gateway serves](#which-gateway-serves-the-consumers)). They name a
+**model name of the gateway** (a shipped alias or a name the operator gives a model), never a
+provider, and each module calls with a **key of its own**. The gateway keeps usage counts and
+**stores no request or response contents**.
+
+## Which gateway serves the consumers
+
+`PAPAIA_MODEL_GATEWAY` in `$PAPAIA_CONFIG_DIR/.env` is `agentgateway` or `litellm`; empty
+means `litellm`. A first `setup` chooses `agentgateway` and leaves LiteLLM off. An
+installation from before keeps LiteLLM: `upgrade` offers the switch and keeps it off without
+a yes, and a repeated `setup` changes nothing on its own.
+
+| Command | Effect |
+|---|---|
+| `papaia-ctl setup --model-gateway=agentgateway` | agentgateway serves; LiteLLM keeps running beside it |
+| `papaia-ctl setup --enable-litellm=false` | switches LiteLLM off; refused while it serves |
+| `papaia-ctl setup --model-gateway=litellm` | switches back; LiteLLM is switched on again |
+
+Each takes effect with `papaia-ctl start`. A first setup takes the same flags
+(`--model-gateway=litellm` for an installation on LiteLLM). LiteLLM that is switched off
+keeps its database. A
+[distributed installation](distributed.md#the-model-gateway) runs one gateway at a time; a
+first `setup` of one chooses agentgateway too.
+
+**Deleting LiteLLM's database** removes the models, keys and usage history made there.
+
+- With the manager, on one host: **Settings > Modules**, switch LiteLLM off and choose to
+  delete its data. The choice is part of switching it off, which needs agentgateway to be the
+  active gateway; for a LiteLLM that is off already, switch it on and off again.
+- Without the manager, on one host, with LiteLLM switched off:
+  `tools/papaia-ctl stop --clean-up --profiles=litellm --volumes`.
+- On a distributed installation neither deletes: the manager keeps the data there and
+  `stop --volumes` is refused. After a `start` of the whole installation has removed
+  LiteLLM's containers, run
+  `docker volume rm <project>_litellm-postgresql <project>_litellm-prometheus` on the node
+  LiteLLM ran on (`<project>` is `COMPOSE_PROJECT_NAME`, `papaia` unless it is set).
+
+After the second or third way, once `docker volume ls` no longer lists the database, delete
+`$PAPAIA_CONFIG_DIR/ai/litellm/database-written` (on a distributed installation on the
+controller): [person requests](person-requests.md) name the database for as long as that file
+is there. The manager removes it itself.
+
+**What agentgateway does not have.** It reads nothing from LiteLLM's database: models added
+in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usage history.
+It has no budgets and no interface that changes a model; models come from files. It serves
+chat, embeddings, reranking and the speech routes only, so no image generation. Run
+`papaia-ctl model-gateway migrate-report` ([below](#without-litellm)) before the switch.
+
+**Ollama.** agentgateway serves no route whose provider is `ollama` or `ollama_chat`: that
+is Ollama's own API. An upgrade keeps LiteLLM where a model the core uses has such a route.
+Ollama also answers the common chat completions API under `/v1`, so switch afterwards:
+
+1. Declare that address in [`models.yaml`](#models-and-keys-of-your-own), for example for
+   the default model:
+
+   ```yaml
+   # $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml
+   models:
+     - name: team-llama
+       url: http://ollama.example.internal:11434/v1
+       model: llama3.1
+   ```
+
+2. Take the entry of the same name out of `overlay/ai/litellm/config.yaml`. A name is
+   defined once, and `models.yaml` gives the model to LiteLLM as well.
+3. Run `papaia-ctl start`.
+4. Run `papaia-ctl setup --model-gateway=agentgateway`, with a reverse proxy of your own
+   also with `--gateway-forwards-removed` ([below](#the-public-address)), then
+   `papaia-ctl start`.
+
+**When a switch cannot be made**: a model an active core module uses would not be served any
+more, or `PAPAIA_SUBNET_POOL` lacks the further blocks agentgateway takes
+([network](network.md#address-range-of-the-networks)).
+
+- `setup --model-gateway=agentgateway` says why and changes nothing. If rendering fails for
+  another reason, the installation stays on LiteLLM and the command fails.
+- `upgrade` has stopped the stack before the new release can check, so it does not fail:
+  it keeps LiteLLM, says why and how to switch later, and completes. The answer yes stays
+  recorded; switch with `setup --model-gateway=agentgateway` once the reason is settled
+  (with a reverse proxy of your own also `--gateway-forwards-removed`).
+
+`papaia-ctl doctor` names a model that agentgateway does not serve later on.
+
+### The public address
+
+While agentgateway serves, the address of its [administration UI](#administration-ui) takes
+model calls too, under `/v1`:
+
+| Installation | Base address |
+|---|---|
+| behind the edge or an external proxy | `https://agentgateway.<domain>/v1` (`AGENTGATEWAY_PUBLIC_URL` + `/v1`) |
+| direct port access | `PAPAIA_HOST` with `AGENTGATEWAY_EXT_PORT` (8201), then `/v1` |
+
+Every call needs a key: one of [`keys.yaml`](#models-and-keys-of-your-own) for a tool of your
+own, or the key of a module. The keys of the core's own consumers and LiteLLM's master key
+are for callers inside the installation and are refused there (403 `route_refused`). `/`,
+`/ui` and `/api` stay the UI behind its sign-in; a call of any other path is a model call and
+answers only the routes of a module key. The address takes model calls also while the UI is
+off, as with an external identity provider. On LiteLLM the address of agentgateway takes
+no model call.
+
+**Before LiteLLM is switched off.** A tool that calls `https://litellm.<domain>/v1` moves to
+this address, with a key of its own. The bundled proxy then drops its `litellm` host at the
+next `start`.
+
+**With a reverse proxy of your own** (`external_proxy`): remove every forward to port 4000 of
+`litellm`, `model-gateway` or `agentgateway` before the switch. Those names reach the listener
+of agentgateway for callers inside the installation. It recognises a call from outside there
+only in part, by headers a proxy usually adds (`X-Forwarded-For`, `X-Forwarded-Host`,
+`X-Forwarded-Proto`, `X-Real-IP`, `Forwarded`) and by a host name other than these three.
+Calls through the following forwards, for example, can count as calls from inside, where
+LiteLLM's master key opens embeddings and reranking:
+
+- a plain `proxy_pass http://litellm:4000;` (or to `model-gateway:4000`, `agentgateway:4000`);
+- an `upstream litellm { ... }` block, or one named after the other two;
+- a proxy that adds only `Via`, `X-Forwarded-Port`, `X-Forwarded-Scheme` or
+  `X-Forwarded-Server`;
+- a proxy that only sets `proxy_set_header Host $host;`, when the client sends one of the
+  three names as the host;
+- a proxy that passes the client's `Connection` header on and sends one of the three host
+  names.
+
+The forward for the public address `agentgateway.<domain>` (port 15002) stays.
+
+`setup --model-gateway=agentgateway` asks for the confirmation that none is left
+(`--gateway-forwards-removed`), `upgrade` offers the switch as a yes that says the same, and
+`papaia-ctl doctor` warns until it is given. The confirmation is dropped when the
+installation goes back to LiteLLM or leaves `external_proxy`.
+
+### A provider outside the installation
+
+agentgateway takes a provider that offers the common chat-completions API
+(`/v1/chat/completions`, `/v1/embeddings`), also where that is a compatible endpoint beside
+the provider's own; a provider's native API is not translated. It goes into files, in four steps:
+
+1. Declare the host in the root `.env`:
+   `PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://api.mistral.ai`
+   ([an inference host](#an-inference-host-of-your-own); comma-separated for several).
+2. Put the provider's key into `$PAPAIA_CONFIG_DIR/ai/litellm/.env` as
+   `INFERENCE_HOST_<NAME>=...` (here `INFERENCE_HOST_TEAM`).
+3. Name the model in
+   [`overlay/ai/model-gateway/models.yaml`](#models-and-keys-of-your-own), with the data class
+   it may receive:
+
+   ```yaml
+   models:
+     - name: team-chat
+       url: https://api.mistral.ai/v1
+       model: <the provider's model name>
+       key: INFERENCE_HOST_TEAM
+       class: internal
+   ```
+
+4. Run `papaia-ctl start`. To make it the default model, set `PAPAIA_DEFAULT_MODEL=team-chat`.
+
+### Add-ons and the move
+
+The consumers of the core get keys of their own on agentgateway. Add-ons keep working:
+
+- The name `litellm` keeps resolving where the name of the gateway does, while LiteLLM is
+  off. While LiteLLM runs beside agentgateway, `litellm` is LiteLLM itself: an add-on that
+  writes that address into its settings keeps using it until the add-on is updated.
+- An add-on of the current releases still holds LiteLLM's **master key** in its settings.
+  agentgateway accepts that value for **embeddings and reranking only**, only from inside
+  the installation (never on [the public address](#the-public-address)), and only while an active add-on's
+  `$PAPAIA_CONFIG_DIR/addons/<name>/.env` holds it. This is a transition until add-ons have
+  keys of their own; `papaia-ctl doctor` names the add-ons concerned.
+- A tool or workflow that calls a model with the master key for anything else, such as a
+  chat completion, is refused: give it a key of
+  [`keys.yaml`](#models-and-keys-of-your-own).
 
 ## Aliases
 
@@ -37,7 +205,62 @@ rendered configuration is a model name a module may need, also one the operator 
 overlay under a name of its own: a letter or digit, then letters, digits, `.`, `_`, `:`,
 `/` and `-`, at most 128 characters. A name outside this pattern, such as a wildcard route
 with `*`, gets a data class but no route, so the class guard refuses every module call to
-it (`route_class_unknown`).
+it (`route_class_unknown`). LiteLLM reserves `all-proxy-models`, `all-team-models` and
+`no-default-models`; none of them is a model name: a need that names one is refused, and a
+model of the list under such a name goes on no module key.
+
+### Names persons read
+
+An alias keeps modules independent of the model an installation runs; a person should read
+which model answers. The render writes the models behind the names that start with `papaia-`
+to `$PAPAIA_CONFIG_DIR/platform/model-names.json`:
+
+```json
+{"format": "papaia.model-names/1",
+ "models": {"papaia-chat": {"models": ["qwen2.5-7b-instruct-q4"], "vision": false,
+                            "target": "<64 hex digits>"}}}
+```
+
+`models` is what the deployments of the alias call, and those of the models its requests can
+fall back to (`fallbacks`, `model_group_alias`), without LiteLLM's provider prefix. With
+several names, which model answers is not known in advance, and persons read the alias. Where
+one of these deployments calls a URL or an ARN, `models` is empty and persons read the alias.
+`vision` is true when every one of these deployments declares
+`model_info.supports_vision: true`. The file holds no address and no key. A module key cannot
+ask the gateway for this (its information routes also return the addresses of the model
+servers), and a field in the platform catalog would make readers of an older kit refuse it.
+
+An alias is missing from the file, and persons read the alias, where the configuration does
+not say what answers: its requests can reach a model that `model_list` does not hold (one of
+LiteLLM's database, or one a wildcard entry serves), or a deployment without a model, with
+a wildcard as its model, or with a model or address taken from the environment
+(`os.environ/`).
+
+`target` is a digest of what answers behind the alias, for a module that has to notice
+another model or endpoint, for example to repeat a test it passed against a model. Compare it
+for equality only. It is made of `custom_llm_provider`, `model`, `api_base` and `order` of the
+deployments above, those of the alias itself told apart from the ones it falls back to. Keys,
+all further parameters, and the user info, query and fragment of a URL stay out. It changes
+when one of these values changes, and stays through restarts, renders and a reordered model
+list. It is an HMAC-SHA256 under a key of the installation
+(`$PAPAIA_CONFIG_DIR/security/model-names-hmac.key`, mode 0600), because the address of a
+model server is easy to guess and a plain hash would confirm a guess. The key belongs to the
+configuration directory and so to its backup. With a new key every digest changes, and the
+digests of two installations cannot be compared.
+
+A key file that cannot be used (damaged, unreadable) stops neither a render nor a start: the
+names are written without `target`, so that what answers is not known to a module, and the
+render warns with the path. The file is not replaced. Restore it from the backup, which
+brings the former digests back, or delete it for a new key.
+
+From papaia-work 0.6.0 on the workplace shows these names (`WORK_MODEL_NAMES_FILE`), notices
+that another embedding model stands behind `papaia-embed`, and knows which models see
+pictures. It compares the names and not `target`: a change between two models the file leaves
+out, or lists with an empty `models`, it does not notice. The file follows the rendered
+configuration. What the Admin UI or a running gateway changes is not in it, and neither is a
+model server that answers with another model under the same name, such as a LocalAI model
+whose description points to other weights. Requests, settings and the audit go on naming the
+alias. Every change of the file is one `catalog.model_names_write` row of the audit.
 
 ## Default model
 
@@ -73,22 +296,43 @@ its name, and so is the add-on's start.
 
 - key alias `module-<name>`, budget tag `metadata.tags: [module:<name>]`;
 - models: exactly the aliases the module declares, so it can reach no model by name and
-  no alias it did not declare (`403`);
-- routes (`allowed_routes`): `/v1/chat/completions`, `/v1/embeddings`, their unversioned
-  twins and the listing `/v1/models` (`/models`), the routes the class guard judges (see
-  below); every other route of the gateway (text completion, responses, files, batches,
-  assistants, audio, images, rerank, pass-through, key and model management) answers
-  `403` to a module key before any handler runs;
+  no alias it did not declare (`403`); the workplace also gets the models the operator names
+  for it ([further models](#further-models-of-the-workplace));
+- routes (`allowed_routes`): `/v1/chat/completions`, `/v1/embeddings`, `/v1/rerank`, their
+  unversioned twins and the listing `/v1/models` (`/models`), the routes the class guard judges
+  (see below), and on the key of the workplace with a speech route also the two audio routes
+  (below); every other route of the gateway (text completion, responses, files, batches,
+  assistants, audio, images, pass-through, key and model management) answers `403` to a
+  module key before any handler runs;
 - stored in `$PAPAIA_CONFIG_DIR/addons/<name>/.env` (mode `0600`) as `PAPAIA_MODEL_KEY`,
   which the add-on's containers receive with its `.env`.
 
 The workplace (core profile `work`, module `papaia-work`) gets its key the same way, from the
-needs in `src/infra/work/exposes.yaml`: alias `module-papaia-work`, stored in
+needs in `src/infra/work/exposes.yaml` (`papaia-embed` only where the gateway has that
+embedding route): alias `module-papaia-work`, stored in
 `$PAPAIA_CONFIG_DIR/infra/work/.env` as `WORK_LITELLM_API_KEY`. `start` makes or checks it
 with the add-ons' keys and recreates `papaia-work-bff` when it changed. `work-web` is restarted
 with it (`depends_on.restart` in its Compose file): nginx resolves the backend once, when it
 starts, and would answer 502 on the address of the old container. With the profile off,
 the key is revoked.
+
+**Speech.** While the profile `voice` is on, the key of the workplace also holds `voice-stt`
+and `voice-tts`, both declared `professional_secret`, and the routes
+`/v1/audio/transcriptions` and `/v1/audio/speech` (with their unversioned twins); no other
+module key gets them. The same step writes the two names into `infra/work/.env`
+(`WORK_VOICE_STT_MODEL`, `WORK_VOICE_TTS_MODEL`): the gateway hides these routes from every
+model listing, so this is how the workplace knows they are there. With the profile off, the
+next `start` replaces the key and empties both settings, and the workplace offers neither
+dictation nor reading aloud; `doctor` reports no missing route. LibreChat is not needed. The
+class guard judges both routes like a chat request, by the header `x-papaia-data-class`:
+dictated text takes the class of typed text, an answer read aloud the class of its
+conversation. A request that is answered leaves no audio and no text in the gateway's database
+or log (spend logs count requests per key), and the shipped engines log neither at their
+default log level. A request that fails can: the error body an engine or a provider returns is
+written to the gateway's log and into the spend-log row of that request, where only values
+under the names `input`, `messages` and `prompt` are removed. The shipped engines answer with
+fixed texts, except that the speech engine passes on the message of an unexpected internal
+error. A provider of your own relays what it answers.
 
 The search server and the ingester of the profile `rag` (modules `papaia-rag-search` and
 `papaia-rag-ingest`) get their keys the same way, stored in `$PAPAIA_CONFIG_DIR/ai/rag/.env`
@@ -124,7 +368,9 @@ and the next `start` makes the new one. A key is kept while LiteLLM knows it and
 declared classes and route list match the declaration; otherwise the old key is revoked
 and a new one made (so the first start after an update replaces every key made without the
 route list). When a module
-no longer declares needs, its key is revoked.
+no longer declares needs, its key is revoked. An add-on whose need names a reserved name
+(*Aliases*, above) gets no key, and a key it holds is revoked; `addon start` refuses it,
+and `start` lists it with the add-ons that did not start.
 
 The calls run inside the LiteLLM container (`docker exec`) with the master key of that
 container's own environment: the master key does not travel over the network, and no
@@ -144,6 +390,69 @@ map, the probe of `doctor`, `papaia-replay` and the gateway's metrics.
 [ADR 0031](adr/0031-give-every-model-route-a-data-class-and-refuse-above-it-at-the-gateway.md),
 amendments 1 and 2, give each with its reason, and a test fails on a new one. papaia-work
 and the two servers of `rag` call with module keys of their own.
+
+## Further models of the workplace
+
+The workplace offers the models its key may use; its declaration names `papaia-chat` alone. To
+offer persons a further model, define it in the overlay under a name that starts with
+`papaia-`
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
+model_list:
+  - model_name: papaia-large
+    litellm_params:
+      model: hosted_vllm/my-large-model
+      api_base: http://localai:8080/v1
+      api_key: os.environ/LOCALAI_API_KEY
+    model_info:
+      papaia_max_class: confidential
+```
+
+name it in `WORK_EXTRA_MODELS` (comma-separated) and run `papaia-ctl start`:
+
+```
+# $PAPAIA_CONFIG_DIR/infra/work/.env
+WORK_EXTRA_MODELS=papaia-large
+```
+
+`start` adds the named models to the key of the workplace and recreates its backend. A
+model that is not named is not on the key: the workplace does not list it and the gateway
+refuses it (`403`). The setting is part of the configuration directory and stays through an
+upgrade. Without it the workplace has `papaia-chat` only.
+
+`papaia-structured` can be named here as well, for an operator who wants persons to choose it
+beside `papaia-chat`. Installations before release 1.16.0 had it on the key, and persons may
+have chosen it: from papaia-work 0.6.0 on such a choice counts as none, and the conversation
+goes on with the default model. An older papaia-work refuses it: a conversation held with it
+takes no further message, and a person whose default model it was cannot start a conversation
+from the start page.
+
+- **Names.** `papaia-` followed by 1 to 40 lowercase letters, digits or hyphens: the
+  platform catalog lists these names only, and the workplace reads the class of a model
+  there. The name must be a chat model of the rendered configuration (the overlay, a model
+  LocalAI serves): every deployment of it in a chat mode, none with
+  `discoverable: false`. A model added in LiteLLM's Admin UI does not count. Any other name
+  stops `start` before anything is rendered or started.
+- **Class.** The route of the model decides, as for every name
+  ([data class of a route](#data-class-of-a-route)). The key declares no class for a
+  further model, so a request that names none counts as `professional_secret`. The
+  workplace names the class of each conversation: a route below it answers
+  `403 class_exceeded`, and the workplace does not offer that model for the conversation.
+  A model whose route is below the class of what a person types cannot be chosen at all:
+  that class is `WORK_TEXT_DATA_CLASS`, and with a papaia-work before 0.6.0
+  `WORK_INPUT_DATA_CLASS`, which is `professional_secret` while not set.
+- **Features.** The workplace does not learn from the gateway which features a further
+  model has and sends it the same tools as `papaia-chat`. Name models that support tool
+  calls.
+- **Default.** A new conversation still starts on `papaia-chat`; `WORK_DEFAULT_MODEL` may
+  name a further model instead. Where `WORK_MODELS` is set, it must name the further models
+  too, or the workplace does not offer them (`start` and `doctor` warn).
+- **A model that disappears** (taken out of the overlay, or gone with the add-on or the
+  download that brought it): `papaia-ctl doctor model_gateway_classes` warns, and the next
+  `start` stops until the name is out of `WORK_EXTRA_MODELS`. `upgrade` judges the names
+  against the gateway configuration of the target release and stops before anything is
+  backed up or stopped; while migrations are due it only warns.
 
 ## An inference host of your own
 
@@ -271,8 +580,8 @@ at most `internal`: the render lowers a higher class of the overlay or of
 `PAPAIA_MODEL_MAX_CLASS` to `internal` and says so, and an alias that reaches the route
 (`PAPAIA_DEFAULT_MODEL`, a fallback) gets the lower class too. The gateway then refuses a
 request above `internal` on it ([Refusal above the route class](#refusal-above-the-route-class)),
-and a RAG collection above `internal` cannot embed with it. Every render (`papaia-ctl start`,
-`papaia-ctl render`) warns while such a route exists:
+and a RAG collection above `internal` cannot embed with it. Every render of the configuration,
+as in `papaia-ctl start`, warns while such a route exists:
 
 ```
 model 'lan-embed': its route goes to a declared inference host over plain http; its traffic
@@ -300,7 +609,12 @@ request never goes through the corporate proxy.
 
 - `https`, or `http` to a private address of the LAN with the class cap above; nothing else
   passes `papaia-egress`.
-- Single-host installations only; a distributed installation refuses the route.
+- In a distributed installation the route needs the model gateway on the controller node,
+  where `papaia-egress` runs: the controller's bundle then starts it behind the exit, `topology
+  firewall` lists the connection from the controller, and `doctor` asks the host from there.
+  With the gateway on another node the render refuses the route. Both presets, `dmz-split` and
+  `dmz-edge`, place it at the edge; a [topology file](distributed.md#the-topology-file)
+  without that placement keeps it on the controller.
 - The content of the requests leaves the host. Processing agreement and transfer are the
   operator's matter.
 - Removing the variable while the overlay still names the host stops the render; remove both.
@@ -318,6 +632,21 @@ Each model name carries the highest data class its route may receive, one class 
    `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`;
 2. otherwise from `PAPAIA_MODEL_MAX_CLASS` in the root `.env`, which applies to every name;
 3. otherwise `internal`.
+
+The routes to the two speech engines of the profile `voice` (`voice-stt`, `voice-tts`) are
+the exception: the engines run inside the stack, so a route to
+`http://speaches:8000/v1` or `http://chatterbox:8004/v1` without a value of its own takes
+`professional_secret`, whatever `PAPAIA_MODEL_MAX_CLASS` says. To lower one, add an entry of
+the same name with the same `litellm_params` and the class to the overlay: the name then has
+two deployments and takes the lower class. A route you point elsewhere takes the class of its
+entry, else the default of steps 2 and 3, and a name with several deployments takes the
+lowest of them. Add a provider through the overlay, never under one of these two names in
+LiteLLM's admin interface: the render does not see such a model, and it would receive what the
+name takes.
+
+The speech routes count among the gateway's routes for the class the chat names to the search
+server of `rag`, the lowest of all of them, and a virtual key that names no class is judged at
+`professional_secret`, which these routes take.
 
 ```yaml
 # $PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml
@@ -358,6 +687,27 @@ Rules of the render:
   Settings" in LiteLLM's admin interface (or `/config/update`), router settings of a key
   or team and models registered there are kept in its database. Set routing in the overlay
   only.
+- A model registered in the admin interface has no route, so the gateway refuses the requests
+  of virtual keys to it (`503 route_class_unknown`). Where the overlay is no option, for example
+  because the key of a provider is to stay in LiteLLM's database, declare the class of the model
+  in the root `.env` and run `papaia-ctl start`:
+
+  ```
+  PAPAIA_MODEL_DATABASE_ROUTES=my-model=internal,other-model=public
+  ```
+
+  The entries go into the route file with every render, so they stay through `start` and an
+  upgrade; a line added to the file by hand does not. The class is `internal` at most: the
+  render checks neither the address nor the exit of such a model. It does not see a fallback
+  set in the admin interface either, so declare the lowest class among the models it can reach.
+  Fallbacks and groups of the rendered configuration count for a declared model: it receives
+  no more than a route it can end at (also a wildcard entry that matches its name), and an
+  alias that falls back to it receives no more than its class. The class the chat names to
+  the search server of `rag` counts every declared model, whether the chat offers it or not:
+  one declared `public` lowers it to `public`, so the chat then searches public collections
+  only. A name that starts with `papaia-`, or one of the rendered configuration, stops the
+  render. The platform catalog does not list these models, and `WORK_EXTRA_MODELS` cannot
+  name them.
 
 The render writes the result into the route file
 `$PAPAIA_CONFIG_DIR/ai/litellm/model-routes.json` (mode 0644; format
@@ -371,7 +721,11 @@ changes, and each model name whose class changed leaves one `config_changed` row
 `test_backend`. `features` follow the purpose of the alias (`papaia-chat`: `chat`,
 `tools`, `stream`; `papaia-structured`: `chat`, `json_schema`, `json_object`, `stream`;
 `papaia-embed`: `embeddings`) unless the overlay names them in
-`model_info.papaia_features`; `context` comes from `model_info.papaia_context`, otherwise
+`model_info.papaia_features`. While `papaia-chat` and `papaia-structured` have the same
+deployments, as shipped, and the overlay names features for neither, `papaia-chat` lists
+`json_schema` and `json_object` as well: one model serves both, and a module that needs
+structured output can name `papaia-chat` alone. `papaia-structured` stays for modules that
+name it and for an operator who gives structured output a model of its own. `context` comes from `model_info.papaia_context`, otherwise
 from the `context_size` of the shipped LocalAI model the entry names, otherwise 4096.
 Without the profile `litellm` the block stays empty. Modules take the class of a route
 from this block only. The block lists the names with the prefix `papaia-` only: a reader
@@ -397,15 +751,36 @@ it made or checked the keys, and the doctor check names it like an add-on. The w
 judged by the class its settings make each request name (below), never above the class it
 declares; a setting off the scale is a `fail` of the doctor check.
 
-**The workplace.** papaia-work declares `professional_secret` for `papaia-chat` and
-`papaia-structured` (`src/infra/work/exposes.yaml`): a conversation may carry anything a
-person puts in. Since papaia-work 0.2.0 every model request names its class in
-`x-papaia-data-class`: the highest of `WORK_INPUT_DATA_CLASS` (what people put in),
-`WORK_MAIL_DATA_CLASS` (beside a mailbox), the classes of the tool results and the class the
-conversation already holds, which never drops. Both settings default to
-`professional_secret`, so on a route that takes less (the default is `internal`) the gateway
-answers `403 class_exceeded`. The workplace gets an answer only after the operator gives
-the two routes that class, in the overlay
+**The workplace.** papaia-work declares `professional_secret` for `papaia-chat`
+(`src/infra/work/exposes.yaml`): a conversation may carry anything a person puts in. It declares the same for `papaia-embed`, with which it searches attached files
+by meaning; this need counts only while `WORK_FILE_SEARCH` is not `off` and the gateway has
+an embedding route of that name, as with the profile `rag`, since the workplace searches by
+words without it. This route is judged by the higher of the classes of files and of typed
+text, which is the least a file is sent with, and a route below it gets no file: `start` and `doctor model_gateway_classes` name it and do not warn. Raise its class
+only for a model that may receive such data; the stored files are then sent to it. Since
+papaia-work 0.2.0 every model request names its class in
+`x-papaia-data-class`: the highest of the classes that apply to it, the classes of the tool
+results and the class the conversation already holds, which never drops. Since papaia-work
+0.6.0 the settings separate what a person puts in:
+
+| What the conversation holds | Setting | While not set |
+|---|---|---|
+| typed messages and notes | `WORK_TEXT_DATA_CLASS` | `internal` |
+| uploaded files and tables | `WORK_FILE_DATA_CLASS` | `professional_secret` |
+| mail, beside a mailbox | `WORK_MAIL_DATA_CLASS` | `professional_secret` |
+
+`WORK_INPUT_DATA_CLASS`, the one setting for text and files of earlier releases, stays: where
+set, it applies to each of the two that is not set itself. It is also what a workplace before
+0.6.0 reads, and what a later one takes for conversations that carry no class of their own
+(`professional_secret` while not set). An empty value counts as not set.
+
+With these defaults a conversation of typed text only is sent as `internal`, so every route of
+that class or higher receives it, also one of an external provider. Typed text can also reach a
+search query while web search is on: persons must not type content above `internal`, or the
+operator raises `WORK_TEXT_DATA_CLASS`. After an upload, or beside a mailbox, the request is
+`professional_secret`, and a route that takes less (the default is `internal`) answers
+`403 class_exceeded`. Such conversations get an answer only after the operator gives the
+route that class, in the overlay
 `$PAPAIA_CONFIG_DIR/overlay/ai/litellm/config.yaml`
 
 ```yaml
@@ -419,18 +794,19 @@ model_list:
       papaia_max_class: professional_secret
 ```
 
-(one entry like it for `papaia-structured`), or for every alias with
+or for every alias with
 `PAPAIA_MODEL_MAX_CLASS=professional_secret` in the root `.env`, then `papaia-ctl start`.
 Do this only for a model that may receive such data, a model that runs inside the
 installation, for example; the class of a route is the operator's decision and is not
-raised by a module. Where people put in nothing above a lower class, the operator lowers
-`WORK_INPUT_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` in `$PAPAIA_CONFIG_DIR/infra/work/.env` to
-it instead, and routes of that class serve; the key keeps the declared ceiling, so a
-conversation that a tool result raises above the route is refused with `class_exceeded`.
-`papaia-ctl doctor model_gateway_classes` and the warning of `papaia-ctl start` judge the
-workplace by the higher of the two settings (an empty value is the default), capped at the
-declared class: they name a route that refuses what the settings make a request name, and
-stay silent once the settings or the routes meet.
+raised by a module. Where people upload and mail nothing above a lower class, the operator
+lowers `WORK_FILE_DATA_CLASS` and `WORK_MAIL_DATA_CLASS` in
+`$PAPAIA_CONFIG_DIR/infra/work/.env` to it instead, and routes of that class serve; the key
+keeps the declared ceiling, so a conversation that a tool result raises above the route is
+refused with `class_exceeded`. So is a conversation from before papaia-work 0.6.0 while
+`WORK_INPUT_DATA_CLASS` is not set, since it counts as `professional_secret`. `papaia-ctl doctor model_gateway_classes` and the warning of
+`papaia-ctl start` judge the workplace by the highest class its settings give,
+capped at the declared class: they name a route that refuses what the settings make a request
+name, and stay silent once the settings or the routes meet.
 
 ## Refusal above the route class
 
@@ -456,9 +832,14 @@ routes it, so a refused request reaches no model and leaves no content in the ga
 - **Routing fields.** A request goes where the configuration routes its model name; the
   caller does not choose. A body that names `fallbacks`, `context_window_fallbacks`,
   `content_policy_fallbacks`, `context_window_fallback_dict`, `silent_model`,
-  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider` or
-  `specific_deployment` is refused, whatever the value. Router settings stored with a key
-  or team are not part of the body and refuse nothing.
+  `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`, `custom_llm_provider`,
+  `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name`, `region_name`,
+  `watsonx_region_name`, `watsonx_region`, `azure`, `use_litellm_proxy`, `text_completion`, `prompt_id`,
+  `litellm_credential_name`, `backend`, `extra_headers`, `organization`, `api_key`, `headers` or
+  `provider_specific_header` is refused, whatever the value. Names are compared without case,
+  `model` has to be spelled exactly so, and `extra_body` has to be an object that names neither a
+  model nor one of these fields. The query string names neither `model` nor one of these fields.
+  Router settings stored with a key or team are not part of the body and refuse nothing.
 - **Refusals**, before any backend call:
 
   | Case | Status | Code |
@@ -467,7 +848,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   | header above the module's declared class for the alias | 403 | `class_exceeded` |
   | header empty, a list, too long, not ASCII, with control characters or off the scale | 400 | `invalid_data_class` |
   | route file missing, unreadable or malformed; model name not in it | 503 | `route_class_unknown` |
-  | the body names a routing field (below) | 400 | `routing_field_refused` |
+  | the body or the query names a routing field (below) | 400 | `routing_field_refused` |
 
   While the platform halt is active, `503 platform_halt` comes first and the class is not
   judged. A request at or below both classes passes unchanged.
@@ -510,7 +891,7 @@ routes it, so a refused request reaches no model and leaves no content in the ga
   A format `papaia-audit` does not know yet, a running upgrade, three quarantines within
   the hour and a full quarantine hold the rows instead.
 
-Behaviour of the pinned LiteLLM (`1.114.2`), checked with the image and covered by
+Behaviour of the pinned LiteLLM (`1.115.1`), checked with the image and covered by
 `tools/tests/test_model_gateway_docker.py`:
 
 - The hook receives the request headers as `data["proxy_server_request"]["headers"]`, a
@@ -541,10 +922,11 @@ Behaviour of the pinned LiteLLM (`1.114.2`), checked with the image and covered 
   request is recorded on the ledger in the gateway's database, as up to 1.113.
 
 Remaining risk: the header is the module's own statement (it can lower the class of a
-request within its declared class, never raise it above). Requests of the chat with the
-master key are not judged. A route class is the operator's statement about a model. A
-gateway placed on another node than the controller of a distributed installation reaches
-no `papaia-audit` and holds no certificate there: its rows wait in that node's outbox.
+request within its declared class, never raise it above). Requests of the chat are not
+judged, neither with the master key (LiteLLM) nor with the chat's own key (agentgateway). A
+route class is the operator's statement about a model. A gateway placed on another node than
+the controller of a distributed installation reaches no `papaia-audit` and holds no
+certificate there: its rows wait in that node's outbox.
 
 ## Revocation and the erasure journal
 
@@ -581,6 +963,341 @@ of the pinned LiteLLM limited to the deletion routes has been verified, so
 `$PAPAIA_CONFIG_DIR/security/replay/gateway-key`, mode 0600), named as a risk of its own;
 it calls three routes and refuses every other path.
 
+## The name of the gateway
+
+The services of the stack and the add-ons send their model calls to
+`http://model-gateway:4000`, a name that says what answers there and not which product
+(add-on contract generation 32). It is a network alias of the service of
+[the gateway that serves](#which-gateway-serves-the-consumers), so it resolves only where the
+core gives it: on `papaia-net`, on the network of the RAG system and on the add-on networks
+the core attaches the gateway to (`networks.attach`, `networks.isolated`). One service holds
+it at a time. The name `litellm` resolves on the same networks: to LiteLLM while it runs, else
+to agentgateway.
+
+Services take the address from `PAPAIA_MODEL_GATEWAY_URL` (root `.env`; commented out as
+shipped, which means `http://model-gateway:4000`). The core owns the key for add-ons
+([architecture.md](architecture.md#keys-the-core-owns)). The chat names the address in its
+own configuration, `ai/librechat/librechat.yaml`, and in the speech fragment of the profile
+`voice`; an endpoint of an overlay that uses either name counts as the gateway.
+
+**Distributed installations.** An alias does not reach another host. There the services keep
+`http://litellm:4000`, which the link between the nodes carries: the bundle of each node
+sets `PAPAIA_MODEL_GATEWAY_URL` to it, and the render writes it into the chat's
+configuration. A value of your own in the root `.env` is kept. An add-on that attaches the
+gateway runs on the gateway's node, as before, and reaches it there under both names; read
+the address from `PAPAIA_MODEL_GATEWAY_URL` rather than writing one into a compose file.
+
+What belongs to the product stays on `litellm`: the management API (module keys, erasure of
+usage records, the manager's Models & Usage page), its metrics and the public address of its
+admin interface.
+
+## Models and keys of your own
+
+Besides the overlay of LiteLLM's configuration, two files under
+`$PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/` describe models and keys in a form both gateways
+take. `papaia-ctl start` reads them, and a backup carries them. Neither file
+holds a key.
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/models.yaml
+models:
+  - name: team-chat                          # the name a key is limited to
+    url: https://inference.example.lan:8443/v1
+    model: org/model-name                    # what the server calls it; default: `name`
+    key: INFERENCE_HOST_API_KEY              # a variable of ai/litellm/.env, or left out
+    type: chat                               # chat, embedding, rerank, transcription, speech
+    class: confidential                      # the highest data class of the route
+    context: 32768
+    features: [tools]
+```
+
+These are all the fields; another one stops the render, and so does a key named twice in one
+mapping (of `keys.yaml` too). `key` is the **name** of a variable:
+`MODEL_KEY_<NAME>` for a model server inside the installation, `INFERENCE_HOST_<NAME>` for a
+[declared inference host](#an-inference-host-of-your-own), `TEST_HOSTED_<NAME>` for the hosted
+test model, and `LOCALAI_API_KEY` or `VOICE_API_KEY` for the stack's own servers. A variable
+goes only where it belongs, and the render stops for any other `url`, whichever gateway runs:
+`MODEL_KEY_<NAME>` to a server inside the installation, `INFERENCE_HOST_<NAME>` and
+`TEST_HOSTED_<NAME>` to one outside it, `LOCALAI_API_KEY` to LocalAI (`localai`, or
+`host.docker.internal` for the native one) while the profile `localai` runs, `VOICE_API_KEY`
+to `speaches` or `chatterbox` while the profile `voice` runs. The render
+treats an entry like one of the LiteLLM overlay: the data class, the aliases
+(`PAPAIA_DEFAULT_*`) and the rules of an outside route apply. A name is defined once: the
+render stops for a name the file holds twice, one another layer defines and one starting with
+`papaia-`. A model LocalAI's list generates gives way to an entry of the same name.
+
+```yaml
+# $PAPAIA_CONFIG_DIR/overlay/ai/model-gateway/keys.yaml
+keys:
+  - name: report-tool                        # lower-case letters, digits, hyphens
+    models: [team-chat]
+    class: internal                          # optional
+```
+
+A key of this file is one of **agentgateway** for a tool of your own. `papaia-ctl` makes it at
+the first render and writes it to `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/<name>`
+(mode 0600). Removing the line and running `papaia-ctl start` revokes it, also
+while the profile `agentgateway` is off: its id is recorded in
+`$PAPAIA_CONFIG_DIR/state/model-gateway/revoked-keys.json`, which `restore` leaves as it is,
+and with the profile `lifecycle` in the [erasure journal](#revocation-and-the-erasure-journal).
+A recorded key is not accepted again; a name that returns gets a new one. A file that is
+missing, empty, only comments or `keys:` with nothing after it revokes nothing: the gateway
+accepts none of its keys until the list is back, and the render says so; to revoke all of
+them, leave the file with `keys: []`. `state/` is in no
+backup: after the loss of the host without the erasure journal, a key file restored from an
+older backup holds its keys again. It is judged by the class guard like a module's key:
+with `class`, a request above that class is refused; without it, a request counts as the
+highest class unless it names a lower one in `x-papaia-data-class`. It cannot call the speech
+and transcription routes, and it has no budget. A tool inside the installation reaches port
+4000 on `papaia-net`; one outside uses [the public address](#the-public-address), while
+agentgateway serves the consumers. LiteLLM does not know these keys.
+
+## agentgateway
+
+The profile `agentgateway` starts [agentgateway](https://agentgateway.dev). `setup` adds it
+where agentgateway [serves the consumers](#which-gateway-serves-the-consumers). On an
+installation on LiteLLM it can also run beside it without serving anyone, to try it with the
+same models and keys: add `agentgateway` to `COMPOSE_PROFILES` in `$PAPAIA_CONFIG_DIR/.env`
+and run `papaia-ctl start`; to stop that, run `papaia-ctl stop`, take it out again and run
+`papaia-ctl start`. A [distributed installation](distributed.md#the-model-gateway) runs one of
+the two, never both. In a checkout between two
+releases, whose bill of materials does not list the images of this profile yet, `start`
+refuses them ([compatibility.md](compatibility.md)); `papaia-ctl start --insecure-images`
+starts without the image check.
+
+| Service | What it does | Networks |
+|---|---|---|
+| `agentgateway` | checks the key, asks `model-guard`, sends the request to the model | `papaia-net` (port 4000 models, 15001 management, 15002 administration UI and [the public address](#the-public-address), 15022 metrics), `papaia-model-db-net` and the three internal ones below |
+| `agentgateway-db` | PostgreSQL with the request log ([usage and personal data](#usage-and-personal-data)) | `papaia-model-db-net`, `papaia-replay-usage-net` (with `papaia-replay`) |
+| `agentgateway-db-maintenance` | keeps the roles of the database, deletes rows older than the retention | `papaia-model-db-net` |
+| `model-guard` | the platform halt and the class guard | `papaia-model-guard-net` (with the gateway alone), `papaia-audit-ingest-net` |
+| `model-gateway-prometheus` | collects the metrics | `papaia-model-metrics-net` (with the gateway alone) |
+| `papaia-memory-gateway` | the memory of a person, with the profile `memory` ([memory.md](memory.md#behind-agentgateway)) | `papaia-memory-gateway-net` (with the gateway), `papaia-memory-processor-net` (with `papaia-memory`) |
+
+Behind the edge no service publishes a host port; with direct port access the port of the [administration UI](#administration-ui) alone is published, which is also [the public address](#the-public-address) of the models. No add-on may attach one of these services.
+
+The gateway signs in to its database with a role that `agentgateway-db-maintenance` sets up, so
+`start` waits for that service before the gateway. It does not depend on it beyond that: once
+the role is set up, the gateway starts and serves models also while the service is unhealthy.
+`start` then takes a few minutes longer, `doctor container_health` reports the service, and rows
+are neither deleted after the retention nor deleted again after a restore.
+The service runs as the owner of the configuration directory, whatever `UID` names in `.env`.
+
+### Keys and models
+
+`render` writes the gateway's configuration from LiteLLM's rendered one, and the module
+keys are the ones `model-keys-sync` made: a module sends the same key to either gateway.
+The configuration holds the SHA-256 of each key, never the key; a provider key reaches the
+gateway as a variable of its container. Every key is limited to the models of its module,
+and the master key of LiteLLM is not a key of agentgateway. A key that is revoked or
+replaced counts at once, without a restart. When those files cannot be written again after a
+revocation or a rotation, the command warns, and the gateway keeps the keys it had until the
+next `papaia-ctl start`. On a distributed installation with agentgateway on another node than
+the controller, `start`, `node sync` and the commands that make or revoke a
+key hand the node the new files, and so does a `start --node` of another node. Where the node
+cannot take them, the command warns and names the node, which accepts the keys it had until
+`papaia-ctl node sync <node>` or `start`.
+
+`render` also makes keys for the consumers that used the master key: two for the chat, one
+for conversations and one for speech, one for the chat's file search, one for the reranker
+and one for the knowledge map (`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/`), each with
+only the models it is for. They are not judged by class, as the master key is not, and are
+for callers inside the installation: [the public address](#the-public-address) refuses them. The
+services get them while agentgateway serves; on LiteLLM nothing changes for them. The knowledge
+map also gets a model its key may use while `KM_EMBEDDING_MODEL` is not set: `papaia-embed`
+where that model is inside the installation, else its default `nomic-embed-text` if that is
+served, else another embedding route inside. A value of your own is never changed. The map sends
+questions of persons, so no route to an outside provider is chosen for it (one you named
+`nomic-embed-text` is used as before): the map then ranks by words only, and `papaia-ctl doctor
+model_gateway` says so and names the route to set as `KM_EMBEDDING_MODEL` in
+`ai/knowledge-map/.env`. With that value the questions go to the provider.
+
+agentgateway serves the models LiteLLM's configuration holds, the
+[files of your own](#models-and-keys-of-your-own) included. `render` names each model and
+setting agentgateway leaves out. Of a name with several deployments it uses the first one.
+Fallbacks, group aliases and per-model parameters such as rate limits are not applied. A
+`response_format` of a model is a default, as for LiteLLM: what the client asks for wins. A
+`$` in it, as in a JSON schema, stays a `$`. A model takes its key from the variables listed
+for the model file only, each only where it belongs as there. A model an add-on brings takes
+no key from a variable. A model that names a variable it may not take is left out.
+
+**Outside the installation.** A model of a declared inference host and the hosted test model
+are reached through `papaia-egress`, from an internal network of their own
+(`agentgateway-egress`); the internal targets opened for `litellm` count for agentgateway
+too. For a declared host agentgateway trusts the public roots and the company roots of the
+installation's trust bundle ([pki.md](pki.md)).
+
+### Without LiteLLM
+
+The arrangement of a new installation; `setup --enable-litellm=false` makes it on one that
+switched.
+
+- `papaia-ctl` makes the module keys itself. A key LiteLLM made stays (`sk-` and at least 22
+  characters; a shorter value in a module's key setting is replaced); LiteLLM deletes the
+  ones revoked meanwhile when it runs again.
+- [Person requests](person-requests.md) do not reach LiteLLM's database while it is off:
+  switch it on for them.
+- The models come from the rendered configuration, so the settings of
+  `$PAPAIA_CONFIG_DIR/ai/litellm/` (provider keys included) and its overlay stay in use.
+- Models added in LiteLLM's Admin UI, the keys, teams and budgets made there and LiteLLM's
+  usage history are not taken over, and `PAPAIA_MODEL_DATABASE_ROUTES` lists no route.
+
+**Before** you switch LiteLLM off, ask it what it holds in its database:
+
+```
+papaia-ctl model-gateway migrate-report > migrate-report.yaml
+```
+
+The report is a proposal for the model file, with what cannot be moved and the keys made in
+the Admin UI in its comments. It changes nothing, and LiteLLM gives it no key. Of an address
+it writes the host, the port and the usual paths of a model API; another path, and a model
+name in the form of a key, are left out as `$LEFT-OUT`, which you put in yourself. Read the
+report before you pass it on: names are written as they are stored.
+
+### Checks
+
+agentgateway asks `model-guard` before it sends a request on. It applies the platform halt
+([halt.md](halt.md)) and the class guard as described under
+[Refusal above the route class](#refusal-above-the-route-class), with the same audit rows,
+written into the same outbox as LiteLLM's. Its answer has the code in `error.code` and in
+the header `x-papaia-error-code`. Besides the codes of the class guard it refuses with:
+
+| Case | Status | Code |
+|---|---|---|
+| the key is not in the guard's key file | 403 | `unknown_key` |
+| the guard's key file is missing or unreadable | 503 | `key_file_unavailable` |
+| a method or path the key's module does not use | 403 | `route_refused` |
+| a body the guard cannot read, or a compressed one | 400 | `invalid_request` |
+| the check itself failed | 503 | `guard_unavailable` |
+
+A body over 32 MiB is refused by agentgateway itself with `413`, without a code; the
+guard's own limit of 64 MiB (`413 request_too_large`) is not reached behind it.
+
+A request that carries an unversioned path such as `/chat/completions` is rewritten to
+`/v1/...`; the query string is dropped on every route.
+
+The log lines of the gateway carry neither the message of an error, nor the path the client
+sent, nor its `User-Agent`: all three can quote what the client sent. The path is logged as
+rewritten, without a query string.
+
+### What reaches a provider
+
+Of a client's headers only `content-type`, `content-length`, `content-encoding`, `accept`
+and `accept-encoding` are sent on, and the gateway adds the provider's `authorization`. The
+headers of the memory, the class and correlation headers, cookies, further credentials and
+the `x-forwarded-*` headers are removed by name as well: that second list applies even
+where the first one cannot be evaluated.
+
+### Management and metrics
+
+Port 15001 answers three requests with the manager's read key
+(`$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/manager-read-key`, sent as
+`Authorization: Bearer`): `GET /api/runtime`, `GET /api/config/resources/llm.model` and
+`POST /api/logs/analytics/summary`. Port 15022 answers `GET /metrics` with a key of its own,
+which `model-gateway-prometheus` uses. There is no usage page of papAIa for agentgateway; the
+analytics request reads the request log below.
+
+### Administration UI
+
+Port 15002 serves the administration UI of agentgateway: its configuration, the request log
+and its analytics. It is read-only: the configuration is the one `render` writes, and neither
+the UI nor its API changes anything. While agentgateway serves the consumers, the same port
+takes model calls with a key ([the public address](#the-public-address)).
+
+| | |
+|---|---|
+| Address | `AGENTGATEWAY_PUBLIC_URL`, derived by `papaia-ctl setup`: `https://agentgateway.<domain>` behind the edge or an external proxy, `PAPAIA_HOST` with `AGENTGATEWAY_EXT_PORT` (8201) with direct port access |
+| Sign-in | the realm of the bundled Keycloak, client `agentgateway` |
+| Who gets in | holders of the realm role `agentgateway-admin`, which is part of `papaia-admin`. Anyone else who signs in is refused |
+
+The UI is configured only while all of it can work: the bundled Keycloak, an address, the
+client's secret and the signing keys of the realm. `start` fetches the keys once Keycloak
+answers and writes them to `$PAPAIA_CONFIG_DIR/ai/agentgateway/config/ui-keys.json`; the
+gateway checks ID tokens against that file and asks Keycloak for nothing while it serves
+models. After the realm's keys changed, run `papaia-ctl start`. `papaia-ctl doctor
+agentgateway_ui` names what is missing while the UI is off. With an external identity
+provider it stays off.
+
+On an existing installation `papaia-ctl upgrade` derives the address and generates the
+client's secret; after updating a checkout by hand, run `papaia-ctl setup` once.
+
+The analytics and the request log name a person by the pseudonym below, and hold no content.
+
+### Usage and personal data
+
+agentgateway keeps one row per model request in its own PostgreSQL (`agentgateway-db`,
+volume `agentgateway-postgresql`). A row holds metadata only: the time, duration and HTTP
+status, the module of the key and the key's id, the route, the model asked for and the one
+that answered (as the provider names it), token counts, the internal address of the caller,
+and, for a request that failed, the reason code of the gateway (`InvalidRequest`, ...). It
+holds no prompt, no answer, no tool arguments, no error message, no URL and no
+`User-Agent`, and of the request method only a method of HTTP. A trigger in the
+database (`src/ai/agentgateway/db/scrub.sql`) rewrites every row before it is stored, so
+this does not depend on the gateway's settings. `doctor model_usage` fails when the trigger
+is missing. The gateway's container log holds no request path, method, `Host`,
+`User-Agent` or error message either.
+
+**The person is a pseudonym.** A request that sends the `user` field (the chat does, with
+the account id) is logged under the HMAC-SHA-256 of that value with a key of the
+installation (`$PAPAIA_CONFIG_DIR/ai/model-guard/pseudonym-key`, made once by `render`).
+`model-guard` computes it; the value itself is not stored. A request without `user`, as
+every module's, names no person. The same pseudonym stands in the gateway's container log,
+which rotates at 5 x 10 MiB. Without the key no row can be matched to a person again: a
+backup carries it with the configuration.
+
+**Retention.** `agentgateway-db-maintenance` deletes rows older than
+`PAPAIA_MODEL_USAGE_RETENTION_DAYS` (default 90, 1 to 3650) once an hour while the profile
+is on. While it is off the database stays on its volume and nothing is deleted from it;
+`doctor model_usage` warns about that.
+
+**Access and erasure.** `papaia-ctl person export` adds the rows of the person with every
+column, and `person erase` deletes them, computing the pseudonyms of her `sub`, chat account
+ids and mail address ([person-requests.md](person-requests.md#the-core-services)). While the
+profile is off but the log exists, both name it as not covered. While `librechat` is off the
+chat account ids are not known; where the chat ran beside the log at some time (noted in
+`$PAPAIA_CONFIG_DIR/ai/model-guard/chat-beside-request-log`, written by `start` and part of
+a backup), both name the rows under them as not covered.
+
+**Ledger of erasures.** Each erasure keeps the pseudonyms it worked on, with its time, in
+`$PAPAIA_CONFIG_DIR/state/model-usage/erased.json` (folder 0700, file 0600; no id in clear).
+`agentgateway-db-maintenance` mounts that folder read only and, when the stack starts and
+once an hour after that, deletes the rows under such a pseudonym that were completed up to
+the erasure. That covers rows a restore brings back, a deletion that failed or could not run,
+and an erasure made while the profile was off (with `litellm` on): the rows go once the
+profile is on. Rows completed after the erasure stay. A later erasure drops entries older
+than the retention. `restore` leaves `state/` as it is. A damaged ledger fails `person
+export` and `person erase`, and `doctor model_usage` names the file, also while the profile
+is off. It is in no backup: repair it, or move it aside; the pseudonyms it held are then no
+longer deleted again after a restore.
+
+Its limit: the ledger is on the host and in no backup. After the loss of the host, erasures
+made after the restore point are applied by the start gate alone ([replay.md](replay.md)),
+and rows under a chat account id that the restored chat database no longer holds stay until
+the retention deletes them.
+
+**Restore.** The database volume and the configuration go back together. Erasures recorded
+after the restore point are applied again by the start gate
+([replay.md](replay.md)); a restore of the request log without Keycloak's database, or
+without the chat's while `librechat` is on, is refused while such an erasure exists, as for
+the chat data ([lifecycle.md](lifecycle.md)).
+The request log is restored only by a release whose `papaia-replay` can apply those
+erasures to it; [replay.md](replay.md#request-log-of-agentgateway) says what other releases
+refuse.
+
+**Operation.** When the database does not answer, model calls go on and their rows are
+lost; the analytics request answers with an error. agentgateway needs the database to
+start: while it is down, a gateway that is restarted exits and is started again until the
+database answers.
+
+Checking it: send a request with a unique marker in the prompt and in tool arguments
+through a module key, then search a dump of the database (`pg_dump` in `agentgateway-db`)
+and `docker logs` of `agentgateway`, `model-guard` and `agentgateway-db` for the marker;
+there is no hit. The test `tools/tests/test_model_usage_docker.py` does this with the pinned
+images. `doctor model_gateway_content` fails when the rendered
+`ai/agentgateway/config/config.yaml` sets the logs, the request log or the person of a row
+otherwise than `render` does, or holds a setting under `config` or `llm.policies` that `render`
+does not write.
+
 ## No stored contents
 
 The shipped configuration, and every render, carries:
@@ -594,9 +1311,15 @@ litellm_settings:
   callbacks:                           # none of them passes on a request body
     - "prometheus"                       # counts for /metrics
     - "papaia_hooks.papaia_listing_filter"
+    - "papaia_hooks.papaia_person_memory"  # adds the memory of the person (ADR 0052)
     - "papaia_hooks.papaia_platform_halt"  # see halt.md
     - "papaia_hooks.papaia_class_guard"    # see "Refusal above the route class"
 ```
+
+The render registers these five itself, in this order, so the list does not depend on the
+layers. The shipped `ai/litellm/config.yaml` lists four of them: `upgrade` checks that file
+with the allowlist of the installed release, which refuses `papaia_person_memory` as a
+callback it does not know.
 
 The render refuses any layer (fragment or overlay) that changes one of these settings or
 registers another callback (`callbacks`, `success_callback`, `failure_callback`,
@@ -607,6 +1330,17 @@ place. It also refuses `litellm_settings.set_verbose: true` and `LITELLM_LOG=DEB
 disk or semantic cache keeps prompts and answers beyond the process (the proxy's default
 type is Redis); and `general_settings.alerting`, which sends request details to a third
 place.
+
+Two functions LiteLLM 1.115 adds would keep contents in the gateway's database: the new
+chat (its conversations) and artifacts (pages that can be shared). The shipped file sets
+`general_settings.enable_new_chat_ui` and `general_settings.artifacts_enabled` to `false`, and
+LiteLLM lets the file decide over a value of its database, so an administrator cannot turn them
+on in the Admin UI or through the API: LiteLLM refuses the change of `artifacts_enabled`, and it
+saves one of `enable_new_chat_ui` without effect while the file holds the key. The routes
+`/v1/litellm-chat/...` and `/artifact/...` answer 404. The render does not check these two
+settings: an overlay of `ai/litellm/config.yaml` can set them, which is the operator's decision.
+The older chat page of the Admin UI has a switch of its own (`enable_chat_ui`) and is not
+covered.
 
 What the gateway keeps: per request one spend-log row (`LiteLLM_SpendLogs`) with the key
 id, the alias, token counts and the cost. Modules never send the `user` field, so their

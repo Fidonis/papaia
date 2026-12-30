@@ -620,6 +620,76 @@ def test_build_plan_archive_names_are_unique(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
+def _audit_plan(tmp_path: Path) -> backup.BackupPlan:
+    """The audit store between other core volumes, and an add-on with a volume and a folder."""
+    repo = _core_repo(tmp_path, project_volumes={
+        "infra/keycloak": ["keycloak-postgresql", backup.AUDIT_STORE_VOLUME],
+        "ai/librechat": ["librechat-mongodb", "work-pgdata"],
+    })
+    addon_path = _addon(tmp_path, "flow", """
+        services:
+          app:
+            image: stub
+            volumes:
+              - flow-db:/data
+              - ./data/files:/files
+        volumes:
+          flow-db:
+        """)
+    (addon_path / "data" / "files").mkdir(parents=True, exist_ok=True)
+    config_dir = _config_dir(tmp_path, addons=[{
+        "name": "flow", "path": str(addon_path), "compose_project": "flow", "active": True,
+    }])
+    return backup.build_plan(config_dir, repo, tmp_path / "backups", existing=[])
+
+
+def test_the_audit_store_is_archived_after_every_source(tmp_path: Path, monkeypatch):
+    store = f"papaia_{backup.AUDIT_STORE_VOLUME}"
+    plan = _audit_plan(tmp_path / "ordered")
+
+    assert plan.artifacts[-1].source == store
+    assert [a.source for a in plan.artifacts].count(store) == 1
+    assert plan.artifacts[0].kind == "configdir"
+    kinds = [(a.kind, a.owner) for a in plan.artifacts]
+    assert ("volume", "addon:flow") in kinds and ("binddir", "addon:flow") in kinds
+    backup.common.ensure_dir(plan.snapshot)
+    backup.write_plan(plan)
+    assert backup.read_plan(plan.snapshot).artifacts[-1].source == store
+
+    # Without the step the store lies before the workplace and the add-on.
+    monkeypatch.setattr(backup, "audit_store_last", lambda artifacts, _project: artifacts)
+    unordered = [a.source for a in _audit_plan(tmp_path / "unordered").artifacts]
+    assert unordered.index(store) < unordered.index("papaia_work-pgdata") < len(unordered) - 2
+    # Nothing else changes its place.
+    assert [a.archive for a in plan.artifacts if a.source != store] == [
+        a.archive for a in _audit_plan(tmp_path / "ordered").artifacts if a.source != store
+    ]
+
+
+def test_a_scoped_plan_keeps_the_audit_store_last_and_never_adds_it(tmp_path: Path):
+    store = f"papaia_{backup.AUDIT_STORE_VOLUME}"
+    both = backup.scope_plan(_audit_plan(tmp_path / "both"), f"volume:{store},addon:flow")
+    assert len(both.artifacts) == 3 and both.artifacts[-1].source == store
+    addon = backup.scope_plan(_audit_plan(tmp_path / "addon"), "addon:flow")
+    assert {a.owner for a in addon.artifacts} == {"addon:flow"}
+
+
+def test_a_volume_of_an_add_on_that_is_named_like_the_audit_store_is_not_it():
+    def volume(source: str) -> backup.Artifact:
+        return backup.Artifact("volume", f"volumes/{source}", source, "core")
+
+    names = [f"flow_{backup.AUDIT_STORE_VOLUME}", "papaia_a", "papaia_b"]
+    ordered = backup.audit_store_last([volume(n) for n in names], "papaia")
+    assert [a.source for a in ordered] == names
+
+
+def test_the_audit_store_is_a_volume_of_this_core():
+    """A renamed volume would silently lose its place at the end of the plan."""
+    repo = Path(__file__).resolve().parents[2]
+    owner = backup.resolve_core_volume_owners(repo)[backup.AUDIT_STORE_VOLUME]
+    assert owner.profiles == ("audit",)
+
+
 def test_plan_round_trip(tmp_path: Path):
     plan = backup.build_plan(
         _config_dir(tmp_path), _core_repo(tmp_path), tmp_path / "backups", existing=[]

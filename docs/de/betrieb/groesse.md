@@ -58,27 +58,32 @@ Image und Volume einmal gezählt.
 
 | Kern-Profil | Container | Images | Volumes | veröffentlichte Ports | Zweck |
 |---|---|---|---|---|---|
+| `agentgateway` | 5 | 4 | 2 | 0 | Modell-Gateway einer neuen Installation, mit Prüfdienst `model-guard`, Anfrageprotokoll in eigener Datenbank und Messwerten |
 | `audit` | 3 | 2 | 1 | 0 | Audit-Log `papaia-audit` mit Datenbank |
 | `connect` | 3 | 2 | 2 | 0 | Verbindungsregister |
 | `egress` | 1 | 1 | 0 | 0 | einziger Ausgang `papaia-egress` |
 | `keycloak` | 2 | 2 | 1 | 0 | Anmeldedienst mit Datenbank |
 | `knowledge-map` | 1 | 1 | 1 | 0 | KI-Landkarte |
 | `librechat` | 6 | 6 | 6 | 0 | Chat mit Datenbanken und Weiterleitung zu Werkzeugservern außerhalb der Suite (`papaia-chat-relay`) |
-| `librechat-websearch` | 8 | 8 | 2 | 0 | Websuche für den Chat |
+| `librechat-websearch` | 2 | 2 | 0 | 0 | Werkzeugserver und Reranker der Websuche für den Chat (mit `web-search`) |
 | `lifecycle` | 4 | 2 | 3 | 0 | Entzug, Löschjournal des Anmeldedienstes, Startsperre, Nachspielen von Löschungen in Chat und Modell-Gateway (`papaia-replay`) |
 | `litellm` | 3 | 3 | 2 | 0 | Modell-Gateway mit Datenbank und Messwerten |
 | `localai` | 2 | 2 | 2 | 0 | lokales Modell (Profil `small`; nativ auf einem Mac ohne Container) |
-| `manager` | 2 | 2 | 0 | 0 | Manager und `papaia-docker-gate` |
+| `manager` | 3 | 3 | 0 | 0 | Manager, `papaia-docker-gate` und die TLS-Brücke `manager-tls` |
 | `me` | 3 | 2 | 1 | 0 | Mein Bereich und Einstellungsdienst |
+| `memory` | 3 | 2 | 1 | 0 | Gedächtnis von Personen, Teams und Unternehmen mit Datenbank |
 | `nginx` | 2 | 2 | 0 | 3 | Rand (443, 80; Verwaltungs-API nur auf 127.0.0.1) |
 | `oauth2-proxy` | 1 | 1 | 0 | 0 | Anmeldung vor Diensten ohne eigene Anmeldung |
+| `papaia-memory-gateway` | 1 | 1 | 0 | 0 | Gedächtnis hinter agentgateway (mit `agentgateway` und `memory`; nicht selbst einzutragen) |
 | `people` | 1 | 1 | 0 | 0 | Personensuche für Module |
-| `rag` | 6 | 5 | 4 | 0 | Wissenssuche mit Qdrant |
+| `rag` | 7 | 5 | 4 | 0 | Wissenssuche mit Qdrant |
 | `rag-docling` | 1 | 1 | 0 | 0 | Layout-Erkennung mit docling-serve neben Tika (nur mit `rag`) |
 | `smtp` | 1 | 1 | 1 | 0 | Mail-Relais |
 | `voice` | 3 | 3 | 2 | 0 | Sprache (Erkennung und Ausgabe) |
-| `work` | 3 | 3 | 1 | 0 | Arbeitsplatz mit Datenbank |
-| `gesamt` | 56 | 46 | 29 | 3 | alle Kern-Profile |
+| `web-search` | 6 | 6 | 2 | 0 | Websuche: SearXNG und Firecrawl |
+| `web-search-mcp` | 1 | 1 | 1 | 0 | Websuche für Personen des Arbeitsplatzes (mit `web-search` und `work`) |
+| `work` | 5 | 5 | 1 | 0 | Arbeitsplatz mit Datenbank und Textextraktion (`papaia-extract`, Apache Tika) |
+| `gesamt` | 69 | 51 | 33 | 3 | alle Kern-Profile |
 
 ## Anteil je Modul
 

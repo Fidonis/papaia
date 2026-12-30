@@ -27,7 +27,7 @@ Unterlage der Installation (`papaia-ctl privacy-pack --installation`) ihn als Em
 
 | Risiko | Maßnahme | Kriterium |
 |---|---|---|
-| Das Gedächtnis der Assistenz speichert Aussagen über Dritte | Rechteetikett je Eintrag, Sperre bei Rechteentzug, Löschen einzeln und gesamt durch die Person, Bestätigung nach 12 Monaten, höchstens 36 Monate | ASS-06, Kriterien von Mein Bereich, E-19 |
+| Das Gedächtnis der Assistenz speichert Aussagen über Dritte | Rechteetikett je Eintrag, Sperre bei Rechteentzug, Löschen einzeln und gesamt durch die Person; ein Eintrag wird höchstens 1095 Tage genutzt (`PAPAIA_ASSIST_MEMORY_MAX_DAYS`). In papaia-assist 0.2.0 bleibt er danach gespeichert, bis die Person ihn löscht oder der Betreiber die Daten der Person löscht; auch die Daten einer ausgeschiedenen Person löscht der Betreiber von Hand (Fidonis/papaia-assist#33) | ASS-06, Kriterien von Mein Bereich, E-19 |
 | Ein Gruppenraum verrät Inhalte an Mitglieder ohne Recht | geringstes Recht, Platzhalter statt Inhalt für Mitglieder ohne Recht | ASS-21 bis ASS-25, KE-17, KE-18 |
 | Die Nutzungsauswertung erlaubt Rückschluss auf Einzelne | Summen erst ab 5 Personen, keine Personenkennung in Messwerten | PLT-64-A3, EXI-PLT-68-A2, EXI-PLT-68-A3 |
 | Das Audit wird als Überwachungsinstrument genutzt | Pseudonyme, Namen nur mit Begründung und zweiter Person, Anzeige jeder solchen Abfrage in Mein Bereich | PLT-64-A1, PLT-64-A2 |

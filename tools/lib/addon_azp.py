@@ -22,7 +22,9 @@ with the pairing's effects (`r` read, `w` write, `d` delete, `x` check). A pairi
 waits for approval, or whose sides are not both installed, is not on it. The chain
 holder `papaia-data` is released like any other client: a server that accepts it takes
 its upstream origin from the platform catalog (the kit refuses a configuration that
-releases the chain holder without one).
+releases the chain holder without one). The realm sync adds one caller without a pairing:
+the declared account that reads an audience of persons (`realm_sync.READ_ONLY_ACCOUNTS`),
+while it is assigned the audience, with the effect `read` and no other.
 
 Who writes it:
 
@@ -84,6 +86,8 @@ CORE_PROFILES: dict[str, tuple[str, str]] = {
     "rag": ("papaia-rag", "src/ai/rag"),
     # papaia-manager's service routes (audience papaia-manager-api, Fidonis/papaia#881).
     "manager": ("papaia-manager", "src/manager"),
+    # The web search server of the workplace (audience mcp-websearch, Fidonis/papaia#925).
+    "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
 }
 # Audiences whose server reads its list from a folder of its own instead of
 # `security/addon-azp/<audience>/`: papaia-manager mounts the whole configuration
@@ -194,6 +198,18 @@ def released(
             me_area.EFFECT_NAMES[e] for e in rs.EFFECTS if e in pairing.effects
         ]
     return dict(sorted(clients.items()))
+
+
+def _reader(plan: rs.Plan, audience: str) -> str | None:
+    """The declared account that reads `audience` without a pairing
+    (`realm_sync.READ_ONLY_ACCOUNTS`), if the plan assigns it the audience. It is listed
+    with the effect read and no other; the catalog's `azp` (lib/catalog.py) names the
+    clients of pairings only."""
+    account = rs.READ_ONLY_ACCOUNTS.get(audience)
+    spec = plan.clients.get(account) if account else None
+    if spec is None or not spec.service_account:
+        return None
+    return account if rs.exchange_scope(audience) in spec.optional_scopes else None
 
 
 def allowlist(audience: str, clients: dict[str, list[str]] | None = None) -> dict:
@@ -324,6 +340,9 @@ def sync_allowlists(
     try:
         for audience in declared:
             clients = released(plan, pairings, audience)
+            reader = _reader(plan, audience)
+            if reader is not None:
+                clients = dict(sorted({**clients, reader: ["read"]}.items()))
             target = me_area._json(allowlist(audience, clients))
             dfd = me_area._folder(_dir(config_dir, audience), create=apply)
             try:

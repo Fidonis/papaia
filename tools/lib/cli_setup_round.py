@@ -131,7 +131,7 @@ def cmd_mail_file_notice(args: argparse.Namespace) -> int:
 # shell passed (`--enable-local-ai=false`, choices "true"/"false"; the shell fills it from
 # ROUND_LOCAL_AI when no switch was given), while the record decides a bool: compared
 # raw, every value would contradict the round.
-_ON_OFF_SWITCHES = ("enable_local_ai", "enable_smtp")
+_ON_OFF_SWITCHES = ("enable_local_ai", "enable_smtp", "enable_memory")
 
 
 def _switch(args: argparse.Namespace, key: str) -> object:
@@ -156,6 +156,9 @@ def setup_overrides(doc: dict[str, Any], args: argparse.Namespace) -> dict[str, 
         "reverse_proxy_provider": "internal_nginx",
         "enable_local_ai": profile.local_model,
         "enable_smtp": mail_on,
+        # A record from before row 10 has no answer: the profile stays as it is, off.
+        "enable_memory": answers.get("memory", setup_answers.MEMORY_CHOICES[0])
+        != setup_answers.MEMORY_CHOICES[0],
     }
     contradicted = [
         f"{key} ({getattr(args, key)!r}, the round decided {value!r})"
@@ -186,7 +189,8 @@ def setup_overrides(doc: dict[str, Any], args: argparse.Namespace) -> dict[str, 
 
 def finish_setup(config_dir: Path, repo_root: Path, doc: dict[str, Any]) -> None:
     """After the configuration is written: the upstream provider's files, the contact
-    point from question 5 (audited by lib/settings.py), and the record itself."""
+    point from question 5 and learning from question 10 (audited by lib/settings.py), and
+    the record itself."""
     answers = doc["answers"]
     idp = answers.get("upstream_idp", "")
     if idp:
@@ -205,6 +209,9 @@ def finish_setup(config_dir: Path, repo_root: Path, doc: dict[str, Any]) -> None
         settings.set_value(config_dir, repo_root, "contact.name",
                            setup_answers.DERIVED_CONTACT_NAME.format(domain=answers["domain"]))
         settings.set_value(config_dir, repo_root, "contact.mail", answers["admin_mail"])
+    if "memory" in answers:
+        settings.set_value(config_dir, repo_root, "memory.learning",
+                           "on" if answers["memory"] == "learning" else "off")
     setup_answers.store_record(config_dir, doc)
 
 

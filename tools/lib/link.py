@@ -88,6 +88,11 @@ class Edge:
     # connection leaves from, or the node it goes to. Empty: the service's node.
     caller_node: str = ""
     target_node: str = ""
+    # The name the edge is asked for on the link port, where it is not `host`: a service
+    # reached on a second port needs a name of its own there.
+    sni: str = ""
+    # The Compose service the target node forwards to, where it is not `host`.
+    forward: str = ""
 
 
 # Every connection between catalogue services, by the address the caller uses. A
@@ -110,6 +115,8 @@ EDGES: tuple[Edge, ...] = (
     Edge("litellm", "voice", "chatterbox", 8004, "text-to-speech", required=False),
     Edge("localai", "keycloak", "keycloak", 8443, "API sign-in", required=False),
     Edge("websearch", "litellm", "litellm", 4000, "reranking and extraction", required=False),
+    Edge("web-search-mcp", "websearch", "searxng", 8080, "web search of the workplace"),
+    Edge("web-search-mcp", "keycloak", "keycloak", 8443, "JWKS fetch", required=False),
     Edge("rag", "litellm", "litellm", 4000, "embeddings"),
     Edge("rag", "keycloak", "keycloak", 8443, "MCP sign-in", required=False),
     Edge(
@@ -122,17 +129,35 @@ EDGES: tuple[Edge, ...] = (
     ),
     Edge("knowledge-map", "litellm", "litellm", 4000, "routing embeddings"),
     Edge("knowledge-map", "keycloak", "keycloak", 8443, "JWKS fetch", required=False),
+    Edge("memory", "keycloak", "keycloak", 8443, "JWKS fetch"),
+    Edge("litellm", "memory", "papaia-memory", 8080, "memory of the person", required=False),
     Edge("keycloak", "smtp", "smtp-relay", 587, "password reset mail", required=False),
     Edge("me", "smtp", "smtp-relay", 587, "test message by mail", required=False),
     Edge("manager", "keycloak", "keycloak", 8443, "Users & Roles"),
     Edge("manager", "litellm", "litellm", 4000, "Models & Usage", required=False),
+    # agentgateway. The callers of models are those of LiteLLM above (`_declared`).
+    Edge("nginx", "agentgateway", "agentgateway", 15002, "administration UI and public /v1",
+         required=False, sni="agentgateway-web"),
+    Edge("manager", "agentgateway", "agentgateway", 15001, "Models & Usage", required=False,
+         sni="agentgateway-manage"),
+    Edge("agentgateway", "keycloak", "keycloak", 8443, "admin UI sign-in", required=False),
+    Edge("agentgateway", "localai", "localai", 8080, "local models", required=False),
+    Edge("agentgateway", "voice", "speaches", 8000, "speech-to-text", required=False),
+    Edge("agentgateway", "voice", "chatterbox", 8004, "text-to-speech", required=False),
+    Edge("agentgateway", "memory", "papaia-memory", 8080, "memory of the person",
+         required=False),
 )
+
+# The memory processor behind agentgateway is on two internal networks only, and dials
+# papaia-memory on this one: the gateway of its node carries the name there.
+PROCESSOR_NETWORK = "papaia-memory-processor-net"
 
 # Services that discover the identity provider through its public URL from inside the
 # container (LibreChat fetches the issuer's discovery document). Where the proxy runs on
 # another node, the gateway carries the public auth host name as well and passes the TCP
 # stream to the proxy's port 443 there: the real certificate, no split DNS.
-PUBLIC_AUTH_CALLERS = ("librechat", "localai", "rag", "manager", "litellm", "knowledge-map")
+PUBLIC_AUTH_CALLERS = ("librechat", "localai", "rag", "manager", "litellm", "knowledge-map",
+                       "memory")
 
 
 @dataclass(frozen=True)
@@ -147,10 +172,13 @@ class Route:
     target_service: str
     purposes: tuple[str, ...]
     required: bool
+    server_name: str = ""
+    # The network the gateway carries `host` on, where it is not papaia-net.
+    network: str = ""
 
     @property
     def sni(self) -> str:
-        return self.host
+        return self.server_name or self.host
 
 
 @dataclass
@@ -239,12 +267,27 @@ def _proxy_nodes_of(topo: Topology, edge: Edge, env: dict[str, str]) -> tuple[st
     return (topo.proxy_of_host(_public_host(edge.target, env), edge.target),)
 
 
+def _declared(active: list[str]) -> tuple[Edge, ...]:
+    """EDGES for this installation. While agentgateway is the model gateway the callers of
+    models still dial LiteLLM's address, and the gateway's node hands it to agentgateway.
+    The proxy is not among them: it publishes agentgateway on its own port."""
+    if topology.LITELLM_SERVICE in active or topology.AGENTGATEWAY_SERVICE not in active:
+        return EDGES
+    return tuple(
+        replace(edge, target=topology.AGENTGATEWAY_SERVICE,
+                forward=topology.AGENTGATEWAY_SERVICE)
+        if edge.target == topology.LITELLM_SERVICE and edge.caller != topology.PROXY_SERVICE
+        else edge
+        for edge in EDGES
+    )
+
+
 def edges(topo: Topology, active: list[str], env: dict[str, str] | None = None) -> list[Edge]:
     """The edges that cross a node boundary in this topology. An edge of the proxy leaves
     from the proxy node that needs it; with several proxies it carries that node."""
     env = env or {}
     found: list[Edge] = []
-    for edge in EDGES:
+    for edge in _declared(active):
         if edge.caller not in active or edge.target not in active or not _published(edge, env):
             continue
         target_node = topo.node_of(edge.target)
@@ -287,7 +330,7 @@ def _target_host(edge: Edge) -> tuple[str, int]:
         return "nginx-proxy-manager", 443
     if edge.host == GATE_CHECK_SERVICE:
         return GATE_CHECK_SERVICE, GATE_CHECK_PORT
-    return edge.host, edge.port
+    return edge.forward or edge.host, edge.port
 
 
 def _callers(host: str) -> str:
@@ -325,7 +368,9 @@ def plan(topo: Topology, active_profiles: list[str], env: dict[str, str]) -> Lin
             entry["purposes"].append(edge.purpose)
         entry["required"] = entry["required"] or edge.required
         local_host, local_port = _target_host(edge)
-        sni_entry = nodes[target_node].inbound.setdefault(edge.host, (local_host, local_port, []))
+        sni_entry = nodes[target_node].inbound.setdefault(
+            edge.sni or edge.host, (local_host, local_port, [])
+        )
         if caller_node not in sni_entry[2]:
             sni_entry[2].append(caller_node)
 
@@ -342,6 +387,10 @@ def plan(topo: Topology, active_profiles: list[str], env: dict[str, str]) -> Lin
                 target_service=edge.target,
                 purposes=tuple(entry["purposes"]),
                 required=entry["required"],
+                server_name=edge.sni,
+                network=(PROCESSOR_NETWORK
+                         if (edge.caller, edge.target)
+                         == (topology.AGENTGATEWAY_SERVICE, "memory") else ""),
             )
         )
 
@@ -485,10 +534,12 @@ def gateway_override(plan_: LinkPlan, node: Node, bundle_root: str, image: str =
         service["image"] = image
     if link.inbound:
         service["ports"] = [f"{link_bind_address(node)}:{topo.link_port}:{topo.link_port}"]
-    network: dict = {}
-    if link.aliases:
-        network["aliases"] = link.aliases
-    service["networks"] = {"papaia-net": network or None}
+    names: dict[str, set[str]] = {"papaia-net": set()}
+    for route in link.routes:
+        names.setdefault(route.network or "papaia-net", set()).add(route.host)
+    service["networks"] = {
+        net: {"aliases": sorted(hosts)} if hosts else None for net, hosts in names.items()
+    }
     return {"services": {GATEWAY_SERVICE: service}}
 
 

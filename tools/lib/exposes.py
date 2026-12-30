@@ -8,8 +8,14 @@ catalog render. A section that does not pass is refused with the field and the r
 
 Besides the schema, the checks the schema cannot express on one section: every `id`
 is unique within the section (the catalog render checks uniqueness across the
-installation), and `resource.id_field` names a property of the operation's
+installation) and `resource.id_field` names a property of the operation's
 `input_schema`.
+
+A widget the schema accepts can still be one a start page must not offer
+(`widget_faults`). That does not refuse the section: releases before the core
+rendered widgets accepted any that passed the schema, and a fault of one widget must
+not stop an installation that already runs the add-on. The catalog leaves the widget
+out with a warning; `addon install` and `addon upgrade` refuse a new version with it.
 """
 
 from __future__ import annotations
@@ -58,6 +64,51 @@ def check(section: object, where: str) -> None:
                     f"{where}: exposes/{index}/operations/{number}/resource/id_field: "
                     f"'{field}' names no property of input_schema"
                 )
+
+
+def widget_faults(section: list) -> dict[tuple[int, int], str]:
+    """The widgets of a checked section that no start page may offer:
+    (entry index, widget index) -> the field and the reason.
+
+    A start page calls the operation of a widget by itself, as the person who looks at it,
+    so only a reading operation of the widget's own entry may be named. `input` against the
+    operation's `input_schema` and `link_target` are left to the kit's manifest check: the
+    core's validator refuses schema keywords it does not implement, and a start page leaves
+    an unknown link off."""
+    from . import catalog  # it imports this module
+
+    roles = {role["name"] for entry in section for role in entry.get("roles") or ()}
+    faults: dict[tuple[int, int], str] = {}
+    for index, entry in enumerate(section):
+        effects: dict[str, set[str]] = {}
+        for operation in entry.get("operations") or ():
+            effects.setdefault(operation["name"], set()).add(operation["effect"])
+        seen: set[str] = set()
+        for number, widget in enumerate(entry.get("widgets") or ()):
+            at = f"exposes/{index}/widgets/{number}"
+            reason = None
+            if widget["id"] in seen:
+                reason = f"{at}/id: '{widget['id']}' is declared twice"
+            elif effects.get(widget["operation"]) != {"read"}:
+                reason = (
+                    f"{at}/operation: '{widget['operation']}' is no operation of this entry "
+                    "with effect read"
+                )
+            elif undeclared := sorted(set(widget["visible_for_roles"]) - roles):
+                reason = (
+                    f"{at}/visible_for_roles: not declared in roles[]: {', '.join(undeclared)}"
+                )
+            else:
+                # The schema leaves the values of `input` open; YAML writes some that
+                # JSON has not (a date, NaN, a key that is no string).
+                try:
+                    catalog.canonical_json(widget.get("input", {}))
+                except ValueError as exc:
+                    reason = f"{at}/input: has no JSON form ({exc})"
+            seen.add(widget["id"])
+            if reason:
+                faults[(index, number)] = reason
+    return faults
 
 
 def operation_names(section: list) -> set[str]:

@@ -28,6 +28,7 @@ from . import (
     compat,
     components,
     deployment,
+    gateway_address,
     keycloak_role_sync,
     semver,
 )
@@ -273,7 +274,8 @@ def _attached(manifest: dict) -> list:
     """The core services the manifest puts on the add-on's networks: `networks.attach`,
     and papaia-audit for `networks.audit`, so a move between the two is no removal."""
     networks = manifest.get("networks") or {}
-    found = _as_list(networks.get("attach"))
+    # Naming the gateway by its neutral name instead is no change of what is attached.
+    found = gateway_address.services_of(_as_list(networks.get("attach")))
     if isinstance(networks.get("audit"), dict) and compat.AUDIT_SERVICE not in found:
         found = [*found, compat.AUDIT_SERVICE]
     return found
@@ -627,6 +629,11 @@ def format_plan(plan: dict) -> str:
             "New Keycloak clients or mappers: imported by hand, unless the manifest names the "
             "client under client_secrets (applying the upgrade creates it, or the next "
             "'start' or 'addon start' when Keycloak is not reachable)."
+        )
+    if plan.get("roles_dropped"):
+        lines.append(
+            "Realm roles this version no longer declares (they stay unless you confirm their "
+            "deletion or pass --delete-roles): " + ", ".join(plan["roles_dropped"])
         )
     notes = man.get("install_notes_added") or []
     if notes:

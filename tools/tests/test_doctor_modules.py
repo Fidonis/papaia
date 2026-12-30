@@ -479,6 +479,31 @@ def test_a_core_tool_server_without_kit_endpoints_reports_its_container(stack, s
     )
 
 
+def test_a_core_entry_behind_a_tls_bridge_reports_the_server_behind_it(
+    stack, stubs, monkeypatch
+):
+    """`rag.uploads` names the manager's bridge (Fidonis/papaia#952): the bridge passes the
+    probe on, and the health that counts is the manager's."""
+    assert doctor.BRIDGED_SERVERS == {"manager-tls": "papaia-manager"}
+    # The stub stands where the bridge is: it is addressed as `localhost`.
+    monkeypatch.setattr(doctor, "BRIDGED_SERVERS", {"localhost": "papaia-manager"})
+    write_runner_image(stack)
+    module = stubs(healthz_code=404, healthz_body="", metrics_code=404, metrics_text="")
+    write_catalog(stack, entry("core:manager", module.address, entry_id="rag.uploads"))
+    docker = Docker(healthy_core() + healthy_addon() + [
+        core_container("localhost", "Up 2 hours"),
+        core_container("papaia-manager", "Up 1 hour (unhealthy)"),
+    ])
+    check = result(run(stack, docker), "modules")
+
+    assert check.status == FAIL
+    row = next(r for r in check.details["modules"] if r["module"] == "core:manager")
+    assert row["health"][0]["text"] == (
+        f"http://localhost:{module.port} serves no kit health endpoint; "
+        "its container papaia-papaia-manager-1 is unhealthy"
+    )
+
+
 def test_an_unhealthy_core_tool_server_without_kit_endpoints_is_fail(stack, stubs):
     write_runner_image(stack)
     module = stubs(healthz_code=404, healthz_body="", metrics_code=404, metrics_text="")

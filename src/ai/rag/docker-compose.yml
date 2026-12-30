@@ -6,12 +6,13 @@
 # OPTIONAL — activate with profile `rag`:
 #   COMPOSE_PROFILES=...,rag   OR   papaia-ctl setup --rag
 #
-# Five services and one start-up job form one module (label `de.fidonis.module: papaia-rag`):
+# Six services and one start-up job form one module (label `de.fidonis.module: papaia-rag`):
 #
 #   qdrant              vector database, JWT RBAC enabled
 #   qdrant-mcp          OIDC + RBAC MCP server in front of Qdrant (for LibreChat)
 #   qdrant-mcp-tls      TLS bridge in front of qdrant-mcp, the address of the catalog
 #   qdrant-ingest       scheduled document ingestion, REST + MCP (managed in papaia-manager)
+#   qdrant-ingest-tls   TLS bridge in front of the ingester's MCP endpoint, its catalog address
 #   qdrant-ingest-tika  Apache Tika text extraction for the ingester
 #   qdrant-ingest-init  one-shot: hands the two volumes of the ingester to the user it runs as
 #
@@ -21,11 +22,15 @@
 # Networks (docs/rag.md):
 #
 #   papaia-rag-net           internal, no route out: qdrant, qdrant-mcp, qdrant-mcp-tls,
-#                            qdrant-ingest and their peers, which a generated override
-#                            (lib/rag_network.py) attaches while their profile runs on the
+#                            qdrant-ingest, qdrant-ingest-tls and their peers, which a
+#                            generated override (lib/rag_network.py) attaches while their profile runs on the
 #                            host: Keycloak (signing keys), LiteLLM (embeddings,
 #                            reranking), LibreChat, papaia-manager, me-web, the edge and
 #                            the link gateway.
+#   <project>-papaia-rag-work
+#                            internal, generated while the profile work runs: the two TLS
+#                            bridges and papaia-work-bff, which calls the catalog addresses.
+#                            The workplace joins no other network of this profile.
 #   papaia-rag-extract-net   internal, no route out: the ingester, the search server
 #                            and the text extractors (Tika, and docling-serve with the
 #                            profile rag-docling). The extractors parse foreign
@@ -114,7 +119,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-mcp:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.7.0@sha256:ff741eef091c3b1c94cddd44778c254d39de90d5660a842066f8a30be81a2ba1
+    image: ghcr.io/fidonis/qdrant-mcp-rbac:0.8.0@sha256:4021abce4e3e818e8991196ec72d6a0143fd4bcb6be7ab2aa825e21c55785f24
     restart: unless-stopped
     environment:
       OIDC_ISSUER_URL:        ${OIDC_ISSUER}
@@ -129,13 +134,15 @@ services:
       # Doubles as Qdrant's api-key — see the note on the qdrant service.
       QDRANT_JWT_SECRET:      ${QDRANT_JWT_SECRET}
       QDRANT_JWT_TTL:         ${QDRANT_MCP_QDRANT_JWT_TTL:-3600}
-      EMBEDDING_API_URL:      http://litellm:4000/v1
+      EMBEDDING_API_URL:      ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}/v1
       # The module key papaia-ctl makes for the search server (papaia-rag-search, ADR
       # 0031 amendment 2); empty until the gateway serves an embedding route.
       EMBEDDING_API_KEY:      ${QDRANT_MCP_EMBEDDING_API_KEY:-}
-      # The model of the personal collections (`add_personal_document`), the gateway's local
-      # embedding alias. Read from qdrant-mcp-rbac 0.7.0 on; 0.5.3 ignores it. Its route must
-      # take the class `personal` (docs/rag.md).
+      # The model new personal collections record (`add_personal_document`), the gateway's
+      # local embedding alias. The generated override docker-compose.rag-net.override.yml
+      # names the model behind the alias instead where it is known (docs/rag.md "Personal
+      # collections"). Read from qdrant-mcp-rbac 0.7.0 on; 0.5.3 ignores it. Its route must
+      # take the class `personal`.
       PERSONAL_EMBEDDING_MODEL: papaia-embed
       # Reranking of the text searches (RERANK_MODEL) through the gateway's /v1/rerank with
       # the module key above: the generated override docker-compose.rag-net.override.yml
@@ -262,6 +269,38 @@ services:
       de.fidonis.role:   tls-bridge
     profiles: [rag]
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  #  TLS BRIDGE — qdrant-ingest-tls in front of the ingester's tool server
+  #
+  #  The same bridge for the MCP endpoint of qdrant-ingest (port 8300, no TLS
+  #  listener): the catalog entry qdrant.ingest names
+  #  https://qdrant-ingest-tls:8443/mcp, so papaia Flow's link bridge can call it
+  #  with a person's token. It passes the bytes to qdrant-ingest:8300 and holds no
+  #  token. The chat keeps calling qdrant-ingest:8300 directly. ADR 0048
+  #  decision 14, docs/rag.md, Fidonis/papaia#868.
+  # ═══════════════════════════════════════════════════════════════════════════
+  qdrant-ingest-tls:
+    logging: *papaia-logging
+    image: haproxy:3.2.26-alpine@sha256:1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./qdrant-ingest-tls/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      # The folder, not the files: a renewal replaces them.
+      - ${PAPAIA_CONFIG_DIR}/pki/core/qdrant-ingest-tls:/run/papaia/tls:ro
+    depends_on:
+      qdrant-ingest:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      - papaia-rag-net
+    labels:
+      de.fidonis.module: papaia-rag
+      de.fidonis.role:   tls-bridge
+    profiles: [rag]
+
   # Hands the two named volumes to the user the ingester runs as (UID:GID of the root
   # .env); runs before every start of qdrant-ingest. A new volume takes the owner the image
   # presets (1000:1000), so with another operator UID the service could not open its
@@ -271,7 +310,7 @@ services:
   # private folders the ingester made (a hand-over with CAP_CHOWN alone stops there).
   qdrant-ingest-init:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-ingest:1.4.0@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70
+    image: ghcr.io/fidonis/qdrant-ingest:1.5.0@sha256:0d245c18e928ef480903f5aa27630b74468f81fcd04e17ec133a7caad13df0a1
     restart: "no"
     user: "0:0"
     command:
@@ -332,7 +371,7 @@ services:
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/qdrant-ingest:1.4.0@sha256:dc572bd343dd96916819cd1c6f788086906997e395c5d2070bbf9409c539bb70
+    image: ghcr.io/fidonis/qdrant-ingest:1.5.0@sha256:0d245c18e928ef480903f5aa27630b74468f81fcd04e17ec133a7caad13df0a1
     restart: unless-stopped
     # Jobs stop cooperatively between documents; give them room to finish.
     stop_grace_period: 60s
@@ -341,7 +380,7 @@ services:
       - ./.env
     environment:
       OIDC_ISSUER:          ${OIDC_ISSUER}
-      QI_EMBEDDING_API_URL: http://litellm:4000/v1
+      QI_EMBEDDING_API_URL: ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}/v1
       QI_TIKA_URL:          http://qdrant-ingest-tika:9998
       QI_HTTP_HOST:         0.0.0.0
       QI_HTTP_PORT:         "8300"
@@ -398,29 +437,57 @@ services:
   #  TEXT EXTRACTOR — Apache Tika server
   #
   #  A JVM plus roughly 200 parsers, kept out of the ingester image so that
-  #  image stays small and a parser OOM has its own blast radius. OCR for
-  #  scanned PDFs needs the -full image variant, which also wants a larger heap.
-  #  Tika 4 takes its OCR settings from its own configuration, not from the
-  #  ingester's QI_TIKA_OCR_* variables, and needs qdrant-ingest 1.1.0 or later.
+  #  image stays small and a parser OOM has its own blast radius. It is the
+  #  extraction service of the whole platform: it runs for the profile `rag`
+  #  and for the profile `work` (ADR 0050, docs/extraction.md), once for both.
   #
-  #  It reads foreign documents, so it sits on the internal extraction network
-  #  alone: the ingester and the search server (the text of a person's own
-  #  documents) are its only peers, and it has no route out of the host.
+  #  The -full image brings Tesseract with German and English. OCR is off unless
+  #  a request names the preset `workplace` (tika-config.json), so the ingester
+  #  and the search server read a file as before. Tika 4 takes its OCR settings
+  #  from that configuration, not from the ingester's QI_TIKA_OCR_* variables,
+  #  and needs qdrant-ingest 1.1.0 or later.
+  #
+  #  It reads foreign documents, so it sits on internal networks only and has no
+  #  route out of the host. In this file it is on papaia-extract-net, with the
+  #  workplace's backend and papaia-extract (src/infra/extract). While the
+  #  profile rag runs, the override of lib/rag_network.py adds
+  #  papaia-rag-extract-net, where the ingester and the search server reach it.
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest-tika:
     logging: *papaia-logging
-    image: docker.io/apache/tika:4.3.0-1@sha256:12c38d08541b5cfc5b2da7c1da8f561444fefed96a34ced42d3241c98f073864
+    image: docker.io/apache/tika:4.3.0-1-full@sha256:e1355a6497d8250d76e62ec7e71eb9e48f3c6a713b2130a5ca1dd85c61a30aff
     restart: unless-stopped
+    command: ["-c", "/opt/tika-config.json"]
     environment:
-      JAVA_OPTS: "-Xmx${QI_TIKA_HEAP:-2g}"
+      # Read by every JVM of the server: the server itself and its four parsers.
+      JDK_JAVA_OPTIONS: "-Xmx${QI_TIKA_HEAP:-2g}"
+    volumes:
+      - type: bind
+        source: ./tika-config.json
+        target: /opt/tika-config.json
+        read_only: true
+        bind:
+          create_host_path: false
+    # Uploads and the working files of a parse live in memory and end with it.
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    mem_limit: ${QI_TIKA_MEM_LIMIT:-6g}
+    pids_limit: 1024
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:9998/tika"]
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 60s
     networks:
-      - papaia-rag-extract-net
+      - papaia-extract-net
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     labels:
-      de.fidonis.module: papaia-rag
+      de.fidonis.module: papaia-extract
       de.fidonis.role:   text-extractor
-    profiles: [rag]
+    profiles: [rag, work]
 
   # ═══════════════════════════════════════════════════════════════════════════
   #  LAYOUT EXTRACTOR — docling-serve (optional, profile rag-docling)
@@ -432,7 +499,7 @@ services:
   #  and /tmp are in memory. Callbacks, remote services and external plugins are
   #  off, so it opens no connection of its own. No API key: its peers are the two
   #  callers on the extraction network, of which only the ingester uses it.
-  #  The pinned qdrant-ingest 1.4.0 reads QI_DOCLING_URL (Fidonis/papaia#864) and
+  #  The pinned qdrant-ingest 1.5.0 reads QI_DOCLING_URL (Fidonis/papaia#864) and
   #  calls the service for a job that selects docling.
   # ═══════════════════════════════════════════════════════════════════════════
   qdrant-ingest-docling:

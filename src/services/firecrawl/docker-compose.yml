@@ -13,7 +13,7 @@ x-papaia-logging: &papaia-logging
 services:
   firecrawl:
     logging: *papaia-logging
-    image: ghcr.io/firecrawl/firecrawl:2.11.987@sha256:5ea949a60c33ac44b646cb620c8a28ba8a24262b2afc86abce5c81cbe81bce1c
+    image: ghcr.io/firecrawl/firecrawl:2.11.989@sha256:053461b2b10601404a3079ac3cc9270ac10b53a7613c749ae6ba94347c6b57ea
     restart: unless-stopped
     environment:
       REDIS_URL: ${REDIS_URL:-redis://firecrawl-redis:6379}
@@ -78,7 +78,7 @@ services:
     labels:
       de.fidonis.module: papaia-firecrawl
       de.fidonis.role:   web-crawler
-    profiles: [librechat-websearch]
+    profiles: [web-search]
 
   firecrawl-playwright-service:
     logging: *papaia-logging
@@ -103,7 +103,7 @@ services:
     labels:
       de.fidonis.module: papaia-firecrawl
       de.fidonis.role:   browser
-    profiles: [librechat-websearch]
+    profiles: [web-search]
 
   firecrawl-redis:
     logging: *papaia-logging
@@ -115,7 +115,7 @@ services:
     labels:
       de.fidonis.module: papaia-firecrawl
       de.fidonis.role:   cache
-    profiles: [librechat-websearch]
+    profiles: [web-search]
 
   firecrawl-rabbitmq:
     logging: *papaia-logging
@@ -133,7 +133,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
-    profiles: [librechat-websearch]
+    profiles: [web-search]
 
   firecrawl-nuq-postgres:
     logging: *papaia-logging
@@ -148,4 +148,4 @@ services:
     labels:
       de.fidonis.module: papaia-firecrawl
       de.fidonis.role:   database
-    profiles: [librechat-websearch]
+    profiles: [web-search]

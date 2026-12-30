@@ -409,7 +409,7 @@ choices were to put the server behind TLS or to lose the collections.
    hosted test backend; a missing class takes the default and then the cap, so it never ends
    above `internal`. Aliases and fallbacks that reach the route get the lowest class as
    before, and the gateway's class guard refuses requests above `internal` on it.
-3. Every render (`papaia-ctl start`, `papaia-ctl render`) warns once per such route that its
+3. Every render, as in `papaia-ctl start`, warns once per such route that its
    traffic crosses the LAN unencrypted and that it receives at most `internal`.
    `papaia-ctl doctor model_endpoints` probes the host over plain http through the exit and
    reports `warn`, naming the routes; an answer of `papaia-egress` itself counts as a refusal.
@@ -466,10 +466,16 @@ else: neither by the caller of a request nor by the parameters of a model.
    routing field, with `400 routing_field_refused` and one audit row: `fallbacks`,
    `context_window_fallbacks`, `content_policy_fallbacks`, `context_window_fallback_dict`,
    `silent_model`, `router_settings_override`, `user_config`, `model_list`, `api_base`, `base_url`,
-   `custom_llm_provider`, `specific_deployment`. The value does not matter. The guard reads
-   the names of the fields of the body as the caller sent it (`proxy_server_request.body`),
-   not the request LiteLLM has completed with the router settings of a key or team; a
-   judged call without that body is refused.
+   `custom_llm_provider`, `specific_deployment`, `deployment_id`, `model_id`, `aws_region_name`,
+   `region_name`, `watsonx_region_name`, `watsonx_region`, `azure`, `use_litellm_proxy`, `text_completion`,
+   `prompt_id`, `litellm_credential_name`, `backend`, `extra_headers`, `organization`,
+   `api_key`, `headers`, `provider_specific_header`. Names are compared without case, a second
+   spelling of `model` counts as well, as does a model or one of these fields inside
+   `extra_body`, and `model` or one of these fields in the query string. The value does not
+   matter. The guard reads the names of the fields of the body as the caller sent it
+   (`proxy_server_request.body` and `credential_fields`) and the query of the request
+   (`proxy_server_request.url`), not the request LiteLLM has completed with the router
+   settings of a key or team; a judged call without that body or URL is refused.
 2. The render refuses `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`,
    `context_window_fallback_dict` and `silent_model` in the `litellm_params` of a model, a
    `model` starting with `auto_router/` and `router_settings.default_litellm_params`, from
@@ -483,3 +489,63 @@ render and has to be changed. What is set while the gateway runs and kept in Lit
 database (router settings of the admin interface or `/config/update`, of a key or team,
 models registered there) stays outside both checks, as a registered model stays outside the
 render.
+
+## Amendment 5 (2026-12-24): the speech routes of the profile voice
+
+The text above and amendments 1 to 4 stand unchanged; this amendment gives the two speech
+routes a class of their own and lets the workplace use them (Fidonis/papaia#956).
+
+**Context.** The routes `voice-stt` and `voice-tts` of the profile `voice` had the class
+every undeclared route has, and the template of the root `.env` sets
+`PAPAIA_MODEL_MAX_CLASS=internal`. The workplace dictates typed text and reads answers aloud,
+and an answer can belong to a conversation of any class. Both engines run inside the stack.
+
+**Decision.**
+
+1. A route to a shipped speech engine (`http://speaches:8000/v1`,
+   `http://chatterbox:8004/v1`) whose entry names no class takes `professional_secret`,
+   not `PAPAIA_MODEL_MAX_CLASS`. An overlay entry with a class lowers it, since a name with
+   several deployments takes the lowest; a route to any other address takes the class of its
+   entry or the default, as before.
+2. While the profile `voice` is on, the key of the workplace holds both routes, declared
+   `professional_secret`, and the audio routes of the gateway; no other module key holds
+   them. The class guard judges a transcription and a speech request like a chat request.
+
+**Consequences.** After the update, `voice-stt` and `voice-tts` change from `internal` to
+`professional_secret` on an installation that declared nothing for them (one
+`model_route.class` row each). LibreChat calls them with the master key, which the guard does
+not judge, as before. Two things follow without a step by the operator:
+
+- A virtual key that declares no class and names none in `x-papaia-data-class` is judged at
+  `professional_secret`. On an installation without a declared class it was refused on these
+  routes and is now served.
+- The chat names the lowest class of all gateway routes to the search server of `rag`
+  (`X-Papaia-Route-Class`), the speech routes included, since the chat sends answers to them.
+  Where every other route was declared above the default, the speech routes held that class
+  down; it now rises, and the chat searches collections up to it. Where it was `public`, the
+  model specs that name the search server lose web search.
+
+## Amendment 6 (2026-12-26): models of LiteLLM's database
+
+The text above and amendments 1 to 5 stand unchanged; this amendment lets the operator declare
+a class for a model the render does not see.
+
+**Context.** A model registered in LiteLLM's admin interface is kept in its database. It is in
+no route file, so the class guard refuses every request of a virtual key to it. Operators who
+need such a model, because the key of a provider stays in the database, added its line to
+`model-routes.json` by hand. Every render dropped the line again, and the requests failed after
+the next `start` or upgrade until somebody noticed; `doctor model_gateway_classes` reported the
+file as wrong in between.
+
+**Decision.** `PAPAIA_MODEL_DATABASE_ROUTES` in the root `.env` names such models with their
+class. The render adds them to the route file, one `model_route.class` row each, and the class
+the chat names to the search server counts them. The class is `internal` at most. The shipped
+names (`papaia-`) and the names of the rendered configuration are refused there. The fallback
+and grouping rule of the text above holds between both: a declared model receives no more than
+a route of the rendered configuration it can end at, a wildcard entry matching its name
+included, and an alias that falls back to a declared model receives no more than its class.
+
+**Consequences.** The declaration says nothing about where the model runs: the rules for hosts
+outside the stack and `papaia-egress` still do not see it, which is why the ceiling is that of
+a hosted test backend. A model that needs a higher class goes into the overlay. The platform
+catalog does not list these models. Without the variable nothing changes.

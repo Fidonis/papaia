@@ -138,7 +138,7 @@ CHAT_ADDRESS_UNKNOWN = (
 )
 
 # Every client whose addresses the core sets from its own settings (load below).
-CORE_CLIENTS = frozenset({*_CLIENT_HOSTS, "papaia-me", "oauth2-proxy"})
+CORE_CLIENTS = frozenset({*_CLIENT_HOSTS, "papaia-me", "oauth2-proxy", "agentgateway"})
 
 
 class HardeningError(ValueError):
@@ -334,6 +334,14 @@ def load(
             uris.origins,
             post_logout=(f"{origin}{path}/_kit/signed-out", f"{origin}{path}/"),
         )
+    # The administration UI of agentgateway names its exact callback
+    # (lib/agentgateway_access.py); its client exists only while the profile `agentgateway`
+    # is on (keycloak_role_sync).
+    gateway = _value(env, "AGENTGATEWAY_PUBLIC_URL")
+    if not _unset(gateway):
+        origin, path = _base("AGENTGATEWAY_PUBLIC_URL", gateway, https_only)
+        add("agentgateway", "AGENTGATEWAY_PUBLIC_URL", gateway,
+            f"{origin}{path}/api/auth/callback")
     # oauth2-proxy names its exact callback (src/infra/oauth2-proxy/docker-compose.yml:
     # --redirect-url): its own name on the edge (OAUTH2_PROXY_PUBLIC_URL), else, with
     # direct port access, its own port of PAPAIA_HOST.

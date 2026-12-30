@@ -154,7 +154,7 @@ def test_a_volume_with_two_mounters_keeps_both_services():
         # underscore, whose profile does not match its module either.
         ("litellm-postgresql", "litellm-db", "litellm", "litellm"),
         ("keycloak-postgresql", "keycloak-postgres", "keycloak", "keycloak"),
-        ("searxng_config", "searxng", "searxng", "librechat-websearch"),
+        ("searxng_config", "searxng", "searxng", "web-search"),
     ],
 )
 def test_volumes_whose_name_does_not_predict_their_owner(

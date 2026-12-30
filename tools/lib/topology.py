@@ -76,9 +76,13 @@ from . import (
     common,
     compat,
     envtree,
+    gateway_address,
+    hosted_model,
     keycloak_role_sync,
+    memory_profile,
     paperless_gate,
     render_core,
+    replay_access,
 )
 from . import deployment as deployment_module
 
@@ -186,9 +190,16 @@ CATALOGUE: dict[str, ServiceSpec] = {
         ),
         ServiceSpec(
             "websearch",
-            "LibreChat web search",
-            ("librechat-websearch",),
+            "Web search (SearXNG, Firecrawl)",
+            ("web-search", "librechat-websearch"),
             ("services/searxng", "services/firecrawl", "ai/jinaai"),
+            start_group=2,
+        ),
+        ServiceSpec(
+            "web-search-mcp",
+            "Web search for persons (mcp-websearch)",
+            ("web-search-mcp",),
+            (),
             start_group=2,
         ),
         ServiceSpec(
@@ -220,6 +231,23 @@ CATALOGUE: dict[str, ServiceSpec] = {
             ("knowledge-map",),
             ("ai/knowledge-map",),
             start_group=2,
+        ),
+        ServiceSpec(
+            "agentgateway",
+            "agentgateway (preview)",
+            # The second profile is the processor of the memory, which the generated
+            # override switches on (lib/agentgateway.py).
+            ("agentgateway", "papaia-memory-gateway"),
+            (),
+            start_group=1,
+            public_url=("", "AGENTGATEWAY_PUBLIC_URL"),
+        ),
+        ServiceSpec(
+            "memory",
+            "Memory (papaia-memory)",
+            ("memory",),
+            (),
+            start_group=1,
         ),
         ServiceSpec(
             "smtp",
@@ -298,18 +326,30 @@ CATALOGUE: dict[str, ServiceSpec] = {
 # lists rendered there and joins the egress networks of the add-ons, which run there too,
 # papaia-audit mounts its certificates and secrets from it, me-web reads the rendered
 # registry and catalog from it, the connection registry mounts its certificates and
-# the rendered catalog from it and shares its network with me-web, and papaia-work-bff
-# mounts the catalog, the halt folder, its audit certificate and its azp list from it.
+# the rendered catalog from it and shares its network with me-web, papaia-memory mounts its
+# secrets and shares its key with the gateway through it, papaia-work-bff
+# mounts the catalog, the halt folder, its audit certificate and its azp list from it, and
+# mcp-websearch the last three.
 CONTROLLER_ONLY = (
-    "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect"
+    "manager", "rag", "knowledge-map", "egress", "audit", "me", "work", "connect",
+    "web-search-mcp", "memory",
 )
+
+# The two model gateways. A distributed installation runs one of them: both serve the
+# same address across nodes (lib/gateway_address.py).
+LITELLM_SERVICE = gateway_address.LITELLM
+AGENTGATEWAY_SERVICE = gateway_address.AGENTGATEWAY
+# The processor of the memory behind agentgateway: it runs on the gateway's node while the
+# memory is part of the installation.
+MEMORY_PROCESSOR_PROFILE = "papaia-memory-gateway"
 
 # The bundled reverse proxy. Its profile, not the `nginx` service, says whether it runs.
 PROXY_PROFILE = "nginx"
 # The catalogue service of the proxy: the one service that may run on several nodes.
 PROXY_SERVICE = "nginx"
 
-# Placed together: web search is a LibreChat feature and talks to nothing else;
+# Placed together while both run: web search talks to nothing but the chat then (without
+# the chat it is placed freely, and the workplace's server reaches it over the link);
 # papaia-lifecycle reaches Keycloak only over an internal network of that node, and
 # papaia-people reads the directory over the stack network of that node.
 COLOCATED = (("websearch", "librechat"), ("lifecycle", "keycloak"), ("people", "keycloak"))
@@ -325,6 +365,10 @@ CORE_OVERRIDES = (
     "docker-compose.image-mirror.override.yml",
     "docker-compose.litellm-config.override.yml",
     "docker-compose.librechat-config.override.yml",
+    "docker-compose.web-search.override.yml",
+    # The networks of the profile rag (lib/rag_network.py).
+    "docker-compose.rag-net.override.yml",
+    "docker-compose.knowledge-map-telemetry.override.yml",
 )
 
 # Root keys that point at the controller's own directories. On another node they are
@@ -422,8 +466,12 @@ class Topology:
 
     def node_of(self, service: str) -> str:
         """The node a service runs on: its placement, else the controller. For `nginx`
-        with several proxies, the node of the default proxy."""
-        return self.placement.get(service) or self.controller
+        with several proxies, the node of the default proxy. agentgateway without a
+        placement of its own takes the one of LiteLLM, the gateway it stands in for."""
+        node = self.placement.get(service)
+        if not node and service == AGENTGATEWAY_SERVICE:
+            node = self.placement.get(LITELLM_SERVICE)
+        return node or self.controller
 
     @property
     def proxy_nodes(self) -> tuple[str, ...]:
@@ -777,9 +825,15 @@ def from_flags(
         if service == PROXY_SERVICE:
             proxies = names if len(names) > 1 else ()
     # A service placed on the controller is the default; keep the block short. Several
-    # proxies stay listed, whichever node comes first.
+    # proxies stay listed, whichever node comes first, and agentgateway kept on the
+    # controller while LiteLLM is placed elsewhere, which it would follow otherwise.
+    elsewhere = placement.get(LITELLM_SERVICE, controller) != controller
     placement = {
-        s: n for s, n in placement.items() if n != controller or (s == PROXY_SERVICE and proxies)
+        s: n
+        for s, n in placement.items()
+        if n != controller
+        or (s == PROXY_SERVICE and proxies)
+        or (s == AGENTGATEWAY_SERVICE and elsewhere)
     }
     return Topology(
         mode=DISTRIBUTED,
@@ -985,6 +1039,15 @@ def _host_of(url: str) -> str:
         return ""
 
 
+def _followed_by_agentgateway(topo: Topology, service: str, active: list[str]) -> bool:
+    """Whether a placement of LiteLLM places agentgateway, which has none of its own."""
+    return (
+        service == LITELLM_SERVICE
+        and AGENTGATEWAY_SERVICE in active
+        and AGENTGATEWAY_SERVICE not in topo.placement
+    )
+
+
 def validate(
     topo: Topology,
     *,
@@ -1070,10 +1133,15 @@ def validate(
         if node not in topo.nodes:
             found.errors.append(f"placement puts '{service}' on unknown node '{node}'")
             continue
-        if service not in active:
+        if service not in active and not _followed_by_agentgateway(topo, service, active):
             found.warnings.append(
                 f"placement of '{service}' has no effect: the service is not switched on"
             )
+    if LITELLM_SERVICE in active and AGENTGATEWAY_SERVICE in active:
+        found.errors.append(
+            "LiteLLM and agentgateway do not run side by side on a distributed installation:"
+            " choose one with 'papaia-ctl setup --model-gateway=agentgateway|litellm'"
+        )
     _validate_proxies(topo, found, active_profiles, env)
     for node in topo.nodes.values():
         if node.ingress_ip and (
@@ -1311,7 +1379,7 @@ def attached_services(repo_root: Path, manifest: dict) -> list[str]:
     have are left to the compatibility check, which reports them."""
     networks = (manifest or {}).get("networks") or {}
     attach = networks.get("attach") or []
-    attach = list(attach) if isinstance(attach, list) else []
+    attach = gateway_address.services_of(attach) if isinstance(attach, list) else []
     if isinstance(networks.get("audit"), dict):
         attach.append(compat.AUDIT_SERVICE)
     by_name = {s.name: s for s in compose_services(repo_root)}
@@ -1325,6 +1393,16 @@ def attached_services(repo_root: Path, manifest: dict) -> list[str]:
             if owner and owner not in found:
                 found.append(owner)
     return found
+
+
+def _served(services: list[str], active: list[str]) -> list[str]:
+    """`services` as an add-on reaches them: LiteLLM's name stands for agentgateway while
+    that is the gateway of the installation (lib/gateway_address.py)."""
+    if LITELLM_SERVICE in active or AGENTGATEWAY_SERVICE not in active:
+        return services
+    return list(dict.fromkeys(
+        AGENTGATEWAY_SERVICE if s == LITELLM_SERVICE else s for s in services
+    ))
 
 
 def placement_problem(
@@ -1345,7 +1423,7 @@ def placement_problem(
         )
     elsewhere = [
         f"{service} ({', '.join(topo.nodes_of(service))})"
-        for service in attached_services(repo_root, manifest)
+        for service in _served(attached_services(repo_root, manifest), active)
         if service in active and node not in topo.nodes_of(service)
     ]
     if elsewhere:
@@ -1362,7 +1440,7 @@ def default_addon_node(topo: Topology, repo_root: Path, manifest: dict, active: 
     one node, the controller wins when it is one of them (the data stays internal), else
     the proxy listed first."""
     shared: set[str] | None = None
-    for service in attached_services(repo_root, manifest):
+    for service in _served(attached_services(repo_root, manifest), active):
         if service in active:
             nodes = set(topo.nodes_of(service))
             shared = nodes if shared is None else shared & nodes
@@ -1491,6 +1569,79 @@ def _ship_addon_chat_content(config_dir: Path, staging: Path, node_dir: str) -> 
             _copy_path(config_dir / rel, staging / rel)
 
 
+def _agentgateway_override(config_dir: Path) -> dict:
+    """The override agentgateway's render wrote (lib/agentgateway.py), or {} without one."""
+    from . import agentgateway  # local: agentgateway builds on this module
+
+    path = config_dir / agentgateway.OVERRIDE
+    if not path.is_file():
+        return {}
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+# Entries of that override that only make sense where the gateway runs: they join a service
+# to a network the gateway or its database is on.
+_BESIDE_GATEWAY = ("papaia-memory", "papaia-replay")
+AGENTGATEWAY_NODE_OVERRIDE = "docker-compose.agentgateway.override.yml"
+
+
+def _ship_agentgateway(
+    config_dir: Path,
+    staging: Path,
+    services: list[str],
+    own: list[ComposeService],
+    controller: bool,
+) -> None:
+    """The part of agentgateway's override for the services of this node, and for the
+    gateway's node the password files of its database. The override carries the keys of
+    the providers and of the modules, so no node gets an entry of a service it does not
+    run."""
+    document = _agentgateway_override(config_dir)
+    if not document:
+        return
+    from . import agentgateway, agentgateway_access, model_usage  # local: see above
+
+    names = {s.name for s in own}
+    if AGENTGATEWAY_SERVICE not in services:
+        names.difference_update(_BESIDE_GATEWAY)
+    kept = {k: v for k, v in (document.get("services") or {}).items() if k in names}
+    if kept:
+        part: dict = {"services": kept}
+        used = {net for body in kept.values() for net in (body.get("networks") or ())}
+        networks = {k: v for k, v in (document.get("networks") or {}).items() if k in used}
+        if networks:
+            part["networks"] = networks
+        target = staging / "overrides" / AGENTGATEWAY_NODE_OVERRIDE
+        common.atomic_write(target, common.generated_override_text(part), mode=0o600)
+    if controller or AGENTGATEWAY_SERVICE not in services:
+        return
+    # Compose secrets of the database, which `config_mounts` does not list.
+    for rel in (agentgateway.DB_PASSWORD_FILE, agentgateway_access.DB_PASSWORD_FILE,
+                model_usage.REPLAY_PASSWORD_FILE):
+        _copy_path(config_dir / rel, staging / rel)
+
+
+def _retained_volumes(
+    config_dir: Path, repo_root: Path, topo: Topology, node: str, active: list[str]
+) -> list[str]:
+    """The volume keys of the model gateway that is switched off, on the node it ran on:
+    its database stays for a switch back, so a restore point keeps it, as on one host."""
+    from . import agentgateway  # local: agentgateway builds on this module
+
+    if AGENTGATEWAY_SERVICE in active and LITELLM_SERVICE not in active:
+        off = LITELLM_SERVICE
+    elif (LITELLM_SERVICE in active and AGENTGATEWAY_SERVICE not in active
+          and (config_dir / agentgateway.DB_PASSWORD_FILE).is_file()):
+        off = AGENTGATEWAY_SERVICE
+    else:
+        return []
+    if topo.node_of(off) != node:
+        return []
+    profiles = set(CATALOGUE[off].profiles)
+    owners = backup.resolve_core_volume_owners(repo_root)
+    return sorted(k for k, owner in owners.items() if profiles.intersection(owner.profiles))
+
+
 @dataclass
 class NodeBundle:
     node: str
@@ -1505,9 +1656,18 @@ class NodeBundle:
 def _render_dirs() -> set[str]:
     # The proxy's gate secret is written by `setup` on the controller and travels with
     # the proxy to its node; it is not state the proxy keeps.
+    from . import agentgateway  # local: agentgateway builds on this module
+
     return {target for target in render_core.BASE_RENDER_TARGETS} | {
         "infra/keycloak/realm-import",
+        # What agentgateway, its guard and the collector of its metrics read.
+        str(agentgateway.CONFIG_DIR),
+        str(agentgateway.GUARD_DIR),
+        str(agentgateway.METRICS_DIR),
         paperless_gate.PROXY_SECRET_DIR,
+        # The key the model gateway proves itself with at papaia-memory, likewise.
+        str(memory_profile.GATEWAY_DIR),
+        str(memory_profile.WORK_DIR),
     }
 
 
@@ -1528,6 +1688,10 @@ def project_node(
     services = topo.services_on(node.name, active)
     profiles = [p for p in cluster_profiles if service_of_profile(p) in services]
     profiles += [p for p in extra_profiles or [] if p not in profiles]
+    # The profile `memory` is the controller's, the processor runs next to the gateway.
+    if (AGENTGATEWAY_SERVICE in services and "memory" in cluster_profiles
+            and MEMORY_PROCESSOR_PROFILE not in profiles):
+        profiles.append(MEMORY_PROCESSOR_PROFILE)
     own = services_of(repo_root, services)
     referenced = referenced_variables(own)
 
@@ -1548,6 +1712,10 @@ def project_node(
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     root[ACTIVE_MODULES_KEY] = ",".join(cluster_profiles)
     root["PAPAIA_NODE"] = node.name
+    # An alias does not reach another host: across nodes the consumers dial the gateway's
+    # service, which the link gateway carries (lib/gateway_address.py).
+    if str(root.get(gateway_address.KEY) or "").rstrip("/") in ("", gateway_address.URL):
+        root[gateway_address.KEY] = gateway_address.ACROSS_NODES_URL
     root["HOST_IP"] = _bind_ip(node, cluster_profiles)
     root["INGRESS_HOST_IP"] = _ingress_bind_ip(node, services)
     if topo.multi_proxy:
@@ -1591,7 +1759,10 @@ def project_node(
             if rel in ("", "certs"):
                 continue
             source = config_dir / rel
-            if source.is_dir() and rel not in render_dirs:
+            # pki/core/<service>: the certificates `pki-issue` writes on the controller. They
+            # travel with their service, which cannot start without them. The CA's own
+            # folder (pki/ca, with its key) never does.
+            if source.is_dir() and rel not in render_dirs and not rel.startswith("pki/core/"):
                 # State the service keeps on its own node (the proxy's database and
                 # certificates, the ingester's catalogue). Created there, never shipped.
                 if rel not in state_dirs:
@@ -1599,6 +1770,8 @@ def project_node(
                 continue
             if not controller:
                 _copy_path(source, staging / rel)
+    if not controller and any(s.name == replay_access.SERVICE for s in own):
+        replay_access.write_node_files(staging, set(cluster_profiles))
     certs = ["local-ca.crt"] + [c for name in services for c in CATALOGUE[name].certs]
     for cert in certs:
         source = config_dir / "certs" / cert
@@ -1610,6 +1783,14 @@ def project_node(
         source = config_dir / "overrides" / name
         if source.is_file():
             _copy_path(source, staging / "overrides" / name)
+    # LiteLLM behind papaia-egress while a declared inference host is a route
+    # (lib/hosted_model.py). The override changes both services, so it goes only to the
+    # controller, and only while LiteLLM runs there.
+    if controller and hosted_model.SERVICE in services:
+        source = hosted_model.override_path(config_dir)
+        if source.is_file():
+            _copy_path(source, staging / "overrides" / source.name)
+    _ship_agentgateway(config_dir, staging, services, own, controller)
     if "librechat" in services:
         _ship_addon_chat_content(config_dir, staging, node_config_dir(topo, node, config_dir))
 
@@ -1669,6 +1850,9 @@ def project_node(
         "config_dir": node_config_dir(topo, node, config_dir),
         "bundle_root": node_bundle_root(topo, node, config_dir),
     }
+    retained = _retained_volumes(config_dir, repo_root, topo, node.name, active)
+    if retained:
+        manifest["retained_volumes"] = retained
     common.atomic_write(
         staging / NODE_MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )
@@ -1708,6 +1892,31 @@ def require_file_modes(config_dir: Path) -> None:
         )
 
 
+def _require_gateway_behind_exit(config_dir: Path, topo: Topology, profiles: list[str]) -> None:
+    """While the model gateway is rendered with a route outside the stack, it stays on the
+    controller: what puts it behind papaia-egress goes to no other node (project_node). The
+    render refuses such a placement (lib/hosted_model.py); a projection without a render
+    (`node add`, `addon start`, a restore) must not hand the route to another node either."""
+    from . import egress  # local: egress builds on this module
+
+    active = active_services(profiles)
+    for gateway, label, behind in (
+        (LITELLM_SERVICE, "LiteLLM",
+         lambda: hosted_model.override_path(config_dir).is_file()),
+        (AGENTGATEWAY_SERVICE, "agentgateway",
+         lambda: egress.SERVICE in (_agentgateway_override(config_dir).get("services") or {})),
+    ):
+        node = topo.node_of(gateway)
+        if node != topo.controller and gateway in active and behind():
+            raise TopologyError(
+                f"{label} is rendered with a model route outside the stack, which needs it on"
+                f" the controller node '{topo.controller}', where papaia-egress runs; this"
+                f" topology places it on node '{node}'. No node bundle was written: move"
+                f" {label} back, or remove the route and run 'papaia-ctl render'"
+                " (docs/model-gateway.md)"
+            )
+
+
 def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundle]:
     """Write every node's bundle and remove the bundles of nodes that are gone.
 
@@ -1722,6 +1931,7 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     seed = envtree.load_seed_tree(repo_root)
     cluster = [p for p in tree.get("", {}).get("COMPOSE_PROFILES", "").split(",") if p]
+    _require_gateway_behind_exit(config_dir, topo, cluster)
     env = validation_env(config_dir, repo_root)
     link_plan = link.plan(topo, cluster, env)
     # The gateway is no service of the core project, so the mirror override leaves it

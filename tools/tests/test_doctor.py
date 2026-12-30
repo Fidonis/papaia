@@ -64,6 +64,7 @@ def probes(**overrides) -> Probes:
         "launchd_host": lambda: False,
         # No request leaves the test: every platform host answers without a cookie.
         "http_get": lambda address, url, ca_file: (200, [], None),
+        "litellm_admins": lambda config_dir, repo_root: None,
     }
     values.update(overrides)
     return Probes(**values)
@@ -216,6 +217,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # mail_answer_file: no question round record
         SKIP,  # alerting: no ALERT_MAIL_TO
         PASS,  # addon_compat
+        PASS,  # addon_files: no add-on with a name of the suite on other files
         PASS,  # addon_data: the fixture add-on mounts no folder
         PASS,  # container_health
         SKIP,  # model_gateway: the fixture has no litellm profile
@@ -223,6 +225,8 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # model_gateway_content: idem
         SKIP,  # model_gateway_classes: idem
         SKIP,  # model_endpoints: no inference host declared
+        SKIP,  # model_usage: the agentgateway profile is off
+        SKIP,  # agentgateway_ui: the same
         PASS,  # modules: the add-on attaches nothing, no catalog to probe
         SKIP,  # revocations_age: no platform catalog
         PASS,  # image_signatures: nothing runs in the fake
@@ -253,6 +257,7 @@ def test_healthy_installation_passes_and_validates(stack):
         PASS,  # env_files: the fixture checkout ships no .env.example
         SKIP,  # rag: the rag profile is off
         SKIP,  # rag_encryption: the rag profile is off
+        SKIP,  # extract: the work profile is off
     ]
     assert report.ok
     assert report.exit_code == 0
@@ -279,6 +284,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "mail_answer_file",
         "alerting",
         "addon_compat",
+        "addon_files",
         "addon_data",
         "container_health",
         "model_gateway",
@@ -286,6 +292,8 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "model_gateway_content",
         "model_gateway_classes",
         "model_endpoints",
+        "model_usage",
+        "agentgateway_ui",
         "modules",
         "revocations_age",
         "image_signatures",
@@ -316,6 +324,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "env_files",
         "rag",
         "rag_encryption",
+        "extract",
     )
 
 
@@ -3040,6 +3049,29 @@ def test_siem_warns_when_the_operations_address_has_no_mail_relay(stack):
                         PAPAIA_OPERATIONS_MAIL="ops@example.org")
     assert found.status == WARN
     assert "PAPAIA_OPERATIONS_MAIL" in found.summary and "smtp" in found.summary
+
+
+def test_siem_fails_and_names_a_source_refused_for_a_taken_number(stack):
+    refused = [{"source": "papaia-connect", "source_seq": 1, "age_seconds": 40}]
+    report = dict(siem_report(siem_target()), refused_sources=refused)
+
+    found = siem_result(stack, siem_docker(report),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+
+    assert found.status == FAIL
+    assert "refuses the rows of papaia-connect: source_seq 1" in found.summary
+    assert "papaia-ctl audit continue --source=papaia-connect --at=1" in found.summary
+    assert found.details["refused_sources"] == refused
+
+
+@pytest.mark.parametrize("value", ["papaia-connect", [{"source": "papaia-connect"}]])
+def test_siem_does_not_pass_on_a_malformed_list_of_refused_sources(stack, value):
+    report = dict(siem_report(siem_target()), refused_sources=value)
+
+    found = siem_result(stack, siem_docker(report),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+
+    assert found.status == FAIL and "cannot be read" in found.summary
 
 
 def test_siem_fails_when_its_report_cannot_be_read(stack):

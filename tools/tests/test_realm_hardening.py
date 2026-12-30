@@ -422,6 +422,23 @@ def test_the_realm_template_ships_no_test_user_and_no_known_password():
     assert rh.user_problems(template) == []
 
 
+def test_the_imported_admin_gets_the_default_role_of_every_later_account():
+    """Keycloak gives an imported user only the roles the file names. Without the realm's
+    default role `admin` lacks `offline_access` and cannot grant a delegation."""
+    template = json.loads(TEMPLATE.read_text(encoding="utf-8"))
+    default_role = template["defaultRole"]["name"]
+    assert default_role == "default-roles-papaia"
+    for user in template["users"]:
+        if user.get("serviceAccountClientId"):
+            assert default_role not in user.get("realmRoles", []), user["username"]
+        else:
+            assert default_role in user["realmRoles"], user["username"]
+    # Keycloak adds these two to the default role only when it creates them itself.
+    assert not {"offline_access", "uma_authorization"} & {
+        role["name"] for role in template["roles"]["realm"]
+    }
+
+
 def _bake(tmp_path: Path, env: dict, librechat: dict, keycloak: dict | None = None) -> dict:
     repo_root, config_dir = tmp_path / "repo", tmp_path / "config"
     target = repo_root / "src/infra/keycloak/realm-import/papaia-realm.json.template"
@@ -433,6 +450,7 @@ def _bake(tmp_path: Path, env: dict, librechat: dict, keycloak: dict | None = No
             "KC_LIBRECHAT_CLIENT_SECRET",
             "KC_LITELLM_CLIENT_SECRET",
             "KC_OAUTH2_PROXY_CLIENT_SECRET",
+            "KC_AGENTGATEWAY_CLIENT_SECRET",
             "KC_LOCALAI_CLIENT_SECRET",
             "KC_MANAGER_CLIENT_SECRET",
             rh.REALM_ADMIN_PASSWORD_KEY,

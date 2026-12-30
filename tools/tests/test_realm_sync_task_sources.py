@@ -3,7 +3,8 @@
 - `flow-console` signs in with `private_key_jwt`, its default scopes are
   `papaia-person` and Keycloak's `roles` (Flow reads module roles from
   `realm_access`), `aud-flow` is an optional sign-in scope, and it exchanges its own
-  tokens only for the task sources `papaia-data` and `papaia-studio`;
+  tokens only for the task sources `papaia-data` and `papaia-studio` and for
+  `papaia-prefs` (tests/test_me_sign_in.py);
 - the task-source pairings (Me -> Flow, Data, Studio; Studio -> Flow, Data; Flow's console
   -> Data, Studio) yield the pair policies (`aud-flow`, `aud-papaia-data`),
   (`aud-flow`, `aud-papaia-studio`), (`aud-papaia-data`, `aud-papaia-studio`), which refuse
@@ -293,10 +294,11 @@ def test_pair_policies_of_an_existing_realm_are_widened_to_sign_in(tmp_path):
 
 @pytest.mark.parametrize(
     "audience",
-    ["mcp-paperless", "mcp-qdrant", "flow", "assist-api", "papaia-connect", "papaia-prefs"],
+    ["mcp-paperless", "mcp-qdrant", "flow", "assist-api", "papaia-connect", "papaia-people"],
 )
-def test_flow_console_exchanges_only_for_the_task_sources(audience):
-    with pytest.raises(rs.RealmSyncError, match="only for papaia-data, papaia-studio"):
+def test_flow_console_exchanges_only_for_the_task_sources_and_prefs(audience):
+    refusal = "flow-console exchanges only for papaia-data, papaia-studio, papaia-prefs$"
+    with pytest.raises(rs.RealmSyncError, match=refusal):
         _pairings((CONSOLE, audience, ["r"], "confirmed"))
 
 

@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -22,11 +23,13 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_dropped_roles,
     addon_forget,
     addon_image_pins,
     addon_names,
     addon_upgrade,
     addons,
+    agentgateway,
     audit,
     catalog,
     catalog_state,
@@ -40,6 +43,7 @@ from . import (
     envtree,
     erasure_journal,
     events,
+    exposes,
     gen_override,
     images,
     keycloak_admin_path,
@@ -53,13 +57,17 @@ from . import (
     paperless_gate,
     people_members,
     pki,
+    provenance,
     realm_sync,
     render_core,
     reporting,
+    resolve,
     semver,
+    service_account_keys,
     suite,
     topology,
     uninstall_journal,
+    work_presets,
 )
 
 
@@ -404,6 +412,14 @@ def _conflicts_refuse(config_dir: Path, repo_root: Path, deployed: dict, name: s
     for conflict in found:
         print(f"  - {conflict}", file=sys.stderr)
     print("Nothing was installed or started; deployment.yaml is unchanged.", file=sys.stderr)
+    root = common.parse_env_file(config_dir / ".env")
+    if name in resolve.RAG_CONFLICTING_ADDONS and "rag" in common.cluster_profiles(root):
+        print(
+            "To use the add-on in place of the built-in search (profile rag), switch that off"
+            " first: 'papaia-ctl setup --no-rag', then 'papaia-ctl start'. The volumes of the"
+            " built-in search and the data in them stay; the add-on does not take them over.",
+            file=sys.stderr,
+        )
     return True
 
 
@@ -462,15 +478,222 @@ def _anchored(args: argparse.Namespace) -> tuple[Path, str, str | None] | None:
     return Path(args.config_dir), key_file, getattr(args, "correlation_id", None)
 
 
+def _provenance_refuses(name: str, addon_path: Path, repo_root: Path,
+                        config_dir: Path, correlation: str | None = None, *,
+                        accepted: bool = False, withheld_ok: bool = False,
+                        returning: bool = False, shown: dict[str, str] | None = None,
+                        expected: str | None = None) -> bool:
+    """A name of the suite only on the files of a release of the suite, or, for an add-on no
+    verified bill of materials lists, on files the operator confirms (lib/provenance.py).
+    `accepted`: `--accept-unlisted-images` was given; the files are shown, their digest goes
+    into `shown` under the name, and `_confirm_files` confirms exactly these once the add-on
+    is registered. `expected`: the digest an earlier step of the command showed; other files
+    are refused. `withheld_ok` (a stage of `upgrade`): a
+    version whose files are still to be confirmed goes in place withheld. `returning` (the way
+    back an upgrade takes by itself): so does any version that was there before. An add-on
+    the root `.env` lists as an unverified test add-on passes and leaves an audit row.
+    Not forcible."""
+    found = provenance.verdict(
+        name, addon_path, repo_root, config_dir, provenance.root_env(config_dir)
+    )
+    if found.refused and (returning or (withheld_ok and found.unlisted)):
+        print(
+            f"WARNING: addon '{name}' is withheld from the platform: {found.reason}. "
+            "'papaia-ctl doctor addon_files' names what to do.",
+            file=sys.stderr,
+        )
+        return False
+    if found.refused and found.unlisted:
+        digest = ""
+        try:
+            refusal = provenance.confirmation_refusal(name, addon_path, config_dir)
+            digest = provenance.files_digest(name, addon_path, config_dir)
+        except provenance.ProvenanceError as exc:
+            refusal = str(exc)
+        if refusal is None and accepted:
+            if expected is not None and digest != expected:
+                print(
+                    f"ERROR: addon '{name}' is refused: its files in {addon_path} are not "
+                    f"those shown before ({expected or 'none were'}; now {digest}). Look at "
+                    "them and run the command again.",
+                    file=sys.stderr,
+                )
+                print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+                return True
+            for line in _name_disclosure(name, addon_path, digest):
+                print(line, file=sys.stderr)  # standard output may be a JSON document
+            if shown is not None:
+                shown[name] = digest
+            return False
+        print(f"ERROR: addon '{name}' is refused: {found.reason}.", file=sys.stderr)
+        if refusal is not None:
+            print(f"Its files cannot be confirmed: {refusal}.", file=sys.stderr)
+        else:
+            for line in _name_disclosure(name, addon_path, digest):
+                print(line, file=sys.stderr)
+            print(
+                f"If you trust these files, repeat the command with {provenance.CONFIRM_FLAG}: "
+                "exactly they are then confirmed for this name, and the decision is audited.",
+                file=sys.stderr,
+            )
+        print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+        return True
+    if found.refused:
+        print(f"ERROR: addon '{name}' is refused: {found.reason}.", file=sys.stderr)
+        shipped = (
+            "" if name not in provenance.suite_addons()
+            else f"'{name}' is a name of the suite: install it from a release of the suite "
+            "(the signed bill of materials of this core names its repository and commit). "
+        )
+        print(
+            f"What to do: {provenance.remedy(found)}." if found.core_fault
+            else f"{shipped}Install your own add-on under a name of its own.",
+            file=sys.stderr,
+        )
+        print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+        return True
+    if found.test:
+        print(
+            f"WARNING: addon '{name}' is not verified against a release of the suite; "
+            f"{provenance.TEST_KEY} lists it (test installation).",
+            file=sys.stderr,
+        )
+        images.append_audit(
+            config_dir,
+            images._row(
+                "addon-provenance",
+                provenance.TEST_EVENT,
+                {"addon": name, "key": provenance.TEST_KEY,
+                 "operator": images.confirming_user()},
+                correlation,
+            ),
+        )
+    return False
+
+
+def _name_disclosure(name: str, addon_path: Path, digest: str) -> list[str]:
+    """What the add-on gets with its name once its files, those of `digest`, are confirmed."""
+    manifest, _ = deployment.load_addon_manifest(addon_path)
+    declared = sorted(addon_names.declared(name, manifest or {}), key=lambda d: (d[1], d[0]))
+    lines = [f"Add-on {name} from {addon_path}: no bill of materials of the suite vouches for "
+             f"these files ({digest}). With its name it gets:"]
+    lines += [f"    {kind} {what}" for what, kind in declared]
+    return lines if declared else [*lines, "    no role, service account or audience"]
+
+
+def _declaration_refuses(
+    name: str, addon_path: Path, manifest: dict, deployed: dict, repo_root: Path,
+    config_dir: Path,
+) -> bool:
+    """Refuse a version the realm sync would leave out for what it declares: a service account
+    with a role it may not hold, or an audience of another module
+    (`realm_sync.declaration_refusal`). For `addon install` and `addon upgrade`, never the
+    way back or `addon start`: an installed one keeps running. Not forcible."""
+    register = realm_sync.reading_register(config_dir)
+    reason = realm_sync.declaration_refusal(
+        register, name, manifest, catalog.module_names(repo_root, deployed)
+    )
+    if reason is None:
+        return False
+    print(
+        f"ERROR: addon '{name}' is refused: {reason}. {addon_path / 'papaia-app.yaml'} "
+        "declares it.",
+        file=sys.stderr,
+    )
+    print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+    return True
+
+
+def _confirm_files(
+    args: argparse.Namespace, addon_path: Path, command: str, shown: str
+) -> bool:
+    """With `--accept-unlisted-images`, once the add-on is registered and before anything is
+    rendered: confirm its files when no verified bill of materials lists it, as long as they
+    are those of the digest `shown` at the check. False when that failed; the add-on is
+    withheld then."""
+    if not getattr(args, "accept_files", False):
+        return True
+    config_dir = Path(args.config_dir)
+    try:
+        found = provenance.verdict(
+            args.name, addon_path, Path(args.repo_root), config_dir,
+            provenance.root_env(config_dir),
+        )
+        if not (found.refused and found.unlisted):
+            return True
+        digest = provenance.confirm(
+            args.name, addon_path, config_dir, command, getattr(args, "correlation_id", None),
+            shown=shown,
+        )
+    except provenance.ProvenanceError as exc:
+        print(
+            f"ERROR: addon '{args.name}' is registered, but its files are not confirmed: "
+            f"{exc}. It is withheld from the platform until they are: "
+            f"{provenance.confirmation_command(args.name)}",
+            file=sys.stderr,
+        )
+        return False
+    print(f"Confirmed the files of add-on {args.name} ({digest}).")
+    return True
+
+
 def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
-                  anchored: tuple[Path, str, str | None] | None = None) -> bool:
+                  anchored: tuple[Path, str, str | None] | None, config_dir: Path,
+                  correlation: str | None = None, *, accepted: bool = False,
+                  withheld_ok: bool = False, returning: bool = False,
+                  shown: dict[str, str] | None = None, expected: str | None = None) -> bool:
     """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
     version they would put in place: Paperless only with its gate in the add-on's
-    compose file and, with a signed bill of materials in the checkout, in that bill too.
-    Not forcible."""
-    return _paperless_gate_missing(name, addon_path) or _bom_withholds(
-        name, repo_root, anchored
+    compose file and, with a signed bill of materials in the checkout, in that bill too;
+    a name of the suite only on the files of a release of the suite, or on confirmed ones
+    (`_provenance_refuses`). Not forcible."""
+    return (
+        _paperless_gate_missing(name, addon_path)
+        or _bom_withholds(name, repo_root, anchored)
+        or _provenance_refuses(name, addon_path, repo_root, config_dir, correlation,
+                               accepted=accepted, withheld_ok=withheld_ok,
+                               returning=returning, shown=shown, expected=expected)
     )
+
+
+def _widgets_refuse(name: str, addon_path: Path) -> bool:
+    """Refuse a version that declares a widget no start page may offer. Only for a version
+    that is put in place anew (`addon install` of a new directory, `addon upgrade`,
+    `upgrade --addon-path`): one
+    already registered keeps running and the catalog leaves the widget out. Not for
+    `addon rollback`, which returns to a version an earlier release accepted. A manifest
+    that cannot be read or whose section does not pass is left to the checks that say so."""
+    manifest, _ = deployment.load_addon_manifest(addon_path)
+    section = None if manifest is None else manifest.get("exposes")
+    if section is None:
+        return False
+    try:
+        exposes.check(section, name)
+    except exposes.ExposesError:
+        return False
+    faults = exposes.widget_faults(section)
+    for fault in faults.values():
+        print(f"ERROR: addon '{name}': {fault}", file=sys.stderr)
+    return bool(faults)
+
+
+def _presets_refuse(
+    config_dir: Path, repo_root: Path, deployed: dict, name: str, addon_path: Path,
+    manifest: dict,
+) -> bool:
+    """Refuse a version whose workplace presets do not pass (lib/work_presets.py): their
+    form, size, an id another preset has, a tool nothing declares. For `addon install`
+    and `addon upgrade` alone, never `addon start` or `addon rollback`: a preset must not
+    keep an installed add-on down. Not forcible."""
+    faults, notes = work_presets.install_faults(
+        config_dir, repo_root, name, addon_path, manifest, deployed
+    )
+    for fault in faults:
+        print(f"ERROR: {fault}", file=sys.stderr)
+    if not faults:
+        for note in notes:
+            print(f"NOTE: {note}", file=sys.stderr)
+    return bool(faults)
 
 
 def _data_refusal(
@@ -836,6 +1059,89 @@ def _ensure_paperless_users(config_dir: Path, name: str, manifest: dict) -> int:
     return 0
 
 
+def _declared_service_accounts(config_dir: Path, name: str, manifest: dict) -> list[str]:
+    """The ids in `exposes[].service_accounts[]` that the names register lets add-on `name`
+    declare. Any other id is left to the realm sync, which refuses it: it never becomes a
+    path here."""
+    ids: list[object] = []
+    for entry in manifest.get("exposes") or []:
+        accounts = entry.get("service_accounts") if isinstance(entry, dict) else None
+        if isinstance(accounts, list):
+            ids += [a.get("id") for a in accounts if isinstance(a, dict)]
+    if not ids:
+        return []
+    register = realm_sync.reading_register(config_dir)
+    declared: list[str] = []
+    for value in ids:
+        try:
+            account = service_account_keys.account_name(value)
+        except ValueError:
+            continue
+        registered = register.service_accounts.get(account)
+        if registered is not None and registered.declared_by(name) and account not in declared:
+            declared.append(account)
+    return declared
+
+
+def _ensure_service_account_folders(config_dir: Path, name: str, manifest: dict) -> int:
+    """Before the containers of an add-on with `service_accounts` start: the key folder of
+    every declared account that does not exist yet, empty, as the key store makes it. A
+    service may mount it, Docker refuses a bind mount whose source does not exist, and the
+    realm sync, which puts the key in, runs only after the first `up`. An existing folder
+    is left alone. One audit row per folder made; exit 2 with the cause when it cannot be."""
+    keys = realm_sync.keystore(config_dir)
+    missing = [
+        account for account in _declared_service_accounts(config_dir, name, manifest)
+        if not os.path.lexists(keys.folder(account))
+    ]
+    if not missing:
+        return 0
+    try:
+        log = realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id()
+        )
+    except (realm_sync.RealmSyncError, OSError) as exc:
+        print(f"ERROR: addon '{name}': the audit outbox cannot be written: {exc}",
+              file=sys.stderr)
+        return 2
+    with log:
+        for account in missing:
+            change = realm_sync.Change(
+                "file", f"security/service-accounts/{account}",
+                "key folder made, empty until the realm sync", "service_account_folder.write",
+            )
+            try:
+                made = keys.ensure_folder(account)
+            except (service_account_keys.KeyFileError, OSError) as exc:
+                log.write(change, "error", "file", host=True)
+                print(f"ERROR: addon '{name}': the key folder of {account}: {exc}",
+                      file=sys.stderr)
+                return 2
+            if made:
+                log.write(change, "allowed", host=True)
+                print(f"  {change.kind} {change.name}: {change.action}", flush=True)
+    return 0
+
+
+def cmd_addon_account_folders(args: argparse.Namespace) -> int:
+    """The step of `addon upgrade` and `addon rollback` before they recreate the containers
+    (`addon start` does it itself): a version that adds a service account mounts a key
+    folder no sync has made yet."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    for entry in (deployment.load(config_dir) or {}).get("addons") or []:
+        if entry.get("name") != args.name:
+            continue
+        manifest, error = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(entry, repo_root)
+        )
+        if manifest is None:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 2
+        return _ensure_service_account_folders(config_dir, args.name, manifest)
+    print(f"ERROR: addon '{args.name}' is not registered.", file=sys.stderr)
+    return 2
+
+
 def _interactive() -> bool:
     return sys.stdin.isatty() and sys.stderr.isatty()
 
@@ -940,7 +1246,20 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             print(f"ERROR: {refusal}", file=sys.stderr)
             return 2
 
-    if _gate_refuses(name, addon_path, repo_root, _anchored(args)):
+    shown: dict[str, str] = {}
+    if _gate_refuses(name, addon_path, repo_root, _anchored(args), config_dir,
+                     getattr(args, "correlation_id", None),
+                     accepted=getattr(args, "accept_files", False), shown=shown):
+        return 2
+    if _declaration_refuses(name, addon_path, manifest, deployed, repo_root, config_dir):
+        return 2
+    if (existing is None or addon_path != registered_at.resolve()) and _widgets_refuse(
+        name, addon_path
+    ):
+        return 2
+    # Every install, also of a registered directory: another add-on may have taken an id
+    # or gone since.
+    if _presets_refuse(config_dir, repo_root, deployed, name, addon_path, manifest):
         return 2
 
     node = getattr(args, "node", None)
@@ -1080,7 +1399,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         writer.record(names.offer, confirmation, "install")
     deployment.save(config_dir, deployed)
     held.close()  # recorded and registered
+    confirmed = _confirm_files(args, addon_path, "addon-install", shown.get(name, ""))
     _render_integration(config_dir, repo_root)
+    if not confirmed:
+        return 2
     # The add-on is registered; `addon start` tries again after a failure here.
     if _ensure_audit_certificate(config_dir, repo_root, name):
         return 2
@@ -1219,10 +1541,15 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
                     )
     if _ensure_model_key(config_dir, repo_root, name, manifest):
         return 2
+    # An add-on without a model key of its own counts for agentgateway too, when it holds
+    # the gateway's master key (lib/addon_master_key.py). A failure is named by refresh.
+    agentgateway.refresh(config_dir, repo_root)
     # Before `up` (bash, after this command): the add-on's audit client certificate.
     if _ensure_audit_certificate(config_dir, repo_root, name):
         return 2
     if _ensure_paperless_users(config_dir, name, manifest):
+        return 2
+    if _ensure_service_account_folders(config_dir, name, manifest):
         return 2
     # Event signing secrets and the receiver's address (addon_api 23), into the bundle
     # before it is materialized, so the containers start with them.
@@ -1310,7 +1637,8 @@ def report_route_classes(config_dir: Path, name: str, manifest: dict, *,
 def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
     """The same warning for the core modules of a profile that is on (the workplace). A
     module that names a class per request is judged by the class its settings make a
-    request name (model_gateway.core_module_judged), and the warning names the settings."""
+    request name (model_gateway.core_module_judged), and the warning names the settings.
+    A route below an optional need is no fault of the installation: it gets a note."""
     if not model_routes.gateway_on(config_dir):
         return
     for module in model_gateway.active_core_modules(config_dir):
@@ -1337,6 +1665,17 @@ def report_core_route_classes(config_dir: Path, repo_root: Path) -> None:
         named = ", ".join(f"{var}={value}" for var, value in sorted(settings.items()))
         env_file = Path(model_gateway.CORE_MODULES[module][2]) / ".env"
         for item in above:
+            if item["alias"] == model_gateway.optional_alias(module):
+                print(
+                    f"NOTE: core module '{module}': files are searched by words only: the "
+                    f"route of {item['alias']} ({item['route_class']}) is below the class their "
+                    f"text would be sent with ({item['need_class']}, the higher of the classes "
+                    "of files and of typed text), so no file is sent to it. Nothing has to be "
+                    "done; give the route that class only for a model that may receive such "
+                    "data (docs/model-gateway.md)",
+                    file=sys.stderr,
+                )
+                continue
             print(
                 f"WARNING: core module '{module}': its requests of {item['alias']} name up "
                 f"to {item['need_class']} ({named} in {env_file}), above the class of the "
@@ -1360,8 +1699,9 @@ def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: di
         if not aliases and model_gateway._current_key(config_dir, name) is None:
             return 0
         need_classes = model_gateway.module_need_classes(manifest)
+        admin = model_gateway.issuer_for(config_dir)
         outcome = model_gateway.ensure_module_key(
-            config_dir, repo_root, name, aliases, model_gateway.admin_for(config_dir),
+            config_dir, repo_root, name, aliases, admin,
             correlation=model_gateway.new_correlation(), need_classes=need_classes,
         )
     except model_gateway.ModelGatewayError as exc:
@@ -1375,6 +1715,11 @@ def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: di
         )
     elif outcome != "unchanged":
         print(f"Model key of addon '{name}': {outcome}")
+    if not agentgateway.refresh(config_dir, repo_root) and admin is None and outcome != "unchanged":
+        # Nothing but agentgateway's configuration makes a key count.
+        print(f"ERROR: addon '{name}': agentgateway does not have its model key as it is now",
+              file=sys.stderr)
+        return 2
     return 0
 
 
@@ -1388,11 +1733,12 @@ def _revoke_model_key(config_dir: Path, repo_root: Path, name: str, entry: dict)
     if not needs and model_gateway._current_key(config_dir, name) is None:
         return 0
     try:
+        admin = model_gateway.issuer_for(config_dir)
         outcome = model_gateway.revoke_module_key(
             config_dir,
             repo_root,
             name,
-            model_gateway.admin_for(config_dir),
+            admin,
             reason="addon_uninstall",
             correlation=model_gateway.new_correlation(),
         )
@@ -1407,6 +1753,10 @@ def _revoke_model_key(config_dir: Path, repo_root: Path, name: str, entry: dict)
         )
     elif outcome == "revoked":
         print(f"Model key of addon '{name}' revoked")
+    if not agentgateway.refresh(config_dir, repo_root) and admin is None:
+        print(f"ERROR: addon '{name}': agentgateway may still accept its model key; run "
+              "'papaia-ctl start' once the cause above is fixed", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -1436,6 +1786,24 @@ def evaluate_active_addons(
             result = placement_result(name, manifest, deployed, repo_root) or result
         results.append(result)
     return results
+
+
+def _with_left_out_presets(
+    results: list[compat.CompatResult], config_dir: Path, repo_root: Path
+) -> list[compat.CompatResult]:
+    """Name, per add-on, the workplace presets the render leaves out. A warning: the
+    add-on runs without them."""
+    _, faults = work_presets.collect(config_dir, repo_root)
+    return [
+        replace(
+            result,
+            warnings=(
+                *result.warnings,
+                *(f"preset left out: {f.message}" for f in faults if f.addon == result.name),
+            ),
+        )
+        for result in results
+    ]
 
 
 def cmd_addon_check(args: argparse.Namespace) -> int:
@@ -1495,6 +1863,8 @@ def cmd_addon_check(args: argparse.Namespace) -> int:
         return 2
 
     results = evaluate_active_addons(deployed, repo_root, core)
+    if core_label == "CORE":
+        results = _with_left_out_presets(results, config_dir, repo_root)
 
     # The suite matrix of the core being judged: a candidate brings its own.
     try:
@@ -1571,7 +1941,8 @@ def _compat_json(result: compat.CompatResult) -> dict:
 
 def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Candidate] | None:
     """The deployment and the candidate version for `addon upgrade`, or None
-    after printing why the request cannot be met."""
+    after printing why the request cannot be met. The digest of the files the gate showed is
+    in `args.files_digest` afterwards, empty where it had none to show."""
     deployed = deployment.load(Path(args.config_dir))
     if not deployed:
         print("ERROR: deployment.yaml not found. Run 'papaia-ctl setup' first.", file=sys.stderr)
@@ -1583,7 +1954,23 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args)):
+    shown: dict[str, str] = {}
+    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args),
+                     Path(args.config_dir), getattr(args, "correlation_id", None),
+                     accepted=getattr(args, "accept_files", False),
+                     withheld_ok=getattr(args, "withheld_ok", False), shown=shown,
+                     expected=getattr(args, "files_shown", None)):
+        return None
+    args.files_digest = shown.get(args.name, "")
+    if _declaration_refuses(args.name, candidate.new_path, candidate.new_manifest, deployed,
+                            Path(args.repo_root), Path(args.config_dir)):
+        return None
+    if _widgets_refuse(args.name, candidate.new_path):
+        return None
+    if _presets_refuse(
+        Path(args.config_dir), Path(args.repo_root), deployed, args.name, candidate.new_path,
+        candidate.new_manifest,
+    ):
         return None
     return deployed, candidate
 
@@ -1652,6 +2039,11 @@ def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) ->
         current_path=candidate.current_path,
     )  # fmt: skip
     plan["names"] = addon_names.summary(names)
+    # Only where there are some, so a plan without them reads as before.
+    if gone := addon_dropped_roles.plan_roles(
+        config_dir, repo_root, args.name, candidate.new_manifest
+    ):
+        plan["roles_dropped"] = gone
     refusals = [*names.refusals, *names.export_refusals]
     plan["blocked"] = bool(exit_code) or images_refused or bool(folders) or bool(refusals)
     # Printed even when the gate refuses, so fleet tooling can read `reason`.
@@ -1677,6 +2069,8 @@ def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) ->
         )  # fmt: skip
         if getattr(args, "names_out", None):
             Path(args.names_out).write_text(confirmation or "", encoding="utf-8")
+        if getattr(args, "files_out", None):
+            Path(args.files_out).write_text(args.files_digest, encoding="utf-8")
         try:
             given = addon_upgrade.read_answers(Path(args.answers_file)) if args.answers_file else {}
             answers = addon_upgrade.collect_answers(plan, given, interactive=sys.stdin.isatty())
@@ -1886,7 +2280,10 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
     if args.restore_point:
         detail["restore_point"] = args.restore_point
     _audit_addon_upgrade(config_dir, detail, getattr(args, "correlation_id", None))
+    confirmed = _confirm_files(args, candidate.new_path, "addon-upgrade", args.files_digest)
     _render_integration(config_dir, repo_root)
+    if not confirmed:
+        return 2
 
     # Managed clients: their secrets were filled in by apply_upgrade before the .env was
     # materialized; the clients follow now, so a running add-on that bash recreates next
@@ -1962,7 +2359,10 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, target, repo_root, _anchored(args)):
+    # An upgrade that failed goes back to the version it found, withheld or not.
+    if _gate_refuses(args.name, target, repo_root, _anchored(args), Path(args.config_dir),
+                     getattr(args, "correlation_id", None),
+                     returning=getattr(args, "automatic", False)):
         return None
     if _compat_gate_addon(
         args.name, manifest, deployed, repo_root, force=args.force, dependents=True,
@@ -2446,6 +2846,8 @@ def cmd_addon_remove(args: argparse.Namespace) -> int:
     override_file.unlink(missing_ok=True)
 
     _render_integration(config_dir, repo_root)
+    # What agentgateway accepted for this add-on goes with it (lib/addon_master_key.py).
+    agentgateway.refresh(config_dir, repo_root)
 
     print(f"Addon removed: {name}")
     return 0
@@ -2581,6 +2983,7 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     deployment.save(config_dir, deployed)
 
     _render_integration(config_dir, repo_root)
+    agentgateway.refresh(config_dir, repo_root)
 
     print(f"Addon uninstalled: {name}")
     if kept_folders:
@@ -2697,6 +3100,10 @@ def cmd_addon_names_stage(args: argparse.Namespace) -> int:
         if manifest is None:
             print(f"ERROR: addon '{name}': {reason}", file=sys.stderr)
             return 2
+        # `addon upgrade` would refuse it too, but only in its stage, after the core has
+        # already moved to the target release.
+        if _widgets_refuse(name, path):
+            return 2
         try:
             names = addon_names.review(
                 config_dir, repo_root, name, path, manifest,
@@ -2779,6 +3186,20 @@ def cmd_addon_project(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{args.name}' has no usable Compose project name.", file=sys.stderr)
         return 2
     print(project)
+    return 0
+
+
+def cmd_addon_late_joins(args: argparse.Namespace) -> int:
+    """Print the services of an add-on, one per line, whose running containers lack a network
+    another add-on offers and that exists by now (gen_override.late_joins): `start` and
+    `restore` recreate exactly those."""
+    config_dir = Path(args.config_dir)
+    project = deployment.addon_project_of(config_dir, Path(args.repo_root), args.name)
+    if project is None:
+        return 0
+    joins = gen_override.late_joins(config_dir, args.name, project)
+    for service in sorted({join["service"] for join in joins}):
+        print(service)
     return 0
 
 

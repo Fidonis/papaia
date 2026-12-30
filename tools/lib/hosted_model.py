@@ -49,8 +49,10 @@ whose allow list is exactly the hosts and ports of these entries, and a generate
 puts LiteLLM on an internal network of its own with papaia-egress as its HTTP(S) proxy.
 The plain-http hosts are the source's `http` targets, to which papaia-egress forwards one
 plain-HTTP request per connection instead of a tunnel.
-The exit and that network run on the controller, so neither case is available on a
-distributed installation.
+The exit and that network run on the controller. In a distributed installation a declared
+inference host is therefore a route only while LiteLLM runs on the controller node, whose
+bundle then carries the override (lib/topology.py); the hosted test model is not available
+there.
 
 In every installation the configuration may not carry a `credential_list` (a credential
 can bring its own `api_base` and key) nor set a proxy variable through
@@ -63,7 +65,7 @@ import ipaddress
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
@@ -103,8 +105,12 @@ LITELLM_ENV = "ai/litellm/.env"
 LITELLM_CONFIG = "ai/litellm/config.yaml"
 SERVICE = "litellm"
 # The source name of the gateway at papaia-egress; an add-on cannot take it while LiteLLM
-# has a route outside the stack.
+# has a route outside the stack. agentgateway reaches the same routes as a source of its own
+# (lib/agentgateway.py writes its side of the override).
 SOURCE = "litellm"
+AGENTGATEWAY_SOURCE = "agentgateway"
+# The gateway profiles and their sources.
+GATEWAY_SOURCES = (("litellm", SOURCE), ("agentgateway", AGENTGATEWAY_SOURCE))
 MARK = "test_backend"
 _ENV_REF = re.compile(r"^os\.environ/([A-Z][A-Z0-9_]{0,63})$")
 # The namespace of the hosted key: no variable the LiteLLM container sets itself
@@ -112,6 +118,8 @@ _ENV_REF = re.compile(r"^os\.environ/([A-Z][A-Z0-9_]{0,63})$")
 _KEY_VAR = re.compile(r"^TEST_HOSTED_[A-Z0-9_]{1,52}$")
 # The same for a declared inference host.
 _HOST_KEY_VAR = re.compile(r"^INFERENCE_HOST_[A-Z0-9_]{1,48}$")
+# A key of the operator for a model server inside the installation.
+_MODEL_KEY_VAR = re.compile(r"^MODEL_KEY_[A-Z0-9_]{1,54}$")
 # Proxy variables, in any spelling, that environment_variables of the configuration
 # may not set: LiteLLM exports them into its process, over the override's values.
 _PROXY_VARS = frozenset({"http_proxy", "https_proxy", "no_proxy", "all_proxy"})
@@ -450,6 +458,32 @@ def _destination(entry: object) -> tuple[str, int] | None:
     return None if target is None else (target[1], target[2])
 
 
+def _server_hosts(variable: str, env: Mapping[str, str]) -> frozenset[str]:
+    """The names under which the stack's own server of the key `variable` answers, while the
+    installation runs it; empty for any other variable."""
+    from . import localai_native  # imports gen_override, which imports egress
+
+    profiles = common.cluster_profiles(dict(env))
+    if variable == "LOCALAI_API_KEY" and "localai" in profiles:
+        native = localai_native.runtime(dict(env)) == localai_native.NATIVE
+        return frozenset({"host.docker.internal" if native else "localai"})
+    if variable == "VOICE_API_KEY" and "voice" in profiles:
+        return frozenset({"speaches", "chatterbox"})
+    return frozenset()
+
+
+def may_take_key(variable: str, base: str, local: bool, env: Mapping[str, str]) -> bool:
+    """Whether a model at `base` may take its key from `variable`. Outside the installation:
+    the key of an inference host or of the hosted test model. Inside it: a MODEL_KEY_ of the
+    operator, or the key of one of the stack's own servers for a model on that server.
+    `local` is is_local of the entry, `env` the root .env."""
+    if not local:
+        return bool(_HOST_KEY_VAR.fullmatch(variable) or _KEY_VAR.fullmatch(variable))
+    if _MODEL_KEY_VAR.fullmatch(variable):
+        return True
+    return urlsplit(base).hostname in _server_hosts(variable, env)
+
+
 def _env_references(value: object) -> Iterator[str]:
     """Every string in `value` that LiteLLM replaces by a variable of its environment; it
     does so at any depth of the configuration."""
@@ -629,6 +663,32 @@ def _check_settings(config: object) -> None:
             )
 
 
+def _require_gateway_on_controller(config_dir: Path) -> None:
+    """A declared inference host in a distributed installation: papaia-egress and the
+    internal network the model gateway reaches it over are on the controller, so the
+    gateway must be too."""
+    from . import gateway_address, topology
+
+    if not topology.is_distributed(config_dir):
+        return
+    try:
+        topo = topology.load_config(config_dir)
+    except topology.TopologyError as exc:
+        raise HostedModelError(
+            f"a declared inference host: the topology of deployment.yaml is unusable: {exc}"
+        ) from exc
+    gateway = gateway_address.active(_root_env(config_dir))
+    label = "agentgateway" if gateway == gateway_address.AGENTGATEWAY else "LiteLLM"
+    node = topo.node_of(gateway)
+    if node != topo.controller:
+        raise HostedModelError(
+            f"a declared inference host needs {label} on the controller node"
+            f" '{topo.controller}', where papaia-egress runs; this topology places it on node"
+            f" '{node}'. An inference host for a gateway on another node is not supported"
+            " (docs/model-gateway.md)"
+        )
+
+
 def guard(
     config: dict,
     config_dir: Path,
@@ -686,12 +746,13 @@ def guard(
             f" the shipped model stays local, and a hosted model is allowed only in the"
             f" test stack ({FLAG}=1)"
         )
-    if topology.is_distributed(config_dir):
-        what = f"{FLAG}=1: the hosted test model" if hosted else "a declared inference host"
+    if hosted and topology.is_distributed(config_dir):
         raise HostedModelError(
-            f"{what} runs on a single host only, not on a distributed installation"
+            f"{FLAG}=1: the hosted test model runs on a single host only, not on a distributed"
+            " installation"
         )
     if trusted:
+        _require_gateway_on_controller(config_dir)
         _check_host_environment(config)
     for entry in trusted:
         _check_host_entry(entry, config_dir)
@@ -762,6 +823,16 @@ def _outside(
     return trusted, hosted
 
 
+def outside_entries(config_dir: Path, names: frozenset[str]) -> list[dict]:
+    """The rendered entries that leave the stack through papaia-egress."""
+    trusted, hosted = _outside(config_dir, names, _root_env(config_dir))
+    return trusted + hosted
+
+
+def _gateway_profiles(env: dict[str, str]) -> set[str]:
+    return set(common.cluster_profiles(env))
+
+
 def declared_routes(config_dir: Path, names: frozenset[str]) -> list[tuple[str, int]]:
     """Those routes of the rendered configuration that go to a declared inference host."""
     trusted, _ = _outside(config_dir, names, _root_env(config_dir))
@@ -790,9 +861,9 @@ def routes(config_dir: Path, names: frozenset[str]) -> list[tuple[str, int]]:
     return sorted({_destination(e) for e in trusted} | test)
 
 
-def network(env: dict[str, str]) -> str:
+def network(env: dict[str, str], source: str = SOURCE) -> str:
     project = env.get("PAPAIA_PROJECT") or env.get("COMPOSE_PROJECT_NAME") or "papaia"
-    return f"{project}-{SOURCE}-egress"
+    return f"{project}-{source}-egress"
 
 
 def override_path(config_dir: Path) -> Path:
@@ -852,7 +923,7 @@ def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path |
     out = override_path(config_dir)
     names = rendered_stack_names(config_dir, repo_root)
     found = routes(config_dir, names)
-    if not found:
+    if not found or "litellm" not in _gateway_profiles(_root_env(config_dir)):
         out.unlink(missing_ok=True)
         return None
     env = _root_env(config_dir)
@@ -896,16 +967,17 @@ def generate_override(config_dir: Path, repo_root: Path | None = None) -> Path |
     return out
 
 
-def egress_source(config_dir: Path, repo_root: Path | None = None) -> dict | None:
-    """The source of LiteLLM at papaia-egress while a route leaves the stack. A declared
-    inference host named by a private address is opened as exactly that address; a name
-    that resolves to one needs security/egress-internal-targets.yaml."""
+def egress_sources(config_dir: Path, repo_root: Path | None = None) -> list[dict]:
+    """The sources of the model gateways at papaia-egress while a route leaves the stack,
+    one for each gateway that runs, with the same allow list. A declared inference host
+    named by a private address is opened as exactly that address; a name that resolves to
+    one needs security/egress-internal-targets.yaml."""
     from . import egress
 
     names = rendered_stack_names(config_dir, repo_root)
     found = routes(config_dir, names)
     if not found:
-        return None
+        return []
     ports: dict[str, list[int]] = {}
     for host, port in found:
         ports.setdefault(host, []).append(port)
@@ -921,8 +993,6 @@ def egress_source(config_dir: Path, repo_root: Path | None = None) -> dict | Non
         if address is not None and not address.is_global:
             internal.append(f"{address}/{address.max_prefixlen}")
     source = {
-        "name": SOURCE,
-        "alias": egress.alias(SOURCE),
         "allow": [{"host": host, "ports": ports[host]} for host in sorted(ports)],
         "internal": internal,
     }
@@ -930,4 +1000,6 @@ def egress_source(config_dir: Path, repo_root: Path | None = None) -> dict | Non
         # The targets papaia-egress forwards plain-HTTP requests to; only while one exists,
         # so the configuration stays readable for a proxy without that support.
         source["http"] = [{"host": host, "ports": sorted(plain[host])} for host in sorted(plain)]
-    return source
+    profiles = _gateway_profiles(_root_env(config_dir))
+    return [{"name": name, "alias": egress.alias(name), **source}
+            for profile, name in GATEWAY_SOURCES if profile in profiles]

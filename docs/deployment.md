@@ -5,7 +5,7 @@
 ## Local development
 
 ```bash
-git clone --branch v1.15.0 https://github.com/Fidonis/papaia.git
+git clone --branch v1.16.0 https://github.com/Fidonis/papaia.git
 cd papaia
 tools/papaia-ctl setup   # interactive bootstrap
 tools/papaia-ctl start   # materialises .env files, renders config, starts the stack
@@ -48,7 +48,7 @@ To override the profile set for a single run without touching any file:
 tools/papaia-ctl start --profiles=keycloak,librechat,litellm
 ```
 
-The `localai`, `librechat-websearch`, `rag`, `smtp`, `voice` and `knowledge-map` profiles have
+The `localai`, `web-search`, `rag`, `smtp`, `voice` and `knowledge-map` profiles have
 dedicated setup flags (`--local-ai` / `--no-local-ai`, `--web-search` / `--no-web-search`,
 `--rag` / `--no-rag`, `--smtp` / `--no-smtp`, `--voice` / `--no-voice`,
 `--knowledge-map` / `--no-knowledge-map`), which also keep `deployment.yaml` in sync. Prefer those over
@@ -108,7 +108,9 @@ newer walk through the manifests.
 
 If a stage fails, the upgrade stops, keeps the write lock and names the way back in one
 command, `papaia-ctl rollback -y`: it checks out the previous tag, restores R0 with the
-rollback key (no operator key needed), ends the write lock and runs `doctor`. The steps one by
+rollback key (no operator key needed), ends the write lock and runs `doctor`. Back to a release
+before 1.16.0 it can end with exit 3 and `erasure probe failed` although the data is back; it
+says so before it asks ([lifecycle.md](lifecycle.md#the-journals-of-the-core)). The steps one by
 one are printed as well: check out its tag, restore R0, `upgrade --release-lock -y`. The
 rollback key is deleted with `upgrade --finalize -y`, otherwise 72 hours after the upgrade
 finished (`PAPAIA_ROLLBACK_WINDOW_HOURS`, 24 to 168); after that `rollback` needs
@@ -125,6 +127,99 @@ R0, switches the write lock on and runs the remaining stages; the modules stay a
 versions and are upgraded afterwards with `addon upgrade`. Do not pass `--no-backup` on this
 run: without a restore point the second phase stops before any migration and names the way
 back.
+
+#### Studio, Flow and the assistant on the way to 1.16.0
+
+Suite 1.16.0 lists papaia Studio 0.3.0, Flow 0.3.0 and the assistant 0.2.0; suites 1.12.0 to
+1.15.0 list none of them. While Studio 0.2.0, Flow 0.1.0 or the assistant 0.1.0 is active,
+`upgrade --version=1.16.0` stops at stage 0, before any change. It names each of them, here Flow
+and the assistant:
+
+```
+ERROR: The target core does not accept these add-ons (nothing has been changed): papaia-flow:
+'papaia-flow' 0.1.0 is not in the suite matrix for core 1.16.0: allowed >=0.3.0,<0.4.0 (suite
+1.16.0); papaia-assist: 'papaia-assist' 0.1.0 is not in the suite matrix for core 1.16.0: allowed
+>=0.2.0,<0.3.0 (suite 1.16.0). Pass a newer checkout with --addon-path=NAME=DIR, or --force to
+stop them.
+```
+
+The options do not help here: `--addon-path` and `--force`, which the message names, do not get
+past the later checks of stage 0, `--accept-unlisted-images` never accepts an image of a
+repository the target lists, and the new versions need core 1.16.0, so `addon upgrade` cannot
+install them on 1.15.0 first. Take them out of the installation, upgrade the core, and
+install the new versions. Their settings
+(`$PAPAIA_CONFIG_DIR/addons/<name>/.env`) and their volumes stay in place throughout; do not use
+`addon uninstall --purge-data`, which deletes both.
+
+```bash
+# On 1.15.0. The removed add-ons are not available from here until the last step.
+tools/papaia-ctl backup                                              # 1. holds them, still active
+tools/papaia-ctl addon stop papaia-assist --clean-up                 # 2. the assistant first: it uses Flow
+tools/papaia-ctl addon remove papaia-assist
+tools/papaia-ctl addon stop papaia-studio --clean-up
+tools/papaia-ctl addon remove papaia-studio
+tools/papaia-ctl addon stop papaia-flow --clean-up
+tools/papaia-ctl addon remove papaia-flow
+tools/papaia-ctl upgrade --version=1.16.0 --dry-run                  # 3. every stage, nothing changed
+tools/papaia-ctl upgrade --version=1.16.0
+# On 1.16.0.
+tools/papaia-ctl addon install papaia-flow --path=<flow-0.3.0>/deploy/papaia-addon       # 4.
+tools/papaia-ctl addon start papaia-flow
+tools/papaia-ctl addon install papaia-studio --path=<studio-0.3.0>/deploy/papaia-addon
+tools/papaia-ctl addon start papaia-studio
+tools/papaia-ctl addon start papaia-flow                             # again: joins Studio's network
+tools/papaia-ctl addon install papaia-assist --path=<assist-0.2.0>/deploy/papaia-addon
+tools/papaia-ctl addon start papaia-assist
+tools/papaia-ctl realm sync
+tools/papaia-ctl doctor
+```
+
+- Remove and install only what you had. Without Studio, the second start of Flow is not needed.
+  `addon stop --clean-up` removes the containers and networks of the add-on, never its volumes.
+- None of the three needs `--accept-unlisted-images` on 1.16.0. papaia Data stays outside the suite.
+  Its images pass while the acceptance given at its installation covers them; where stage 0
+  names Data, pass `--accept-unlisted-images=papaia-data` to both `upgrade` calls. After the
+  upgrade, confirm Data's files on the host, whether or not stage 0 named it: until then the core
+  withholds the module ([architecture](architecture.md), "Names of the suite"). Run
+  `papaia-ctl addon install papaia-data --accept-unlisted-images`, then
+  `papaia-ctl addon start papaia-data`. While Data
+  0.1.0 is active, the workplace shows no start page widgets of any module: its catalog reader
+  is older than they are, so the core leaves them out and the render says so.
+- `addon install` keeps the values of the existing `.env`, moves the images it names to the new
+  version and adds new keys. It names keys that still hold `CHANGE_ME`; fill them before
+  `addon start`. The assistant 0.2.0 asks for `PAPAIA_ASSIST_NOTIFY_OWNER` and
+  `PAPAIA_ASSIST_NOTIFY_DEPUTY`, the user ids of the two persons who answer for its account;
+  delete `PAPAIA_ASSIST_NOTIFY_CLIENT_SECRET`, which it no longer reads: with `CHANGE_ME` in
+  it, the realm sync still leaves the assistant out.
+- Studio: never empty or change a `PAPAIA_STUDIO_*_KEY` that is in use; Studio cannot read its
+  stored data without it. Read "Before the upgrade to 0.3" in Studio's
+  `docs/operations/upgrades.md` before step 1: approvals, roles and connected chat clients behave
+  differently from 0.3.0 on.
+- The restore point `upgrade` takes (R0) is made while the add-ons are inactive, and the new
+  versions migrate their databases at the first start. `rollback` deletes the volumes of every
+  active add-on R0 does not hold: once the new versions are installed, it removes their data. The
+  way back to Studio 0.2.0, Flow 0.1.0 and the assistant 0.1.0 with their data is therefore the
+  backup of step 1; keep it until the new versions have proved themselves.
+
+#### Paperless before 3.2.0 on the way to 1.16.0
+
+An active Paperless add-on 3.1.0 or older (papaia-addons 1.6.0 and older) stops the same upgrade at
+stage 0, before any change: it pins `postgres:18.7` with an earlier digest, and the bill of
+materials of 1.16.0 lists that tag with the digest the current add-ons run.
+`--accept-unlisted-images` does not accept an image of a repository the target lists. Move the
+add-on to 3.2.0 (papaia-addons 1.7.0) while the core is still 1.15.0, then upgrade the core:
+
+```bash
+# On 1.15.0.
+tools/papaia-ctl backup --only=addon:paperless
+tools/papaia-ctl addon upgrade paperless --path=<papaia-addons-1.7.0>/paperless
+tools/papaia-ctl upgrade --version=1.16.0 --dry-run
+tools/papaia-ctl upgrade --version=1.16.0
+# On 1.16.0, when wanted: Paperless 3.3.0 of papaia-addons 1.8.0 needs this core.
+tools/papaia-ctl addon upgrade paperless --path=<papaia-addons-1.8.0>/paperless
+```
+
+Read the upgrade notes of the add-on first. Paperless 3.2.0 passes stage 0.
 
 To pin a single service to a different tag ahead of a release, edit the `image:` line in that
 service's compose file and run `tools/papaia-ctl start`.
@@ -226,6 +321,21 @@ files and shared links go; the account, its agents, prompts and MCP connections 
 its memories. It needs the
 running stack and cannot be undone except by restoring a backup, which brings back the data of
 every user. See the [README](../README.md#librechat-clear-history) for the details.
+
+### Clearing a person's history in the workplace
+
+```bash
+tools/papaia-ctl work clear-history trainee@example.org --dry-run      # counts only
+tools/papaia-ctl work clear-history trainee@example.org                # asks, then deletes
+tools/papaia-ctl work clear-history trainee@example.org --before=2026-06-01 -y
+```
+
+The same for the workplace (profile `work`): conversations with their messages, files and tool
+results go; the account, its settings, connections, mail accounts and analyses stay. It needs
+the running workplace, papaia-work 0.6.0 or later and the bundled Keycloak on the controller. See the
+[README](../README.md#work-clear-history) for the details. A retention period for all accounts is
+`WORK_RETENTION_DAYS` in `$PAPAIA_CONFIG_DIR/infra/work/.env`
+([configuration](configuration.md)).
 
 ## Server deployment
 

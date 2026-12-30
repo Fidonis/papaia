@@ -18,9 +18,12 @@ from . import (
     chat_servers,
     common,
     envtree,
+    gateway_address,
     hosted_model,
     keycloak_role_sync,
     me_profile,
+    model_file,
+    model_gateway,
     secrets,
     smtp,
 )
@@ -162,6 +165,8 @@ def print_external_oidc_checklist(
             print("     follow when the chat is switched on")
         print("   - the realm roles 'qdrant-ingest-operator' (required for the ingest MCP tools)")
         print("     and 'qdrant-admin'")
+        print("   - the realm role 'rag-user' (the workplace's start page shows the number of")
+        print("     the person's own documents)")
         print()
     if me_active:
         me = tree.get("infra/me", {})
@@ -261,6 +266,62 @@ def _registered_models(config_dir: Path) -> set[str]:
     return {e["model_name"] for e in entries if isinstance(e, dict) and "model_name" in e}
 
 
+def _embedding_step(config_dir: Path, root: dict[str, str], model: str) -> list[str]:
+    """What is left to do before something can be embedded, by the rendered configuration of
+    the gateway that serves the consumers; empty when nothing is. The search server and the
+    ingester take any embedding route, the chat's file search `model`, which its setting
+    names."""
+    from . import agentgateway, model_routes
+
+    setting = agentgateway.CHAT_EMBED_VAR
+    chat_env = config_dir / "ai" / "librechat" / ".env"
+    again = "Files embedded with another model before have to be embedded again."
+    own = gateway_address.active(root) == gateway_address.AGENTGATEWAY
+    if own:
+        routes = agentgateway.served_embeddings(config_dir) or []
+        listed = set(routes)
+    else:
+        listed = _registered_models(config_dir)
+        try:
+            routes = model_routes.embedding_aliases(model_routes.load_rendered(config_dir))
+        except model_routes.ModelRoutesError:
+            routes = []
+    chat = chat_servers.chat_on(root)
+    if model in listed or (routes and not chat):
+        return []
+    if routes:
+        value = f"{setting}={agentgateway.embedding_choice(routes)}"
+        if own:
+            said = ["agentgateway, and fails until it names one.", f"Set {value} in"]
+        else:
+            # Such a model serves file search and is not in the configuration.
+            said = ["LiteLLM's configuration. Unless it is a model of its Admin UI, "
+                    f"set {value} in"]
+        return [
+            f"LibreChat's file search embeds with '{model}', which is no embedding route of",
+            *said, f"{chat_env} and run 'papaia-ctl start'.", again,
+        ]
+    if not own:
+        return [
+            f"Add the embedding model '{model}' to LiteLLM (or activate its line",
+            "in the LocalAI models.txt). Nothing can be embedded or searched before that.",
+        ]
+    lines = [
+        "Give agentgateway an embedding model: declare one (type: embedding) in",
+        f"{config_dir / 'overlay' / model_file.MODELS_FILE}",
+        "or activate its line in the LocalAI models.txt, name it in",
+        f"{model_gateway.DEFAULT_EMBED_VAR} in {config_dir / '.env'} and run",
+        "'papaia-ctl start'. Nothing can be embedded or searched before that.",
+    ]
+    if chat:
+        lines += [
+            f"LibreChat's file search embeds with '{model}'. Unless the model has that name,",
+            f"set {setting}={model_gateway.EMBED_ALIAS} in",
+            f"{chat_env}. {again}",
+        ]
+    return lines
+
+
 def print_rag_next_steps(config_dir: Path, tree: envtree.EnvTree) -> None:
     """Print the steps that remain by hand after the RAG system was switched on.
 
@@ -270,17 +331,14 @@ def print_rag_next_steps(config_dir: Path, tree: envtree.EnvTree) -> None:
     root = tree.get("", {})
     steps = []
     embedding_model = tree.get("ai/librechat", {}).get("RAG_EMBEDDINGS_MODEL") or "nomic-embed-text"
-    if embedding_model not in _registered_models(config_dir):
-        steps.append(
-            [
-                f"Add the embedding model '{embedding_model}' to LiteLLM (or activate its line",
-                "in the LocalAI models.txt). Nothing can be embedded or searched before that.",
-            ]
-        )
+    embedding = _embedding_step(config_dir, root, embedding_model)
+    if embedding:
+        steps.append(embedding)
     steps.append(
         [
             "Give the people who run ingestion through the MCP tools the realm role",
-            "'qdrant-ingest-operator'.",
+            "'qdrant-ingest-operator', and those whose workplace start page shows the",
+            "number of their own documents the realm role 'rag-user'.",
         ]
     )
     if "manager" in _active_profiles(root):

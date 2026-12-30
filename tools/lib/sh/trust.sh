@@ -12,6 +12,10 @@
 
 # shellcheck disable=SC2034  # read by the command libraries (lifecycle, upgrade, pairing)
 TEST_TRUST_ANCHOR=""
+# The same anchor for every Python call of the command (py_cli): where the add-ons with a
+# name of the suite come from is judged with it too (lib/provenance.py).
+# shellcheck disable=SC2034  # read by py_cli and _py_cli_at
+CTL_ANCHOR_FLAGS=()
 
 # The name a command that takes the option goes by in banner and audit, or nothing.
 # $1 command, $2 its first argument (the subcommand, where it has one).
@@ -84,11 +88,16 @@ _dispatch_with_test_anchor() {
     # shellcheck disable=SC2034  # read by the command libraries
     TEST_TRUST_ANCHOR="$file"
     IMAGES_CORRELATION_ID="${IMAGES_CORRELATION_ID:-$correlation}"
+    # shellcheck disable=SC2034  # read by py_cli and _py_cli_at
+    CTL_ANCHOR_FLAGS=(--addon-test-anchor="$file"
+        --addon-test-anchor-correlation="$IMAGES_CORRELATION_ID")
     local rc=0
     set +e
     ( set -e; "$dispatch" "$cmd" ${rest[@]+"${rest[@]}"} )
     rc=$?
     set -e
+    # The checkout may be another release by now, whose lib.cli knows other options.
+    CTL_ANCHOR_FLAGS=()
     CONFIG_DIR="$DEFAULT_CONFIG_DIR" py_cli test-anchor --phase=end --command="$label" \
         --fingerprint="$fingerprint" --exit-code="$rc" --correlation-id="$correlation" || true
     exit "$rc"

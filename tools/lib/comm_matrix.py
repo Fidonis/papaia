@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from . import audit, egress, federation, hosted_model, smtp, sql_uplink
+from . import audit, common, egress, federation, hosted_model, smtp, sql_uplink
 
 MATRIX_FILE = Path("security") / "comm-matrix.yaml"
 VERSION = 1
@@ -176,11 +176,16 @@ def _configured(row: dict, config_dir: Path, repo_root: Path) -> list[dict]:
         return [
             _route(row, row["to"], upstream["host"], [upstream["port"]], row["from_network"])
         ]
-    # K-20: the model routes outside the stack.
+    # K-20: the model routes outside the stack, once for each model gateway that runs.
     names = hosted_model.rendered_stack_names(config_dir, repo_root)
+    profiles = common.cluster_profiles(env)
+    found = hosted_model.routes(config_dir, names)
     return [
-        _route(row, row["to"], host, [port], hosted_model.network(env))
-        for host, port in hosted_model.routes(config_dir, names)
+        {**_route(row, row["to"], host, [port], hosted_model.network(env, source)),
+         "from": source}
+        for profile, source in hosted_model.GATEWAY_SOURCES
+        if profile in profiles
+        for host, port in found
     ]
 
 

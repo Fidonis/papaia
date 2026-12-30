@@ -516,10 +516,11 @@ CONFIG_DIR="@CONFIG@"
 """
 
 
-def _harness(host: Host, body: str):
+def _harness(host: Host, body: str, **extra: str):
     script = _HARNESS.replace("@REPO@", str(host.repo)).replace("@CONFIG@", str(host.config))
-    return subprocess.run(["/bin/bash", "-c", script + body], cwd=host.root, env=host.env(),
-                          capture_output=True, text=True, timeout=600, check=False)
+    return subprocess.run(["/bin/bash", "-c", script + body], cwd=host.root,
+                          env=host.env(**extra), capture_output=True, text=True, timeout=600,
+                          check=False)
 
 
 def test_upgrade_runs_the_target_environment_and_rollback_returns_to_the_previous(host):
@@ -619,6 +620,10 @@ def _prune(tmp_path: Path, *, tag: bool,
     for name in (old, new, other):
         (runtime / name).mkdir(parents=True)
     (runtime / "current").symlink_to(new)
+    # What the management panel's container built lies beside it, under the same rule.
+    for name in (old, new, other):
+        (repo / "tools" / ".runtime-container" / name).mkdir(parents=True)
+    (repo / "tools" / ".runtime-container" / "current").symlink_to(new)
     config, backups = tmp_path / "papaia-config", tmp_path / "backups"
     config.mkdir()
     backups.mkdir()
@@ -630,6 +635,8 @@ def _prune(tmp_path: Path, *, tag: bool,
                                                       config_dir=str(config)))
     assert rc == 0
     left = sorted(p.name for p in runtime.iterdir() if p.name != "current")
+    beside = repo / "tools" / ".runtime-container"
+    assert left == sorted(p.name for p in beside.iterdir() if p.name != "current")
     return runtime, left, capsys.readouterr().err, (old, new, other)
 
 
@@ -650,11 +657,11 @@ def test_prune_removes_nothing_when_a_release_tag_is_missing(tmp_path, capsys):
 HOST_PYTHON = "/nonexistent/host/python3.12"
 
 
-def _host_environment(repo: Path, *, base: str = HOST_PYTHON) -> Path:
+def _host_environment(repo: Path, *, base: str = HOST_PYTHON,
+                      folder: str = ".runtime", digest: str = "a" * 64) -> Path:
     """A checkout whose tools/.runtime/current was built on an interpreter at `base`, as the
     host built it: bin/python points there and the base record names it."""
-    digest = "a" * 64
-    env = repo / "tools" / ".runtime" / digest
+    env = repo / "tools" / folder / digest
     (env / "bin").mkdir(parents=True)
     (env / "bin" / "python").symlink_to(base)
     (env / ctl_runtime.BASE_PATHS).write_text(f"{base}\n")
@@ -700,7 +707,7 @@ def test_a_container_runs_its_own_interpreter_for_an_environment_of_the_host(tmp
     assert os.readlink(env / "bin" / "python") == HOST_PYTHON, "the host's environment stays"
 
 
-def test_the_host_still_refuses_an_environment_whose_base_is_missing(tmp_path):
+def test_the_host_refuses_a_missing_base_in_an_environment_without_a_marker(tmp_path):
     repo = _fake_checkout(tmp_path)
     _host_environment(repo)
 
@@ -708,6 +715,34 @@ def test_the_host_still_refuses_an_environment_whose_base_is_missing(tmp_path):
 
     assert done.returncode == 2
     assert f"{HOST_PYTHON} (the base) is missing; run 'papaia-ctl setup'" in done.stderr
+
+
+def test_a_stale_or_foreign_environment_of_a_container_is_passed_over(tmp_path):
+    repo = _fake_checkout(tmp_path)
+    _host_environment(repo)
+    for digest, base in (("b" * 64, os.path.realpath(sys.executable)),
+                         ("c" * 64, "/nonexistent/older/image/python3.12")):
+        shutil.rmtree(repo / "tools" / ".runtime-container", ignore_errors=True)
+        _host_environment(repo, base=base, folder=".runtime-container", digest=digest)
+
+        done = _require(repo, container=True, python=sys.executable)
+
+        assert done.returncode == 0, done.stderr
+        assert f"BIN={sys.executable}" in done.stdout
+
+
+def test_an_unsafe_environment_of_a_container_is_refused_there(tmp_path):
+    repo = _fake_checkout(tmp_path)
+    _host_environment(repo)
+    own = _host_environment(repo, base=os.path.realpath(sys.executable),
+                            folder=".runtime-container", digest="b" * 64)
+    own.chmod(0o775)
+
+    done = _require(repo, container=True, python=sys.executable)
+
+    assert done.returncode == 2
+    assert "group- or world-writable" in done.stderr
+    assert f"remove {repo}/tools/.runtime-container on the host" in done.stderr
 
 
 def test_a_container_refuses_an_environment_that_is_broken_in_another_way(tmp_path):
@@ -815,3 +850,320 @@ def test_doctor_on_the_host_still_fails_for_a_missing_base(tmp_path, monkeypatch
     monkeypatch.setattr(doctor.common, "in_container", lambda: False)
 
     assert _doctor(repo, tmp_path / "config").status == doctor.FAIL
+
+
+# --- an upgrade in the management panel's container and the host after it ---------------------
+
+IN_CONTAINER = "_ctl_runtime_in_container() { return 0; }\n"
+CONTAINER_BASE = "/nonexistent/container/bin/python3.12"
+
+
+def _built_in_a_container(env: Path) -> None:
+    """Turn the environment `env` into what a container leaves: intact, on an interpreter and
+    a standard library that this machine does not have."""
+    (env / "bin" / "python").unlink()
+    (env / "bin" / "python").symlink_to(CONTAINER_BASE)
+    (env / ctl_runtime.BASE_PATHS).write_text(
+        f"{CONTAINER_BASE}\n/nonexistent/container/lib/python3.12\n")
+
+
+def _snapshot(folder: Path) -> dict[str, str]:
+    """Every entry of a runtime directory with its link target or inode."""
+    return {str(p.relative_to(folder)): os.readlink(p) if p.is_symlink() else
+            str(p.lstat().st_ino) for p in folder.rglob("*")}
+
+
+@pytest.fixture
+def other_lock(host):
+    """The checkout at another release: another runtime.lock, put back afterwards."""
+    lock = host.tools / "runtime.lock"
+    text = lock.read_text()
+    lock.write_text(text + "# the target release\n")
+    try:
+        yield ctl_runtime.lock_digest(str(host.tools))
+    finally:
+        lock.write_text(text)
+        shutil.rmtree(host.tools / ".runtime-container", ignore_errors=True)
+        assert host.ctl(*SETUP_FLAGS).returncode == 0
+        ctl_runtime.prune(str(host.runtime), set())
+
+
+@pytest.mark.parametrize("command", [
+    ["pairing", "list"], ["doctor", "ctl_runtime", "--json"], ["restore", "--help"],
+])
+def test_the_host_builds_again_what_a_container_put_in_its_place(host, command):
+    # 1.15.0 built the container's environment over the host's and switched `current`.
+    env = host.runtime / host.current()
+    _built_in_a_container(env)
+    done = host.ctl(*command, f"--config-dir={host.config}")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"is built again: it was built on {CONTAINER_BASE}" in done.stderr
+    assert "Building" not in done.stdout and "built again" not in done.stdout
+    if "--json" in command:
+        checks = {c["name"]: c for c in json.loads(done.stdout)["checks"]}
+        assert checks["ctl_runtime"]["status"] == doctor.PASS
+    assert os.path.exists(env / "bin" / "python")
+    done = host.ctl("pairing", "list", f"--config-dir={host.config}")
+    assert done.returncode == 0
+    assert "built again" not in done.stderr
+
+
+def test_the_host_builds_again_after_an_upgrade_an_earlier_release_began(host, other_lock):
+    # Phase 1 of 1.15.0 in the panel: the installed release's environment replaced, the
+    # target's built beside it. Phase 2 is this release and leaves both alone.
+    _built_in_a_container(host.runtime / host.current())
+    target = host.runtime / other_lock
+    shutil.copytree(host.runtime / host.current(), target, symlinks=True)
+    marker = json.loads((target / ctl_runtime.MARKER).read_text())
+    (target / ctl_runtime.MARKER).write_text(json.dumps({**marker, "lock_sha256": other_lock}))
+
+    done = host.ctl("pairing", "list", f"--config-dir={host.config}")
+
+    assert done.returncode == 0, done.stderr
+    assert "is built again" in done.stderr
+    assert host.current() == other_lock
+    assert not ctl_runtime.built_elsewhere(str(target))
+
+
+@pytest.mark.parametrize("current", ["stale", "missing"])
+def test_the_host_builds_for_the_release_a_container_moved_the_checkout_to(
+        host, other_lock, current):
+    if current == "missing":
+        (host.runtime / "current").unlink()
+    # Without a trace of a container only setup may build.
+    done = host.ctl("pairing", "list", f"--config-dir={host.config}")
+    assert done.returncode == 2
+    assert "run 'papaia-ctl setup'" in done.stderr
+
+    done = _harness(host, IN_CONTAINER + "ctl_runtime_preflight upgrade\n")
+    assert done.returncode == 0, done.stderr
+    done = host.ctl("pairing", "list", f"--config-dir={host.config}")
+
+    assert done.returncode == 0, done.stderr
+    assert "a container moved this checkout to another runtime.lock" in done.stderr
+    assert host.current() == other_lock
+
+
+@pytest.mark.parametrize("command", ["setup", "upgrade", "rollback"])
+def test_a_container_builds_beside_the_environment_of_the_host(host, other_lock, command):
+    before = _snapshot(host.runtime)
+    own = host.tools / ".runtime-container"
+
+    done = _harness(host, IN_CONTAINER + f'ctl_runtime_preflight {command}; '
+                                         'echo "BIN=$PYTHON_BIN"\n')
+
+    assert done.returncode == 0, done.stderr
+    assert _snapshot(host.runtime) == before, "tools/.runtime belongs to the host"
+    assert os.readlink(own / "current") == other_lock
+    assert f"BIN={own}/current/bin/python" in done.stdout
+    # The commands that build nothing use it as well.
+    done = _harness(host, IN_CONTAINER + 'ctl_runtime_preflight restore; '
+                                         'echo "BIN=$PYTHON_BIN"\n')
+    assert "Building" not in done.stderr
+    assert f"BIN={own}/current/bin/python" in done.stdout
+
+
+def test_the_target_of_an_upgrade_in_a_container_is_built_beside_the_host_too(host, tmp_path):
+    before = _snapshot(host.runtime)
+    target = tmp_path / "target"
+    shutil.copytree(host.tools, target / "tools", symlinks=True,
+                    ignore=shutil.ignore_patterns(".runtime", ".runtime-container"))
+    with (target / "tools" / "runtime.lock").open("a") as handle:
+        handle.write("# the target release\n")
+    digest = ctl_runtime.lock_digest(str(target / "tools"))
+    own = host.tools / ".runtime-container"
+    try:
+        done = _harness(host, IN_CONTAINER + f'ctl_runtime_preflight upgrade; '
+                                             f'ctl_runtime_at "{target}"; '
+                                             'echo "AT=$CTL_RUNTIME_AT_PYTHON"\n')
+        assert done.returncode == 0, done.stderr
+        assert f"AT={own}/{digest}/bin/python" in done.stdout
+        assert os.readlink(own / "current") == host.current()
+        assert _snapshot(host.runtime) == before
+    finally:
+        shutil.rmtree(own, ignore_errors=True)
+
+
+def test_the_second_phase_in_a_container_needs_no_package_index(host, other_lock):
+    # An earlier release built the target's environment in tools/.runtime in its first
+    # phase; the stack is stopped by now, so the second one must not have to download it.
+    done = subprocess.run(
+        [str(host.bare / "python3"), "-I", str(host.tools / "lib" / "ctl_runtime.py"),
+         "build", f"--tools={host.tools}", "--no-switch"],
+        env=host.env(), capture_output=True, text=True, timeout=600, check=False)
+    assert done.returncode == 0, done.stderr
+    before = _snapshot(host.runtime)
+
+    done = _harness(host, IN_CONTAINER + 'ctl_runtime_preflight upgrade; '
+                                         'echo "BIN=$PYTHON_BIN"\n', PIP_FIND_LINKS=None)
+
+    assert done.returncode == 0, done.stderr
+    assert "Building" not in done.stderr
+    assert f"BIN={host.tools}/.runtime-container/current/bin/python" in done.stdout
+    assert _snapshot(host.runtime) == before
+
+
+# --- what is never built again silently, and what stops the build -----------------------------
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ("mode", "group- or world-writable"),
+    ("marker", "(the base) is missing; run 'papaia-ctl setup'"),
+    ("record", f"{ctl_runtime.BASE_PATHS} is missing"),
+    ("python", "unusable"),
+])
+def test_an_environment_that_is_broken_otherwise_is_refused_not_built_again(
+        host, change, message):
+    env = host.runtime / host.current()
+    record, marker = env / ctl_runtime.BASE_PATHS, env / ctl_runtime.MARKER
+    try:
+        if change != "python":
+            _built_in_a_container(env)
+        if change == "mode":
+            marker.chmod(0o666)
+        elif change == "marker":
+            marker.write_text(json.dumps({**json.loads(marker.read_text()),
+                                          "lock_sha256": "0" * 64}))
+        elif change == "record":
+            record.unlink()
+        else:
+            (env / "bin" / "python").unlink()
+        before = _snapshot(host.runtime)
+
+        done = host.ctl("pairing", "list", f"--config-dir={host.config}")
+
+        assert done.returncode == 2
+        assert message in done.stderr
+        assert "built again" not in done.stderr
+        assert _snapshot(host.runtime) == before
+    finally:
+        assert host.ctl(*SETUP_FLAGS).returncode == 0
+
+
+def test_a_base_this_account_may_not_see_is_not_a_missing_one(host, monkeypatch):
+    env = host.runtime / host.current()
+    text = (env / ctl_runtime.BASE_PATHS).read_text()
+
+    def denied(path, *args, **kwargs):
+        if str(path) in text.splitlines():
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    real = os.stat
+    monkeypatch.setattr(ctl_runtime.os, "stat", denied)
+    assert ctl_runtime.rebuild_reason(str(host.tools)) is None
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root writes everywhere")
+def test_without_the_right_to_write_the_message_names_the_command(host):
+    _built_in_a_container(host.runtime / host.current())
+    mode = stat.S_IMODE(host.runtime.stat().st_mode)
+    host.runtime.chmod(0o555)
+    try:
+        done = host.ctl("pairing", "list", f"--config-dir={host.config}")
+    finally:
+        host.runtime.chmod(mode)
+        assert host.ctl(*SETUP_FLAGS).returncode == 0
+    assert done.returncode == 2
+    assert done.stdout == ""
+    assert f"cannot write {host.runtime}" in done.stderr
+    assert f"sudo {host.tools}/papaia-ctl doctor ctl_runtime" in done.stderr
+
+
+def test_without_a_package_source_the_message_names_the_command(host, tmp_path):
+    _built_in_a_container(host.runtime / host.current())
+    before = _snapshot(host.runtime)
+    try:
+        done = host.ctl("pairing", "list", f"--config-dir={host.config}",
+                        PIP_FIND_LINKS=str(tmp_path))
+        assert done.returncode == 2
+        assert done.stdout == ""
+        assert f"PIP_FIND_LINKS=/path/to/wheels {host.tools}/papaia-ctl doctor ctl_runtime" \
+            in done.stderr
+        assert _snapshot(host.runtime) == before
+        # The command it names does it.
+        done = host.ctl("doctor", "ctl_runtime", f"--config-dir={host.config}")
+        assert done.returncode == 0, done.stdout + done.stderr
+    finally:
+        assert host.ctl(*SETUP_FLAGS).returncode == 0
+
+
+# --- two runs at the same time ------------------------------------------------------------------
+
+
+def test_two_builds_at_the_same_time_build_once(host, tmp_path):
+    runtime = tmp_path / "rt"
+    # A umask of 077 (a root cron job) must not hide the result from other accounts.
+    command = (f'umask 077; exec "{host.bare}/python3" -I "{host.tools}/lib/ctl_runtime.py" '
+               f'build --tools="{host.tools}" --runtime="{runtime}"')
+    runs = [subprocess.Popen(["/bin/bash", "-c", command], env=host.env(), text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
+    results = [run.communicate(timeout=600) for run in runs]
+    errors = "".join(err for _, err in results)
+    assert [run.returncode for run in runs] == [0, 0], errors
+    assert errors.count("Building the runtime environment") == 1, errors
+    digest = ctl_runtime.lock_digest(str(host.tools))
+    assert sorted(p.name for p in runtime.iterdir()) == sorted([digest, "current"])
+    assert stat.S_IMODE((runtime / digest).stat().st_mode) == 0o755
+    assert stat.S_IMODE((runtime / digest / ctl_runtime.MARKER).stat().st_mode) == 0o644
+
+
+def test_two_commands_on_the_host_that_find_it_broken_both_run(host):
+    _built_in_a_container(host.runtime / host.current())
+    runs = [subprocess.Popen(
+        ["/bin/bash", str(host.tools / "papaia-ctl"), "pairing", "list",
+         f"--config-dir={host.config}"], cwd=host.root, env=host.env(), text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
+    errors = "".join(run.communicate(timeout=600)[1] for run in runs)
+    assert [run.returncode for run in runs] == [0, 0], errors
+    assert errors.count("Building the runtime environment") == 1, errors
+
+
+def test_an_environment_another_command_built_in_the_meantime_is_used(host):
+    # Found broken, then built by another command before the reason was asked for.
+    done = _harness(host, """
+eval "real$(declare -f _ctl_runtime_problem)"
+marker="$(mktemp)"
+_ctl_runtime_problem() {
+    if [ -e "$marker" ]; then rm "$marker"; echo "missing (just now)"
+    else real_ctl_runtime_problem "$@"; fi
+}
+ctl_runtime_require; echo "BIN=$PYTHON_BIN"
+""")
+    assert done.returncode == 0, done.stderr
+    assert f"BIN={host.runtime}/current/bin/python" in done.stdout
+    assert done.stderr == ""
+
+
+def test_a_build_that_never_ends_stops_the_next_one_with_a_message(tmp_path, monkeypatch):
+    monkeypatch.setattr(ctl_runtime, "LOCK_WAIT_SECONDS", 0.3)
+    messages = []
+    with ctl_runtime._locked(str(tmp_path), messages.append) as held:
+        assert held
+        with pytest.raises(ctl_runtime.RuntimeEnvError, match="has been building"):
+            with ctl_runtime._locked(str(tmp_path), messages.append):
+                pass
+    assert len(messages) == 1
+
+
+def test_left_overs_of_another_process_namespace_are_swept_under_the_lock(tmp_path):
+    # Process 1 always runs: a container's builder number says nothing about the host's.
+    for name in (".build-0123456789ab-1", ".stale-0123456789ab-1"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "current").symlink_to("a" * 64)
+    ctl_runtime._sweep(str(tmp_path), locked=False)
+    assert len(list(tmp_path.iterdir())) == 3
+    ctl_runtime._sweep(str(tmp_path), locked=True)
+    assert [p.name for p in tmp_path.iterdir()] == ["current"]
+
+
+def test_doctor_in_a_container_reports_the_environment_a_container_built(
+        host, other_lock, monkeypatch):
+    done = _harness(host, IN_CONTAINER + "ctl_runtime_preflight setup\n")
+    assert done.returncode == 0, done.stderr
+    monkeypatch.setattr(doctor.common, "in_container", lambda: True)
+
+    result = _doctor(host.repo, host.config)
+
+    assert result.status == doctor.PASS, result.summary
+    assert result.summary.startswith(f"environment of the container {other_lock[:12]}")

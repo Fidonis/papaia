@@ -10,12 +10,16 @@ SETUP_TOPOLOGY_ARGS=()
 SETUP_LOCALAI_ARGS=()
 # The knowledge map switch of the setup run in progress, same lifetime.
 SETUP_KNOWLEDGE_MAP_ARGS=()
+# The memory switch of the setup run in progress, same lifetime.
+SETUP_MEMORY_ARGS=()
 # The switch of the layout extractor of the RAG system, same lifetime.
 SETUP_RAG_DOCLING_ARGS=()
 # The Mein Bereich switch of the setup run in progress, same lifetime.
 SETUP_ME_ARGS=()
 # The connection registry switch of the setup run in progress, same lifetime.
 SETUP_CONNECT_ARGS=()
+# --model-gateway and --enable-litellm, same lifetime.
+SETUP_GATEWAY_ARGS=()
 # The chat switch of the setup run in progress, same lifetime.
 SETUP_LIBRECHAT_ARGS=()
 # The record of the question round (lib/setup_answers.py), same lifetime.
@@ -64,14 +68,14 @@ cmd_setup() {
     # The switches of this call, by name: each one counts as an input (BE-03). The
     # answer file is the question round itself, not one more input.
     # The switches that set what the round decides (host names, proxy, LocalAI, backup
-    # target, mail) cannot stand beside it: the record and the configuration would part.
+    # target, mail, memory) cannot stand beside it: the record and the configuration would part.
     local round_flags="" round_decided="" arg
     for arg in "$@"; do
         case "$arg" in
             --answers=*) ;;
             --app-host=*|--auth-host=*|--npm-admin-host=*|--librechat-host=*|--manager-host=*\
             |--litellm-host=*|--localai-host=*|--qdrant-host=*|--reverse-proxy-provider=*\
-            |--local-ai|--no-local-ai|--backup-dir=*|--smtp|--no-smtp|--smtp-*)
+            |--local-ai|--no-local-ai|--memory|--no-memory|--backup-dir=*|--smtp|--no-smtp|--smtp-*)
                 round_flags="${round_flags:+$round_flags,}${arg%%=*}"
                 round_decided="${round_decided:+$round_decided, }${arg%%=*}" ;;
             -*) round_flags="${round_flags:+$round_flags,}${arg%%=*}" ;;
@@ -84,7 +88,8 @@ cmd_setup() {
     local auth_provider="" oidc_issuer=""
     local reverse_proxy_provider="" external_reverse_proxy="" allow_direct_port_access=0
     local web_search="" local_ai="" localai_variant="" localai_runtime="" manager="" rag="" voice="" voice_variant="" reranker_model="" backup_dir=""
-    local knowledge_map="" me="" me_account_url="" connect="" librechat="" ca_bundle=""
+    local knowledge_map="" memory="" me="" me_account_url="" connect="" librechat="" ca_bundle=""
+    local model_gateway="" enable_litellm="" gateway_forwards_removed=""
     local smtp="" smtp_host="" smtp_port="" smtp_security="" smtp_user="" smtp_no_auth=0
     local smtp_from="" smtp_from_name="" smtp_password="${PAPAIA_SMTP_PASSWORD:-}"
     local force=0 non_interactive=0 env_only=0 approve_pairings=""
@@ -96,9 +101,11 @@ cmd_setup() {
     SETUP_TOPOLOGY_ARGS=()
     SETUP_LOCALAI_ARGS=()
     SETUP_KNOWLEDGE_MAP_ARGS=()
+    SETUP_MEMORY_ARGS=()
     SETUP_RAG_DOCLING_ARGS=()
     SETUP_ME_ARGS=()
     SETUP_CONNECT_ARGS=()
+    SETUP_GATEWAY_ARGS=()
     SETUP_LIBRECHAT_ARGS=()
     SETUP_ANSWERS_ARGS=()
     SETUP_NETWORK_ARGS=()
@@ -173,6 +180,18 @@ cmd_setup() {
                 esac
                 ;;
             --litellm-host=*) litellm_host="${1#*=}" ;;
+            --model-gateway=*)
+                model_gateway="${1#*=}"
+                case "$model_gateway" in
+                    agentgateway|litellm) : ;;
+                    *)
+                        error "Invalid --model-gateway value: '$model_gateway' (must be 'agentgateway' or 'litellm')"
+                        exit 2
+                        ;;
+                esac
+                ;;
+            --enable-litellm=true|--enable-litellm=false) enable_litellm="${1#*=}" ;;
+            --gateway-forwards-removed) gateway_forwards_removed=1 ;;
             --manager) manager="true" ;;
             --no-manager) manager="false" ;;
             --manager-host=*) manager_host="${1#*=}" ;;
@@ -186,6 +205,8 @@ cmd_setup() {
             --knowledge-map) knowledge_map="true" ;;
             --ca-bundle=*) ca_bundle="${1#*=}" ;;
             --no-knowledge-map) knowledge_map="false" ;;
+            --memory) memory="true" ;;
+            --no-memory) memory="false" ;;
             --me) me="true" ;;
             --no-me) me="false" ;;
             --me-account-url=*) me_account_url="${1#*=}" ;;
@@ -553,7 +574,7 @@ cmd_setup() {
             [ "${LIBRECHAT_STICKY:-}" = "false" ] && chat_default="2"
             printf '\n%sInstall the chat (LibreChat)%s\n' "$CYAN" "$NC" >&2
             printf '  1) Yes  — the chat interface with its history and tool servers (default)\n' >&2
-            printf '  2) No   — skip the chat; web search goes with it\n' >&2
+            printf '  2) No   — skip the chat\n' >&2
             local chat_choice
             chat_choice="$(prompt_with_default "  Choose" "$chat_default")"
             case "$chat_choice" in
@@ -573,15 +594,20 @@ cmd_setup() {
                 "Where browsers reach the chat UI." \
                 "DOMAIN_SERVER" "$librechat_default")"
         fi
-        if [ -z "$litellm_host" ]; then
+        # Asked where LiteLLM runs after this setup; a first one leaves it off.
+        local litellm_runs="${LITELLM_STICKY:-false}"
+        [ "$model_gateway" = "litellm" ] && litellm_runs=true
+        [ "${#SETUP_TOPOLOGY_ARGS[@]}" -gt 0 ] && litellm_runs=true
+        [ -n "$enable_litellm" ] && litellm_runs="$enable_litellm"
+        if [ -z "$litellm_host" ] && [ "$litellm_runs" = "true" ]; then
             local litellm_default="${LITELLM_HOST_STICKY:-}"
             [ -z "$litellm_default" ] && litellm_default="$(_derive_litellm_default "$app_host")"
             litellm_host="$(prompt_field "Public URL of LiteLLM Proxy" \
                 "Where browsers and services reach the LiteLLM proxy." \
                 "LITELLM_PUBLIC_URL" "$litellm_default")"
         fi
-        # Web search serves only the chat.
-        if [ "$librechat" = "true" ] && [ -z "$web_search" ]; then
+        # Web search serves the chat and the workplace.
+        if [ -z "$web_search" ]; then
             local web_search_default="1"
             [ "${WEB_SEARCH_STICKY:-}" = "false" ] && web_search_default="2"
             printf '\n%sEnable Web Search%s\n' "$CYAN" "$NC" >&2
@@ -598,7 +624,8 @@ cmd_setup() {
                     ;;
             esac
         fi
-        if [ "$web_search" = "true" ] && [ -z "$reranker_model" ]; then
+        # Only the chat reranks results.
+        if [ "$web_search" = "true" ] && [ "$librechat" = "true" ] && [ -z "$reranker_model" ]; then
             reranker_model="$(prompt_field "Reranker Model (optional)" \
                 "LiteLLM model name for reranking (e.g. rerank/jina-reranker-v2-base-multilingual). Press Enter to skip — set RERANKER_MODEL manually later." \
                 "RERANKER_MODEL" "${RERANKER_MODEL_STICKY:-}")"
@@ -695,7 +722,7 @@ cmd_setup() {
             local voice_default="2"
             [ "${VOICE_STICKY:-}" = "true" ] && voice_default="1"
             printf '\n%sInstall Voice (speech-to-text and text-to-speech)%s\n' "$CYAN" "$NC" >&2
-            printf '  1) Yes  — run local STT and TTS engines, wired into LibreChat and LiteLLM\n' >&2
+            printf '  1) Yes  — run local STT and TTS engines for LiteLLM, the workplace and LibreChat\n' >&2
             printf '  2) No   — skip the voice engines (default)\n' >&2
             local voice_choice
             voice_choice="$(prompt_with_default "  Choose" "$voice_default")"
@@ -834,6 +861,10 @@ cmd_setup() {
     [ -n "$smtp_from_name" ] && SETUP_SMTP_ARGS+=(--smtp-from-name="$smtp_from_name")
     SETUP_SMTP_PASSWORD="$smtp_password"
     [ -n "$localai_runtime" ] && SETUP_LOCALAI_ARGS+=(--localai-runtime="$localai_runtime")
+    [ -n "$memory" ] && SETUP_MEMORY_ARGS+=(--enable-memory="$memory")
+    [ -n "$model_gateway" ] && SETUP_GATEWAY_ARGS+=(--model-gateway="$model_gateway")
+    [ -n "$enable_litellm" ] && SETUP_GATEWAY_ARGS+=(--enable-litellm="$enable_litellm")
+    [ -n "$gateway_forwards_removed" ] && SETUP_GATEWAY_ARGS+=(--gateway-forwards-removed)
     [ -n "$knowledge_map" ] && SETUP_KNOWLEDGE_MAP_ARGS+=(--enable-knowledge-map="$knowledge_map")
     [ -n "$me" ] && SETUP_ME_ARGS+=(--enable-me="$me")
     [ -n "$me_account_url" ] && SETUP_ME_ARGS+=(--me-account-url="$me_account_url")
@@ -1068,7 +1099,7 @@ _prompt_topology() {
                     node="$(prompt_with_default "  Node for $service ($controller or $edge)" "$controller")"
                 fi
                 places+=(--place="$service=$node")
-                # Web search runs with LibreChat, wherever that goes.
+                # Web search runs with LibreChat while both are on, so it is placed with it.
                 [ "$service" = "librechat" ] && places+=(--place="websearch=$node")
             done
             ;;
@@ -1552,6 +1583,9 @@ _run_setup_py() {
     if [ "${#SETUP_KNOWLEDGE_MAP_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_KNOWLEDGE_MAP_ARGS[@]+"${SETUP_KNOWLEDGE_MAP_ARGS[@]}"})
     fi
+    if [ "${#SETUP_MEMORY_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_MEMORY_ARGS[@]+"${SETUP_MEMORY_ARGS[@]}"})
+    fi
     if [ "${#SETUP_RAG_DOCLING_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_RAG_DOCLING_ARGS[@]+"${SETUP_RAG_DOCLING_ARGS[@]}"})
     fi
@@ -1560,6 +1594,9 @@ _run_setup_py() {
     fi
     if [ "${#SETUP_CONNECT_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_CONNECT_ARGS[@]+"${SETUP_CONNECT_ARGS[@]}"})
+    fi
+    if [ "${#SETUP_GATEWAY_ARGS[@]}" -gt 0 ]; then
+        extra+=(${SETUP_GATEWAY_ARGS[@]+"${SETUP_GATEWAY_ARGS[@]}"})
     fi
     if [ "${#SETUP_LIBRECHAT_ARGS[@]}" -gt 0 ]; then
         extra+=(${SETUP_LIBRECHAT_ARGS[@]+"${SETUP_LIBRECHAT_ARGS[@]}"})

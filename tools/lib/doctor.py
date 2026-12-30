@@ -59,13 +59,18 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_master_key,
+    agentgateway,
+    agentgateway_access,
     audit_outbox,
     backup,
     catalog,
     change_manifest,
+    chat_servers,
     cli_addon,
     common,
     compat,
+    core_journal,
     ctl_runtime,
     deployment,
     diagnosis,
@@ -77,6 +82,7 @@ from . import (
     envtree,
     erasure_journal,
     federation,
+    gateway_address,
     gen_override,
     gpu_detect,
     halt,
@@ -88,9 +94,11 @@ from . import (
     localai_native,
     me_area,
     model_gateway,
+    model_usage,
     module_health,
     overlay_drift,
     pki,
+    provenance,
     render_core,
     revocations,
     security_profile,
@@ -413,6 +421,20 @@ def _kernel_clock_synchronized() -> bool | None:
     return state.maxerror < KERNEL_CLOCK_SYNCED_MAXERROR_US
 
 
+# The accounts that may sign in to LiteLLM's Admin UI: the role itself and the composite
+# that carries it (realm import).
+LITELLM_ADMIN_ROLES = ("litellm-admin", "papaia-admin")
+# More holders than this are named: LiteLLM's Admin UI is for the few who run the gateway.
+LITELLM_ADMINS_MAX = 5
+
+
+def _litellm_admins(config_dir: Path, repo_root: Path) -> int | None:
+    from . import keycloak_role_sync
+
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    return keycloak_role_sync.role_holders(tree, config_dir, LITELLM_ADMIN_ROLES)
+
+
 def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
     """`realm sync --check`: (exit code, what it printed). It reads the realm with the
     sync account and the master admin and writes nothing; in this process, or on the host
@@ -463,6 +485,8 @@ class Probes:
     launchd_host: Callable[[], bool] = lambda: localai_native.launchd_host()[0]
     # `realm sync --check`: (config_dir, repo_root) -> (exit code, printed lines).
     realm_check: Callable[[Path, Path], tuple[int, str]] = _realm_check
+    # How many accounts may sign in to LiteLLM's Admin UI: (config_dir, repo_root) -> count.
+    litellm_admins: Callable[[Path, Path], int | None] = _litellm_admins
     # (edge address, URL, CA file) -> (status, Set-Cookie headers, Location); one GET.
     http_get: Callable[..., edge_guard.Answer] = edge_guard.http_get
     # The state of the timer that runs `papaia-ctl checks run` (lib/checks_timer.py).
@@ -1798,6 +1822,7 @@ _HOST_KEYS: tuple[tuple[str | None, str], ...] = (
     ("nginx", "NPM_ADMIN_HOST"),
     ("librechat", "DOMAIN_SERVER"),
     ("litellm", "LITELLM_PUBLIC_URL"),
+    ("agentgateway", "AGENTGATEWAY_PUBLIC_URL"),
     ("localai", "LOCALAI_PUBLIC_URL"),
     ("manager", "MANAGER_PUBLIC_URL"),
     ("rag", "QDRANT_PUBLIC_URL"),
@@ -2121,9 +2146,10 @@ def check_addon_compat(ctx: Context) -> CheckResult:
         )
 
     joins = _missing_offered_networks(ctx, deployed)
-    overall = _worst([*(i["status"] for i in items), *(WARN for _ in joins)])
+    late = _late_offered_joins(ctx, deployed)
+    overall = _worst([*(i["status"] for i in items), *(WARN for _ in (*joins, *late))])
     problems = [i for i in items if i["status"] != PASS]
-    if problems or joins:
+    if problems or joins or late:
         summary = "; ".join(
             [
                 f"{i['name']}: {i['compat_status']}"
@@ -2135,11 +2161,73 @@ def check_addon_compat(ctx: Context) -> CheckResult:
                 " not exist; the add-on runs without it"
                 for j in joins
             ]
+            + [
+                f"{j['addon']}: {j['service']} is not on the network {j['network']} that"
+                f" '{j['target']}' offers; run 'papaia-ctl addon start {j['addon']}'"
+                for j in late
+            ]
         )
     else:
         summary = f"{len(items)} add-on(s) compatible with core {core.platform_version or '?'}"
     return CheckResult(
-        name, overall, summary, {"mode": mode, "addons": items, "missing_joins": joins}
+        name, overall, summary,
+        {"mode": mode, "addons": items, "missing_joins": joins, "late_joins": late},
+    )  # fmt: skip
+
+
+def check_addon_files(ctx: Context) -> CheckResult:
+    """Installed add-ons that are withheld from the platform: a name of the suite on files
+    that are neither those of a release nor confirmed (lib/provenance.py). And those the realm
+    sync leaves out for what they declare (`realm_sync.held_back`)."""
+    from . import realm_sync
+
+    name = "addon_files"
+    try:
+        deployed = deployment.load(ctx.config_dir)
+        if not deployed:
+            return _not_set_up(name)
+        found = provenance.installed(ctx.config_dir, ctx.repo_root, deployed=deployed)
+        left_out = realm_sync.held_back(ctx.config_dir, ctx.repo_root)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return CheckResult(name, FAIL, f"the installed add-ons cannot be read: {exc}")
+    withheld = [v for v in found.values() if v.refused]
+    tested = sorted(v.name for v in found.values() if v.test)
+    if withheld or left_out:
+        parts = []
+        for verdict in withheld:
+            parts.append(f"{verdict.name} is withheld from the platform: {verdict.reason}")
+            parts.append(provenance.remedy(verdict))
+        for addon, reason in left_out.items():
+            parts.append(
+                f"{addon} is left out of the realm sync, and its clients and service accounts "
+                f"are switched off: {reason}"
+            )
+            parts.append(
+                f"install a version of {addon} that does not declare this ('papaia-ctl addon "
+                f"upgrade {addon} --path=DIR'), or uninstall it"
+            )
+        return CheckResult(name, FAIL, "; ".join(parts), {
+            "withheld": [
+                {"addon": v.name, "reason": v.reason, "files": list(v.files),
+                 "confirmable": v.unlisted}
+                for v in withheld
+            ],
+            "left_out": [
+                {"addon": addon, "reason": reason} for addon, reason in left_out.items()
+            ],
+        })
+    if tested:
+        return CheckResult(
+            name, WARN,
+            f"{', '.join(tested)}: not verified against a release; {provenance.TEST_KEY} "
+            "lists it (test installation)",
+            {"unverified": tested},
+        )
+    confirmed = sorted(v.name for v in found.values() if v.confirmed)
+    note = f" ({', '.join(confirmed)}: confirmed by the operator)" if confirmed else ""
+    return CheckResult(
+        name, PASS, f"every add-on with a name of the suite may carry it{note}",
+        {"confirmed": confirmed},
     )
 
 
@@ -2249,6 +2337,25 @@ def _missing_offered_networks(ctx: Context, deployed: dict) -> list[dict[str, st
                 if found.returncode != 0:
                     missing.append({"addon": consumer, "target": target, "network": network})
     return missing
+
+
+def _late_offered_joins(ctx: Context, deployed: dict) -> list[dict[str, str]]:
+    """The running services of active add-ons that lack an offered network which exists by
+    now, also an optional one (addon_api 22): one {addon, service, network, target} each
+    (gen_override.late_joins)."""
+    found: list[dict[str, str]] = []
+    for addon in deployment.active_addons(deployed):
+        consumer = addon.get("name")
+        if not consumer or not addon.get("path"):
+            continue
+        project = deployment.addon_project(addon, ctx.repo_root)
+        found += [
+            {"addon": consumer, **join}
+            for join in gen_override.late_joins(
+                ctx.config_dir, consumer, project, ctx.run, DOCKER_PROBE_TIMEOUT_SECONDS
+            )
+        ]
+    return found
 
 
 _HEALTH_VERDICT = {
@@ -2527,6 +2634,14 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up(name)
     if LIFECYCLE_PROFILE not in ctx.active_profiles:
+        if ctx.elsewhere(LIFECYCLE_PROFILE) and "web-search-mcp" in ctx.active_profiles:
+            return CheckResult(
+                name,
+                WARN,
+                "papaia-lifecycle runs on another node: the web search server of the workplace "
+                "does not read its revocation list, so a deactivated person keeps web search "
+                "until their token expires (docs/web-search.md)",
+            )
         return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
     found = _lifecycle_container(ctx)
     if found is None:
@@ -2623,6 +2738,20 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
     )
 
 
+def _refused_sources(text: str) -> list[dict[str, Any]]:
+    """The sources papaia-audit refuses for a taken number, from the same report; an image
+    without the key refuses none."""
+    refused = json.loads(status.first_line(text)).get("refused_sources", [])
+    if not isinstance(refused, list):
+        raise ValueError("refused sources")
+    for entry in refused:
+        if not (isinstance(entry, dict) and isinstance(entry.get("source"), str)):
+            raise ValueError("refused source")
+        _count_field(entry, "source_seq")
+        _count_field(entry, "age_seconds")
+    return refused
+
+
 def _siem_report(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     report = json.loads(status.first_line(text))
     targets, metrics = report["targets"], report["metrics"]
@@ -2659,13 +2788,17 @@ def _disk_percent(text: str) -> int | None:
 
 def check_siem(ctx: Context) -> CheckResult:
     """The SIEM export of papaia-audit (`doctor siem`, betrieb BE-28, governance GV-06).
+    It also reads what the same report says about the store: chains, fill level, refused
+    sources.
 
-    `fail` when a target has not taken events for more than 10 minutes (lag or failing
-    deliveries), a chain does not verify, the volume of papaia-audit-db is 95 % full or
-    more, or the service does not run; `warn` for more than 60 s behind, from 80 %, a
-    target no longer configured that still holds events back from retention, when no
-    target is set at all, when the hourly chain verification is missing or older than
-    2 h, and when an operations address is set without an active mail relay.
+    `fail` when the rows of a source are refused because their number holds another event
+    (the source started over, `audit continue`), when a target has not taken events for
+    more than 10 minutes (lag or failing deliveries), a chain does not verify, the volume
+    of papaia-audit-db is 95 % full or more, or the service does not run; `warn` for more
+    than 60 s behind, from 80 %, a target no longer configured that still holds events
+    back from retention, when no target is set at all, when the hourly chain verification
+    is missing or older than 2 h, and when an operations address is set without an active
+    mail relay.
 
     Gaps in `seq` per source (BE-28) are part of the chain verification: `seq` is gapless
     by construction (ingest refuses a `source_seq` gap, papaia-audit assigns `seq`), so a
@@ -2690,6 +2823,7 @@ def check_siem(ctx: Context) -> CheckResult:
     done = ctx.run(["docker", "exec", container, *SIEM_STATUS_COMMAND], SIEM_TIMEOUT_SECONDS)
     try:
         targets, metrics = _siem_report(done.stdout)
+        refused = _refused_sources(done.stdout)
     except (ValueError, TypeError, KeyError):
         return CheckResult(name, FAIL, "the SIEM report of papaia-audit cannot be read",
                            {"exit_code": done.returncode})
@@ -2702,6 +2836,16 @@ def check_siem(ctx: Context) -> CheckResult:
     details: dict[str, Any] = {"targets": targets, "metrics": metrics, "disk_percent": percent}
     failures: list[str] = []
     warnings: list[str] = []
+    if refused:
+        details["refused_sources"] = refused
+    for entry in refused:
+        failures.append(
+            f"papaia-audit refuses the rows of {entry['source']}: source_seq "
+            f"{entry['source_seq']} is taken or belongs to an earlier numbering (set up "
+            "again, or only its database restored); the rows wait in its outbox "
+            f"('papaia-ctl audit continue --source={entry['source']} "
+            f"--at={entry['source_seq']} --reason=...', docs/audit.md)"
+        )
     for target in targets:
         line = f"{target['target']} {target['text']}"
         if target["status"] == "fail":
@@ -3064,7 +3208,8 @@ def _check_host_rules(
 
 def _subnet_pool_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any] | None]:
     """(failures, warnings, details) about PAPAIA_SUBNET_POOL (lib/subnet_pool.py): every
-    network of the installation lies in the pool, and no foreign network overlaps it.
+    network of the installation lies in the pool, none holds the block of another one, and
+    no foreign network overlaps it.
     Details are None without a pool. SubnetPoolError for an unusable setting."""
     found = subnet_pool.findings(ctx.config_dir, ctx.repo_root, ctx.run)
     if found is None:
@@ -3081,17 +3226,31 @@ def _subnet_pool_findings(ctx: Context) -> tuple[list[str], list[str], dict[str,
     fails = [subnet_pool.outside_message(pool, n) for n in found["outside"]]
     fails += [subnet_pool.foreign_message(pool, n) for n in found["foreign"]]
     warns: list[str] = []
-    room = subnet_pool.free_blocks(ctx.config_dir, ctx.repo_root)
+    room = subnet_pool.occupancy(ctx.config_dir, ctx.repo_root, ctx.run)
     if room is not None:
-        left, total = room
+        left, total = room["free"], room["total"]
+        unused = [n["name"] for n in room["leftover"]]
         details["free_blocks"] = left
+        details["leftover"] = unused
+        fails += [subnet_pool.clash_message(*c) for c in room["clashes"]]
         if left == 0:
             warns.append(
                 f"{subnet_pool.POOL_KEY} {pool} has no block left of its {total}: a new add-on,"
                 " an exit or the profile rag (papaia-rag-extract-net) would make 'setup' and"
                 f" 'start' refuse; enlarge it before switching one on ({subnet_pool.POOL_DOCS})"
+                + (f", or free a block with 'docker network rm {' '.join(unused)}'"
+                   if unused else "")
             )
     return fails, warns, details
+
+
+def _leftover_note(details: dict[str, Any]) -> str:
+    """The networks a part that was switched off left behind; new ones avoid their blocks."""
+    names = details.get("leftover") or []
+    if not names:
+        return ""
+    return (f"; no longer used, each still holding a block that new networks leave out:"
+            f" {', '.join(names)} ('docker network rm {' '.join(names)}' frees it)")
 
 
 def check_network(ctx: Context) -> CheckResult:
@@ -3128,7 +3287,8 @@ def check_network(ctx: Context) -> CheckResult:
             name,
             PASS,
             f"every network of the installation lies in {subnet_pool.POOL_KEY}"
-            f" {pool_details['subnet_pool']}; no SQL source: nothing leaves the stack directly",
+            f" {pool_details['subnet_pool']}{_leftover_note(pool_details)}; no SQL source:"
+            " nothing leaves the stack directly",
             pool_details,
         )
     env = sql_uplink.root_env(ctx.config_dir)
@@ -3156,7 +3316,8 @@ def check_network(ctx: Context) -> CheckResult:
     return CheckResult(
         name,
         PASS,
-        f"direct route to {hosts} SQL source(s) only through {network}; host rules match",
+        f"direct route to {hosts} SQL source(s) only through {network}; host rules match"
+        f"{_leftover_note(pool_details or {})}",
         details,
     )
 
@@ -3181,8 +3342,12 @@ def check_startgate(ctx: Context) -> CheckResult:
     name = "startgate"
     if not ctx.configured:
         return _not_set_up(name)
-    if LIFECYCLE_PROFILE not in ctx.active_profiles:
-        return CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    # In a distributed installation the service may run on another node; a restore that has
+    # not set it back shows on the controller all the same.
+    here = LIFECYCLE_PROFILE in ctx.active_profiles
+    off = CheckResult(name, SKIP, "not enabled (the lifecycle profile is off)")
+    if not here and LIFECYCLE_PROFILE not in ctx.installation_profiles:
+        return off
     if (ctx.config_dir / startgate.REWIND_PLAN_FILE).exists():
         return CheckResult(
             name, FAIL,
@@ -3190,6 +3355,8 @@ def check_startgate(ctx: Context) -> CheckResult:
             "point is not applied again. Run 'papaia-ctl stop', then 'papaia-ctl start'",
             {"status": "rewind_pending"},
         )  # fmt: skip
+    if not here:
+        return off
     found = _lifecycle_container(ctx)
     if found is None:
         return CheckResult(name, SKIP, "papaia-lifecycle does not run on this host")
@@ -3259,6 +3426,11 @@ def check_state_epoch(ctx: Context) -> CheckResult:
             details["behind"] = due
         behind = []
         for module in due:
+            core = core_journal.module(module)
+            if core is not None:
+                fails.append(f"{module}: the {core.title} has not applied its erasure journal "
+                             "since the last restore. Run 'papaia-ctl start'")
+                continue
             try:
                 if erasure_targetless.find_target(ctx.files_dir, module) == \
                         erasure_targetless.KEPT:
@@ -3593,6 +3765,11 @@ def _off_the_probe_network(
     return verdict, f"{origin} not probed: {why}; {state}", why
 
 
+# A core entry behind a TLS bridge names the bridge, which answers only while it runs: the
+# health that counts is the one of the server behind it.
+BRIDGED_SERVERS = {"manager-tls": "papaia-manager"}
+
+
 def _without_kit_endpoints(
     ctx: Context, provider: str, probe: module_health.Probe
 ) -> tuple[str, str] | None:
@@ -3610,6 +3787,9 @@ def _without_kit_endpoints(
     container = _core_service_container(ctx, probe.origin)
     if container is None:
         return None
+    behind = BRIDGED_SERVERS.get(container.service)
+    if behind is not None:
+        container = _core_service_container(ctx, f"http://{behind}") or container
     verdict, state = _container_verdict(container)
     return verdict, f"{probe.origin} serves no kit health endpoint; {state}"
 
@@ -3717,7 +3897,10 @@ def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]
     for service in addon.attach:
         network = addon.network_of(service)
         item: dict[str, Any] = {"neighbour": service, "network": network}
-        found = _core_container(ctx, service) if reachable else None
+        answering = gateway_address.answering(service, ctx.env)
+        found = _core_container(ctx, answering) if reachable else None
+        if answering != service:
+            service = f"{answering} (as {service})"
         if not reachable:
             item.update(status=WARN, text=f"neighbour {service} unknown, Docker not reachable")
         elif network is None:
@@ -4241,7 +4424,9 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     that can write the journal folder, the backup target or a journal or `epoch` not its
     own, for a file that is a link, has a second name, belongs to another account or can
     be written by others, and for a journal holding a line of another module (planted;
-    the kit does not replay it); `warn` for a module that can read journals not its own."""
+    the kit does not replay it); `warn` for a module that can read journals not its own,
+    and for the workplace while its pinned version keeps no journal, or while this
+    installation keeps none although the version does."""
     name = "erasure_journal"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4250,6 +4435,14 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     except erasure_journal.ErasureJournalError as exc:
         return CheckResult(name, FAIL, str(exc))
     if folder is None:
+        # The workplace says what that means for it, whatever else has no journal.
+        unkept = _core_journal_findings(ctx)
+        if unkept:
+            return CheckResult(
+                name, WARN, "; ".join(f"{f.subject}: {f.text}" for f in unkept),
+                {"findings": [{"subject": f.subject, "status": f.status, "text": f.text}
+                              for f in unkept]},
+            )
         return CheckResult(name, SKIP, "the lifecycle profile is off: no erasure journal")
     if not folder.is_dir():
         return CheckResult(
@@ -4273,10 +4466,11 @@ def check_erasure_journal(ctx: Context) -> CheckResult:
     except erasure_journal.ErasureJournalError as exc:
         writers = []
         findings.append(erasure_journal.Finding("add-ons", WARN, str(exc)))
-    for module in writers:
+    for module in [*writers, *erasure_journal.core_modules(ctx.config_dir)]:
         problem = erasure_journal.missing_journal(folder, module)
         if problem:
             findings.append(erasure_journal.Finding(f"{module}.jsonl", FAIL, problem))
+    findings.extend(_core_journal_findings(ctx))
     overall = _worst(f.status for f in findings) if findings else PASS
     shown = [f for f in findings if f.status != PASS]
     summary = (
@@ -4296,6 +4490,8 @@ def _journal_mounts(
     """The bind mounts of every container of the core and the add-ons, from one
     `docker inspect`, judged by `erasure_journal.inspect_mounts`."""
     roles: dict[str, tuple[str, str | None]] = {}
+    core_owned = {service: name for name, services in erasure_journal.core_modules(
+        ctx.config_dir).items() for service in services}
     for module in report.core:
         for container in module.containers:
             if container.name:
@@ -4303,7 +4499,13 @@ def _journal_mounts(
                     "lifecycle" if container.service == erasure_journal.LIFECYCLE_SERVICE
                     else "core"
                 )
-                roles[container.name] = (role, None)
+                own = core_owned.get(container.service)
+                journal = next((m.name for m in core_journal.MODULES
+                                if m.backend == container.service), None)
+                if journal:
+                    roles[container.name] = ("module", f"{journal}.jsonl")
+                else:
+                    roles[container.name] = (role, own and f"{own}.jsonl")
     projects = {a.project: a.name for a in module_health.active_addons(
         ctx.config_dir, ctx.repo_root)}
     for module in report.addons:
@@ -4338,6 +4540,44 @@ def _journal_mounts(
         findings.append(erasure_journal.Finding(
             "mounts", WARN, f"the mounts of {', '.join(unread)} could not be read"
         ))
+    return findings
+
+
+def _core_journal_findings(ctx: Context) -> list[erasure_journal.Finding]:
+    """The core modules with personal data whose journal is not kept by the pinned
+    version, or by this installation although the version keeps one, cannot be used, or
+    did not reach the running configuration."""
+    findings: list[erasure_journal.Finding] = []
+    for core in core_journal.MODULES:
+        if not core_journal.profile_on(ctx.config_dir, core):
+            continue
+        since = ".".join(map(str, core.since))
+        problem = None
+        status_of = FAIL
+        lost = ("restoring a restore point taken before an erasure or a deletion there "
+                "brings the data back")
+        unkept = core_journal.unkept(ctx.config_dir)
+        if not core_journal.supported(ctx.repo_root, core):
+            if unkept is not None:
+                # An installation without the profile lifecycle, the default, would carry
+                # a warning that no setting clears.
+                continue
+            status_of = WARN
+            pinned = core_journal.pinned_version(ctx.repo_root, core)
+            problem = (
+                f"the {core.title} keeps no erasure journal with {core.name} {pinned}: "
+                f"{lost}. It keeps one from {core.name} {since} on"
+            )
+        elif unkept is not None:
+            status_of = WARN
+            problem = f"the {core.title} keeps no erasure journal {unkept}: {lost}"
+        elif not core_journal.journals(ctx.config_dir, core.name):
+            problem = (f"the {core.title} is not configured with its erasure journal yet; "
+                       "run 'papaia-ctl start'")
+        else:
+            problem = core_journal.problem(ctx.config_dir, core)
+        if problem:
+            findings.append(erasure_journal.Finding(f"{core.name}.jsonl", status_of, problem))
     return findings
 
 
@@ -4444,6 +4684,31 @@ _GATEWAY_PROBE = (
     "'messages':[{'role':'user','content':'ping'}]},MODEL_TIMEOUT)\n"
     "print(json.dumps(out))\n"
 )
+# The same two questions while agentgateway serves the consumers. Its image has no
+# interpreter, so they are asked from model-guard, which shares a network with it; the key
+# of the probe is a variable of that container (lib/agentgateway.py) and never leaves it.
+_AGENTGATEWAY_PROBE = (
+    "import json,os,sys,time,urllib.error,urllib.request\n"
+    "m=sys.argv[1] if len(sys.argv)>1 else ''\n"
+    "o=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+    "def ask(u,b,t,h):\n"
+    "    q=urllib.request.Request(u,headers=h,"
+    "data=None if b is None else json.dumps(b).encode(),method='GET' if b is None else 'POST')\n"
+    "    s=time.monotonic()\n"
+    "    try:\n"
+    "        with o.open(q,timeout=t) as r: r.read(65536); c=r.status\n"
+    "    except urllib.error.HTTPError as e: c=e.code\n"
+    "    except OSError: c=0\n"
+    "    return c,round(time.monotonic()-s,1)\n"
+    "out={'ready':ask('http://agentgateway:15021/healthz/ready',None,10,{})[0]}\n"
+    "if m and out['ready']==200:\n"
+    "    h={'Authorization':'Bearer '+os.environ.get('PAPAIA_PROBE_KEY',''),"
+    "'Content-Type':'application/json'}\n"
+    "    out['model'],out['seconds']=ask('http://agentgateway:4000/v1/chat/completions',"
+    "{'model':m,'max_tokens':1,'messages':[{'role':'user','content':'ping'}]},"
+    "MODEL_TIMEOUT,h)\n"
+    "print(json.dumps(out))\n"
+)
 # BE-26: one request with one token per default model, bounded at 30 s.
 MODEL_READY_TIMEOUT_SECONDS = 30
 GATEWAY_PROBE_TIMEOUT_SECONDS = 50.0
@@ -4456,11 +4721,30 @@ def _gateway_container(ctx: Context) -> tuple[str | None, str | None] | None:
     return _core_container(ctx, model_gateway.SERVICE)
 
 
-def _gateway_probe(ctx: Context, container: str, alias: str = "") -> dict[str, Any] | None:
+def _serving_gateway(ctx: Context) -> tuple[str, tuple[str | None, str | None] | None, str]:
+    """(product name, container, probe) of the gateway that serves the consumers. The
+    container is the one the questions are asked in: LiteLLM's own, or model-guard's next
+    to agentgateway. None when the installation has no such gateway."""
+    if gateway_address.active(ctx.env) != gateway_address.AGENTGATEWAY:
+        return "LiteLLM", _gateway_container(ctx), _GATEWAY_PROBE
+    gateway = _core_container(ctx, gateway_address.AGENTGATEWAY)
+    if gateway is not None and gateway[1] == "running":
+        gateway = _core_container(ctx, "model-guard")
+    return "agentgateway", gateway, _AGENTGATEWAY_PROBE
+
+
+def _no_answer(product: str) -> str:
+    if product == "LiteLLM":
+        return "LiteLLM does not answer inside its container"
+    return f"{product} could not be asked from model-guard"
+
+
+def _gateway_probe(ctx: Context, container: str, alias: str = "",
+                   probe: str = _GATEWAY_PROBE) -> dict[str, Any] | None:
     """The probe's answer, validated: {"ready": int, "model"?: int, "seconds"?: float}."""
     if alias and not _ALIAS_RE.fullmatch(alias):
         raise ValueError(f"{alias!r} is not a model alias")
-    script = _GATEWAY_PROBE.replace("MODEL_TIMEOUT", str(MODEL_READY_TIMEOUT_SECONDS))
+    script = probe.replace("MODEL_TIMEOUT", str(MODEL_READY_TIMEOUT_SECONDS))
     argv = ["docker", "exec", container, "python", "-I", "-c", script]
     if alias:
         argv.append(alias)
@@ -4485,38 +4769,134 @@ def _gateway_probe(ctx: Context, container: str, alias: str = "") -> dict[str, A
     return answer
 
 
+# How an add-on of an earlier generation addresses the gateway.
+_LITELLM_ADDRESS_RE = re.compile(r"//litellm(?=[:/}\s\"']|$)", re.MULTILINE)
+
+
+def _addons_naming_litellm(ctx: Context) -> list[str]:
+    """The active add-ons whose settings or compose files address the gateway as `litellm`."""
+    found = []
+    deployed = deployment.load(ctx.files_dir) or {}
+    for entry in deployment.active_addons(deployed):
+        name = str(entry.get("name"))
+        files = [ctx.files_dir / "addons" / name / ".env",
+                 *sorted(deployment.resolve_addon_path(entry, ctx.repo_root)
+                         .glob("docker-compose*.yml"))]
+        for path in files:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if _LITELLM_ADDRESS_RE.search(
+                    "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))):
+                found.append(name)
+                break
+    return sorted(found)
+
+
+def _gateway_findings(ctx: Context) -> list[str]:
+    """What is left to do on an installation whose consumers use agentgateway
+    (docs/model-gateway.md, "Add-ons and the move to agentgateway")."""
+    env = common.parse_env_file(ctx.files_dir / ".env")
+    if gateway_address.active(env) != gateway_address.AGENTGATEWAY:
+        return []
+    from . import agentgateway
+
+    found = []
+    if gateway_address.forwards_unconfirmed(env):
+        found.append(
+            "nobody has confirmed that your own reverse proxy no longer forwards to the "
+            "gateway inside the installation: remove every forward to port 4000 of litellm, "
+            f"model-gateway or agentgateway, for example {gateway_address.FORWARDS} "
+            "(docs/model-gateway.md), and run 'papaia-ctl setup "
+            f"{gateway_address.FORWARDS_FLAG}' (the forward for the public address of "
+            "agentgateway stays)")
+    master = model_gateway.master_key(ctx.files_dir)
+    holders = addon_master_key.holders(ctx.files_dir, master) if master else []
+    if holders:
+        found.append(
+            f"add-on(s) {', '.join(holders)} still hold(s) the master key of LiteLLM: "
+            "agentgateway accepts it for embeddings and reranking only, from inside the "
+            "installation only, and only while an add-on holds it; this is a transition "
+            "until add-ons have keys of their own"
+        )
+    # Without any embedding route nobody set file search up, and `doctor rag` names it.
+    routes = agentgateway.served_embeddings(ctx.files_dir)
+    if routes and chat_servers.chat_on(env):
+        setting = agentgateway.CHAT_EMBED_VAR
+        # Not set, the default of the Compose file counts, which `.env.example` states.
+        model = next(filter(None, (common.parse_env_file(path).get(setting) for path in (
+            ctx.files_dir / "ai" / "librechat" / ".env",
+            ctx.repo_root / "src" / "ai" / "librechat" / ".env.example"))), "")
+        if model not in routes:
+            found.append(
+                f"LibreChat's file search fails: {setting} in ai/librechat/.env names "
+                f"'{model}', which is no embedding route of agentgateway; set it to "
+                f"{agentgateway.embedding_choice(routes)} and run 'papaia-ctl start' (files "
+                "embedded with another model before have to be embedded again)"
+            )
+    if finding := agentgateway.map_finding(ctx.files_dir, ctx.repo_root):
+        found.append(finding)
+    if gateway_address.LITELLM in common.cluster_profiles(env):
+        # An upgrade's switch is not checked before it is made (setup checks its own).
+        try:
+            lost, _ = agentgateway.switch_check(ctx.files_dir, ctx.repo_root)
+        except agentgateway.AgentGatewayError:
+            lost = []  # doctor model_gateway_classes names the fault
+        if lost:
+            found.append(
+                f"agentgateway does not serve {', '.join(lost)}, which LiteLLM's "
+                "configuration has: declare the model in overlay/ai/model-gateway/models.yaml, "
+                "in place of its entry in overlay/ai/litellm/config.yaml"
+            )
+        named = _addons_naming_litellm(ctx)
+        if named:
+            found.append(
+                f"add-on(s) {', '.join(named)} address(es) the gateway as 'litellm' and "
+                "keep(s) using LiteLLM while it runs; update the add-on before LiteLLM is "
+                "switched off"
+            )
+    return found
+
+
 def check_model_gateway(ctx: Context) -> CheckResult:
-    """LiteLLM runs and is ready (`doctor model_gateway`, BE-26, BE-29 no. 1): its
-    container state and `GET /health/readiness` asked inside its container."""
+    """The model gateway that serves the consumers runs and is ready (`doctor
+    model_gateway`, BE-26, BE-29 no. 1): its container state and its readiness, asked
+    inside LiteLLM's container or, for agentgateway, from model-guard."""
     name = "model_gateway"
     if not ctx.configured:
         return _not_set_up(name)
-    found = _gateway_container(ctx)
+    product, found, script = _serving_gateway(ctx)
     if found is None:
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     container, state = found
     details: dict[str, Any] = {"state": state or "not created"}
     if container is None or state != "running":
         return CheckResult(
-            name, FAIL, f"LiteLLM is {state or 'not created'}; no module can use a model", details
+            name, FAIL, f"{product} is {state or 'not created'}; no module can use a model",
+            details,
         )
-    probe = _gateway_probe(ctx, container)
+    probe = _gateway_probe(ctx, container, probe=script)
     if probe is None:
-        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+        return CheckResult(name, FAIL, _no_answer(product), details)
     details["readiness"] = probe["ready"]
     if probe["ready"] != 200:
         code = probe["ready"] or "no answer"
-        return CheckResult(name, FAIL, f"LiteLLM is not ready (readiness: {code})", details)
-    return CheckResult(name, PASS, "LiteLLM running and ready", details)
+        return CheckResult(name, FAIL, f"{product} is not ready (readiness: {code})", details)
+    findings = _gateway_findings(ctx)
+    if findings:
+        return CheckResult(name, WARN, "; ".join([f"{product} running and ready", *findings]),
+                           details)
+    return CheckResult(name, PASS, f"{product} running and ready", details)
 
 
 def check_model_ready(ctx: Context) -> CheckResult:
     """The default model answers (`doctor model_ready`, BE-26, BE-29 no. 2): one request
-    for one token through LiteLLM's alias `papaia-chat`, bounded at 30 s."""
+    for one token through the gateway's alias `papaia-chat`, bounded at 30 s."""
     name = "model_ready"
     if not ctx.configured:
         return _not_set_up(name)
-    found = _gateway_container(ctx)
+    product, found, script = _serving_gateway(ctx)
     if found is None:
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     container, state = found
@@ -4526,9 +4906,9 @@ def check_model_ready(ctx: Context) -> CheckResult:
     if not model or common.is_placeholder(model):
         return CheckResult(name, SKIP, f"no default model ({model_gateway.DEFAULT_MODEL_VAR})")
     details: dict[str, Any] = {"alias": MODEL_ALIAS, "model": model}
-    probe = _gateway_probe(ctx, container, MODEL_ALIAS)
+    probe = _gateway_probe(ctx, container, MODEL_ALIAS, script)
     if probe is None:
-        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+        return CheckResult(name, FAIL, _no_answer(product), details)
     if probe["ready"] != 200:
         return CheckResult(name, SKIP, "the model gateway is not ready (see model_gateway)",
                            details)
@@ -4577,6 +4957,173 @@ _ENDPOINT_PROBLEMS = {
 }
 
 
+_USAGE_SHAPE_SQL = """SELECT json_build_object(
+  'table', to_regclass('public.request_logs') IS NOT NULL,
+  'columns', (SELECT coalesce(json_agg(column_name), '[]'::json) FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'request_logs'),
+  'scrub', EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'papaia_scrub'
+                    AND tgenabled IN ('O', 'A') AND tgrelid = to_regclass('public.request_logs')),
+  'attach', EXISTS (SELECT 1 FROM pg_event_trigger
+                     WHERE evtname = 'papaia_scrub_attach' AND evtenabled <> 'D'))"""
+_USAGE_AGE_SQL = """SELECT json_build_object('rows', count(*), 'oldest_days',
+  coalesce(floor(extract(epoch FROM now() - min(completed_at)) / 86400), 0),
+  'payloads', (SELECT count(*) FROM public.request_log_payloads))
+  FROM public.request_logs"""
+USAGE_TIMEOUT_SECONDS = 30.0
+
+
+def _usage_query(ctx: Context, container: str, sql: str) -> dict[str, Any] | None:
+    done = ctx.run([*model_usage.psql_command(container), "-v", "ON_ERROR_STOP=1", "-c", sql],
+                   USAGE_TIMEOUT_SECONDS)
+    try:
+        answer = json.loads(done.stdout) if done.returncode == 0 else None
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) else None
+
+
+def check_model_usage(ctx: Context) -> CheckResult:
+    """The request log of agentgateway (`doctor model_usage`, docs/model-gateway.md, "Usage
+    and personal data"). `fail` when its database does not run, the trigger that keeps it
+    to metadata is missing, it holds a payload, a column an export reads is gone, the key
+    of the pseudonyms or the retention setting cannot be used, or the ledger of erasures is
+    damaged, also while the profile is off; `warn` for rows older than the retention, while
+    the profile is off but the database's volume is still there, and when this account may
+    not open the ledger."""
+    result = _request_log_result(ctx)
+    ledger = model_usage.LEDGER_FILE.as_posix()
+    try:
+        model_usage.check_ledger(ctx.config_dir)
+    except PermissionError:
+        # The folder is for its owner alone, so this says nothing about a ledger being there.
+        if result.status in (FAIL, SKIP):
+            return result
+        return CheckResult(result.name, WARN, f"{ledger} may not be opened by this account: "
+                           "not checked", result.details)
+    except (OSError, model_usage.ModelUsageError):
+        summary = f"{ledger} is damaged: person export and erase fail until it is repaired"
+        if result.status == FAIL:
+            summary = f"{summary}; {result.summary}"
+        return CheckResult(result.name, FAIL, summary, result.details)
+    return result
+
+
+def _request_log_on_a_node(ctx: Context, name: str, volume: str) -> CheckResult | None:
+    """The request log of a switched-off agentgateway that ran on another node than this
+    host, whose Docker says nothing about it. None where it is this host's, or the node
+    says it holds none."""
+    from . import cluster, topology  # local: only for a distributed installation
+
+    if not topology.is_distributed(ctx.files_dir):
+        return None
+    try:
+        loaded = cluster.load(ctx.files_dir, ctx.repo_root)
+        node = loaded.topology.node_of(topology.AGENTGATEWAY_SERVICE)
+        if loaded.topology.nodes[node].is_local:
+            return None
+        answer, _problem = cluster._node_json(loaded, node, "retained-volumes", timeout=30)
+    except (cluster.ClusterError, topology.TopologyError) as exc:
+        return CheckResult(name, WARN, "the profile agentgateway is off; whether a node still "
+                           f"holds its request log could not be checked: {exc}")
+    if answer is not None and volume in (answer.get("known") or []):
+        if volume not in (answer.get("volumes") or []):
+            return CheckResult(name, SKIP, "the agentgateway profile is off")
+        where = f"its request log is still on the volume {volume} of node '{node}'"
+    else:
+        where = f"its request log can still be on the volume {volume} of node '{node}'"
+    return CheckResult(name, WARN, f"the profile agentgateway is off and {where}: nothing "
+                       "deletes old rows there, and an erasure does not reach them")
+
+
+def _request_log_result(ctx: Context) -> CheckResult:
+    """What `check_model_usage` finds apart from the ledger."""
+    name = "model_usage"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if model_usage.PROFILE not in common.cluster_profiles(ctx.env):
+        off = CheckResult(name, SKIP, "the agentgateway profile is off")
+        # The key stays when the profile goes: without it there never was a request log.
+        if not (ctx.files_dir / model_usage.PSEUDONYM_KEY_FILE).is_file():
+            return off
+        volume = f"{status.compose_project(ctx.config_dir)}_{model_usage.VOLUME}"
+        left = _request_log_on_a_node(ctx, name, volume)
+        if left is not None:
+            return left
+        if ctx.run(["docker", "volume", "inspect", volume], USAGE_TIMEOUT_SECONDS).returncode:
+            return off
+        return CheckResult(name, WARN, "the profile agentgateway is off and its request log "
+                           f"is still on the volume {volume}: nothing deletes old rows, and "
+                           "an erasure does not reach them")
+    if ctx.elsewhere(model_usage.PROFILE):
+        return CheckResult(name, SKIP, "the model gateway runs on another node")
+    try:
+        days = model_usage.retention_days(ctx.env)
+        model_usage.read_key(ctx.files_dir)
+    except model_usage.ModelUsageError as exc:
+        return CheckResult(name, FAIL, str(exc))
+    found = _core_container(ctx, model_usage.DB_SERVICE)
+    if found is None or found[0] is None or found[1] != "running":
+        return CheckResult(name, FAIL, f"{model_usage.DB_SERVICE} does not run")
+    shape = _usage_query(ctx, found[0], _USAGE_SHAPE_SQL)
+    if shape is None:
+        return CheckResult(name, FAIL, "the database of agentgateway does not answer")
+    if not shape.get("attach"):
+        return CheckResult(name, FAIL, "the event trigger that keeps the request log to "
+                           "metadata is missing (agentgateway-db-maintenance sets it)")
+    if not shape.get("table"):
+        return CheckResult(name, WARN, "agentgateway has not made its request log yet")
+    missing = sorted(set(model_usage.COLUMNS) - set(shape.get("columns") or []))
+    if missing:
+        return CheckResult(name, FAIL, "the request log misses columns an export or erasure "
+                           f"needs: {', '.join(missing)}")
+    if not shape.get("scrub"):
+        return CheckResult(name, FAIL, "the trigger that keeps the request log to metadata is "
+                           "missing or switched off (agentgateway-db-maintenance sets it)")
+    age = _usage_query(ctx, found[0], _USAGE_AGE_SQL)
+    if age is None:
+        return CheckResult(name, FAIL, "the request log cannot be read")
+    details = {"rows": age.get("rows"), "oldest_days": age.get("oldest_days"),
+               "retention_days": days}
+    if age.get("payloads"):
+        return CheckResult(name, FAIL, "the request log holds content of requests; it must "
+                           "hold metadata only", details)
+    if int(age.get("oldest_days") or 0) > days + 1:
+        return CheckResult(name, WARN, f"the request log holds rows older than {days} days: "
+                           "is agentgateway-db-maintenance running?", details)
+    return CheckResult(name, PASS, f"{age.get('rows')} row(s), metadata only, kept "
+                       f"{days} days", details)
+
+
+def check_agentgateway_ui(ctx: Context) -> CheckResult:
+    """Whether agentgateway's administration UI is configured (`doctor agentgateway_ui`,
+    docs/model-gateway.md, "Administration UI"). `warn` with the reason while it is off."""
+    name = "agentgateway_ui"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if model_usage.PROFILE not in common.cluster_profiles(ctx.env):
+        return CheckResult(name, SKIP, "the agentgateway profile is off")
+    # A node without Keycloak has no copy of the client's secret.
+    if ctx.not_here("keycloak"):
+        return CheckResult(name, SKIP, "checked on the controller")
+    reason = agentgateway_access.off_reason(ctx.files_dir)
+    if reason:
+        return CheckResult(name, WARN, f"the administration UI of agentgateway is off: {reason}")
+    url = ctx.env.get(agentgateway_access.URL_KEY)
+    return CheckResult(name, PASS, f"the administration UI is at {url} for the role "
+                       f"{agentgateway_access.ADMIN_ROLE}")
+
+
+def _gateway_files_elsewhere(ctx: Context) -> str:
+    """Why this host lacks the files the model gateway's configuration is checked in, or
+    nothing when it holds them."""
+    if gateway_address.active(ctx.env) == gateway_address.AGENTGATEWAY:
+        # agentgateway takes its models from LiteLLM's rendered configuration, which only
+        # the controller holds then, also while the gateway runs here; the exit's profile
+        # is the controller's.
+        return "checked on the controller" if ctx.not_here(egress.PROFILE) else ""
+    return "the model gateway runs on another node" if ctx.not_here(model_gateway.SERVICE) else ""
+
+
 def check_model_endpoints(ctx: Context) -> CheckResult:
     """The declared inference hosts that a model route uses answer LiteLLM over TLS, or
     over plain http for a host declared so (`doctor model_endpoints`,
@@ -4586,8 +5133,8 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
         return _not_set_up(name)
     if not ctx.env.get(hosted_model.TRUSTED_VAR, "").strip():
         return CheckResult(name, SKIP, "no inference host declared")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult(name, SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult(name, SKIP, elsewhere)
     try:
         names = hosted_model.rendered_stack_names(ctx.files_dir, ctx.repo_root)
         found = hosted_model.declared_routes(ctx.files_dir, names)
@@ -4607,6 +5154,12 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
         details["plain_http"] = [
             f"{model} ({f'[{h}]:{p}' if ':' in h else f'{h}:{p}'})" for model, h, p in plain
         ]
+    from . import model_routes
+
+    if not model_routes.litellm_on(ctx.files_dir):
+        # agentgateway's image has no interpreter to ask from.
+        return CheckResult(name, SKIP, "the hosts are probed from LiteLLM, which is switched off",
+                           details)
     gateway = _gateway_container(ctx)
     if gateway is None or gateway[0] is None or gateway[1] != "running":
         return CheckResult(name, SKIP, "the model gateway does not run (see model_gateway)",
@@ -4630,8 +5183,6 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
     ]
     if problems:
         return CheckResult(name, FAIL, "; ".join(problems), details)
-    from . import model_routes
-
     answered = f"{', '.join(targets)} answer(s) through papaia-egress"
     if plain:
         return CheckResult(
@@ -4648,13 +5199,22 @@ def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
     """The rendered gateway configuration keeps no request or response content
     (`doctor model_gateway_content`, security 1.14 no. 2a, PLT-67, RE-100): prompts out of
     the usage logs, message logging off, no logging callback, no response cache, no
-    payload log level. `fail` when the gateway would keep content."""
+    payload log level. That is LiteLLM's; agentgateway is held to the settings `render`
+    writes (agentgateway.kept_content). With both profiles on, both must hold. `fail` when
+    a gateway would keep content."""
     import copy
 
     import yaml
 
     name = "model_gateway_content"
-    if "litellm" not in common.cluster_profiles(common.parse_env_file(config_dir / ".env")):
+    profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    agentgateway_on = model_usage.PROFILE in profiles
+    if agentgateway_on and (problem := agentgateway.kept_content(config_dir)):
+        return CheckResult(name, FAIL, problem)
+    if "litellm" not in profiles:
+        if agentgateway_on:
+            return CheckResult(name, PASS, "agentgateway is set to keep no request or response "
+                               "content (metadata only)")
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     path = config_dir / "ai" / "litellm" / "config.yaml"
     try:
@@ -4694,8 +5254,8 @@ def check_model_gateway_content_file(config_dir: Path) -> CheckResult:
 def check_model_gateway_content(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_content")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult("model_gateway_content", SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult("model_gateway_content", SKIP, elsewhere)
     return check_model_gateway_content_file(ctx.files_dir)
 
 
@@ -4706,14 +5266,17 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
     are the active add-ons and the core modules of a profile that is on (the workplace,
     judged by the class its settings make a request name, a setting off the scale is a
     `fail`); `warn` for a module need above the class of its route, an alias a module needs
-    without a route and a need without a declared class (module, alias, both classes)."""
+    without a route and a need without a declared class (module, alias, both classes). A
+    route below a module's optional need (model_gateway.OPTIONAL_EMBEDDING_NEEDS) is named
+    without a warning."""
     from . import model_routes
 
     name = "model_gateway_classes"
     if not model_routes.gateway_on(config_dir):
         return CheckResult(name, SKIP, "the model gateway is not part of this installation")
     try:
-        routes = model_routes.routes_of(model_routes.load_rendered(config_dir))
+        rendered = model_routes.load_rendered(config_dir)
+        routes = model_routes.gateway_routes(config_dir, rendered)
     except model_routes.ModelRoutesError as exc:
         return CheckResult(name, FAIL, f"{exc}; run 'papaia-ctl start' to render it")
     details: dict[str, Any] = {"routes": routes}
@@ -4753,8 +5316,8 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         except model_gateway.ModelGatewayError as exc:
             invalid.append(f"{module}: {exc}")
     # The core modules of a profile that is on (the workplace) call the gateway with a key
-    # of their own, judged like the key of an add-on; the workplace by the class its
-    # settings make each request name (WORK_INPUT_DATA_CLASS, WORK_MAIL_DATA_CLASS).
+    # of their own, judged like the key of an add-on; the workplace by the highest class its
+    # settings make a request name (model_gateway.CORE_REQUEST_CLASSES).
     for module in model_gateway.active_core_modules(config_dir):
         try:
             aliases, classes, _settings = model_gateway.core_module_judged(
@@ -4764,14 +5327,21 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
             invalid.append(f"{module}: {exc}")
             continue
         needs.append((module, aliases, classes))
+    idle: list[dict[str, str]] = []
     for module, aliases, classes in needs:
         found_above, found_missing, found_undeclared = model_routes.above_route(
             classes, aliases, routes
         )
+        # A route below an optional need is named and is no fault: the module does without it.
+        optional = model_gateway.optional_alias(module)
+        idle += [{"module": module, **i} for i in found_above if i["alias"] == optional]
+        found_above = [i for i in found_above if i["alias"] != optional]
         above += [{"module": module, **item} for item in found_above]
         missing += [{"module": module, "alias": alias} for alias in found_missing]
         undeclared += [{"module": module, "alias": alias} for alias in found_undeclared]
     details.update(above_route=above, without_route=missing, undeclared=undeclared)
+    if idle:
+        details["optional_below_route"] = idle
     if invalid:
         details["invalid"] = invalid
         return CheckResult(name, FAIL, "; ".join(invalid), details)
@@ -4785,19 +5355,44 @@ def check_model_gateway_classes_file(config_dir: Path, repo_root: Path) -> Check
         f"{i['module']} declares no class for {i['alias']} (judged as the highest)"
         for i in undeclared
     ]
+    # The operator's further models of the workplace (WORK_EXTRA_MODELS): one that
+    # disappeared, and one the workplace's own list hides.
+    core = model_gateway.active_core_modules(config_dir)
+    planned = None
+    # What the next `start` judges is the configuration it would write: the rendered file
+    # still holds a model taken out of the overlay since. A node's bundle has no overlay
+    # and is judged by the rendered file.
+    if (config_dir / "overlay").is_dir() and any(
+        model_gateway.extra_models(config_dir, module) for module in core
+    ):
+        planned = render_core.planned_gateway_config(config_dir, repo_root)
+    try:
+        further = model_gateway.extra_model_problems(
+            config_dir, rendered if planned is None else planned
+        )
+    except model_routes.ModelRoutesError as exc:
+        further = [str(exc)]
+    further += filter(None, (model_gateway.hidden_extra_models(config_dir, module)
+                             for module in core))
+    if further:
+        details["further_models"] = further
+    notes += further
     if notes:
         return CheckResult(name, WARN, "; ".join(notes), details)
-    return CheckResult(
-        name, PASS,
-        f"{len(routes)} model route(s) with a data class; the route file matches", details,
-    )
+    summary = f"{len(routes)} model route(s) with a data class; the route file matches"
+    for i in idle:
+        summary += (
+            f"; {i['module']} sends nothing to {i['alias']}, whose route takes "
+            f"{i['route_class']}, and searches files by words"
+        )
+    return CheckResult(name, PASS, summary, details)
 
 
 def check_model_gateway_classes(ctx: Context) -> CheckResult:
     if not ctx.configured:
         return _not_set_up("model_gateway_classes")
-    if ctx.not_here(model_gateway.SERVICE):
-        return CheckResult("model_gateway_classes", SKIP, "the model gateway runs on another node")
+    if elsewhere := _gateway_files_elsewhere(ctx):
+        return CheckResult("model_gateway_classes", SKIP, elsewhere)
     return check_model_gateway_classes_file(ctx.files_dir, ctx.repo_root)
 
 
@@ -4869,11 +5464,13 @@ def _rag_extractor_findings(ctx: Context) -> tuple[list[str], list[str], dict[st
 
 
 # Services of the profile rag that need no route out of the host (docs/rag.md "Networks").
-RAG_SEALED = ("qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest")
+RAG_SEALED = (
+    "qdrant", "qdrant-mcp", "qdrant-mcp-tls", "qdrant-ingest", "qdrant-ingest-tls",
+)
 
 
 def _rag_route_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, Any]]:
-    """(failures, warnings, details): Qdrant, the search server, its bridge and the ingester
+    """(failures, warnings, details): Qdrant, the search server, the ingester and their bridges
     are on internal networks only, apart from what the operator chose (a direct route for
     the ingester, direct port access), and the catalog names no source the ingester cannot
     reach (lib/rag_network.py)."""
@@ -4921,6 +5518,38 @@ def _rag_route_findings(ctx: Context) -> tuple[list[str], list[str], dict[str, A
         warns.append("the ingester cannot reach these sources through papaia-egress: "
                      + "; ".join(blocked) + f" (docs/rag.md, {rag_network.DIRECT_KEY})")
     return fails, warns, {"rag_networks": seen, "rag_blocked_sources": blocked}
+
+
+def _rag_workplace_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
+    """(warnings, details): what is open from the workplace into the profile while the profile
+    `work` runs here: the two TLS bridges, over a network of their own (lib/rag_network.py)."""
+    from . import rag_network
+
+    if rag_network.WORKPLACE_PROFILE not in ctx.installation_profiles:
+        return [], {}
+    network = rag_network.workplace_network(common.parse_env_file(ctx.files_dir / ".env"))
+    missing: list[str] = []
+    warns: list[str] = []
+    for service in (rag_network.WORKPLACE, *rag_network.BRIDGES):
+        found = _core_container(ctx, service)
+        if found is None or found[0] is None or found[1] != "running":
+            continue
+        networks, reason = _container_networks(ctx, found[0])
+        if networks is None:
+            # The bridges are reported by the route check; the workplace is not one of its
+            # services.
+            if service == rag_network.WORKPLACE:
+                warns.append(f"the networks of {service} could not be read: {reason}")
+        elif network not in networks:
+            missing.append(service)
+    if missing:
+        warns.append(
+            f"not on {network}: {', '.join(missing)}; the workplace cannot call the catalog "
+            "addresses of the profile (run 'papaia-ctl start')"
+        )
+    return warns, {"rag_workplace_network": {
+        "network": network, "from": rag_network.WORKPLACE, "to": list(rag_network.BRIDGES),
+    }}
 
 
 def _rag_key_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
@@ -4994,9 +5623,10 @@ def _rag_collection_findings(ctx: Context) -> tuple[list[str], list[str], dict[s
 
 
 def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
-    """(warnings, details): the route class the chat hands to the search server
-    (lib/rag_chat.py). Warns when the overlay set it above the lowest route class of the
-    chat's models, and while the chat's web tools run beside a class above `public`."""
+    """(warnings, details): the route class the chat hands to the search server, of the
+    profile rag or of an add-on (lib/rag_chat.py). Warns when the overlay set it above the
+    lowest route class of the chat's models, and while the chat's web tools run beside a
+    class above `public`. Empty while the chat has no entry of a search server."""
     from . import model_routes, rag_chat
 
     path = ctx.files_dir / render_core.LIBRECHAT_CONFIG
@@ -5004,7 +5634,8 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
         librechat = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return [], {}
-    if rag_chat.server_entry(librechat) is None:
+    servers = rag_chat.search_servers(librechat)
+    if not servers:
         return [], {}
     gateway = None
     if model_routes.gateway_on(ctx.files_dir):
@@ -5012,40 +5643,92 @@ def _rag_chat_findings(ctx: Context) -> tuple[list[str], dict[str, Any]]:
             gateway = model_routes.load_rendered(ctx.files_dir)
         except model_routes.ModelRoutesError:
             gateway = None
-    computed = rag_chat.chat_route_class(librechat, gateway)
-    rendered = rag_chat.rendered_class(librechat)
+    computed = rag_chat.chat_route_class(
+        librechat, gateway, common.parse_env_file(ctx.files_dir / ".env")
+    )
+    classes = {server: rag_chat.rendered_class(librechat, server) for server in servers}
     web = rag_chat.web_tools(librechat, ctx.installation_profiles)
     warns: list[str] = []
-    if rendered is None:
-        warns.append(
-            f"the chat's MCP server {rag_chat.SERVER} has no {rag_chat.HEADER} header, so the "
-            "search server takes its default route class; run 'papaia-ctl start' to render it"
-        )
-    elif rag_chat.raised_by_overlay(rendered, computed):
-        warns.append(
-            f"the overlay sets {rag_chat.HEADER} of the chat to {rendered}, above {computed}, "
-            "the lowest route class of the chat's models: collections up to "
-            f"{rendered} reach every model the chat offers"
-        )
-    shown = rendered or computed
+    for server, rendered in classes.items():
+        if rendered is None:
+            warns.append(
+                f"the chat's MCP server {server} has no {rag_chat.HEADER} header, so the "
+                "search server takes its default route class; run 'papaia-ctl start' to "
+                "render it"
+            )
+        elif rag_chat.raised_by_overlay(rendered, computed):
+            warns.append(
+                f"the overlay sets {rag_chat.HEADER} of the chat's MCP server {server} to "
+                f"{rendered}, above {computed}, the lowest route class of the chat's models: "
+                f"collections up to {rendered} reach every model the chat offers"
+            )
+    # The widest class any entry of the search server is answered with.
+    shown = max(
+        (value or rag_chat.SERVER_DEFAULT_CLASS for value in classes.values()),
+        key=model_routes.rank,
+    )
     if web and model_routes.rank(shown) > model_routes.rank("public"):
         warns.append(
             f"the chat offers {', '.join(web)} beside RAG collections up to {shown}: "
             "a conversation can combine both (docs/rag.md)"
         )
-    return warns, {"chat_route_class": rendered, "chat_lowest_route_class": computed,
+    highest = max(
+        (value for value in classes.values() if value is not None),
+        key=model_routes.rank, default=None,
+    )
+    return warns, {"chat_route_class": highest, "chat_lowest_route_class": computed,
                    "chat_web_tools": web}
+
+
+def _rag_map_findings(ctx: Context) -> tuple[list[str], str, dict[str, Any]]:
+    """(warnings, note, details) of `platform/rag-collections.json`, from which the
+    knowledge map takes data class, read roles and last run of each collection
+    (lib/rag_collections_file.py). Without the file the entries are as they were before it,
+    which is no fault: a manager release that does not write it leaves none."""
+    from . import rag_collections_file as managed
+
+    if "knowledge-map" not in ctx.installation_profiles:
+        return [], "", {}
+    reading = managed.read(ctx.files_dir, ctx.now)
+    details = {"rag_collections_file": {
+        "state": reading.state, "collections": len(reading.collections),
+    }}
+    without = "the knowledge map shows the collections to their administrators only"
+    if reading.state == managed.MISSING:
+        return [], f"; no {managed.REL_PATH}: {without}", details
+    if reading.problem:
+        return [f"{managed.REL_PATH} {reading.problem}: {without}"], "", details
+    return [], "", details
+
+
+def _rag_without_profile(ctx: Context) -> CheckResult:
+    """`doctor rag` while the profile is off: an add-on may bring the search server, and the
+    chat hands it the route class all the same (lib/rag_chat.py). The add-ons run without
+    the chat too; its file then keeps their entry, which nothing reads."""
+    chat = chat_servers.chat_on(common.parse_env_file(ctx.files_dir / ".env"))
+    warns, details = _rag_chat_findings(ctx) if chat else ([], {})
+    if not details:
+        return CheckResult("rag", SKIP, "the rag profile is off")
+    if warns:
+        return CheckResult("rag", WARN, "the rag profile is off; " + "; ".join(warns), details)
+    return CheckResult(
+        "rag", PASS,
+        "the rag profile is off; the chat hands the search server it reaches the route class "
+        f"{details['chat_route_class']}",
+        details,
+    )
 
 
 def check_rag(ctx: Context) -> CheckResult:
     """The profile rag (`doctor rag`, docs/rag.md): its text extractors have no route out
     of the host, its servers call the gateway with keys of their own, and every collection
-    embeds with a model those keys hold."""
+    embeds with a model those keys hold. While the profile is off, only the route class the
+    chat, if it is on, hands to the search server of an add-on."""
     name = "rag"
     if not ctx.configured:
         return _not_set_up(name)
     if RAG_PROFILE not in ctx.installation_profiles:
-        return CheckResult(name, SKIP, "the rag profile is off")
+        return _rag_without_profile(ctx)
     if ctx.not_here(RAG_PROFILE):
         return CheckResult(name, SKIP, "the rag profile runs on another node")
     fails, warns, details = _rag_extractor_findings(ctx)
@@ -5057,20 +5740,93 @@ def check_rag(ctx: Context) -> CheckResult:
     fails += collection_fails
     warns += collection_warns
     details.update(collection_details)
-    for more_warns, more_details in (_rag_key_findings(ctx), _rag_chat_findings(ctx)):
+    for more_warns, more_details in (
+        _rag_workplace_findings(ctx), _rag_key_findings(ctx), _rag_chat_findings(ctx),
+    ):
         warns += more_warns
         details.update(more_details)
+    map_warns, map_note, map_details = _rag_map_findings(ctx)
+    warns += map_warns
+    details.update(map_details)
     if fails:
-        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+        return CheckResult(name, FAIL, "; ".join(fails + warns) + map_note, details)
     if warns:
-        return CheckResult(name, WARN, "; ".join(warns), details)
+        return CheckResult(name, WARN, "; ".join(warns) + map_note, details)
     summary = (
         "the services of the profile and its text extractors have no route out of the "
         "host; the servers hold no master key"
     )
     if "collection_models" in details:
         summary += "; every collection embeds with an embedding route of the gateway"
-    return CheckResult(name, PASS, summary, details)
+    if "rag_workplace_network" in details:
+        opening = details["rag_workplace_network"]
+        summary += (f"; open to the workplace over {opening['network']}: "
+                    f"{' and '.join(opening['to'])}")
+    return CheckResult(name, PASS, summary + map_note, details)
+
+
+# The workplace's text extraction (docs/extraction.md, ADR 0050): the service it calls and
+# the Tika server that parses the files.
+EXTRACT_PROFILE = "work"
+EXTRACT_SERVICES = ("papaia-extract", "qdrant-ingest-tika")
+
+
+def check_extract(ctx: Context) -> CheckResult:
+    """The text extraction of the workplace (`doctor extract`, docs/extraction.md): both
+    services run and are healthy, and neither has a route out of the host."""
+    name = "extract"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if EXTRACT_PROFILE not in ctx.installation_profiles:
+        return CheckResult(name, SKIP, "the work profile is off")
+    if ctx.not_here(EXTRACT_PROFILE):
+        return CheckResult(name, SKIP, "the work profile runs on another node")
+    report = ctx.status_report()
+    if not report.docker.reachable:
+        return CheckResult(name, SKIP, "Docker does not answer")
+    found = {
+        container.service: container
+        for module in report.modules
+        if module.kind == "core"
+        for container in module.containers
+        if container.service in EXTRACT_SERVICES
+    }
+    fails: list[str] = []
+    warns: list[str] = []
+    seen: dict[str, str] = {}
+    routed: dict[str, list[str]] = {}
+    for service in EXTRACT_SERVICES:
+        container = found.get(service)
+        health = container.health if container else status.Health.MISSING
+        seen[service] = health.value
+        if health == status.Health.MISSING:
+            fails.append(f"{service} has no container (run 'papaia-ctl start')")
+            continue
+        if health in (status.Health.STOPPED, status.Health.UNHEALTHY):
+            fails.append(f"{service} is {health.value} (docker logs {container.name})")
+            continue
+        if health == status.Health.STARTING:
+            warns.append(f"{service} is still starting")
+        networks, reason = _container_networks(ctx, container.name)
+        if networks is None:
+            warns.append(f"the networks of {service} could not be read: {reason}")
+            continue
+        out = [n for n, internal in sorted(networks.items()) if not internal]
+        if out:
+            routed[service] = out
+            fails.append(
+                f"{service} is on {', '.join(out)}, which is not internal: it can open "
+                "connections out of the host (run 'papaia-ctl start' to recreate it)"
+            )
+    details = {"services": seen, "routed_networks": routed}
+    if fails:
+        return CheckResult(name, FAIL, "; ".join(fails + warns), details)
+    if warns:
+        return CheckResult(name, WARN, "; ".join(warns), details)
+    return CheckResult(
+        name, PASS, "the text extraction of the workplace runs, without a route out of the host",
+        details,
+    )
 
 
 def _data_root_encryption(ctx: Context) -> tuple[bool | None, str, dict[str, Any]]:
@@ -5206,19 +5962,29 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
     runs and imports the kit and PyYAML, and its base interpreter and standard library are
     as safe as the environment. On a checkout without the environment, `papaia-ctl doctor`
     builds it first (as hostnames, setup and restore do); called directly, a missing one
-    is a failure."""
+    is a failure. In a container the one a container built comes first, then the host's,
+    then the container's own Python, as in lib/sh/runtime.sh."""
     name = "ctl_runtime"
     tools = ctx.repo_root / "tools"
     if not (tools / ctl_runtime.LOCK_NAME).is_file():
         return CheckResult(name, SKIP, f"this checkout has no tools/{ctl_runtime.LOCK_NAME}")
     fix = "; run 'papaia-ctl setup' to build it"
-    runtime = tools / ctl_runtime.RUNTIME_NAME
-    link = runtime / ctl_runtime.CURRENT
-    target = os.readlink(link) if link.is_symlink() else ""
-    if not re.fullmatch(r"[0-9a-f]{64}", target) or not (runtime / target).is_dir():
+    in_container = common.in_container()
+    if in_container:
+        own = _ctl_environment(tools, ctl_runtime.CONTAINER_RUNTIME_NAME)
+        if own is not None:
+            problem, unsafe = _ctl_environment_problem(tools, own)
+            if problem is None:
+                return _ctl_environment_result(name, own, "environment of the container")
+            if unsafe and not ctl_runtime.built_elsewhere(str(own)):
+                return CheckResult(name, FAIL, f"the environment for containers {problem}; "
+                                   f"remove {own.parent} on the host")
+    env = _ctl_environment(tools, ctl_runtime.RUNTIME_NAME)
+    if env is None:
+        link = tools / ctl_runtime.RUNTIME_NAME / ctl_runtime.CURRENT
         return CheckResult(name, FAIL, f"the environment is missing ({link}){fix}")
-    env = runtime / target
-    if common.in_container() and ctl_runtime.built_elsewhere(str(env)):
+    target = env.name
+    if in_container and ctl_runtime.built_elsewhere(str(env)):
         # papaia-manager runs papaia-ctl in its own container against the host's checkout:
         # the environment there is built on the host's interpreter, which the image does
         # not have, and lib.cli runs on the image's own Python (lib/sh/runtime.sh).
@@ -5238,24 +6004,42 @@ def check_ctl_runtime(ctx: Context) -> CheckResult:
             {"lock_sha256": target, "python": version, "base": sys.executable,
              "in_container": True},
         )
+    problem, _ = _ctl_environment_problem(tools, env)
+    if problem:
+        return CheckResult(name, FAIL, f"the environment {problem}{fix}")
+    return _ctl_environment_result(name, env, "environment")
+
+
+def _ctl_environment(tools: Path, folder: str) -> Path | None:
+    """The environment `current` of tools/<folder> names, or None."""
+    link = tools / folder / ctl_runtime.CURRENT
+    target = os.readlink(link) if link.is_symlink() else ""
+    env = link.parent / target
+    return env if re.fullmatch(r"[0-9a-f]{64}", target) and env.is_dir() else None
+
+
+def _ctl_environment_problem(tools: Path, env: Path) -> tuple[str | None, bool]:
+    """(why the environment `env` cannot run lib.cli for `tools` or None, whether it is
+    unsafe to run at all)."""
     try:
         owners = ctl_runtime.allowed_owners(str(tools))
-        problem = (ctl_runtime.unsafe(str(runtime), owners, recursive=False)
+        problem = (ctl_runtime.unsafe(str(env.parent), owners, recursive=False)
                    or ctl_runtime.unsafe(str(env), owners)
                    or ctl_runtime.unsafe_base(str(env), owners))
         digest = ctl_runtime.lock_digest(str(tools))
     except (OSError, ctl_runtime.RuntimeEnvError) as exc:
-        return CheckResult(name, FAIL, f"the environment cannot be checked: {exc}")
+        return f"cannot be checked: {exc}", True
     if problem:
-        return CheckResult(name, FAIL, f"the environment is refused: {problem}{fix}")
-    problem = ctl_runtime.env_problem(str(env), digest)
-    if problem:
-        return CheckResult(name, FAIL, f"the environment {problem}{fix}")
+        return f"is refused: {problem}", True
+    return ctl_runtime.env_problem(str(env), digest), False
+
+
+def _ctl_environment_result(name: str, env: Path, label: str) -> CheckResult:
     marker = ctl_runtime.read_marker(str(env))
     return CheckResult(
         name, PASS,
-        f"environment {digest[:12]} on Python {marker.get('python', '?')}, kit and PyYAML import",
-        {"lock_sha256": digest, "python": marker.get("python"), "base": marker.get("base")},
+        f"{label} {env.name[:12]} on Python {marker.get('python', '?')}, kit and PyYAML import",
+        {"lock_sha256": env.name, "python": marker.get("python"), "base": marker.get("base")},
     )
 
 
@@ -5536,6 +6320,15 @@ def check_realm(ctx: Context) -> CheckResult:
         "deviations": deviations[:REALM_DEVIATIONS_MAX], "count": len(deviations),
     }
     if code == 0:
+        if gateway_address.LITELLM in common.cluster_profiles(root):
+            admins = ctx.probes.litellm_admins(ctx.files_dir, ctx.repo_root)
+            if admins is not None and admins > LITELLM_ADMINS_MAX:
+                details["litellm_admins"] = admins
+                return CheckResult(
+                    name, WARN,
+                    f"the realm matches the declarations; {admins} accounts can sign in to "
+                    "LiteLLM's Admin UI (roles litellm-admin, papaia-admin): keep that to the "
+                    "few who run the gateway", details)
         return CheckResult(name, PASS, "the realm matches the declarations", details)
     if deviations:
         shown = "; ".join(d.removeprefix("fail: ") for d in deviations[:3])
@@ -5592,6 +6385,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("mail_answer_file", check_mail_answer_file),
     ("alerting", check_alerting),
     ("addon_compat", check_addon_compat),
+    ("addon_files", check_addon_files),
     ("addon_data", check_addon_data),
     ("container_health", check_container_health),
     ("model_gateway", check_model_gateway),
@@ -5599,6 +6393,8 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("model_gateway_content", check_model_gateway_content),
     ("model_gateway_classes", check_model_gateway_classes),
     ("model_endpoints", check_model_endpoints),
+    ("model_usage", check_model_usage),
+    ("agentgateway_ui", check_agentgateway_ui),
     ("modules", check_modules),
     ("revocations_age", check_revocations_age),
     ("image_signatures", check_image_signatures),
@@ -5629,6 +6425,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("env_files", check_env_files),
     ("rag", check_rag),
     ("rag_encryption", check_rag_encryption),
+    ("extract", check_extract),
 ]
 
 CHECK_NAMES = tuple(name for name, _ in CHECKS)
@@ -5747,7 +6544,7 @@ def run_checks(
         generated_at=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         platform_version=envtree.resolve_platform_version(repo_root),
         checks=results,
-        causes=diagnosis.explain(failing, report),
+        causes=diagnosis.explain(failing, report, gateway_address.active(ctx.env)),
     )
 
 

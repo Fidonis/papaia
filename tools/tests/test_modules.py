@@ -381,9 +381,9 @@ def test_the_files_of_me_are_the_ones_its_render_and_start_write() -> None:
 def test_me_is_a_mandatory_module() -> None:
     assert modules.spec("me").mandatory is True
     assert modules.spec("work").mandatory is True
-    assert not any(
-        spec.mandatory for name, spec in modules.MODULES.items() if name not in ("me", "work")
-    )
+    assert modules.spec("agentgateway").mandatory is True
+    assert {name for name, spec in modules.MODULES.items() if spec.mandatory} == {
+        "agentgateway", "me", "work"}
 
 
 def test_nothing_of_me_is_reset_or_deleted(real_repo, config_dir) -> None:
@@ -740,7 +740,7 @@ def test_operator_files_of_a_module_without_any_refuse_the_whole_request(
     assert docker.removed() == []
 
 
-@pytest.mark.parametrize("name", ["keycloak", "manager", "litellm", "../x"])
+@pytest.mark.parametrize("name", ["keycloak", "manager", "nginx", "../x"])
 def test_the_commands_only_know_the_optional_modules(real_repo, config_dir, name) -> None:
     _setup(real_repo, config_dir)
     with pytest.raises(SystemExit) as caught:

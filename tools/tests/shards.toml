@@ -13,9 +13,11 @@
 
 catch_all = "unit"
 
-# 298 s
+# 298 s, plus about 480 s of test_agentgateway_standalone.py (CI, 28 December 2026): the
+# distributed shard passed its 30 minutes with it and the catch-all shard came within two
+# minutes of its 40.
 [shards.cluster]
-files = ["test_cluster_data.py", "test_cluster.py"]
+files = ["test_cluster_data.py", "test_cluster.py", "test_agentgateway_standalone.py"]
 
 # 296 s
 [shards.nodes]
@@ -69,6 +71,7 @@ files = [
   "test_setup_refused_first_run.py",
   "test_multi_proxy.py",
   "test_rag_tls_bridge.py",
+  "test_manager_api.py",
 ]
 
 # 314 s: the registry and image builds, the golden snapshot and the other files that
@@ -85,12 +88,17 @@ files = [
   "test_access_report.py",
   "test_pki.py",
   "test_ctl_certs.py",
+  # Not in live-gateway, which is near its limit of 14 minutes; about 80 s.
+  "test_model_usage_docker.py",
+  # Not in live-gateway, which is near its limit.
+  "test_gateway_default_docker.py",
 ]
 
 # 264 s
 [shards.live-gateway]
 files = [
   "test_model_gateway_docker.py",
+  "test_memory_gateway_docker.py",
   "test_model_gateway_audit_docker.py",
   "test_paperless_gate_docker.py",
   "test_keycloak_trust_docker.py",
@@ -107,11 +115,17 @@ files = [
 [shards.live-network]
 files = [
   "test_offered_network_docker.py",
+  "test_rollback_teardown_docker.py",
+  "test_purge_volumes_docker.py",
   "test_edge_guard_docker.py",
   "test_idp_console_docker.py",
   "test_pki_docker.py",
   "test_isolated_network_docker.py",
   "test_audit_docker.py",
+  "test_memory_gather_docker.py",
+  "test_memory_isolation_docker.py",
+  "test_memory_service_docker.py",
+  "test_memory_store_docker.py",
   "test_me_connect_candidates_docker.py",
   "test_egress_docker.py",
   "test_knowledge_map_setup.py",
@@ -119,7 +133,44 @@ files = [
   "test_subnet_pool.py",
 ]
 
-# The catch-all shard: every other file (about 290 s locally on 29 November 2026, after
-# the four slowest files moved to the shards above).
+# Distributed deployments and restore, split off the catch-all shard when it reached the cap
+# of 30 minutes. About 800 s of test time (CI runs 51744943827 and 52019217810).
+[shards.distributed]
+files = [
+  "test_startgate_seed.py",
+  "test_distributed_inference_host.py",
+  "test_doctor_distributed.py",
+  "test_erasure_targetless.py",
+  "test_restore_addon_folders.py",
+  "test_restore_addon_networks.py",
+  "test_cluster_inactive_profiles.py",
+  "test_model_keys_distributed.py",
+  "test_agentgateway_distributed.py",
+]
+
+# Setup, profiles and images, split off the catch-all shard when it came near the cap again.
+# About 540 s of test time in CI run 52019217810.
+[shards.setup]
+files = [
+  "test_images_installed.py",
+  "test_me_setup.py",
+  "test_extract_service.py",
+  "test_events.py",
+  "test_admin_runner_image.py",
+  "test_websearch_profiles.py",
+  "test_websearch_server.py",
+  "test_person_workplace.py",
+  "test_work_profile.py",
+  "test_connect_profile.py",
+  "test_librechat_optional.py",
+  "test_catalog_older_readers.py",
+  "test_agentgateway.py",
+  # Full setups like the others here. test_agentgateway_access.py is left to the catch-all
+  # shard: with it this one passed its 30 minutes.
+  "test_gateway_default.py",
+]
+
+# The catch-all shard: every other file (about 950 s of test time in CI run 52019217810
+# without the files of the shards above).
 [shards.unit]
 files = []

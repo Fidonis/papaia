@@ -494,20 +494,22 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         for d in declarations(config_dir, repo_root)
     ]
     # A model outside the stack (a declared inference host, or the test stack's hosted
-    # model): LiteLLM is one more source, allowed to exactly those hosts.
+    # model): each model gateway is one more source, allowed to exactly those hosts.
     try:
-        gateway = hosted_model.egress_source(config_dir, repo_root)
+        gateways = hosted_model.egress_sources(config_dir, repo_root)
     except hosted_model.HostedModelError as exc:
         raise EgressError(str(exc)) from exc
-    if gateway is not None:
+    for gateway in gateways:
         if any(s["name"] == gateway["name"] for s in sources):
             raise EgressError(
                 f"add-on '{gateway['name']}': networks.egress: the name is the source of the"
                 " model gateway while it has a route outside the stack"
             )
         # The ranges the operator opened for the gateway, next to the declared addresses.
+        # What is opened under `litellm` holds for both: they serve the same models.
         _refuse_targets_in_pool(env, {gateway["name"]: gateway["internal"]})
-        ranges = {*gateway["internal"], *opened.get(gateway["name"], [])}
+        ranges = {*gateway["internal"], *opened.get(hosted_model.SOURCE, []),
+                  *opened.get(gateway["name"], [])}
         sources.append({**gateway, "internal": sorted(ranges)})
     # papaia-audit to its SIEM target, while one is set (lib/audit.py).
     from . import audit

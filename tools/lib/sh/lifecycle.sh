@@ -44,6 +44,50 @@ _addon_compose_all() {
     done < <(py_cli active-addons 2>/dev/null)
 }
 
+# The volumes a command that deletes data has to look at (lib/purge_volumes.py), one
+# `DROP|KEEP|LEFT|NOTE|SKIP<TAB>name<TAB>reason` per line. Fails when that cannot be told: never
+# "none". $@ = --name=ADDON for an add-on, --profiles=LIST or nothing for the core.
+_purge_plan() {
+    local listing
+    listing="$(docker volume ls --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}" \
+        < /dev/null)" || return 1
+    py_cli purge-volumes "$@" <<< "$listing" | tr -d '\r'
+}
+
+# Whether `down -v` would take more than what is to go. $1 = the output of _purge_plan.
+_purge_spares() {
+    grep -qE '^(KEEP|LEFT|SKIP)' <<< "$1"
+}
+
+# After `docker compose down`: delete the volumes that are still there, each by its exact
+# name, and name every one that stays. Returns 3 when the data may not all be gone.
+# $@ as for _purge_plan.
+_purge_volumes() {
+    local plan kind name why left=0
+    if ! plan="$(_purge_plan "$@")"; then
+        error "Cannot tell which volumes are left (see above); their data may still be there."
+        return 3
+    fi
+    while IFS=$'\t' read -r kind name why; do
+        case "$kind" in
+            DROP)
+                if docker volume rm "$name" < /dev/null > /dev/null; then
+                    info "Removed volume $name."
+                    continue
+                fi
+                why="Docker did not remove it (reason above); after that: docker volume rm $name" ;;
+            KEEP) ;;
+            LEFT|NOTE)
+                warn "Volume $name was left alone: $why."
+                continue ;;
+            *) continue ;;
+        esac
+        left=1
+        error "Volume $name is still there with its data: $why."
+    done <<< "$plan"
+    [ "$left" -eq 0 ] || return 3
+}
+
 # Guard for every profile-restricted compose call.
 #
 # A profile subset that disables a hard `depends_on` target makes the project
@@ -73,6 +117,48 @@ _require_profiles_resolve() {
         error "COMPOSE_PROFILES in $env_file."
         exit 2
     fi
+}
+
+# A `--profiles` list of `start` or `stop`, completed by the profiles that belong to web
+# search (docs/web-search.md), each name once:
+# - `web-search` takes the workplace's search server with it, and what only the chat needs.
+# - `librechat-websearch` without `librechat` is web search as a whole, the name up to 1.15
+#   that papaia-manager up to 1.13 passes.
+# - `librechat` takes `librechat-websearch` with it while that profile is on.
+# A `start` adds what is on in this installation and nothing else: a part that is off has
+# no certificate and no allow list. `stop` takes every part, on or off.
+# $1 = the list, $2 = the root .env of the installation, $3 = "start" or "stop".
+_complete_profiles() {
+    local list="$1" env_file="$2" action="${3:-start}" name search=0
+    [ -n "$list" ] || return 0
+    local wanted=",$list," on=""
+    [ -f "$env_file" ] && on="$(grep -E '^COMPOSE_PROFILES=' "$env_file" | tail -n 1 | tr -d ' \r"' | tr -d "'")"
+    on=",${on#COMPOSE_PROFILES=},"
+    local -a extra=()
+    case "$wanted" in
+        *,librechat,*)
+            case "$on" in *,librechat-websearch,*) extra+=(librechat-websearch) ;; esac ;;
+        *,librechat-websearch,*)
+            extra+=(web-search)
+            search=1
+            # Web search without the chat: a `start` under the old name leaves the chat's
+            # part out.
+            case "$action:$on" in
+                start:*,librechat-websearch,*) ;;
+                start:*,web-search,*) wanted="${wanted//,librechat-websearch,/,}" ;;
+            esac ;;
+    esac
+    case "$wanted" in *,web-search,*) search=1 ;; esac
+    if [ "$search" -eq 1 ]; then
+        for name in web-search-mcp librechat-websearch; do
+            case "$action:$on" in stop:*|*,"$name",*) extra+=("$name") ;; esac
+        done
+    fi
+    for name in ${extra[@]+"${extra[@]}"}; do
+        case "$wanted" in *",$name,"*) ;; *) wanted="$wanted$name," ;; esac
+    done
+    wanted="${wanted#,}"
+    printf '%s' "${wanted%,}"
 }
 
 # Docker Desktop drops the bind-mount proxy paths of a stopped container, and `up` would
@@ -112,6 +198,30 @@ _core_overrides() {
             warn "Addon not running — skipping override: $(basename "$f")"
         fi
     done
+    f="$(_core_journal_override)"
+    [ -z "$f" ] || CORE_OVERRIDES+=(-f "$f")
+    f="$(_core_gateway_override)"
+    [ -z "$f" ] || CORE_OVERRIDES+=(-f "$f")
+}
+
+# The override of agentgateway (lib/agentgateway.py), by name like the journal's: a
+# checkout of a release without agentgateway must not load it after a downgrade, because
+# it extends services that release does not have.
+_core_gateway_override() {
+    local file="$CONFIG_DIR/overrides/agentgateway.compose.yml"
+    [ ! -f "$file" ] || printf '%s\n' "$file"
+}
+
+# The override of the core's erasure journal (lib/core_journal.py), by name: it is not
+# among the files an older release loads. Printed when it is there, unless this checkout's
+# papaia-work is known to keep no journal.
+_core_journal_override() {
+    local file="$CONFIG_DIR/overrides/core-erasure-journal.compose.yml"
+    [ -f "$file" ] || return 0
+    if py_cli core-journal-unsupported > /dev/null 2>&1; then
+        return 0
+    fi
+    printf '%s\n' "$file"
 }
 
 # Internal to one command, never stored: the release key fingerprint of the installed
@@ -233,6 +343,8 @@ _core_override_files() {
             warn "Addon not running — skipping override: $(basename "$f")"
         fi
     done
+    _core_journal_override
+    _core_gateway_override
 }
 
 # The arguments of a core Compose call as `start` passes them, in CORE_COMPOSE_ARGS: the
@@ -393,6 +505,165 @@ _require_no_pending_post_restore() {
     exit 2
 }
 
+# ── the erasure journal of core modules (lib/core_journal.py) ───────────
+# What the next `up` of the core must not create, as `--scale` flags and by name, and the
+# modules `start` reports as not started. Set by _core_journal_before_up.
+CORE_HOLD_FLAGS=()
+CORE_HELD_SERVICES=""
+CORE_HELD_MODULES=""
+CORE_JOURNAL_REASON=""
+
+# Before the core comes up: the volume of each module's own journal copy is handed to its
+# user, and what a restore left due is applied to its database while the module is
+# stopped. A module that cannot be brought level with its journal is held: `up` does not
+# create its services, the step stays due and `start` fails at its end. Non-zero only when
+# it cannot be told what is due: then nothing of the core may start.
+# $1 = the profiles of this start ("" = the configured ones), $2... = the arguments `up`
+# gets before its verb
+_core_journal_before_up() {
+    local profiles="$1"; shift
+    CORE_HOLD_FLAGS=() CORE_HELD_SERVICES="" CORE_HELD_MODULES=""
+    local plan=""
+    if ! plan="$(py_cli core-journal-plan --profiles="$profiles" | tr -d '\r')"; then
+        error "Whether the erasure journals of the core modules are applied cannot be told"
+        error "(see above); the core was not started."
+        return 3
+    fi
+    [ -n "$plan" ] || return 0
+    local -a lines=() parts=() actions=()
+    local line name="" backend="" frontend="" database="" init="" title="" hold="" trigger="" cid=""
+    # Read into an array first: what runs for a module must not eat the lines after it. Not
+    # with `mapfile`, which Bash 3.2 (macOS) does not have.
+    while IFS= read -r line; do
+        lines+=("$line")
+    done <<< "$plan"
+    for line in ${lines[@]+"${lines[@]}"}; do
+        IFS=$'\t' read -r -a parts <<< "$line"
+        case "${parts[0]:-}" in
+            MODULE)
+                name="${parts[1]}" backend="${parts[2]}" frontend="${parts[3]}"
+                database="${parts[4]}" init="${parts[5]}" title="${parts[6]}"
+                hold="" trigger="" cid="" actions=()
+                ;;
+            HOLD) hold="${parts[1]}" ;;
+            TRIGGER) trigger="${parts[1]}" cid="${parts[2]}" ;;
+            ACTION) actions+=("${parts[1]}") ;;
+            END)
+                if [ -z "$hold" ]; then
+                    CORE_JOURNAL_REASON=""
+                    _core_journal_apply "$name" "$backend" "$frontend" "$database" "$init" \
+                        "$trigger" "$cid" "$#" "$@" ${actions[@]+"${actions[@]}"} \
+                        || hold="$CORE_JOURNAL_REASON"
+                fi
+                if [ -n "$hold" ]; then
+                    CORE_HOLD_FLAGS+=(--scale "$backend=0" --scale "$frontend=0")
+                    CORE_HELD_SERVICES+=" $backend $frontend"
+                    CORE_HELD_MODULES+=" $name"
+                    error "The $title is not started: $hold"
+                fi
+                ;;
+        esac
+    done
+    return 0
+}
+
+# One module of the plan: $1-$5 its name and services, $6/$7 trigger and correlation id of
+# what is due, $8 the number of compose arguments that follow, then the due actions.
+# Non-zero with the reason in CORE_JOURNAL_REASON.
+_core_journal_apply() {
+    local name="$1" backend="$2" frontend="$3" database="$4" init="$5" trigger="$6" cid="$7"
+    local count="$8"; shift 8
+    local -a compose_args=("${@:1:count}") actions=("${@:count+1}") piped=()
+    if [ "${#actions[@]}" -gt 0 ]; then
+        info "  $name: applying its erasure journal before it starts"
+        if ! docker compose ${compose_args[@]+"${compose_args[@]}"} \
+                stop "$frontend" "$backend" < /dev/null; then
+            CORE_JOURNAL_REASON="it could not be stopped"
+            return 1
+        fi
+    fi
+    if ! docker compose ${compose_args[@]+"${compose_args[@]}"} \
+            run --rm -T --no-deps "$init" < /dev/null; then
+        CORE_JOURNAL_REASON="the volume of its journal copy could not be prepared"
+        return 1
+    fi
+    [ "${#actions[@]}" -gt 0 ] || return 0
+    if ! docker compose ${compose_args[@]+"${compose_args[@]}"} \
+            up -d --wait --no-deps --no-recreate "$database" < /dev/null; then
+        CORE_JOURNAL_REASON="its database did not come up"
+        return 1
+    fi
+    local action status output recorded rc kind text
+    for action in ${actions[@]+"${actions[@]}"}; do
+        output="$(mktemp)"
+        # The output is kept as well: an `erasure-replay` reports its counts in it.
+        if docker compose ${compose_args[@]+"${compose_args[@]}"} run --rm -T --no-deps \
+                -e "PAPAIA_ERASURE_TRIGGER=$trigger" -e "PAPAIA_CORRELATION_ID=$cid" \
+                "$backend" "$action" < /dev/null | tee "$output"; then
+            piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
+        else
+            piped=(${PIPESTATUS[@]+"${PIPESTATUS[@]}"})
+        fi
+        status="${piped[0]:-1}"
+        recorded="" rc=0
+        recorded="$(py_cli module-actions-done --name="$name" --action="$action" \
+            --exit-code="$status" --output="$output")" || rc=$?
+        rm -f "$output"
+        if [ "$rc" -ne 0 ]; then
+            CORE_JOURNAL_REASON="$action could not be recorded; it stays due"
+            return 1
+        fi
+        while IFS=$'\t' read -r kind text; do
+            case "$kind" in
+                COUNT) info "  $name: ${text%$'\r'}" ;;
+                WARN) warn "  ${text%$'\r'}" ;;
+            esac
+        done <<< "$recorded"
+        if [ "$status" -ne 0 ]; then
+            CORE_JOURNAL_REASON="$action failed (exit $status); it stays due"
+            return 1
+        fi
+    done
+    return 0
+}
+
+# A core module with a step due stays stopped until `start` ran it (after a restore without
+# restart, and before the start that `recover-snapshot` runs). Non-zero when it may still
+# run.
+_core_journal_stop_due() {
+    local services=""
+    if ! services="$(py_cli core-journal-blocked-services | tr -d '\r')"; then
+        warn "Which core modules have to be stopped cannot be told (see above)."
+        return 1
+    fi
+    [ -n "$services" ] || return 0
+    _core_compose_args 0
+    # shellcheck disable=SC2086  # the service names are single words
+    if ! docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} stop $services; then
+        warn "Could not stop $services; stop them before anyone uses them again."
+        return 1
+    fi
+}
+
+# Takes out of the caller's `services` array the ones only `start` may create or recreate:
+# a core module with a step due, or whose erasure journal cannot be used.
+_core_journal_leave_blocked() {
+    local blocked="" service
+    local -a left=()
+    if ! blocked="$(py_cli core-journal-blocked-services 2>/dev/null | tr -d '\r')"; then
+        # Not knowing, the workplace is left to `start`.
+        blocked="papaia-work-bff work-web"
+    fi
+    [ -n "$blocked" ] || return 0
+    for service in ${services[@]+"${services[@]}"}; do
+        case " $blocked " in
+            *" $service "*) info "$service stays as it is until 'papaia-ctl start'" ;;
+            *) left+=("$service") ;;
+        esac
+    done
+    services=(${left[@]+"${left[@]}"})
+}
+
 cmd_start() {
     local config_dir="$DEFAULT_CONFIG_DIR" addons="" profiles="" force=0 node="" unlock=0
     local insecure_images=0
@@ -420,6 +691,7 @@ cmd_start() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    profiles="$(_complete_profiles "$profiles" "$CONFIG_DIR/.env" start)"
     # Left by a restore that was cut off before it merged the held add-on names.
     if [ -f "$CONFIG_DIR/state/names-restore/names-tombstones.json" ]; then
         py_cli names-restore-merge \
@@ -463,7 +735,9 @@ cmd_start() {
     py_cli materialize-core
 
     info "Rendering current configuration..."
-    py_cli render
+    # The exit is explicit: the upgrade calls `start` where errexit is off, and a refused
+    # render (an unknown model in WORK_EXTRA_MODELS) must not go on to start anything.
+    py_cli render --push-follows || exit $?
 
     # With PAPAIA_SUBNET_POOL: no network of another stack in the pool and none of this
     # installation outside it, before the first container (docs/network.md).
@@ -541,6 +815,12 @@ cmd_start() {
     local image_list
     image_list="$(mktemp)"
     _core_image_list "$image_list" "$profiles" ${compose_args[@]+"${compose_args[@]}"}
+    # A one-shot service of an erasure journal is in no profile `config --images` lists.
+    if ! py_cli core-journal-images >> "$image_list"; then
+        error "Could not list the images to check. Nothing was started."
+        rm -f "$image_list"
+        return 2
+    fi
     ADDON_IMAGE_FLAGS=() ADDON_IMAGE_FILES=()
     [ "$addons" -eq 1 ] && _addon_image_flags
     local verified=0
@@ -556,17 +836,20 @@ cmd_start() {
 
     # Before the core: an add-on's network has to exist before the core's overrides can
     # attach to it. One that fails is recorded and the next one starts.
+    local -a started_addons=()
     if [ "$addons" -eq 1 ]; then
         info "Starting active addons..."
         for addon_name in ${ready_addons[@]+"${ready_addons[@]}"}; do
             info "  addon $addon_name: starting"
             if addon_path="$(_addon_path "$addon_name")" \
                     && _addon_compose_up "$addon_name" "$addon_path"; then
+                started_addons+=("$addon_name")
                 continue
             fi
             error "Add-on $addon_name did not start; the core starts without it."
             failed_addons+=("$addon_name")
         done
+        _addon_join_late_networks ${started_addons[@]+"${started_addons[@]}"}
     fi
     # The list above counted the network of every active add-on as present. One that could
     # not be prepared or did not start has created none, and an override joining it would
@@ -577,6 +860,10 @@ cmd_start() {
         compose_args=(${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"})
     fi
 
+    # A core module with an erasure journal comes up level with it, or not at all.
+    _core_journal_before_up "${profiles:-${COMPOSE_PROFILES:-}}" \
+        ${compose_args[@]+"${compose_args[@]}"} || return 3
+
     local up_flags=(-d)
     if _stopped_containers_go_stale; then
         up_flags+=(--force-recreate)
@@ -585,6 +872,7 @@ cmd_start() {
         up_flags+=(--quiet-pull)
         info "Starting the containers; missing images are pulled without progress output..."
     fi
+    up_flags+=(${CORE_HOLD_FLAGS[@]+"${CORE_HOLD_FLAGS[@]}"})
 
     # A whole start (no --profiles) runs exactly the profiles that are on: what a profile
     # switched off since the last start left running goes now, its data stays.
@@ -636,6 +924,12 @@ cmd_start() {
         failed_steps+=("The realm's signing keys for papaia-audit (service/token-keys.json) could not be written: its read API refuses every token, so person requests cannot be confirmed. Once Keycloak is healthy, run 'papaia-ctl audit token-keys' to retry.")
     fi
 
+    # The realm's signing keys for the sign-in of agentgateway's administration UI, with
+    # the profile agentgateway; without them the UI stays off.
+    if ! py_cli agentgateway-ui-keys; then
+        failed_steps+=("The realm's signing keys for agentgateway could not be written: its administration UI may be off or refuse the sign-in. Once Keycloak is healthy, run 'papaia-ctl start' again.")
+    fi
+
     # The database role papaia-replay reads the chat with.
     if ! py_cli replay-chat-sync; then
         failed_steps+=("The chat role of papaia-replay could not be set up. Once the chat database is healthy, run 'papaia-ctl start' again.")
@@ -644,8 +938,13 @@ cmd_start() {
     # The model keys of the modules, and the deletion of the revoked ones. Its outcome is
     # in the two variables below, not in errexit: it runs on the left of `||`.
     _model_keys_sync "$addons" || true
+    # An add-on started again just now may offer a network that was missing before.
+    if [ -n "$MODEL_KEYS_RESTARTED" ]; then
+        # shellcheck disable=SC2086  # the add-on names are single words
+        _addon_join_late_networks ${started_addons[@]+"${started_addons[@]}"} $MODEL_KEYS_RESTARTED
+    fi
     if [ "$MODEL_KEYS_UNCHECKED" -ne 0 ]; then
-        failed_steps+=("Not every module key of LiteLLM could be checked; a revoked key may still be valid. Once LiteLLM is healthy and the add-on manifests are fixed, run 'papaia-ctl start --addons' again.")
+        failed_steps+=("Not every module key could be checked; a revoked key may still be valid. Once the model gateway is healthy and the add-on manifests are fixed, run 'papaia-ctl start --addons' again.")
     fi
     if [ -n "$MODEL_KEYS_NOT_RESTARTED" ]; then
         failed_steps+=("Add-on(s) with a new model key not started again, still running with the old key:${MODEL_KEYS_NOT_RESTARTED}. Fix the cause above, then run 'papaia-ctl start --addons' again.")
@@ -671,15 +970,20 @@ cmd_start() {
             if [ "${compose_args[*]}" != "$chosen" ]; then
                 info "Attaching the core to the networks of the add-ons started again..."
                 if [ -n "$profiles" ]; then
-                    COMPOSE_PROFILES="$profiles" docker compose ${compose_args[@]+"${compose_args[@]}"} up -d || again=$?
+                    COMPOSE_PROFILES="$profiles" docker compose ${compose_args[@]+"${compose_args[@]}"} up -d \
+                        ${CORE_HOLD_FLAGS[@]+"${CORE_HOLD_FLAGS[@]}"} || again=$?
                 else
-                    docker compose ${compose_args[@]+"${compose_args[@]}"} up -d || again=$?
+                    docker compose ${compose_args[@]+"${compose_args[@]}"} up -d \
+                        ${CORE_HOLD_FLAGS[@]+"${CORE_HOLD_FLAGS[@]}"} || again=$?
                 fi
                 if [ "$again" -ne 0 ]; then
                     failed_steps+=("The core could not be attached to the networks of the add-ons started again with their model key. Once the cause above is fixed, run 'papaia-ctl start' again.")
                 fi
             fi
         fi
+    fi
+    if [ -n "$CORE_HELD_MODULES" ]; then
+        failed_steps+=("Core module(s) not started, not level with their erasure journal:${CORE_HELD_MODULES} (see above). Fix the cause, then run 'papaia-ctl start' again.")
     fi
     # An add-on that did not start is the one failure that leaves the core as `start` meant
     # it: the exit status says so (4, below) as long as no other step failed.
@@ -782,6 +1086,18 @@ _model_keys_sync() {
     # bundle, and Compose reads the checkout copy the start materialised before `up`: copy
     # the bundle again first, or the services come back with the old key (the master key
     # of an installation up to 1.14, none on a first start).
+    # A held module (see _core_journal_before_up) is not created here either; the next
+    # start creates it with the key.
+    if [ -n "$CORE_HELD_SERVICES" ]; then
+        local service changed_now=""
+        for service in $core_changed; do
+            case " $CORE_HELD_SERVICES " in
+                *" $service "*) ;;
+                *) changed_now+=" $service" ;;
+            esac
+        done
+        core_changed="$changed_now"
+    fi
     if [ -n "$core_changed" ]; then
         info "  new model key for core service(s):${core_changed}; starting them again"
         _core_compose_args "$addons"
@@ -811,6 +1127,40 @@ _model_keys_sync() {
         done <<< "$changed"
     fi
     [ "$MODEL_KEYS_UNCHECKED" -eq 0 ] && [ -z "$MODEL_KEYS_NOT_RESTARTED" ]
+}
+
+# addon_api 17: an add-on that came up before the one whose offered network it joins runs
+# without that network (the join is left out while the network is missing), and two add-ons
+# that dock onto each other have no order that avoids it. Once the add-ons of a command are
+# up, the running services that lack one are recreated, and only they (`--no-deps`):
+# nothing stopped is started and no core service is touched. A failure only warns; the
+# add-on runs as before. One host only: a network does not span nodes.
+# $@ = the add-ons the command started
+_addon_join_late_networks() {
+    [ "$#" -gt 0 ] || return 0
+    local mode
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    local addon_name addon_path service
+    local -a services
+    for addon_name in "$@"; do
+        services=()
+        while IFS= read -r service; do
+            service="${service%$'\r'}"
+            # A service name, never an option of `docker compose up`.
+            case "$service" in ""|-*|*[!a-zA-Z0-9_.-]*) continue ;; esac
+            services+=("$service")
+        done < <(py_cli addon-late-joins --name="$addon_name")
+        [ "${#services[@]}" -gt 0 ] || continue
+        info "  addon $addon_name: joining the networks offered since it started: ${services[*]}"
+        if addon_path="$(_addon_path "$addon_name")" \
+                && _addon_compose up "$addon_name" "$addon_path" -d --no-deps \
+                    ${services[@]+"${services[@]}"}; then
+            continue
+        fi
+        warn "Add-on $addon_name stays off a network another add-on offers; run 'papaia-ctl addon start $addon_name'."
+    done
+    return 0
 }
 
 # What the native LocalAI step of `start` did (LOCALAI_NATIVE = off | skipped | installed |
@@ -1004,8 +1354,9 @@ cmd_realm_keys() {
 }
 
 # papaia-ctl catalog render: platform/services.json from the exposes declarations of the
-# installed add-ons and the active core profiles. setup, start and every addon command
-# render it as well; this renders it alone, without touching anything else.
+# installed add-ons and the active core profiles, and platform/presets.json from the
+# workplace presets. setup, start and every addon command render them as well; this renders
+# them alone, without touching anything else.
 cmd_catalog_render() {
     local config_dir="$DEFAULT_CONFIG_DIR"
     while [ $# -gt 0 ]; do
@@ -1018,7 +1369,22 @@ cmd_catalog_render() {
     done
     CONFIG_DIR="$config_dir"
     _require_setup_done
-    py_cli catalog-render
+    py_cli catalog-render --require-presets
+}
+
+cmd_model_migrate_report() {
+    local config_dir="$DEFAULT_CONFIG_DIR"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            -h|--help) usage; exit 0 ;;
+            *) error "Unknown option for model-gateway migrate-report: $1"; exit 2 ;;
+        esac
+        shift
+    done
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    py_cli model-migrate-report
 }
 
 # papaia-ctl rag egress: the RAG ingester's allow list at papaia-egress follows its job
@@ -1201,10 +1567,10 @@ _person_run() {
         IFS=$'\t' read -r -a parts <<< "$line"
         addon_name="${parts[0]}"
         status=0
-        if [ "$addon_name" = "core:work" ]; then
-            # The workplace is a core service (lib/person.py): the core's compose files, and
-            # nothing that runs is started or recreated for it.
-            info "  workplace: ${parts[$((${#parts[@]} - 1))]}"
+        if [ "$addon_name" = "core:work" ] || [ "$addon_name" = "core:memory" ]; then
+            # Core services (lib/person.py, CORE_ACTIONS): the core's compose files, and
+            # nothing that runs is started or recreated for them.
+            info "  ${addon_name#core:}: ${parts[$((${#parts[@]} - 1))]}"
             _core_compose_args 0
             (umask 077 && docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} \
                 run --rm -T --no-deps "${parts[@]:1}" < /dev/null > "$work/step.out") \
@@ -1424,7 +1790,7 @@ _start_distributed() {
     fi
     py_cli sync-env
     info "Rendering the configuration and the node bundles..."
-    py_cli render
+    py_cli render --push-follows || exit $?
     py_cli audit-prepare
     # Mein Bereich and the connection registry run on the controller only (topology.py),
     # so the folders filled here are the ones their services mount. Unlike `up` on one host,
@@ -1450,6 +1816,12 @@ _start_distributed() {
     # the controller's own to papaia-audit once it answers (lib/audit_nodes.py). Rows that
     # do not go now wait; `doctor audit_outbox` of the node warns.
     py_cli audit-deliver --wait=60 --quiet || true
+    # The realm's signing keys for the sign-in of agentgateway's administration UI, with
+    # the profile agentgateway, from the public address as the keys below.
+    local -a ui_flags=()
+    [ -n "$node" ] && ui_flags+=(--node="$node")
+    local ui_failed=0
+    py_cli agentgateway-ui-keys ${ui_flags[@]+"${ui_flags[@]}"} || ui_failed=1
     # The realm's signing keys for papaia-audit's read API (service/token-keys.json) on the
     # controller, where papaia-audit runs, from the realm's public address: the controller
     # does not reach Keycloak's admin port on another node. Only when this start took in
@@ -1458,6 +1830,10 @@ _start_distributed() {
     [ -n "$node" ] && key_flags+=(--node="$node")
     if ! py_cli audit-token-keys ${key_flags[@]+"${key_flags[@]}"}; then
         error "start did not complete: the realm's signing keys for papaia-audit (service/token-keys.json) could not be written, so its read API refuses every token and person requests cannot be confirmed. Once Keycloak answers at its public address, run 'papaia-ctl audit token-keys --from-issuer' to retry."
+        exit 3
+    fi
+    if [ "$ui_failed" -ne 0 ]; then
+        error "start did not complete: the realm's signing keys for agentgateway could not be written, so its administration UI may be off or refuse the sign-in. Once Keycloak answers at its public address, run 'papaia-ctl start' again."
         exit 3
     fi
     success "start complete."
@@ -1520,8 +1896,9 @@ _provisioning_step() {
 # The profiles of the optional modules. `stop --volumes` deletes data, so it is limited to
 # these: the always-on services (Keycloak, LiteLLM ...), the mandatory components (Mein
 # Bereich) and the manager keep theirs. The same set as the profiles of lib/modules.py's
-# MODULES that are not mandatory (tests/test_stop_volumes.py).
-_VOLUME_DELETE_PROFILES="librechat localai librechat-websearch rag smtp voice knowledge-map connect"
+# MODULES that are not mandatory, and the profiles that follow from web search
+# (tests/test_stop_volumes.py).
+_VOLUME_DELETE_PROFILES="librechat litellm localai web-search web-search-mcp librechat-websearch rag smtp voice knowledge-map connect memory"
 
 _require_deletable_profiles() {
     local profiles="$1" profile allowed
@@ -1540,8 +1917,56 @@ _require_deletable_profiles() {
     done
 }
 
+# The compose files of the core for `stop` and `down`, in CORE_STOP_FILES. The processor of
+# the memory behind agentgateway joins an active profile in the generated override alone:
+# without that file `stop` would leave it running.
+CORE_STOP_FILES=()
+_core_stop_files() {
+    CORE_STOP_FILES=(-f "$COMPOSE_FILE")
+    local f
+    f="$(_core_gateway_override)"
+    [ -z "$f" ] || CORE_STOP_FILES+=(-f "$f")
+}
+
+# `down` of the whole core for `stop --clean-up` without --profiles, volumes kept. The env
+# file's profiles leave out a service whose profile was switched off while it ran, so every
+# profile the compose files declare is named (as in _uninstall_clean_up_core). Without that
+# list, or with one that does not go down, the profiles of the env file count as before.
+# $1 = the core env file.
+_core_down_all() {
+    local env_file="$1" declared=""
+    local -a files=(${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file")
+    declared="$(docker compose ${files[@]+"${files[@]}"} config --profiles 2>/dev/null \
+        | tr -d '\r' | sed '/^$/d' | paste -sd, -)" || declared=""
+    if [ -n "$declared" ]; then
+        COMPOSE_PROFILES="$declared" docker compose ${files[@]+"${files[@]}"} down && return 0
+    fi
+    warn "Containers of a profile that was switched off may still run."
+    docker compose ${files[@]+"${files[@]}"} down
+}
+
+# The networks of the core's own Compose project that `down` left: a generated override
+# declares some, and the render removes it with its profile. A network still in use stays.
+# $1 = the core env file.
+_core_networks_left() {
+    local project listing owner name label="com.docker.compose.project"
+    project="${COMPOSE_PROJECT_NAME:-$(_env_file_value "$1" COMPOSE_PROJECT_NAME)}"
+    [ -n "$project" ] || return 0
+    listing="$(docker network ls --filter "label=$label=$project" \
+        --format "{{.Label \"$label\"}}"$'\t'"{{.Name}}")" || return 0
+    while IFS=$'\t' read -r owner name; do
+        # Filtered by the label already; checked again, as in _uninstall_clean_up_core.
+        [ "$owner" = "$project" ] && [ -n "$name" ] || continue
+        if docker network rm "$name" < /dev/null > /dev/null 2>&1; then
+            info "Removed network $name"
+        else
+            info "Network $name stays: it is in use."
+        fi
+    done <<< "${listing//$'\r'/}"
+}
+
 cmd_stop() {
-    local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node=""
+    local config_dir="$DEFAULT_CONFIG_DIR" clean_up=0 addons=0 profiles="" volumes=0 node="" data_left=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
@@ -1557,6 +1982,7 @@ cmd_stop() {
     done
     CONFIG_DIR="$config_dir"
     local env_file="$REPO_ROOT/src/.env"
+    profiles="$(_complete_profiles "$profiles" "$CONFIG_DIR/.env" stop)"
 
     local mode
     mode="$(_topology_mode)" || exit 3
@@ -1588,6 +2014,8 @@ cmd_stop() {
         _require_profiles_resolve "$profiles" "$env_file" -f "$COMPOSE_FILE"
     fi
 
+    _core_stop_files
+
     local purge_native=0
     [ "$clean_up" -eq 1 ] && [ "$volumes" -eq 1 ] && purge_native=1
     _localai_native_stop "$profiles" "$purge_native"
@@ -1610,11 +2038,24 @@ cmd_stop() {
             # profiles only, anonymous ones included (a Redis or Postgres image declares one).
             # The profile set was resolved above: an unresolvable one would make compose
             # derive its targets from the project's running containers instead.
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down --volumes
+            # What it leaves, or has to leave, is settled by _purge_volumes.
+            local plan
+            if ! plan="$(_purge_plan --profiles="$profiles")"; then
+                error "Cannot tell which volumes belong to these profiles (see above). None was removed."
+                exit 3
+            fi
+            local -a stop_files=(${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file")
+            if _purge_spares "$plan"; then
+                COMPOSE_PROFILES="$profiles" docker compose ${stop_files[@]+"${stop_files[@]}"} rm --stop --force --volumes
+                COMPOSE_PROFILES="$profiles" docker compose ${stop_files[@]+"${stop_files[@]}"} down
+            else
+                COMPOSE_PROFILES="$profiles" docker compose ${stop_files[@]+"${stop_files[@]}"} down --volumes
+            fi
+            _purge_volumes --profiles="$profiles" || data_left=$?
         elif [ -n "$profiles" ]; then
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            _core_down_all "$env_file"
         fi
         # As in uninstall: the core is attached to networks of its add-ons, so their `down`
         # above left those networks in place ("Resource is still in use"). With the core's
@@ -1624,11 +2065,16 @@ cmd_stop() {
             info "Removing the addon networks the core was attached to..."
             _addon_compose_all down
         fi
+        [ -n "$profiles" ] || _core_networks_left "$env_file"
+        if [ "$data_left" -ne 0 ]; then
+            error "The containers are removed, but not all of the data (see above)."
+            exit "$data_left"
+        fi
     else
         if [ -n "$profiles" ]; then
-            COMPOSE_PROFILES="$profiles" docker compose -f "$COMPOSE_FILE" --env-file "$env_file" stop
+            COMPOSE_PROFILES="$profiles" docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" stop
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" stop
+            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" stop
         fi
     fi
     success "stop complete."
@@ -1695,15 +2141,19 @@ cmd_uninstall() {
     fi
 
     # The add-ons' `down`; with --clean-up their volumes go as well.
-    local -a addon_down=(down)
-    if [ "$clean_up" -eq 1 ]; then
-        addon_down+=(-v)
-    fi
-    local addons_down=0
+    local addons_down=0 addon_data_left=0
     if [ "$addons" -eq 1 ] && [ -f "$CONFIG_DIR/deployment.yaml" ]; then
         info "Stopping and removing active addon containers..."
-        # Never empty, but written like every array expansion here, for bash 3.2.
-        _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
+        if [ "$clean_up" -eq 1 ]; then
+            local addon_name
+            while IFS= read -r addon_name; do
+                [ -n "$addon_name" ] || continue
+                info "  addon $addon_name: docker compose down -v"
+                _addon_down_purge "$addon_name" "$(_addon_path "$addon_name")" || addon_data_left=1
+            done < <(py_cli active-addons 2>/dev/null)
+        else
+            _addon_compose_all down
+        fi
         addons_down=1
     fi
 
@@ -1712,7 +2162,8 @@ cmd_uninstall() {
         if [ "$clean_up" -eq 1 ]; then
             _uninstall_clean_up_core "$env_file" || exit 1
         else
-            docker compose -f "$COMPOSE_FILE" --env-file "$env_file" down
+            _core_stop_files
+            docker compose ${CORE_STOP_FILES[@]+"${CORE_STOP_FILES[@]}"} --env-file "$env_file" down
         fi
         # The core is attached to networks of its add-ons, so the add-ons' `down` above
         # left those networks in place ("Resource is still in use"), and the core's own
@@ -1720,8 +2171,14 @@ cmd_uninstall() {
         # containers gone, a second `down` of every active add-on removes them.
         if [ "$addons_down" -eq 1 ]; then
             info "Removing the addon networks the core was attached to..."
-            _addon_compose_all ${addon_down[@]+"${addon_down[@]}"}
+            _addon_compose_all down
         fi
+    fi
+    if [ "$addon_data_left" -ne 0 ]; then
+        error "Not all of the data of the add-ons was removed (see above); $CONFIG_DIR was kept."
+        error "Run 'papaia-ctl uninstall --clean-up --addons' again after that, or without --clean-up"
+        error "to leave these volumes."
+        exit 1
     fi
 
     # A timer of 'checks timer enable' would keep running without its configuration.
@@ -1770,9 +2227,10 @@ _env_file_value() {
 # 1. `down -v --remove-orphans` with every profile the compose files declare (the list from
 #    `docker compose config --profiles`, which Compose 2.20.0 has; `COMPOSE_PROFILES=*` is
 #    not relied on) and the core overrides `start` uses.
-# 2. Every volume and network that still carries the label com.docker.compose.project=<the
-#    project of the env file> is removed one by one and named. Nothing without that label is
-#    touched, and nothing is pruned.
+# 2. Every volume that still carries the label com.docker.compose.project=<the project of the
+#    env file>, or carries no label and is declared by the compose files of the core (a
+#    restore made its volumes that way), is removed one by one and named (_purge_volumes).
+# 3. The same for every network with that label. Nothing else is touched, nothing is pruned.
 # A resource that cannot be removed is named with the command that removes it; the others
 # are still removed, and the function returns 1 so the configuration stays for another run.
 # $1 = the core env file.
@@ -1788,8 +2246,20 @@ _uninstall_clean_up_core() {
     fi
     profiles="$(printf '%s\n' "$profiles" | tr -d '\r' | sed '/^$/d' | paste -sd, -)"
     # Called in an `||` list, where `set -e` does not apply: every step checks itself.
+    local plan
+    if ! plan="$(_purge_plan)"; then
+        error "Cannot tell which volumes belong to the core (see above); nothing was removed."
+        return 1
+    fi
+    # -v could delete one that has to stay (lib/purge_volumes.py).
+    local -a down=(down -v --remove-orphans)
+    if _purge_spares "$plan"; then
+        down=(down --remove-orphans)
+        COMPOSE_PROFILES="$profiles" docker compose ${files[@]+"${files[@]}"} rm --stop --force --volumes \
+            || warn "The anonymous volumes of the core were not removed."
+    fi
     # Set even when empty: an empty list then overrides the env file's own selection too.
-    if ! COMPOSE_PROFILES="$profiles" docker compose ${files[@]+"${files[@]}"} down -v --remove-orphans; then
+    if ! COMPOSE_PROFILES="$profiles" docker compose ${files[@]+"${files[@]}"} ${down[@]+"${down[@]}"}; then
         error "'docker compose down -v' failed for the core; nothing else was removed."
         return 1
     fi
@@ -1807,29 +2277,28 @@ _uninstall_clean_up_core() {
         return 1
     fi
 
-    local label="com.docker.compose.project=$project" kind listing owner name failed=0
+    local label="com.docker.compose.project=$project" listing owner name failed=0
     local -a removed=()
-    for kind in volume network; do
-        if ! listing="$(docker "$kind" ls --filter "label=$label" \
-                --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}")"; then
-            error "Could not list the ${kind}s of project $project."
-            error "  List them with: docker $kind ls --filter $label"
+    _purge_volumes || failed=1
+    if ! listing="$(docker network ls --filter "label=$label" \
+            --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}")"; then
+        error "Could not list the networks of project $project."
+        error "  List them with: docker network ls --filter $label"
+        failed=1
+        listing=""
+    fi
+    while IFS=$'\t' read -r owner name; do
+        # The listing is filtered by the label already; checking it again keeps a
+        # network of another project out even if the filter was not applied.
+        [ "$owner" = "$project" ] && [ -n "$name" ] || continue
+        if docker network rm "$name" >/dev/null; then
+            removed+=("network $name")
+        else
+            error "Could not remove network $name of project $project."
+            error "  Remove it with: docker network rm $name"
             failed=1
-            continue
         fi
-        while IFS=$'\t' read -r owner name; do
-            # The listing is filtered by the label already; checking it again keeps a
-            # resource of another project out even if the filter was not applied.
-            [ "$owner" = "$project" ] && [ -n "$name" ] || continue
-            if docker "$kind" rm "$name" >/dev/null; then
-                removed+=("$kind $name")
-            else
-                error "Could not remove $kind $name of project $project."
-                error "  Remove it with: docker $kind rm $name"
-                failed=1
-            fi
-        done < <(printf '%s\n' "$listing" | tr -d '\r')
-    done
+    done < <(printf '%s\n' "$listing" | tr -d '\r')
 
     if [ "${#removed[@]}" -gt 0 ]; then
         info "Removed what was left of project $project:"

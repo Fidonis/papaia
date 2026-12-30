@@ -17,6 +17,9 @@ einer Fehlermeldung.
 
 **Prüfung.** `papaia-ctl doctor container_health model_gateway` meldet `fail` mit dem Satz
 „Das Modell-Gateway (LiteLLM) läuft nicht; Module können keine Modelle nutzen.“
+Auf einer Installation mit `PAPAIA_MODEL_GATEWAY=agentgateway` nennt der Satz agentgateway;
+dann statt `litellm` überall `agentgateway` einsetzen (Protokolle, Profil). Die Datenbank
+des Anfrageprotokolls heißt `agentgateway-db`; der Prüfdienst `model-guard` gehört dazu.
 
 **Behebung.**
 
@@ -227,8 +230,10 @@ Zurückspielen einer VM- oder Volume-Sicherung (siehe
 | `CORE-STARTGATE-CHECK` | Die Prüfung nach dem Start läuft. | einige Minuten warten |
 | `CORE-STARTGATE-BEHIND` | Der Stand ist älter als das Löschjournal; Kontosperren und Löschungen werden nachgespielt. | das Ende abwarten; die Plattform öffnet danach selbst |
 | `CORE-STARTGATE-UNVERIFIED` | Das Löschjournal am Sicherungsziel ist nicht erreichbar; die Plattform bleibt geschlossen. | Sicherungsziel wieder einhängen |
-| `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Dienst fehlgeschlagen; er bleibt geschlossen. | den Dienst mit `papaia-ctl doctor` prüfen |
+| `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Dienst fehlgeschlagen; er bleibt geschlossen. | den Dienst mit `papaia-ctl doctor` prüfen; kann er in einer verteilten Installation nicht laufen, siehe [Nachspielen, das hier nicht laufen kann](../wiederherstellung.md#nachspielen-das-hier-nicht-laufen-kann) |
 | `CORE-STARTGATE-OVERRIDE` | Die Plattform ist ohne Prüfung geöffnet (Übersteuerung durch zwei Personen). | Sicherungsziel wieder einhängen; die Prüfung läuft jede Minute |
+| `CORE-STARTGATE-UNREPLAYED` | Die Plattform ist geöffnet, ohne dass alle Löschungen nachgespielt wurden (zwei Personen, verteilte Installation). | von Hand prüfen und mit `papaia-ctl startgate acknowledge --unreplayed --reason="<Grund>" --by=<Konto-ID>` bestätigen |
+| `CORE-STARTGATE-UNREPLAYED-UNREADABLE` | Ob Aufträge ohne Nachspielen übernommen wurden, lässt sich nicht lesen. | die Datei `startgate-unreplayed.json` im Volume von `papaia-lifecycle` prüfen; Archiv aus `papaia-ctl support-bundle` an den Dienstleister |
 | `CORE-STARTGATE-CREDENTIAL-REPLAY` | Konten, deren Zugangsdaten nach dem Sicherungsstand geändert wurden, sind deaktiviert. | Zugangsdaten neu setzen, Konten aktivieren |
 | `CORE-STARTGATE-ROLE-REPLAY` | Konten, denen nach dem Sicherungsstand eine Rolle entzogen wurde, sind deaktiviert. | Rollen prüfen, Konten aktivieren |
 | `CORE-STARTGATE-ERASURE-HOLD` | Nach einer Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | erneut löschen und mit `papaia-ctl person verify-erasures` prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen |
@@ -290,8 +295,51 @@ Migrationen entfallen) und danach die Modulschritte.
 danach die Neuerteilung der Vollmachten nach
 [Sicherung durch den Hypervisor](sicherung.md#sicherung-durch-den-hypervisor).
 
-**Eskalation.** Bei `CORE-STARTGATE-REPLAY-FAILED` gibt es keine Übersteuerung; den genannten
-Dienst lauffähig machen, sonst Archiv aus `papaia-ctl support-bundle` an den Dienstleister.
+**Eskalation.** Bei `CORE-STARTGATE-REPLAY-FAILED` den genannten Dienst lauffähig machen, sonst
+Archiv aus `papaia-ctl support-bundle` an den Dienstleister. `startgate open --unverified` öffnet
+ein fehlgeschlagenes Nachspielen nicht. Nur wenn das Nachspielen in einer verteilten Installation
+nicht laufen kann, gilt
+[Nachspielen, das hier nicht laufen kann](../wiederherstellung.md#nachspielen-das-hier-nicht-laufen-kann).
+
+## S-11 Audit-Zeilen einer Quelle werden abgelehnt
+
+**Anzeichen.** Von einem Add-on (oder von `litellm` oder `papaia-ctl`) kommen keine neuen
+Einträge mehr im Audit an, obwohl es läuft. Typisch ist das, nachdem ein Add-on samt Volumes
+entfernt und neu installiert oder nur seine Datenbank zurückgespielt wurde, und nach jedem
+`restore` einer Sicherung, die im laufenden Betrieb entstand: Dann kann es mehrere Quellen
+treffen, jede ab ihrem ersten neuen Eintrag.
+
+**Prüfung.** `papaia-ctl doctor siem` meldet „papaia-audit lehnt die Zeilen von <Quelle> ab:
+Die Nummer <n> ist vergeben oder gehört zu einer früheren Nummerierung.“ Die Zeilen warten in
+der Warteschlange der Quelle; nichts ist gelöscht.
+
+**Behebung.** Zuerst sicherstellen, dass nur eine Installation diese Quelle verwendet: Zwei
+Installationen eines Add-ons am selben Audit-Speicher teilen sich die Nummern, dann eine davon
+entfernen. Danach:
+
+```sh
+papaia-ctl audit continue --source=<Quelle> --at=<n> --reason="<Grund, 20 bis 1000 Zeichen>"
+```
+
+`<n>` ist die Nummer aus der Meldung; mit einer anderen Nummer ändert der Befehl nichts. Er
+beginnt an dieser Nummer eine neue Nummerierung der Quelle und schreibt
+einen Audit-Eintrag; die früheren Einträge und die Prüfkette bleiben unverändert. Die Quelle
+liefert beim nächsten Versuch nach, `papaia-ctl` mit `papaia-ctl audit deliver`. Nennt
+`doctor siem` mehrere Quellen, den Befehl für jede einmal ausführen; die Reihenfolge ist gleich
+(Einzelheiten: [docs/audit.md](../../audit.md#a-source-that-started-over-audit-continue)).
+
+**Rückkehr.** `papaia-ctl doctor siem` nennt die Quelle nicht mehr.
+
+**Eskalation.** Wie oben. Wurde die Quelle weder neu installiert noch zurückgespielt, vor
+`audit continue` die Ursache klären: Die Meldung bedeutet, dass zwei verschiedene Ereignisse
+dieselbe Nummer tragen oder dass die Quelle zu einer früheren Nummerierung zurückgekehrt ist.
+Nach einem früheren `audit continue` meldet der Audit-Speicher auch eine Lücke in deren
+Nummernbereich so.
+
+Liefert eine Quelle nach der Wiederherstellung einer Sicherung von 1.15.0 oder älter nicht mehr
+und nennt `doctor siem` sie nicht, kann dem Audit-Speicher eine Zeile fehlen, die die Quelle
+schon als zugestellt verworfen hat (`audit.source_seq_gap` in der Antwort des Audit-Speichers).
+Dafür gibt es noch keinen Befehl; die Zeilen bleiben in der Warteschlange der Quelle.
 
 ## Diagnose
 

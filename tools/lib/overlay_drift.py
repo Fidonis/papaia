@@ -597,6 +597,7 @@ def _fixed_core_names() -> frozenset[str]:
     """The names of the core overrides the generators write, read from the generators, so the
     list cannot fall behind them."""
     from . import (
+        agentgateway,
         direct_ports,
         edge_reach,
         gen_override,
@@ -616,6 +617,7 @@ def _fixed_core_names() -> frozenset[str]:
             me_connect.OVERRIDE, module_tls.OVERRIDE, subnet_pool.OVERRIDE,
             node_shell.RUNTIME_OVERRIDE, localai_native.OVERRIDE_NAME,
             gen_override.LOCALAI_RUNTIME_OVERRIDE, gen_override.IMAGE_MIRROR_OVERRIDE,
+            agentgateway.OVERRIDE.name,
         }
     )
     names.update(
@@ -1007,8 +1009,10 @@ def _overlay_drift(
                           mine == theirs, held)
         text = _read(path)
         if (repo_root / "src" / rel_target).is_file():
+            # Quiet: without the overlay the render would warn about what the overlay
+            # sets right, such as a default model that only the overlay defines.
             standard = render_core._effective_text(
-                rel_target, repo_root, config_dir, layers, overlay_text=None)
+                rel_target, repo_root, config_dir, layers, overlay_text=None, quiet=True)
         else:
             standard = None
         if standard is None:

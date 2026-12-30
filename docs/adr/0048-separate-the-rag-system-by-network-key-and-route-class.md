@@ -60,7 +60,11 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
    its module key declares for that alias follows the pinned release: `internal` while the
    pinned release sends no class header, at least `personal` from 0.7.0 on, so that `start`
    names a route below `personal`. The core never raises the class of the route itself; the
-   operator decides whether the model may receive personal data (ADR 0031).
+   operator decides whether the model may receive personal data (ADR 0031). From 1.16.0 on the
+   core names the model behind the alias instead, where one embedding route has the same
+   deployments and takes the class of the alias up to `personal`: a collection records the name
+   it was embedded with, and behind an alias another model of the same vector size would go
+   unnoticed (Fidonis/papaia#984). Collections that record the alias keep it.
 9. **Internal signing keys.** Both servers get the internal address of the identity
    provider's signing keys (`OIDC_JWKS_URL` of the root `.env`), cleared for an external
    provider. The issuer is still checked against the public URL.
@@ -118,6 +122,12 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
     `provider-link`, which is on that network alone (Fidonis/papaia-flow#69). The bridge
     stays the only core service there (`gen_override.PAIRED_SERVER_NETWORKS`); an add-on
     without such an entry keeps the bridge on its app network.
+    *Amended (Fidonis/papaia#868):* the ingester's tool server gets the same bridge,
+    `qdrant-ingest-tls` in front of `qdrant-ingest:8300`, with its own server certificate.
+    The catalog entry `qdrant.ingest` names `https://qdrant-ingest-tls:8443/mcp`; the chat
+    keeps the plain address. It joins Flow's `papaia-flow-p-link` while the pairing
+    `flow-engine -> mcp-qdrant-ingest` counts. Mein Bereich does not call the ingester, so no
+    module CA is written for it.
 15. **The ingester reaches Flow's event receiver.** While the core send of `rag` counts,
     the core override of the add-on that receives events at an own service puts
     `qdrant-ingest` on the internal networks with a name that this service joins, without
@@ -138,6 +148,13 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
     the audience, as the TLS bridge does for `mcp-qdrant`. No read-only mount of its own:
     the manager runs `papaia-ctl` itself and writes the configuration directory, so a
     read-only folder would stop its own realm sync, and it gains no right it does not have.
+    *Amended (Fidonis/papaia#952):* the catalog names the manager over TLS,
+    `https://manager-tls:8443`, a bridge like the one of decision 14 in front of
+    `papaia-manager:8000`. The bridge, not the manager, joins the network of a paired
+    add-on. Unlike the bridges of the RAG system it sits on the core network, where the
+    manager is: the manager is not part of that system (decision 19 does not cover it),
+    what reaches the manager there gains nothing by the bridge, and a network of its own
+    would take a block of the address pool from every installation with a manager.
 17. **The ingester's account at the connection registry authenticates with a client
     secret.** While `rag` and `connect` are on and the naming register lists
     `svc-rag-ingest` (owner `papaia-rag`), the realm sync keeps it as a core account
@@ -166,6 +183,14 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
     host: Keycloak, LiteLLM, LibreChat, papaia-manager, me-web, the edge proxy and the link
     gateway. `doctor rag` fails when one of the four services sits on a network with a
     route, apart from what the operator chose (decision 20, direct port access).
+    *Amended (Fidonis/papaia#868):* the workplace calls the catalog addresses of the
+    profile, which are the two TLS bridges of decision 14, and had no network with them
+    once the bridges left `papaia-net`. It does not become a peer on `papaia-rag-net`,
+    which would open Qdrant and the plain ingester to it as well. While `rag` and `work` run
+    on the host, the override puts `papaia-work-bff`, `qdrant-mcp-tls` and
+    `qdrant-ingest-tls` on an internal network of their own, `<project>-papaia-rag-work`.
+    Its members are exactly these three; both profiles are controller-only, so the network
+    never has to cross a node.
 20. **The ingester reaches its sources through papaia-egress, and only those.** It gets an
     internal network of its own with the proxy (alias `egress-papaia-rag`) and
     `HTTPS_PROXY`; its allow list is rendered from the hosts the job catalog names, plus
@@ -277,10 +302,10 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
   the manager refuses every token. Pairings with `papaia-manager-api` work once the core
   vendors the kit release that registers the audience (Fidonis/papaia-kit#120's release);
   until then the realm sync refuses a pairing with it as unregistered. The address is
-  `http`: a caller that sends tokens only over TLS (Flow's link bridge for run tokens) needs
-  a TLS address like decision 14's, which is not built yet.
+  `https` since Fidonis/papaia#952 (amendment to decision 16); Flow's link bridge must
+  trust the platform CA for the name `manager-tls` and reach it from its network.
 - Decision 16 lets the manager's whole port 8000 be reached from the network of a paired
-  add-on. The manager holds the Docker socket; its routes check a session or, for the service
+  add-on, through the bridge since its amendment. The manager holds the Docker socket; its routes check a session or, for the service
   routes, a token of the check chain, and the per-job approval in the manager stays the
   second lock.
 - Decision 17 waits for three releases: the kit release with the register entry (the core
@@ -292,3 +317,44 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
   trusts both the platform CA (registry) and the identity provider (token endpoint). Until
   then a job that names `${connect:...}` fails to load. Moving the account to
   `private_key_jwt` needs the ingester to sign a client assertion.
+
+## Amendment 1 (2026-12-23): the Tika server also reads files for the workplace
+
+The text above stands unchanged; this amendment changes who else reaches the text extractor.
+
+**Context.** The workplace needs text extraction without the profile `rag`
+([ADR 0050](0050-extract-document-text-for-the-workplace-with-tika-behind-a-gate.md)).
+
+**Decision.** `qdrant-ingest-tika` runs for the profiles `rag` and `work`, as the `-full` image
+with OCR off unless a request asks for it. It sits on `papaia-extract-net`, an internal network
+with `papaia-extract` and the workplace's backend; the generated override
+`docker-compose.rag-net.override.yml` joins it to `papaia-rag-extract-net` while `rag` runs on
+the host. Of decision 1, the network stays internal and keeps the ingester and the search
+server as callers; the extractor is no longer on that network alone.
+
+## Amendment 2 (2026-12-26): one account without a pairing reads the knowledge base
+
+The text above stands unchanged; this amendment adds a caller of the search server beside the
+pairings and the chat (decision 11).
+
+**Context.** A workflow that starts without a person, for example on a changed document, reads
+the knowledge base. The search server admits persons only, and no pairing can express a
+service account that acts for none (Fidonis/papaia#1000).
+
+**Decision.**
+
+1. The declared service account `svc-flow-knowledge` of the module `papaia-flow` may hold the
+   audience `mcp-qdrant` with `client_credentials`. No other account or client, and no other
+   audience of persons, gets such an exception.
+2. It applies only while the account declares `effects: [read]` and no role, and while the
+   search server of the core's profile `rag` serves the audience. The servers of the add-ons
+   `qdrant` and `qdrant-connect` have no client effects; their audience stays closed to it.
+3. The client effects of the search server list the account with the effect `read`, without a
+   pairing. The catalog's `azp` still names the clients of pairings only.
+4. A grant per collection is the administrator's decision and names the account by its user
+   id (`user:<sub>`).
+
+**Consequences.** The client policy that refuses `client_credentials` for `mcp-qdrant` leaves
+out the client with the attribute `papaia.read_only_account`, which the realm sync sets on
+this account. A realm administrator could set it on another client; the next sync turns off
+the service account of every client no module declares.

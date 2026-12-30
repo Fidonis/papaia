@@ -12,20 +12,34 @@ of an erasure and checks, audits and journals every answer.
   chat accounts are found by the OIDC id (`openidId` = `sub`); everything filed under
   them goes with them, the accounts last. The answer holds the account ids and the mail
   address of the accounts (for the gateway and the reconciliation) and, for an export,
-  the documents.
+  the documents. An erasure asks `lookup` first, which answers ids and addresses alone:
+  lib/person.py writes them down before anything is deleted (lib/person_chat_ids.py).
 * `model-gateway` (LiteLLM): the management API inside the gateway's container
   (lib/model_gateway.py, two more routes: `GET /customer/info`, `POST /customer/delete`).
   Usage is kept per end user; an end user is whatever id a caller sent, here the `sub`,
   the chat account id or the mail. The export keeps the usage sum (`spend`) and nothing
   else of the answer. The erase removes the end-user records only: the per-request usage
   rows and the daily sums under the chat account id stay (MN-17), and lib/person.py names
-  them as not included.
+  them as not included. While the profile `agentgateway` is on, the same path covers the
+  request log of that gateway (lib/model_usage.py): `psql` inside `agentgateway-db` reads,
+  deletes and counts the rows that carry a pseudonym of one of the ids, all of them
+  metadata of one request. Both stores have to answer.
 * `identity` (Keycloak): papaia-lifecycle's `person` command through `docker exec`, so
   the request runs as `svc-papaia-lifecycle`, the one account that holds the rights to
   end sessions and delete persons (no further account gets them). `revoke` disables the
   account, ends its sessions and removes its consents; `delete` removes it. The running
   papaia-lifecycle journals both from the admin events (`account_disable`,
   `account_delete`) and keeps the tombstone.
+
+* `knowledge-base` (the search server of the profile rag, Fidonis/papaia#866): the
+  person's own collection `personal-<SHA-256 of sub>` and the grants that name her as
+  `user:<sub>`, read and removed in Qdrant directly by a script run with the search
+  server's interpreter inside its container (`python -I`, standard library), as
+  lib/rag_models.py reads the meta collection: Qdrant's api-key stays in that container's
+  environment. The export holds the documents put back together from their pieces and the
+  grants; the erase drops the collection, its entry in the meta collection and those
+  grants, as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does. Documents of shared
+  collections are not touched: they belong to the source the ingester reads.
 
 Every operation also has `check`, the reconciliation after an erasure: the number of
 documents, end users and accounts that still name the person by `sub`, chat account or
@@ -41,19 +55,23 @@ import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
-from . import model_gateway, status
+from . import common, model_gateway, model_usage, status
 
 CHAT = "core-chat"
 GATEWAY = "model-gateway"
 IDENTITY = "identity"
-SERVICES = (IDENTITY, CHAT, GATEWAY)
+KNOWLEDGE = "knowledge-base"
+SERVICES = (IDENTITY, CHAT, GATEWAY, KNOWLEDGE)
 OPERATIONS = {
-    CHAT: ("export", "erase", "check"),
+    CHAT: ("lookup", "export", "erase", "check"),
     GATEWAY: ("export", "erase", "check"),
     IDENTITY: ("export", "revoke", "delete", "check"),
+    KNOWLEDGE: ("export", "erase", "check"),
 }
-TITLES = {CHAT: "Chat", GATEWAY: "Modellzugang (Nutzung)", IDENTITY: "Anmeldedienst"}
-CATALOG_IDS = {CHAT: "core.chat", GATEWAY: "core.model-gateway", IDENTITY: "core.identity"}
+TITLES = {CHAT: "Chat", GATEWAY: "Modellzugang (Nutzung)", IDENTITY: "Anmeldedienst",
+          KNOWLEDGE: "Wissensbasis (eigene Dokumente)"}
+CATALOG_IDS = {CHAT: "core.chat", GATEWAY: "core.model-gateway", IDENTITY: "core.identity",
+               KNOWLEDGE: "core.rag"}
 
 CHAT_SERVICE = "librechat-mongodb"
 CHAT_DATABASE = "LibreChat"
@@ -112,11 +130,13 @@ class CoreError(Exception):
 # ── answers ──────────────────────────────────────────────────────────────────
 
 _SHAPES = {
+    (CHAT, "lookup"): {"accounts", "mails"},
     (CHAT, "export"): {"accounts", "mails", "data"},
     (CHAT, "erase"): {"accounts", "mails", "counts"},
     (GATEWAY, "export"): {"data"},
     (IDENTITY, "export"): {"found", "mails", "data"},
     (IDENTITY, "revoke"): {"found", "mails", "counts"},
+    (KNOWLEDGE, "export"): {"data"},
 }
 
 
@@ -194,7 +214,9 @@ def chat_script(operation: str, request: dict, user: str, password: str) -> str:
         "  const mails = [...new Set(found.map(a => a.email)"
         ".filter(m => typeof m === 'string' && m.length > 0))];\n"
         "  const by = (f) => ({[f]: {$in: refs}});\n"
-        "  if (req.operation === 'export') {\n"
+        "  if (req.operation === 'lookup') {\n"
+        "    out = {accounts: hex, mails: mails};\n"
+        "  } else if (req.operation === 'export') {\n"
         "    const data = {accounts: ldb.getCollection('users').find({_id: {$in: ids}},"
         " req.account_fields).toArray()};\n"
         "    for (const [c, f] of req.export) data[c] = ldb.getCollection(c).find(by(f))"
@@ -250,6 +272,124 @@ def chat_answer(stdout: str) -> dict:
     return doc
 
 
+# ── knowledge base ───────────────────────────────────────────────────────────
+
+KNOWLEDGE_SERVICE = "qdrant-mcp"
+KNOWLEDGE_PAGE = 256
+KNOWLEDGE_MAX_PAGES = 400
+
+# Runs inside the search server's container (python -I, standard library only) with the
+# request on stdin: {"operation", "sub"}. QDRANT_URL and QDRANT_JWT_SECRET (Qdrant's
+# api-key) and the names of the meta and grant collections come from the container's
+# environment; no proxy is used. It prints one JSON line: the answer, or {"error": word}.
+# The collection name is the one qdrant-mcp-rbac 0.7.0 derives (src/auth/personal.py).
+KNOWLEDGE_SCRIPT = r"""
+import hashlib,json,os,sys,urllib.error,urllib.parse,urllib.request
+def out(**k):
+    print(json.dumps(k,ensure_ascii=False)); raise SystemExit(0)
+try: req=json.loads(sys.stdin.read(65536))
+except ValueError: out(error='request')
+op,sub=req.get('operation'),req.get('sub')
+if op not in ('export','erase','check') or not isinstance(sub,str) or not sub.strip():
+    out(error='request')
+o=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+u=os.environ.get('QDRANT_URL','').rstrip('/')
+if not u.startswith(('http://','https://')): out(error='config')
+meta=os.environ.get('EMBEDDING_META_COLLECTION') or '_collection_meta'
+acl=os.environ.get('RBAC_ACL_COLLECTION') or '_rbac_acl'
+h={'api-key':os.environ.get('QDRANT_JWT_SECRET',''),'Content-Type':'application/json'}
+name='personal-'+hashlib.sha256(sub.encode('utf-8')).hexdigest()
+holder='user:'+sub
+def call(method,path,body=None,missing=None):
+    q=urllib.request.Request(u+path,data=None if body is None else json.dumps(body).encode(),
+                             headers=h,method=method)
+    try:
+        with o.open(q,timeout=60) as r: d=json.loads(r.read(67108864))
+    except urllib.error.HTTPError as e:
+        if e.code==404 and missing is not None: return missing
+        out(error='http',code=e.code)
+    except (OSError,ValueError): out(error='unreachable')
+    r=d.get('result') if isinstance(d,dict) else None
+    if r is None: out(error='answer')
+    return r
+def c(n): return '/collections/'+urllib.parse.quote(n,safe='')
+def match(key,value): return {'key':key,'match':{'value':value}}
+def scroll(n,flt,fields):
+    found=[]; nxt=None
+    for i in range(PAGES):
+        b={'limit':PAGE,'with_payload':fields,'with_vector':False,'filter':flt}
+        if nxt is not None: b['offset']=nxt
+        r=call('POST',c(n)+'/points/scroll',b,missing={'points':[]})
+        if not isinstance(r,dict) or not isinstance(r.get('points'),list): out(error='answer')
+        found+=[x.get('payload') or {} for x in r['points'] if isinstance(x,dict)]
+        nxt=r.get('next_page_offset')
+        if nxt is None: return found
+    out(error='too_many')
+def count(n,flt):
+    r=call('POST',c(n)+'/points/count',{'exact':True,'filter':flt},missing={'count':0})
+    v=r.get('count') if isinstance(r,dict) else None
+    if not isinstance(v,int): out(error='answer')
+    return v
+mine={'must':[match('owner_sub',sub)]}
+grants={'must':[match('role',holder)]}
+# Everything the erasure removes, apart from the collection: its meta entry, the grants
+# that name the person and any grant on the collection (the server writes none).
+entry={'must':[match('collection',name)]}
+removed={'should':[match('role',holder),match('collection',name)]}
+exists=bool((call('GET',c(name)+'/exists') or {}).get('exists'))
+if op=='check':
+    out(counts={'personal_collection':int(exists),
+                'personal_points':count(name,mine) if exists else 0,
+                'personal_meta':count(meta,entry),'personal_grants':count(acl,removed)})
+if op=='export':
+    docs={}
+    if exists:
+        for p in scroll(name,mine,['document_id','chunk_index','char_start','text','title',
+                                   'metadata','added_at']):
+            d=docs.setdefault(str(p.get('document_id')),
+                              {'document_id':p.get('document_id'),'title':p.get('title'),
+                               'metadata':p.get('metadata'),'added_at':p.get('added_at'),
+                               'pieces':[]})
+            d['pieces'].append(p)
+    documents=[]
+    for key in sorted(docs):
+        d=docs[key]
+        pieces=sorted((p['char_start'] if isinstance(p.get('char_start'),int) else 0,
+                       p['text'] if isinstance(p.get('text'),str) else '') for p in d.pop('pieces'))
+        parts=[]; covered=0
+        for s,piece in pieces:
+            if s+len(piece)<=covered: continue
+            parts.append(piece[max(0,covered-s):]); covered=s+len(piece)
+        d['text']=''.join(parts); documents.append(d)
+    held=[{'collection':g.get('collection'),'access':g.get('access')}
+          for g in scroll(acl,grants,['collection','access'])]
+    out(data={'collection':name,'exists':exists,'documents':documents,'grants':held})
+points=count(name,mine) if exists else 0
+if exists: call('DELETE',c(name))
+call('POST',c(meta)+'/points/delete?wait=true',{'filter':entry},missing={})
+gone=count(acl,removed)
+call('POST',c(acl)+'/points/delete?wait=true',{'filter':removed},missing={})
+# Counts are reported as erased only once Qdrant holds none of it any more.
+if (call('GET',c(name)+'/exists') or {}).get('exists') is not False: out(error='left')
+if count(meta,entry) or count(acl,removed): out(error='left')
+out(counts={'personal_collection':int(exists),'personal_points':points,'personal_grants':gone})
+""".replace("PAGES", str(KNOWLEDGE_MAX_PAGES)).replace("PAGE", str(KNOWLEDGE_PAGE))
+
+
+def knowledge_answer(stdout: str) -> dict:
+    """The one JSON line of the knowledge-base script, or CoreError."""
+    lines = (stdout or "").strip().splitlines()
+    try:
+        doc = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        raise CoreError("invalid_answer")
+    if "error" in doc:
+        raise CoreError("backend_failed")
+    return doc
+
+
 def _run(argv: list[str], stdin: str | None, timeout: int):
     """`docker` with literal programs and the containers of this installation, the data
     on stdin, no shell (librechat_history.run_with_input)."""
@@ -259,7 +399,7 @@ def _run(argv: list[str], stdin: str | None, timeout: int):
 
 
 class DockerCore:
-    """The three paths on this host, each through `docker exec` of its own container."""
+    """The four paths on this host, each through `docker exec` of its own container."""
 
     def __init__(self, config_dir: Path, repo_root: Path, *, runner: Runner | None = None):
         self.config_dir, self.repo_root = Path(config_dir), Path(repo_root)
@@ -272,6 +412,8 @@ class DockerCore:
             doc = self._chat(operation, request)
         elif service == GATEWAY:
             doc = self._gateway(operation, request)
+        elif service == KNOWLEDGE:
+            doc = self._knowledge(operation, request)
         else:
             doc = self._identity(operation, request)
         return check_answer(service, operation, doc)
@@ -304,6 +446,81 @@ class DockerCore:
         return chat_answer(done.stdout or "")
 
     def _gateway(self, operation: str, request: dict) -> dict:
+        """Both gateways keep usage: LiteLLM (also when the installation names no profile,
+        as before there was a second one) and agentgateway."""
+        profiles = common.cluster_profiles(common.parse_env_file(self.config_dir / ".env"))
+        second = model_usage.PROFILE in profiles
+        doc: dict = {"data": {}} if operation == "export" else {"counts": {}}
+        key = "data" if operation == "export" else "counts"
+        # Both are asked even when one fails: what can be erased now is erased now.
+        failed: list[CoreError] = []
+        paths = []
+        if second:
+            paths.append(self._usage)
+        elif operation == "erase" and (
+            self.config_dir / model_usage.PSEUDONYM_KEY_FILE
+        ).is_file():
+            try:
+                self._usage_note(request)
+            except CoreError as exc:
+                failed.append(exc)
+        if "litellm" in profiles or not second:
+            paths.append(self._litellm)
+        for path in paths:
+            try:
+                doc[key] |= path(operation, request)[key]
+            except CoreError as exc:
+                failed.append(exc)
+        if failed:
+            raise failed[0]
+        return doc
+
+    def _usage_ids(self, request: dict) -> tuple[str, list[str]]:
+        """(the pseudonym of the person's `sub`, the pseudonyms of the request's ids)."""
+        usage_key = model_usage.read_key(self.config_dir)
+        return (model_usage.pseudonym(usage_key, request["ids"][0]),
+                model_usage.pseudonyms(usage_key, request["ids"]))
+
+    def _usage_names(self, request: dict) -> tuple[str, list[str]]:
+        """The same, with every pseudonym an earlier erasure of the person noted."""
+        subject, names = self._usage_ids(request)
+        return subject, sorted({*names, *model_usage.noted(self.config_dir, subject)})
+
+    def _usage_note(self, request: dict) -> None:
+        try:
+            model_usage.note(self.config_dir, *self._usage_names(request))
+        except (model_usage.ModelUsageError, OSError):
+            raise CoreError("backend_failed") from None
+
+    def _usage(self, operation: str, request: dict) -> dict:
+        unnoted = None
+        if operation == "erase":
+            # Noted before the deletion, so that one that fails or is interrupted is done
+            # by agentgateway-db-maintenance; the note stays for rows a restore brings back.
+            try:
+                self._usage_note(request)
+            except CoreError as exc:
+                unnoted = exc
+        try:
+            # An erasure that cannot be noted still deletes under the ids it was given.
+            names = (self._usage_ids if unnoted else self._usage_names)(request)[1]
+            sql = model_usage.person_sql(operation, names)
+            done = self.runner(
+                model_usage.psql_command(self._container(model_usage.DB_SERVICE)),
+                sql, EXEC_TIMEOUT_SECONDS,
+            )
+            if done.returncode != 0:
+                raise CoreError("backend_failed")
+            count, rows = model_usage.person_answer(operation, done.stdout or "")
+        except (model_usage.ModelUsageError, OSError):
+            raise CoreError("backend_failed") from None
+        if unnoted:
+            raise unnoted
+        if operation == "export":
+            return {"data": {"requests": rows}}
+        return {"counts": {"gateway_usage_rows": count}}
+
+    def _litellm(self, operation: str, request: dict) -> dict:
         try:
             admin = model_gateway.connect(self.config_dir, runner=self.runner)
             found: list[tuple[str, dict]] = []
@@ -332,6 +549,17 @@ class DockerCore:
                 raise CoreError("invalid_answer")
             rows.append({"end_user_id": end_user, "spend": spend})
         return {"data": {"end_users": rows}}
+
+    def _knowledge(self, operation: str, request: dict) -> dict:
+        container = self._container(KNOWLEDGE_SERVICE)
+        done = self.runner(
+            ["docker", "exec", "-i", container, "python", "-I", "-c", KNOWLEDGE_SCRIPT],
+            json.dumps({"operation": operation, "sub": request["sub"]}),
+            EXEC_TIMEOUT_SECONDS,
+        )
+        if done.returncode != 0:
+            raise CoreError("backend_failed")
+        return knowledge_answer(done.stdout or "")
 
     def _identity(self, operation: str, request: dict) -> dict:
         if not _KEYCLOAK_ID_RE.fullmatch(request["sub"]):

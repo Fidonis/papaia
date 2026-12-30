@@ -139,14 +139,15 @@ def _up(calls: list[str]) -> int:
 def test_start_installs_before_up_and_starts_the_job_after_it(bash, tmp_path):
     done, calls = _run(bash, tmp_path, "cmd_start", install=installed())
     assert done.returncode == 0, done.stdout + done.stderr
-    assert calls.index("py_cli render") < calls.index("py_cli localai-native-install")
+    assert _index(calls, "py_cli render") < calls.index("py_cli localai-native-install")
     assert calls.index("py_cli localai-native-install") < _up(calls)
     assert _up(calls) < _index(calls, "py_cli localai-native-start")
     # The provisioning steps follow; the module keys of the model gateway come last.
     assert _index(calls, "py_cli localai-native-start") < calls.index("py_cli npm-provision")
     # Then papaia-ctl's own audit rows go to papaia-audit (lib/audit_delivery.py).
-    assert calls[-5:] == [
+    assert calls[-6:] == [
         "py_cli keycloak-role-sync", "py_cli audit-token-keys --when-audit",
+        "py_cli agentgateway-ui-keys",
         "py_cli replay-chat-sync", "py_cli model-keys-sync",
         "py_cli audit-deliver --wait=60 --quiet",
     ]
@@ -182,8 +183,9 @@ def test_a_job_that_does_not_start_warns_and_start_goes_on(bash, tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
     assert "WARN: The native LocalAI did not start" in done.stdout
     # Then papaia-ctl's own audit rows go to papaia-audit (lib/audit_delivery.py).
-    assert calls[-5:] == [
+    assert calls[-6:] == [
         "py_cli keycloak-role-sync", "py_cli audit-token-keys --when-audit",
+        "py_cli agentgateway-ui-keys",
         "py_cli replay-chat-sync", "py_cli model-keys-sync",
         "py_cli audit-deliver --wait=60 --quiet",
     ]
@@ -234,13 +236,18 @@ def test_stop_with_addons_unloads_the_job_first(bash, tmp_path):
         # The catalog keeps the add-ons, marked stopped.
         "py_cli addon-state --all --state=stopped",
     ]
-    assert calls[3].endswith(" down")
+    assert calls[3].endswith(" config --profiles")
+    # Every declared profile, so one that was switched off goes too.
+    assert calls[4].startswith("docker COMPOSE_PROFILES=service ")
+    assert calls[4].endswith(" down")
 
 
 def test_deleting_the_localai_volumes_deletes_the_native_models_too(bash, tmp_path):
     done, calls = _run(bash, tmp_path, "cmd_stop --clean-up --volumes --profiles=localai")
     assert done.returncode == 0, done.stdout + done.stderr
     assert calls[0] == "py_cli localai-native-stop --purge-models"
+    # What there is to delete is looked up before and after (test_purge_volumes.py).
+    calls = [c for c in calls if " volume ls " not in c and " purge-volumes " not in c]
     assert calls[1].startswith("docker COMPOSE_PROFILES=localai compose")
     assert calls[1].endswith(" down --volumes")
 

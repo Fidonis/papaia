@@ -20,9 +20,11 @@ include:
   - path: ./infra/people/docker-compose.yml
   - path: ./infra/chat-relay/docker-compose.yml
   - path: ./infra/docker-gate/docker-compose.yml
+  - path: ./infra/extract/docker-compose.yml
   - path: ./infra/me/docker-compose.yml
   - path: ./infra/work/docker-compose.yml
   - path: ./infra/connect/docker-compose.yml
+  - path: ./infra/memory/docker-compose.yml
 
   # Application Services
   - path: ./manager/docker-compose.yml
@@ -30,10 +32,12 @@ include:
   - path: ./services/searxng/docker-compose.yml
 
   # AI Services
+  - path: ./ai/agentgateway/docker-compose.yml
   - path: ./ai/librechat/docker-compose.yml
   - path: ./ai/litellm/docker-compose.yml
   - path: ./ai/localai/docker-compose.yml
   - path: ./ai/mcp-firecrawl/docker-compose.yml
+  - path: ./ai/websearch/docker-compose.yml
   - path: ./ai/jinaai/docker-compose.yml
   - path: ./ai/rag/docker-compose.yml
   - path: ./ai/knowledge-map/docker-compose.yml

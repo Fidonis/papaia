@@ -272,8 +272,23 @@ def test_doctor_startgate_maps_the_gate_to_pattern_8_messages(gate, status, code
 
 def test_doctor_startgate_is_registered_and_skips_without_the_profile(tmp_path):
     assert "startgate" in doctor.CHECK_NAMES
-    ctx = types.SimpleNamespace(configured=True, active_profiles=set())
+    ctx = types.SimpleNamespace(
+        configured=True, active_profiles=set(), installation_profiles=set())
     assert doctor.check_startgate(ctx).status == doctor.SKIP
+
+
+def test_doctor_startgate_on_the_controller_names_a_rewind_left_for_another_node(tmp_path):
+    ctx = types.SimpleNamespace(
+        configured=True, config_dir=tmp_path, active_profiles=set(),
+        installation_profiles={"lifecycle"})
+    assert doctor.check_startgate(ctx).status == doctor.SKIP
+
+    marker = tmp_path / startgate.REWIND_PLAN_FILE
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}", encoding="utf-8")
+
+    result = doctor.check_startgate(ctx)
+    assert (result.status, result.details) == (doctor.FAIL, {"status": "rewind_pending"})
 
 
 def test_doctor_startgate_fails_on_an_unreadable_report():

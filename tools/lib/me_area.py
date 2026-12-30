@@ -78,7 +78,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common, deployment
+from . import common, deployment, memory_profile
 from . import realm_sync as rs
 
 logger = logging.getLogger(__name__)
@@ -86,6 +86,7 @@ logger = logging.getLogger(__name__)
 PROFILE = "me"
 CLIENT = "papaia-me"
 PREFS_AUDIENCE = "papaia-prefs"
+WORK_CLIENT = "papaia-work"
 AUDIT_AUDIENCE = "papaia-audit"
 AUDIT_EFFECTS = ("x",)
 # The manager reads the preferences of the signed-in account at `prefs` (platform pairing).
@@ -141,8 +142,9 @@ def enabled(root_env: dict[str, str]) -> bool:
 
 
 def platform_pairings(tree: dict) -> list[rs.Pairing]:
-    """`papaia-manager` -> `papaia-prefs` (effect r) while `me` is on and `papaia-me` ->
-    `papaia-audit` (effect x) while `me` and `audit` are both on."""
+    """`papaia-manager` -> `papaia-prefs` (effect r) while `me` is on, `papaia-me` ->
+    `papaia-audit` (effect x) while `me` and `audit` are both on, and `papaia-me`, the manager
+    and the workplace (while `work` is on) -> `papaia-memory` with the profile `memory`."""
     profiles = common.cluster_profiles(tree.get("", {}))
     if PROFILE not in profiles:
         return []
@@ -167,6 +169,14 @@ def platform_pairings(tree: dict) -> list[rs.Pairing]:
                 rs.PLATFORM_PERSON,
             )
         )
+    if memory_profile.PROFILE in profiles:
+        # Effect x: papaia-memory judges every operation itself.
+        clients = [CLIENT, MANAGER_CLIENT] + ([WORK_CLIENT] if "work" in profiles else [])
+        pairings += [
+            rs.Pairing(client, memory_profile.AUDIENCE, ("x",), True, rs.PLATFORM_PERSON,
+                       rs.PLATFORM_PERSON)
+            for client in clients
+        ]
     return pairings
 
 
@@ -517,13 +527,22 @@ def registry(config_dir: Path, repo_root: Path) -> tuple[dict, dict[str, bytes]]
     # First: `me-web` takes the first of two entries of one module name.
     modules = _core_declarations(config_dir, repo_root)
     cas: dict[str, bytes] = {}
+    from . import provenance  # it imports the realm sync
+
+    env = provenance.root_env(config_dir)
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         name = addon.get("name")
         if not isinstance(name, str) or not _MODULE_RE.match(name):
             continue
-        manifest, reason = deployment.load_addon_manifest(
-            deployment.resolve_addon_path(addon, repo_root)
-        )
+        addon_path = deployment.resolve_addon_path(addon, repo_root)
+        found = provenance.verdict(name, addon_path, repo_root, config_dir, env)
+        if found.refused:
+            logger.warning(
+                "personal settings of %s left out: %s; see 'papaia-ctl doctor addon_files'",
+                name, found.reason,
+            )
+            continue
+        manifest, reason = deployment.load_addon_manifest(addon_path)
         if manifest is None:
             logger.warning("personal settings of %s left out: %s", name, reason)
             continue

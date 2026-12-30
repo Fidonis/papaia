@@ -10,6 +10,11 @@ pki:
     - name: qdrant-mcp-tls
       server:
         dns: [qdrant-mcp-tls]
+    # The same for the TLS bridge of the ingester's tool server, the address of the
+    # catalog entry qdrant.ingest (https://qdrant-ingest-tls:8443, Fidonis/papaia#868).
+    - name: qdrant-ingest-tls
+      server:
+        dns: [qdrant-ingest-tls]
     # The ingester's client certificate for the connection registry, which asks every
     # caller for one of the platform CA (mutual TLS). Issued only while the profile
     # `connect` is on as well; lib/rag_network.py mounts the folder read-only into

@@ -939,7 +939,7 @@ def test_resolve_web_search_adds_unified_profile_when_enabled(repo_root):
     args = resolve.SetupArgs(config_dir=repo_root, enable_web_search=True)
     tree = resolve.resolve_web_search(tree, args)
     profiles = tree[""]["COMPOSE_PROFILES"].split(",")
-    assert "librechat-websearch" in profiles
+    assert "web-search" in profiles
     assert "searxng" not in profiles
     assert "firecrawl" not in profiles
     assert "jinaai" not in profiles
@@ -970,7 +970,7 @@ def test_migrate_web_search_profiles_replaces_legacy_names(repo_root):
     tree[""]["COMPOSE_PROFILES"] = "keycloak,nginx,searxng,firecrawl,jinaai,librechat"
     tree = resolve.migrate_web_search_profiles(tree)
     profiles = tree[""]["COMPOSE_PROFILES"].split(",")
-    assert "librechat-websearch" in profiles
+    assert "web-search" in profiles
     assert "searxng" not in profiles
     assert "firecrawl" not in profiles
     assert "jinaai" not in profiles
@@ -978,7 +978,7 @@ def test_migrate_web_search_profiles_replaces_legacy_names(repo_root):
 
 def test_migrate_web_search_profiles_noop_when_already_migrated(repo_root):
     tree = envtree.load_seed_tree(repo_root)
-    original = "keycloak,nginx,librechat-websearch,librechat"
+    original = "keycloak,web-search,nginx,librechat-websearch,librechat"
     tree[""]["COMPOSE_PROFILES"] = original
     tree = resolve.migrate_web_search_profiles(tree)
     assert tree[""]["COMPOSE_PROFILES"] == original

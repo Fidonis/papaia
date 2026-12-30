@@ -8,6 +8,8 @@ Welcome to the papAIa documentation.
 - [Configuration](./configuration.md) — environment variables and configuration files
 - [Deployment](./deployment.md) — local and remote deployment paths
 - [Troubleshooting](./troubleshooting.md) — common issues and fixes
+- [Web search](./web-search.md) — web search for the chat and for persons of the workplace:
+  profiles, pairing, tools, audit and limits
 - [Running on several machines](./distributed.md) — the operator guide of a distributed
   installation
 - [Validating a two-node installation](./distributed-validation.md) — the hand-run check of
@@ -76,7 +78,7 @@ Welcome to the papAIa documentation.
 
 - [Betriebshandbuch](./de/betrieb/handbuch.md) — the operator handbook: installation, size
   profiles and the share of each module, communication matrix and egress list, module
-  dependencies, restart and long-run behaviour, the troubleshooting guide S-1 to S-10,
+  dependencies, restart and long-run behaviour, the troubleshooting guide S-1 to S-11,
   hypervisor snapshots and copies outside the house
 - [Datenschutzunterlagen](./de/datenschutz/index.md) — records of processing, logging, why no
   performance or behaviour control is offered, input for a data protection impact assessment,

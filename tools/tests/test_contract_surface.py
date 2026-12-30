@@ -177,7 +177,14 @@ _SURFACE_CHANGED = (
 # (GENERATION_FEATURES).
 # Gen 30 names no manifest key: an add-on with names of its own declares it, and the core
 # refuses one that does not (lib/addon_names.py).
-ADDON_API_WINDOW = (1, 30)
+# Gen 31 (additive): `work.presets` -- presets for the workplace in `platform/presets.json`
+# (lib/work_presets.py). Unlike the keys of generation 7 on it is not in GENERATION_FEATURES,
+# like `knowledge` (6): an add-on runs the same without presets, so a core below 31 ignores
+# the block and the add-on stays installable there.
+# Gen 32 (additive): `model-gateway`, the neutral name of the model gateway, in
+# `networks.attach` and `networks.isolated`, and PAPAIA_MODEL_GATEWAY_URL among the keys
+# the core owns (ADR 0026 addendum).
+ADDON_API_WINDOW = (1, 32)
 
 # The binding meaning of every generation the core serves. Changing a line here is a
 # contract change, not a wording fix.
@@ -301,6 +308,19 @@ ADDON_API_GENERATIONS = {
         " source and names and register them only once the operator confirmed them"
         " (`--accept-names`), and it starts only unchanged (docs/addon-names.md)"
     ),
+    31: (
+        "`work.presets`: presets for the workplace, one file each, which the core checks at"
+        " `addon install` and `addon upgrade` and renders into `platform/presets.json`; a"
+        " core below 31 ignores the block, so an add-on does not require 31 for it"
+        " (docs/architecture.md)"
+    ),
+    32: (
+        "`model-gateway`, the neutral name of the model gateway: `networks.attach` and"
+        " `networks.isolated` may name it, `http://model-gateway:4000` answers on every"
+        " add-on network the core attaches the gateway to, and `PAPAIA_MODEL_GATEWAY_URL`"
+        " carries its address"
+        " (ADR 0026 addendum, docs/model-gateway.md)"
+    ),
 }
 
 # Manifest keys whose use requires a core of at least this generation.
@@ -328,14 +348,24 @@ GENERATION_FEATURES = {
     "exposes.service_accounts.audiences.papaia-people": 28,
     "module_members": 28,
     "networks.audit": 29,
+    "networks.model-gateway": 32,
 }
 
 # The core services an add-on may put on one of its isolated networks (addon_api 16).
 # Closed: widening it is a new generation and a new ADR (ADR 0026).
-ISOLATED_ATTACHABLE = frozenset({"litellm"})
+ISOLATED_ATTACHABLE = frozenset({"litellm", "model-gateway"})
 
 # Seam 1: core services an addon may attach to (and their profiles).
 ATTACHABLE_SERVICES = {
+    # agentgateway and what serves it (docs/model-gateway.md): no add-on attaches them
+    # (compat.NEVER_ATTACHABLE).
+    "agentgateway": ["agentgateway"],
+    "agentgateway-db": ["agentgateway"],
+    "agentgateway-db-maintenance": ["agentgateway"],
+    "model-gateway-prometheus": ["agentgateway"],
+    "model-guard": ["agentgateway"],
+    # Switched on by the generated override of agentgateway while the memory is on.
+    "papaia-memory-gateway": ["papaia-memory-gateway"],
     "chatterbox": ["voice"],
     # The connection registry (addon_api 9, ADR 0021). Add-ons attach `connect`; the
     # database and the one-shot migration are on papaia-connect-db-net with the
@@ -343,11 +373,11 @@ ATTACHABLE_SERVICES = {
     "connect": ["connect"],
     "connect-db": ["connect"],
     "connect-migrate": ["connect"],
-    "firecrawl": ["librechat-websearch"],
-    "firecrawl-nuq-postgres": ["librechat-websearch"],
-    "firecrawl-playwright-service": ["librechat-websearch"],
-    "firecrawl-rabbitmq": ["librechat-websearch"],
-    "firecrawl-redis": ["librechat-websearch"],
+    "firecrawl": ["web-search"],
+    "firecrawl-nuq-postgres": ["web-search"],
+    "firecrawl-playwright-service": ["web-search"],
+    "firecrawl-rabbitmq": ["web-search"],
+    "firecrawl-redis": ["web-search"],
     "jina-reranker-api": ["librechat-websearch"],
     "keycloak": ["keycloak"],
     "knowledge-map-mcp": ["knowledge-map"],
@@ -363,6 +393,10 @@ ATTACHABLE_SERVICES = {
     "localai": ["localai"],
     "localai-model-init": ["localai"],
     "mcp-firecrawl": ["librechat-websearch"],
+    # The web search server of the workplace; no add-on may attach it
+    # (compat.NEVER_ATTACHABLE). SearXNG and Firecrawl moved to the profile `web-search`,
+    # which is on wherever `librechat-websearch` is. Additive: no ADDON_API bump.
+    "mcp-websearch": ["web-search-mcp"],
     # Mein Bereich and the preference store (addon_api 8, ADR 0020). Add-ons attach
     # `prefs` or `me-web`; the database is on papaia-prefs-db-net with prefs alone
     # (compat.NEVER_ATTACHABLE).
@@ -380,6 +414,9 @@ ATTACHABLE_SERVICES = {
     # (compat.NEVER_ATTACHABLE): its network holds the manager and the gate only.
     "papaia-docker-gate": ["manager"],
     "papaia-manager": ["manager"],
+    # The TLS bridge in front of the manager's API (Fidonis/papaia#952); the core joins it
+    # to the network of an add-on whose client is paired with papaia-manager-api. Additive.
+    "manager-tls": ["manager"],
     # The single exit (always on). An add-on reaches it through `networks.egress`,
     # which joins it to the add-on's egress network; see lib/egress.py.
     "papaia-egress": ["egress"],
@@ -406,7 +443,12 @@ ATTACHABLE_SERVICES = {
     "qdrant": ["rag"],
     "qdrant-ingest": ["rag"],
     "qdrant-ingest-init": ["rag"],
-    "qdrant-ingest-tika": ["rag"],
+    # Also the extraction service of the workplace from 1.16.0 on (ADR 0050). Additive: the
+    # service keeps its name and its profile `rag`.
+    "qdrant-ingest-tika": ["rag", "work"],
+    # The text extraction of the workplace: its backend alone calls it; no add-on may
+    # attach it (compat.NEVER_ATTACHABLE). Additive.
+    "papaia-extract": ["work"],
     # The optional layout extractor (profile rag-docling); no add-on may attach it
     # (compat.NEVER_ATTACHABLE). Additive.
     "qdrant-ingest-docling": ["rag-docling"],
@@ -414,7 +456,10 @@ ATTACHABLE_SERVICES = {
     # The TLS bridge in front of the search server (ADR 0048 decision 14); the core joins
     # it to the network of an add-on whose client is paired with mcp-qdrant. Additive.
     "qdrant-mcp-tls": ["rag"],
-    "searxng": ["librechat-websearch"],
+    # The same bridge in front of the ingester's tool server (Fidonis/papaia#868); joined
+    # to the network of an add-on whose client is paired with mcp-qdrant-ingest. Additive.
+    "qdrant-ingest-tls": ["rag"],
+    "searxng": ["web-search"],
     "smtp-relay": ["smtp"],
     "speaches": ["voice"],
     "speaches-model-init": ["voice"],
@@ -423,6 +468,11 @@ ATTACHABLE_SERVICES = {
     # Additive.
     "papaia-work-bff": ["work"],
     "work-db": ["work"],
+    # The memory of persons, teams and the company (ADR 0052). The gateway asks it on
+    # papaia-net; its database and the one-shot schema step stay on their own network.
+    "papaia-memory": ["memory"],
+    "papaia-memory-db": ["memory"],
+    "papaia-memory-schema": ["memory"],
     "work-web": ["work"],
 }
 
@@ -499,6 +549,9 @@ MANIFEST_KEYS = [
     "networks.join_addons[].optional",
     # Since addon_api 23: event deliveries between add-ons (lib/events.py).
     "events",
+    # Additive: the clients that may ask for the scope of the add-on's approvals
+    # (lib/decision_clients.py). An older core ignores the key, so no ADDON_API bump.
+    "decision_clients",
     # Since addon_api 27: the services that read the signed revocation list (ADR 0043).
     "revocations",
     # Since addon_api 28: the fields of the persons of the module it lists (docs/people.md).
@@ -578,7 +631,8 @@ def test_generation_features_match_snapshot():
 def test_isolated_attachable_services_match_snapshot():
     assert compat.ISOLATED_ATTACHABLE == ISOLATED_ATTACHABLE, _SURFACE_CHANGED
     assert not ISOLATED_ATTACHABLE & compat.NEVER_ATTACHABLE, _SURFACE_CHANGED
-    assert ISOLATED_ATTACHABLE <= set(ATTACHABLE_SERVICES), _SURFACE_CHANGED
+    # `model-gateway` is the neutral name of `litellm`, no service of its own.
+    assert ISOLATED_ATTACHABLE - {"model-gateway"} <= set(ATTACHABLE_SERVICES), _SURFACE_CHANGED
 
 
 def test_attachable_services_match_snapshot():
@@ -613,4 +667,9 @@ def test_manifest_keys_are_declared():
     # No mechanical source for "keys the code reads" exists; this list is
     # the reviewed declaration. Touching manifest handling means touching
     # this file -- which is exactly the reminder it is here to produce.
-    assert len(MANIFEST_KEYS) == 34, _SURFACE_CHANGED
+    assert len(MANIFEST_KEYS) == 35, _SURFACE_CHANGED
+
+
+def test_every_manifest_key_of_the_contract_is_known_to_the_gate():
+    # A key missing there is reported to the operator as one without effect.
+    assert {key.split(".")[0] for key in MANIFEST_KEYS} <= compat.MANIFEST_KEYS, _SURFACE_CHANGED

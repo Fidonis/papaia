@@ -7,7 +7,8 @@
 # the profile is active. The realm sync pairs callers with the audience once the naming
 # register lists it, and writes the manager's azp allow list
 # (`security/manager-api/azp-allowlist.json`, lib/addon_azp.py). `address.service` names
-# the service of this profile's docker-compose.yml.
+# a service of this profile's docker-compose.yml: the TLS bridge in front of the manager,
+# so that a caller can send a person's token (Fidonis/papaia#952).
 exposes:
   - id: rag.uploads
     kind: rest
@@ -15,7 +16,7 @@ exposes:
     description:
       de: "Legt ein Dokument in den Ordner eines freigegebenen Einlesejobs und stößt dessen nächsten Lauf an."
       en: "Puts a document into the folder of an approved ingest job and starts its next run."
-    address: {service: papaia-manager, port: 8000, scheme: http}
+    address: {service: manager-tls, port: 8443, scheme: https}
     audience: papaia-manager-api
     identity: [person, service]
     operations:

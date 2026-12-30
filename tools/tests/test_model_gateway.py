@@ -95,9 +95,20 @@ def test_the_shipped_gateway_configuration_stores_no_contents():
     assert config["general_settings"]["store_prompts_in_spend_logs"] is False
     assert config["litellm_settings"]["turn_off_message_logging"] is True
     assert config["litellm_settings"]["redact_user_api_key_info"] is True
+    # Personal keys are made by administrators alone.
+    assert config["litellm_settings"]["key_generation_settings"] == {
+        "personal_key_generation": {"allowed_user_roles": ["proxy_admin"]}}
     assert set(config["litellm_settings"]["callbacks"]) <= model_gateway.ALLOWED_CALLBACKS
     for key in ("success_callback", "failure_callback", "service_callback"):
         assert key not in config["litellm_settings"]
+
+
+def test_the_shipped_gateway_configuration_keeps_the_new_chat_and_artifacts_off():
+    """Both would keep contents in the gateway's database. LiteLLM takes the value of the
+    file before the one saved in the Admin UI only while the file holds the key."""
+    config = yaml.safe_load((REAL_REPO / "src/ai/litellm/config.yaml").read_text("utf-8"))
+    assert config["general_settings"]["enable_new_chat_ui"] is False
+    assert config["general_settings"]["artifacts_enabled"] is False
 
 
 def test_the_gateway_logs_without_payload():
@@ -193,6 +204,57 @@ def test_a_layer_that_keeps_nothing_beyond_the_process_is_accepted(repo_root, co
     _setup(repo_root, config_dir)
     _overlay(config_dir, overlay)
     render_core.render(config_dir, repo_root)
+
+
+# What every render registers, whatever the layers name under `callbacks`.
+REGISTERED = [
+    "prometheus",
+    "papaia_hooks.papaia_listing_filter",
+    "papaia_hooks.papaia_person_memory",
+    "papaia_hooks.papaia_platform_halt",
+    "papaia_hooks.papaia_class_guard",
+]
+
+
+@pytest.mark.parametrize("overlay", [
+    {"litellm_settings": {"callbacks": "prometheus"}},
+    {"litellm_settings": {"callbacks": ["papaia_hooks.papaia_person_memory", "prometheus"]}},
+    {"litellm_settings": None},
+])
+def test_the_render_registers_the_gateway_callbacks_in_their_order(
+    repo_root, config_dir, overlay
+):
+    _setup(repo_root, config_dir)
+    _overlay(config_dir, overlay)
+
+    render_core.render(config_dir, repo_root)
+
+    assert _rendered(config_dir)["litellm_settings"]["callbacks"] == REGISTERED
+
+
+def test_an_addon_fragment_does_not_change_the_registered_callbacks(
+    tmp_path, repo_root, config_dir
+):
+    _setup(repo_root, config_dir)
+    addon = tmp_path / "addons" / "modelserver"
+    fragment = addon / "integration" / "ai" / "litellm" / "config.yaml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text(
+        yaml.safe_dump({"litellm_settings": {"callbacks": "prometheus"}}), encoding="utf-8"
+    )
+    (addon / "papaia-app.yaml").write_text(
+        yaml.safe_dump({"name": "modelserver", "version": "1.0.0"}), encoding="utf-8"
+    )
+    (addon / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {"modelserver": {"image": "stub"}}}), encoding="utf-8"
+    )
+    deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text(encoding="utf-8"))
+    deployed["addons"] = [{"name": "modelserver", "path": str(addon), "active": True}]
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed), encoding="utf-8")
+
+    render_core.render(config_dir, repo_root)
+
+    assert _rendered(config_dir)["litellm_settings"]["callbacks"] == REGISTERED
 
 
 def test_the_halt_hook_is_an_allowed_callback():
@@ -609,6 +671,62 @@ def test_a_module_key_for_a_name_that_is_no_model_name_is_refused(config_dir, tm
     _key_config(config_dir, tmp_path)
     with pytest.raises(model_gateway.ModelGatewayError, match="model name"):
         model_gateway.ensure_module_key(config_dir, REAL_REPO, "flow", [name], FakeLiteLLM())
+
+
+# The names LiteLLM reserves (its SpecialModelNames).
+RESERVED_NAMES = ["all-proxy-models", "all-team-models", "no-default-models"]
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_a_need_of_a_reserved_name_is_refused(name):
+    manifest = _manifest(_need("papaia-chat"), _need(name))
+    for read in (model_gateway.module_aliases, model_gateway.module_need_classes):
+        with pytest.raises(model_gateway.ModelGatewayError, match="model name"):
+            read(manifest)
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_no_module_key_is_made_with_a_reserved_name(config_dir, tmp_path, name):
+    _key_config(config_dir, tmp_path)
+    gateway = FakeLiteLLM()
+    with pytest.raises(model_gateway.ModelGatewayError, match="model name"):
+        model_gateway.ensure_module_key(
+            config_dir, REAL_REPO, "flow", ["papaia-chat", name], gateway
+        )
+    assert gateway.calls == []
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_sync_leaves_a_module_with_a_reserved_name_without_a_key(
+    repo_root, config_dir, tmp_path, monkeypatch, name
+):
+    _setup(repo_root, config_dir)
+    _set_root(config_dir, COMPOSE_PROFILES="litellm")
+    module = _write_module(tmp_path, [_need("papaia-chat")])
+    deployed = deployment.load(config_dir)
+    deployed["addons"] = [{"name": "flow", "path": str(module), "active": True}]
+    deployment.save(config_dir, deployed)
+    env = config_dir / "addons" / "flow" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("X=1\n", encoding="utf-8")
+    gateway = FakeLiteLLM()
+    model_gateway.sync(config_dir, repo_root, gateway)
+    assert model_gateway.KEY_VAR in common.parse_env_file(env)
+    manifest = yaml.safe_load((module / "papaia-app.yaml").read_text(encoding="utf-8"))
+    manifest["exposes"][0]["models"]["needs"].append(_need(name))
+    (module / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    monkeypatch.setattr(model_gateway, "connect", lambda *a, **k: gateway)
+    monkeypatch.setattr(model_gateway, "wait_ready", lambda *a, **k: None)
+    args = argparse.Namespace(config_dir=str(config_dir), repo_root=str(repo_root), timeout=1)
+    from lib import cli
+
+    # Exit 0 and no restart line: `start` has nothing left to check for this add-on.
+    assert model_gateway.sync(config_dir, repo_root, gateway) == ([], [])
+    assert cli.cmd_model_keys_sync(args) == 0
+    assert gateway.keys == {}
+    assert model_gateway.KEY_VAR not in common.parse_env_file(env)
+    (revoked,) = [r for r in _audit(config_dir) if r["event"] == "model_key_revoked"]
+    assert revoked["detail"]["reason"] == "model_need_refused"
 
 
 def test_a_valid_key_is_kept(config_dir, tmp_path):

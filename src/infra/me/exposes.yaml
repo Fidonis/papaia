@@ -33,8 +33,9 @@ exposes:
     identity: [person, service]
     requires:
       addon_api: [8]
-    # Only reads are offered to modules: a person changes her preferences in Mein Bereich
-    # alone (PUT /api/v1/preferences/me through papaia-me); prefs refuses every other writer.
+    # Only reads are offered to modules as operations. A surface changes the signed-in person's
+    # own record (PUT /api/v1/preferences/me) with that person's token and a write pairing of its
+    # own; prefs writes nothing for another person.
     operations:
       - name: read_own
         version: 1

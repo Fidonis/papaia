@@ -34,7 +34,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import common, deployment, envtree, link, topology
+from . import common, ctl_runtime, deployment, envtree, link, topology
 from .executor import KEY_NAME, KNOWN_HOSTS, Executor, ExecutorError, Result, for_node, ssh_dir
 from .topology import NODES_DIR, Node, Topology
 
@@ -42,7 +42,10 @@ _FINGERPRINT_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}=?$")
 
 # What a checkout archive leaves out when it is built without git: everything setup writes
 # into the checkout and nothing a node needs.
-_CHECKOUT_EXCLUDE = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".venv", "node_modules"}
+_CHECKOUT_EXCLUDE = {
+    ".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".venv", "node_modules",
+    ctl_runtime.RUNTIME_NAME, ctl_runtime.CONTAINER_RUNTIME_NAME,
+}
 _CHECKOUT_EXCLUDE_FILES = {".env", "papaia-realm.json"}
 
 # The files of a node's bundle its link gateway loads when it starts.
@@ -450,6 +453,29 @@ def _link_digest(config_dir: Path, name: str) -> str:
         path = bundle / rel
         digest.update(rel.encode())
         digest.update(path.read_bytes() if path.is_file() else b"")
+    return digest.hexdigest()
+
+
+# What agentgateway, its guard and the memory processor read from their node's bundle.
+_AGENTGATEWAY_INPUTS = (
+    "ai/agentgateway/config",
+    "ai/model-guard",
+    "infra/memory/gateway",
+    "ai/litellm/model-routes.json",
+    f"overrides/{topology.AGENTGATEWAY_NODE_OVERRIDE}",
+)
+
+
+def agentgateway_digest(config_dir: Path, name: str) -> str:
+    """The digest of those files in the node's bundle, as `push` records it."""
+    bundle = topology.bundle_dir(config_dir, name)
+    digest = hashlib.sha256()
+    for rel in _AGENTGATEWAY_INPUTS:
+        path = bundle / rel
+        files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        for file in files:
+            digest.update(file.relative_to(bundle).as_posix().encode())
+            digest.update(file.read_bytes() if file.is_file() else b"")
     return digest.hexdigest()
 
 

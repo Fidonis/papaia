@@ -27,7 +27,7 @@ x-papaia-logging: &papaia-logging
 services:
   papaia-manager:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-manager:1.13.0@sha256:68bfec71cc7388cbbce6d787ac5a4948feb24329d74c8b89b4cbe0ac76b0487f
+    image: ghcr.io/fidonis/papaia-manager:1.14.0@sha256:df5780070b157aaa36a7b616435e0711e761c8de256e6421486d97860fba010d
     restart: unless-stopped
     env_file:
       - ./.env
@@ -50,6 +50,11 @@ services:
       # The domain of the frame cookie pk_ui after a change (setup derives it, empty:
       # the manager's own host only), so the other modules follow (Fidonis/papaia#716).
       PREFS_COOKIE_DOMAIN:  ${PAPAIA_COOKIE_DOMAIN:-}
+      # Which model gateway serves the stack, and its address (docs/model-gateway.md,
+      # "Which gateway serves the consumers"). The manager reads the root .env first; the
+      # value here tells it which gateway its container was started under.
+      PAPAIA_MODEL_GATEWAY:     ${PAPAIA_MODEL_GATEWAY:-}
+      PAPAIA_MODEL_GATEWAY_URL: ${PAPAIA_MODEL_GATEWAY_URL:-http://model-gateway:4000}
       PAPAIA_CONFIG_DIR:    ${PAPAIA_CONFIG_DIR}
       PAPAIA_WORKSPACE_DIR: ${PAPAIA_WORKSPACE_DIR}
       PAPAIA_BACKUP_DIR:    ${PAPAIA_BACKUP_DIR}
@@ -120,4 +125,42 @@ services:
     labels:
       de.fidonis.module: papaia-manager
       de.fidonis.role:   addon-manager
+    profiles: [manager]
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  #  TLS BRIDGE — manager-tls in front of the manager's API
+  #
+  #  The manager has no TLS listener, and a module sends a person's token only
+  #  over TLS: the catalog entry rag.uploads names
+  #  https://manager-tls:8443. The bridge passes the bytes to
+  #  papaia-manager:8000 and holds no token; the manager checks every token
+  #  itself. It sits where the manager sits; a counted pairing with
+  #  papaia-manager-api puts it on the network of the add-on that calls.
+  #  ADR 0048 decision 16, docs/rag.md, Fidonis/papaia#952.
+  # ═══════════════════════════════════════════════════════════════════════════
+  manager-tls:
+    logging: *papaia-logging
+    image: haproxy:3.2.26-alpine@sha256:1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./manager-tls/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      # The folder, not the files: a renewal replaces them.
+      - ${PAPAIA_CONFIG_DIR}/pki/core/manager-tls:/run/papaia/tls:ro
+    depends_on:
+      papaia-manager:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      - papaia-net
+    labels:
+      # Not `papaia-manager`: the manager finds its own container by
+      # `de.fidonis.module=papaia-manager` and needs exactly one, to start the
+      # detached runner of a restore, an upgrade or a stack action. The status views
+      # drop the `papaia-` prefix, so this value is grouped with the manager all the
+      # same.
+      de.fidonis.module: manager
+      de.fidonis.role:   tls-bridge
     profiles: [manager]

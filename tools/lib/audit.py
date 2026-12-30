@@ -115,6 +115,7 @@ SOURCES = (
     "papaia-me",
     "papaia-work",
     "papaia-connect",
+    "papaia-memory",
     "papaia-manager",
     "papaia-lifecycle",
     "papaia-egress",
@@ -122,6 +123,9 @@ SOURCES = (
     # The model gateway: the refusals of its class guard (ADR 0031).
     "litellm",
     *AUDIENCE_SOURCES,
+    # The web search server of the workplace. Not in AUDIENCE_SOURCES: a module of a core
+    # profile owns its audience (realm_sync.CORE_OWNERS), and no add-on may serve it.
+    "mcp-websearch",
     "papaia-ctl",
 )
 
@@ -393,6 +397,24 @@ def write_token_keys(config_dir: Path, discovery: object, jwks: object) -> Path:
     issuer = discovery.get("issuer") if isinstance(discovery, dict) else None
     if not isinstance(issuer, str) or not issuer.startswith(("https://", "http://")):
         raise AuditError("the realm's discovery document names no issuer.")
+    keys = signing_keys(jwks)
+    path = audit_dir(config_dir) / "service" / "token-keys.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {"format": TOKEN_KEYS_FORMAT, "issuer": issuer, "keys": keys}
+    text = json.dumps(document, indent=2) + "\n"
+    try:
+        same = path.is_file() and not path.is_symlink() and path.read_text("utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if not same:  # unchanged keys leave the file as it is (start writes it every time)
+        common.atomic_write(path, text)
+    os.chmod(path, 0o644)
+    return path
+
+
+def signing_keys(jwks: object) -> list[dict]:
+    """The RSA signing keys (RS256, at least 2048 bits) of a key set, with the public fields
+    alone. AuditError when it holds none, or a malformed or short one."""
     entries = jwks.get("keys") if isinstance(jwks, dict) else None
     if not isinstance(entries, list):
         raise AuditError("the realm's key set holds no keys.")
@@ -414,18 +436,7 @@ def write_token_keys(config_dir: Path, discovery: object, jwks: object) -> Path:
         keys.append(key)
     if not keys:
         raise AuditError("the realm has no RS256 signing key.")
-    path = audit_dir(config_dir) / "service" / "token-keys.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    document = {"format": TOKEN_KEYS_FORMAT, "issuer": issuer, "keys": keys}
-    text = json.dumps(document, indent=2) + "\n"
-    try:
-        same = path.is_file() and not path.is_symlink() and path.read_text("utf-8") == text
-    except (OSError, UnicodeDecodeError):
-        same = False
-    if not same:  # unchanged keys leave the file as it is (start writes it every time)
-        common.atomic_write(path, text)
-    os.chmod(path, 0o644)
-    return path
+    return keys
 
 
 def fetch_token_keys(base_url: str, ctx: ssl.SSLContext) -> tuple[object, object]:
@@ -661,12 +672,16 @@ PROFILE_SOURCES: dict[str, tuple[str, ...]] = {
     "me": ("papaia-me",),
     "work": ("papaia-work",),
     "connect": ("papaia-connect",),
+    "memory": ("papaia-memory",),
     "litellm": ("litellm",),
+    # model-guard writes into the same outbox and delivers its rows as the same source.
+    "agentgateway": ("litellm",),
     "manager": ("papaia-manager",),
     # The search server of the profile rag delivers as the source of the audience it serves
     # (src/ai/rag/exposes.yaml). While the profile is on no add-on owns that audience
     # (lib/cli_addon.py, addon_source_owners), so the core issues its certificate.
     "rag": ("mcp-qdrant",),
+    "web-search-mcp": ("mcp-websearch",),
 }
 # The numeric user the services of each of these sources run as (the image's `USER`, or the
 # compose file's `user:`), with every capability dropped: the only account besides root
@@ -683,20 +698,28 @@ SOURCE_READERS: dict[str, int] = {
     "litellm": 0,
     # qdrant-mcp (the image's USER 999:999).
     "mcp-qdrant": 999,
+    # mcp-websearch (its image's USER 65532:65532).
+    "mcp-websearch": 65532,
 }
 # Sources whose services run as the host account `setup` stamps into the root .env
-# (compose `user: "${UID:-1000}:${GID:-1000}"`, papaia-manager): the key of the root .env
+# (compose `user: "${UID:-1000}:${GID:-1000}"`): the key of the root .env
 # and the default compose takes without it. source_reader() resolves them.
 ENV_READERS: dict[str, tuple[str, int]] = {
     "papaia-manager": ("UID", 1000),
+    "papaia-memory": ("UID", 1000),
 }
 
 
 def source_reader(config_dir: Path, source: str) -> int | None:
     """The numeric user the services of `source` run as (SOURCE_READERS, ENV_READERS), or
     None for a source no core service reads from a client folder."""
+    from . import core_journal  # it imports modules that import this one
+
     if source in SOURCE_READERS:
-        return SOURCE_READERS[source]
+        # A module with its erasure journal runs as the configuration owner instead.
+        core = core_journal.module(source)
+        user = core and core_journal.service_user(Path(config_dir), core.backend)
+        return SOURCE_READERS[source] if user is None else user
     entry = ENV_READERS.get(source)
     if entry is None:
         return None
@@ -1074,6 +1097,7 @@ def ensure_source_certificates(
     root = _is_root()
     euid = os.geteuid() if hasattr(os, "geteuid") else None
     due: list[tuple[str, str]] = []
+    held: list[str] = []
     for source in wanted:
         folder = base / "clients" / source
         # None: an add-on or host source, never handed over
@@ -1089,6 +1113,17 @@ def ensure_source_certificates(
             if owner != euid and reader is None and _kept_by_root(folder):
                 # An add-on source issued by a run as root; this account cannot look into it.
                 continue
+            image_user = SOURCE_READERS.get(source)
+            if owner != euid and image_user is not None and reader != image_user \
+                    and _handed_over(folder, image_user):
+                # A module that runs as the configuration owner now (lib/core_journal.py)
+                # and whose folder is still the image user's: `start` holds that module
+                # (core_journal.problem), not the whole core.
+                held.append(
+                    f"audit source {source}: the folder {folder} still belongs to the "
+                    "user of the image; run 'sudo tools/papaia-ctl pki renew' once"
+                )
+                continue
             if owner != euid:
                 raise AuditError(
                     f"audit source {source}: the folder {folder} belongs to uid {owner}, "
@@ -1102,7 +1137,7 @@ def ensure_source_certificates(
         if reason:
             due.append((source, reason))
     if not due:
-        return SourceCertificates([], _reader_warnings(config_dir, wanted))
+        return SourceCertificates([], held + _reader_warnings(config_dir, wanted))
 
     from . import realm_sync
 
@@ -1141,7 +1176,7 @@ def ensure_source_certificates(
                                        "issued", f"issue_{reason}")  # fmt: skip
             log.write(change, "allowed", host=True)
             issued.append(Issued(source, reason, new_print))
-    return SourceCertificates(issued, _reader_warnings(config_dir, wanted))
+    return SourceCertificates(issued, held + _reader_warnings(config_dir, wanted))
 
 
 def _reader_warnings(config_dir: Path, sources: Sequence[str]) -> list[str]:
@@ -1242,6 +1277,26 @@ def siem_skip_command(source: str, until: str, reason: str,
         raise AuditError("audit siem skip --target needs a target as 'doctor siem' shows it.")
     request = {"source": source, "until": int(until), "reason": text, "target": target}
     return ["siem-skip"], json.dumps(request)
+
+
+def continue_command(source: str, at: str, reason: str) -> tuple[list[str], str]:
+    """`source-continue` and its request on stdin; the service checks everything again."""
+    text = (reason or "").strip()
+    if not SKIP_REASON_MIN <= len(text) <= SKIP_REASON_MAX or any(
+        (ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in text
+    ):
+        raise AuditError(
+            "audit continue needs --reason, 20 to 1000 characters: why the numbering of this "
+            "source started over."
+        )
+    if not _SOURCE_RE.fullmatch(source or ""):
+        raise AuditError(f"'{source}' is not a source name.")
+    if not at.isascii() or not at.isdigit() or len(at) > 18 or int(at) < 1:
+        raise AuditError(
+            "audit continue needs --at=<source_seq>, the refused number 'doctor siem' names."
+        )
+    request = {"source": source, "source_seq": int(at), "reason": text}
+    return ["source-continue"], json.dumps(request)
 
 
 def idmap_command(ticket: str, token: str, *, pseud: str | None = None,

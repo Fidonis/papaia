@@ -63,10 +63,10 @@ backend (85 MB, about 5 s) and the second does not, all layers run on the GPU, `
 still stops the darwin binary, and the key protects `/v1`, `/api` and `/metrics` with
 `/readyz` open. `start` after a changed pin replaces the binary and restarts the job.
 
-The stack pins **LocalAI v5.2.0** (Fidonis/papaia#546) for the container and the native
-binary alike. The measurements above are from v4.7.1 and v4.12.1; the darwin binary of v5.2.0
+The stack pins **LocalAI v5.3.1** (Fidonis/papaia#546) for the container and the native
+binary alike. The measurements above are from v4.7.1 and v4.12.1; the darwin binary of v5.3.1
 has **not been re-checked on a Mac** yet. What the checklist of that issue has to show: the
-binary matches its line in `LocalAI-v5.2.0-checksums.txt` and is notarised; `start` installs it
+binary matches its line in `LocalAI-v5.3.1-checksums.txt` and is notarised; `start` installs it
 and the job answers `/readyz` within 60 s; the first start downloads the Metal backend and the
 second does not; a chat request through LiteLLM with the default model answers and the log
 shows the layers on the GPU; `LOCALAI_AUTH=true` is still not accepted by the darwin binary

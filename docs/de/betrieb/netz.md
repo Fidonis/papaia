@@ -19,7 +19,7 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-02 | intern | Rand | `papaia-net` | `keycloak` | 8443/tcp | Anmeldung (TLS) | immer | Pflicht | – |
 | K-03 | intern | Rand | `papaia-net` | `librechat`, `papaia-manager` und die Oberflächen der Module | 3080, 8000/tcp | Oberflächen und APIs; die Ports eines Moduls stehen in seinem Manifest | je Modul | Pflicht | – |
 | K-04 | intern | Module, `librechat`, `papaia-manager` | `papaia-net` oder Netz des Moduls | `keycloak` | 8443/tcp | Discovery, JWKS, Token-Tausch (RFC 8693) | immer | Pflicht | – |
-| K-05 | intern | Module, `librechat` | `papaia-net` oder Netz des Moduls | `litellm` | 4000/tcp | Modellaufrufe über das Modell-Gateway | immer | Pflicht | – |
+| K-05 | intern | Module, `librechat` | `papaia-net` oder Netz des Moduls | `litellm`, `agentgateway` | 4000/tcp | Modellaufrufe über das Modell-Gateway, an das, das die Module bedient (`PAPAIA_MODEL_GATEWAY`). Die übrigen Ports von agentgateway lauschen in denselben Netzen, auch in denen der Module (K-25) | immer | Pflicht | – |
 | K-06 | intern | `litellm` | `papaia-net` | `localai` (Container oder natives LocalAI auf `host.docker.internal`) | 8080/tcp | lokales Modell | Profil `localai` | wahlweise | – |
 | K-07 | intern | Module | Netz des Moduls | Module | –/tcp | Verkehr zwischen Modulen, wie ihre Manifeste sie koppeln (HTTP, TLS, MCP) | je Kopplung | wahlweise | – |
 | K-08 | intern | `mcp-paperless` | internes Netz des Moduls Paperless | `paperless` | –/tcp | Vertrauenskopf von Paperless, nie am Rand | Modul Paperless | wahlweise | – |
@@ -34,8 +34,23 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-17 | ausgehend | `papaia-lifecycle` | `papaia-egress-net` | Verzeichnis-API des vorgelagerten Anmeldedienstes | 443/tcp | Statusabgleich alle 60 Sekunden | Föderation | wahlweise | Ausgang |
 | K-18 | ausgehend | `papaia-egress` | `papaia-egress-net` | Unternehmensproxy | –/tcp | einziger Ausgang der Dienste; der Port kommt aus `PAPAIA_EGRESS_UPSTREAM_PROXY` | `PAPAIA_EGRESS_UPSTREAM_PROXY` ist gesetzt | wahlweise | Ausgang |
 | K-19 | Host | Docker-Daemon des Hosts | Host | Image-Registry oder Spiegel des Betreibers | 443/tcp | Images laden bei Installation und Upgrade | Installation und Upgrade | Pflicht | – |
-| K-20 | ausgehend | `litellm` | `litellm-egress` | Modellserver außerhalb der Installation | 443/tcp | Modellaufrufe an einen Modellserver, den papAIa nicht betreibt; die Inhalte der Anfragen verlassen das Netz; der Port kommt aus `api_base` des Modells | Modellroute außerhalb des Stapels | wahlweise | Ausgang |
+| K-20 | ausgehend | `litellm`, `agentgateway` | `litellm-egress`, `agentgateway-egress` | Modellserver außerhalb der Installation | 443/tcp | Modellaufrufe an einen Modellserver, den papAIa nicht betreibt; die Inhalte der Anfragen verlassen das Netz; der Port kommt aus `api_base` des Modells | Modellroute außerhalb des Stapels | wahlweise | Ausgang |
 | K-21 | intern | `papaia-audit` | `papaia-audit-idp-net` | `keycloak` | 8443/tcp | Berechtigungsbericht: Lesen des Realms als `svc-papaia-audit-report` (nur GET); das Netz teilen nur Keycloak und `papaia-audit`, ohne Weg nach außen | immer (Profil `audit`, mitgelieferter Keycloak) | Pflicht | – |
+| K-22 | intern | `papaia-work-bff` | `papaia-extract-net` | `papaia-extract` | 8000/tcp | Text eines Dokuments oder Bildes, das dem Arbeitsplatz übergeben wird; das Netz hat keinen Weg nach außen | immer (Profil `work`) | Pflicht | – |
+| K-23 | intern | `papaia-extract` | `papaia-extract-net` | `qdrant-ingest-tika` | 9998/tcp | Lesen und OCR dieser Datei durch den Apache-Tika-Server der Plattform | immer (Profil `work`) | Pflicht | – |
+| K-24 | intern | `papaia-work-bff` | `papaia-rag-work` | `qdrant-mcp-tls`, `qdrant-ingest-tls` | 8443/tcp | Werkzeugserver des RAG-Systems, mit dem Token der Person über TLS an den Adressen aus dem Plattform-Katalog; in dem Netz sind nur das Backend des Arbeitsplatzes und die beiden TLS-Brücken, ohne Weg nach außen | Profile `rag` und `work` | Pflicht | – |
+| K-25 | intern | Container in `papaia-net` | `papaia-net` | `agentgateway` | 4000/tcp, 15001/tcp, 15002/tcp, 15021/tcp, 15022/tcp | Modellaufrufe mit einem Modulschlüssel, von den Modulen, solange agentgateway sie bedient (K-05). Die anderen Ports lauschen dort mit: die Leserouten der Verwaltung mit eigenem Schlüssel (15001, papaia-manager), die Verwaltungsoberfläche hinter der Anmeldung (15002), die Bereitschaft (15021) und die Metriken mit eigenem Schlüssel (15022) | Profil `agentgateway` | wahlweise | – |
+| K-26 | intern | `agentgateway` | `papaia-net` | `localai`, `speaches`, `chatterbox` (oder natives LocalAI auf `host.docker.internal`) | 8080, 8000, 8004/tcp | lokales Modell und Sprachdienste | Profil `agentgateway` | wahlweise | – |
+| K-27 | intern | `agentgateway` | `papaia-model-guard-net` | `model-guard` | 8000/tcp | jede Anfrage wird geprüft, bevor sie an ein Modell geht | Profil `agentgateway` | wahlweise | – |
+| K-28 | intern | `agentgateway` | `papaia-memory-gateway-net` | `papaia-memory-gateway` | 9001/tcp | Gedächtnis einer Person, für Anfragen mit dessen Kopfzeilen | Profile `agentgateway` und `memory` | wahlweise | – |
+| K-29 | intern | `papaia-memory-gateway` | `papaia-memory-gateway-net` | `agentgateway` | 4000/tcp | zweiter Modellaufruf einer Antwort, die zurückgehalten wird | Profile `agentgateway` und `memory` | wahlweise | – |
+| K-30 | intern | `papaia-memory-gateway` | `papaia-memory-processor-net` | `papaia-memory` | 8080/tcp | was einer Anfrage mitgegeben werden darf und was daraus gelernt wird | Profile `agentgateway` und `memory` | wahlweise | – |
+| K-31 | intern | `model-gateway-prometheus` | `papaia-model-metrics-net` | `agentgateway` | 15022/tcp | Metriken von agentgateway, mit eigenem Schlüssel | Profil `agentgateway` | wahlweise | – |
+| K-32 | intern | `agentgateway` | `papaia-model-db-net` | `agentgateway-db` | 5432/tcp | Anfrageprotokoll, nur Metadaten | Profil `agentgateway` | wahlweise | – |
+| K-33 | intern | `agentgateway-db-maintenance` | `papaia-model-db-net` | `agentgateway-db` | 5432/tcp | Rollen der Datenbank und Aufbewahrungsfrist des Anfrageprotokolls | Profil `agentgateway` | wahlweise | – |
+| K-34 | intern | `papaia-replay` | `papaia-replay-usage-net` | `agentgateway-db` | 5432/tcp | nach einer Wiederherstellung die Löschungen von Personen im Anfrageprotokoll | Profile `agentgateway` und `lifecycle` | wahlweise | – |
+| K-35 | intern | Rand | `papaia-net` | `agentgateway` | 15002/tcp | die nur lesende Verwaltungsoberfläche von agentgateway, hinter der Anmeldung des Realms, und, solange agentgateway die Module bedient, Modellaufrufe unter `/v1` mit einem Schlüssel | Profil `agentgateway` | wahlweise | – |
+| K-36 | intern | `agentgateway` | `papaia-net` | `keycloak` | 8443/tcp | Token-Austausch bei der Anmeldung an der Verwaltungsoberfläche (TLS) | Profil `agentgateway` | wahlweise | – |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
 SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`
@@ -59,17 +74,23 @@ tools/papaia-ctl start
 - Der Pool (`PAPAIA_SUBNET_POOL` in der Wurzel-`.env`, bleibt gespeichert) ist ein privater
   IPv4-Bereich in 10.0.0.0/8, 172.16.0.0/12 oder 192.168.0.0/16 mit Präfix /8 bis /20. Er wird
   in Blöcke zu /24 geteilt (`--subnet-block=24` bis `28`; mit /28 genügt ein Pool bis /24).
-  Die Netze des Kerns belegen 15 Blöcke, das Profil `rag` einen weiteren
-  (`papaia-rag-extract-net`), solange es an ist. Für die Ausgänge und die Netze der Module
-  braucht es mindestens 32 Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu
-  klein, lehnen `setup` und `start` ab und nennen beide Einstellungen; `doctor network`
-  warnt, sobald kein Block mehr frei ist.
+  Die Netze des Kerns belegen 15 Blöcke, die Textextraktion des Arbeitsplatzes einen sechzehnten
+  (`papaia-extract-net`) und das Profil `rag`, solange es an ist, vier weitere (`papaia-rag-net`,
+  `papaia-rag-extract-net`, den Ausgang des Ingesters und das Netz der TLS-Brücken mit dem
+  Arbeitsplatz; einen fünften, solange der Ingester mit dem Verbindungsregister verbunden ist;
+  das Profil `agentgateway` belegt, solange es an ist, weitere vier: `papaia-model-guard-net`,
+  `papaia-memory-gateway-net`, `papaia-memory-processor-net`, `papaia-model-metrics-net`):
+  ein Pool mit 16 Blöcken reicht weder für `rag` noch für
+  ein Modul oder einen Ausgang. Für die Ausgänge und die Netze der Module braucht es mindestens 32
+  Blöcke (/19 bei Blöcken zu /24, /23 bei /28). Ist der Pool zu klein, lehnen `setup` und `start`
+  ab und nennen beide Einstellungen; `doctor network` warnt, sobald kein Block mehr frei ist.
 - Die Netze des Kerns erhalten die ersten Blöcke in fester Reihenfolge, `papaia-net` den
-  ersten; ihre Adressen hängen nur vom Pool ab. Alle übrigen Netze (Ausgänge von LiteLLM,
+  ersten; ihre Adressen hängen nur vom Pool ab. Alle übrigen Netze (Ausgänge von LiteLLM und agentgateway,
   `papaia-audit` und `papaia-lifecycle`, Netze der aktiven Module ohne eigenen Bereich)
   erhalten einmal den nächsten freien Block und behalten ihn. Der Block eines Ausgangs wird
   frei, wenn er abgeschaltet wird, die Blöcke eines Moduls, wenn es aus `deployment.yaml`
-  entfernt wird.
+  entfernt wird. Docker behält das Netz eines abgeschalteten Ausgangs; ein anderes Netz
+  bekommt den Block erst, wenn das alte entfernt ist (`docker network rm <Netz>`).
 - Ein Netz mit eigenem Bereich behält ihn: ein Netz, für das ein Modul selbst `ipam`
   festlegt (Variablen aus der Wurzel-`.env` und der `.env` des Moduls aufgelöst), und die
   SQL-Verbindung mit `PAPAIA_SQL_UPLINK_SUBNET`. Ein solches Netz gilt nie als außerhalb
@@ -115,8 +136,9 @@ tools/papaia-ctl start
   aller anderen Compose-Projekte des Hosts. Paperless 3.1.0 (papaia-addons 1.6.0) legt
   sieben Netze an, drei mehr als 3.0.0 (`paperless-model-net`, `paperless-bridge-net`,
   `paperless-bridge-out`). Sind die Standard-Pools aufgebraucht, scheitern `start`,
-  `addon start` oder `addon upgrade` beim Anlegen eines Netzes mit der Meldung von Docker
-  `could not find an available, non-overlapping IPv4 address pool among the defaults to
+  `addon start` oder `addon upgrade` beim Anlegen eines Netzes mit einer Meldung von Docker,
+  je nach Version der Docker Engine `all predefined address pools have been fully subnetted`
+  oder `could not find an available, non-overlapping IPv4 address pool among the defaults to
   assign to the network`. Dann einen eigenen Pool setzen, auch bei laufender Installation:
   `setup --subnet-pool=CIDR`, `stop --clean-up --addons` und `start` wie unter „Pool
   ändern“; danach liegen alle Netze der Installation, auch die der Module, im Pool. Auf
@@ -155,7 +177,7 @@ Container mit eigenem Weg, sondern über den Host oder über `papaia-net`.
 | Unternehmensproxy | K-18 | `PAPAIA_EGRESS_UPSTREAM_PROXY` ist gesetzt | ja |
 | Modellserver außerhalb der Installation | K-20 | Profil `small-no-model` oder `large`, oder eine eigene Modellroute | nein, nur durch Wechsel auf `small` mit lokalem Modell |
 | Modellquellen (`huggingface.co`) | keine; Einrichtungscontainer `localai-model-init` und `speaches-model-init` | erster Start mit lokalem Modell oder Sprache | ja, Volumes `localai-models` bzw. `speaches-hf-cache` vorbefüllen |
-| Websuche (Ziele von SearXNG und Firecrawl) | keine; Profil `librechat-websearch` | nur mit Websuche | ja, Profil aus |
+| Websuche (Ziele von SearXNG und Firecrawl) | keine; Profil `web-search` | nur mit Websuche; den Suchtext erhalten die externen Suchmaschinen | ja, Profil aus |
 | Let's Encrypt (ACME) | keine; der Rand | nur, wenn im Rand ein Let's-Encrypt-Zertifikat angelegt ist | ja, Zertifikat `internal` oder eigenes Bündel (Frage 3 von `setup`) |
 
 **Eigener Inferenz-Host.** Ein Modellserver im Firmennetz, etwa ein GPU-Rechner, ist als
@@ -166,8 +188,12 @@ Overlay `overlay/ai/litellm/config.yaml` ihn anspricht:
 PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
 ```
 
-Grundsätzlich `https`; der Weg führt über `papaia-egress` (K-20), nur auf Installationen mit
-einem Host. Ein Server im LAN ohne TLS lässt sich mit `http://` erklären, aber nur mit einer
+Grundsätzlich `https`; der Weg führt über `papaia-egress` (K-20). In einer verteilten
+Installation geht das nur, solange LiteLLM auf dem Controller-Node läuft, auf dem auch
+`papaia-egress` läuft; `papaia-ctl topology firewall` nennt die Verbindung dann vom Controller
+zum Modellserver. Läuft LiteLLM auf einem anderen Node (so in den Vorlagen `dmz-split` und
+`dmz-edge`), lehnt das Rendern die Route ab.
+Ein Server im LAN ohne TLS lässt sich mit `http://` erklären, aber nur mit einer
 privaten IP-Adresse (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), nicht mit
 einem Namen, etwa `PAPAIA_MODEL_TRUSTED_ENDPOINTS=http://10.20.0.15:8080`. Eine solche Route
 erhält höchstens die Klasse `internal` (das Rendern senkt eine höhere Klasse und meldet es),

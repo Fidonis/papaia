@@ -28,7 +28,10 @@ Jeder Punkt trägt neben den verschlüsselten Archiven die unverschlüsselte Dat
 und ohne Schlüssel. `<Ziel>/latest/RELEASE` ist die Datei des jüngsten vollständigen Punkts mit
 Ergebnis `ok`, `<Ziel>/latest/POINT` nennt dessen ID. Passt der Checkout nicht zum Tag des
 Punkts, bricht `restore` vor jeder Änderung mit Ausgang 2 ab und nennt den Befehl, etwa
-`git checkout v1.10.0`.
+`git checkout v1.10.0`. Läuft hier noch eine Installation, vor dem Wechsel auf eine ältere Version
+`tools/papaia-ctl stop --clean-up --addons` ausführen: Die ältere Version kennt nicht alle
+Dienste und Add-ons der neueren und kann Netze davon stehen lassen. Die Meldung selbst nennt
+diesen Schritt nicht.
 
 ## Wiederherstellung nach Verlust des Hosts
 
@@ -51,7 +54,9 @@ bei gleicher Adresse).
    Schlüssel einfügen, dann Strg-D. Ein vorheriges `setup` ist nicht nötig: die Konfiguration
    kommt aus dem Punkt. Im neuen Checkout baut `restore` zuerst die Laufzeitumgebung von
    `papaia-ctl` (`tools/.runtime/`); dafür braucht es den Paketindex oder einen Spiegel
-   (`PIP_INDEX_URL`, `PIP_FIND_LINKS`). Fehlende Datenordner der installierten Add-ons, etwa die
+   (`PIP_INDEX_URL`, `PIP_FIND_LINKS`). Dasselbe gilt nach einem Upgrade über
+   papaia-manager für den ersten Befehl auf dem Host; bis 1.15.0 ist dort vorher einmal
+   `tools/papaia-ctl setup -y` nötig. Fehlende Datenordner der installierten Add-ons, etwa die
    Dokumente von Paperless, legt `restore` an und füllt sie. Lässt sich ein Ordner nicht anlegen,
    nennt `restore` ihn und endet mit `restore completed with errors`: den Ordner mit
    `sudo mkdir -p` anlegen, dann noch einmal wiederherstellen. Eigentümer und Rechte kommen aus
@@ -157,9 +162,40 @@ höchstens 60 Minuten.
   der Punkt keine Angabe zum Journal (vor 1.14.0) oder passt sie nicht, gilt das ganze
   Journal, mit den Folgen wie oben („replays the whole erasure journal“). Bricht der Lauf ab
   oder läuft er mit `--no-restart`, holt der nächste `papaia-ctl start` das nach; vorher
-  `papaia-ctl stop` ausführen. Nicht erfasst sind verteilte Installationen und ein `--only`,
-  das Chat- oder Gateway-Daten ohne die Datenbank des Anmeldedienstes ersetzt: dort die
-  Löschungen seit dem Punkt von Hand wiederholen.
+  `papaia-ctl stop` ausführen. In einer verteilten Installation liegt der Stand auf dem Knoten
+  des Anmeldedienstes, und ein Sicherungspunkt hält nicht fest, was das Journal dort enthielt.
+  Deshalb zählt die Zeit: Angewendet werden alle gelöschten Konten und entzogenen Gruppen und
+  jede Änderung seit dem Tag vor dem Sicherungspunkt, und alle Personen werden abgemeldet.
+  Steht der Rückweg einer früheren Wiederherstellung noch aus, gilt die frühere der beiden
+  Zeiten. Konten, deren Kennwort oder direkt zugewiesene Rolle sich seitdem geändert hat, sind danach
+  deaktiviert, auch Administratoren; `restore` sagt das vor der Bestätigung
+  ([Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben), dort auf dem
+  Knoten des Anmeldedienstes). Wie nach einem zurückgerollten Server-Abbild setzt die Schranke
+  außerdem die Chat-Sitzungen zurück und wendet die Löschungen und Schlüsselwiderrufe aus den
+  Journalen von Chat und Modell-Gateway erneut an. Wo `papaia-replay` das nicht kann, bleibt der
+  Zugang geschlossen, auch wenn seit dem Sicherungspunkt nichts gelöscht wurde
+  ([Nachspielen, das hier nicht laufen kann](#nachspielen-das-hier-nicht-laufen-kann)).
+- **Chat- oder Gateway-Daten nicht ohne die Datenbank des Anmeldedienstes.** Die Löschungen in
+  Chat und Modell-Gateway werden nur zusammen mit dieser Datenbank erneut angewendet, denn ihre
+  Konten benennen die Personen. Steht im Löschjournal eine Löschung nach dem
+  Sicherungspunkt, lehnt `restore --only=…` das Ersetzen von `librechat-mongodb` oder
+  `litellm-postgresql` ohne die Datenbank ab („Restore refused“), bevor etwas angefasst wird,
+  ebenso bei einem nicht lesbaren Journal oder (Profil `lifecycle`) bei nicht eingehängtem
+  Sicherungsziel. Dann die Datenbank mit auswählen (`volume:<Projekt>_keycloak-postgresql`) oder
+  den ganzen Punkt zurücksichern. Enthält der Punkt diese Datenbank nicht, einen anderen Punkt
+  wählen oder Chat und Gateway weglassen. Wird die ausgewählte Datenbank nicht geschrieben
+  (Volume belegt, Archiv fehlt), schreibt `restore` auch die Chat- und Gateway-Daten nicht.
+  Ohne das Profil `lifecycle` wendet nichts diese Löschungen erneut an: Eine Auswahl mit Chat-
+  oder Gateway-Daten wird dann auch mit der Datenbank abgelehnt; das Zurücksichern des ganzen
+  Punkts läuft und warnt, die Löschungen sind danach von Hand zu wiederholen. Das
+  Anfrageprotokoll von agentgateway (`agentgateway-postgresql`) nennt Personen nur als
+  Pseudonym der Chat-Konto-Kennung: Es braucht die Datenbank des Anmeldedienstes und, solange
+  das Profil `librechat` aktiv ist, auch die des Chats (`librechat-mongodb`). Zurückgesichert
+  wird es nur, wenn `papaia-replay` dieses Stands Löschungen darauf anwenden kann (der Dienst
+  bekommt dann `--usage-db`). Sonst lehnt `restore` den ganzen Punkt ab, und mit `--only` jede
+  Auswahl mit diesem Volume, solange die Profile `lifecycle` und `agentgateway` aktiv sind,
+  jeweils unabhängig vom Inhalt der Löschjournale; `--only` mit den anderen Datenbanken
+  bleibt möglich.
 - **Vollmachten sind ungültig.** Die Vollmachtsschlüssel liegen nicht in der Sicherung;
   Anmeldedienst und Module beenden die alten Sitzungen und Vollmachten. Die Personen erteilen
   ihre Vollmachten neu.
@@ -174,11 +210,45 @@ höchstens 60 Minuten.
   Probe (`erasure_probe=open`), fällt deshalb aber nicht durch.
   Personen, die seit dem Punkt gelöscht wurden, sind im Kern wieder da: jede mit
   `papaia-ctl person erase` erneut löschen; die Liste der Löschnachweise nennt sie. Das gilt
-  auch für den Arbeitsplatz: Er führt noch kein Löschjournal, deshalb kommen seine gelöschten
-  Daten mit der Datenbank zurück, und `person verify-erasures` prüft ihn nicht.
+  auch für den Arbeitsplatz, solange er kein Löschjournal führt (siehe unten): Seine
+  gelöschten Daten kommen dann mit der Datenbank zurück.
+  Das Gedächtnis (Profil `memory`) wendet sein Löschjournal mit dem Profil `lifecycle` vor
+  jedem Start selbst an; dafür ist nichts zu wiederholen.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.
+- **Arbeitsplatz.** Ab papaia-work 0.6.0 führt der Arbeitsplatz (Profil `work`) mit dem
+  Profil `lifecycle` auf einem Host das Löschjournal `papaia-work.jsonl`. `restore` mit
+  seiner Datenbank, `rollback` und `recover-snapshot` setzen `erasure-replay` und
+  `post-restore` auf fällig; `restore` und `rollback` vermerken das, bevor sie die Datenbank
+  schreiben, sodass auch ein abgebrochener Lauf beide fällig lässt. Während `restore` oder
+  `recover-snapshot` Einträge aus dem Spiegel in das Journal übernehmen, ist ein laufender
+  Arbeitsplatz angehalten. `start` führt beide gegen die Datenbank aus, solange der
+  Arbeitsplatz steht, und startet ihn erst danach. Scheitert ein Schritt, ist das
+  Sicherungsziel nicht eingehängt oder fehlt das Journal, legt `start` `papaia-work-bff` und
+  `work-web` nicht an, nennt den Arbeitsplatz als nicht gestartet und endet mit Ausgang 3;
+  der übrige Kern startet. Ursache beheben, dann erneut `papaia-ctl start`. Ein verlorenes
+  Journal aus dem Spiegel oder der lokalen Kopie zurückholen; gibt es beide nicht, hält nach
+  `papaia-ctl stop --profiles=lifecycle,work` der Befehl
+  `papaia-ctl erasure-journal accept-loss --module=papaia-work --confirm` den Verlust fest.
+  Nach einem zurückgespielten VM- oder Volume-Snapshot antwortet der Arbeitsplatz mit 503,
+  solange seine Datenbank hinter dem Journal liegt; `papaia-ctl recover-snapshot` spielt es
+  ein. Die Startsperre wartet nicht auf ihn.
+  Unter Linux ohne Root gehören die Schlüssel von `papaia-work-bff` bis dahin dem Nutzer
+  seines Images: Einmalig `sudo tools/papaia-ctl pki renew` übergibt sie dem Eigentümer des
+  Konfigurationsverzeichnisses; bis dahin startet der Arbeitsplatz nicht. Das Upgrade, das
+  papaia-work 0.6.0 erstmals bringt, hält deshalb am Start des Arbeitsplatzes an (Ausgang 3,
+  die Schreibsperre bleibt): erst dann den Befehl ausführen und mit
+  `papaia-ctl upgrade --resume` fortsetzen; vorher ausgeführt hilft er nicht. Vom
+  Verzeichnis `state/` sieht der Arbeitsplatz mit Journal nur `state/signals/` mit Kopien von
+  Not-Halt und Schreibsperre ([Not-Halt](../halt.md#in-the-core)).
+  Ohne Journal (ältere Version, Profil `lifecycle` aus, kein `PAPAIA_BACKUP_DIR`, verteilte
+  Installation) kommen Gelöschtes und Widerrufenes aus dem Arbeitsplatz mit der Datenbank
+  zurück; ab papaia-work 0.6.0 warnt `papaia-ctl doctor erasure_journal` dann und nennt den
+  Grund. Auch mit
+  Journal steht eine Person nicht darin, die gelöscht wurde, solange keins geführt wurde:
+  Liegt die Löschung nach dem Stand des Punktes, diese Person erneut löschen. `person
+  verify-erasures` prüft den Arbeitsplatz nicht.
 - **Löschprüfung.** Danach (auch nach `rollback` und `recover-snapshot`, mit dem Profil
   `lifecycle`) läuft `papaia-ctl person verify-erasures`, sobald die Startsperre ihren
   Vergleich beendet hat: Ist ein gelöschtes Konto wieder da, eine seit dem Punkt deaktivierte
@@ -213,6 +283,10 @@ höchstens 60 Minuten.
 
   Das Audit auf diesem Host steht nach einem ganzen Restore ebenfalls auf dem Stand des
   Punkts. Was seither geschah, zeigen ein angeschlossenes SIEM oder die eigenen Unterlagen.
+  Rufen Sie nach dem Start `papaia-ctl doctor siem` auf: Hat eine Quelle während der Sicherung
+  Zeilen geliefert, lehnt der Audit-Speicher ihre neuen Zeilen ab, bis `papaia-ctl audit
+  continue` sie freigibt; verloren geht dabei nichts. Das kann mehrere Quellen betreffen, siehe
+  [Störung S-11](betrieb/stoerungen.md#s-11-audit-zeilen-einer-quelle-werden-abgelehnt).
 - **Dauer.** `restore` gibt „Restore took N s“ aus und schreibt die Dauer in `backup.log`
   (`duration=`) und in das Audit (`restore_applied`, `duration_s`). Das ist die gemessene
   Wiederherstellungszeit; Ziel sind höchstens 60 Minuten.
@@ -237,15 +311,17 @@ Chat-Datenbank läuft; bis dahin bleibt ein Rückstand im Chat geschlossen. `pap
 | `CORE-STARTGATE-CHECK` | Die Prüfung nach dem Start läuft. | Einige Minuten warten. |
 | `CORE-STARTGATE-BEHIND` | Der Stand ist älter als das Löschjournal; es wird nachgespielt. | Das Ende abwarten; der Zugang öffnet danach selbst. |
 | `CORE-STARTGATE-UNVERIFIED` | Das Löschjournal am Sicherungsziel ist nicht erreichbar. | Das Sicherungsziel wieder einhängen; die Prüfung läuft jede Minute. |
-| `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Teil fehlgeschlagen; dieser Teil bleibt geschlossen. | Den genannten Teil mit `papaia-ctl doctor` prüfen. |
+| `CORE-STARTGATE-REPLAY-FAILED` | Das Nachspielen ist für einen Teil fehlgeschlagen; dieser Teil bleibt geschlossen. | Den genannten Teil mit `papaia-ctl doctor` prüfen. Kann er in einer verteilten Installation nicht laufen: [Nachspielen, das hier nicht laufen kann](#nachspielen-das-hier-nicht-laufen-kann). |
+| `CORE-STARTGATE-UNREPLAYED` | Die Plattform ist geöffnet, ohne dass alle Löschungen nachgespielt wurden. | Von Hand prüfen und bestätigen, siehe [unten](#nachspielen-das-hier-nicht-laufen-kann). |
+| `CORE-STARTGATE-UNREPLAYED-UNREADABLE` | Ob Aufträge ohne Nachspielen übernommen wurden, lässt sich nicht lesen. | Die Datei `startgate-unreplayed.json` im Volume von `papaia-lifecycle` prüfen. |
 | `CORE-STARTGATE-CREDENTIAL-REPLAY` | Konten, deren Zugangsdaten nach dem Schnappschuss geändert wurden, sind deaktiviert. | Zugangsdaten neu setzen und die Konten aktivieren. |
 | `CORE-STARTGATE-ROLE-REPLAY` | Konten, denen nach dem Schnappschuss eine Rolle entzogen wurde, sind deaktiviert. | Rollen prüfen und die Konten aktivieren. |
 | `CORE-STARTGATE-ERASURE-HOLD` | Nach der Wiederherstellung sind Daten gelöschter Personen wieder vorhanden; die Plattform bleibt geschlossen. | Erneut löschen und mit `papaia-ctl person verify-erasures` prüfen, oder mit `papaia-ctl person verify-erasures --ack --reason=<Text>` bestätigen. |
 
 Ist das Sicherungsziel dauerhaft verloren (`CORE-STARTGATE-UNVERIFIED`), öffnen zwei
-Personen mit `papaia-admin` den Zugang ohne Prüfung. Bei einem fehlgeschlagenen
-Nachspielen (`CORE-STARTGATE-REPLAY-FAILED`) gibt es keine Übersteuerung; dort hilft nur,
-den genannten Teil wieder lauffähig zu machen.
+Personen mit `papaia-admin` den Zugang ohne Prüfung. Diese Übersteuerung öffnet kein
+fehlgeschlagenes Nachspielen (`CORE-STARTGATE-REPLAY-FAILED`): dort hilft, den genannten
+Teil wieder lauffähig zu machen. In einer verteilten Installation gibt es sie nicht.
 
 1. Die bestätigende Person meldet sich frisch über den Verwaltungsweg an: Sie öffnet die
    Verwaltung des Proxys (`NPM_ADMIN_HOST`, zum Beispiel `https://npm.example.org`) und
@@ -273,6 +349,79 @@ dazu ebenfalls frisch über den Verwaltungsweg an:
 papaia-ctl startgate acknowledge --reason="Übersteuerung mit der Betriebsadresse geprüft" \
   --by=<Konto-ID>
 ```
+
+### Nachspielen, das hier nicht laufen kann
+
+In einer verteilten Installation erreicht `papaia-replay` die Chat-Datenbank und das
+Modell-Gateway nur, wenn es mit ihnen auf dem Controller läuft
+([replay.md](../replay.md#distributed-installations)). Sonst scheitern die Aufträge dafür
+bei jeder Prüfung, und der Zugang bleibt geschlossen; eine Wiederholung ändert daran nichts.
+Zwei Personen mit `papaia-admin` können ihn dann ohne diese Aufträge öffnen. Die Löschungen
+werden damit **nicht** ausgeführt; das Nötige erledigen Sie vorher von Hand. Auf einem
+Einzelhost gibt es diesen Weg nicht, weil `papaia-replay` dort alles erreicht. Wo er nötig wird,
+weist `restore` vor der Bestätigung darauf hin.
+
+**Welche Administratoren.** Solange das Nachspielen fehlschlägt, kann jede Prüfung alle Konten
+erneut abmelden. Nach einem zurückgerollten Server-Abbild wendet sie außerdem das Löschjournal
+der Konten seit dem Abbild jedes Mal erneut an: Ein Konto, das seitdem deaktiviert wurde, neue
+Zugangsdaten erhalten oder eine Rolle oder Gruppe verloren hat, wird dann bei jeder Prüfung
+wieder geändert, auch das eines Administrators. Nach einer Wiederherstellung in einer verteilten
+Installation werden diese Änderungen einmal angewendet. Wählen Sie zwei Personen, auf die nichts
+davon zutrifft. `doctor startgate` nennt nur die Konten, die wegen geänderter Zugangsdaten oder
+wegen einer nicht benannten Rolle deaktiviert sind, nicht die schlicht deaktivierten und nicht
+die mit entzogener Gruppe. Die Anmeldung über den Verwaltungsweg zählt auch nach der Abmeldung.
+Nach einem zurückgerollten Server-Abbild hält es nicht, ein Konto vor dem Öffnen wieder zu
+aktivieren: Aktivieren Sie die Konten erst, wenn der Zugang offen ist. Nach einer
+Wiederherstellung können Sie einen Administrator schon vor dem Öffnen wieder aktivieren.
+Vergeben Sie bei geänderten Zugangsdaten ein neues Kennwort (Befehle:
+[Konten nach dem Rückweg freigeben](#konten-nach-dem-rückweg-freigeben)). Trifft es alle
+Administratoren, geben Sie über das Konto `admin` des Realm `master` einem Konto ohne solchen
+Eintrag die Rolle `papaia-admin`.
+
+1. Auf dem Controller die offenen Aufträge ansehen. Der Befehl ändert nichts. Er nennt, was
+   offen ist, was zu prüfen ist, die Befehle dafür und einen Code für genau diese Aufträge:
+
+   ```sh
+   papaia-ctl startgate open --unreplayed
+   ```
+
+2. Von Hand prüfen und erledigen:
+   - **Beendete Chat-Sitzungen.** Ein zurückgespielter Stand enthält Sitzungen, die beendet
+     waren. Auf dem Knoten des Chats alle Sitzungen löschen und nachsehen, dass keine mehr
+     da ist (`db.sessions.countDocuments()` ergibt 0).
+   - **Widerrufene Gateway-Schlüssel.** `papaia-ctl start` löscht die Schlüssel, die das
+     Löschjournal des Controllers nennt, erneut. Danach in LiteLLM nachsehen, dass keiner
+     der genannten Schlüssel vorhanden ist, und vorhandene löschen. Mit agentgateway ist hier
+     nichts zu tun: Seine Konfiguration lässt widerrufene Schlüssel weg.
+   - **Gelöschte Personen.** Ihre Daten dürfen weder im Chat noch in LiteLLM wieder
+     vorhanden sein; der Befehl nennt die Konten und das Skript für die Chat-Datenbank.
+     Zeilen im Anfrageprotokoll von agentgateway laufen mit der Aufbewahrungsfrist aus.
+3. Beide Personen melden sich frisch über den Verwaltungsweg an (wie oben beschrieben).
+   Die frische Anmeldung zeigt, dass das Konto gerade benutzt wird, nicht, dass die Person
+   zustimmt; dafür müssen beide tatsächlich zusammenwirken. Innerhalb von 5 Minuten danach,
+   mit dem Code aus Schritt 1:
+
+   ```sh
+   papaia-ctl startgate open --unreplayed --checked=<Code> --reason="<Grund>" \
+     --requested-by=<Konto-ID> --confirmed-by=<Konto-ID>
+   ```
+
+   Es sind immer zwei verschiedene Personen nötig, auch bei ausgeschaltetem
+   Vier-Augen-Prinzip. Scheitert bei dieser Prüfung etwas anderes im Kern, sind inzwischen
+   andere Aufträge offen oder läuft gerade eine Prüfung, bleibt der Zugang geschlossen, und
+   nichts wird übernommen. Scheitert das Nachspielen eines Moduls, bleibt nur dessen Adresse
+   geschlossen; die Aufträge werden trotzdem übernommen. Der Code gilt bis zum nächsten Start
+   von `papaia-lifecycle`: Nach einem Neustart oder Zurücksetzen mit Schritt 1 beginnen.
+4. `papaia-ctl doctor startgate` warnt mit `CORE-STARTGATE-UNREPLAYED`, bis eine Person mit
+   `papaia-admin` nach frischer Anmeldung bestätigt, dass die Prüfungen erledigt sind:
+
+   ```sh
+   papaia-ctl startgate acknowledge --unreplayed --reason="<Grund>" --by=<Konto-ID>
+   ```
+
+Die Entscheidung steht im Audit mit beiden Personen und den nicht ausgeführten Aufträgen und
+geht per Mail an die Betriebsadresse, wo ein Mailweg eingerichtet ist. Nach einem neuen
+Zurücksetzen schließt der Zugang wieder und braucht eine neue Bestätigung.
 
 ### Nach dem Zurückspielen: `recover-snapshot`
 
@@ -355,10 +504,60 @@ nur auf dem Host (`state/rollback/<upgrade-id>.key`, Ordner `0700`, Datei `0600`
 Sicherungsziel.
 
 - **Ein Befehl.** Scheitert das Upgrade, nennt die Ausgabe `tools/papaia-ctl rollback -y`. Der
-  Befehl wechselt den Checkout auf die Ausgangsversion, spielt R0 mit `--restart-clean` zurück
+  Befehl baut Container und Netze der laufenden Version ab (nie ein Volume), wechselt den
+  Checkout auf die Ausgangsversion, spielt R0 mit `--restart-clean` zurück
   (Löschjournale und `post-restore` laufen vor dem Start der Module), hebt die Schreibsperre
   auf, löscht den Rückwegschlüssel und endet mit `doctor`. Ein Betreiberschlüssel ist dafür
   nicht nötig.
+- **Abbau vor dem Wechsel.** Die ältere Version kennt später hinzugekommene Dienste und Add-ons
+  nicht und kann Netze davon stehen lassen. Mit `PAPAIA_SUBNET_POOL` verweigert sie dann den
+  Start, wenn das Netz eines erst nach dem Upgrade installierten Add-ons im Bereich liegt. Deshalb
+  baut die laufende Version vorher alles ab, was Docker zu den Compose-Projekten dieser
+  Installation führt, auch das Netz eines vorher angehaltenen Add-ons und, wenn es keine
+  Container mehr hat, die Netze eines entfernten. Bleibt ein Container übrig oder ein Netz eines
+  Add-ons, das R0 nicht enthält, hält `rollback` vor dem Wechsel mit Ausgang 3 an, nennt, was
+  noch da ist, und wie es weitergeht. Nach der Behebung denselben Befehl erneut ausführen.
+- **Volumes, die nur die neuere Version kennt** (etwa die Datenbank von agentgateway oder des
+  Profils `memory`), löscht die ältere Version nicht. `rollback` nennt sie vor der Bestätigung und
+  löscht sie endgültig, sobald der Checkout gewechselt hat; bis dahin bleibt jedes Volume
+  erhalten. Die eigene Kopie eines Löschjournals (`work-erasure`) bleibt und wird genannt. Lässt
+  sich ein Volume nicht löschen oder nicht zuordnen, nennt die Ausgabe den `docker volume`-Befehl,
+  und der Rückweg läuft weiter.
+- **Add-ons, die R0 nicht enthält**, nennt `rollback` vor der Bestätigung. Sie sind danach nicht
+  mehr installiert, und ihre Daten sind gelöscht. Ausnahme: Schritt 4 im nächsten Punkt.
+- **Löschprobe nach einem Rückweg.** Ab 1.16.0 führen der Arbeitsplatz und das Gedächtnis eigene
+  Löschjournale (`papaia-work.jsonl`, `papaia-memory.jsonl`). 1.15.0 kennt sie nicht. Wurde seit
+  dem Upgrade in einem davon etwas gelöscht, spielt `rollback` R0 vollständig zurück und startet
+  die Module, endet dann aber mit Ausgang 3 und „erasure probe failed“; in der Ausgabe stehen
+  diese Module auf `fail … not_installed`. Dasselbe gilt für ein Add-on, das R0 nicht enthält.
+  `rollback` nennt die Journale vor der Bestätigung. Der Ausgang ist dann zu erwarten: Die Daten
+  von R0 sind zurück, und mit ihnen das seither dort Gelöschte. Steht ein anderes Modul auf
+  `fail`, ist es ein echter Fehler. Der Aufforderung der Ausgabe, `restore` erneut auszuführen,
+  nicht folgen, sie endet genauso; auch `recover-snapshot` hilft nicht. Stattdessen:
+  1. War das Upgrade **nicht abgeschlossen**, die Schreibsperre lösen:
+     `tools/papaia-ctl upgrade --release-lock -y`. Das löscht auch den Rückwegschlüssel.
+     War es **abgeschlossen**, gibt es keine Schreibsperre, und der Befehl meldet „No upgrade is
+     in progress“. Dann `rollback` nicht noch einmal ausführen: Es verwirft alles, was seit dem
+     Rückweg geschrieben wurde. Der Rückwegschlüssel geht mit dem Ende seiner Frist.
+  2. `tools/papaia-ctl doctor` ausführen; `rollback` ist nicht mehr dazu gekommen.
+  3. Löschen, was gelöscht bleiben muss: Personen mit `tools/papaia-ctl person erase`, einzelne
+     Unterhaltungen und Einträge in der Oberfläche.
+  4. Auch ohne Fehler der Löschprobe, wenn die Installation früher schon einmal aus einer Sicherung
+     wiederhergestellt wurde und `rollback` Add-ons als endgültig gelöscht genannt hat: Mit
+     `docker volume ls` nachsehen, ob Volumes dieser Add-ons stehen geblieben sind, und jedes mit
+     `docker volume rm <Name>` löschen. Sie enthalten noch die Daten der neueren Version. Die Namen
+     beginnen mit dem Namen des Add-ons und `_` (Ausnahmen im README, „Deleting the data of an
+     add-on“). Volumes des Kerns und noch installierter Add-ons nicht anfassen
+     ([#1076](https://github.com/Fidonis/papaia/issues/1076)).
+
+  Die Journale am Sicherungsziel nicht löschen oder verschieben. Sie sind der Nachweis der
+  Löschungen, und das nächste Upgrade wendet sie wieder an.
+- **Schritt für Schritt** beginnt der Rückweg mit
+  `tools/papaia-ctl stop --clean-up --addons`, vor dem `git checkout`. Anders als `rollback` sucht
+  `stop` nicht nach Resten: mit
+  `docker ps --all --filter label=com.docker.compose.project=<Projekt>` prüfen, ob noch Dienste
+  eines inzwischen ausgeschalteten Profils da sind. Volumes, die nur die neuere Version kennt,
+  bleiben dabei stehen.
 - **Von 1.14.0 auf 1.13.0** ist danach oft Handarbeit nötig: Einige Add-ons starten nicht, oder
   Konten sind deaktiviert. Vor dem Upgrade lesen:
   [Rückweg von 1.14.0 auf 1.13.0](#rückweg-von-1140-auf-1130).
@@ -386,6 +585,14 @@ Sicherungsziel.
 - **Ohne Rückwegschlüssel** (`upgrade --no-rollback-key`) prüft Stufe 0 des Upgrades den
   Sicherungsschlüssel (`--identity`) und bricht ohne passenden Schlüssel ab: „Without a
   matching backup key there is no way back; the upgrade was not started.“
+- **Zurück auf 1.15.0: Warnung `state_epoch` übergehen.** Mit dem Profil `lifecycle` meldet
+  `papaia-ctl doctor` von 1.15.0 nach einem Rückweg oder einem `restore` „a returned snapshot is not
+  finished; run 'papaia-ctl recover-snapshot'“; `rollback` weist vor der Bestätigung darauf hin. Die
+  Startsperre hat das Löschjournal nach der Wiederherstellung einmal nachgespielt, und 1.15.0 zählt
+  das nicht dazu. Führen Sie `recover-snapshot` nur aus, wenn wirklich ein Schnappschuss der VM oder
+  eines Volumes zurückkam: Mit papaia Flow 0.1.0 scheitert es, und Flow bleibt aus; außerdem löscht
+  es den Rückwegschlüssel eines Upgrades. Die Warnung kann nach dem nächsten Upgrade bis zum
+  nächsten `restore` bleiben und lässt sich auch dort übergehen.
 
 ### Rückweg von 1.14.0 auf 1.13.0
 

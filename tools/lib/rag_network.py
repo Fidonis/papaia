@@ -10,7 +10,11 @@ this host:
   `papaia-rag-net` while their own profile runs on this host: the identity provider (the
   signing keys, the ingester's token for the registry), the model gateway (embeddings,
   reranking), the chat, papaia-manager, Mein Bereich, the edge (Qdrant's dashboard) and the
-  link gateway of a distributed installation. Nothing else reaches the profile.
+  link gateway of a distributed installation. No other service joins that network.
+- **The workplace.** It calls the catalog addresses of the profile, which are the two TLS
+  bridges, and nothing else of it. While `rag` and `work` run on this host, `papaia-work-bff`,
+  `qdrant-mcp-tls` and `qdrant-ingest-tls` share an internal network of their own,
+  `<project>-papaia-rag-work`; the workplace does not join `papaia-rag-net`.
 - **The ingester's way out.** The ingester alone reads remote sources. It gets an internal
   network of its own, `<project>-papaia-rag-egress`, shared with papaia-egress only (alias
   `egress-papaia-rag`), and `HTTPS_PROXY` pointing there. The proxy lets it reach the hosts
@@ -49,7 +53,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, direct_ports, egress, me_connect
+from . import common, direct_ports, egress, gateway_address, me_connect, rag_images
 
 PROFILE = "rag"
 NETWORK = "papaia-rag-net"
@@ -57,6 +61,12 @@ SOURCE = "papaia-rag"
 INGESTER = "qdrant-ingest"
 SEARCH = "qdrant-mcp"
 QDRANT = "qdrant"
+TIKA = "qdrant-ingest-tika"
+EXTRACT_NETWORK = "papaia-rag-extract-net"
+# The workplace and what it may dial of the profile: the addresses the catalog names.
+WORKPLACE = "papaia-work-bff"
+WORKPLACE_PROFILE = "work"
+BRIDGES = ("qdrant-mcp-tls", "qdrant-ingest-tls")
 OVERRIDE = "docker-compose.rag-net.override.yml"
 CATALOG_JOBS = Path("ai") / "rag" / "catalog" / "jobs.yaml"
 RAG_ENV = Path("ai") / "rag" / ".env"
@@ -71,6 +81,7 @@ DIRECT_KEY = "RAG_INGEST_DIRECT_ROUTE"
 PEERS: dict[str, str] = {
     "keycloak": "keycloak",
     "litellm": "litellm",
+    "agentgateway": "agentgateway",
     "librechat": "librechat",
     "papaia-manager": "manager",
     "me-web": "me",
@@ -80,7 +91,8 @@ PEERS: dict[str, str] = {
 
 # Names the ingester reaches inside the stack, never through the proxy.
 NO_PROXY = (
-    "localhost", "127.0.0.1", "::1", "keycloak", "litellm", "qdrant", "qdrant-mcp",
+    "localhost", "127.0.0.1", "::1", "keycloak", "litellm", "model-gateway", "agentgateway",
+    "qdrant", "qdrant-mcp",
     "qdrant-ingest-tika", "qdrant-ingest-docling", "connect", "papaia-audit",
 )
 
@@ -116,6 +128,10 @@ def egress_network(env: dict[str, str]) -> str:
 
 def connect_network(env: dict[str, str]) -> str:
     return f"{project(env)}-{SOURCE}-connect"
+
+
+def workplace_network(env: dict[str, str]) -> str:
+    return f"{project(env)}-{SOURCE}-work"
 
 
 def _host_profiles(env: dict[str, str]) -> set[str]:
@@ -349,10 +365,16 @@ def override(config_dir: Path, *, connect: bool | None = None) -> dict | None:
         for service, profile in PEERS.items()
         if profile in host
     }
+    for gateway in gateway_address.GATEWAYS:
+        if gateway not in gateway_address.running(env):
+            services.pop(gateway, None)
+        elif gateway in services:
+            services[gateway] = {
+                "networks": gateway_address.on_networks(gateway, env, {NETWORK: {}})}
     egress_net = egress_network(env)
     proxy = f"http://{egress.alias(SOURCE)}:{egress.PORT}"
     ingester: dict = {
-        "networks": {NETWORK: {}, "papaia-rag-extract-net": {}, egress_net: {}},
+        "networks": {NETWORK: {}, EXTRACT_NETWORK: {}, egress_net: {}},
         "environment": {
             "HTTPS_PROXY": proxy,
             "https_proxy": proxy,
@@ -372,11 +394,24 @@ def override(config_dir: Path, *, connect: bool | None = None) -> dict | None:
         ingester["networks"]["papaia-net"] = {}
     from . import model_gateway  # it renders the routes this override reads
 
+    # The search server reranks only through a route its module key holds (ADR 0048
+    # decision 21); the render of the gateway has written the routes before this.
+    search_env = {}
     reranker = model_gateway.search_reranker(config_dir)
     if reranker:
-        # The search server reranks only through a route its module key holds (ADR 0048
-        # decision 21); the render of the gateway has written the routes before this.
-        services.setdefault(SEARCH, {})["environment"] = {"RERANK_MODEL": reranker}
+        search_env["RERANK_MODEL"] = reranker
+    # New personal collections record the model that makes their vectors, not the alias.
+    personal = model_gateway.personal_embedding_model(config_dir)
+    if personal != rag_images.PERSONAL_EMBEDDING_MODEL:
+        search_env["PERSONAL_EMBEDDING_MODEL"] = personal
+    if search_env:
+        services.setdefault(SEARCH, {})["environment"] = search_env
+    if WORKPLACE_PROFILE in host:
+        work_net = workplace_network(env)
+        networks[work_net] = {"name": work_net, "internal": True}
+        services[WORKPLACE] = {"networks": {work_net: {}}}
+        for bridge in BRIDGES:
+            services[bridge] = {"networks": {NETWORK: {}, work_net: {}}}
     if connect if connect is not None else _connect_wired(env):
         net = connect_network(env)
         networks[net] = {"name": net, "internal": True}
@@ -394,6 +429,9 @@ def override(config_dir: Path, *, connect: bool | None = None) -> dict | None:
         })
         services[me_connect.REGISTRY_SERVICE] = {"networks": {net: {}}}
     services[INGESTER] = ingester
+    # The platform's extraction server also runs for the workplace, on papaia-extract-net;
+    # the ingester and the search server reach it on their extraction network.
+    services[TIKA] = {"networks": {EXTRACT_NETWORK: {}}}
     services[egress.SERVICE] = {
         "networks": {
             egress.EGRESS_NETWORK: {},
