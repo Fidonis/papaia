@@ -12,6 +12,32 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [1.16.0] - 2026-12-29
+
+Release of suite 1.16.0: agentgateway is the model gateway of a new installation, the
+workplace gets web search, document text, presets and an erasure journal, and the knowledge map
+answers through the platform catalog. papaia-manager 1.14.0, papaia-me 0.5.0, the workplace
+papaia-work 0.6.0 and the connection registry papaia-connect 0.3.0 are pinned. Studio, Flow and
+the assistant (papaia-studio 0.3.0, papaia-flow 0.3.0, papaia-assist 0.2.0) are part of the
+suite again; papaia-data stays outside it.
+
+### Release
+
+- `VERSION` is `1.16.0`. The own images papaia-audit, papaia-chat-relay, papaia-docker-gate,
+  papaia-egress, papaia-extract, papaia-lifecycle, papaia-memory, papaia-people, papaia-replay
+  and papaia-websearch are built reproducibly with `tools/build-images build` and pinned as
+  `<name>:1.16.0@sha256:<digest>`.
+- The signed bill of materials `compat/suite-1.16.0.yaml` lists every image of the delivery.
+- Suite 1.16.0 serves the add-on contract window 1..32. It names papaia-manager
+  `>=1.14.0,<1.15.0`, papaia-me `>=0.5.0,<0.6.0`, papaia-work `>=0.6.0,<0.7.0`, papaia-connect
+  `>=0.3.0,<0.4.0`, papaia-studio and papaia-flow `>=0.3.0,<0.4.0`, papaia-assist
+  `>=0.2.0,<0.3.0`, paperless `>=3.0.0,<4.0.0`, qdrant and qdrant-connect `>=4.0.0,<5.0.0` and
+  espocrm `>=0.2.0,<0.3.0`. `compat/suite-kit.yaml` describes the same suite.
+- The images papaia-manager 1.14.0, papaia-me 0.5.0, papaia-work-bff and papaia-work-web 0.6.0,
+  papaia-connect 0.3.0, papaia-knowledge-map 0.4.0, qdrant-mcp-rbac 0.8.0 and qdrant-ingest 1.5.0
+  are pinned by digest.
+- `tools/check-image-pins check --mode=release` checks that every pin resolves.
+
 ### Added
 
 - **agentgateway is the model gateway of a new installation** (`PAPAIA_MODEL_GATEWAY`). A
