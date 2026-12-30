@@ -663,12 +663,13 @@ CVE-2026-40355, CVE-2026-40356, CVE-2026-71199, CVE-2026-71200, fixed from
 CVE-2026-124709, a denial of service in the QUIC server of OpenSSL, fixed from
 `3.5.9-r2` on), `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r35` (the base
 carries `1.37.0-r31` with CVE-2026-140044, CVE-2026-38753, CVE-2026-38754 and
-CVE-2026-124747), `sqlite-libs` `3.54.1-r1` (the base carries `3.53.4-r0` with
+CVE-2026-124747), `sqlite-libs` `3.54.1-r2` (the base carries `3.53.4-r0` with
 CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in `3.54.1-r0`;
-`3.54.1-r1` also fixes CVE-2026-119586) and `musl` and `musl-utils` `1.2.6-r5` (the base
-carries `1.2.6-r3` with only the first part of the fix for CVE-2026-107891; `1.2.6-r5`
-has the rest and fixes OVE-20261229-0001). These are the versions the repositories of the
-base serve, for both platforms.
+`3.54.1-r1` also fixes CVE-2026-119586, `3.54.1-r2` CVE-2026-154739 and
+CVE-2026-154740) and `musl` and `musl-utils` `1.2.6-r5` (the base carries `1.2.6-r3` with
+only the first part of the fix for CVE-2026-107891; `1.2.6-r5` has the rest and fixes
+OVE-20261229-0001). These are the versions the repositories of the base serve, for both
+platforms.
 The same rules hold: no other package is upgraded, no exception is written, the
 stage goes once a digest of the base tag carries the fix, and a version the
 repositories no longer serve fails the build.

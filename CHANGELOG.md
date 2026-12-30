@@ -26,6 +26,34 @@ based on merged pull requests; this file mirrors the published releases.
 - **`rollback` says when it cannot tell whether the erasure probe will fail.** When the commit of
   the release to go back to is missing in the checkout, it said nothing, as if no journal were
   affected.
+- **A web search of the chat without a reranker model no longer logs a refused key.** The chat
+  asked the reranker on each search even when no model was named for it, and the model gateway
+  answered 401. Without `RERANKER_MODEL` in `ai/jinaai/.env` the rendered `librechat.yaml` now
+  sets `webSearch.rerankerType: none`, and the chat takes the passages in the order of the page
+  as before. A reranker type of your overlay and another Jina address stay in effect. No step is
+  needed beyond the upgrade (`docs/web-search.md`,
+  [#1083](https://github.com/Fidonis/papaia/issues/1083)).
+- **The chat finds the workflows of papaia Flow.** The access token of the chat did not name the
+  person in the claim `person_id`, so Flow's tools connected but `find_workflows` was always
+  empty. The client `librechat` now maps the claim like the clients of the other modules. Its
+  value is the user id the token already holds as `sub`, so no recipient of the token learns
+  anything new. An existing installation gets the mapper with the next `papaia-ctl start`, which
+  `upgrade` runs; a person who stays signed in gets the claim with the next access token. With an
+  external Keycloak, add the mapper by hand (`src/infra/keycloak/README.md`)
+  ([#1075](https://github.com/Fidonis/papaia/issues/1075)).
+- **A full distributed restore no longer reports success when the start after it failed.** In a
+  distributed installation, `papaia-ctl restore` now says that the data is restored but the
+  platform is not in order, names `papaia-ctl start` as the next step and ends with exit code 3.
+  `backup.log` records `result=partial` with `start=failed`. The same final message replaces
+  "restore failed" where a restore of the chat or model gateway data alone could not set up the
+  chat role or the model keys again ([#1057](https://github.com/Fidonis/papaia/issues/1057)).
+
+### Security
+
+- **papaia-audit, papaia-memory and papaia-websearch take the fixed SQLite library.** Alpine
+  replaced `sqlite-libs` 3.54.1-r1 with 3.54.1-r2, which fixes CVE-2026-154739 and
+  CVE-2026-154740. With the earlier version gone from the repositories, the three images no
+  longer built. Their programs are unchanged.
 
 ## [1.16.0] - 2026-12-30
 
@@ -883,6 +911,7 @@ even if the `start` it runs after the data restore failed, for example because a
 add-on did not start or the role sync failed. The errors are in the output, but not in the last
 line, the exit code or the recorded event. Read the output, run `papaia-ctl start` again and
 check with `papaia-ctl doctor` ([#1057](https://github.com/Fidonis/papaia/issues/1057)).
+Fixed in 1.16.1.
 
 ### Known issue: a rollback to 1.15.0 or earlier ends with exit 3 after deletions
 
