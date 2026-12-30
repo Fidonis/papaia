@@ -315,6 +315,7 @@ def test_invalid_rows_are_refused_and_only_the_valid_prefix_is_stored(stack: Sta
     assert prefix["body"] == {"acknowledged": [{"source_seq": 1, "seq": 1}]}
     assert gap == {"status": 422, "body": {"error_code": "audit.source_seq_gap"}}
     assert foreign_writer["status"] == 422
+    assert _refused(stack, "papaia-data") == [("papaia-data", 5)]
 
 
 # Runs in the service's container: every page of a person's own operations, two rows each,
@@ -470,9 +471,11 @@ def _continue(stack: Stack, source: str, at: int, *,
     return stack.service("source-continue", stdin=json.dumps(request))
 
 
-def _refused(stack: Stack) -> list[tuple[str, int]]:
+def _refused(stack: Stack, source: str) -> list[tuple[str, int]]:
+    """What the store holds as refused for `source`; the other tests leave refusals of theirs."""
     report = json.loads(stack.service("siem-status", check=True).stdout)
-    return [(s["source"], s["source_seq"]) for s in report.get("refused_sources", [])]
+    return [(s["source"], s["source_seq"]) for s in report.get("refused_sources", [])
+            if s["source"] == source]
 
 
 CONFLICT = {"status": 422, "body": {"error_code": "audit.source_seq_conflict"}}
@@ -496,7 +499,7 @@ def test_a_source_that_started_over_is_refused_until_an_operator_continues_it(st
     )
     assert refused == CONFLICT
     assert _seqs(repeat) == [(2, 2)]
-    assert _refused(stack) == [("papaia-studio", 1)]
+    assert _refused(stack, "papaia-studio") == [("papaia-studio", 1)]
     direct = stack.psql("ingest", (
         "SELECT * FROM audit.source_continue('papaia-studio', 1, 'a reason of enough"
         " characters', 'c-1', 7, true, 'host:anna')"
@@ -508,7 +511,7 @@ def test_a_source_that_started_over_is_refused_until_an_operator_continues_it(st
     done = _continue(stack, "papaia-studio", 1)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)["continued_at_source_seq"] == 1
-    assert _refused(stack) == []
+    assert _refused(stack, "papaia-studio") == []
     again = _continue(stack, "papaia-studio", 1)
     assert again.returncode == 2 and "no refused row" in again.stderr
 
@@ -589,7 +592,7 @@ def test_a_source_with_missing_rows_is_continued_only_when_the_gap_is_accepted(s
     answer = json.loads(done.stdout)
     assert (answer["continued_at_source_seq"], answer["missing_from"],
             answer["missing_until"]) == (9, 3, 8)
-    assert source not in dict(_refused(stack))
+    assert _refused(stack, source) == []
     assert _seqs(send(row(9), row(10))) == [(9, 3), (10, 4)]
 
     kept = stack.psql("read", (
@@ -727,7 +730,7 @@ def test_a_restored_source_behind_its_last_number_can_be_continued_back(stack: S
     # One more than any numbering held is a gap; the number after its own last one is not.
     assert send(connect(19, "restored"))["body"] == {"error_code": "audit.source_seq_gap"}
     assert send(connect(12, "restored")) == CONFLICT
-    assert _refused(stack) == [("papaia-connect", 12)]
+    assert _refused(stack, "papaia-connect") == [("papaia-connect", 12)]
     assert _continue(stack, "papaia-connect", 12).returncode == 0
     assert _seqs(send(connect(12, "restored"))) == [(12, 25)]
 
@@ -735,11 +738,11 @@ def test_a_restored_source_behind_its_last_number_can_be_continued_back(stack: S
     # in the store, and it is reported again as soon as the held sender tries again.
     assert send(connect(12, "other")) == CONFLICT
     assert _seqs(send(connect(13, "restored"))) == [(13, 26)]
-    assert _refused(stack) == []
+    assert _refused(stack, "papaia-connect") == []
     assert _continue(stack, "papaia-connect", 12).returncode == 2
     assert send(connect(12, "other")) == CONFLICT
     assert _seqs(send(connect(14, "restored"))) == [(14, 27)]
-    assert _refused(stack) == [("papaia-connect", 12)]
+    assert _refused(stack, "papaia-connect") == [("papaia-connect", 12)]
     removed = stack.psql("owner", "DELETE FROM audit.source_refusal")
     assert "cannot be changed or removed" in removed.stderr
     denied = stack.psql("ingest", "UPDATE audit.source_refusal SET cleared_at = now()")
@@ -751,7 +754,7 @@ def test_a_restored_source_behind_its_last_number_can_be_continued_back(stack: S
         " cleared_at = cleared_at - interval '8 days' WHERE source = 'papaia-connect'"
     ))
     assert aged.returncode == 0, aged.stderr
-    assert _refused(stack) == []
+    assert _refused(stack, "papaia-connect") == []
     assert _continue(stack, "papaia-connect", 12).returncode == 2
 
     verified = stack.service("verify", "--source", "papaia-connect")
