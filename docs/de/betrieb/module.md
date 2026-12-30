@@ -1306,7 +1306,18 @@ Der Katalogeintrag `qdrant.collections` nennt auch die Operationen des Suchserve
 Suche über alle eigenen Sammlungen (`search_my_collections`), Stichwortsuche, Lesen eines
 Dokuments, Schreiben von Dokumenten als Text und die eigene Sammlung einer Person
 (`add_personal_document` und folgende, Datenklasse `personal`) mit Export und Löschung durch
-Sammlungsverwalter (`export_personal_data`, `erase_personal_data`).
+Sammlungsverwalter (`export_personal_data`, `erase_personal_data`). Ab qdrant-mcp-rbac 0.8.0
+kommen die Gliederung eines Dokuments (`outline_document`) und das Prüfen wörtlicher Zitate
+(`check_quotes`) hinzu, und die Suchen nehmen wahlweise `mode`, `rerank`, `max_per_document`
+und `phrase` (Version 2 dieser Operationen). `phrase` braucht einen Volltextindex für
+Wortfolgen, sonst antwortet der Suchserver mit `phrase_not_supported`.
+
+Das Schreiben in gemeinsame Sammlungen (`upsert_documents`, `upsert_points`) trägt ab Core
+1.16.0 die höchste Datenklasse `internal` (vorher `confidential`): Module, die sich nach der
+Klasse im Katalog richten, etwa der Arbeitsplatz, lehnen es aus einem Gespräch oberhalb von
+`internal` ab. Die Klasse der Sammlung ändert daran nichts, und eine Obergrenze des Betreibers
+kann den Wert nur weiter senken. Lesen, die eigenen Dokumente einer Person und die Aufträge des
+Ingesters bleiben, wie sie sind.
 
 Die Datenklasse je Sammlung, diese Operationen, die Audit-Zeilen des Suchservers (Quelle
 `mcp-qdrant`) und docling-serve wirken erst mit den Versionen von Suchserver und Ingester, die sie auswerten

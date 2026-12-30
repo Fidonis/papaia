@@ -195,6 +195,12 @@ based on merged pull requests; this file mirrors the published releases.
   `qdrant.collections` gets a role and a start page widget and with that a new content hash. A
   module that bound an approval to that hash asks for it again
   ([#869](https://github.com/Fidonis/papaia/issues/869)).
+- **Writes into shared collections of `rag` take content up to `internal`.** The operations
+  `upsert_documents` and `upsert_points` of `qdrant.collections` now have the highest data
+  class `internal` instead of `confidential`. Modules that go by the class of the catalog, such
+  as the workplace, refuse these writes from a conversation above `internal`. Reading, the
+  person's own documents and the jobs of the ingester are as before. The search server has to
+  be approved again, as above ([docs/rag.md](docs/rag.md#operations-of-the-search-server)).
 - **Entries below a data class ceiling get a new content hash.** With the field
   `data_class_declared` (below), the hash of a catalog entry that has a confirmed ceiling
   changes, at this upgrade and again when a reader that holds the field back is installed or
@@ -328,6 +334,11 @@ based on merged pull requests; this file mirrors the published releases.
   is installed or removed, and a module that bound an approval to that hash asks for it again
   ([#938](https://github.com/Fidonis/papaia/issues/938),
   [#966](https://github.com/Fidonis/papaia/issues/966)).
+- **Outlines, quotation checks and search options of the search server.** The catalog entry
+  `qdrant.collections` declares `outline_document`, `check_quotes` and the optional
+  parameters `mode`, `rerank`, `max_per_document` and `phrase` of qdrant-mcp-rbac 0.8.0; the
+  three searches that take them have version 2. The entry's `content_hash` changes, so
+  modules that approved the search server ask for a new approval (`docs/rag.md`).
 - **Roles a new version of an add-on drops can be deleted.** `papaia-ctl addon upgrade` and
   `addon rollback` list a realm role the version they switch to no longer declares, with the
   users and groups that hold it, and delete it once that version runs, only after confirmation

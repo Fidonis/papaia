@@ -513,18 +513,35 @@ group's grant has no effect in the chat.
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
 the search server; its `operations.json` is generated from that file. Besides the operations
-of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
+of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0 and, marked
+below, two of 0.8.0:
 
 | Operation | Effect | Highest data class | What it does |
 |---|---|---|---|
 | `search_my_collections` | read | `confidential` | one text query over every collection the person may read, or the ones named |
 | `search_collection_by_keyword` | read | `confidential` | full-text match on the stored text of one collection, paged |
 | `read_document` | read | `confidential` | the pieces of one document in order, paged |
-| `upsert_documents` | write | `confidential` | writes documents as text; the server embeds them with the collection's model |
+| `outline_document` | read | `confidential` | the headings of one document in order, from qdrant-mcp-rbac 0.8.0 on |
+| `check_quotes` | read | `confidential` | whether quotations stand in one document word for word, from qdrant-mcp-rbac 0.8.0 on |
+| `upsert_documents` | write | `internal` | writes documents as text into a shared collection; the server embeds them with the collection's model |
 | `add_personal_document` | write | `personal` | stores a text in the person's own collection |
 | `list_personal_documents`, `search_personal_documents`, `export_personal_documents` | read | `personal` | lists, searches and exports the person's own documents |
 | `delete_personal_document` | delete | `personal` | deletes one of the person's own documents |
 | `export_personal_data`, `erase_personal_data` | read, delete | `personal` | the personal collection of one person, by `sub`; collection administrators only |
+
+From qdrant-mcp-rbac 0.8.0 on the searches take further, optional parameters, and their
+operations have version 2. `mode` (`hybrid` or `dense`) and `rerank` choose how
+`search_collection_by_text` searches, `max_per_document` (also `search_my_collections`)
+limits the hits of one document, and `phrase` makes `search_collection_by_keyword` find the
+words side by side in their order. `phrase` needs a full-text index made for phrases; a
+collection without one answers `phrase_not_supported`.
+
+The operations that write into a shared collection, `upsert_documents` and `upsert_points`,
+have the highest data class `internal` (before core 1.16.0 `confidential`). A module that
+goes by the class of the catalog, such as the workplace, refuses such a write from a
+conversation above `internal`. The class of the collection does not change this, and a
+ceiling of the operator can only lower it further. Reading, the person's own documents and
+the jobs of the ingester are as before.
 
 Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
