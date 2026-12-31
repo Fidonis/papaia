@@ -116,9 +116,10 @@
 #                            workplace presets (setup, start and addon do it too)
 #   papaia-ctl rag egress    [--config-dir=PATH] — the RAG ingester's allow list at
 #                            papaia-egress follows its job catalog (after a new source)
-#   papaia-ctl model-gateway migrate-report [--config-dir=PATH] — what LiteLLM holds in its
-#                            database that agentgateway does not read: the models, as a
-#                            proposal for the model file, and the keys made there
+#   papaia-ctl model-gateway migrate-report [--write [--declare-servers]] [--config-dir=PATH]
+#                            — what LiteLLM holds that agentgateway does not read; --write
+#                            puts the models and keys that can be taken over into the
+#                            operator's files (--declare-servers: also servers outside)
 #   papaia-ctl catalog ceiling list [--json] [--config-dir=PATH] — the ceilings that lower
 #                            the data class of a catalog entry (the catalog never raises
 #                            a declared class)

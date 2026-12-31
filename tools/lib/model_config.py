@@ -860,6 +860,13 @@ def plan_change(config_dir: Path, repo_root: Path, request: dict,
         plan.models_text, plan.comments_lost = edited_models(
             None if raw is None else raw.decode("utf-8"), items, changed)
 
+    listed = [p.strip() for p in env.get(model_routes.DATABASE_VAR, "").split(",") if p.strip()]
+    added_names = {c["name"] for c in plan.changes if c["action"] == "add"}
+    kept_pairs = [p for p in listed if p.partition("=")[0].strip() not in added_names]
+    if kept_pairs != listed:
+        # A name of the files takes its class there; the render refuses it in both places.
+        plan.env[model_routes.DATABASE_VAR] = ",".join(kept_pairs)
+
     for key, value in request.get("defaults", {}).items():
         if env.get(DEFAULTS[key], "").strip() != value.strip():
             plan.env[DEFAULTS[key]] = value.strip()

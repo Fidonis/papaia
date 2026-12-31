@@ -1,7 +1,8 @@
 """What an installation holds in LiteLLM's database that agentgateway does not read
 (`papaia-ctl model-gateway migrate-report`, docs/model-gateway.md): the models added in
-LiteLLM's Admin UI, as a proposal for the operator's model file where they can be taken,
-and the keys made there.
+LiteLLM's Admin UI, the keys and teams made there, and the routes of LiteLLM's configuration
+agentgateway does not serve. `--write` puts what can be taken over into the operator's model
+and key files. `upgrade` moves an installation that has nothing left behind (ADR 0057).
 
 Read from the running LiteLLM. Only the fields named here are written: parameters of a
 model can hold credentials.
@@ -10,19 +11,50 @@ model can hold credentials.
 from __future__ import annotations
 
 import re
+import tempfile
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, hosted_model, model_file, model_gateway, model_routes
+from . import (
+    common,
+    config_owner,
+    gateway_address,
+    hosted_model,
+    model_file,
+    model_gateway,
+    model_prices,
+    model_routes,
+    semver,
+    topology,
+)
 
 # The providers whose endpoint takes the requests agentgateway sends (lib/agentgateway.py).
 _PROVIDERS = hosted_model.LOCAL_PROVIDERS - {"ollama", "ollama_chat"}
 _TYPES = {mode: kind for kind, mode in model_file.TYPES.items() if mode} | {
     None: "chat", "chat": "chat"}
-_MOVED = frozenset({"model", "api_base", "custom_llm_provider"})
+_MOVED = frozenset({"model", "api_base", "custom_llm_provider",
+                    *model_prices.LITELLM_KEYS.values()})
 _PAGE = 100
+# `upgrade` moves an installation that comes from 1.16 (ADR 0057). An upgrade from an older
+# release asks the question of 1.16.0 (changes/1.16.0.yaml) and keeps its answer.
+MOVE_SINCE, MOVE_BEFORE = "1.16.0", "1.17.0"
+_MOVE_LATER = ("To move later: 'papaia-ctl model-gateway migrate-report --write', check what it "
+               "wrote, then 'papaia-ctl setup --model-gateway=agentgateway' and 'papaia-ctl "
+               "start' (docs/model-gateway.md).")
+_NO_COUNTERPART = ("agentgateway has no budgets, users or teams, does not take over LiteLLM's "
+                   "usage history, generates no images and serves no Ollama API.")
+# The team LiteLLM files the sessions of its own Admin UI under: no key anybody made.
+_UI_TEAM = "litellm-dashboard"
+_ALL_MODELS = "all-proxy-models"
+# Written by `--write` into the audit log as who changed the model file.
+_PERSON = "papaia-ctl"
+_KEYS_HEADER = ("# Keys for tools of your own (docs/model-gateway.md, \"Models and keys of "
+                "your own\").\n")
 # Stands for a part the report does not write; the render takes no file that holds it.
 _LEFT_OUT = "$LEFT-OUT"
 # The paths of an address that are written: the usual ones of a model API. Any other may carry
@@ -107,15 +139,43 @@ def _proposal(entry: dict, classes: dict[str, str],
     if "." in host or ":" in host:
         notes.append("if its address is outside the installation, declare the host in "
                      f"{hosted_model.TRUSTED_VAR}; its key is then INFERENCE_HOST_<NAME>")
+    price = model_prices.of_entry({"litellm_params": params})
+    if price:
+        item["price"] = {side: float(value) for side, value in price.items()}
     others = sorted(_shown(str(p)) for p in set(params) - _MOVED)
     if others:
         notes.append(f"not moved: {', '.join(others)}")
     return item, notes
 
 
-def _own_keys(admin) -> list[str]:
-    """One line for each key of LiteLLM that is no module's: alias, models, budget."""
-    lines: list[str] = []
+@dataclass(frozen=True)
+class Key:
+    alias: str | None
+    models: tuple[str, ...]  # empty: every model
+    budget: float | None = None
+
+    @property
+    def name(self) -> str:
+        """The name the key has in keys.yaml, empty when the alias gives none."""
+        return re.sub(r"[^a-z0-9]+", "-", (self.alias or "").lower()).strip("-")[:40].strip("-")
+
+    def line(self) -> str:
+        return (f"{_shown(self.alias) if self.alias else '(without a name)'}: models "
+                f"{', '.join(_shown(m) for m in self.models) or 'all'}"
+                + (f", budget {self.budget}" if self.budget is not None else ""))
+
+
+def _expired(value: object) -> bool:
+    try:
+        until = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return until.replace(tzinfo=until.tzinfo or timezone.utc) < datetime.now(timezone.utc)
+
+
+def _own_keys(admin) -> list[Key]:
+    """The keys of LiteLLM that are no module's and no session of its Admin UI."""
+    found: list[Key] = []
     page = pages = 1
     while page <= pages:
         status, body = admin.call(
@@ -128,21 +188,62 @@ def _own_keys(admin) -> list[str]:
             alias = row.get("key_alias")
             if isinstance(alias, str) and alias.startswith(model_gateway.key_alias("")):
                 continue
+            if row.get("team_id") == _UI_TEAM or _expired(row.get("expires")):
+                continue
             models = row.get("models") if isinstance(row.get("models"), list) else []
             budget = row.get("max_budget")
-            lines.append(
-                f"{_shown(alias) if alias else '(without a name)'}: models "
-                f"{', '.join(_shown(m) for m in models) or 'all'}"
-                + (f", budget {budget}" if isinstance(budget, int | float) else "")
-            )
+            found.append(Key(
+                alias if isinstance(alias, str) else None,
+                tuple(m for m in models if isinstance(m, str) and m != _ALL_MODELS),
+                budget if isinstance(budget, int | float) else None,
+            ))
         pages = body.get("total_pages") if isinstance(body.get("total_pages"), int) else 1
         page += 1
-    return lines
+    return found
 
 
-def report(config_dir: Path, admin) -> str:
-    """The report as a YAML document: the proposal for the model file, everything else in
-    comments."""
+def _teams(admin) -> list[str]:
+    status, body = admin.call("GET", "/team/list")
+    rows = body.get("teams") if isinstance(body, dict) else body
+    if status != 200 or not isinstance(rows, list):
+        raise model_gateway.ModelGatewayError(f"LiteLLM refused to list its teams ({status})")
+    return sorted(
+        _shown(str(row.get("team_alias") or row.get("team_id")))
+        for row in rows
+        if isinstance(row, dict) and row.get("team_id") != _UI_TEAM
+    )
+
+
+@dataclass
+class Inventory:
+    """What LiteLLM holds and agentgateway does not read."""
+
+    # (name, the entry for models.yaml or None, notes), in the order LiteLLM lists them.
+    models: list[tuple[str, dict | None, list[str]]] = field(default_factory=list)
+    keys: list[Key] = field(default_factory=list)
+    teams: list[str] = field(default_factory=list)
+    routes: list[str] = field(default_factory=list)
+
+    def outstanding(self, config_dir: Path) -> list[str]:
+        """One line for everything that would be left behind by a move, empty when nothing
+        would. A model or key the operator's files name already is taken over."""
+        declared = _declared_models(config_dir)
+        named = {name for name, _, _ in model_file.keys(config_dir)}
+        found = [f"model {_shown(name)}" for name in dict.fromkeys(n for n, _, _ in self.models)
+                 if name not in declared]
+        found += [f"key {key.line()}" for key in self.keys if key.name not in named]
+        found += [f"team {team}" for team in self.teams]
+        found += self.routes
+        return found
+
+
+def _declared_models(config_dir: Path) -> set[str]:
+    return {str(item.get("name")) for item in model_file.raw_models(config_dir)}
+
+
+def inventory(config_dir: Path, admin, repo_root: Path | None = None) -> Inventory:
+    """What LiteLLM holds, from the running LiteLLM and, with `repo_root`, from its
+    configuration."""
     config_dir = Path(config_dir)
     env = common.parse_env_file(config_dir / ".env")
     classes: dict[str, str] = {}
@@ -150,35 +251,275 @@ def report(config_dir: Path, admin) -> str:
         name, _, value = (part.strip() for part in pair.partition("="))
         if name and value:
             classes[name] = value
-    items: list[dict] = []
-    comments = [
-        "What LiteLLM holds in its database and agentgateway does not read.",
-        f"Models: put the list below into $PAPAIA_CONFIG_DIR/{model_file.MODELS_FILE}, take",
-        f"the moved names out of {model_routes.DATABASE_VAR}, delete the models in LiteLLM's",
-        "Admin UI and run 'papaia-ctl start'. LiteLLM does not give out a model's key: where",
-        "a server needs one, set it in ai/litellm/.env and name the variable under `key`.",
-    ]
+    found = Inventory()
     taken: set[str] = set()
     for entry in _database_models(admin):
-        name = _shown(entry.get("model_name"))
+        name = str(entry.get("model_name"))
         item, notes = _proposal(entry, classes, env.get(model_routes.ROOT_VAR, "").strip())
         if item is not None and item["name"] in taken:
             item, notes = None, ["a further deployment under the same name; the file takes one"]
+        if item is not None:
+            taken.add(item["name"])
+        found.models.append((name, item, notes))
+    found.keys = _own_keys(admin)
+    found.teams = _teams(admin)
+    if repo_root is not None:
+        from . import agentgateway  # it imports the render, which this module does not need
+
+        try:
+            lost, left_out = agentgateway.switch_check(config_dir, repo_root)
+        except agentgateway.AgentGatewayError as exc:
+            raise model_gateway.ModelGatewayError(str(exc)) from None
+        found.routes = [f"model {name}: a module uses it" for name in lost] + list(left_out)
+    return found
+
+
+def report(config_dir: Path, admin, repo_root: Path | None = None) -> str:
+    """The report as a YAML document: the proposal for the model file, everything else in
+    comments."""
+    found = inventory(Path(config_dir), admin, repo_root)
+    comments = [
+        "What LiteLLM holds and agentgateway does not read.",
+        "'papaia-ctl model-gateway migrate-report --write' puts the models and keys below into",
+        f"$PAPAIA_CONFIG_DIR/{model_file.MODELS_FILE} and {model_file.KEYS_FILE};",
+        "check them, then delete the models in LiteLLM's Admin UI. LiteLLM gives out no key:",
+        "a model's server key and the key of every tool have to be set anew.",
+    ]
+    items = []
+    for name, item, notes in found.models:
         if item is None:
-            comments.append(f"NOT MOVED {name}: {'; '.join(notes)}")
+            comments.append(f"NOT MOVED {_shown(name)}: {'; '.join(notes)}")
             continue
-        taken.add(item["name"])
         items.append(item)
-        comments += [f"{name}: {note}" for note in notes]
-    keys = _own_keys(admin)
+        comments += [f"{_shown(name)}: {note}" for note in notes]
     comments.append("")
-    if keys:
-        comments.append("Keys made in LiteLLM. Their values cannot be moved; for a tool that")
-        comments.append(f"is to use agentgateway, add one to {model_file.KEYS_FILE}:")
-        comments += [f"  {line}" for line in keys]
+    if found.keys:
+        comments.append("Keys made in LiteLLM. Their values cannot be moved; whoever holds one")
+        comments.append(f"needs the new key of its entry in {model_file.KEYS_FILE}:")
+        comments += [f"  {key.line()}" for key in found.keys]
     else:
         comments.append("No keys besides those of the modules.")
-    comments.append("Teams, users, their budgets and the usage history are not listed; "
-                    "agentgateway has none of them.")
+    for title, lines in (("Teams, which agentgateway has not:", found.teams),
+                         ("Routes of LiteLLM's configuration agentgateway does not serve:",
+                          found.routes)):
+        if lines:
+            comments += [title, *(f"  {line}" for line in lines)]
+    comments.append("Budgets, users, the usage history and Ollama's own API have no "
+                    "counterpart;")
+    comments.append("agentgateway generates no images.")
     head = "".join(f"# {line}".rstrip() + "\n" for line in comments)
     return head + yaml.safe_dump({"models": items}, sort_keys=False, width=4096)
+
+
+# ── writing the operator's files ───────────────────────────────────────────
+
+
+def _write_models(config_dir: Path, repo_root: Path, items: list[dict], *, declare: bool
+                  ) -> tuple[list[str], list[str], list[str]]:
+    """(names written, names that wait for a second person, what to say). Checked with the
+    rules of a change in the browser (lib/model_config.py): what is refused is left out."""
+    from . import model_config
+
+    lines: list[str] = []
+    trust: list[str] = []
+    while items:
+        request = {"format": model_config.CHANGE_FORMAT,
+                   "revision": model_config.revision(config_dir), "set": items, "trust": trust}
+        try:
+            answer = model_config.apply(config_dir, repo_root,
+                                        model_config.checked_request(request), _PERSON, None)
+        except model_config.Refused as exc:
+            outside = sorted({e["origin"] for e in exc.errors
+                              if e["code"] == "untrusted_endpoint"} - set(trust))
+            if declare and outside:
+                trust += outside
+                continue
+            names = [item["name"] for item in items]
+            bad: dict[str, str] = {}
+            for error in exc.errors:
+                if error["entry"] in names:
+                    hint = ("; --declare-servers declares it"
+                            if error["code"] == "untrusted_endpoint" else "")
+                    bad.setdefault(error["entry"], error["message"] + hint)
+            if not bad:
+                waiting = names if any(
+                    e["code"] == "change_pending" for e in exc.errors) else []
+                return [], waiting, lines + [f"NOT WRITTEN: {e['message']}" for e in exc.errors]
+            lines += [f"NOT WRITTEN {_shown(name)}: {message}" for name, message in bad.items()]
+            items = [item for item in items if item["name"] not in bad]
+            continue
+        names = [item["name"] for item in items]
+        lines += [f"declared as a server of yours, requests and keys go there: {origin}"
+                  for origin in answer["trust_added"]]
+        if answer["status"] == "pending":
+            lines.append(
+                f"change {answer['id']} waits for a second person (four-eyes rule): "
+                f"{', '.join(map(_shown, names))}. Approve it in papaia-manager.")
+            return [], names, lines
+        lines += [f"model {_shown(name)}: written to {model_file.MODELS_FILE}"
+                  for name in names]
+        return names, [], lines
+    return [], [], lines
+
+
+def _served(config_dir: Path, repo_root: Path) -> list[str]:
+    """The model names of the files as they are now that agentgateway serves."""
+    from . import agentgateway, model_config
+
+    try:
+        config = model_config._effective(config_dir, repo_root)
+        missing = agentgateway.not_served(config_dir, repo_root)
+    except model_config.Refused as exc:
+        raise model_gateway.ModelGatewayError(exc.errors[0]["message"]) from None
+    except agentgateway.AgentGatewayError as exc:
+        raise model_gateway.ModelGatewayError(str(exc)) from None
+    return [name for name in model_config._named(model_config._entries(config))
+            if model_routes.is_model_name(name) and name not in missing]
+
+
+def _checked_keys(config_dir: Path, text: str, added: list[dict]) -> None:
+    """Raise unless `text` is a key file that holds what is there and `added`."""
+    with tempfile.TemporaryDirectory() as draft:
+        path = Path(draft) / model_file.KEYS_FILE
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+        found = [name for name, _, _ in model_file.keys(Path(draft))]
+    wanted = [name for name, _, _ in model_file.keys(config_dir)]
+    if found != wanted + [item["name"] for item in added]:
+        raise model_gateway.ModelGatewayError(
+            f"{model_file.KEYS_FILE} cannot be extended as it is written: add the keys by hand")
+
+
+def _write_keys(config_dir: Path, keys: Iterable[Key], served: list[str],
+                waiting: Iterable[str]) -> list[str]:
+    path = config_dir / model_file.KEYS_FILE
+    named = {name for name, _, _ in model_file.keys(config_dir)}
+    lines: list[str] = []
+    added: list[dict] = []
+    for key in keys:
+        if not key.name:
+            lines.append(f"NOT WRITTEN key {key.line()}: it has no name")
+            continue
+        if key.name in named:
+            continue
+        if set(waiting) and (not key.models or set(key.models) & set(waiting)):
+            lines.append(f"NOT WRITTEN key {key.line()}: a model of it is not written yet; "
+                         "run this again once it is")
+            continue
+        models = [m for m in key.models if m in served] if key.models else served
+        if not models:
+            lines.append(f"NOT WRITTEN key {key.line()}: none of its models is served")
+            continue
+        named.add(key.name)
+        added.append({"name": key.name, "models": models})
+        dropped = sorted(set(key.models) - set(models))
+        lines.append(
+            f"key {key.name}: written to {model_file.KEYS_FILE}; after the next start "
+            f"agentgateway's key is in $PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/"
+            f"{key.name}" + (f"; not served: {', '.join(map(_shown, dropped))}" if dropped else ""))
+    if not added:
+        return lines
+    text = path.read_text(encoding="utf-8") if path.is_file() else _KEYS_HEADER
+    # Added to the end of the list, indented as its entries are: what is there stays as typed.
+    indent = next((m.group(1) for m in re.finditer(r"(?m)^([ ]*)- ", text)), "  ")
+    if not re.search(r"(?m)^keys:[ \t]*(#.*)?$", text):
+        if model_file.keys(config_dir):
+            raise model_gateway.ModelGatewayError(
+                f"{model_file.KEYS_FILE} holds its list in one line: add the keys by hand")
+        text = re.sub(r"(?m)^keys:[ \t]*\[\][ \t]*\n?", "", text)
+        text = f"{text.rstrip()}\nkeys:\n" if text.strip() else "keys:\n"
+    block = yaml.safe_dump(added, sort_keys=False, width=4096, default_flow_style=None)
+    text = text.rstrip("\n") + "\n" + "".join(f"{indent}{line}\n" for line in block.splitlines())
+    _checked_keys(config_dir, text, added)
+    common.ensure_owned_dir(path.parent)
+    common.atomic_write(path, text, mode=0o644)
+    config_owner.give_back(config_dir, (model_file.KEYS_FILE,))
+    return lines
+
+
+def write(config_dir: Path, repo_root: Path, admin, *, declare: bool = False) -> list[str]:
+    """Put the models and keys of LiteLLM's database that can be taken over into the
+    operator's files, and say what became of each. An entry that is there already stays as it
+    is. `declare` adds a server outside the installation to the declared servers."""
+    config_dir, repo_root = Path(config_dir), Path(repo_root)
+    found = inventory(config_dir, admin, repo_root)
+    declared = _declared_models(config_dir)
+    lines: list[str] = []
+    items = []
+    for name, item, notes in found.models:
+        if name in declared:
+            continue
+        if item is None or _LEFT_OUT in f"{item['url']} {item['model']}":
+            lines.append(f"NOT WRITTEN {_shown(name)}: {'; '.join(notes)}")
+            continue
+        items.append(item)
+    written, waiting, said = _write_models(config_dir, repo_root, items, declare=declare)
+    lines += said
+    for name, item, notes in found.models:
+        if name in (*written, *waiting) and item is not None and item["name"] == name:
+            lines += [f"model {_shown(name)}: {note}" for note in notes]
+    lines += _write_keys(config_dir, found.keys, _served(config_dir, repo_root), waiting)
+    lines += [f"team {team}: has no counterpart" for team in found.teams]
+    lines += [f"{route}: not served by agentgateway" for route in found.routes]
+    return lines or ["Nothing to take over: LiteLLM holds no model or key of its own."]
+
+
+# ── the move at the upgrade ────────────────────────────────────────────────
+
+
+def move(config_dir: Path, repo_root: Path, from_version: str,
+         connect: Callable[[], object], *, ask: Callable[[str, bool], bool] | None,
+         say: Callable[[str], None]) -> list[str] | None:
+    """The `setup` options that move an installation that just came from `from_version` to
+    agentgateway, or None when it stays (ADR 0057). `ask(question, default)` asks a person,
+    None without a terminal. An installation that leaves nothing behind moves unless the
+    answer is no; one that would, and one whose operator named LiteLLM, only on a yes."""
+    config_dir = Path(config_dir)
+    env = common.parse_env_file(config_dir / ".env")
+    if (gateway_address.active(env) != gateway_address.LITELLM
+            or semver.compare(from_version, MOVE_BEFORE) >= 0):
+        return None
+    stays = f"The model gateway stays LiteLLM. {_MOVE_LATER}"
+    if semver.compare(from_version, MOVE_SINCE) < 0:
+        say(stays)  # its upgrade asked the question of 1.16.0 and keeps the answer
+        return None
+    distributed = topology.is_distributed(config_dir)
+    # On one host the value stands there only when a person or a refused switch wrote it; a
+    # distributed installation always holds one.
+    named = not distributed and bool(str(env.get(gateway_address.SETTING) or "").strip())
+    own_proxy = gateway_address.forwards_unconfirmed(env)
+    try:
+        left = inventory(config_dir, connect(), repo_root).outstanding(config_dir)
+    except (model_gateway.ModelGatewayError, model_routes.ModelRoutesError,
+            model_file.ModelFileError) as exc:
+        say(f"What LiteLLM holds cannot be read: {exc}")
+        say(stays)
+        return None
+    say(_NO_COUNTERPART + (" On a distributed installation LiteLLM stops and its own address "
+                           "goes away." if distributed else ""))
+    if left:
+        say("LiteLLM holds or serves what agentgateway would not:")
+        for line in left:
+            say(f"  {line}")
+    if ask is None:
+        if left or named or own_proxy:
+            if named:
+                say("LiteLLM is named as this installation's gateway.")
+            if own_proxy:
+                say("Behind your own reverse proxy the move needs your word that no forward to "
+                    "port 4000 of the gateway is left.")
+            say(stays)
+            return None
+    else:
+        proxy = (" This also confirms that no forward of your reverse proxy reaches port 4000 "
+                 "of the gateway (docs/model-gateway.md)." if own_proxy else "")
+        question = ("Move to agentgateway all the same? What is listed stays behind." if left
+                    else "This release moves the model gateway to agentgateway. Move now?")
+        # What is left behind, a named LiteLLM and a confirmation are never the default.
+        if not ask(question + proxy, not (left or named or own_proxy)):
+            say(stays)
+            return None
+    options = ["--model-gateway=agentgateway"]
+    if own_proxy:
+        options.append(gateway_address.FORWARDS_FLAG)
+    return options

@@ -10,9 +10,9 @@ provider, and each module calls with a **key of its own**. The gateway keeps usa
 ## Which gateway serves the consumers
 
 `PAPAIA_MODEL_GATEWAY` in `$PAPAIA_CONFIG_DIR/.env` is `agentgateway` or `litellm`; empty
-means `litellm`. A first `setup` chooses `agentgateway` and leaves LiteLLM off. An
-installation from before keeps LiteLLM: `upgrade` offers the switch and keeps it off without
-a yes, and a repeated `setup` changes nothing on its own.
+means `litellm`. A first `setup` chooses `agentgateway` and leaves LiteLLM off. A repeated
+`setup` changes nothing on its own. An installation on LiteLLM
+[moves at its upgrade](#the-move-at-the-upgrade-from-116) or when it is told to.
 
 | Command | Effect |
 |---|---|
@@ -47,8 +47,10 @@ is there. The manager removes it itself.
 **What agentgateway does not have.** It reads nothing from LiteLLM's database: models added
 in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usage history.
 It has no budgets and no interface that changes a model; models come from files. It serves
-chat, embeddings, reranking and the speech routes only, so no image generation. Run
-`papaia-ctl model-gateway migrate-report` ([below](#without-litellm)) before the switch.
+chat, embeddings, reranking and the speech routes only, so no image generation, and not
+Ollama's own API. `papaia-ctl model-gateway migrate-report` names what an installation
+holds of this, and [`--write`](#without-litellm) takes over the models and keys that can
+move.
 
 **Ollama.** agentgateway serves no route whose provider is `ollama` or `ollama_chat`: that
 is Ollama's own API. An upgrade keeps LiteLLM where a model the core uses has such a route.
@@ -78,12 +80,43 @@ more, or `PAPAIA_SUBNET_POOL` lacks the further blocks agentgateway takes
 
 - `setup --model-gateway=agentgateway` says why and changes nothing. If rendering fails for
   another reason, the installation stays on LiteLLM and the command fails.
-- `upgrade` has stopped the stack before the new release can check, so it does not fail:
+- An upgrade from before 1.16 that was answered with yes has stopped the stack before the
+  new release can check, so it does not fail:
   it keeps LiteLLM, says why and how to switch later, and completes. The answer yes stays
   recorded; switch with `setup --model-gateway=agentgateway` once the reason is settled
   (with a reverse proxy of your own also `--gateway-forwards-removed`).
 
 `papaia-ctl doctor` names a model that agentgateway does not serve later on.
+
+### The move at the upgrade from 1.16
+
+The upgrade from a 1.16 release ends by moving an installation that is on LiteLLM
+([ADR 0057](adr/0057-move-an-installation-to-agentgateway-at-its-upgrade-when-nothing-stays-behind.md)).
+It runs after every stage is complete, asks the running LiteLLM what it holds, and then runs
+`setup --model-gateway=agentgateway` and `start`. The way back is
+`setup --model-gateway=litellm` and `start`.
+
+| The installation | On a terminal | Without one |
+|---|---|---|
+| leaves nothing behind | asked, yes by default | moves |
+| leaves a model, key, team or route behind | each is named; asked, no by default | stays |
+| was told to use LiteLLM (`PAPAIA_MODEL_GATEWAY=litellm`, one host) | asked, no by default | stays |
+| has a reverse proxy of its own without the [confirmation](#the-public-address) | asked, no by default; a yes confirms | stays |
+| runs a LiteLLM that does not answer | stays | stays |
+
+"Without one" is a run whose input, output or error output is no terminal, such as an upgrade
+started from the manager. An upgrade started with `-y` on a terminal still asks. Where the
+installation stays, the upgrade says why and how to move later; it is complete either way. A
+`setup` that refuses leaves LiteLLM serving, and when `start` fails after the move, the
+upgrade switches back to LiteLLM and starts again.
+
+An upgrade from a release before 1.16 asks the question of 1.16.0 as before and keeps its
+answer.
+
+**What is lost by moving**, also where nothing is listed: LiteLLM's usage history stays in
+its database and is not shown any more, image generation and Ollama's own API are not served,
+and there are no budgets, users or teams. On a distributed installation LiteLLM stops with
+the move, and its own address goes away.
 
 ### The public address
 
@@ -127,8 +160,8 @@ LiteLLM's master key opens embeddings and reranking:
 The forward for the public address `agentgateway.<domain>` (port 15002) stays.
 
 `setup --model-gateway=agentgateway` asks for the confirmation that none is left
-(`--gateway-forwards-removed`), `upgrade` offers the switch as a yes that says the same, and
-`papaia-ctl doctor` warns until it is given. The confirmation is dropped when the
+(`--gateway-forwards-removed`), the [move at the upgrade](#the-move-at-the-upgrade-from-116)
+takes a yes that says the same, and `papaia-ctl doctor` warns until it is given. The confirmation is dropped when the
 installation goes back to LiteLLM or leaves `external_proxy`.
 
 ### A provider outside the installation
@@ -164,8 +197,9 @@ The consumers of the core get keys of their own on agentgateway. Add-ons keep wo
 - The name `litellm` keeps resolving where the name of the gateway does, while LiteLLM is
   off. While LiteLLM runs beside agentgateway, `litellm` is LiteLLM itself: an add-on that
   writes that address into its settings keeps using it until the add-on is updated.
-- An add-on of the current releases still holds LiteLLM's **master key** in its settings.
-  agentgateway accepts that value for **embeddings and reranking only**, only from inside
+- An add-on of `Fidonis/papaia-addons` that declares no model needs holds LiteLLM's
+  **master key** in its settings (`qdrant-connect` 3.0.2 and `qdrant-ingest` 2.1.4, and
+  earlier releases). agentgateway accepts that value for **embeddings and reranking only**, only from inside
   the installation (never on [the public address](#the-public-address)), and only while an active add-on's
   `$PAPAIA_CONFIG_DIR/addons/<name>/.env` holds it. This is a transition until add-ons have
   keys of their own; `papaia-ctl doctor` names the add-ons concerned.
@@ -1213,17 +1247,38 @@ switched.
 - Models added in LiteLLM's Admin UI, the keys, teams and budgets made there and LiteLLM's
   usage history are not taken over, and `PAPAIA_MODEL_DATABASE_ROUTES` lists no route.
 
+#### Taking over models and keys
+
 **Before** you switch LiteLLM off, ask it what it holds in its database:
 
 ```
 papaia-ctl model-gateway migrate-report > migrate-report.yaml
+papaia-ctl model-gateway migrate-report --write
 ```
 
-The report is a proposal for the model file, with what cannot be moved and the keys made in
-the Admin UI in its comments. It changes nothing, and LiteLLM gives it no key. Of an address
-it writes the host, the port and the usual paths of a model API; another path, and a model
-name in the form of a key, are left out as `$LEFT-OUT`, which you put in yourself. Read the
-report before you pass it on: names are written as they are stored.
+The report is a proposal for the model file, with what cannot be moved, the keys and teams
+made in the Admin UI and the routes agentgateway leaves out in its comments. Without
+`--write` it changes nothing. LiteLLM gives it no key value. Of an address it writes the
+host, the port and the usual paths of a model API; another path, and a model name in the form
+of a key, are left out as `$LEFT-OUT`, which you put in yourself. Read the report before you
+pass it on: names are written as they are stored.
+
+`--write` puts the models and keys that can be taken over into
+[`models.yaml` and `keys.yaml`](#models-and-keys-of-your-own), with their prices, and says
+what became of each:
+
+- A model is checked by the rules of a [change in the browser](#change-the-models-in-the-browser),
+  the four-eyes rule included, and left out with the reason when it breaks one. A server
+  outside the installation that is not declared is declared only with `--declare-servers`.
+  A class that `PAPAIA_MODEL_DATABASE_ROUTES` gave a model moves into its entry.
+- A model's **server key** is not written: set it in the model's entry afterwards.
+- A key gets the name from its alias, in the characters a name takes, and the models it had
+  that agentgateway serves; a key for all models gets all of those. After the next `start`
+  its new value is in `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/<name>`: give it
+  to whoever held the old one. Budgets are not taken over.
+- What is in the files already stays as it is, so the command can be run again.
+
+Delete the models in LiteLLM's Admin UI once the files hold them.
 
 ### Checks
 

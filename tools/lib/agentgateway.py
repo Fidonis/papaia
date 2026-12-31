@@ -1147,6 +1147,16 @@ def switch_check(config_dir: Path, repo_root: Path) -> tuple[list[str], list[str
     return lost, warnings
 
 
+def not_served(config_dir: Path, repo_root: Path) -> set[str]:
+    """The names of LiteLLM's rendered configuration agentgateway would not serve."""
+    translated = _translated(Path(config_dir), Path(repo_root))
+    if translated is None:
+        return set()
+    config, models, _ = translated
+    listed = {e.get("model_name") for e in config.get("model_list") or [] if isinstance(e, dict)}
+    return listed - {m["name"] for m in models}
+
+
 def way_out_networks(config_dir: Path, repo_root: Path) -> list[str]:
     """The network the override of agentgateway adds for a model outside the installation,
     before that override is written."""

@@ -443,11 +443,14 @@ class DatabaseLiteLLM(FakeLiteLLM):
     def __init__(self, *models: dict) -> None:
         super().__init__()
         self.models = list(models)
+        self.teams: list[dict] = []
 
     def call(self, method, path, body=None):
         model_gateway.check_call(method, path)
         if (method, path) == ("GET", "/model/info"):
             return 200, {"data": self.models}
+        if (method, path) == ("GET", "/team/list"):
+            return 200, self.teams  # LiteLLM answers with the list itself
         return super().call(method, path, body)
 
 
