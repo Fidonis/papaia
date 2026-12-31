@@ -116,6 +116,15 @@ def check_removable(config_dir: Path, repo_root: Path, name: str) -> Topology:
         raise NodeError(
             f"node '{name}' still runs {', '.join(placed)}; place them on another node first"
         )
+    addons = [
+        str(entry.get("name"))
+        for entry in deployment.active_addons(deployment.load(config_dir))
+        if topology.addon_node(topo, entry) == name
+    ]
+    if addons:
+        raise NodeError(
+            f"node '{name}' still runs the add-on(s) {', '.join(addons)}; uninstall them first"
+        )
     return topo
 
 

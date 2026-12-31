@@ -633,7 +633,7 @@ def addon_compose_argv(
     `mirror_override` (gen_override.addon_image_mirror_override), the root and its own
     .env, and last `core_env`, the keys the core owns (lib/addon_core_env.py)."""
     files = ["-f", str(path / "docker-compose.yml")]
-    for override in addon_override_paths(ctx, name):
+    for override in addon_override_paths(ctx, name, starting=args[:1] == ("up",)):
         files += ["-f", str(override)]
     if mirror_override is not None:
         files += ["-f", str(mirror_override)]
@@ -646,8 +646,14 @@ def addon_compose_argv(
     return ["docker", "compose", "-p", project, *files, *env_files, *args]
 
 
-def addon_override_paths(ctx: Context, name: str) -> list[Path]:
-    """The add-on's override files in the node's bundle, in the order Compose reads them."""
+def addon_override_paths(ctx: Context, name: str, *, starting: bool = False) -> list[Path]:
+    """The add-on's override files in the node's bundle, in the order Compose reads them. For
+    a start without those that dock onto a network of a module that does not run, as on a
+    single host: two modules that dock onto each other could never start otherwise."""
+    if starting:
+        from . import gen_override
+
+        return gen_override.usable_addon_override_files(ctx.bundle, name)
     overrides = ctx.bundle / "overrides" / "addons"
     if not overrides.is_dir():
         return []
@@ -778,7 +784,8 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
         try:
             mirror = images.validate_mirror(root.get(images.MIRROR_VAR, "").strip())
             mirrored = gen_override.write_addon_image_mirror_override(
-                path / "docker-compose.yml", addon_override_paths(ctx, name), mirror,
+                path / "docker-compose.yml",
+                addon_override_paths(ctx, name, starting=args[:1] == ("up",)), mirror,
                 mirror_file,
             )
         except (images.ImageError, OSError, yaml.YAMLError) as exc:
