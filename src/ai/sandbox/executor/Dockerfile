@@ -74,7 +74,8 @@ RUN set -eu; \
         --implementation cp --python-version 3.12 \
         --target /opt/wheels -r /tmp/requirements.txt; \
     rm -rf /opt/wheels/bin /opt/wheels/pandas/tests /opt/wheels/matplotlib/tests; \
-    rm /opt/wheels/reportlab/fonts/*.pfb /opt/wheels/reportlab/fonts/DarkGarden*; \
+    rm /opt/wheels/reportlab/fonts/*.pfb; \
+    rm /opt/wheels/reportlab/fonts/DarkGarden*; \
     PYTHONHASHSEED=0 python -m compileall -q -j 1 --invalidation-mode unchecked-hash \
         -s /opt/wheels -p /usr/local/lib/python3.12/site-packages /opt/wheels
 
