@@ -84,7 +84,7 @@ exposes:
           additionalProperties: false
           properties: {}
         output_schema: {type: object}
-        data_class_max: internal
+        data_class_max: professional_secret
         rights_check: server
       - name: create_document
         version: 1
