@@ -68,7 +68,10 @@ based on merged pull requests; this file mirrors the published releases.
   or its first attempt failed. It waits now, at most 300 s, and looks again for two minutes after a
   finding; it lifts the hold only after a check that found nothing. While the platform is held,
   `restore` and `addon rollback --restore-data` end with a warning and exit code 3 instead of
-  success, and name `papaia-ctl person verify-erasures` as the first step
+  success, and name `papaia-ctl person verify-erasures` as the first step. When
+  the hold cannot be set because papaia-lifecycle does not run, gives no answer or is too old, the
+  check tries again, says that the platform could not be held closed and names what to do; the
+  next clean run also removes a hold whose answer was lost
   ([#1138](https://github.com/Fidonis/papaia/issues/1138)).
 - **The client `flow-cli` may ask for the scope `aud-flow`.** The realm sync created the public
   client of Flow's command line without it, so a sign-in that asked for the audience `flow` ended
