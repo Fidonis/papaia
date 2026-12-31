@@ -179,6 +179,18 @@ stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
+**Neue Pairings der Suite.** Bringt die Ziel-Suite Austauschrechte mit, über die noch niemand
+entschieden hat, zeigt `upgrade` sie nach der Frage, ob fortgefahren werden soll – je Zeile Client,
+Ziel, Wirkungen und ob gelesen oder geschrieben wird, dazu den Prüfwert (`sha256`) der ganzen
+Liste – und fragt einmal (Vorgabe: Nein). Ein Ja wird vor dem Start der neuen Version geschrieben,
+ein weiterer `start` ist nicht nötig. Ohne Terminal leistet `--approve-pairings=<sha256>` dasselbe,
+auch mit `upgrade --resume`; ein Prüfwert einer anderen Liste wird abgelehnt, bevor sich etwas
+ändert. `--dry-run` zeigt die offenen Pairings samt Prüfwert und ändert nichts. `-y` bestätigt nie:
+Das Upgrade läuft weiter und nennt am Ende die Zahl der offenen Pairings und den Befehl zum
+Bestätigen. Mit `approvals.four_eyes: on` warten schreibende Pairings weiterhin auf eine zweite
+Person. `papaia-ctl doctor` warnt, solange Pairings der installierten Suite nicht erfasst sind.
+Ein Upgrade, das auf 1.16.x beginnt, fragt noch nicht und zeigt nur den Abschlussbericht.
+
 **Release-Tags holen.** `upgrade` holt zuerst die Tags vom Remote und fragt dabei nichts: `git`
 stellt keine Rückfrage, SSH läuft im Batch-Modus, außer Sie haben einen eigenen Befehl gesetzt
 (`GIT_SSH_COMMAND`, `GIT_SSH` oder `core.sshCommand`), und auch der findet kein Terminal für eine
