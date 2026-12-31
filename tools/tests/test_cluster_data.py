@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import time
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -65,21 +68,14 @@ def _opened(path: Path, identity: str) -> str:
     return _untar(plain.getvalue())
 
 
-def _plain(backup_dir: Path, backup_id: str, identity: str) -> None:
-    """Turn an encrypted point into the unencrypted kind the restore of this version reads:
-    every archive decrypted in place and the manifest without its encryption block."""
-    snapshot = backup_dir / backup_id
-    manifest = yaml.safe_load((snapshot / "manifest.yaml").read_text())
-    for artifact in manifest["artifacts"]:
-        path = snapshot / artifact["archive"]
-        if artifact["kind"] == "configdir":
-            continue
-        plain = io.BytesIO()
-        with open(path, "rb") as handle:
-            age.decrypt(handle, plain, [identity])
-        path.write_bytes(plain.getvalue())
-    manifest.pop("encryption")
-    (snapshot / "manifest.yaml").write_text(yaml.safe_dump(manifest))
+def _key_file(directory: Path, identity: str) -> Path:
+    path = directory / "betrieb.key"
+    path.write_text(identity + "\n", encoding="utf-8")
+    return path
+
+
+def _files(*roots: Path) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
 
 
 class FakeNode:
@@ -97,6 +93,8 @@ class FakeNode:
         # The erasure journal `identity` at this node's backup target; None without it.
         self.journal: bytes | None = None
         self.gate_running = False
+        # Whether every upload came on a pipe: the clear stream of a sealed archive.
+        self.piped: list[bool] = []
 
     def run(self, command, *, stdin=None, capture=False, stdout=None, timeout=None):
         self.log.append((self.name, list(command)))
@@ -108,8 +106,8 @@ class FakeNode:
                 return Result(node_shell.EXIT_MISSING, "", "no volume")
             stdout.write(_tar(f"archive of {key} on {self.name}"))
         if command[0] == "restore-put":
-            data = stdin.read() if hasattr(stdin, "read") else stdin
-            self.uploads[key] = data
+            self.piped.append(stat.S_ISFIFO(os.fstat(stdin.fileno()).st_mode))
+            self.uploads[key] = stdin.read()
         if command[0] == "startgate-state":
             if command[1] == "journal":
                 if self.journal is None:
@@ -146,13 +144,21 @@ def fake(distributed, monkeypatch):
         replay_access, "_run", lambda cmd, stdin, timeout: Result(1, "", "no docker here")
     )
 
+    identity, recipient = age.generate_identity()
+
     def archive(found, snapshot, archive_name):
-        (snapshot / archive_name).write_bytes(b"config archive")
+        def produce(writer) -> bool:
+            writer.write(_tar("config directory"))
+            return True
+
+        _produced, digest, error = backup_crypt.seal_output(
+            produce, snapshot / archive_name, [recipient])
+        assert error is None
+        backup_crypt.record_checksum(snapshot, archive_name, digest)
         return True
 
     monkeypatch.setattr(cluster_data, "_archive_config_dir", archive)
     monkeypatch.setattr(cluster_data, "_restore_config_dir", lambda *a: True)
-    identity, recipient = age.generate_identity()
     backup_crypt.add_recipient(distributed.config, "betrieb", recipient)
     return {"log": log, "nodes": fakes, "inst": distributed, "identity": identity}
 
@@ -418,10 +424,10 @@ def test_restoring_one_node_leaves_the_others_untouched(fake, tmp_path):
     inst = fake["inst"]
     backup_dir = tmp_path / "backups"
     backup_id, _ = _backup(inst, backup_dir)
-    _plain(backup_dir, backup_id, fake["identity"])
     fake["log"].clear()
     restore_id, outcome = cluster_data.run_restore(
-        load(inst), backup_dir, restore_point=backup_id, only="node:edge"
+        load(inst), backup_dir, restore_point=backup_id, only="node:edge",
+        identities=[fake["identity"]]
     )
     assert (restore_id, outcome) == (backup_id, "ok")
     assert {node for node, _cmd in fake["log"]} == {"edge"}
@@ -431,16 +437,21 @@ def test_restoring_one_node_leaves_the_others_untouched(fake, tmp_path):
     assert commands[-1][0] == "compose-up"
     upload = fake["nodes"]["edge"].uploads["restore-put volume papaia_keycloak-postgresql"]
     assert _untar(upload).endswith("on edge")
+    assert fake["nodes"]["edge"].piped and all(fake["nodes"]["edge"].piped)
 
 
 def test_a_whole_restore_stops_everything_puts_the_config_back_and_starts(fake, tmp_path):
     inst = fake["inst"]
     backup_dir = tmp_path / "backups"
     backup_id, _ = _backup(inst, backup_dir)
-    _plain(backup_dir, backup_id, fake["identity"])
     fake["log"].clear()
-    _id, outcome = cluster_data.run_restore(load(inst), backup_dir, restore_point=backup_id)
+    before = _files(backup_dir)
+    _id, outcome = cluster_data.run_restore(
+        load(inst), backup_dir, restore_point=backup_id, identities=[fake["identity"]])
     assert outcome == "ok"
+    # Nothing decrypted is written: the point gains no file, only its log line.
+    after = _files(backup_dir)
+    assert {p for p in after if after[p] != before.get(p)} == {backup_dir / backup.LOG_NAME}
     kinds = [cmd[0] if node != "push" else "push" for node, cmd in fake["log"]]
     assert kinds.index("compose-down") < kinds.index("push") < kinds.index("restore-put")
     assert kinds[-1] in ("compose-up", "hook")
@@ -465,13 +476,13 @@ def test_a_whole_restore_whose_start_fails_is_no_success(
     inst = fake["inst"]
     backup_dir = tmp_path / "backups"
     backup_id, _ = _backup(inst, backup_dir)
-    _plain(backup_dir, backup_id, fake["identity"])
     monkeypatch.setattr(cluster, "start", start)
     capsys.readouterr()
 
     code = cli.main(["--config-dir", str(inst.config), "--repo-root", str(inst.repo),
                      "cluster-restore", f"--backup-dir={backup_dir}",
-                     f"--restore-point={backup_id}"])
+                     f"--restore-point={backup_id}",
+                     f"--identity={_key_file(tmp_path, fake['identity'])}"])
 
     said = capsys.readouterr()
     assert code == 3
@@ -487,11 +498,11 @@ def test_a_whole_restore_with_no_restart_starts_nothing(fake, tmp_path, monkeypa
     inst = fake["inst"]
     backup_dir = tmp_path / "backups"
     backup_id, _ = _backup(inst, backup_dir)
-    _plain(backup_dir, backup_id, fake["identity"])
     monkeypatch.setattr(cluster, "start", lambda *a, **k: pytest.fail("not started"))
 
     assert cluster_data.run_restore(
-        load(inst), backup_dir, restore_point=backup_id, no_restart=True) == (backup_id, "ok")
+        load(inst), backup_dir, restore_point=backup_id, no_restart=True,
+        identities=[fake["identity"]]) == (backup_id, "ok")
 
 
 @pytest.mark.parametrize(("printed", "code", "ends", "said", "not_said"), [
@@ -554,17 +565,184 @@ def test_a_single_host_restore_point_is_refused(fake, tmp_path):
 def test_the_manager_is_never_restored_over_itself(fake, tmp_path):
     inst = fake["inst"]
     backup_id, _ = _backup(inst, tmp_path / "b")
-    _plain(tmp_path / "b", backup_id, fake["identity"])
     with pytest.raises(backup.SelectionError):
         cluster_data.run_restore(
-            load(inst), tmp_path / "b", restore_point=backup_id, only="module:manager"
+            load(inst), tmp_path / "b", restore_point=backup_id, only="module:manager",
+            identities=[fake["identity"]]
         )
+
+
+@pytest.mark.parametrize("key", ["none", "another"])
+@pytest.mark.parametrize("plan", [True, False])
+def test_a_missing_or_wrong_key_ends_before_the_first_change(fake, tmp_path, capsys, key, plan):
+    inst = fake["inst"]
+    backup_id, _ = _backup(inst, tmp_path / "b")
+    fake["log"].clear()
+    argv = ["--config-dir", str(inst.config), "--repo-root", str(inst.repo), "cluster-restore",
+            f"--backup-dir={tmp_path / 'b'}", f"--restore-point={backup_id}"]
+    if key == "another":
+        other, _recipient = age.generate_identity()
+        argv.append(f"--identity={_key_file(tmp_path, other)}")
+    if plan:
+        argv.append("--plan")
+    capsys.readouterr()
+
+    assert cli.main(argv) == 2
+
+    said = capsys.readouterr()
+    assert "is missing" in said.err and "nothing was changed" in said.err
+    assert "WILL" not in said.out
+    assert fake["log"] == []
+
+
+def test_a_changed_archive_is_refused_before_anything_changes(fake, tmp_path):
+    inst = fake["inst"]
+    backup_id, _ = _backup(inst, tmp_path / "b")
+    archive = tmp_path / "b" / backup_id / "volumes" / "papaia_keycloak-postgresql.tar.gz.age"
+    data = bytearray(archive.read_bytes())
+    data[-1] ^= 1
+    archive.write_bytes(bytes(data))
+    fake["log"].clear()
+
+    with pytest.raises(backup.BackupError, match="checksum"):
+        cluster_data.run_restore(
+            load(inst), tmp_path / "b", restore_point=backup_id,
+            identities=[fake["identity"]])
+
+    assert fake["log"] == []
+
+
+def test_a_node_that_fails_an_upload_makes_the_restore_partial(fake, tmp_path):
+    inst = fake["inst"]
+    backup_id, _ = _backup(inst, tmp_path / "b")
+    fake["nodes"]["edge"].fail = {"restore-put volume papaia_keycloak-postgresql"}
+
+    assert cluster_data.run_restore(
+        load(inst), tmp_path / "b", restore_point=backup_id, only="node:edge",
+        identities=[fake["identity"]]) == (backup_id, "partial")
+
+
+def _sealed(directory: Path, payload: bytes) -> tuple[dict, str, str, bytes]:
+    """A restore point with one archive holding `payload`: (manifest, archive, identity,
+    the clear tar.gz stream)."""
+    identity, recipient = age.generate_identity()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("./data")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    clear = buf.getvalue()
+    archive = "data.tar.gz.age"
+    digest = backup_crypt.seal(io.BytesIO(clear), directory / archive, [recipient])
+    manifest = {"id": "p1", "artifacts": [{"archive": archive, "sha256": digest}],
+                "encryption": {"recipients": []}}
+    return manifest, archive, identity, clear
+
+
+def test_a_sealed_archive_is_opened_into_a_pipe(tmp_path):
+    # Far more than a pipe holds, so writer and reader have to run side by side.
+    manifest, archive, identity, clear = _sealed(tmp_path, os.urandom(2 * 1024 * 1024))
+    seen = {}
+
+    def consume(reader) -> bool:
+        seen["pipe"] = stat.S_ISFIFO(os.fstat(reader.fileno()).st_mode)
+        seen["data"] = reader.read()
+        return True
+
+    assert backup_crypt.open_input(tmp_path, manifest, archive, [identity], consume) == (True, None)
+    assert seen == {"pipe": True, "data": clear}
+    assert [p.name for p in tmp_path.iterdir()] == [archive]
+
+
+def test_an_upload_that_stops_early_does_not_leave_the_decryption_waiting(tmp_path):
+    manifest, archive, identity, _clear = _sealed(tmp_path, os.urandom(2 * 1024 * 1024))
+
+    consumed, error = backup_crypt.open_input(
+        tmp_path, manifest, archive, [identity], lambda reader: False)
+    assert consumed is False and error is not None
+
+    def abort(reader) -> bool:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        backup_crypt.open_input(tmp_path, manifest, archive, [identity], abort)
+    assert [p.name for p in tmp_path.iterdir()] == [archive]
+
+
+def test_an_archive_that_differs_from_the_manifest_fails_at_its_end(tmp_path):
+    manifest, archive, identity, clear = _sealed(tmp_path, b"data")
+    manifest["artifacts"][0]["sha256"] = "0" * 64
+
+    consumed, error = backup_crypt.open_input(
+        tmp_path, manifest, archive, [identity], lambda reader: reader.read() == clear)
+
+    assert consumed is True
+    assert error is not None and "checksum" in str(error)
+
+
+def test_the_controller_unpacks_its_sealed_configuration_from_a_pipe(tmp_path, monkeypatch):
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    manifest, archive, identity, clear = _sealed(snapshot, b"config")
+    seen = {}
+
+    def run(argv, *, stdin, check):
+        seen.update(argv=argv, data=stdin.read())
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(cluster_data.subprocess, "run", run)
+    found = types.SimpleNamespace(config_dir=tmp_path / "config")
+
+    assert cluster_data._restore_config_dir(found, snapshot, manifest, archive, [identity])
+
+    assert seen["data"] == clear
+    assert "-i" in seen["argv"] and "--log-driver=none" in seen["argv"]
+    # The point is not mounted: the container gets nothing but the stream.
+    assert not any(str(snapshot) in word for word in seen["argv"])
+    assert [p.name for p in snapshot.iterdir()] == [archive]
+
+
+@pytest.mark.parametrize("key", ["", "/path/to/betrieb.key"])
+def test_the_shell_hands_the_key_to_both_steps_on_standard_input(tmp_path, key):
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    backup_sh = (Path(__file__).resolve().parents[1] / "lib" / "sh" / "backup.sh").as_posix()
+    calls = (tmp_path / "calls").as_posix()
+    script = "\n".join((
+        "set -euo pipefail",
+        'success() { :; }', 'info() { :; }', 'warn() { :; }', 'error() { echo "$*"; }',
+        f"CONFIG_DIR='{tmp_path.as_posix()}'",
+        "py_cli() {",
+        "    if [ \"$1\" = backup-identities ]; then echo THE-KEY; return 0; fi",
+        "    local given='' seen=''",
+        "    case \" $* \" in *' --identity=- '*) given=\"$(cat)\" ;; esac",
+        "    seen=\"$(env | grep -c THE-KEY || true)\"",
+        f"    echo \"args=$* stdin=$given env=$seen\" >> '{calls}'",
+        "    case \" $* \" in *' --plan '*) printf 'ID\\tp1\\n' ;;",
+        "        *) printf 'RESULT\\tok\\n' ;; esac",
+        "}",
+        f'source "{backup_sh}"',
+        f'_restore_distributed "" "" "" 0 0 1 "{key}"',
+        'echo "left=$_RESTORE_IDENTITIES"',
+    ))
+    done = subprocess.run([bash, "-c", script], capture_output=True, text=True, check=False)
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().endswith("left=")
+    lines = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and "--plan" in lines[0]
+    for line in lines:
+        if key:
+            assert "--identity=- " in line and line.endswith("stdin=THE-KEY env=0")
+            assert "THE-KEY" not in line.split(" stdin=")[0]
+        else:
+            assert "--identity" not in line and line.endswith("stdin= env=0")
 
 
 def test_the_restore_plan_names_what_it_overwrites(fake, tmp_path, capsys):
     inst = fake["inst"]
     backup_id, _ = _backup(inst, tmp_path / "b")
-    _plain(tmp_path / "b", backup_id, fake["identity"])
     capsys.readouterr()
     code = cli.main(
         [
@@ -577,6 +755,7 @@ def test_the_restore_plan_names_what_it_overwrites(fake, tmp_path, capsys):
             f"--backup-dir={tmp_path / 'b'}",
             f"--restore-point={backup_id}",
             "--only=node:edge",
+            f"--identity={_key_file(tmp_path, fake['identity'])}",
         ]
     )
     assert code == 0
@@ -634,14 +813,14 @@ def gated(fake, tmp_path, request):
     fake["nodes"][node].journal = _identity_journal(tmp_path)
     backup_dir = tmp_path / "backups"
     backup_id, _ = _backup(fake["inst"], backup_dir)
-    _plain(backup_dir, backup_id, fake["identity"])
     fake["log"].clear()
     return {**fake, "backup_dir": backup_dir, "id": backup_id, "gate": node}
 
 
 def _restore(gated: dict, **kwargs) -> tuple[str, str]:
     return cluster_data.run_restore(
-        load(gated["inst"]), gated["backup_dir"], restore_point=gated["id"], **kwargs
+        load(gated["inst"]), gated["backup_dir"], restore_point=gated["id"],
+        identities=[gated["identity"]], **kwargs
     )
 
 
@@ -731,7 +910,8 @@ def test_the_operator_reads_what_follows_before_confirming(gated, capsys):
     assert cli.main(
         ["--config-dir", str(gated["inst"].config), "--repo-root", str(gated["inst"].repo),
          "cluster-restore", "--plan", f"--backup-dir={gated['backup_dir']}",
-         f"--restore-point={gated['id']}"]
+         f"--restore-point={gated['id']}",
+         f"--identity={_key_file(gated['backup_dir'].parent, gated['identity'])}"]
     ) == 0
     notes = [line for line in capsys.readouterr().out.splitlines() if line.startswith("NOTE\t")]
     assert any("administrators included" in n and "node 'edge'" in n for n in notes)
@@ -794,7 +974,8 @@ def test_a_pending_set_back_outlives_the_configuration_directory_of_a_second_res
     assert cli.main(
         ["--config-dir", str(config), "--repo-root", str(gated["inst"].repo),
          "cluster-restore", "--plan", f"--backup-dir={gated['backup_dir']}",
-         f"--restore-point={gated['id']}"]
+         f"--restore-point={gated['id']}",
+         f"--identity={_key_file(gated['backup_dir'].parent, gated['identity'])}"]
     ) == 0
     assert "for an earlier restore yet" in capsys.readouterr().out
 

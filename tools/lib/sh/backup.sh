@@ -423,11 +423,21 @@ _restore_audit_hint() {
     info "rows papaia-audit refuses after this restore; 'papaia-ctl audit continue' stores them."
 }
 
+# cluster-restore with the operator's key on standard input, when one was given: it opens
+# the point on this controller, and each node receives its own volumes (lib/cluster_data.py).
+_cluster_restore() {
+    if [ -n "$_RESTORE_IDENTITIES" ]; then
+        printf '%s\n' "$_RESTORE_IDENTITIES" | py_cli cluster-restore --identity=- "$@"
+    else
+        py_cli cluster-restore "$@"
+    fi
+}
+
 # restore of a distributed installation. $1 backup dir, $2 restore point, $3 selection,
-# $4 1 for --no-restart, $5 1 for --restart-clean, $6 1 for -y
+# $4 1 for --no-restart, $5 1 for --restart-clean, $6 1 for -y, $7 --identity
 _restore_distributed() {
     local backup_dir="$1" restore_point="$2" only="$3" no_restart="$4" restart_clean="$5"
-    local assume_yes="$6"
+    local assume_yes="$6" identity="${7:-}"
     if [ "$restart_clean" -eq 1 ]; then
         error "--restart-clean is not available for a distributed installation."
         exit 2
@@ -436,8 +446,14 @@ _restore_distributed() {
     [ -n "$backup_dir" ] && extra+=(--backup-dir="$backup_dir")
     [ -n "$restore_point" ] && extra+=(--restore-point="$restore_point")
     [ -n "$only" ] && extra+=(--only="$only")
+    # As on one host (cmd_restore): the key is read once and stays in this process.
+    _RESTORE_IDENTITIES=""
+    if [ -n "$identity" ]; then
+        _RESTORE_IDENTITIES="$(py_cli backup-identities --identity="$identity")" || exit 2
+    fi
     local plan rc=0
-    plan="$(py_cli cluster-restore --plan ${extra[@]+"${extra[@]}"})" || rc=$?
+    # With a key, the plan also checks that it opens every archive and that none changed.
+    plan="$(_cluster_restore --plan ${extra[@]+"${extra[@]}"})" || rc=$?
     [ "$rc" -ne 0 ] && exit "$rc"
     local key value restore_id=""
     local -a notes=()
@@ -475,7 +491,8 @@ _restore_distributed() {
     local out
     out="$(mktemp)"
     rc=0
-    py_cli cluster-restore ${extra[@]+"${extra[@]}"} | tee "$out" || rc=$?
+    _cluster_restore ${extra[@]+"${extra[@]}"} | tee "$out" || rc=$?
+    _RESTORE_IDENTITIES=""
     local result=""
     while IFS=$'\t' read -r key value; do
         [ "$key" = "RESULT" ] && result="${value%$'\r'}"
@@ -809,13 +826,9 @@ cmd_restore() {
     fi
     local mode
     mode="$(_topology_mode)" || exit 3
-    if [ "$mode" = "distributed" ] && [ -n "$identity" ]; then
-        error "--identity is not available in a distributed installation yet."
-        exit 2
-    fi
     if [ "$mode" = "distributed" ] && [ "$list_only" -eq 0 ]; then
         _restore_distributed "$backup_dir" "$restore_point" "$only" "$no_restart" \
-            "$restart_clean" "$assume_yes"
+            "$restart_clean" "$assume_yes" "$identity"
         return
     fi
 

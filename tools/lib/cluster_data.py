@@ -35,8 +35,10 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import BinaryIO
 
 import yaml
 
@@ -481,27 +483,44 @@ def run_backup(
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _restore_config_dir(cluster: Cluster, snapshot: Path, archive: str) -> bool:
-    done = subprocess.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "-e",
-            f"ARCHIVE={archive}",
-            "-v",
-            f"{cluster.config_dir}:/target",
-            "-v",
-            f"{snapshot}:/backup",
-            backup_image(),
-            "sh",
-            "-c",
-            "rm -rf /target/..?* /target/.[!.]* /target/* 2>/dev/null;"
-            ' tar xzf "/backup/$ARCHIVE" -C /target',
-        ],
-        check=False,
-    )
-    return done.returncode == 0
+def _opened(
+    snapshot: Path, manifest: dict, archive: str, identities: list[str] | None,
+    unpack: Callable[[BinaryIO], bool],
+) -> bool:
+    """`unpack` of the tar.gz stream of one archive. An encrypted one is opened here, on
+    the controller, and reaches `unpack` on a pipe: no clear copy of it is written."""
+    if not manifest.get("encryption"):
+        with open(snapshot / archive, "rb") as stream:
+            return unpack(stream)
+    done, error = backup_crypt.open_input(snapshot, manifest, archive, identities or [], unpack)
+    if error is not None:
+        print(f"WARNING: failed: {error}", file=sys.stderr, flush=True)
+    return done and error is None
+
+
+def _restore_config_dir(
+    cluster: Cluster, snapshot: Path, manifest: dict, archive: str,
+    identities: list[str] | None,
+) -> bool:
+    argv = [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        # keep the clear archive out of the container's json-file log
+        "--log-driver=none",
+        "-v",
+        f"{cluster.config_dir}:/target",
+        backup_image(),
+        "sh",
+        "-c",
+        "rm -rf /target/..?* /target/.[!.]* /target/* 2>/dev/null; tar xzf - -C /target",
+    ]
+
+    def unpack(stream: BinaryIO) -> bool:
+        return subprocess.run(argv, stdin=stream, check=False).returncode == 0
+
+    return _opened(snapshot, manifest, archive, identities, unpack)
 
 
 def _is_bundled(artifact: backup.Artifact) -> bool:
@@ -510,8 +529,13 @@ def _is_bundled(artifact: backup.Artifact) -> bool:
     return artifact.kind == NODESTATE and artifact.services == [replay_access.SERVICE]
 
 
-def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only: str | None):
-    """(entry, snapshot dir, manifest, artifacts to restore)."""
+def resolve(
+    cluster: Cluster, backup_dir: Path, restore_point: str | None, only: str | None,
+    identities: list[str] | None = None,
+):
+    """(entry, snapshot dir, manifest, artifacts to restore). `identities` are the
+    operator's keys; with an encrypted point they open every archive to restore, and none
+    of them changed, or this raises."""
     entry, warnings = backup.resolve_restore_point(backup_dir, restore_point, whole_stack=not only)
     for warning in warnings:
         print(f"WARNING: {warning}", file=sys.stderr, flush=True)
@@ -522,7 +546,7 @@ def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only:
             f"Restore point {entry.get('id')} was taken of a single host; this installation"
             " is distributed. Restore it into a single-host installation."
         )
-    backup.require_plain(manifest)
+    encrypted = backup_crypt.require_key(manifest, identities)
     artifacts = [a for a in backup.manifest_artifacts(manifest) if not _is_bundled(a)]
     if only:
         parsed = backup.parse_selectors(only, DISTRIBUTED_SELECTOR_KINDS)
@@ -548,6 +572,9 @@ def resolve(cluster: Cluster, backup_dir: Path, restore_point: str | None, only:
     for artifact in artifacts:
         if artifact.kind == "volume":
             backup.validate_target(artifact, cluster.config_dir)
+    if encrypted:
+        backup_crypt.verify_archives(
+            snapshot, manifest, [a.archive for a in artifacts], identities or [])
     return entry, snapshot, manifest, artifacts
 
 
@@ -592,7 +619,10 @@ def _only_what_runs(cluster: Cluster, affected: dict[str, tuple[list[str], list[
         services[:] = [s for s in services if s in running]
 
 
-def _put(cluster: Cluster, snapshot: Path, artifact: backup.Artifact) -> bool:
+def _put(
+    cluster: Cluster, snapshot: Path, manifest: dict, artifact: backup.Artifact,
+    identities: list[str] | None,
+) -> bool:
     path = snapshot / artifact.archive
     if not path.is_file():
         print(
@@ -602,11 +632,13 @@ def _put(cluster: Cluster, snapshot: Path, artifact: backup.Artifact) -> bool:
         )
         return False
     _say(f"  {artifact.kind} {artifact.source} on {artifact.node}")
-    with open(path, "rb") as stream:
-        result = cluster.executor(artifact.node).run(
+
+    def upload(stream: BinaryIO) -> bool:
+        return cluster.executor(artifact.node).run(
             ["restore-put", *_stream_args(artifact)], stdin=stream
-        )
-    return result.ok
+        ).ok
+
+    return _opened(snapshot, manifest, artifact.archive, identities, upload)
 
 
 def _lifecycle_node(cluster: Cluster) -> str | None:
@@ -816,13 +848,15 @@ def run_restore(
     restore_point: str | None = None,
     only: str | None = None,
     no_restart: bool = False,
+    identities: list[str] | None = None,
 ) -> tuple[str, str]:
     """Restore a point of the whole installation, or the selected part of it. Raises
     RestoredNotReady when the data is back but the platform is not in order."""
     from . import cluster as cluster_module
 
     started = time.monotonic()
-    entry, snapshot, manifest, artifacts = resolve(cluster, backup_dir, restore_point, only)
+    entry, snapshot, manifest, artifacts = resolve(
+        cluster, backup_dir, restore_point, only, identities)
     restore_id = str(entry.get("id"))
     node_artifacts = [a for a in artifacts if a.kind != "configdir"]
     failed = 0
@@ -852,7 +886,7 @@ def run_restore(
             _mark_startgate(cluster, restore_id, manifest)
         _mark_for_compare(cluster.config_dir, node_artifacts)
         for artifact in node_artifacts:
-            if not _put(cluster, snapshot, artifact):
+            if not _put(cluster, snapshot, manifest, artifact, identities):
                 failed += 1
         # Before anything starts again; raises, and leaves the platform closed, on failure.
         cluster_module.set_startgate_back(cluster, stop_service=not no_restart)
@@ -888,7 +922,8 @@ def run_restore(
             pending = _pending_startgate(cluster)
             replaced = False
             try:
-                replaced = _restore_config_dir(cluster, snapshot, configdir.archive)
+                replaced = _restore_config_dir(
+                    cluster, snapshot, manifest, configdir.archive, identities)
                 if not replaced:
                     raise ClusterError("the configuration directory could not be restored")
             finally:
@@ -913,7 +948,7 @@ def run_restore(
             _mark_startgate(restored, restore_id, manifest)
         _mark_for_compare(restored.config_dir, node_artifacts, replaced=configdir is not None)
         for artifact in node_artifacts:
-            if not _put(restored, snapshot, artifact):
+            if not _put(restored, snapshot, manifest, artifact, identities):
                 failed += 1
         cluster_module.set_startgate_back(restored, stop_service=not no_restart)
         if not no_restart:

@@ -747,3 +747,36 @@ def open_archive(
     if reader.digest.hexdigest() != expected:
         raise BackupError(f"{archive}: the checksum does not match the manifest")
     return size
+
+
+def open_input(
+    snapshot: Path, manifest: dict, archive: str, identities: list[str],
+    consume: Callable[[BinaryIO], bool],
+) -> tuple[bool, BackupError | None]:
+    """Decrypt one archive into a pipe and run `consume(reader)` (a command unpacking the
+    tar.gz stream it reads), so the stream is never on disk in clear.
+
+    Returns (consumed, the decryption error or None). Both have to be fine: a file that
+    differs from the manifest only shows at its end."""
+    read_fd, write_fd = os.pipe()
+    errors: list[BackupError] = []
+
+    def produce() -> None:
+        try:
+            with os.fdopen(write_fd, "wb") as writer:
+                open_archive(snapshot, manifest, archive, identities, writer)
+        except BackupError as exc:
+            errors.append(exc)
+        except Exception as exc:  # reported as the failure of this one artifact
+            errors.append(BackupError(f"{archive}: {exc}"))
+
+    worker = threading.Thread(target=produce, daemon=True)
+    worker.start()
+    try:
+        # Closed before the join: a consumer that stopped early must not leave the writer
+        # waiting on a full pipe.
+        with os.fdopen(read_fd, "rb") as reader:
+            consumed = consume(reader)
+    finally:
+        worker.join()
+    return consumed, errors[0] if errors else None
