@@ -153,3 +153,28 @@ images:
     services: [papaia-memory, papaia-memory-schema, papaia-memory-gateway]
     license: MIT
     license_class: P
+  - name: ghcr.io/fidonis/papaia-sandbox
+    dockerfile: src/ai/sandbox/gateway/Dockerfile
+    inputs:
+      - src/ai/sandbox/gateway/Dockerfile
+      - src/ai/sandbox/gateway/requirements.txt
+      - src/ai/sandbox/gateway/gateway.py
+      - src/ai/sandbox/protocol.py
+      - src/ai/sandbox/gateway/THIRD_PARTY_LICENSES.md
+      - tools/vendor/papaia-kit/0.6.0/papaia_kit-0.6.0-py3-none-any.whl
+    services: [mcp-sandbox]
+    license: MIT
+    license_class: P
+  - name: ghcr.io/fidonis/papaia-sandbox-executor
+    dockerfile: src/ai/sandbox/executor/Dockerfile
+    inputs:
+      - src/ai/sandbox/executor/Dockerfile
+      - src/ai/sandbox/executor/requirements.txt
+      - src/ai/sandbox/executor/executor.py
+      - src/ai/sandbox/executor/runner.py
+      - src/ai/sandbox/executor/lockdown.py
+      - src/ai/sandbox/protocol.py
+      - src/ai/sandbox/executor/THIRD_PARTY_LICENSES.md
+    services: [papaia-sandbox-executor]
+    license: MIT
+    license_class: P

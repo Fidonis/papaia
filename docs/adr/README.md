@@ -72,6 +72,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0051](./0051-offer-web-search-to-persons-through-a-server-of-the-core.md) | Offer web search to persons through a server of the core | Proposed | 2026-12-23 |
 | [0052](./0052-keep-the-memory-of-persons-and-the-company-in-a-core-service.md) | Keep the memory of persons and the company in a core service and add it at the gateway | Proposed | 2026-12-23 |
 | [0053](./0053-serve-the-consumers-from-agentgateway-and-keep-litellm-for-installations-that-have-it.md) | Serve the consumers from agentgateway, and keep LiteLLM for installations that have it | Proposed | 2026-12-27 |
+| [0061](./0061-run-model-written-code-in-a-sandbox-without-privileges.md) | Run model-written code in a sandbox that needs no privilege | Proposed | 2026-12-31 |
 
 ## Reserved numbers
 
