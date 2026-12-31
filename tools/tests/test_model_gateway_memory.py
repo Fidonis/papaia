@@ -827,6 +827,79 @@ def test_an_earlier_call_of_a_tool_does_not_tell_another_model(changing):
     assert data["messages"][-2]["tool_calls"][0]["function"]["arguments"] == "{}"
 
 
+def _away(memory, error=TimeoutError):
+    async def ask(token, route_class, room=None):
+        raise error
+
+    memory._ask = ask
+    return memory
+
+
+@pytest.mark.parametrize("model", ["cloud", "local"])
+def test_what_a_switch_holds_back_is_left_out_of_earlier_answers(hooks, memory, model):
+    async def ask(token, route_class, room=None):
+        block = hooks._Block("")
+        block.withheld = "- (person) Lives in Linz."
+        return block
+
+    memory._ask = ask
+    data = run(memory, request(model=model, messages=_history("You live in Linz. Rain is wet.")))
+    assert _earlier(data) == [" Rain is wet."]
+    assert "[MEMORY]" not in text_of(data)  # nothing of it goes to the model
+
+
+@pytest.mark.parametrize("error", [TimeoutError, ValueError])
+def test_while_the_memory_is_away_earlier_answers_are_left_out(hooks, memory, error):
+    hook = _away(memory, error)
+    for _ in range(2):  # the second request falls into the pause after a failure
+        data = run(hook, request(model="cloud", messages=_history("912 euros.", "Linz.")))
+        assert _earlier(data) == [hooks.LEFT_OUT] * 2
+        assert "912" not in json.dumps(data["messages"])
+        assert data["messages"][-1]["content"] == "And now shorter."
+
+
+def test_a_token_that_is_not_accepted_leaves_earlier_answers_out(hooks, live):
+    live.handler.answer = (401, {})
+    data = run(live.make(), request(model="cloud", messages=_history("912 euros.")))
+    assert _earlier(data) == [hooks.LEFT_OUT]
+
+
+def test_a_model_nobody_rated_gets_no_earlier_answer_while_the_memory_is_away(hooks, memory):
+    data = run(_away(memory), request(model="unknown", messages=_history("912 euros.")))
+    assert _earlier(data) == [hooks.LEFT_OUT]
+
+
+@pytest.mark.parametrize(("model", "routes"), [
+    # No model may be told more than this one, or none that holds a conversation.
+    ("local", ROUTES),
+    ("cloud", {"cloud": "internal", "other": "public"}),
+    ("cloud", {"cloud": "internal", "voice-stt": "professional_secret",
+               "voice-tts": "professional_secret", "papaia-embed": "professional_secret",
+               "papaia-structured": "professional_secret"}),
+    ("cloud", {"cloud": "confidential", "local": "professional_secret"}),
+])
+def test_without_a_model_that_may_know_more_nothing_is_left_out(memory, model, routes):
+    memory._guard = Guard(routes)
+    data = run(_away(memory), request(model=model, messages=_history("912 euros.")))
+    assert _earlier(data) == ["912 euros."]
+
+
+def test_only_what_came_before_her_last_message_is_left_out(hooks, memory):
+    def call(arguments):
+        return {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "1", "type": "function",
+            "function": {"name": "web_search", "arguments": arguments}}]}
+
+    result = {"role": "tool", "tool_call_id": "1", "content": "nothing"}
+    messages = [{"role": "user", "content": "Search."}, call('{"q": "912 euros"}'), result,
+                {"role": "user", "content": "Again."}, call('{"q": "steel"}'), result]
+    data = run(_away(memory), request(model="cloud", messages=messages))
+    arguments = [m["tool_calls"][0]["function"]["arguments"]
+                 for m in data["messages"] if m["role"] == "assistant"]
+    assert arguments == ["{}", '{"q": "steel"}']
+    assert data["messages"][1]["content"] is None  # no note where nothing was said
+
+
 def test_an_earlier_call_does_not_tell_what_the_memory_told(guarded):
     def made(call_id, name, arguments):
         return {"id": call_id, "type": "function",
