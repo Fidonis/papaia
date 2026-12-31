@@ -1182,11 +1182,14 @@ def evaluate_addon(
     *,
     active_profiles: list[str] | None = None,
     addon_path: Path | None = None,
+    person_policies: bool = True,
 ) -> CompatResult:
     """Evaluate one addon manifest against one core target.
 
     `addon_path` is the add-on's directory; with it, the add-on's compose file is
     checked for what the manifest promises about it (isolated networks are internal).
+    `person_policies` is False with an external identity provider: the realm sync sets no
+    client policy there and refuses no shared audience, so it is only warned about.
 
     Returns ERROR only for malformed manifests -- those are bugs, not
     policy calls, and `gate()` treats them as fatal even under --force."""
@@ -1277,6 +1280,7 @@ def evaluate_addon(
 
     # The section the catalog is rendered from (generation 7): a declaration the kit
     # schema refuses is a malformed manifest, whatever the core serves.
+    shared_audience = None
     if manifest.get("exposes") is not None:
         try:
             exposes.check(manifest["exposes"], name)
@@ -1286,6 +1290,12 @@ def evaluate_addon(
             exposes.check_key_tools(manifest.get("knowledge"), manifest["exposes"], name)
         except exposes.ExposesError as exc:
             return CompatResult(name, STATUS_ERROR, axis=KNOWLEDGE_AXIS, reason=str(exc))
+        # A personal area that shares its audience with tools for services (ADR 0045):
+        # the realm sync would refuse the whole installation, so not even --force lets
+        # it in.
+        shared_audience = exposes.shared_audience_of(manifest["exposes"], name)
+        if shared_audience and person_policies:
+            return CompatResult(name, STATUS_ERROR, axis=EXPOSES_AXIS, reason=shared_audience)
 
     # Isolated networks (generation 16): a declaration that would widen the isolation is
     # a malformed manifest, whatever the core serves, so not even --force lets it in.
@@ -1398,6 +1408,11 @@ def evaluate_addon(
         )
         warnings.append(
             f"this core does not read {named}: what the add-on declares there has no effect"
+        )
+    if shared_audience:
+        warnings.append(
+            f"{shared_audience}; not refused with an external identity provider, which gets"
+            " no client policy"
         )
     if manifest.get("exposes") is not None:
         # Not an error: an installed add-on keeps running without the widget.

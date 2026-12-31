@@ -1194,6 +1194,17 @@ class _PersonMemory(CustomLogger):
         except ValueError:
             return None
 
+    def _conversation_class(self, data, route_class):
+        """What the message handed in for learning may hold: the class the request names, else
+        all its route may take. A request with a malformed one counts as the highest."""
+        request = data.get("proxy_server_request")
+        headers = request.get("headers") if isinstance(request, dict) else None
+        try:
+            present, named = _header_class(headers if isinstance(headers, dict) else {})
+        except ValueError:
+            return HIGHEST_CLASS
+        return named if present else route_class
+
     async def _post(self, path, token, body, timeout):
         import httpx
 
@@ -1210,13 +1221,13 @@ class _PersonMemory(CustomLogger):
                      **({"Authorization": f"Bearer {token}"} if token else {})},
         ), timeout)
 
-    async def _learn(self, token, message, conversation):
+    async def _learn(self, token, message, conversation, data_class):
         """Hands one message on. papaia-memory answers before it asks a model, and says
         nothing about the content; a failure is one line without it."""
         try:
             answer = await self._post("/v1/learn", token,
-                                      {"message": message, "conversation": conversation},
-                                      LEARN_TIMEOUT)
+                                      {"message": message, "conversation": conversation,
+                                       "data_class": data_class}, LEARN_TIMEOUT)
             if answer.status_code not in (202, 401):
                 raise ValueError(f"status {answer.status_code}")
         except Exception as error:  # noqa: BLE001 - learning never touches a conversation
@@ -1228,7 +1239,7 @@ class _PersonMemory(CustomLogger):
         learner = self.lowest_class(LEARN_ALIAS) if route_class else None
         return learner is not None and _RANK[learner] >= _RANK[route_class]
 
-    def _hand_on(self, token, messages, conversation):
+    def _hand_on(self, token, messages, conversation, data_class):
         message = said_now(messages)
         if message is None or len(self._learning) >= LEARN_PENDING:
             return
@@ -1238,8 +1249,8 @@ class _PersonMemory(CustomLogger):
         if mark in self._handed_on:
             return
         self._handed_on[mark] = now
-        task = asyncio.get_running_loop().create_task(
-            self._learn(token, message, conversation if isinstance(conversation, str) else ""))
+        task = asyncio.get_running_loop().create_task(self._learn(
+            token, message, conversation if isinstance(conversation, str) else "", data_class))
         self._learning.add(task)  # the loop itself keeps only a weak reference
         task.add_done_callback(self._learning.discard)
 
@@ -1307,7 +1318,8 @@ class _PersonMemory(CustomLogger):
             _memory_log(f"no memory ({type(error).__name__})")
             return data
         if learn and module is not None:  # nothing is learned where no person speaks
-            self._hand_on(token, messages, conversation)
+            self._hand_on(token, messages, conversation,
+                          self._conversation_class(data, route_class))
         if block:
             self._hold(data, messages, block, told, classes, person=module is not None)
             data["messages"] = add_block(messages, block)

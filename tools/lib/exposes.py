@@ -66,6 +66,40 @@ def check(section: object, where: str) -> None:
                 )
 
 
+def shared_audience_refusal(
+    personal_areas: dict[str, str], for_services: dict[str, str]
+) -> str | None:
+    """Why a personal area shares its audience with an entry for services (ADR 0045), None
+    where none does. Both map an audience to the label of the first entry that uses it: for
+    an entry of kind `me`, and for one that lists `service`. The realm sync and `addon
+    check` refuse with this text."""
+    shared = sorted(personal_areas.keys() & for_services.keys())
+    if not shared:
+        return None
+    audience = shared[0]
+    return (
+        f"{personal_areas[audience]}: {audience} is the audience of a personal area (kind me)"
+        f" and admits persons only, but {for_services[audience]} declares it for services;"
+        " give the personal area an audience of its own"
+    )
+
+
+def shared_audience_of(section: list, module: str) -> str | None:
+    """`shared_audience_refusal` over the checked section of one module."""
+    personal_areas: dict[str, str] = {}
+    for_services: dict[str, str] = {}
+    for entry in section:
+        audience = entry.get("audience")
+        if audience is None:
+            continue
+        label = f"module {module}, entry {entry['id']}"
+        if entry["kind"] == "me":
+            personal_areas.setdefault(audience, label)
+        if "service" in entry["identity"]:
+            for_services.setdefault(audience, label)
+    return shared_audience_refusal(personal_areas, for_services)
+
+
 def widget_faults(section: list) -> dict[tuple[int, int], str]:
     """The widgets of a checked section that no start page may offer:
     (entry index, widget index) -> the field and the reason.
