@@ -15,6 +15,7 @@ import yaml
 from lib import (
     addon_azp,
     audit,
+    backup,
     catalog,
     chat_servers,
     compat,
@@ -88,6 +89,12 @@ def test_the_module_can_be_switched_off_and_its_data_deleted():
 
 
 # ── what it declares ────────────────────────────────────────────────────────
+
+
+def test_a_backup_takes_the_audit_rows_and_not_the_sockets():
+    volumes = backup.resolve_core_volumes(REPO)
+    assert "papaia-sandbox-audit" in volumes
+    assert "papaia-sandbox-control" not in volumes
 
 
 def test_every_part_of_the_platform_knows_the_server():
