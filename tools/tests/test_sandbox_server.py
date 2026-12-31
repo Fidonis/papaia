@@ -686,3 +686,146 @@ def test_the_image_requirements_are_the_locked_versions(part):
         name, _, version = pin.partition("==")
         assert locked[name] == version, pin
     assert not any(pin.startswith(("lxml==", "python-docx==")) for pin in pins)
+
+
+# ── documents ───────────────────────────────────────────────────────────────
+
+
+def documents_app(build, tmp_path, **env):
+    folder = tmp_path / "templates"
+    folder.mkdir()
+    (folder / "angebot.docx").write_bytes(b"docx template")
+    (folder / "brief.pdf").write_bytes(b"%PDF letterhead")
+    (folder / "brief.yaml").write_text(
+        "title: Briefbogen\nmargins_mm: {top: 50, left: nonsense}\n", "utf-8"
+    )
+    (folder / "Ignored Name.docx").write_bytes(b"x")
+    (folder / "notes.txt").write_text("x", "utf-8")
+    return build(SANDBOX_TEMPLATES_DIR=str(folder), **env)
+
+
+def answers(stdout: object, files: dict | None = None, **result):
+    """An executor whose document program prints `stdout`."""
+
+    def reply(header: dict, blobs: list[bytes]):
+        answer, parts = Executor.finished(header, blobs, files)
+        text = stdout if isinstance(stdout, str) else json.dumps(stdout)
+        return {**answer, **result}, [text.encode(), *parts[1:]]
+
+    return reply
+
+
+def test_the_templates_of_the_installation_are_listed(build, tmp_path):
+    app = documents_app(build, tmp_path)
+    assert payload(call(app, "list_templates"))["templates"] == [
+        {"id": "angebot", "format": "docx", "title": "angebot", "description": ""},
+        {"id": "brief", "format": "pdf", "title": "Briefbogen", "description": ""},
+    ]
+    assert app.executor.jobs == []
+
+
+def test_a_document_gets_its_template_and_only_the_images_it_names(build, tmp_path):
+    app = documents_app(build, tmp_path)
+    upload(app, name="logo.png", data=b"png", data_class="confidential")
+    upload(app, name="other.csv", data=b"x")
+    app.executor.reply = answers({"ok": True, "file": "Angebot.pdf", "notes": ["n"]},
+                                 {"Angebot.pdf": b"%PDF"})
+    reply = call(app, "create_document", {
+        "format": "pdf", "name": "Angebot", "template": "brief", "title": "T",
+        "content": [{"type": "image", "file": "logo.png"}],
+    })
+    result = payload(reply)
+    assert result["ok"] is True and result["notes"] == ["n"]
+    assert result["file"]["name"] == "Angebot.pdf"
+    assert result["file"]["data_class"] == "confidential"
+    [(header, blobs)] = app.executor.jobs
+    assert header["mode"] == "document" and header["network"] is False
+    assert header["files"] == ["logo.png"] and header["extra"] == ["template.pdf"]
+    request = json.loads(blobs[0])
+    assert request["op"] == "create" and request["name"] == "Angebot.pdf"
+    assert request["template"] == "template.pdf" and request["margins_mm"] == {"top": 50.0}
+    assert blobs[1:] == [b"png", b"%PDF letterhead"]
+    [row] = [r for r in app.rows if r["operation"] == "create_document"]
+    assert row["result"] == "allowed" and row["effect"] == "read"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "reason"),
+    [
+        ({"format": "docx", "name": "a", "template": "brief"}, "unknown_template"),
+        ({"format": "docx", "name": "a", "template": "absent"}, "unknown_template"),
+        ({"format": "docx", "name": "../a"}, "arguments"),
+        ({"format": "docx", "name": "a", "sheets": []}, "arguments"),
+        ({"format": "xlsx", "name": "a", "content": []}, "arguments"),
+        ({"format": "docx", "name": "a", "content": [{"type": "table"}]}, "arguments"),
+        ({"format": "docx", "name": "a", "content": [{"type": "image", "file": "no.png"}]},
+         "missing_file"),
+    ],
+)
+def test_a_document_that_cannot_be_made_starts_no_run(build, tmp_path, arguments, reason):
+    app = documents_app(build, tmp_path)
+    reply = call(app, "create_document", arguments)
+    assert reply["result"]["isError"] is True and payload(reply)["reason"] == reason
+    assert app.executor.jobs == []
+    assert [r["result"] for r in app.rows if r["operation"] == "create_document"] == ["denied"]
+
+
+def test_two_documents_of_the_conversation_are_compared(build, tmp_path):
+    app = documents_app(build, tmp_path)
+    upload(app, name="alt.docx", data=b"old")
+    upload(app, name="neu.pdf", data=b"new")
+    summary = {"added": 1, "removed": 0, "changed": 0, "unchanged": 2}
+    app.executor.reply = answers(
+        {"ok": True, "summary": summary, "changes": [{"type": "added"}], "truncated": False,
+         "report": "compare-alt-neu.docx"},
+        {"compare-alt-neu.docx": b"docx"},
+    )
+    listed = payload(call(app, "list_files"))["files"]
+    result = payload(call(app, "compare_documents",
+                          {"old": listed[0]["file_id"], "new": "neu.pdf", "language": "en"}))
+    assert result["summary"] == summary and result["changes"] == [{"type": "added"}]
+    assert result["report"]["name"] == "compare-alt-neu.docx"
+    [(header, blobs)] = app.executor.jobs
+    assert header["files"] == ["alt.docx", "neu.pdf"] and "extra" not in header
+    assert json.loads(blobs[0]) == {
+        "op": "compare", "old": "alt.docx", "new": "neu.pdf", "language": "en"
+    }
+
+
+@pytest.mark.parametrize(
+    ("new", "reason"), [("absent.pdf", "missing_file"), ("data.csv", "format")]
+)
+def test_only_documents_of_the_conversation_are_compared(build, tmp_path, new, reason):
+    app = documents_app(build, tmp_path)
+    upload(app, name="alt.docx", data=b"old")
+    upload(app, name="data.csv", data=b"a")
+    reply = call(app, "compare_documents", {"old": "alt.docx", "new": new})
+    assert payload(reply)["reason"] == reason and app.executor.jobs == []
+
+
+def test_what_the_document_program_reports_reaches_the_model(build, tmp_path):
+    app = documents_app(build, tmp_path)
+    upload(app, name="a.pdf", data=b"a")
+    app.executor.reply = answers({"ok": False, "reason": "no_text", "detail": "A scan."})
+    reply = call(app, "compare_documents", {"old": "a.pdf", "new": "a.pdf"})
+    assert reply["result"]["isError"] is True and payload(reply)["reason"] == "no_text"
+    app.executor.reply = answers("", status="timeout")
+    reply = call(app, "compare_documents", {"old": "a.pdf", "new": "a.pdf"})
+    assert payload(reply)["reason"] == "timeout"
+    rows = [r["result"] for r in app.rows if r["operation"] == "compare_documents"]
+    assert rows == ["allowed", "allowed"]
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    ["not json", "[1]", '{"ok": true, "summary": {}, "changes": []}',
+     '{"ok": true, "summary": {"added": "1", "removed": 0, "changed": 0, "unchanged": 0},'
+     ' "changes": []}'],
+    ids=["text", "list", "summary", "types"],
+)
+def test_an_answer_that_is_none_is_refused(build, tmp_path, stdout):
+    app = documents_app(build, tmp_path)
+    upload(app, name="a.txt", data=b"a")
+    app.executor.reply = answers(stdout)
+    reply = call(app, "compare_documents", {"old": "a.txt", "new": "a.txt"})
+    assert error_code(reply) == "PK-UPSTREAM-001"

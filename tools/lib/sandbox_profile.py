@@ -26,6 +26,8 @@ SERVICE = "mcp-sandbox"
 SOURCE = "papaia-sandbox"
 ALLOW_KEY = "SANDBOX_NETWORK_ALLOW"
 OVERRIDE = "docker-compose.sandbox.override.yml"
+# The operator's document templates, below the configuration folder.
+TEMPLATES = Path("sandbox") / "templates"
 DEFAULT_PORT = 443
 
 
@@ -157,7 +159,10 @@ def override(config_dir: Path) -> dict | None:
 
 
 def generate_override(config_dir: Path) -> Path | None:
-    """Write or remove the override; returns its path while it exists."""
+    """Write or remove the override; returns its path while it exists. Also makes the
+    folder of the templates, which the compose fragment mounts, while the profile runs."""
+    if active(common.parse_env_file(config_dir / ".env")):
+        (config_dir / TEMPLATES).mkdir(parents=True, exist_ok=True)
     path = config_dir / "overrides" / OVERRIDE
     document = override(config_dir)
     if document is None:

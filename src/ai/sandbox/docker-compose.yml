@@ -80,6 +80,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # The document templates of this installation (docs/sandbox.md), read only. `render`
+      # makes the folder; Compose must not.
+      - type: bind
+        source: ${PAPAIA_CONFIG_DIR}/sandbox/templates
+        target: /etc/papaia-sandbox/templates
+        read_only: true
+        bind:
+          create_host_path: false
       # The audit outbox: nothing else is stored.
       - papaia-sandbox-audit:/var/lib/papaia-sandbox
       # The socket the executors connect to.
