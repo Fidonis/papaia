@@ -1143,14 +1143,17 @@ another address needs the key again. A refused change (exit 3) writes nothing an
 entry, field and a fixed code; so is a change that would name a data class the route cannot
 take (plain http, a hosted test model).
 
-**A change cannot point the gateway into the installation** (`inside_installation`). A server
-it names, with `url` or `trust`, is one of the model servers of the stack or one outside the
-installation. Refused are a loopback, link-local, metadata, unspecified or multicast address,
-a name without a domain or under `.localhost` or `.docker.internal` (the native LocalAI's
-address excepted), a number written as a name, and an address in `PAPAIA_SUBNET_POOL` or in a
-Docker network of the installation. A server of the LAN stays possible: it is declared with
-`trust`, which opens exactly its address and port at the egress proxy. An entry written into
-the file by hand stays editable while a change leaves its address be.
+**A change cannot point the gateway at the installation's services or networks**
+(`inside_installation`). A server it names, with `url` or `trust`, is one of the model servers
+of the stack or one outside the installation. Refused are a loopback, link-local, metadata,
+unspecified or multicast address, a name without a domain or under `.localhost` or
+`.docker.internal` (the native LocalAI's address excepted), a number written as a name, and an
+address in `PAPAIA_SUBNET_POOL` or in a Docker network of the installation. A server of the
+LAN stays possible: it is declared with `trust`, which opens exactly its address and port at
+the egress proxy. The host's own address in the LAN is such an address too, so a port published
+there can be declared; list the host under
+[protected hosts](egress.md#protected-hosts-operators) to keep the gateway away from it. An
+entry written into the file by hand stays editable while a change leaves its address be.
 
 While `approvals.four_eyes` is on, `apply` records the change and another person approves
 it. Entries in `models.yaml` that a change leaves alone keep their text, comments included;
