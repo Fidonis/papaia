@@ -32,7 +32,8 @@ api-key to the service that already manages accounts.
    `erase_subject` entry, from the host, as it does for `core-chat` and `model-gateway`.
 2. `papaia-ctl` applies it, in the steps `start` already runs for a core module with a
    journal: the server is stopped, `qdrant` alone is up, and a restore leaves the step due
-   until it succeeded. A step that fails holds `qdrant-mcp` and `qdrant-mcp-tls`.
+   until it succeeded. A step that fails holds `qdrant-mcp` and `qdrant-mcp-tls`. The
+   database is down while a restore writes its volume, also with `--no-restart`.
 3. The key stays on the host. A script in a one-off container of the search server names the
    subjects Qdrant holds data of, the host matches them with the journal, and a second run
    removes. Qdrant's api-key stays in the environment of the container.

@@ -147,12 +147,18 @@ _MEMORY_OFF = (
 )
 
 
-# `start` configures the journal of the search server (lib/core_journal.py); without it the
-# entry of an erasure is applied by no restore.
+# `start` configures the journal of the search server (lib/core_journal.py). Without that, a
+# restore still leaves it due and `start` holds the search server; a distributed installation
+# keeps no such journal.
 _KNOWLEDGE_NOT_APPLIED = (
     "core:rag: this installation does not apply the erasure journal of the search server "
-    "(see 'papaia-ctl doctor'), so restoring a restore point taken before this erasure brings "
-    "the person's own documents back. After such a restore, erase this person again"
+    "now (see 'papaia-ctl doctor'). A restore of a restore point taken before this erasure "
+    "leaves it due, and 'start' keeps the search server stopped while it cannot apply it"
+)
+_KNOWLEDGE_NOT_KEPT = (
+    "core:rag: a distributed installation keeps no erasure journal of the search server, so "
+    "restoring a restore point taken before this erasure brings the person's own documents "
+    "back. After such a restore, erase this person again"
 )
 
 
@@ -1223,7 +1229,8 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         notes += [_not_journaled(profile) for profile in unjournaled]
     if (operation == "erase" and pc.KNOWLEDGE in paths
             and not core_journal.journals(config_dir, pc.KNOWLEDGE)):
-        notes.append(_KNOWLEDGE_NOT_APPLIED)
+        notes.append(_KNOWLEDGE_NOT_KEPT if topology.is_distributed(config_dir)
+                     else _KNOWLEDGE_NOT_APPLIED)
     if operation == "erase" and any(row[1] == "keycloak" and row[4] is None for row in core):
         notes.append(_NOT_DISABLED)
     # What LiteLLM still has to erase cannot be erased while it is off: the run erases the

@@ -522,6 +522,14 @@ def mark_before_restore(config_dir: Path, repo_root: Path, volume: str, *, trigg
         correlation_id=correlation_id, core=names)
 
 
+def restore_services(config_dir: Path, repo_root: Path, volume: str) -> list[str]:
+    """The services and the database that run on `volume`, where it is the database of a
+    module whose replay the restore leaves due: they are down while it is written."""
+    return [service for name in by_restored_volumes([volume])
+            for core in (module(name),) if restore_due(config_dir, repo_root, core)
+            for service in (core.frontend, core.backend, core.database)]
+
+
 def upgrade_warning(config_dir: Path, target_root: Path) -> str | None:
     """What an upgrade to the release at `target_root` will stop at, said before anything is
     stopped: with its journal `core` runs as the owner of the configuration directory, while

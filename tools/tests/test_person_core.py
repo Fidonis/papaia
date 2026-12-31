@@ -972,7 +972,7 @@ def test_the_erasure_drops_the_own_collection_before_the_account_and_journals_it
     assert erased and all(d["kind"] == "erase_subject" and d["seq"] == 1 for d in erased)
 
 
-def test_an_erasure_no_journal_applies_is_said_to_come_back(install, desk):
+def test_an_erasure_no_journal_applies_yet_is_said_to_hold_the_search_server(install, desk):
     """Before a `start` configured it: the entry is kept, the operator is told."""
     _with_rag(install)
     report, _ = _run(install, desk, "erase", FakeCore(account=True))
@@ -980,6 +980,7 @@ def test_an_erasure_no_journal_applies_is_said_to_come_back(install, desk):
     assert report.state == "done", person.render(report)
     assert len(_journal(install, "knowledge-base")) == 1
     assert "does not apply the erasure journal of the search server" in person.render(report)
+    assert "keeps the search server stopped" in person.render(report)
 
 
 def test_the_reconciliation_asks_the_search_server_again(install, desk):

@@ -500,7 +500,8 @@ installation runs on one host and the pinned qdrant-mcp-rbac is 0.7.0 or newer.
 
 `restore`, `rollback` and `recover-snapshot` leave `erasure-replay` of `knowledge-base` due:
 every restore that writes `qdrant-storage`, whole or with `--only`, records it before it
-writes the volume. `start` then stops `qdrant-mcp` and `qdrant-mcp-tls`, brings up `qdrant`
+writes the volume. The volume is written only while the search server and `qdrant` are down:
+with `--no-restart` the restore stops them itself. `start` then stops `qdrant-mcp` and `qdrant-mcp-tls`, brings up `qdrant`
 alone and runs a script in a one-off container of the search server (standard library,
 Qdrant's api-key stays in the environment of the container):
 

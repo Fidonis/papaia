@@ -567,7 +567,8 @@ def test_the_one_shot_image_follows_the_mirror_like_the_service_it_is_taken_from
 @needs_posix
 def test_a_restore_warns_about_the_workplace_only_when_nothing_applies_its_journal(
         install, journaling):
-    args = argparse.Namespace(config_dir=str(install["config"]), repo_root=str(REPO))
+    args = argparse.Namespace(config_dir=str(install["config"]), repo_root=str(REPO),
+                              module=core_journal.WORKPLACE.name)
     assert cli.cmd_core_journal_replays(args) == 0
 
     _profiles(install, "work")
@@ -1153,6 +1154,52 @@ def test_a_rollback_names_the_journal_of_the_search_server_a_release_does_not_kn
     assert host_restore.failing_after_rollback(rag["backup"], manifest, this_one) == []
 
 
+def _holds(tmp_path: Path, volume: str) -> Path:
+    """A running container on `volume`, as the harness answers `docker ps` (in-use.tsv)."""
+    path = tmp_path / "in-use.tsv"
+    path.write_text(f"{volume}\tc0ffee\n", encoding="utf-8")
+    return path
+
+
+@needs_posix
+@needs_bash
+@pytest.mark.parametrize(("with_module", "volume", "services"), [
+    (_with_a_search_server, "papaia_qdrant-storage", "qdrant-mcp-tls qdrant-mcp qdrant"),
+    (lambda stack: _with_a_workplace(stack, "0.6.0"), WORK_VOLUME,
+     "work-web papaia-work-bff work-db"),
+])  # fmt: skip
+@pytest.mark.parametrize("stops", [True, False])
+def test_without_restart_a_journaled_database_is_written_only_when_it_is_down(
+        tmp_path, installation, with_module, volume, services, stops):
+    with_module(installation)
+    host._backup(tmp_path, installation)
+    data = installation["volumes"] / volume / "data"
+    data.write_text("after-the-point", encoding="utf-8")
+    holders = _holds(tmp_path, volume)
+    extra = "_core_compose_args() { CORE_COMPOSE_ARGS=(); }\n"
+    if stops:
+        extra += (
+            "eval \"$(declare -f docker | sed '1s/docker/_harness_docker/')\"\n"
+            f'docker() {{ case "$*" in "compose stop "*) : > "{holders.as_posix()}" ;; esac; '
+            '_harness_docker "$@"; }'
+        )
+
+    done = _restore_work(tmp_path, installation, extra,
+                         only=f"--no-restart --only=volume:{volume}")
+
+    calls = (tmp_path / "calls.log").read_text(encoding="utf-8").splitlines()
+    assert f"docker compose stop {services}" in calls
+    if stops:
+        assert data.read_text(encoding="utf-8") == "at-the-point", done.stderr + done.stdout
+        write = next(i for i, c in enumerate(calls)
+                     if c.startswith("docker run") and f"{volume}:/volume" in c)
+        assert calls.index(f"docker compose stop {services}") < write
+    else:
+        assert f"skipped {volume}: still in use by c0ffee" in done.stderr
+        assert data.read_text(encoding="utf-8") == "after-the-point"
+        assert module_actions.load(installation["config"]) is None
+
+
 @needs_posix
 def test_a_pending_file_that_cannot_be_read_holds_the_workplace_and_stays(install, journaling):
     pending = install["config"] / "module-actions.pending"
@@ -1482,7 +1529,8 @@ docker() {
         *" $FAIL_DOCKER "*) return 1 ;;
     esac
     case " $* " in
-        *" run "*) cat > /dev/null; echo "from-the-container" ;;
+        *" run "*) asked="$(cat)"
+            [ -n "${SILENT:-}" ] && [[ "$asked" == matched-* ]] || echo "from-the-container" ;;
     esac
 }
 py_cli() {
@@ -1557,6 +1605,14 @@ def test_a_replay_that_fails_keeps_the_search_server_down(tmp_path, fails):
 
     assert "--exit-code=3" in result.stderr
     assert "The search server is not started: erasure-replay failed (exit 3)" in result.stderr
+    assert "flags=--scale qdrant-mcp=0 --scale qdrant-mcp-tls=0" in result.stdout
+
+
+@needs_bash
+def test_no_answer_to_the_removal_keeps_the_replay_due(tmp_path):
+    result = _apply_knowledge(tmp_path, SILENT="1")
+
+    assert "--exit-code=3" in result.stderr
     assert "flags=--scale qdrant-mcp=0 --scale qdrant-mcp-tls=0" in result.stdout
 
 

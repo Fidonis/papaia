@@ -214,10 +214,12 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
   Löschen des Kontos; als gelöscht gemeldet wird das erst, wenn Qdrant davon nichts mehr
   enthält. Sie steht im Löschjournal `knowledge-base`: Nach `restore`, `rollback` und
   `recover-snapshot` wendet `start` es erneut an
-  ([wiederherstellung.md](../wiederherstellung.md)). Wo das nicht geschieht (Profil
+  ([wiederherstellung.md](../wiederherstellung.md)). Wo das gerade nicht geschieht (Profil
   `lifecycle` inzwischen aus, oder seit dem Einschalten kein `start`), sagt eine
-  `note`-Zeile, dass eine Wiederherstellung von vor der Löschung die Dokumente
-  zurückbringt.
+  `note`-Zeile das: Eine Wiederherstellung von vor der Löschung setzt das Journal auf fällig,
+  und `start` hält den Suchserver an, solange es sich nicht anwenden lässt. Eine verteilte
+  Installation führt dieses Journal nicht; dort kommen die Dokumente zurück, und die Zeile
+  sagt das.
 - Mit Profil `rag`: Dokumente geteilter Sammlungen, deren Freigabe die Person in
   `acl_users` nennt (`qdrant-shared`). Sie gehören zur Quelle, die der Ingester liest, und
   werden genannt, nicht gelöscht; die Freigabe endet mit dem Konto.

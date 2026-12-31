@@ -254,7 +254,8 @@ höchstens 60 Minuten.
   eigene Sammlung der Person und die Freigaben, die sie nennen), steht mit dem Profil
   `lifecycle` auf einem Host im Löschjournal `knowledge-base.jsonl`. `restore` mit dem Volume
   `qdrant-storage`, `rollback` und `recover-snapshot` setzen `erasure-replay` auf fällig, vor
-  dem Schreiben des Volumes. `start` hält den Suchserver dafür an, bringt allein Qdrant hoch,
+  dem Schreiben des Volumes. Geschrieben wird das Volume nur, während Suchserver und Qdrant
+  stehen; mit `--no-restart` hält `restore` sie dafür selbst an. `start` hält den Suchserver dafür an, bringt allein Qdrant hoch,
   entfernt je gelöschter Person die Dokumente bis zum Zeitpunkt der Löschung (später
   hinzugefügte bleiben) und startet ihn erst danach. Leere persönliche Sammlungen ohne
   Freigabe gehen dabei mit: Wem sie gehörten, ist nicht zu erkennen. Scheitert der Schritt

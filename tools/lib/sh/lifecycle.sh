@@ -671,6 +671,8 @@ _knowledge_journal_steps() {
             || return 3
         answer="$(printf '%s' "$request" | docker compose "$@" run --rm -T --no-deps \
             --entrypoint python "$backend" -I -c "$script")" || return 3
+        # No answer is not an empty journal.
+        [ -n "$answer" ] || return 3
     fi
     printf '%s' "$answer" | py_cli knowledge-journal row --cid="$cid"
 }
@@ -1145,6 +1147,14 @@ _model_keys_sync() {
             esac
         done
         core_changed="$changed_now"
+    fi
+    # Nor one that only `start` with its profile may create (a step is due).
+    if [ -n "$core_changed" ]; then
+        local -a services=()
+        read -ra services <<< "$core_changed"
+        _core_journal_leave_blocked
+        core_changed=""
+        [ "${#services[@]}" -eq 0 ] || core_changed=" ${services[*]}"
     fi
     if [ -n "$core_changed" ]; then
         info "  new model key for core service(s):${core_changed}; starting them again"

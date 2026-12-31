@@ -156,9 +156,11 @@ identity provider has no account there.
 knowledge base; the core writes the journal entries `core-chat`, `model-gateway` and
 `knowledge-base` (`erase_subject`, `object_ref` `person_request:<request>`, the person as
 `subject_ref` only). `start` applies the journal of the knowledge base again after a restore
-([lifecycle.md](lifecycle.md#the-journal-of-the-search-server)). Where it does not (profile
-`lifecycle` off since, or no `start` since the profile went on), a `note` line says that a
-restore of Qdrant from before the erasure brings the documents back; the account is
+([lifecycle.md](lifecycle.md#the-journal-of-the-search-server)). Where it does not now
+(profile `lifecycle` off since, or no `start` since the profile went on), a `note` line says
+so: a restore of Qdrant from before the erasure leaves the journal due, and `start` keeps the
+search server stopped while it cannot apply it. A distributed installation keeps no such
+journal; there the documents come back, and the line says that. The account is
 deleted last (`person.identity_delete`). The running `papaia-lifecycle` journals the
 deactivation and the deletion in `identity` from their admin events and keeps the
 tombstone. When any step before fails, the account is not deleted: it stays disabled, the

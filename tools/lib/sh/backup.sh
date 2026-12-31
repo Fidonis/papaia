@@ -76,6 +76,24 @@ _containers_using_volume() {
     docker ps -q --filter "volume=$1" 2>/dev/null || true
 }
 
+# With --no-restart: the database of a core module whose replay the restore leaves due is
+# stopped before its volume $1 is written, with the services on it. Non-zero for every other
+# volume, which is written as it is.
+_restore_stop_journaled() {
+    local volume="$1" services=""
+    case "$volume" in *_work-pgdata | *_qdrant-storage) ;; *) return 1 ;; esac
+    if ! services="$(py_cli core-journal-restore-services --volume="$volume" | tr -d '\r')"; then
+        warn "Which services run on $volume cannot be told (see above)."
+        return 0
+    fi
+    [ -n "$services" ] || return 1
+    info "  stopping $services before $volume is written"
+    _core_compose_args 0
+    # shellcheck disable=SC2086  # the service names are single words
+    docker compose ${CORE_COMPOSE_ARGS[@]+"${CORE_COMPOSE_ARGS[@]}"} stop $services \
+        < /dev/null || warn "Could not stop $services."
+}
+
 _containers_of_project() {
     docker ps -q --filter "label=com.docker.compose.project=$1" 2>/dev/null || true
 }
@@ -945,6 +963,8 @@ cmd_restore() {
         warn "  --no-restart: containers are neither stopped nor recreated. Volumes"
         warn "  will be overwritten underneath live processes, which usually corrupts"
         warn "  both, and services keep the config files they started with."
+        warn "  Stopped all the same: a database whose erasure journal the restore leaves due,"
+        warn "  with its services."
     elif [ -n "$only" ]; then
         [ -n "$sel_profiles" ] && warn "  core containers in profiles: $sel_profiles (removed and recreated)"
         [ -n "$sel_addons" ] && warn "  addon containers: $sel_addons (removed and recreated)"
@@ -1055,7 +1075,10 @@ cmd_restore() {
         # installation this point was taken of while it is restored next to it (RS-2).
         # Wiping it underneath a live process corrupts both sides, so skip it and say
         # which containers hold it.
-        if [ "${kinds[$i]}" = "volume" ] && [ "$no_restart" -eq 0 ]; then
+        # --no-restart leaves live processes alone, apart from those on a database whose
+        # erasure journal is due after this: it is written only when they are down.
+        if [ "${kinds[$i]}" = "volume" ] \
+            && { [ "$no_restart" -eq 0 ] || _restore_stop_journaled "${targets[$i]}"; }; then
             local holders
             holders="$(_containers_using_volume "${targets[$i]}")"
             if [ -n "$holders" ]; then

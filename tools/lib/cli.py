@@ -3812,6 +3812,14 @@ def cmd_core_journal_images(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_core_journal_restore_services(args: argparse.Namespace) -> int:
+    """What a restore stops before it writes `--volume`, one line (lib/core_journal.py);
+    nothing for every other volume."""
+    print(" ".join(core_journal.restore_services(
+        Path(args.config_dir), Path(args.repo_root), args.volume)))
+    return 0
+
+
 def cmd_knowledge_journal(args: argparse.Namespace) -> int:
     """The steps of `start` that apply the erasure journal of the search server
     (lib/knowledge_journal.py): `script` prints what runs in its container, `begin` the
@@ -6706,6 +6714,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("core-journal-unsupported").set_defaults(
         func=cmd_core_journal_unsupported)
     sub.add_parser("core-journal-images").set_defaults(func=cmd_core_journal_images)
+    p_cj_services = sub.add_parser("core-journal-restore-services")
+    p_cj_services.add_argument("--volume", required=True)
+    p_cj_services.set_defaults(func=cmd_core_journal_restore_services)
     p_cj_mark = sub.add_parser("core-journal-restore-mark")
     p_cj_mark.add_argument("--volume", required=True)
     p_cj_mark.add_argument("--trigger", choices=module_actions.TRIGGERS, required=True)
