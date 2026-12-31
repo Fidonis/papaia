@@ -509,7 +509,8 @@ def print_keycloak_checklist(
         print()
         print(
             f"Addon '{name}' — Keycloak clients created by 'papaia-ctl start' or "
-            "'papaia-ctl addon start' (their secrets are generated):"
+            "'papaia-ctl addon start', in an external realm by 'papaia-ctl realm external "
+            "apply' (their secrets are generated):"
         )
         for rel in managed:
             print(f"   {addon_path / rel}")

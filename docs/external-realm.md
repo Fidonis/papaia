@@ -31,6 +31,26 @@ It needs an issuer of the form `https://<host>/realms/<realm>` that Keycloak ser
 other provider the command says so and changes nothing; the checklist of `papaia-ctl setup`
 names the objects to create by hand. In a distributed installation it is not available yet.
 
+## The order of an installation
+
+1. `papaia-ctl setup --auth-provider=external_oidc --oidc-issuer=…`, with `--ca-bundle=FILE`
+   when the provider's certificate comes from your company CA.
+2. `papaia-ctl pairing confirm`: a pairing confirmed later needs another `apply`.
+3. `realm external apply`, then `papaia-ctl setup -y && papaia-ctl start`.
+4. For each add-on: `papaia-ctl addon install`, set the realm name in its `.env`
+   ([README](../README.md#external-keycloak--external-oidc)), `realm external apply` (it creates
+   the clients and reports `waits:` for keys the module has not made yet), `papaia-ctl addon
+   start`, and `realm external apply` once more for these keys. Until then the module's sign-in
+   fails.
+5. Give persons the roles (`work-user`, `flow-member`, `studio-member`, `papaia-admin`, …) in
+   Keycloak. No command does it, and without a role a module lets nobody in.
+
+**Sign-out.** Signing out in one module ends the session at the provider. For the others to end
+at once, Keycloak calls them at `https://<module>.<domain>/…/backchannel-logout`: its host has to
+reach these addresses and trust their certificate, with the bundled proxy's own certificates the
+root in `certs/edge-ca.crt` (Keycloak's truststore, `KC_TRUSTSTORE_PATHS`). Otherwise Keycloak logs
+`Logout for client … failed`, and the other modules go on until their token is renewed.
+
 ## What it never does
 
 The realm serves other systems, so the command only adds:
@@ -171,6 +191,7 @@ later `plan` or `apply` recognises them.
   condition is bound to it ([Keycloak README](../src/infra/keycloak/README.md)).
 - **The rights of `papaia-admin` over accounts**: the manager's page *Users* stays closed.
 - **Rotation**: `papaia-ctl service-account rotate` needs the bundled Keycloak.
+- **The administration page of agentgateway**: it stays off (`doctor agentgateway_ui`).
 
 `papaia-ctl realm external plan` prints the entries that apply to the installation.
 
