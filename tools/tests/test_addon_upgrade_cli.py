@@ -811,6 +811,21 @@ def test_a_rollback_with_data_restores_the_recorded_point_after_repointing(
     assert "reset to restore point 2026-10-25_10-00-00" in done.stderr
 
 
+def test_a_rollback_with_data_that_leaves_the_platform_held_ends_with_a_failure(
+    tmp_path: Path,
+) -> None:
+    done, calls = _run(
+        tmp_path,
+        "cmd_restore_scoped() { _ERASURE_PROBLEM='the platform is not in order'; }\n"
+        "cmd_addon_rollback paperless --restore-data -y",
+    )
+
+    assert done.returncode == 3
+    assert calls[-1] == "me-web-reload", "every step of the rollback ran"
+    assert "OK: addon rollback complete" not in done.stdout
+    assert "the platform is not in order" in done.stderr and "person verify-erasures" in done.stderr
+
+
 def test_a_rollback_with_data_and_no_recorded_point_is_refused_before_anything_changes(
     tmp_path: Path,
 ) -> None:

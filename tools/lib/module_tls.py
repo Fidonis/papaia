@@ -27,6 +27,8 @@ whether they listen with TLS under `kritis` is not known to the core.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from . import security_profile
 
 # The module services this applies to: add-ons by name, core profiles by profile.
@@ -108,6 +110,29 @@ def proxy_config(service: str) -> str:
 
 def _mount(service: str) -> str:
     return f"${{PAPAIA_PKI_DIR}}/core/{service}:{TLS_DIR}:ro"
+
+
+# The host files the bundled proxy loads when it starts, in its data directory.
+_EDGE_HOST_FILES = Path("infra") / "nginx" / "nginx-data" / "nginx"
+
+
+def edge_hosts_left(config_dir: Path) -> bool:
+    """Whether a stored host of the bundled proxy still names a file of its platform PKI
+    directory: after a switch back from `kritis`, until `npm-provision` has rewritten the
+    hosts it owns through the running proxy, and for as long as a host made by hand does.
+    nginx does not start without the files (Fidonis/papaia#1136)."""
+    for path in (config_dir / _EDGE_HOST_FILES).rglob("*.conf"):
+        try:
+            if f"{EDGE_TLS_DIR}/" in path.read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def edge_override() -> dict:
+    """The override for `edge_hosts_left`: the proxy keeps its directory, nothing else."""
+    return {"services": {EDGE_SERVICE: {"volumes": [_mount(EDGE_SERVICE)]}}}
 
 
 def override(profiles: set[str]) -> dict | None:

@@ -7,9 +7,13 @@ containers start, the bundle .env is copied back into the checkout.
 
 from __future__ import annotations
 
+import contextlib
+import re
 import sys
 from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -248,6 +252,54 @@ def resolve_addon_defaults(
     return values
 
 
+def _answer_problem(answer: str, cfg: dict) -> str | None:
+    """Why an answer does not fit the `type` or the `pattern` of its prompt, or None. The
+    whole answer has to match the pattern, as in papaia-manager."""
+    kind = cfg.get("type")
+    try:
+        if kind == "url":
+            url = urlsplit(answer)
+            if url.scheme not in ("http", "https") or not url.netloc:
+                raise ValueError
+        elif kind == "integer":
+            int(answer)
+        elif kind == "decimal" and not Decimal(answer).is_finite():
+            raise ValueError
+    except (ValueError, InvalidOperation):
+        return {
+            "url": "it is not an address with http:// or https:// and a host",
+            "integer": "it is not a whole number",
+            "decimal": "it is not a number (with a decimal point)",
+        }[kind]
+    pattern = cfg.get("pattern")
+    if isinstance(pattern, str) and pattern:
+        # A pattern that is no regular expression is the manifest's mistake, not the answer's.
+        with contextlib.suppress(re.error):
+            if not re.fullmatch(pattern, answer):
+                return f"it does not match {pattern}"
+    return None
+
+
+def _ask(question: str, cfg: dict, default: str) -> str | None:
+    """The answer to one question: asked again, with the hint, until it fits. Enter takes the
+    default as it is, like an install without a terminal, and leaves an `optional` value
+    empty. None at the end of input (Ctrl-D): the value stays open."""
+    while True:
+        try:
+            answer = input(question).strip()
+        except EOFError:
+            print()
+            return None
+        if not answer and (default or cfg.get("optional") is True):
+            return default
+        problem = _answer_problem(answer, cfg) if answer else "a value is needed"
+        if problem is None:
+            return answer
+        print(f"    Not taken: {problem}.")
+        if cfg.get("hint"):
+            print(f"    {cfg['hint']}")
+
+
 def prompt_change_me_vars(
     env_path: Path,
     manifest: dict,
@@ -259,7 +311,8 @@ def prompt_change_me_vars(
     Returns a dict of key→value pairs the caller should write back.
     Non-interactive stdin → warns on stderr and returns {} (values stay CHANGE_ME).
     `addon_defaults` (from resolve_addon_defaults) fills keys non-interactively and
-    is offered as the default interactively, without echoing the value.
+    is offered as the default interactively, without echoing the value. An answer that is
+    empty or does not fit its prompt is asked again (_ask).
     """
     addon_defaults = addon_defaults or {}
     env_vals = common.parse_env_file(env_path)
@@ -303,7 +356,8 @@ def prompt_change_me_vars(
 
         return auto_filled
 
-    print("\nFill in environment-specific values (press Enter to accept the default):\n")
+    print("\nFill in environment-specific values (press Enter to accept the default, Ctrl-D to "
+          "leave a value open for now):\n")
     updates: dict[str, str] = {}
     core_env: dict[str, str] | None = None
 
@@ -321,13 +375,13 @@ def prompt_change_me_vars(
 
         if key in addon_defaults:
             source = str(cfg.get("default_from_addon", "")).split(":")[0]
-            answer = input(f"  {label} [value from {source}]: ").strip()
-            updates[key] = answer or addon_defaults[key]
-            continue
-
-        suffix = f" [{default}]" if default else ""
-        answer = input(f"  {label}{suffix}: ").strip() or default
-        updates[key] = answer
+            answer = _ask(f"  {label} [value from {source}]: ", cfg, addon_defaults[key])
+        else:
+            default = "" if default is None else str(default)
+            suffix = f" [{default}]" if default else ""
+            answer = _ask(f"  {label}{suffix}: ", cfg, default)
+        if answer is not None:
+            updates[key] = answer
 
     print()
     return updates

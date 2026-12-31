@@ -320,6 +320,10 @@ papaia-ctl start
   und meldet das; ihre Teile sind dann einzeln zu nennen.
 - Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
   alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Hält ein deklariertes Dienstkonto dieselbe Zielgruppe und keine der genannten Rollen, fehlt sie
+  danach in seinen Tokens, und der Server lehnt es mit 401 ab. `pairing approve` und
+  `realm sync` warnen und nennen das Konto. Ausweg: die Kopplung mit `pairing revoke`
+  entziehen und `papaia-ctl realm sync` ausführen.
 - Solange das Dienstkonto `svc-flow-knowledge` die Zielgruppe `mcp-qdrant` hält, ordnet der
   Abgleich ihrem Scope keine Rolle aus einer Kopplung zu, auch für keinen anderen Client. Das
   Beispiel oben wirkt dann nicht; Personen brauchen eine Freigabe, die sie selbst nennt
@@ -589,7 +593,9 @@ anderes installiertes Modul deklariert sie), und ein Client ohne Kennzeichen des
 Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Zuerst die Nennung entfernen oder
 Rolle bzw. Client in Keycloak löschen. Er löscht danach
 `addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
-die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
+die Schlüssel seiner Dienstkonten. Ordner darin, die ein Container als root geschrieben hat
+(etwa `keys`), löscht er über einen kurzlebigen Container. Geht das nicht, endet er mit Status 3,
+ändert nichts und nennt den nötigen Befehl `sudo chown`. Behaltene Volumes lassen sich mit neu erzeugten
 Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`.
 
 Bei einem Modul mit eigenem Dienstkonto lässt `addon forget` auch papaia-connect entfernen,

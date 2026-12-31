@@ -10,12 +10,17 @@ _addon_path() {
 }
 
 # The Compose project of add-on $1 (lib/deployment.py, addon_project): the one its entry
-# records, its directory's name for an add-on an earlier core installed, its name for one
-# not registered yet. Fails, with nothing run, when there is no usable one, and when it
-# is the core stack's own project: every compose call of the add-on would act on the core.
+# records, its directory's name for an add-on an earlier core installed, the one `addon
+# install` will record for one not registered yet. Fails, with nothing run, when there is no
+# usable one, and when it is the core stack's own project: every compose call of the add-on
+# would act on the core.
+# $2 = `own`, or `install` before the add-on is registered: fails with 4 as well when the
+# project belongs to another installation on this host (lib/addon_owner.py).
 _addon_project() {
-    local project
-    project="$(py_cli addon-project --name="$1")" || return 1
+    local project rc=0
+    project="$(py_cli addon-project --name="$1" ${2:+--check="$2"})" || rc=$?
+    [ "$rc" -ne 4 ] || return 4
+    [ "$rc" -eq 0 ] || return 1
     case "$project" in
         ""|.|..|*/*)
             error "Cannot tell which containers belong to addon $1: no usable Compose project name."
@@ -27,6 +32,18 @@ _addon_project() {
         return 1
     fi
     printf '%s\n' "$project"
+}
+
+# Before a command changes anything for add-on $1: fails with 4 when its Compose project
+# belongs to another installation on this host ($2 as in _addon_project). In a distributed
+# installation the add-on runs on its node, which this host's Docker does not see. Any other
+# failure is left to the call that needs the project.
+_addon_require_own() {
+    local mode rc=0
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    _addon_project "$1" "${2:-own}" > /dev/null || rc=$?
+    [ "$rc" -ne 4 ] || return 4
 }
 
 # The core stack's Compose project: COMPOSE_PROJECT_NAME of the root .env, "papaia" when
@@ -95,6 +112,7 @@ cmd_addon_install() {
     if [ -n "$catalog" ]; then
         addon_path="$(py_cli addon-catalog-path --name="$addon_name" --catalog="$catalog" | tr -d '\r')" || exit 2
     fi
+    _addon_require_own "$addon_name" install || exit 2
     # One correlation id for the check, the registration and the acceptance.
     _addon_correlation_id
     # The add-on's images before it is registered: listed with digest and signature
@@ -149,6 +167,14 @@ cmd_addon_install() {
             error "refuses them. Re-run 'papaia-ctl addon install $addon_name --accept-unlisted-images'."
             exit 2
         fi
+    fi
+    # Registered either way (exit 0): the values may follow in the .env before the start.
+    local open=""
+    open="$(py_cli addon-open-values --name="$addon_name" | tr -d '\r' | paste -sd ' ' -)" || open=""
+    if [ -n "$open" ]; then
+        warn "Addon $addon_name is installed, but there is no value yet for $open."
+        warn "Set it in $CONFIG_DIR/addons/$addon_name/.env; 'papaia-ctl addon start $addon_name' refuses until then."
+        return 0
     fi
     success "addon install complete: $addon_name"
 }
@@ -236,15 +262,17 @@ _addon_compose_with_env() {
     [ -f "$root_env" ] && env_files+=(--env-file "$root_env")
     [ -f "$addon_env" ] && env_files+=(--env-file "$addon_env")
     # Pin the compose project name to the add-on's own project (lib/deployment.py,
-    # addon_project): its name, recorded at install, or for an add-on an earlier core
+    # addon_project): the one recorded at install, or for an add-on an earlier core
     # installed the name of its directory, under which its containers and volumes exist.
     # Without -p the root .env passed above carries COMPOSE_PROJECT_NAME=<core>, which
     # would bring the add-on up under the core stack's project. The directory name is no
     # longer used for a new add-on: the suite modules all ship `deploy/papaia-addon`, so
     # they shared one project: `up` of one counted the others as orphans, and the
     # `--remove-orphans` of `addon upgrade` and `addon rollback` removed them.
-    local project
-    project="$(_addon_project "$addon_name")" || return 1
+    # A verb that acts on containers is refused for the project of another installation.
+    local project check=own
+    [ "$verb" != "config" ] || check=""
+    project="$(_addon_project "$addon_name" "$check")" || return $?
     # With PAPAIA_IMAGE_MIRROR, the add-on's images come through the mirror like the core's,
     # from the override written for exactly the compose file used here (last, so it wins).
     # The image check verifies them at the mirror (lib/images.py, mirrored).
@@ -320,7 +348,7 @@ _addon_compose_by_name() {
             return 1
             ;;
     esac
-    project="$(_addon_project "$addon_name")" || return 1
+    project="$(_addon_project "$addon_name" own)" || return $?
     warn "$addon_path/docker-compose.yml not found -- running 'docker compose $verb' for project '$project' by name only."
     (
         unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
@@ -897,6 +925,7 @@ cmd_addon_start() {
     CONFIG_DIR="$config_dir"
     _require_setup_done
     _require_no_pending_post_restore
+    _addon_require_own "$addon_name" || exit 2
     local -a extra=()
     [ "$force" -eq 1 ] && extra+=(--force)
     # Materialize .env from the config bundle into the checkout, then
@@ -1405,7 +1434,7 @@ cmd_addon_upgrade() {
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
         || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     if [ -n "$ADDON_RESTORE_POINT" ]; then
-        info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
+        info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data --identity=FILE' goes back to it, data included (FILE: the backup key of a recipient)."
     fi
     _me_web_reload_module_ca
     success "addon upgrade complete: $addon_name"
@@ -1613,11 +1642,19 @@ _addon_upgrade_failed() {
 cmd_addon_rollback() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" accept_names=""
     local restore_data=0 no_restart=0 force=0 assume_yes=0 insecure_images=0 delete_roles=0
+    local identity=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --insecure-images) insecure_images=1 ;;
             --restore-data) restore_data=1 ;;
+            --identity=*)
+                identity="${1#*=}"
+                if [ -z "$identity" ]; then
+                    error "--identity needs a key file or - (the key on standard input)."
+                    exit 2
+                fi
+                ;;
             --accept-names=*) accept_names="${1#*=}" ;;
             --delete-roles) delete_roles=1 ;;
             --no-restart) no_restart=1 ;;
@@ -1630,7 +1667,7 @@ cmd_addon_rollback() {
         shift
     done
     if [ -z "$addon_name" ]; then
-        error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images] [-y]"
+        error "Usage: papaia-ctl addon rollback <name> [--restore-data [--identity=FILE|-]] [--no-restart] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images] [-y]"
         exit 2
     fi
     _addon_refuse_delete_without_restart "$delete_roles" "$no_restart"
@@ -1638,9 +1675,27 @@ cmd_addon_rollback() {
         error "--restore-data replaces the add-on's volumes, which needs its containers down; it cannot be combined with --no-restart."
         exit 2
     fi
+    if [ -n "$identity" ] && [ "$restore_data" -eq 0 ]; then
+        error "--identity opens the restore point and goes with --restore-data."
+        exit 2
+    fi
+    if [ "$identity" = "-" ] && [ "$assume_yes" -eq 0 ]; then
+        error "--identity=- reads the key from standard input, which then cannot answer"
+        error "the confirmation. Add -y to confirm the rollback, or pass --identity=FILE."
+        exit 2
+    fi
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    # `restore` refuses it there too, but only after the add-on went back a version.
+    if [ -n "$identity" ]; then
+        local mode
+        mode="$(_topology_mode)" || exit 3
+        if [ "$mode" = "distributed" ]; then
+            error "--identity is not available in a distributed installation yet."
+            exit 2
+        fi
+    fi
     local roles_here=0
     _addon_roles_deletable_here "$delete_roles" && roles_here=1
 
@@ -1664,6 +1719,7 @@ cmd_addon_rollback() {
         esac
     done <<< "$plan"
 
+    local key_text=""
     if [ "$restore_data" -eq 1 ]; then
         if [ -z "$restore_point" ]; then
             error "No restore point was recorded for the last upgrade of $addon_name (it ran with --no-backup, or the add-on has no data)."
@@ -1671,8 +1727,15 @@ cmd_addon_rollback() {
             exit 2
         fi
         # Fails here, not after the add-on has been repointed, when the restore
-        # point was pruned or deleted in the meantime.
-        py_cli restore-resolve --restore-point="$restore_point" --only="addon:$addon_name" >/dev/null
+        # point was pruned or deleted in the meantime or the key does not open it. The key is
+        # read once and stays in this process, as in cmd_restore.
+        if [ -n "$identity" ]; then
+            key_text="$(py_cli backup-identities --identity="$identity")" || exit 2
+            printf '%s\n' "$key_text" | py_cli restore-resolve --restore-point="$restore_point" \
+                --only="addon:$addon_name" --identity=- >/dev/null
+        else
+            py_cli restore-resolve --restore-point="$restore_point" --only="addon:$addon_name" >/dev/null
+        fi
     fi
 
     info "Rolling $addon_name back from ${from:-unknown} to ${to:-unknown} ($to_path)."
@@ -1680,7 +1743,7 @@ cmd_addon_rollback() {
         warn "Its data is reset to restore point $restore_point: whatever the add-on wrote since is lost."
     else
         info "Its data is not touched; the volumes keep what the newer version wrote."
-        [ -n "$restore_point" ] && info "Add --restore-data to reset them to restore point $restore_point."
+        [ -n "$restore_point" ] && info "Add --restore-data --identity=FILE to reset them to restore point $restore_point."
     fi
     if [ "$assume_yes" -eq 0 ]; then
         if ! is_tty; then
@@ -1726,7 +1789,13 @@ cmd_addon_rollback() {
         [ "$insecure_images" -eq 1 ] && restore_flags+=(--insecure-images)
         # shellcheck disable=SC2034  # read by cmd_restore (backup.sh)
         RESTORE_TRIGGER="rollback"
-        cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"}
+        if [ -n "$key_text" ]; then
+            # Not a pipe: the restore would run in a subshell and its result be lost.
+            cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"} --identity=- \
+                < <(printf '%s\n' "$key_text")
+        else
+            cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"}
+        fi
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     elif [ "$was_running" -eq 1 ]; then
@@ -1746,6 +1815,11 @@ cmd_addon_rollback() {
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
         || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     _me_web_reload_module_ca
+    if [ "$restore_data" -eq 1 ] && [ -n "${_ERASURE_PROBLEM:-}" ]; then
+        error "$addon_name is rolled back, but $_ERASURE_PROBLEM (see above);"
+        error "run 'papaia-ctl person verify-erasures'."
+        exit 3
+    fi
     success "addon rollback complete: $addon_name"
 }
 
@@ -1876,6 +1950,55 @@ _addon_down_purge() {
     _purge_volumes --name="$addon_name"
 }
 
+# The topmost folders in the config bundle of add-on $1 that this account cannot delete, one
+# per NUL: a step of the add-on wrote into them as root, for one into the `keys` folder of
+# its `client_keys`, which the container engine makes for root. An empty one needs only its
+# parent.
+_addon_foreign_folders() {
+    local bundle="$CONFIG_DIR/addons/$1"
+    [ -d "$bundle" ] && [ ! -L "$bundle" ] || return 0
+    find "$bundle" -type d \( ! -exec test -r {} \; -o ! -exec test -x {} \; \
+        -o ! -empty ! -exec test -w {} \; \) -print0 -prune 2>/dev/null || true
+}
+
+# Deletes those folders of add-on $1 the way they were written: as root in a short-lived
+# container that mounts the bundle. With $2 = check it deletes nothing and only finds out
+# whether that will work. Returns 1 when it does not, and names the command that hands the
+# folders over. The folders are never handed over while the add-on may run again: its steps
+# without capabilities write into them only as long as they are root's.
+_addon_delete_foreign_folders() {
+    local bundle="$CONFIG_DIR/addons/$1" step="$2" physical folder rc=0
+    local -a folders=() targets=()
+    while IFS= read -r -d '' folder; do
+        folders+=("$folder")
+        targets+=("/target${folder#"$bundle"}")
+    done < <(_addon_foreign_folders "$1")
+    [ "${#folders[@]}" -gt 0 ] || return 0
+
+    physical="$(_physical_path "$bundle")" || physical=""
+    # The bundle itself is not deleted here: its settings are read until the entry is gone.
+    if [ -z "$physical" ] || [ "${targets[0]}" = /target ]; then
+        rc=1
+    elif [ "$step" = check ]; then
+        # shellcheck disable=SC2016  # expanded by the shell in the container
+        _docker_run --network none -v "$(_docker_hostpath "$physical"):/target" "$BACKUP_IMAGE" \
+            sh -c 'for d in "$@"; do [ -w "$d" ] || exit 1; done' sh \
+            ${targets[@]+"${targets[@]}"} || rc=1
+    else
+        info "Some folders in $bundle belong to root (written by containers); deleting them through a container..."
+        _docker_run --network none -v "$(_docker_hostpath "$physical"):/target" "$BACKUP_IMAGE" \
+            rm -rf -- ${targets[@]+"${targets[@]}"} || rc=1
+    fi
+    [ "$rc" -ne 0 ] || return 0
+    error "These folders of addon $1 belong to another account, and a container cannot delete them:"
+    for folder in ${folders[@]+"${folders[@]}"}; do
+        error "  $folder"
+    done
+    error "Hand them over, then run the command again:"
+    error "  sudo chown -R $(id -u):$(id -g)$(printf " '%s'" ${folders[@]+"${folders[@]}"})"
+    return 1
+}
+
 cmd_addon_uninstall() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" purge_data=0 force=0 delete_roles=0
     while [ $# -gt 0 ]; do
@@ -1911,8 +2034,13 @@ cmd_addon_uninstall() {
             _addon_uninstall_leftover "$addon_name" "$delete_roles"; return ;;
         *) exit "$leftover" ;;
     esac
+    _addon_require_own "$addon_name" || exit 2
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
+    if [ "$purge_data" -eq 1 ] && ! _addon_delete_foreign_folders "$addon_name" check; then
+        error "Nothing was removed."
+        exit 3
+    fi
     # The add-on's realm roles are listed and confirmed before anything is removed.
     local roles_plan
     roles_plan="$(mktemp)"
@@ -1942,6 +2070,11 @@ cmd_addon_uninstall() {
             error "command again after that; --force goes on when its clean-up action fails without"
             error "the data. 'addon uninstall $addon_name' without --purge-data leaves the volumes."
             exit "$purged"
+        fi
+        if ! _addon_delete_foreign_folders "$addon_name" delete; then
+            rm -f "$roles_plan"
+            error "Addon $addon_name is not uninstalled: its volumes are deleted, its settings are not."
+            exit 3
         fi
     else
         _addon_compose down "$addon_name" "$addon_path"
@@ -2056,6 +2189,11 @@ cmd_addon_forget() {
     py_cli addon-forget --name="$addon_name" || rc=$?
     # 10: it may be released once confirmed; anything else is done or refused.
     [ "$rc" -eq 10 ] || return "$rc"
+    # As for `uninstall --purge-data`: folders of root in its settings (`keys`).
+    if ! _addon_delete_foreign_folders "$addon_name" check; then
+        error "Nothing was changed; the name $addon_name is still held."
+        exit 3
+    fi
     if [ "$yes" -eq 0 ]; then
         if ! is_tty; then
             error "Nothing was changed. Without a terminal, confirm with -y."
@@ -2065,6 +2203,10 @@ cmd_addon_forget() {
             info "Nothing was changed."
             return 0
         fi
+    fi
+    if ! _addon_delete_foreign_folders "$addon_name" delete; then
+        error "The name $addon_name is still held and the rest of its settings is still there."
+        exit 3
     fi
     py_cli addon-forget --name="$addon_name" --apply
 }

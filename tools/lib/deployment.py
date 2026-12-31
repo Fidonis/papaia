@@ -56,14 +56,62 @@ _PROJECT_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,62}\Z")
 def addon_project(addon: dict, repo_root: Path) -> str:
     """The Compose project of an installed add-on: its containers, networks and volumes
     carry this name. `addon install` records it in the entry (`project`): the add-on's own
-    name. An entry without it was installed by an earlier core, which used the name of the
-    add-on's directory; that name stays its project, so its volumes stay where they are.
+    name, or that name behind the core's project (`new_addon_project`). An entry without it
+    was installed by an earlier core, which used the name of the add-on's directory; that
+    name stays its project, so its volumes stay where they are.
     Several module bundles share one directory name (`deploy/papaia-addon`), which is why a
     new add-on no longer gets it."""
     recorded = addon.get(PROJECT_KEY)
     if isinstance(recorded, str) and _PROJECT_RE.match(recorded):
         return recorded
     return resolve_addon_path(addon, repo_root).name
+
+
+# In the settings of an add-on (`addons/<name>/`), which outlive `addon uninstall` with its
+# volumes: the project those volumes belong to, when it is not the add-on's name.
+PROJECT_RECORD = "compose-project"
+_DEFAULT_CORE_PROJECT = "papaia"
+
+
+def _core_project(config_dir: Path) -> str:
+    env = common.parse_env_file(config_dir / ".env")
+    return env.get("COMPOSE_PROJECT_NAME") or _DEFAULT_CORE_PROJECT
+
+
+def scoped_project(config_dir: Path, name: str) -> str:
+    """The Compose project of add-on `name` that no other installation on the host has."""
+    return f"{_core_project(config_dir)}-{name}"
+
+
+def has_settings(config_dir: Path, name: str) -> bool:
+    """Whether `config_dir` holds settings of the add-on, installed or kept from before."""
+    folder = config_dir / "addons" / name
+    return (folder / ".env").is_file() or (folder / PROJECT_RECORD).is_file()
+
+
+def new_addon_project(config_dir: Path, name: str) -> str:
+    """The Compose project `addon install` records for an add-on that is not registered: its
+    name, and in an environment of its own (`setup --env`) its name behind the core's
+    project, so two installations on one host do not share it. An add-on whose settings were
+    kept by `addon uninstall` gets the project it had, because its volumes were kept too:
+    the recorded one, or its name, the only one before core 1.16.2."""
+    record = config_dir / "addons" / name / PROJECT_RECORD
+    if record.is_file():
+        recorded = record.read_text(encoding="utf-8").strip()
+        if is_project_name(recorded):
+            return recorded
+    if _core_project(config_dir) == _DEFAULT_CORE_PROJECT or has_settings(config_dir, name):
+        return name
+    return scoped_project(config_dir, name)
+
+
+def record_project(config_dir: Path, name: str, project: str) -> None:
+    """Keep `project` with the settings of the add-on, when it is not its name."""
+    if project == name:
+        return
+    folder = config_dir / "addons" / name
+    common.ensure_owned_dir(folder)
+    common.atomic_write(folder / PROJECT_RECORD, f"{project}\n")
 
 
 def is_project_name(value: object) -> bool:

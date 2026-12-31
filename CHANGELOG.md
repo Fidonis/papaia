@@ -12,6 +12,79 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Fixed
+
+- **`addon uninstall --purge-data` deletes folders a container wrote as root** (#1129), such as the
+  `keys` folder of an add-on with `client_keys`, through a short-lived container. It ended with a
+  traceback, the volumes deleted and the add-on still registered. When the container cannot do it,
+  the command says so before anything is removed and names the `chown` that hands the folder over.
+  `addon forget`, which failed on such a folder after dropping the confirmed names of the add-on,
+  does the same; when a deletion fails, the name stays held and the command can be run again.
+- **`addon rollback --restore-data` takes `--identity=FILE|-`** (#1130), the key of a backup
+  recipient, and checks it before the add-on goes back a version. It asked for the option and
+  refused it as unknown.
+- **`addon install` checks the answers at a terminal** (#1133): one that is empty or does not fit the
+  `type` or `pattern` of its prompt is asked again with the hint. A prompt with `optional: true` may
+  stay empty, Enter takes a default as before, and Ctrl-D leaves a value open. With values still
+  open, also without a terminal, the command names them at the end instead of reporting a complete
+  installation; it still exits 0, and `addon start` refuses until they are set.
+- **The bundled proxy starts again after a switch from the security profile `kritis` back to
+  `standard`.** Its stored hosts still named the client certificate that only `kritis` mounted, so
+  nginx did not start, `papaia-ctl start` gave up, and the step that rewrites the hosts never
+  ran. `start` now mounts the certificates into the proxy once more while a stored host names
+  them, and recreates the proxy without them as soon as `npm-provision` has rewritten the hosts.
+  An installation that is stuck comes up with the next `papaia-ctl start`. A host made by hand
+  that names the certificates is not altered and keeps them mounted (#1136).
+- **Two installations on one host no longer share the containers and volumes of an add-on.**
+  `addon install` recorded the add-on's name as its Compose project in every environment, so
+  `addon start` in a second installation stopped the add-on of the first. In a named environment
+  (`setup --env=dev`) a new add-on now gets the project `papaia-dev-<name>`. An add-on that is
+  installed, or was uninstalled with its data kept, keeps its project, because its volumes carry
+  the name. When containers of the project were started from another configuration directory,
+  `addon start`, `stop`, `uninstall` and a first `install`, `restore` and `rollback` are refused
+  before they change anything, and `start` and `stop` of the stack leave the add-on out. A first
+  `install` is also refused when the project has volumes already and the configuration has no
+  settings of the add-on. Two installations that share a project already do not separate by
+  themselves: the message names the entry in `deployment.yaml` to change. A distributed
+  installation does not check whose containers they are (#1132).
+- **A request for information or erasure names every add-on it did not ask.** `papaia-ctl person
+  export` and `person erase` left out an add-on whose manifest declares no stored personal data,
+  said nothing and ended `done`. Each such add-on is now listed as `not included` with the reason,
+  in the output and in `index.json`. When its manifest declares a person action or data in the
+  personal area all the same, the request ends `partial`, an erasure keeps the account, and the
+  audit log gets a row `not_asked`. This concerns papaia Flow, papaia Studio, papaia Assist and
+  papaia Data until a version of them declares its data: answer for them separately. Requests that
+  ended `done` before may lack them; check those. `addon install` warns about such a manifest
+  ([docs/person-requests.md](docs/person-requests.md#output-of-a-run),
+  [#1135](https://github.com/Fidonis/papaia/issues/1135)).
+- **`doctor` says which add-ons its audit checks cannot judge.** `doctor audit_outbox` passed with
+  "0 rows waiting" while an add-on held undelivered rows in its own database. The line now speaks of
+  the outboxes of the core and names the active add-ons it cannot see, and `doctor siem` warns
+  about a running add-on that has had an audit certificate for more than two hours and never had
+  an event stored. A backlog in an add-on that has delivered before is still not visible to the core
+  ([#1137](https://github.com/Fidonis/papaia/issues/1137)).
+- **A restore no longer leaves the platform closed for accounts the start gate erased again.** The
+  erasure check after a restore did not wait for the replay when papaia-lifecycle gave no status yet
+  or its first attempt failed. It waits now, at most 300 s, and looks again for two minutes after a
+  finding; it lifts the hold only after a check that found nothing. While the platform is held,
+  `restore` and `addon rollback --restore-data` end with a warning and exit code 3 instead of
+  success, and name `papaia-ctl person verify-erasures` as the first step. When
+  the hold cannot be set because papaia-lifecycle does not run, gives no answer or is too old, the
+  check tries again, says that the platform could not be held closed and names what to do; the
+  next clean run also removes a hold whose answer was lost
+  ([#1138](https://github.com/Fidonis/papaia/issues/1138)).
+- **The client `flow-cli` may ask for the scope `aud-flow`.** The realm sync created the public
+  client of Flow's command line without it, so a sign-in that asked for the audience `flow` ended
+  with `invalid_scope`. It assigns the scope while Flow is installed, as for `flow-console`, and
+  nothing else. This is the part of the core only: the command `flow` also has to sign in with
+  this client, which is up to papaia Flow (#1134).
+- **A pairing with `--roles` that takes the audience from a service account is named.** The
+  identity provider leaves a scope that maps roles out of the token of an account that holds none
+  of them, so a declared service account of the same audience gets no `aud` and the server
+  answers `401`. `papaia-ctl pairing approve` still approves and `papaia-ctl realm sync` still
+  runs, but both warn now, name the account and say how to give it the audience back: revoke the
+  pairing and sync. Tokens, scopes and roles are unchanged (#1131).
+
 ## [1.16.1] - 2026-12-30
 
 Release of suite 1.16.1: corrections of the core 1.16.0, with papaia-manager 1.14.1. The suite
