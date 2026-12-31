@@ -357,7 +357,7 @@ class Settings:
             audit_ca=Path(required("SANDBOX_AUDIT_CA_FILE")),
             control=text("SANDBOX_CONTROL_SOCKET", "/run/papaia-sandbox/control.sock"),
             egress=text("SANDBOX_EGRESS_SOCKET", "/run/papaia-sandbox/egress.sock"),
-            egress_proxy=text("SANDBOX_EGRESS_PROXY", "egress-sandbox:3128"),
+            egress_proxy=text("SANDBOX_EGRESS_PROXY", "egress-papaia-sandbox:3128"),
             network=network,
             executors=number("SANDBOX_EXECUTORS", 2, 16),
             timeout_seconds=number("SANDBOX_TIMEOUT_SECONDS", 60, 600),

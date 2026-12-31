@@ -469,3 +469,17 @@ rows:
     purpose: the token exchange of a sign-in to the administration UI (TLS)
     when: profile agentgateway
     required: false
+
+  - id: K-37
+    direction: outbound
+    from: mcp-sandbox
+    from_network: papaia-sandbox-egress
+    to: the hosts the operator released for code
+    ports: [443]
+    protocol: tcp
+    purpose: >-
+      code a model wrote reaches exactly the listed hosts (run_code_online); what it was
+      given can leave the network. Further ports come from SANDBOX_NETWORK_ALLOW.
+    when: profile sandbox with SANDBOX_NETWORK_ALLOW set (docs/sandbox.md)
+    required: false
+    via: egress

@@ -62,9 +62,10 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | Workplace | `work` | — | The workplace papaia-work: conversations with the model, analyses, mail and the tools of the installed modules in one place (`work-web`, `papaia-work-bff`, `work-db`). Two pinned images, no host port; browsers reach it as `work.<domain>` through the proxy. A mandatory component, always on — see [Workplace](#workplace-work). |
 | Connection registry | `connect` | — | One store for the saved credentials of mail, calendar and database accounts: a person adds an account once, a module receives it sealed for one call, every use is audited. Mutual TLS, two database logins, keys in their own volume. Reachable by Me and the add-ons that attach it only — see [Connection registry](#connection-registry-connect). |
 | Memory | `memory` | — | What the models know in every conversation: rules and facts of the company, of teams (groups of the identity provider) and of each person (`papaia-memory`, `papaia-memory-db`). The model gateway adds the entries a route may carry by its data class; persons see, change and delete theirs in Mein Bereich, editors keep the shared ones in the manager. No published port — see [docs/memory.md](docs/memory.md). |
+| Code sandbox | `sandbox` | — | Code for calculations and data analyses of the workplace in containers without network, secrets or privileges (`mcp-sandbox`, `papaia-sandbox-executor`); off until switched on ([docs/sandbox.md](docs/sandbox.md)) |
 
-`librechat`, `localai`, `manager`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect` and `memory` are toggled by `papaia-ctl setup`
-(`--librechat`, `--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`, `--memory`). When LocalAI is enabled, setup also asks
+`librechat`, `localai`, `manager`, `web-search`, `rag`, `smtp`, `voice`, `knowledge-map`, `connect`, `memory` and `sandbox` are toggled by `papaia-ctl setup`
+(`--librechat`, `--local-ai`, `--manager`, `--web-search`, `--rag`, `--smtp`, `--voice`, `--knowledge-map`, `--connect`, `--memory`, `--sandbox`). When LocalAI is enabled, setup also asks
 which accelerator image to install — see [GPU acceleration](#gpu-acceleration-for-localai).
 The `rag` profile is switched on by adding it to `COMPOSE_PROFILES`. Mein Bereich (`me`) and the
 workplace (`work`) are mandatory components that every `setup` switches on; the connection
@@ -751,6 +752,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--me-account-url=URL` | _(kept; empty)_ | Account page of the sign-in service that Mein Bereich links (`ME_ACCOUNT_URL`), a plain https link. Empty: `<issuer>/account`, the account console of a Keycloak realm. With an external identity provider whose issuer is no Keycloak realm, setup warns until one is set |
 | `--connect` / `--no-connect` | _(prompted, default off)_ | Toggle the `connect` profile (the connection registry, [ADR 0021](docs/adr/0021-connection-registry-as-a-core-profile.md)); its two database passwords are generated once |
 | `--memory` / `--no-memory` | _(keeps the choice, default off)_ | Toggle the `memory` profile ([docs/memory.md](docs/memory.md), [ADR 0052](docs/adr/0052-keep-the-memory-of-persons-and-the-company-in-a-core-service.md)); its database passwords and keys are generated once. LibreChat's own memory is off while the profile is on |
+| `--sandbox` / `--no-sandbox` | _(keeps the choice, default off)_ | Toggle the `sandbox` profile (code execution for the workplace, [docs/sandbox.md](docs/sandbox.md), [ADR 0061](docs/adr/0061-run-model-written-code-in-a-sandbox-without-privileges.md)) |
 | `--smtp` / `--no-smtp` | _(prompted, default off)_ | Toggle the `smtp` profile (the [mail relay](#outbound-mail)). `--no-smtp` keeps the stored settings |
 | `--smtp-host=HOST` | _(prompted)_ | Mail server the relay forwards to: host name or IPv4 address, no scheme and no port |
 | `--smtp-security=MODE` | `starttls` | `starttls`, `tls` (implicit TLS) or `none` (no encryption and no login) |

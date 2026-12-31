@@ -39,6 +39,10 @@ Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
 
 Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
 
+- sandbox.code (core:sandbox)
+
+Ohne Angabe zur Speicherung (das Modul muss storage deklarieren):
+
 - websearch.web (core:web-search-mcp)
 
 ### Arbeitsplatz (work, core:work)

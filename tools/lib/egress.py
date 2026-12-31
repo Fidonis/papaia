@@ -530,6 +530,14 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
         if any(s["name"] == rag["name"] for s in sources):
             raise EgressError(f"the source name '{rag['name']}' belongs to the RAG ingester")
         sources.append(rag)
+    # The sandbox to the hosts the operator released for code (lib/sandbox_profile.py).
+    from . import sandbox_profile
+
+    sandbox = sandbox_profile.egress_source(config_dir)
+    if sandbox is not None:
+        if any(s["name"] == sandbox["name"] for s in sources):
+            raise EgressError(f"the source name '{sandbox['name']}' belongs to the sandbox")
+        sources.append(sandbox)
     # The federation's status sync: papaia-lifecycle to the host of the directory.
     from . import federation
 

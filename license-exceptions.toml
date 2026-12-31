@@ -47,3 +47,54 @@ package = "jinja2"
 version = "3.1.6"
 license = "BSD-3-Clause"
 source = "https://github.com/pallets/jinja/blob/3.1.6/LICENSE.txt"
+
+# The libraries the code sandbox offers to the code of a model (image
+# papaia-sandbox-executor; development dependencies here so that the tools environment
+# locks the versions the image installs). The image's notice file
+# (src/ai/sandbox/executor/THIRD_PARTY_LICENSES.md) lists what each wheel bundles and what
+# the build removes. The entries below replace metadata the check cannot read, or licence
+# files that name the GPL family for texts the image does not carry code under.
+
+# Classifier "BSD License" only.
+[[verified]]
+package = "cycler"
+version = "0.12.1"
+license = "BSD-3-Clause"
+source = "https://pypi.org/project/cycler/0.12.1/"
+
+# Classifier "BSD License" only.
+[[verified]]
+package = "kiwisolver"
+version = "1.5.1"
+license = "BSD-3-Clause"
+source = "https://pypi.org/project/kiwisolver/1.5.1/"
+
+# Free text licence field. The image removes the Type 1 fonts and the GPL-licensed
+# DarkGarden fonts of the wheel.
+[[verified]]
+package = "reportlab"
+version = "5.2.0"
+license = "BSD-3-Clause"
+source = "https://pypi.org/project/reportlab/5.2.0/"
+
+# The GPL mentions are the GCC runtime library exception of the bundled GCC runtime.
+[[verified]]
+package = "numpy"
+version = "2.6.0"
+license = "BSD-3-Clause AND 0BSD AND MIT AND CC0-1.0"
+source = "https://pypi.org/project/numpy/2.6.0/"
+
+# The GPL mentions are build scripts of bundled libraries and optional libraries that are
+# not compiled in.
+[[verified]]
+package = "pillow"
+version = "13.0.0"
+license = "MIT-CMU"
+source = "https://pypi.org/project/pillow/13.0.0/"
+
+# Bundled FreeType is taken under the FreeType licence, not the GPL.
+[[verified]]
+package = "matplotlib"
+version = "3.11.2"
+license = "PSF-2.0"
+source = "https://pypi.org/project/matplotlib/3.11.2/"

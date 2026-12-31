@@ -18,13 +18,13 @@ import sys
 import tempfile
 import threading
 import time
-import tomllib
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import jwt
 import pytest
+import tomllib
 import yaml
 from cryptography.hazmat.primitives.asymmetric import rsa
 

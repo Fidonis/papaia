@@ -765,11 +765,15 @@ class Register:
 # snapshot when it is loaded. An entry goes once the kit lists the name
 # (tests/test_connect_profile.py and tests/test_websearch_profiles.py check that). The kit
 # of this release lists every name the core needs.
-PROFILE_ENTRIES: tuple[dict, ...] = ()
+PROFILE_ENTRIES: tuple[dict, ...] = (
+    # The sandbox: its audience and the bearer-only client of the same name.
+    {"name": "mcp-sandbox", "kind": "audience", "owner": "papaia-sandbox"},
+    {"name": "mcp-sandbox", "kind": "client", "owner": "papaia-sandbox"},
+)
 # The exchange scope of each audience of PROFILE_ENTRIES, exactly as the kit builds it
 # (tests/test_websearch_profiles.py). Written out because the realm sync of a distributed
 # installation runs on Keycloak's node, which has no kit to build it with.
-PROFILE_EXCHANGE_SCOPES: dict[str, str] = {}
+PROFILE_EXCHANGE_SCOPES: dict[str, str] = {"mcp-sandbox": "aud-mcp-sandbox"}
 
 # Core profiles whose declaration the realm sync reads like an add-on's: profile ->
 # (the module it stands for in the naming register, the directory of its exposes.yaml).
@@ -780,6 +784,8 @@ CORE_PROFILE_MODULES: dict[str, tuple[str, str]] = {
     "me": ("papaia-me", "src/infra/me"),
     # Web search for persons of the workplace: the audience mcp-websearch and its client.
     "web-search-mcp": ("papaia-websearch", "src/ai/websearch"),
+    # Code execution for persons of the workplace: the audience mcp-sandbox and its client.
+    "sandbox": ("papaia-sandbox", "src/ai/sandbox"),
     # The workplace: the sign-in client papaia-work, work-user, work-admin and the audience
     # papaia-work-me of its module API for Mein Bereich.
     "work": ("papaia-work", "src/infra/work"),

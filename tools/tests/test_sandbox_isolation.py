@@ -124,7 +124,9 @@ class Sandbox:
 
     def output(self, code: str, **options: object) -> str:
         result = self.run(code, **options)
-        assert result["status"] == "finished" and result["exit_code"] == 0, result["stderr"] or result
+        assert result["status"] == "finished" and result["exit_code"] == 0, (
+            result["stderr"] or result
+        )
         return result["stdout"]
 
     def restarts(self) -> int:
