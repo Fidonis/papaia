@@ -88,6 +88,7 @@ from . import (
     halt,
     host_size,
     hosted_model,
+    idp_bridge,
     images,
     ingress,
     local_ca,
@@ -6411,6 +6412,96 @@ def check_paperless_gate(ctx: Context) -> CheckResult:
     return CheckResult(name, status_of[level], message, details)
 
 
+def check_idp_bridge(ctx: Context) -> CheckResult:
+    """The bridge to an external Keycloak (`doctor idp_bridge`, ADR 0054), only while it is
+    part of the installation: it runs, the provider answers through it with the issuer of the
+    root `.env`, and the add-ons that attach `keycloak` name the provider's realm and have a CA
+    file for it. `fail` when the provider cannot be reached, `warn` for an add-on that cannot
+    use it."""
+    name = "idp_bridge"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if ctx.elsewhere(idp_bridge.PROFILE):
+        return CheckResult(name, SKIP, "the bridge runs on another node")
+    root = ctx.tree.get("", {})
+    issuer = idp_bridge.target(root)
+    if issuer is None:
+        return CheckResult(
+            name, FAIL,
+            f"the profile {idp_bridge.PROFILE} is on, but"
+            f" {idp_bridge.problem(root) or 'the provider is not external'}; run"
+            " 'papaia-ctl setup'",
+        )
+    container, state = _core_container(ctx, idp_bridge.SERVICE) or (None, None)
+    if container is None or state != "running":
+        return CheckResult(
+            name, FAIL,
+            f"{idp_bridge.SERVICE} is {state or 'not created'}: nothing answers to"
+            f" {idp_bridge.ORIGIN} ('papaia-ctl start')",
+            {"state": state},
+        )
+    expected = root.get("OIDC_ISSUER", "").strip()
+    done = ctx.run(["docker", "exec", container, *idp_bridge.ASK_ISSUER], 30.0)
+    details: dict[str, Any] = {"issuer": expected, "address": idp_bridge.ORIGIN}
+    head, _, body = done.stdout.replace("\r\n", "\n").partition("\n\n")
+    try:
+        answer = json.loads(body) if done.returncode == 0 else None
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        reason = _bridge_error(head)
+        details["reason"] = reason
+        return CheckResult(
+            name, FAIL,
+            f"{idp_bridge.ORIGIN} does not reach the external Keycloak at {issuer.authority}:"
+            f" {reason}",
+            details,
+        )
+    if answer.get("issuer") != expected:
+        details["answered"] = str(answer.get("issuer"))[:300]
+        return CheckResult(
+            name, FAIL,
+            f"the provider names the issuer {details['answered']}, not OIDC_ISSUER={expected}:"
+            " add-ons refuse its tokens",
+            details,
+        )
+    findings = []
+    for addon, realms in idp_bridge.other_realms(ctx.files_dir, ctx.repo_root, issuer).items():
+        findings.append(
+            f"add-on {addon} asks for the realm {', '.join(realms)}, not {issuer.realm}: set"
+            f" the realm in $PAPAIA_CONFIG_DIR/addons/{addon}/.env"
+        )
+    if not (ctx.files_dir / idp_bridge.ADDON_CA).is_file():
+        findings.append(
+            f"{idp_bridge.ADDON_CA.as_posix()} is missing, so add-ons do not trust"
+            f" {idp_bridge.ORIGIN}: install the package ca-certificates on this host, then run"
+            " 'papaia-ctl start'"
+        )
+    if findings:
+        return CheckResult(name, WARN, "; ".join(findings), {**details, "findings": findings})
+    return CheckResult(
+        name, PASS, f"{idp_bridge.ORIGIN} reaches the external Keycloak at {issuer.authority}",
+        details,
+    )
+
+
+def _bridge_error(head: str) -> str:
+    """Why the bridge did not get an answer, from the head of its own."""
+    for line in head.splitlines():
+        header, _, value = line.strip().partition(":")
+        if header.lower() == "x-bridge-error":
+            parts = [p.strip() for p in value.split(";") if p.strip(" -")]
+            if parts:
+                return _shown("; ".join(parts))
+    status_line = re.match(r"HTTP/1\.[01] (\d{3}[^\n]*)", head)
+    if status_line:
+        code = status_line.group(1).strip()
+        if code.startswith("503"):
+            return "no connection (the host name does not resolve, or nothing answers there)"
+        return f"it answers with {_shown(code)}"
+    return "no answer"
+
+
 CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("docker_version", check_docker_version),
     ("disk_space", check_disk_space),
@@ -6479,6 +6570,13 @@ CHECK_NAMES = tuple(name for name, _ in CHECKS)
 # them. Accepted by --skip everywhere, so a script can pass them unconditionally.
 DISTRIBUTED_CHECK_NAMES = ("nodes", "links", "file_modes")
 
+# Run and reported only while the bridge to an external Keycloak is part of the
+# installation; accepted by --skip everywhere, like the names above.
+IDP_BRIDGE_CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
+    ("idp_bridge", check_idp_bridge),
+]
+IDP_BRIDGE_CHECK_NAMES = tuple(name for name, _ in IDP_BRIDGE_CHECKS)
+
 
 # ─────────────────────────────────────────────────────────────────────────
 # report
@@ -6541,7 +6639,8 @@ class DoctorReport:
 def parse_skip(values: Sequence[str] | None) -> list[str]:
     """Validate `--skip` names against the registry."""
     names = [v.strip() for v in values or [] if v.strip()]
-    unknown = [n for n in names if n not in CHECK_NAMES + DISTRIBUTED_CHECK_NAMES]
+    known = CHECK_NAMES + DISTRIBUTED_CHECK_NAMES + IDP_BRIDGE_CHECK_NAMES
+    unknown = [n for n in names if n not in known]
     if unknown:
         raise DoctorError(
             f"Unknown check(s): {', '.join(unknown)}. Valid: {', '.join(CHECK_NAMES)}."
@@ -6570,7 +6669,8 @@ def run_checks(
         files_dir=files_dir,
     )
     results: list[CheckResult] = []
-    for name, check in CHECKS:
+    bridged = idp_bridge.PROFILE in ctx.installation_profiles
+    for name, check in [*CHECKS, *(IDP_BRIDGE_CHECKS if bridged else [])]:
         if name in skipped:
             results.append(CheckResult(name, SKIP, "skipped (--skip)"))
             continue

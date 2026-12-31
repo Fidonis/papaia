@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, gateway_address, ingress, me_profile, smtp
+from . import common, gateway_address, idp_bridge, ingress, me_profile, smtp
 from .envtree import EnvTree
 
 _HOSTLIKE_NO_FQDN = {"localhost", "127.0.0.1", "host.docker.internal"}
@@ -1238,6 +1238,22 @@ def derive_web_search_profiles(tree: EnvTree) -> EnvTree:
             _before_proxy(profiles, derived)
         else:
             profiles = [p for p in profiles if p != derived]
+    root["COMPOSE_PROFILES"] = ",".join(profiles)
+    return tree
+
+
+def derive_idp_bridge_profile(tree: EnvTree) -> EnvTree:
+    """The profile of the bridge that answers to `keycloak:8443` (lib/idp_bridge.py) while the
+    external provider is a Keycloak realm. Follows the stored values on every run, so an
+    installation from before the bridge gets it with its upgrade."""
+    root = tree.setdefault("", {})
+    profiles = [p for p in root.get("COMPOSE_PROFILES", "").split(",") if p]
+    if idp_bridge.target(root) is not None:
+        _before_proxy(profiles, idp_bridge.PROFILE)
+    elif idp_bridge.PROFILE in profiles:
+        profiles.remove(idp_bridge.PROFILE)
+    else:
+        return tree
     root["COMPOSE_PROFILES"] = ",".join(profiles)
     return tree
 

@@ -1000,7 +1000,8 @@ def run_doctor(
     report = doctor.run_checks(
         topology.bundle_dir(cluster.config_dir, controller),
         cluster.repo_root,
-        skip=[s for s in skipped if s in doctor.CHECK_NAMES],
+        skip=[s for s in skipped
+              if s in (*doctor.CHECK_NAMES, *doctor.IDP_BRIDGE_CHECK_NAMES)],
         now=moment,
         files_dir=cluster.config_dir,
     )

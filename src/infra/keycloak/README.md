@@ -409,6 +409,12 @@ OIDC_ISSUER=https://your-provider.example.com/realms/your-realm
 `setup` derives all OIDC endpoints from the issuer URL. Client secrets are not derivable —
 copy each one from the external provider into the matching papaia env file (see below).
 
+When the issuer is the realm of an external Keycloak, `setup` also switches on the profile
+`idp-bridge` (`src/infra/idp-bridge/`): it answers to `https://keycloak:8443` on the networks of
+the add-ons and passes the paths of that realm on to the provider, so add-ons that call the
+bundled Keycloak's address work unchanged. Any other provider gets no such address. See
+[ADR 0054](../../../docs/adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md).
+
 ### 2. Create OIDC clients in the external provider
 
 Register a confidential client for each service. When using an external Keycloak the client

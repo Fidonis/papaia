@@ -44,7 +44,15 @@ from pathlib import Path
 
 import yaml
 
-from . import client_addresses, decision_clients, exposes, gateway_address, revocations, semver
+from . import (
+    client_addresses,
+    decision_clients,
+    exposes,
+    gateway_address,
+    idp_bridge,
+    revocations,
+    semver,
+)
 
 STATUS_OK = "OK"
 STATUS_INCOMPATIBLE = "INCOMPATIBLE"
@@ -1469,6 +1477,9 @@ def evaluate_addon(
                     service, {gateway_address.SETTING: gateway_address.AGENTGATEWAY,
                               "COMPOSE_PROFILES": ",".join(sorted(active))}
                 ) != service:
+                    continue
+                # The bridge to an external Keycloak joins under Keycloak's name.
+                if service == idp_bridge.NAME and idp_bridge.PROFILE in active:
                     continue
                 if profiles and not active.intersection(profiles):
                     warnings.append(

@@ -371,6 +371,16 @@ is declared, and setup then names it as well. On another node the two services g
 with their node bundle. The mail sender still uses its own
 defaults, so a company root does not reach it in this release.
 
+The bridge to an external Keycloak (profile `idp-bridge`,
+[ADR 0054](adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md)) trusts the file
+as well, beside the public roots of its image, and reads it at its start. Its own certificate,
+for the name `keycloak`, lies in `<config>/pki/core/idp-bridge/`; it is read at start too, so
+after a renewal restart the bridge (`docker restart <project>-idp-bridge-1`) within the 30 days
+before the old certificate ends. While the bridge is on, the core also writes
+`<config>/certs/trust/idp-ca.pem`: this trust bundle followed by the public roots of the host.
+Add-ons that attach `keycloak` get it in place of `local-ca.crt`, so that they trust both
+`keycloak:8443` and an address with a public certificate.
+
 `papaia-ctl doctor` checks an https address of the platform catalog (check `modules`)
 against this file alone, with the host name checked: its probe container gets the file
 mounted read-only, and only for a batch with an https address. A module with a leaf of the
@@ -493,6 +503,7 @@ its node and it was restarted there. This version does not carry them over to ot
 | `<config>/pki/external/` | With `PAPAIA_PKI_MODE=external`: the operator's certificates |
 | `<config>/certs/trust/ca-bundle.pem` | The one trust bundle: platform CA and company roots |
 | `<config>/certs/trust/company.pem` | The imported company roots |
+| `<config>/certs/trust/idp-ca.pem` | Only with an external Keycloak: the trust bundle and the public roots of the host, for add-ons that attach `keycloak` |
 | `<config>/certs/edge-ca.crt` | The edge CA's certificate; distribute it |
 | `<config>/certs/local-ca.crt`, `keycloak.crt` | The bundled Keycloak's local CA and server certificate |
 | `<config>/keys/local-ca.key`, `keycloak.key` | Their keys (directory 0700): the CA key is mounted nowhere, Keycloak's key into Keycloak alone |

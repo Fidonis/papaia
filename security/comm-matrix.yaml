@@ -469,3 +469,33 @@ rows:
     purpose: the token exchange of a sign-in to the administration UI (TLS)
     when: profile agentgateway
     required: false
+
+  - id: K-37
+    direction: internal
+    from: modules
+    from_network: module network
+    to: idp-bridge
+    ports: [8443]
+    protocol: tcp
+    purpose: >-
+      the external Keycloak under the name keycloak: discovery, keys, token exchange and the
+      administration API of the one realm (TLS, certificate of the platform PKI)
+    when: external Keycloak (profile idp-bridge)
+    required: true
+
+  - id: K-38
+    direction: outbound
+    from: idp-bridge
+    from_network: papaia-net
+    to: external Keycloak
+    ports: [443]
+    protocol: tcp
+    purpose: >-
+      what modules ask the identity provider, passed on to the address of OIDC_ISSUER over
+      verified TLS; the port is the one of that address
+    when: external Keycloak (profile idp-bridge)
+    required: true
+    via: egress
+    pending: >-
+      the bridge opens no tunnel through the exit, so it still reaches the provider directly
+      from papaia-net, as the core's own services reach an external provider

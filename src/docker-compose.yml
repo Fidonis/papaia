@@ -10,6 +10,7 @@
 include:
   # Infrastructure Services
   - path: ./infra/keycloak/docker-compose.yml
+  - path: ./infra/idp-bridge/docker-compose.yml
   - path: ./infra/oauth2-proxy/docker-compose.yml
   - path: ./infra/nginx/docker-compose.yml
   - path: ./infra/smtp-relay/docker-compose.yml
