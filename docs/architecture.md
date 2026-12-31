@@ -1265,6 +1265,67 @@ map: a server refuses the whole file when one entry fails its checks, so a share
 would let a fault in one list lock out every server, and each server sees only the
 clients released for it. The lists hold no secret.
 
+### The audience of a personal area
+
+An entry of `exposes:` of kind `me` is the module's interface for Mein Bereich. It admits
+persons only, and the realm sync binds that to the audience, not to the entry: no token
+reaches the audience without a person behind it. So no entry that lists `service` in
+`identity` may use the same audience, in the same module, in another one or as a server of
+the core ([ADR 0045](adr/0045-give-the-personal-area-of-a-module-an-audience-of-its-own.md)).
+An entry for persons only may share it.
+
+A module whose tools serve service accounts gives its personal area an audience of its own,
+named `mcp-<system>-me` (a module of the core: `papaia-<module>-me`):
+
+- One service may serve both, on its own port or base path, with one check chain per
+  audience. It mounts both allow list folders, `security/addon-azp/mcp-<system>/` and
+  `security/addon-azp/mcp-<system>-me/`.
+- Mein Bereich reaches the personal area through the pairing
+  `papaia-me -> mcp-<system>-me`.
+
+The rule holds from generation 29 on: every core that serves generation 29 or later refuses
+a shared audience in the realm sync (`papaia` 1.15.0 is the first release with the rule).
+`papaia-ctl addon check` and `addon install` name the two entries before anything is
+written, with the text of the realm sync; `--force` does not lift it. With an external
+identity provider the sync sets no client policy, so `addon check` only warns.
+
+One service with tools that service accounts use and a personal area, each with its
+audience (names outside the platform register, [`addon-names.md`](addon-names.md)):
+
+```yaml
+name: acme
+version: 1.0.0
+requires:
+  addon_api: [30]
+revocations: [acme-mcp]
+exposes:
+  - id: acme.records
+    kind: mcp
+    title: {de: "Akten", en: "Records"}
+    address: {service: acme-mcp, port: 8080, path: /mcp}
+    audience: mcp-acme
+    identity: [person, service]
+    standard_operations: [check_access]
+    operations:
+      - name: check_access
+        version: 1
+        title: {de: "Rechte prüfen", en: "Check access"}
+        via: tools
+        effect: check
+        retry: safe
+        input_schema: {type: object, properties: {id: {type: string}}}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: record, id_field: id}
+        rights_check: server
+  - id: acme.me
+    kind: me
+    title: {de: "Meine Akten", en: "My records"}
+    address: {service: acme-mcp, port: 8081, path: /me}
+    audience: mcp-acme-me
+    identity: [person]
+```
+
 ### Name list of the Paperless gate
 
 Paperless takes the identity of a request from the header `X-Papaia-Remote-User` and

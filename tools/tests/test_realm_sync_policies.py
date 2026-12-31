@@ -19,6 +19,7 @@ import json
 
 import pytest
 
+from lib import exposes
 from lib import realm_hardening as rh
 from lib import realm_sync as rs
 from tests.realm_fake import FakeRealm
@@ -535,6 +536,8 @@ def test_a_personal_area_may_not_share_the_audience_of_tools_for_services(me_fir
         _plan([flow])
 
     assert "entry flow.me" in str(caught.value) and "entry flow.runs" in str(caught.value)
+    # `addon check` refuses the same section with the same text (test_personal_area_audience).
+    assert str(caught.value) == exposes.shared_audience_of(flow.exposes, flow.name)
 
 
 def test_a_personal_area_may_not_share_the_audience_of_a_server_of_the_core():
