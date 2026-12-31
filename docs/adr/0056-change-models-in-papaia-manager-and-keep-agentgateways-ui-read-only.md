@@ -26,14 +26,17 @@ installation (the key of each module, the models a key may reach, the data class
 and the guard above it), so a writer may change the operator's part only
 (Fidonis/papaia#1107).
 
-agentgateway 1.8.1 cannot be limited in that way:
+agentgateway 1.8.1 offers two ways to write, and neither keeps what the request asks for:
 
-- In its storage mode `file` the UI writes the configuration file as a whole.
-- In its storage mode `hybrid` it writes resources into its database. Its authorization judges
-  the method and the path of a request, not what a write contains.
-- Neither mode stores a change in `overlay/ai/model-gateway/`, applies the rules of the render
-  (data classes, declared servers, which key may go where), writes an audit row of papAIa or
-  asks for a second person. LiteLLM, the other gateway, would not see the models.
+- In its storage mode `file` the UI writes the configuration file as a whole, the file `render`
+  writes and replaces at the next start.
+- In its storage mode `hybrid` it writes resources into its database, one kind at a time. A rule
+  on the path could limit writes to model resources. What it stores would still be a second
+  place for models.
+
+In both, a change is not stored in `overlay/ai/model-gateway/`, the rules of the render (data
+classes, declared servers, which key may go where) do not run, papAIa writes no audit row and
+asks for no second person, and LiteLLM, the other gateway, does not see the model.
 
 papaia-manager is to get a page for models (Fidonis/papaia-manager#378).
 
@@ -57,6 +60,21 @@ papaia-manager is to get a page for models (Fidonis/papaia-manager#378).
    request log, the entries of another layer (shipped, add-on, LiteLLM overlay) or remove a
    declared server. A data class the route cannot take (plain http, a hosted test model) is
    refused. A stored key is never shown and is used for the server it serves already, no other.
+
+## Acceptance criteria of Fidonis/papaia#1107
+
+With the UI read-only, the criteria that speak of writing are met through papaia-manager.
+
+| Criterion | Where it is met |
+|---|---|
+| A decision record says where models are edited and what an editor may not change | this record |
+| A person without the role cannot write, also not over the API of the UI | the UI and its API refuse every write (as before); the page and API of papaia-manager ask for the role (Fidonis/papaia-manager#378) |
+| A person with the role adds, changes and removes a model, and it survives `start` and restore | the core writes the operator's files (`model-config-*`, Fidonis/papaia#1108), which the backup of the configuration holds; the page is Fidonis/papaia-manager#378 |
+| A change that opens a route above its data class, or sends a provider key elsewhere, is refused with a reason | the checks of `model-config-*` (Fidonis/papaia#1108), within point 4 above |
+| Every change is in the audit log with person, object and time, without secrets | `model-config-*` (Fidonis/papaia#1108) |
+| `approvals.four_eyes` applies | `model-config-*` (Fidonis/papaia#1108) |
+| The read-only page says where and with which role models are changed | the notice of the UI (this decision) |
+| `docs/model-gateway.md` and the role overview describe the role | [docs/model-gateway.md](../model-gateway.md#who-may-change-models), the identity README |
 
 ## Consequences
 
