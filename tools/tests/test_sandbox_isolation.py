@@ -389,13 +389,15 @@ def test_many_empty_files_do_not_end_the_executor() -> None:
         box.close()
 
 
-def test_folders_deeper_than_any_path_are_emptied(sandbox: Sandbox) -> None:
+def test_folders_past_the_longest_path_are_emptied(sandbox: Sandbox) -> None:
+    """30 folders with 200-letter names: longer than any path a system call takes, and
+    still short enough to be made where AppArmor bounds a path at 8 KiB."""
     before = sandbox.restarts()
     sandbox.output(
         "import os\n"
         "for top in ('/work', '/tmp', '/dev/shm'):\n"
         "    os.chdir(top)\n"
-        "    for _ in range(300):\n"
+        "    for _ in range(30):\n"
         "        os.mkdir('d' * 200)\n"
         "        os.chdir('d' * 200)\n"
         "    open('mine', 'w').write('secret')"
