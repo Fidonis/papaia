@@ -287,7 +287,8 @@ def execute(
     killed_before = oom_kills()
     started = time.monotonic()
     process = subprocess.Popen(  # noqa: S603
-        [sys.executable, "-I", "-X", "utf8", str(RUNNER), json.dumps(config)],
+        # Fixed by the image alone: what a job sets goes in on standard input.
+        [sys.executable, "-I", "-X", "utf8", str(RUNNER)],
         cwd=settings.work,
         env=environment(settings.tmp, network),
         stdin=subprocess.PIPE,
@@ -298,7 +299,8 @@ def execute(
     )
     assert process.stdin and process.stdout and process.stderr  # noqa: S101
     try:
-        process.stdin.write(request)
+        # One line of settings, then the request.
+        process.stdin.write(json.dumps(config).encode("utf-8") + b"\n" + request)
         process.stdin.close()
     except (BrokenPipeError, OSError):
         pass

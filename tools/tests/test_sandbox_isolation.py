@@ -398,13 +398,15 @@ def test_many_empty_files_do_not_end_the_executor() -> None:
         box.close()
 
 
-def test_folders_deeper_than_any_path_are_emptied(sandbox: Sandbox) -> None:
+def test_folders_past_the_longest_path_are_emptied(sandbox: Sandbox) -> None:
+    """30 folders with 200-letter names: longer than any path a system call takes, and
+    still short enough to be made where AppArmor bounds a path at 8 KiB."""
     before = sandbox.restarts()
     sandbox.output(
         "import os\n"
         "for top in ('/work', '/tmp', '/dev/shm'):\n"
         "    os.chdir(top)\n"
-        "    for _ in range(300):\n"
+        "    for _ in range(30):\n"
         "        os.mkdir('d' * 200)\n"
         "        os.chdir('d' * 200)\n"
         "    open('mine', 'w').write('secret')"
@@ -421,6 +423,15 @@ def test_the_times_of_the_work_folder_tell_the_next_run_nothing(sandbox: Sandbox
     out = sandbox.output("import os; s = os.stat('/work'); print(s.st_atime_ns, s.st_mtime_ns)")
     atime, mtime = (int(value) for value in out.split())
     assert mtime == 0 and atime != 123456789 * 10**9
+
+
+def test_the_command_line_of_a_run_holds_nothing_of_its_job(sandbox: Sandbox) -> None:
+    out = sandbox.output(
+        "import sys\n"
+        "print(len(sys.argv), len(open('/proc/self/cmdline', 'rb').read().split(b'\\0')))"
+    )
+    # The interpreter, -I, -X, utf8, the runner and the end of the last one.
+    assert out.split() == ["1", "6"]
 
 
 def test_the_environment_holds_nothing_of_the_container(sandbox: Sandbox) -> None:
