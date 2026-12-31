@@ -1891,8 +1891,8 @@ def project_node(
         bundle_env = config_dir / "addons" / name / ".env"
         if bundle_env.is_file():
             _copy_path(bundle_env, staging / "addons" / name / ".env")
-        override = config_dir / "overrides" / f"docker-compose.{name}.override.yml"
-        if override.is_file():
+        # The core services on its networks, papaia-egress and the chat relay among them.
+        for override in addon_link.core_override_files(config_dir, name):
             _copy_path(override, staging / "overrides" / override.name)
         addon_overrides = config_dir / "overrides" / "addons"
         if addon_overrides.is_dir():
