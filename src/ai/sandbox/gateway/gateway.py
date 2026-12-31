@@ -236,12 +236,17 @@ VALIDATORS = {name: Draft202012Validator(schema) for name, schema in INPUT_SCHEM
 
 
 class ToolError(Exception):
-    """A refused or failed call: a kit error code, never a value."""
+    """A refused or failed call: a kit error code, never a value. `status` is the HTTP
+    status of the file endpoints where it differs from the code's default."""
 
-    def __init__(self, code: str, retry_after: int | None = None) -> None:
+    def __init__(
+        self, code: str, retry_after: int | None = None, status: int | None = None
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.retry_after = retry_after
+        # A request that cannot be used is 400 here, not the class default 422.
+        self.status = status or (400 if code == "PK-INPUT-001" else None)
 
 
 class Unusable(Exception):
@@ -1076,7 +1081,7 @@ class App:
         stored = self.store.put(caller.principal.sub, session, name, data, data_class)
         if stored is None:
             self.record(caller, "upload_file", Effect.READ, "denied", "PK-INPUT-001")
-            raise ToolError("PK-INPUT-001")
+            raise ToolError("PK-INPUT-001", status=422)
         if not self.record(caller, "upload_file", Effect.READ, "allowed"):
             self.store.delete(caller.principal.sub, session, stored.file_id)
             raise ToolError("PK-UPSTREAM-001")
@@ -1455,6 +1460,8 @@ class Server(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: Server
+    # Bytes of the request body that were not read yet.
+    _unread_body = 0
 
     def version_string(self) -> str:
         return SERVER_NAME
@@ -1470,7 +1477,21 @@ class Handler(BaseHTTPRequestHandler):
         sent.update(headers or {})
         self._write(status, raw, sent)
 
+    def _discard(self) -> None:
+        """Read and drop a refused body before the answer: a client still sending would
+        otherwise see a broken connection instead of the refusal. A body far above the
+        limit is left and the connection ends."""
+        left, self._unread_body = self._unread_body, 0
+        if left > 4 * self.server.app.settings.max_file:
+            return
+        while left:
+            part = self.rfile.read(min(left, 64 * 1024))
+            if not part:
+                return
+            left -= len(part)
+
     def _write(self, status: int, raw: bytes, headers: dict[str, str]) -> None:
+        self._discard()
         self.send_response(status)
         headers["Content-Length"] = str(len(raw))
         headers["Cache-Control"] = "no-store"
@@ -1498,7 +1519,9 @@ class Handler(BaseHTTPRequestHandler):
         except Refused as refused:
             self._problem(refused.status, refused.envelope)
         except ToolError as error:
-            envelope = app.envelope(error.code, self.headers, retry_after=error.retry_after)
+            envelope = app.envelope(
+                error.code, self.headers, retry_after=error.retry_after, status=error.status
+            )
             self._problem(envelope.status, envelope)
         except OSError:
             self.close_connection = True
@@ -1516,10 +1539,11 @@ class Handler(BaseHTTPRequestHandler):
     def _length(self, limit: int) -> int | None:
         length = self.headers.get("Content-Length", "")
         if not length.isdigit() or self.headers.get("Transfer-Encoding"):
-            self._unread(411, "PK-INPUT-001")
+            self._unread(400, "PK-INPUT-001")
             return None
         if int(length) > limit:
-            self._unread(413, "PK-INPUT-001")
+            self._unread_body = int(length)
+            self._unread(422, "PK-INPUT-001")
             return None
         return int(length)
 
@@ -1639,6 +1663,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ToolError("PK-RATE-001", wait)
 
         self.close_connection = True
+        self._unread_body = length
         self._guarded(admit)
         if not caller:
             return
@@ -1647,6 +1672,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data = self.rfile.read(length)
+            self._unread_body = 0
             if len(data) != length:
                 return
             self.close_connection = False
