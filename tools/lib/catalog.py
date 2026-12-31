@@ -3,8 +3,9 @@
 `papaia-ctl catalog render` (and every `setup`, `start` and `addon` operation, which
 render the configuration) writes the catalog from the `exposes:` declarations of the
 installed add-ons and of the active core profiles (`exposes.yaml` next to the profile's
-compose file), plus the core's own pages for persons (CORE_PAGES: Mein Bereich). Format
-and rules come from papaia-kit, whose schemas are vendored under tools/schemas/kit:
+compose file), plus the core's own pages for persons (CORE_PAGES: Mein Bereich and the
+manager). Format and rules come from papaia-kit, whose schemas are vendored under
+tools/schemas/kit:
 
 - `services.json` (`papaia.platform-services/1`): one entry per declared surface with
   `provider`, `version`, `state` (`running`/`stopped`, set by `addon start|stop`),
@@ -116,16 +117,24 @@ OLD_READER_ADDONS: dict[str, str | None] = {
     "papaia-flow": "0.2.0",
     "papaia-studio": "0.3.0",
 }
-# Pages of the core for every signed-in person, listed by the core itself while their
-# profile is on: profile -> file holding the `ui` entry in the catalog's own form
-# (`papaia.platform-services/1`, without the fields the core sets). No module declares
-# them: they pass no exposes check, name no role (`visible_for_roles: []`) and give the
-# realm sync nothing. Mein Bereich's exposes.yaml with `prefs` stays the realm sync's.
-CORE_PAGES: dict[str, str] = {"me": "src/infra/me/catalog.yaml"}
+# Pages of the core, listed by the core itself while their profile is on: profile -> file
+# holding the `ui` entry in the catalog's own form (`papaia.platform-services/1`, without
+# the fields the core sets). No module declares them: they pass no exposes check and give
+# the realm sync nothing. Their `visible_for_roles` only says who finds them in a module
+# switcher: nobody is left out of Mein Bereich (`[]`), the manager names the roles it
+# admits. Mein Bereich's exposes.yaml with `prefs` stays the realm sync's.
+CORE_PAGES: dict[str, str] = {
+    "me": "src/infra/me/catalog.yaml",
+    "manager": "src/manager/catalog.yaml",
+}
 PAGE_FIELDS = frozenset({"id", "kind", "title", "identity", "ui"})
 # The addresses of the core's own web interfaces a `ui` item names by `host_key`: the
 # key `<HOST_KEY>_HOST` the item looks up -> the root .env key of the address.
-CORE_HOST_KEYS: dict[str, str] = {"WORK_HOST": "WORK_PUBLIC_URL", "ME_HOST": "ME_PUBLIC_URL"}
+CORE_HOST_KEYS: dict[str, str] = {
+    "WORK_HOST": "WORK_PUBLIC_URL",
+    "ME_HOST": "ME_PUBLIC_URL",
+    "MANAGER_HOST": "MANAGER_PUBLIC_URL",
+}
 
 BRANDING_OVERLAY = "overlay/platform/branding.yaml"
 LOGO_OVERLAY = "overlay/platform/brand-logo"
@@ -378,6 +387,13 @@ def _core_pages(repo_root: Path, env: dict[str, str], version: str) -> list[dict
             continue
         where = f"core:{profile}"
         page = _page(path, where)
+        if profile == "manager" and env.get("AUTH_PROVIDER", "internal_keycloak") != (
+            "internal_keycloak"
+        ):
+            # Accounts are managed in the identity provider: the manager serves no page
+            # for them, so no module may link one.
+            for item in page["ui"]:
+                item["targets"].pop("users", None)
         try:
             for number, item in enumerate(page["ui"]):
                 _public_url(item["host_key"], item["path"], host_env, f"{where}/ui/{number}")

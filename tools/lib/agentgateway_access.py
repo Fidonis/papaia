@@ -2,7 +2,9 @@
 
   * its administration UI (port 15002), behind the sign-in of the realm and for the role
     `agentgateway-admin` alone. It changes nothing: the store of the gateway is read-only
-    (here) and so is the UI (UI_READ_ONLY, src/ai/agentgateway/docker-compose.yml);
+    (here) and so is the UI (UI_READ_ONLY, src/ai/agentgateway/docker-compose.yml). Models are
+    changed in papaia-manager, with the role `agentgateway-editor`, and the read-only notice
+    of the UI says so (ADR 0056);
   * while agentgateway is the model gateway, the public address of the models: `/v1/*` on the
     same port, which the reverse proxy and direct port access reach (`serve_public`);
   * its own login to the request log, a role of the database that is not the superuser
@@ -48,6 +50,17 @@ PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-
                  "forwarded")
 CLIENT_ID = "agentgateway"
 ADMIN_ROLE = "agentgateway-admin"
+# Guards the page of papaia-manager that changes models (ADR 0056); no part of the UI here.
+EDITOR_ROLE = "agentgateway-editor"
+# The notice of the read-only UI as agentgateway words it, and what it says instead. The
+# sentence stands in the script of the built-in UI, which every visitor of the sign-in page
+# loads; a test of the running gateway fails when a new version words it differently.
+NOTICE_SHIPPED = "The UI is configured as read-only. Editing is disabled."
+NOTICE = ("The UI is configured as read-only. Models are changed in papaia-manager, on the "
+          f"page Models, with the realm role {EDITOR_ROLE}.")
+NOTICE_PATH = "^/ui/assets/index-[A-Za-z0-9_-]+[.]js$"
+# The script is larger than the 2 MiB agentgateway buffers by default for a body it changes.
+NOTICE_BUFFER = 8 * 1024 * 1024
 URL_KEY = "AGENTGATEWAY_PUBLIC_URL"
 SECRET_KEY = "KC_AGENTGATEWAY_CLIENT_SECRET"
 CALLBACK_PATH = "/api/auth/callback"
@@ -67,6 +80,7 @@ def apply(config_dir: Path, document: dict, variables: dict[str, str]) -> None:
     if off_reason(config_dir) is None:
         document["gateways"]["ui"] = {"port": UI_PORT}
         document["ui"] = _ui(common.parse_env_file(config_dir / ".env"))
+        document["routes"].append(_notice())
 
 
 def inner_entry() -> str:
@@ -160,6 +174,22 @@ def _ui(env: dict[str, str]) -> dict:
             # should the claim ever be one string. A rule that fails to evaluate denies.
             "authorization": {"rules": [f'jwt.roles.exists(r, r == "{ADMIN_ROLE}")']},
         },
+    }
+
+
+def _notice() -> dict:
+    """The route that puts NOTICE into the script of the UI. It serves that script alone,
+    which needs no sign-in either way, and every other path stays with the UI's own route."""
+    replace = f"string(response.body).replace({json.dumps(NOTICE_SHIPPED)}, {json.dumps(NOTICE)})"
+    return {
+        "name": "ui-notice",
+        "gateways": ["ui"],
+        "matches": [{"method": "GET", "path": {"regex": NOTICE_PATH}}],
+        "policies": {
+            "buffer": {"response": {"maxBytes": NOTICE_BUFFER}},
+            "transformations": {"response": {"body": replace}},
+        },
+        "backends": [{"internal": "forward"}],
     }
 
 

@@ -280,8 +280,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             room = _room(body)
             if not isinstance(body, dict) or set(body) != {"route_class"}:
                 raise Problem(400, "malformed_request")
-            return 200, {"block": self.memory.context(request, body["route_class"], room)}, \
-                "context"
+            return 200, self.memory.context(request, body["route_class"], room), "context"
         if self.command == "POST" and target.path == "/v1/company":
             self.tokens.gateway(self._single("X-Papaia-Gateway-Key"))
             body = self._json(self._body())

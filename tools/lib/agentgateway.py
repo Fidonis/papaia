@@ -53,6 +53,7 @@ from . import (
     memory_profile,
     model_file,
     model_gateway,
+    model_prices,
     model_routes,
     model_usage,
     replay_access,
@@ -146,7 +147,8 @@ LOGGING = {"level": LOG_LEVEL, "database": {"url": DATABASE_URL}}
 STANDARD_ATTRIBUTES = {"user": "extauthz.person"}
 # Every setting `render` writes under `config`, and every policy of the model routes.
 CONFIG_KEYS = frozenset(
-    {"session", "adminAddr", "statsAddr", "logging", "standardAttributes", "storage"})
+    {"session", "adminAddr", "statsAddr", "logging", "standardAttributes", "storage",
+     "modelCatalog"})
 MODEL_POLICIES = frozenset({"apiKey", "extAuthz", "extProc", "transformations"})
 
 # The headers of the memory of a person: they call the processor and never reach a provider.
@@ -200,6 +202,8 @@ MANAGER_ROUTES = (
     ("GET", "/api/config/resources/llm.model"),
     ("POST", "/api/logs/analytics/summary"),
 )
+# The prices of the served models (model_prices.document), for the same key.
+PRICES_PATH = "/papaia/prices"
 KEY_ID_EXPRESSION = "sha256.encode(apiKey.key.unredacted())"
 PERSON_EXPRESSION = ('"x-papaia-person" in response.headers ? '
                      'response.headers["x-papaia-person"] : null')
@@ -217,7 +221,8 @@ SERVER_KEY_FILES = {"LOCALAI_API_KEY": "ai/localai/.env", "VOICE_API_KEY": "ai/v
 TRUST_DIR = "/certs/trust"
 # Parameters of a model that are translated, or harmless to leave to the client.
 TRANSLATED_PARAMS = frozenset(
-    {"model", "api_base", "api_key", "custom_llm_provider", "response_format"})
+    {"model", "api_base", "api_key", "custom_llm_provider", "response_format",
+     *model_prices.LITELLM_KEYS.values()})
 
 
 class AgentGatewayError(ValueError):
@@ -273,13 +278,15 @@ def translate(
     through_exit: Callable[[dict], bool] = lambda _: False,
     host_env: Mapping[str, str] | None = None,
     env: Mapping[str, str] | None = None,
+    priced: dict[str, tuple[str, dict[str, str]]] | None = None,
 ) -> tuple[list[dict], dict[str, str], list[str]]:
     """The models of agentgateway for LiteLLM's rendered configuration `config`, the
     variables they name with their values from `provider_env`, and one warning for each
     model or setting that is left out. `through_exit` holds for a model outside the
     installation that the render allows (hosted_model.outside_entries); `host_env` is the
     file of the hosted test model's key, which the container reads itself, and `env` the root
-    .env: which of the stack's own model servers run."""
+    .env: which of the stack's own model servers run. `priced` collects, for each served model
+    that has a price, its upstream name and the price per million tokens."""
     models: list[dict] = []
     variables: dict[str, str] = {}
     warnings: list[str] = []
@@ -312,6 +319,9 @@ def translate(
         seen.add(name)
         models.append(model)
         variables.update(used)
+        price = model_prices.of_entry(entry)
+        if price and priced is not None:
+            priced[name] = (model["params"]["model"], price)
         if left_out:
             warnings.append(f"model {name}: {left_out}")
     for section in ("router_settings", "litellm_settings"):
@@ -370,9 +380,13 @@ def _model(
         return None, {}, "its key stands in the configuration; name a variable instead"
     mode = info.get("mode")
     kind = {"embedding": "embeddings", model_routes.RERANK_MODE: "rerank"}.get(mode, "completions")
+    custom: dict = {"formats": [{"type": kind}]}
+    if model_prices.of_entry(entry):
+        # Where the cost catalog of this model is looked up (gateway_config).
+        custom["providerOverride"] = model_prices.provider(name)
     model: dict = {
         "name": name,
-        "provider": {"custom": {"formats": [{"type": kind}]}},
+        "provider": {"custom": custom},
         "params": {"model": upstream, "baseUrl": base, "apiKey": api_key},
     }
     if not local:
@@ -688,9 +702,12 @@ def _keys(config_dir: Path, repo_root: Path, names: set[str], chat: list[str], m
 
 
 def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metrics_key: str,
-                   memory: bool) -> dict:
+                   memory: bool, priced: Mapping[str, tuple[str, dict[str, str]]] | None = None,
+                   currency: str = model_prices.DEFAULT_CURRENCY) -> dict:
     """The whole configuration of agentgateway. No gateway is named `default`: the
-    interface for management would attach to it."""
+    interface for management would attach to it. `priced` (translate) gives the gateway the
+    rates it records costs with and the manager the list of them in `currency`; without a
+    price neither is written."""
     versioned = json.dumps(list(UNVERSIONED_PATHS))
     policies: dict = {
         "apiKey": {"mode": "strict", "keys": keys},
@@ -733,7 +750,7 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
         return {"apiKey": {"mode": "strict", "keys": [
             entry(model_gateway.key_id(key), name), *more]}}
 
-    return {
+    document = {
         "config": {
             "session": {"key": "$SESSION_KEY"},
             "adminAddr": "localhost:15000",
@@ -768,6 +785,20 @@ def gateway_config(models: list[dict], keys: list[dict], manager_key: str, metri
             },
         ],
     }
+    if priced:
+        document["config"]["modelCatalog"] = model_prices.catalog(priced)
+        document["routes"].insert(1, {
+            "name": "manager-prices",
+            "gateways": ["manager"],
+            "matches": [{"method": "GET", "path": {"exact": PRICES_PATH}}],
+            "policies": {**only(manager_key, "manager"), "directResponse": {
+                "status": 200,
+                "headers": {"content-type": '"application/json"'},
+                "body": model_prices.document(
+                    {name: price for name, (_, price) in sorted(priced.items())}, currency),
+            }},
+        })
+    return document
 
 
 # ── which version of the file the running gateway uses ─────────────────────
@@ -1164,6 +1195,7 @@ def _render(config_dir: Path, repo_root: Path) -> list[str]:
         env = common.parse_env_file(config_dir / ".env")
         stack = hosted_model.rendered_stack_names(config_dir, repo_root)
         outside = hosted_model.outside_entries(config_dir, stack)
+        priced: dict[str, tuple[str, dict[str, str]]] = {}
         models, variables, warnings = translate(
             config,
             provider_variables(config_dir),
@@ -1171,12 +1203,15 @@ def _render(config_dir: Path, repo_root: Path) -> list[str]:
             lambda entry: entry in outside,
             common.parse_env_file(config_dir / hosted_model.KEY_FILE),
             env,
+            priced,
         )
+        currency = model_prices.currency(config_dir)
         names = {m["name"] for m in models}
         chat = chat_models(config, models)
         keys, again = _keys(config_dir, repo_root, names, chat, memory)
     except (model_routes.ModelRoutesError, model_gateway.ModelGatewayError,
-            model_usage.ModelUsageError, hosted_model.HostedModelError) as exc:
+            model_usage.ModelUsageError, hosted_model.HostedModelError,
+            model_prices.PriceError) as exc:
         raise AgentGatewayError(str(exc)) from None
 
     for rel, mode in ((BASE_DIR, 0o700), (CONFIG_DIR, 0o755), (METRICS_DIR, 0o755),
@@ -1233,7 +1268,8 @@ def _render(config_dir: Path, repo_root: Path) -> list[str]:
     else:
         _remove_memory_files(config_dir)
     _write_keys(config_dir / KEYS_FILE, keys.guard)
-    document = gateway_config(models, keys.gateway, manager, metrics, memory)
+    document = gateway_config(
+        models, keys.gateway, manager, metrics, memory, priced, currency)
     agentgateway_access.apply(config_dir, document, variables)
     if serving:
         agentgateway_access.serve_public(document, UNVERSIONED_PATHS)
