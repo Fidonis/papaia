@@ -13,8 +13,10 @@ import pytest
 import test_agentgateway_standalone as standalone
 import test_model_config as models
 import yaml
-from install_helpers import REPO
+from install_helpers import REPO, Installation, run_cli
+from test_cluster import NODE_FLAGS
 from test_model_config import _litellm, _render, _served
+from test_topology import FULL
 
 from lib import (
     cli,
@@ -24,6 +26,7 @@ from lib import (
     model_file,
     model_gateway,
     model_migration,
+    topology,
 )
 
 _stored = standalone._stored
@@ -134,6 +137,22 @@ def test_which_upgrades_move(installation):
     common.write_env_file(installation.config / ".env",
                           {gateway_address.SETTING: gateway_address.AGENTGATEWAY})
     assert _move(installation, Admin())[:2] == (None, "")
+
+
+def test_a_distributed_installation_moves_as_well(tmp_path: Path):
+    inst = Installation(tmp_path, FULL)
+    inst.setup(*FULL, *NODE_FLAGS)
+    assert topology.is_distributed(inst.config)
+
+    options, said, _ = _move(inst, Admin(keys=_OWN_ACCORD))
+
+    assert options == _SWITCH, said
+    assert "its own address goes away" in said
+    inst.setup(*options)
+    run_cli(inst.repo, inst.config, "render")
+    profiles = common.parse_env_file(inst.config / ".env")["COMPOSE_PROFILES"].split(",")
+    assert topology.is_distributed(inst.config)
+    assert "agentgateway" in profiles and "litellm" not in profiles
 
 
 def test_behind_an_own_proxy_the_move_needs_the_word(installation):
