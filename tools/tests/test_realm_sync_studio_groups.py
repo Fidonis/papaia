@@ -1,10 +1,12 @@
 """papaia-ctl realm sync: the person's groups in tokens exchanged for papaia Studio
-(Fidonis/papaia#965).
+(Fidonis/papaia#965) and papaia Flow.
 
 A standard token exchange maps the claims of the exchanging client, and neither `papaia-me`
 nor `papaia-work` maps groups. So the scopes `aud-papaia-studio` and
 `aud-papaia-studio-builder-mcp` carry the `groups` mapper of the shared person claims, full
-paths as `flow-console` names them, and no other exchange scope does. The level of
+paths as `flow-console` names them. Flow lists a task assigned to a group only when the
+token names the group, so `aud-flow` and `aud-papaia-flow-use` carry it as well. No other
+exchange scope does, but the one of the search server. The level of
 qualification arrives as the group `papaia-studio-q<level>`; the attribute `ty_qual` is not
 mapped.
 
@@ -24,6 +26,9 @@ from tests.test_realm_sync_policies import _data
 
 STUDIO, BUILDER = "papaia-studio", "papaia-studio-builder-mcp"
 STUDIO_SCOPES = {f"aud-{STUDIO}": STUDIO, f"aud-{BUILDER}": BUILDER}
+# The task list (`GET /api/v1/me/tasks`) and the tool `list_tasks` of the chat's surface.
+FLOW_SCOPES = {"aud-flow": "flow", "aud-papaia-flow-use": "papaia-flow-use"}
+GROUP_SCOPES = {**STUDIO_SCOPES, **FLOW_SCOPES}
 # Studio's other audiences: nothing Me or the workplace read there is decided by a group.
 OTHER_STUDIO = ("papaia-studio-me", "papaia-studio-assist")
 ME, WORK = "papaia-me", "papaia-work"
@@ -56,10 +61,18 @@ def _studio_plan() -> rs.Plan:
         (ME, OTHER_STUDIO[0], ["r"], "confirmed"),
         (ME, OTHER_STUDIO[1], ["r"], "confirmed"),
         (ME, "flow", ["x"], "confirmed"),
+        ("assist-gate", "papaia-flow-use", ["x"], "confirmed"),
+        (ME, "papaia-flow-me", ["r"], "confirmed"),
         (ME, "papaia-data", ["x"], "confirmed"),
         (WORK, "mcp-paperless", ["r"], "confirmed"),
     ]
-    modules = [_flow(), _studio_full(), _data(), _paperless(), _module(ME), _module(WORK)]
+    flow = _flow()
+    flow.exposes.extend(
+        {"id": f"flow.{n}", "kind": kind, "audience": f"papaia-flow-{n}", "identity": ["person"]}
+        for n, kind in (("use", "mcp"), ("me", "rest"))
+    )
+    modules = [flow, _studio_full(), _data(), _paperless(), _module(ME), _module(WORK),
+               _module("papaia-assist")]  # fmt: skip
     return _plan(modules, _pairings(*pairings))
 
 
@@ -72,8 +85,8 @@ def _person_groups(realm: FakeRealm) -> dict:
 
 
 def _as_previous_core(realm: FakeRealm) -> None:
-    """Studio's scopes as a core without the groups mapper left them."""
-    for name in STUDIO_SCOPES:
+    """The scopes as a core without the groups mapper left them."""
+    for name in GROUP_SCOPES:
         scope = realm.scope_by_name(name)
         scope["protocolMappers"] = [m for m in scope["protocolMappers"] if m["name"] != "groups"]
 
@@ -82,18 +95,18 @@ def _rows(path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def test_the_audiences_that_get_groups_are_studios_and_the_search_server_of_rag():
+def test_the_audiences_that_get_groups_are_studios_flows_and_the_search_server_of_rag():
     # mcp-qdrant: tests/test_realm_sync_rag_groups.py (Fidonis/papaia#992)
-    assert rs.GROUP_AUDIENCES == {STUDIO, BUILDER, "mcp-qdrant"}
-    studio = rs.GROUP_AUDIENCES - {"mcp-qdrant"}
-    assert {REGISTER.audience(a).owner for a in studio} == {"papaia-studio"}
+    assert rs.GROUP_AUDIENCES == {*GROUP_SCOPES.values(), "mcp-qdrant"}
+    assert {REGISTER.audience(a).owner for a in STUDIO_SCOPES.values()} == {"papaia-studio"}
+    assert {REGISTER.audience(a).owner for a in FLOW_SCOPES.values()} == {"papaia-flow"}
 
 
-def test_studios_exchange_scopes_name_the_groups_as_flows_console_does():
+def test_the_exchange_scopes_name_the_groups_as_flows_console_does():
     plan = _studio_plan()
     realm = FakeRealm()
     _run(realm, plan)
-    for name, audience in STUDIO_SCOPES.items():
+    for name, audience in GROUP_SCOPES.items():
         mappers = _mappers(realm, name)
         assert set(mappers) == {"audience", "roles", "groups"}
         assert mappers["audience"]["config"]["included.client.audience"] == audience
@@ -124,8 +137,8 @@ def test_no_other_exchange_scope_and_no_client_of_me_or_work_maps_groups():
     plan = _studio_plan()
     realm = FakeRealm()
     _run(realm, plan)
-    other = set(plan.exchange_scopes) - set(STUDIO_SCOPES)
-    assert {"aud-flow", "aud-papaia-data", "aud-mcp-paperless"} <= other
+    other = set(plan.exchange_scopes) - set(GROUP_SCOPES)
+    assert {"aud-papaia-flow-me", "aud-papaia-data", "aud-mcp-paperless"} <= other
     assert {f"aud-{a}" for a in OTHER_STUDIO} <= other
     for name in other:
         assert set(_mappers(realm, name)) == {"audience", "roles"}, name
@@ -142,7 +155,7 @@ def test_an_existing_installation_gets_the_groups_mapper_and_nothing_else(tmp_pa
     _as_previous_core(realm)
     expected = [
         (name, "mapper groups set (the person's groups)", "exchange_right_changed")
-        for name in sorted(STUDIO_SCOPES)
+        for name in sorted(GROUP_SCOPES)
     ]
     check = _run(realm, plan, apply=False)
     assert sorted((c.name, c.action, c.event) for c in check) == expected

@@ -967,6 +967,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "groups",
+        "full.path": "true",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "multivalued": "true",
+        "userinfo.token.claim": "false"
+       },
+       "name": "groups",
+       "protocolMapper": "oidc-group-membership-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "claim.name": "roles",
         "id.token.claim": "true",
         "introspection.token.claim": "true",
@@ -1676,6 +1689,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "groups",
+        "full.path": "true",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "multivalued": "true",
+        "userinfo.token.claim": "false"
+       },
+       "name": "groups",
+       "protocolMapper": "oidc-group-membership-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",
@@ -2767,6 +2793,19 @@
       {
        "config": {
         "access.token.claim": "true",
+        "claim.name": "groups",
+        "full.path": "true",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "multivalued": "true",
+        "userinfo.token.claim": "false"
+       },
+       "name": "groups",
+       "protocolMapper": "oidc-group-membership-mapper"
+      },
+      {
+       "config": {
+        "access.token.claim": "true",
         "claim.name": "roles",
         "id.token.claim": "true",
         "introspection.token.claim": "true",
@@ -3509,6 +3548,19 @@
       "papaia.managed": "true"
      },
      "mappers": [
+      {
+       "config": {
+        "access.token.claim": "true",
+        "claim.name": "groups",
+        "full.path": "true",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true",
+        "multivalued": "true",
+        "userinfo.token.claim": "false"
+       },
+       "name": "groups",
+       "protocolMapper": "oidc-group-membership-mapper"
+      },
       {
        "config": {
         "access.token.claim": "true",

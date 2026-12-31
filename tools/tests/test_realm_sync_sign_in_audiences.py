@@ -134,7 +134,7 @@ def test_every_exchange_scope_gets_the_flat_roles_claim():
     assert roles["config"]["multivalued"] == "true"
     # a scoped realm role mapper shows the token scope's roles and adds none
     assert not rs._adds_role(roles)
-    for audience in (API, "flow", "mcp-paperless"):
+    for audience in (API, "papaia-data", "mcp-paperless"):
         assert rs._exchange_mappers(audience) == [rs._audience_mapper(audience), roles]
 
 

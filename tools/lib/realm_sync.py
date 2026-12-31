@@ -402,7 +402,10 @@ EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-pref
 # Bereich and the workplace read its task and app lists, and the workplace calls its builder
 # server, with tokens they exchange, and neither client maps groups (Fidonis/papaia#965). So
 # the scopes of these two audiences also carry a `groups` mapper (`_exchange_groups_mapper`:
-# full paths, as Flow's console names them). A token for any other audience gets no group
+# full paths, as Flow's console names them). Flow lists a task assigned to a group only when
+# the signed token names the group: at `flow` for the task lists of other modules, at
+# `papaia-flow-use` for the tool `list_tasks`. Its personal area (`papaia-flow-me`) reads no
+# group. A token for any other audience gets no group
 # from its scope. The level of qualification arrives as a group; the attribute `ty_qual` is
 # not mapped. The search server of the profile `rag` (`mcp-qdrant`) checks a person's rights
 # on collections against the grants of the person's groups (`group:/<path>`) and the
@@ -411,7 +414,9 @@ EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-pref
 # exchanged tokens (Fidonis/papaia#992). The chat names the server through a mapper of its
 # own client and gets no group. Without the claim the server counts no group: nothing is
 # shown to the wrong person, but a group's grant has no effect.
-GROUP_AUDIENCES = frozenset({"papaia-studio", "papaia-studio-builder-mcp", "mcp-qdrant"})
+GROUP_AUDIENCES = frozenset({
+    "papaia-studio", "papaia-studio-builder-mcp", "mcp-qdrant", "flow", "papaia-flow-use",
+})
 # Audiences only named clients may exchange for, with fixed effects (security 1.4): the
 # people lookup of the core is reached by the assistant's gate and, for the group members
 # of a share notice, by Studio's gateway, effect x; the service binds each to its route.
@@ -4016,7 +4021,7 @@ def _exchange_groups_mapper() -> dict:
 
 def _exchange_claim_mappers(audience: str) -> list[dict]:
     """The claims of the person the scope `aud-<audience>` adds: the flat `roles` of the
-    token scope and, for Studio's audiences and the search server of `rag`
+    token scope and, for Studio's and Flow's audiences and the search server of `rag`
     (GROUP_AUDIENCES) and the memory, the groups."""
     claims = [_exchange_roles_mapper()]
     if audience in GROUP_AUDIENCES:
