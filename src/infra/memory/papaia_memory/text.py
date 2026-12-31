@@ -146,3 +146,18 @@ def asks_to_keep(own: str) -> bool:
 def asks_to_forget(own: str) -> bool:
     """Whether she asks to forget something: only such a request deletes without asking back."""
     return asks_to_keep(own) and bool(_FORGET_RE.match(own))
+
+
+# Where a clause is set off after a whole statement: "PDF only, there are no paper invoices".
+# A mark between digits ("2,5", "1.000", "9-17") sets nothing off.
+_SET_OFF_RE = re.compile(r"\s*[,;:.](?=\s)|\s*\(|\s+[-\u2013\u2014]\s")
+
+
+def contains(one: str, other: str, least: int) -> bool:
+    """Whether one of the two statements says the whole of the other first and only sets
+    something off after it. Words in front ("we do not believe that ...") do not count, nor
+    does a statement of fewer than `least` words."""
+    short, long = sorted((" ".join(t.casefold().split()).rstrip(" .!?") for t in (one, other)),
+                         key=len)
+    return len(short.split()) >= least and long.startswith(short) \
+        and (long == short or _SET_OFF_RE.match(long, len(short)) is not None)

@@ -24,7 +24,7 @@ from papaia_memory.audit import audit_row
 from papaia_memory.judge import SHARED_CLASS, Judge, Unreadable
 from papaia_memory.settings import Settings
 from papaia_memory.store import Pool, Rejected
-from papaia_memory.text import acceptable, clean, marks, tells_to_know
+from papaia_memory.text import acceptable, clean, contains, marks, tells_to_know
 
 NIGHT = 2  # the hour (UTC) from which the run of the day may start
 # So many words a statement about the organisation takes at least.
@@ -105,7 +105,7 @@ class Gather:
                     or self._judge.category(text) != "ok":
                 continue
             known = self._known(sub, teams, text)
-            relation, place = self._judge.compare(text, [line for line, _ in known])
+            relation, place = self._compare(text, known)
             other = known[place][1] if place is not None else None
             if relation == "same" and other is None:
                 continue  # an entry she can read
@@ -123,6 +123,21 @@ class Gather:
                                  marks(own, self._key, 10)))
             except Rejected:
                 continue
+
+    def _compare(self, text: str, known: list[tuple[str, dict[str, Any] | None]]
+                 ) -> tuple[str, int | None]:
+        """The model's comparison. Among many lines a small model misses a statement that only
+        adds a clause to a waiting one, so such a pair is put to it once more, alone. The model
+        still decides, and at night the shared sentence holds only what all of them said."""
+        relation, place = self._judge.compare(text, [line for line, _ in known])
+        if relation != "new" or len(known) < 2:
+            return relation, place
+        for place, (line, row) in enumerate(known):
+            if row is not None and not row["handed_on"] and contains(text, line, MIN_WORDS):
+                if self._judge.compare(text, [line])[0] == "same":
+                    return "same", place
+                break
+        return "new", None
 
     def _known(self, sub: str, teams: list[str],
                text: str) -> list[tuple[str, dict[str, Any] | None]]:

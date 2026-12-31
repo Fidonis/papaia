@@ -47,8 +47,11 @@ a second, separate question sorts each candidate into the topics that are never 
 (health, belief, union, origin, sexual life, offences, secrets, statements about others,
 claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
 asks, in a short message that starts with it ("Merk dir: ...", "Vergiss, dass ..."), it counts at
-once; one message forgets at most three entries, with their history. Only a request to forget
-deletes without asking back: a request to remember, "Vergiss nicht ..." included, drops no entry
+once; one message forgets at most three entries, with their history. After a request to forget, a
+second question looks through all her entries for the same matter. What it finds is not deleted:
+Mein Bereich asks her, one proposal per entry, and what the message itself brings along is only
+proposed, also in the mode `silent`. It is a model's judgement, so an entry in very different words
+can stay; Mein Bereich shows all of them. Only a request to forget deletes without asking back: a request to remember, "Vergiss nicht ..." included, drops no entry
 on that ground. Quoted lines and blocks of code are not her
 words and teach nothing. A question of its own asks which entries no longer hold after a message. A second one asks for
 whom it ends, so that a colleague who stops something takes no entry of hers along. An end that is only
@@ -76,7 +79,9 @@ learning, and no conversation is stored for it.
    redirects a protection (credentials, approvals, accounts for payments), and what the
    person only passes on ("Jens says ...", "I read that ...").
 2. A second question compares the sentence with the entries and with what already waits. It
-   waits as a candidate, with what each person said. No page shows it to anybody but her.
+   waits as a candidate, with what each person said. No page shows it to anybody but her. A
+   small model can miss, among many, a statement that only adds a clause to a waiting one ("...,
+   there are no paper invoices"), so such a pair is put to it once more, alone.
 3. Once enough different persons said the same, a model writes one sentence with only what
    all of them said; with more than enough, one odd statement may be left out. This happens
    once a night for all that is due, not at the message that made it enough. The night takes
@@ -167,8 +172,9 @@ The processor is on two internal networks, one with the gateway and one with
 `papaia-memory`, and not on `papaia-net`: these two services can reach its port and no
 other one can.
 
-While the processor does not answer, the gateway sends the request on without the memory,
-as LiteLLM does while `papaia-memory` is down.
+While the processor does not answer, the gateway sends the request on as it came: without
+the memory, and with every earlier answer. While the processor runs and `papaia-memory` does
+not answer, it leaves earlier answers out as LiteLLM does ([What a tool is told](#what-a-tool-is-told)).
 
 ## Who may ask
 
@@ -204,7 +210,7 @@ person, no suggestion and nothing that waits. The block is put where the chat ge
 end of the first system message. The gateway takes the header out of every request.
 
 There is no error for the memory: when one of the conditions is not met, the memory is off or
-does not answer, the request goes on as it is. Nothing is learned from such a request, because
+does not answer, the request goes on without it. Nothing is learned from such a request, because
 it works on mails, documents and web pages of others.
 
 The rules for tools below count here as well. The platform does not know the tools a module
@@ -258,8 +264,19 @@ but a pattern such as `(?![a-z])` changes its meaning and has to be read with th
 A person may go on with another model in the middle of a conversation, and the chat then sends
 all of it. When that model may know less, the gateway leaves out of the earlier answers what they
 repeat from entries above its class: a sentence with two words of one entry that nobody else said,
-or with nothing else in it. An entry an answer told in other words is not recognised, and while the
-memory does not answer nothing is left out. Whoever wants to be sure starts a new conversation.
+or with nothing else in it. The same holds for her own entries while she has her memory switched
+off, altogether or for this application: the service names them to the gateway, no model receives
+them. An entry an answer told in other words is not recognised. Whoever wants to be sure starts a
+new conversation.
+
+While `papaia-memory` does not answer, nothing can be compared. In a request of a person, every
+answer before her last message is then replaced by a note, and the arguments of the calls in them
+are emptied, when both hold: another model that holds conversations is rated higher than the one
+asked (or the one asked is not rated), and the one asked is rated below `confidential`, the highest
+class of an entry. The routes `papaia-embed`, `papaia-rerank`, `voice-stt`, `voice-tts` and
+`papaia-structured` hold no conversation. Only what goes to the model changes: the chat keeps the
+conversation, and the first message after the outage carries the earlier answers again. Where
+every route has the same class, as in a new installation, nothing is left out.
 
 Not covered: what the person writes herself or a tool returned is part of the conversation
 and may be searched for. That a tool is called at all, and which, can depend on the memory. A
