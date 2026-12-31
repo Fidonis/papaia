@@ -68,6 +68,17 @@ based on merged pull requests; this file mirrors the published releases.
   `restore` and `addon rollback --restore-data` end with a warning and exit code 3 instead of
   success, and name `papaia-ctl person verify-erasures` as the first step
   ([#1138](https://github.com/Fidonis/papaia/issues/1138)).
+- **The client `flow-cli` may ask for the scope `aud-flow`.** The realm sync created the public
+  client of Flow's command line without it, so a sign-in that asked for the audience `flow` ended
+  with `invalid_scope`. It assigns the scope while Flow is installed, as for `flow-console`, and
+  nothing else. This is the part of the core only: the command `flow` also has to sign in with
+  this client, which is up to papaia Flow (#1134).
+- **A pairing with `--roles` that takes the audience from a service account is named.** The
+  identity provider leaves a scope that maps roles out of the token of an account that holds none
+  of them, so a declared service account of the same audience gets no `aud` and the server
+  answers `401`. `papaia-ctl pairing approve` still approves and `papaia-ctl realm sync` still
+  runs, but both warn now, name the account and say how to give it the audience back: revoke the
+  pairing and sync. Tokens, scopes and roles are unchanged (#1131).
 
 ## [1.16.1] - 2026-12-30
 
