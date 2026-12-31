@@ -1394,10 +1394,13 @@ class App:
         return stored
 
     def remove(self, caller: Caller, session: str, file_id: str) -> None:
-        if not self.store.delete(caller.principal.sub, session, file_id):
+        if self.store.get(caller.principal.sub, session, file_id) is None:
             self.record(caller, "delete_file", Effect.READ, "denied", "PK-ACCESS-001")
             raise ToolError("PK-ACCESS-001")
-        self.record(caller, "delete_file", Effect.READ, "allowed")
+        # The row first: a file whose deletion cannot be recorded stays.
+        if not self.record(caller, "delete_file", Effect.READ, "allowed"):
+            raise ToolError("PK-UPSTREAM-001")
+        self.store.delete(caller.principal.sub, session, file_id)
 
     def listing(self, caller: Caller, session: str) -> list[StoredFile]:
         """The files of a session for the file endpoint: bounded by the route class and
@@ -1551,10 +1554,12 @@ class App:
         if not isinstance(expected, list) or not all(
             isinstance(i, str) and FILE_ID.fullmatch(i) for i in expected
         ):
+            self.record(caller, name, TOOLS[name].effect, "denied", "PK-INPUT-001")
             raise ToolError("PK-INPUT-001")
         present = {f.file_id for f in files}
         missing = [i for i in expected if i not in present][:MAX_SESSION_FILES]
         if missing:
+            self.record(caller, name, TOOLS[name].effect, "denied", "PK-ACCESS-001")
             raise Unusable(
                 "files_expired",
                 "Files of this conversation are no longer in the sandbox: upload them again.",
