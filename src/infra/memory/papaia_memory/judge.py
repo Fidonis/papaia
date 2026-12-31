@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from papaia_memory.context import DATA_CLASSES
+
 MAX_ANSWER_BYTES = 256 * 1024
 MAX_ITEMS = 8
 # How long a person waits in front of a page for the check of what she wrote.
@@ -291,6 +293,13 @@ _SECRET_RE = re.compile(
 # What waits for the company or a team may stand next to confidential entries and becomes one
 # itself; a route rated below that refuses the question, and the sentence waits.
 SHARED_CLASS = "confidential"
+
+
+def may_gather(data_class: Any) -> bool:
+    """Whether a message of a conversation of this class is gathered from. What comes about by
+    itself is SHARED_CLASS, so nothing from a conversation above it may become an entry, and
+    nothing from one whose class the gateway does not say."""
+    return data_class in DATA_CLASSES[:DATA_CLASSES.index(SHARED_CLASS) + 1]
 
 
 def looks_secret(text: str) -> bool:
