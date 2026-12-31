@@ -6417,15 +6417,14 @@ def check_pairings(ctx: Context) -> CheckResult:
     """Every pairing of the installed suite is recorded: the realm sync assigns nothing for
     one that was never confirmed, and the function that needs it stays off without a
     word. `warn` for those, and when the list of the bill of materials cannot be read;
-    a pairing that waits for a second person was decided on. `skip` with external OIDC
-    and without a bill of materials."""
+    a pairing that waits for a second person was decided on. External OIDC included: the
+    checklist for the provider names the token exchanges of recorded pairings only.
+    `skip` without a bill of materials."""
     name = "pairings"
     if not ctx.configured:
         return _not_set_up(name)
     from . import pairing_approval, realm_sync
 
-    if ctx.tree.get("", {}).get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
-        return CheckResult(name, SKIP, "external OIDC: the realm is not managed here")
     try:
         found = pairing_approval.unrecorded(ctx.files_dir, ctx.repo_root)
     except (pairing_approval.PairingError, realm_sync.RealmSyncError) as exc:

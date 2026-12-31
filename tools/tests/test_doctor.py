@@ -3284,6 +3284,9 @@ def test_pairings_of_the_suite_that_are_not_recorded_warn(stack, monkeypatch):
     assert found.status == WARN
     assert "1 pairing(s) of suite 1.17.0 are not recorded" in found.summary
     assert found.details["not_recorded"] == ["papaia-studio-gateway -> mcp-paperless (r)"]
+    # An external provider takes its token exchanges from the recorded list, too.
+    set_env(stack, AUTH_PROVIDER="external_oidc")
+    assert result(run_doctor(stack), "pairings").status == WARN
 
     monkeypatch.setattr(pairing_approval, "_trusted_bom",
                         lambda root, anchor=None: {"suite": "1.17.0", "pairings": []})
