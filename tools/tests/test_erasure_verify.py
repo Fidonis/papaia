@@ -415,6 +415,20 @@ def test_add_ons_with_and_without_the_check_action(install):
     assert result["exit_code"] == 2 and result["hold"] == "kept"
 
 
+def test_an_add_on_that_declares_no_data_is_named_as_not_checked(install):
+    install.addons(without="tasks")
+    manifest = install.tmp / "addons" / "tasks" / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    for entry in doc["exposes"]:
+        entry.pop("storage", None)
+    install.plan(trigger="restore", point=POINT)
+    assert "erased there by hand" not in " ".join(install.finish(_keycloak(install, {}))["notes"])
+    manifest.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    install.plan(trigger="restore", point=POINT)
+    (note,) = [n for n in install.finish(_keycloak(install, {}))["notes"] if "by hand" in n]
+    assert note.startswith("tasks is not checked") and "erase it there again" in note
+
+
 def test_output_state_and_audit_name_no_account(install):
     install.journal("account_delete", ANNA, at=AFTER)
     install.journal("account_disable", BEN, at=AFTER)

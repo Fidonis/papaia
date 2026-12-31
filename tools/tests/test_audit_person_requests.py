@@ -66,7 +66,8 @@ class RequestStore(FakeStore):
         ]
         return sorted(found, key=lambda r: r.requested_at, reverse=True)
 
-    def decide_person_request(self, request_id, state, by, at, key, build) -> bool:
+    def decide_person_request(self, request_id, state, by, at, key, build,
+                              erased_by_hand=()) -> bool:
         item = self.requests[request_id]
         if item.state != "open" or at >= item.requested_at + pr.OPEN_LIFETIME:
             return False
@@ -77,6 +78,7 @@ class RequestStore(FakeStore):
             alone = bool((event.get("detail") or {}).get("selbstfreigabe"))
             assert by == item.confirmed_by and alone == (by == item.requested_by)
             assert (key is not None) == (item.operation == "export")
+            assert erased_by_hand == item.erased_by_hand
             if key is not None:
                 self.keys[request_id] = key
         item.state, item.decided_by, item.decided_at = state, by, at
@@ -349,6 +351,119 @@ def test_the_list_shows_pseudonyms_and_what_the_caller_may_do(api):
     status, _ = api.call("GET", "/v1/person-requests", EMIL, roles=CONFIRM,
                          caller="papaia-ctl")
     assert status == 404
+
+
+# ── erased by hand ───────────────────────────────────────────────────────────
+
+BY_HAND = ["papaia-data", "papaia-flow"]
+
+
+def _stated(api: Caller, names=("papaia-flow", "papaia-data"), **change) -> tuple[int, dict]:
+    return api.host("/v1/person-requests", {
+        "operation": "erase", "person": ANNA, "requested_by": DANA, "confirmed_by": EMIL,
+        "transfer_to": None, "erased_by_hand": list(names), **change,
+    })
+
+
+def _confirm_naming(api: Caller, request_id: str, query: str, sub: str = EMIL, **claims):
+    return api.call("POST", f"/v1/person-requests/{request_id}/confirm", sub, roles=CONFIRM,
+                    query=query, **claims)
+
+
+def test_a_statement_is_kept_and_shown_to_both_sides(api, store):
+    status, view = _stated(api)
+    assert status == 201 and view["erased_by_hand"] == BY_HAND
+    assert api.host(f"/v1/person-requests/{view['id']}")[1]["erased_by_hand"] == BY_HAND
+    _, listing = api.call("GET", "/v1/person-requests", EMIL, roles=CONFIRM)
+    assert listing["requests"][0]["erased_by_hand"] == BY_HAND
+
+
+def test_a_request_without_a_statement_looks_as_before(api):
+    """An older manager refuses a list with a field it does not know: it must see one only
+    where there is something it cannot show."""
+    view = _create(api, "erase")
+    assert "erased_by_hand" not in view
+    _, listing = api.call("GET", "/v1/person-requests", EMIL, roles=CONFIRM)
+    assert "erased_by_hand" not in listing["requests"][0]
+
+
+@pytest.mark.parametrize("change", [
+    {"operation": "export"}, {"erased_by_hand": []}, {"erased_by_hand": "papaia-flow"},
+    {"erased_by_hand": ["papaia-flow", "papaia-flow"]}, {"erased_by_hand": ["Papaia Flow"]},
+    {"erased_by_hand": ["a,b"]}, {"erased_by_hand": ["*"]}, {"erased_by_hand": [None]},
+    {"erased_by_hand": None}, {"erased_by_hand": [f"a{i}" for i in range(17)]},
+])
+def test_a_malformed_statement_is_refused(api, store, change):
+    status, problem = _stated(api, **change)
+    assert status == 400 and problem["code"] == "AUDIT-READ-400"
+    assert not store.requests
+
+
+@pytest.mark.parametrize("query", [
+    "", "erased_by_hand=papaia-flow", "erased_by_hand=papaia-flow,papaia-data",
+    "erased_by_hand=papaia-data,papaia-flow,papaia-studio",
+])
+def test_a_confirmation_that_does_not_name_what_was_stated_is_refused(api, store, query):
+    """An older manager names nothing; the confirming person did not see the statement."""
+    _, view = _stated(api)
+    status, problem = _confirm_naming(api, view["id"], query)
+    assert status == 409 and problem["code"] == "AUDIT-PERSON-REQ-BY-HAND"
+    assert store.requests[view["id"]].state == "open"
+    assert api.host(f"/v1/person-requests/{view['id']}/start")[0] == 409
+
+
+def test_a_confirmation_cannot_add_a_statement(api, store):
+    view = _create(api, "erase")
+    status, problem = _confirm_naming(api, view["id"], "erased_by_hand=papaia-flow")
+    assert status == 409 and problem["code"] == "AUDIT-PERSON-REQ-BY-HAND"
+    assert store.requests[view["id"]].erased_by_hand == ()
+
+
+@pytest.mark.parametrize("query", ["erased_by_hand=", "erased_by_hand=a&x=1", "x=1",
+                                   "erased_by_hand=papaia-data%2Cpapaia-flow"])
+def test_a_confirmation_with_another_query_is_refused(api, store, query):
+    _, view = _stated(api)
+    assert _confirm_naming(api, view["id"], query)[0] == 400
+    assert store.requests[view["id"]].state == "open"
+
+
+def test_the_named_person_confirms_the_statement_with_the_erasure(api, store):
+    _, view = _stated(api)
+    query = "erased_by_hand=papaia-data,papaia-flow"
+    # The rules of every confirmation stay: not the requesting person, a fresh sign-in.
+    assert _confirm_naming(api, view["id"], query, DANA)[1]["code"] == "AUDIT-PERSON-REQ-SELF"
+    old = _confirm_naming(api, view["id"], query, auth_time=int(api.now) - 600)
+    assert old[1]["code"] == "AUDIT-AUTH-FRESH"
+    status, confirmed = _confirm_naming(api, view["id"], query)
+    assert status == 200 and confirmed["erased_by_hand"] == BY_HAND
+    status, started = api.host(f"/v1/person-requests/{view['id']}/start")
+    assert status == 200 and started["erased_by_hand"] == BY_HAND
+
+
+def test_no_later_step_takes_a_statement(api, store):
+    view = _create(api, "erase")
+    _confirm(api, view["id"])
+    path = f"/v1/person-requests/{view['id']}"
+    field = {"erased_by_hand": ["papaia-flow"]}
+    assert api.host(path, field)[0] == 400
+    assert api.host(f"{path}/start", field)[0] == 400
+    assert api.host(f"{path}/start")[0] == 200
+    assert api.host(f"{path}/finish", {"result": "done", **field})[0] == 400
+    assert store.requests[view["id"]].erased_by_hand == ()
+
+
+def test_a_request_with_a_statement_can_be_rejected_by_any_manager(api):
+    _, view = _stated(api)
+    status, rejected = api.call("POST", f"/v1/person-requests/{view['id']}/reject", EMIL,
+                                roles=CONFIRM)
+    assert status == 200 and rejected["state"] == "rejected"
+
+
+def test_the_image_carries_the_schema_of_the_statement():
+    service = Path(__file__).resolve().parents[2] / "src" / "infra" / "audit"
+    images = service.parents[2] / "compat" / "own-images.yaml"
+    for text in (service / "Dockerfile", images):
+        assert "papaia_audit/schema_by_hand.sql" in text.read_text(encoding="utf-8")
 
 
 # ── run ──────────────────────────────────────────────────────────────────────

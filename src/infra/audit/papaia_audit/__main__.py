@@ -89,6 +89,7 @@ SCHEMA_PERSON_SQL = Path(__file__).with_name("schema_person.sql")
 SCHEMA_SELF_APPROVAL_SQL = Path(__file__).with_name("schema_self_approval.sql")
 SCHEMA_NUMBERING_SQL = Path(__file__).with_name("schema_numbering.sql")
 SCHEMA_GAP_SQL = Path(__file__).with_name("schema_gap.sql")
+SCHEMA_BY_HAND_SQL = Path(__file__).with_name("schema_by_hand.sql")
 # Why a row was refused, as audit.source_refusal records it, by the SQLSTATE of audit.append.
 REFUSAL_REASONS = {"PA001": "gap", "PA004": "taken"}
 SERVICE_ROLES = ("ingest", "read", "retention", "hold")
@@ -233,13 +234,14 @@ def _hold_row(row: tuple[Any, ...]) -> access.HoldRequest:
 
 _PERSON_REQUEST_COLUMNS = (
     "id, operation, sub, transfer_to, requested_by, confirmed_by, requested_at, state,"
-    " decided_by, decided_at, changed_at"
+    " decided_by, decided_at, changed_at, erased_by_hand"
 )
 
 
 def _person_request_row(row: tuple[Any, ...]) -> person_requests.PersonRequest:
     request_id, *rest = row
-    return person_requests.PersonRequest(str(request_id), *rest)
+    *rest, by_hand = rest
+    return person_requests.PersonRequest(str(request_id), *rest, tuple(by_hand))
 
 
 _SEARCH_COLUMNS = {
@@ -500,7 +502,7 @@ class PgReadStore:
     def add_person_request(self, request: person_requests.PersonRequest, build: Any) -> None:
         with connect("hold") as conn, conn.transaction():
             conn.execute(
-                "SELECT audit.person_request_add(%s, %s, %s, %s, %s, %s, %s, %s)",
+                "SELECT audit.person_request_add(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     request.id,
                     request.operation,
@@ -510,6 +512,7 @@ class PgReadStore:
                     request.confirmed_by,
                     request.requested_at,
                     build(self._next_own_seq(conn)),
+                    list(request.erased_by_hand),
                 ),
             )
 
@@ -538,12 +541,13 @@ class PgReadStore:
     @_guarded
     def decide_person_request(
         self, request_id: str, state: str, by: str, at: datetime, key: bytes | None,
-        build: Any,
+        build: Any, erased_by_hand: tuple[str, ...] = (),
     ) -> bool:
         with connect("hold") as conn, conn.transaction():
             row = conn.execute(
-                "SELECT audit.person_request_decide(%s, %s, %s, %s, %s, %s)",
-                (request_id, state, by, at, key, build(self._next_own_seq(conn))),
+                "SELECT audit.person_request_decide(%s, %s, %s, %s, %s, %s, %s)",
+                (request_id, state, by, at, key, build(self._next_own_seq(conn)),
+                 list(erased_by_hand)),
             ).fetchone()
         return bool(row and row[0])
 
@@ -875,6 +879,13 @@ def schema() -> int:
             # After the numbering, whose functions and tables it extends.
             conn.execute(SCHEMA_GAP_SQL.read_text(encoding="utf-8"))
             log("record of a gap and its continuation added")
+        by_hand = conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema ="
+            " 'audit' AND table_name = 'person_request' AND column_name = 'erased_by_hand')"
+        ).fetchone()
+        if not (by_hand and by_hand[0]):
+            conn.execute(SCHEMA_BY_HAND_SQL.read_text(encoding="utf-8"))
+            log("add-ons a request for erasure states as erased by hand added")
         for role, password in passwords.items():
             # ALTER ROLE takes no parameters; the literal is quoted by the driver and the
             # statement is never logged.

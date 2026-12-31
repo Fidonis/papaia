@@ -81,12 +81,27 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
      Auskunft die Daten dort beschaffen und mit dem Archiv übergeben.
    - Ohne das Profil `lifecycle` das Konto im Anmeldedienst von Hand deaktivieren, aber nicht
      löschen: Der nächste Antrag braucht die Kennung.
-   - Zur Ausgabe des Laufs vermerken, was im Add-on wann und von wem gelöscht wurde. Die Plattform
-     hat dafür noch keinen Platz.
+   - Danach einen neuen Antrag stellen, der das angibt, je Add-on einmal:
+
+     ```sh
+     papaia-ctl person erase --sub=<sub> --now --requested-by=<sub> --confirmed-by=<sub> \
+         --erased-by-hand=papaia-flow
+     ```
+
+     Das heißt: Die Daten dieser Person in diesem Add-on sind von Hand gelöscht. Die Plattform
+     prüft das nicht. Der Manager zeigt die Angabe, und die zweite Person bestätigt sie mit dem
+     Antrag. Gelingt alles Übrige, endet der Antrag „erledigt“, und das Konto wird endgültig
+     gelöscht (mit dem Profil `lifecycle`). Die Angabe deshalb erst machen, wenn das Konto
+     deaktiviert und im Add-on gelöscht ist.
    - Nach einer Wiederherstellung auf einen Stand vor dieser Löschung im Add-on erneut löschen:
-     Kein Löschjournal enthält sie, und `person verify-erasures` nennt sie nicht.
-   - Ist eine Version installiert, die ihre Daten angibt, einen neuen Antrag stellen. Er fragt das
-     Add-on und löscht, wenn alles gelingt, auch das Konto (mit dem Profil `lifecycle`).
+     Kein Löschjournal enthält sie. `person verify-erasures` nennt das Add-on als nicht geprüft.
+
+   Angenommen wird `--erased-by-hand` nur für ein Add-on, das nicht gefragt werden konnte, und nie
+   für alle auf einmal. Die Angabe gilt für diesen einen Antrag, ein späterer braucht eine eigene.
+   Je Add-on steht eine Zeile `person.erased_by_hand` im Audit-Log, ohne Freitext. Nötig ist
+   papaia-manager ab 1.15.0; mit einem älteren lehnt der Befehl ab, und es entsteht kein Antrag.
+   Sobald eine Version installiert ist, die ihre Daten angibt, fragt ein neuer Antrag das Add-on
+   selbst, und die Angabe entfällt.
 
    Reihenfolge einer Löschung: Zuerst wird das Konto deaktiviert, Sitzungen und
    Einwilligungen enden. Dann folgen Übergaben, Module, Chat und Modell-Gateway mit je einem

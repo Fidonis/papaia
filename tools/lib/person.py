@@ -59,7 +59,9 @@ is named in the result: included, or not included with the reason (a module with
 action, a core service or a part whose path is not part of this version). So is every
 add-on that declares no personal data at all: it is not asked. When its manifest shows all
 the same that it holds some (a person action, data in the personal area), the request is
-`partial` and an erasure keeps the account. Every module
+`partial` and an erasure keeps the account, unless the request states that the data there was
+erased by hand (`by_hand`). Such a statement is taken for an add-on that could not be asked
+and for no other, and counts for the one request it was filed and confirmed with. Every module
 call and every call of a core path is one `papaia.audit/1` row in the core's audit
 outbox, with the person as `object_ref` and the host account as the acting identity,
 never with content.
@@ -238,12 +240,53 @@ def undeclared_warning(manifest: dict) -> str | None:
 
 
 def _undeclared_note(name: str, reason: str, action: str) -> str:
-    held = " and the person's account stays" if action == ERASE else ""
+    if action == ERASE:
+        return (
+            f"{name} was not asked: {reason}. The request is not complete and the person's "
+            f"account stays; erase the data in {name} by its own means, then file a new request "
+            f"with --erased-by-hand={name}, or without it once an installed version declares "
+            "its personal data"
+        )
     return (
-        f"{name} was not asked: {reason}. The request is not complete{held}; answer for "
+        f"{name} was not asked: {reason}. The request is not complete; answer for "
         f"{name} by its own means, and file a new request once a version of it is installed "
         "that declares its personal data"
     )
+
+
+_BY_HAND = (
+    "erased by hand, as the request states and its confirmation says; papaia-ctl did not check it"
+)
+
+
+def _by_hand_note(name: str) -> str:
+    return (
+        f"{name}: what was erased there by hand is in no erasure journal. After a restore of a "
+        "point from before that, erase it there again; 'person verify-erasures' cannot check it"
+    )
+
+
+def check_by_hand(modules: list[Module], core: list[tuple], names: list[str]) -> None:
+    """Refuse a statement `--erased-by-hand` for anything but an add-on that could not be
+    asked although it shows signs of personal data. PersonError names the first other one."""
+    if len(names) > pr.BY_HAND_MAX or len(set(names)) != len(names):
+        raise PersonError(f"--erased-by-hand names each add-on once, at most {pr.BY_HAND_MAX}")
+    rows = {row[0]: row for row in core if isinstance(row, (_Undeclared, _Silent))}
+    asked = {m.name: m for m in modules if m.core is None}
+    for name in names:
+        row, module = rows.get(name), asked.get(name)
+        if isinstance(row, _Undeclared) and row.signs:
+            continue
+        if isinstance(row, _Undeclared):
+            why = "shows no sign of personal data, so no request waits for it"
+        elif isinstance(row, _Silent) or (module is not None and module.withheld):
+            why = ("is withheld from the platform; 'papaia-ctl doctor addon_files' says what to "
+                   "do")
+        elif module is not None:
+            why = "declares its personal data; the request asks it or names what is missing"
+        else:
+            why = "is not an active add-on (name one add-on per option)"
+        raise PersonError(f"--erased-by-hand={name}: {name} {why}")
 
 
 def _withheld_note(name: str, reason: str, remedy: str, answered: bool, action: str) -> str:
@@ -517,6 +560,8 @@ class Report:
     reconciled: bool = False
     # What the operator must know about the order of the erasure (security 1.14 no. 2).
     notes: list[str] = field(default_factory=list)
+    # The add-ons the request states as erased by hand.
+    by_hand: list[str] = field(default_factory=list)
 
     @property
     def state(self) -> str:
@@ -1112,6 +1157,8 @@ def render(report: Report) -> str:
             lines.append(f"  not erased    {where}: {item['reason']}")
         else:
             lines.append(f"  failed        {where}")
+    for name in report.by_hand:
+        lines.append(f"  by hand       {name}: {_BY_HAND}")
     if report.reconciled:
         for item in report.findings:
             count = "could not be checked" if item["count"] is None else item["count"]
@@ -1262,6 +1309,12 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
             "request finds the gateway's records under those ids"
         ) from None
     modules, core = collect(config_dir, repo_root)
+    by_hand = _gate_call(pr.by_hand, view)
+    if by_hand:
+        if operation != "erase":
+            raise PersonError("only a request for erasure states what was erased by hand")
+        # Again, after the check as it was filed: an add-on may declare its data by now.
+        check_by_hand(modules, core, by_hand)
     paths = _core_paths(core)
     if operation == "export":
         queue = [[m.name, EXPORT] for m in modules if EXPORT in m.actions]
@@ -1283,7 +1336,9 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
     # after a failed step.
     action = EXPORT if operation == "export" else ERASE
     notes, complete = _withheld_addons(modules, core, action)
-    not_asked = [row for row in core if isinstance(row, _Undeclared) and row.signs]
+    not_asked = [row for row in core if isinstance(row, _Undeclared) and row.signs
+                 and row[0] not in by_hand]
+    notes += [_by_hand_note(name) for name in by_hand]
     notes += [_undeclared_note(row[0], row[2], action) for row in not_asked]
     if operation == "erase":
         notes += [_not_journaled(profile) for profile in unjournaled]
@@ -1297,7 +1352,16 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
             and "litellm" not in _profiles(config_dir))
     if owed:
         notes.append(_LITELLM_OWED + chat_ids.relative(sub).as_posix())
-    _gate_call(pr.start, gate, request)
+    if by_hand:
+        # The rows first: no account goes on a statement that is not in the audit trail.
+        with _log(config_dir, {"correlation_id": request}) as log:
+            _gate_call(pr.start, gate, request)
+            for name in by_hand:
+                _record(log, catalog_id=name if _CATALOG_RE.fullmatch(name) else CORE_CATALOG_ID,
+                        operation="person.erased_by_hand", effect="write", sub=sub, error=None,
+                        detail=None)
+    else:
+        _gate_call(pr.start, gate, request)
     _save(work, {
         "format": STATE_FORMAT,
         "operation": operation,
@@ -1317,7 +1381,7 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         # erasure left (lib/person_chat_ids.py).
         "core": {"paths": paths, "accounts": list(kept.accounts) if kept else [],
                  "mails": list(kept.mails) if kept else [], "findings": [],
-                 "reconciled": False, "notes": notes},
+                 "reconciled": False, "notes": notes, "by_hand": by_hand},
     })
 
 
@@ -1720,11 +1784,13 @@ def _result(config_dir: Path, repo_root: Path, work: Path, state: dict, gate: pr
         ok=state["ok"], modules=dict(state["modules"]), proof=list(state["proof"]),
         transfers=list(state["transfers"]), findings=list(state["core"]["findings"]),
         reconciled=state["core"]["reconciled"], notes=list(state["core"]["notes"]),
+        by_hand=list(state["core"]["by_hand"]),
     )
     if state["core"]["accounts"]:
         # Known from an unfinished erasure although the chat is off.
         report.rows = [r for r in report.rows if r.entry != "agentgateway-chat-ids"]
-    not_asked = [row[0] for row in core if isinstance(row, _Undeclared) and row.signs]
+    not_asked = [row[0] for row in core if isinstance(row, _Undeclared) and row.signs
+                 and row[0] not in report.by_hand]
     if not_asked:
         with _log(config_dir, state) as log:
             for name in not_asked:

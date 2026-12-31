@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -1323,6 +1324,176 @@ def test_an_add_on_with_signs_of_personal_data_it_does_not_declare_leaves_the_re
     assert audit["catalog_id"] == "notes" and audit["operation"] == f"person.{operation}"
     assert audit["correlation_id"] == request and audit["result"] == "error"
     assert list(SUBMISSION.iter_errors(audit)) == []
+
+
+def _by_hand(install, desk, core, names=("notes",), **kw) -> tuple[person.Report, str]:
+    """A request that states `names`, confirmed as the manager does it, and its run."""
+    view = pr.create(_gate(desk), operation="erase", sub=ANNA, requested_by=tp.DANA,
+                     confirmed_by=tp.EMIL, erased_by_hand=list(names))
+    status, answer = desk.call(
+        "POST", f"/v1/person-requests/{view['id']}/confirm", tp.EMIL, roles=tp.CONFIRM,
+        query="erased_by_hand=" + ",".join(view["erased_by_hand"]))
+    assert status == 200, answer
+    report = person.run(install["config"], REPO, request=view["id"], gate=_gate(desk),
+                        runner=kw.get("runner") or Modules(install), core=core)
+    return report, view["id"]
+
+
+def _statements(install) -> list[dict]:
+    return [r for r in tp._rows(install["config"]) if r["operation"] == "person.erased_by_hand"]
+
+
+def test_a_statement_lets_the_erasure_end_done_and_the_account_go(install, desk):
+    _undeclare(install, personal_settings=_SETTINGS)
+    core = FakeCore(account=True)
+    first, _ = _run(install, desk, "erase", core)
+    assert first.state == "partial" and core.accounts != {}
+
+    report, request = _by_hand(install, desk, core)
+    text = person.render(report)
+    assert report.state == "done", text
+    assert core.accounts == {}
+    assert pr.get(_gate(desk), request)["state"] == "done"
+    # Said as what it is: a statement, not a check, and what a restore does to it.
+    assert "  by hand       notes: erased by hand, as the request states" in text
+    assert "papaia-ctl did not check it" in text and "  not checked   notes (add-on)" in text
+    (note,) = [n for n in report.notes if n.startswith("notes: ")]
+    assert "After a restore" in note and "erase it there again" in note
+    (row,) = _statements(install)
+    assert row["catalog_id"] == "notes" and row["correlation_id"] == request
+    assert row["object_ref"] == {"type": "person", "id": ANNA} and row["detail"] is None
+    assert list(SUBMISSION.iter_errors(row)) == []
+    assert [r["correlation_id"] for r in _not_asked(install)] == [next(iter(desk.store.requests))]
+
+
+def test_the_statement_of_an_earlier_request_does_not_count_again(install, desk):
+    _undeclare(install, personal_settings=_SETTINGS)
+    _by_hand(install, desk, FakeCore(account=True))
+    # After a restore: the account and the data of the add-on are back.
+    core = FakeCore(account=True)
+    report, _ = _run(install, desk, "erase", core)
+    assert report.state == "partial" and core.accounts != {}
+    assert report.by_hand == [] and len(_statements(install)) == 1
+
+
+def test_a_statement_for_one_add_on_leaves_the_other_open(install, desk):
+    _undeclare(install, personal_settings=_SETTINGS)
+    other = install["tmp"] / "addons" / "other"
+    shutil.copytree(install["tmp"] / "addons" / "notes", other)
+    manifest = other / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    doc.pop("exposes")
+    manifest.write_text(yaml.safe_dump({**doc, "name": "other"}), encoding="utf-8")
+    path = install["config"] / "deployment.yaml"
+    deployed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    deployed["addons"].append({"name": "other", "path": str(other), "active": True})
+    path.write_text(yaml.safe_dump(deployed), encoding="utf-8")
+    core = FakeCore(account=True)
+    report, _ = _by_hand(install, desk, core)
+    assert report.state == "partial" and core.accounts != {}
+    assert [n for n in report.notes if n.startswith("other was not asked")]
+    assert [r["catalog_id"] for r in _not_asked(install)] == ["other"]
+
+
+def test_a_failed_step_keeps_the_account_whatever_was_stated(install, desk):
+    _undeclare(install, personal_settings=_SETTINGS)
+    modules = Modules(install)
+    modules.fail.add(("tasks", person.ERASE))
+    core = FakeCore(account=True)
+    report, _ = _by_hand(install, desk, core, runner=modules)
+    assert report.state == "partial" and core.accounts != {}
+
+
+@pytest.mark.parametrize(("name", "says"), [
+    ("tasks", "declares its personal data"),
+    ("all", "is not an active add-on"),
+    ("papaia-flow", "is not an active add-on"),
+    ("papaia-memory", "is not an active add-on"),
+    ("core:chat", None),
+])
+def test_only_an_add_on_that_could_not_be_asked_is_taken(install, desk, name, says):
+    _undeclare(install, personal_settings=_SETTINGS)
+    modules, core = person.collect(install["config"], REPO)
+    person.check_by_hand(modules, core, ["notes"])
+    with pytest.raises(person.PersonError, match=says or "is not an active add-on"):
+        person.check_by_hand(modules, core, ["notes", name])
+
+
+def test_a_withheld_add_on_and_one_without_a_sign_are_refused(install, monkeypatch):
+    _undeclare(install)
+    with pytest.raises(person.PersonError, match="no sign of personal data"):
+        person.check_by_hand(*person.collect(install["config"], REPO), ["notes"])
+    _undeclare(install, exposes=False, personal_settings=_SETTINGS)
+    _withhold(monkeypatch, "notes", "tasks")
+    for name in ("notes", "tasks"):
+        with pytest.raises(person.PersonError, match="is withheld"):
+            person.check_by_hand(*person.collect(install["config"], REPO), [name])
+
+
+def test_the_run_checks_again_and_nothing_runs_when_the_add_on_can_be_asked_by_now(
+    install, desk
+):
+    _undeclare(install, personal_settings=_SETTINGS)
+    view = pr.create(_gate(desk), operation="erase", sub=ANNA, requested_by=tp.DANA,
+                     confirmed_by=tp.EMIL, erased_by_hand=["notes"])
+    desk.call("POST", f"/v1/person-requests/{view['id']}/confirm", tp.EMIL, roles=tp.CONFIRM,
+              query="erased_by_hand=notes")
+    _undeclare(install, personal_settings=None)
+    core, modules = FakeCore(account=True), Modules(install)
+    with pytest.raises(person.PersonError, match="--erased-by-hand=notes"):
+        person.run(install["config"], REPO, request=view["id"], gate=_gate(desk),
+                   runner=modules, core=core)
+    assert modules.steps == [] and core.accounts != {}
+    assert not rs.audit_path(install["config"]).exists()  # no row of a statement either
+    assert pr.get(_gate(desk), view["id"])["state"] == "confirmed"
+
+
+def test_an_older_papaia_audit_is_named_and_a_lost_statement_is_refused(desk):
+    persons = {"operation": "erase", "sub": ANNA, "requested_by": tp.DANA,
+               "confirmed_by": tp.EMIL, "erased_by_hand": ["notes"]}
+    with pytest.raises(pr.RequestError, match="older than this papaia-ctl"):
+        pr.create(lambda path, body: (400, {"code": "AUDIT-READ-400"}), **persons)
+
+    def forgets(path, body):
+        body.pop("erased_by_hand")
+        return desk.host(path, body)
+
+    with pytest.raises(pr.RequestError, match="did not keep"):
+        pr.create(forgets, **persons)
+
+
+@pytest.mark.parametrize(("image", "refused"), [
+    ("ghcr.io/fidonis/papaia-manager:1.14.1@sha256:00", True),
+    ("mirror.example.org/ghcr.io/fidonis/papaia-manager:1.9.0", True),
+    ("ghcr.io/fidonis/papaia-manager:1.15.0@sha256:00", False),
+    ("ghcr.io/fidonis/papaia-manager:2.0.0", False),
+    ("papaia-manager-dev", False), ("", False),
+])
+def test_a_manager_that_cannot_show_the_statement_is_refused(tmp_path, image, refused):
+    def run(argv):
+        assert "label=com.docker.compose.service=papaia-manager" in argv
+        return subprocess.CompletedProcess(argv, 0, image + "\n", "")
+
+    if refused:
+        with pytest.raises(pr.RequestError, match="1.15.0 or later"):
+            pr.check_manager(tmp_path, run=run)
+    else:
+        pr.check_manager(tmp_path, run=run)
+
+
+def test_the_command_takes_the_option_per_add_on_and_refuses_before_it_files(install, desk):
+    _undeclare(install, personal_settings=_SETTINGS)
+    persons = [f"--sub={ANNA}", f"--requested-by={tp.DANA}", f"--confirmed-by={tp.EMIL}"]
+    for operation, extra, says in (
+        ("export", ["--erased-by-hand=notes"], "Unknown option for person export"),
+        ("erase", ["--now", "--erased-by-hand=all"], "is not an active add-on"),
+        ("erase", ["--now", "--erased-by-hand=notes", "--erased-by-hand=notes"], "once"),
+    ):
+        done = tp._bash(install, operation, *persons, *extra)
+        assert done.returncode == 2 and says in done.stderr, done.stderr
+    done = tp._bash(install, "erase", *persons, "--now", "--erased-by-hand=notes")
+    assert done.returncode == 0, done.stderr
+    assert "by hand       notes: the request states" in done.stdout
 
 
 @pytest.mark.parametrize("operation", ["export", "erase"])

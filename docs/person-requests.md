@@ -16,7 +16,8 @@ The steps for operators, in German, are in
 ```sh
 papaia-ctl person find   --name=<user name> | --email=<mail address>
 papaia-ctl person export --sub=<sub> --requested-by=<sub> --confirmed-by=<sub>
-papaia-ctl person erase  --sub=<sub> --now --requested-by=<sub> --confirmed-by=<sub> [--transfer-to=<sub>]
+papaia-ctl person erase  --sub=<sub> --now --requested-by=<sub> --confirmed-by=<sub> \
+                         [--transfer-to=<sub>] [--erased-by-hand=<add-on>]...
 papaia-ctl person status   <request>
 papaia-ctl person run      <request>
 papaia-ctl person handover <request>
@@ -159,12 +160,49 @@ change that. Until then:
    information request, get the data there and hand it over with the archive.
 3. Without the `lifecycle` profile, disable the account in the identity provider by hand. Leave it
    there and do not delete it: the next request needs the `sub`.
-4. Keep the output of the run with a note of what was erased in the add-on, when and by whom. The
-   platform has no place for that note yet.
-5. After a restore of a point from before step 2, erase in the add-on again: no erasure journal
-   holds what was erased by hand, and `person verify-erasures` does not name it.
-6. Once a version that declares its data is installed, file a new request. It asks the add-on and,
-   when every step succeeds, deletes the account (with the `lifecycle` profile).
+4. File a new request that states it ([below](#erased-by-hand)). When every other step succeeds,
+   it ends `done` and deletes the account (with the `lifecycle` profile).
+5. After a restore of a point from before step 2, erase in the add-on again.
+
+For an information request, or once a version that declares its data is installed, a new request
+needs no statement.
+
+### Erased by hand
+
+```sh
+papaia-ctl person erase --sub=<sub> --now --requested-by=<sub> --confirmed-by=<sub> \
+    --erased-by-hand=papaia-flow --erased-by-hand=papaia-studio
+```
+
+states: **the data of this person in this add-on has been erased by hand.** papaia-ctl does not
+check it. The statement lets the run delete the account, which nothing brings back, so make it
+only after the erasure in the add-on, and after an earlier run has disabled the account:
+otherwise the person could still add data there.
+
+- **Which add-ons.** Only one that the request could not ask: active, without declared personal
+  data and with a sign of it. Anything else is refused as the request is filed, and again before
+  anything runs: an add-on that declares its data (also one that was asked and failed), one
+  without a sign, one that is withheld, one that is not installed. There is no form for all
+  add-ons; name each one, at most 16.
+- **Who.** The statement is part of the request, so the second person confirms it with the
+  erasure. The manager shows it in the row of the request. The confirmation names the add-ons it
+  showed, and `papaia-audit` and its database refuse one that names others or none
+  (`AUDIT-PERSON-REQ-BY-HAND`). No later step can add or change a statement.
+- **What is kept.** The request holds the names (`person status` shows them). The run writes one
+  audit row per add-on, `person.erased_by_hand`, with the request id as correlation id, before
+  its first step; who filed and who confirmed is in the events of the same request. No free text.
+- **What it does not change.** A step that failed, or another add-on without a statement, ends
+  the request `partial` and keeps the account. The account is deleted by the same last step as
+  always. The add-on stays `not included` and `not checked` in the output.
+- **It counts once.** A later request for the same person needs its own statement. No erasure
+  journal holds what was erased by hand: after a restore of an older point the start gate deletes
+  the account again, but the data in the add-on is back. The output says so, and
+  `person verify-erasures` names every such add-on as not checked.
+
+It needs papaia-manager 1.15.0 or later. While the running manager is older, or the running
+`papaia-audit` does not know the statement, the command refuses and files nothing. An older
+manager shows no requests at all while its list holds one with a statement, and cannot confirm
+it.
 
 An add-on taken out with `addon remove` is not named, and its volumes stay: answer for it
 separately until `addon uninstall` deletes them.

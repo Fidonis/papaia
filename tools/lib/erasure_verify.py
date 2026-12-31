@@ -451,6 +451,19 @@ def addon_checks(config_dir: Path, repo_root: Path, journals: list[str]) -> tupl
     return with_check, without
 
 
+def _undeclared_addons(config_dir: Path, repo_root: Path) -> list[str]:
+    """The active add-ons `person erase` cannot ask although they hold personal data."""
+    from . import person
+
+    found = []
+    for entry in deployment.active_addons(deployment.load(config_dir) or {}):
+        manifest, _problem = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(entry, repo_root))
+        if manifest is not None and person.undeclared_warning(manifest) is not None:
+            found.append(str(entry.get("name")))
+    return sorted(found)
+
+
 def step_line(name: str, spec: dict, since: datetime | None, cid: str) -> str:
     fields = [name, "-e", f"{ENV_CORRELATION}={cid}", "-e", f"{ENV_SINCE}={_iso(since) or ''}"]
     return "\t".join([*fields, spec["service"], *spec["args"]])
@@ -703,6 +716,10 @@ def _look(config_dir: Path, repo_root: Path, work: Path, tree: dict, *, keycloak
             "before it starts, and does not start when that fails" if LIFECYCLE_PROFILE in profiles
             else "the memory is not checked: it keeps no erasure journal without the "
                  "lifecycle profile")
+    for name in _undeclared_addons(config_dir, repo_root):
+        notes.append(f"{name} is not checked: it declares no stored personal data and keeps no "
+                     "erasure journal of it. After a restore, what was erased there by hand "
+                     "since that point is back: erase it there again")
     identity: dict = {"state": "not_checked", "skipped": {}}
     found: dict[str, list[int]] = {"account_back": [], "account_enabled": [], "group_back": []}
     gate = None

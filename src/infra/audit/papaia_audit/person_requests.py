@@ -19,6 +19,12 @@ Two kinds of callers:
   no token: running `docker exec` in this container is the host's administration. These
   routes (`host_routes`) are never reachable over the network.
 
+A request for erasure can state add-ons whose data of the person was erased by hand
+(`erased_by_hand`, docs/person-requests.md). The run may then delete the account although it
+could not ask them. The statement is set as the request is filed and by no later step. The
+manager is told of it, and its confirmation has to name the same add-ons: a manager that does
+not know the field shows no list with such a request and cannot confirm one.
+
 Every change is stored together with its own event (writer `papaia-audit/person`) in one
 database transaction: `person_request_created` names the requesting person,
 `person_request_confirmed` and `person_request_rejected` the deciding one, all with the
@@ -63,6 +69,10 @@ PASSPHRASE_GROUPS = 8
 PASSPHRASE_GROUP = 5
 
 CREATE_FIELDS = frozenset({"operation", "person", "requested_by", "confirmed_by", "transfer_to"})
+# Only in a request that states something: a papaia-ctl or a manager that does not know the
+# field goes on working with every other request.
+BY_HAND_FIELD = "erased_by_hand"
+BY_HAND_MAX = 16
 FINISH_FIELDS = frozenset({"result"})
 HOST_FIELDS = frozenset({"path", "body"})
 HOST_REQUEST_MAX = read.MAX_JSON_BODY + 512
@@ -72,6 +82,9 @@ _ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 _DECIDE_RE = re.compile(rf"/v1/person-requests/({_ID})/(confirm|reject)")
 _HOST_RE = re.compile(rf"/v1/person-requests(?:/({_ID})(?:/(start|key|finish))?)?")
 _SUB_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@+-]{0,254}")
+_ADDON = r"[a-z0-9][a-z0-9._-]{0,63}"
+_ADDON_RE = re.compile(_ADDON)
+_BY_HAND_QUERY_RE = re.compile(rf"{BY_HAND_FIELD}=({_ADDON}(?:,{_ADDON}){{0,{BY_HAND_MAX - 1}}})")
 
 
 def _problem(status: int, code: str, message: str, hint: str) -> read.Problem:
@@ -101,6 +114,15 @@ WRONG_STATE = _problem(
     "Fragen Sie den Stand mit „papaia-ctl person status <Antrag>“ ab.",
 )
 
+NOT_SHOWN = _problem(
+    409,
+    "AUDIT-PERSON-REQ-BY-HAND",
+    "Der Antrag gibt an, dass Daten in Add-ons von Hand gelöscht wurden. Die Bestätigung nennt "
+    "nicht dieselben Add-ons.",
+    "Laden Sie die Anträge im Manager neu. Zeigt er die Angabe nicht, braucht die Installation "
+    "eine neuere Version von papaia-manager.",
+)
+
 
 @dataclass
 class PersonRequest:
@@ -115,6 +137,8 @@ class PersonRequest:
     decided_by: str | None = None
     decided_at: datetime | None = None
     changed_at: datetime | None = None
+    # Sorted names of add-ons.
+    erased_by_hand: tuple[str, ...] = ()
 
 
 class PersonRequestStore(Protocol):
@@ -131,12 +155,13 @@ class PersonRequestStore(Protocol):
 
     def decide_person_request(
         self, request_id: str, state: str, by: str, at: datetime, key: bytes | None,
-        build: Callable[[int], str],
+        build: Callable[[int], str], erased_by_hand: tuple[str, ...] = (),
     ) -> bool:
         """Close an open request (`confirmed` with the archive key of an export, or
         `rejected`) with its event; False and nothing changed when it is no longer open or
         older than OPEN_LIFETIME. The database refuses a confirmation by anybody other
-        than the named confirming person, or by the requesting one."""
+        than the named confirming person, or by the requesting one, and one that names
+        other add-ons as erased by hand than the request."""
         ...
 
     def advance_person_request(
@@ -202,6 +227,29 @@ def _sub(value: Any, what: str) -> str:
     return value
 
 
+def _by_hand(value: Any, operation: str) -> tuple[str, ...]:
+    """The add-ons a request states as erased by hand: at least one, none twice."""
+    if (
+        operation != "erase"
+        or not isinstance(value, list)
+        or not 0 < len(value) <= BY_HAND_MAX
+        or not all(isinstance(v, str) and _ADDON_RE.fullmatch(v) for v in value)
+        or len(set(value)) != len(value)
+    ):
+        raise read._invalid("die Add-ons, in denen von Hand gelöscht wurde")
+    return tuple(sorted(value))
+
+
+def _confirmed_by_hand(query: str) -> tuple[str, ...]:
+    """The add-ons a confirmation names (`?erased_by_hand=a,b`), as the manager showed them."""
+    if not query:
+        return ()
+    match = _BY_HAND_QUERY_RE.fullmatch(query)
+    if match is None:
+        raise read._invalid("die Bestätigung")
+    return tuple(match[1].split(","))
+
+
 class PersonRequestApi(access.AccessApi):
     """The read API with the access routes and the person request routes; the store also
     implements `PersonRequestStore`."""
@@ -219,7 +267,8 @@ class PersonRequestApi(access.AccessApi):
                 if request.query:
                     raise read._invalid()
                 return self._list(identity)
-            return self._decide_request(identity, decision[1], decision[2], cid)
+            named = _confirmed_by_hand(request.query) if decision[2] == "confirm" else ()
+            return self._decide_request(identity, decision[1], decision[2], cid, named)
         if path.startswith(LIST_PATH):
             raise read._not_found()
         return super()._route(request, cid)
@@ -234,6 +283,8 @@ class PersonRequestApi(access.AccessApi):
             "requested_at": read.time_text(item.requested_at),
             "decided_at": read.time_text(item.decided_at) if item.decided_at else None,
         }
+        if item.erased_by_hand:
+            view[BY_HAND_FIELD] = list(item.erased_by_hand)
         if identity is None:
             # The host: the operator who filed it sees the persons it names.
             view.update({
@@ -300,7 +351,8 @@ class PersonRequestApi(access.AccessApi):
         return read._json(200, {"requests": [self._view(i, identity) for i in items]})
 
     def _decide_request(
-        self, identity: Identity, request_id: str, decision: str, cid: str
+        self, identity: Identity, request_id: str, decision: str, cid: str,
+        named: tuple[str, ...] = (),
     ) -> Response:
         item = self.store.get_person_request(request_id)
         # Only the two persons it names see a request; anybody else gets 404.
@@ -319,6 +371,8 @@ class PersonRequestApi(access.AccessApi):
                     result="denied", error_code=OWN_REQUEST.code, azp=identity.azp,
                 )
                 raise OWN_REQUEST
+            if named != item.erased_by_hand:
+                raise NOT_SHOWN
             self._fresh(identity)
         now = self._now()
         passphrase = key = None
@@ -328,7 +382,7 @@ class PersonRequestApi(access.AccessApi):
         state = "confirmed" if decision == "confirm" else "rejected"
         decided = self._person_event(
             lambda build: self.store.decide_person_request(
-                item.id, state, identity.sub, now, key, build
+                item.id, state, identity.sub, now, key, build, named
             ),
             f"person_request_{state}",
             identity.sub,
@@ -390,8 +444,15 @@ class PersonRequestApi(access.AccessApi):
         return self._take_key(item, cid)
 
     def _create(self, document: dict[str, Any], cid: str) -> Response:
-        if set(document) != CREATE_FIELDS or document["operation"] not in OPERATIONS:
+        if (
+            set(document) - {BY_HAND_FIELD} != CREATE_FIELDS
+            or document["operation"] not in OPERATIONS
+        ):
             raise read._invalid("Art, Person und die beiden beteiligten Personen")
+        by_hand = (
+            _by_hand(document[BY_HAND_FIELD], document["operation"])
+            if BY_HAND_FIELD in document else ()
+        )
         sub = _sub(document["person"], "die Person")
         requested_by = _sub(document["requested_by"], "die beantragende Person")
         confirmed_by = _sub(document["confirmed_by"], "die bestätigende Person")
@@ -407,7 +468,7 @@ class PersonRequestApi(access.AccessApi):
             raise OWN_REQUEST
         item = PersonRequest(
             str(uuid.uuid4()), document["operation"], sub, transfer_to, requested_by,
-            confirmed_by, self._now(),
+            confirmed_by, self._now(), erased_by_hand=by_hand,
         )
         self._person_event(
             lambda build: self.store.add_person_request(item, build),

@@ -1537,7 +1537,7 @@ cmd_person() {
                 case "$sub" in export|erase) ;; *) error "Unknown option for person $sub: $1"; exit 2 ;; esac
                 case "$1" in --requested-by=*) requested=1 ;; *) confirmed=1 ;; esac
                 flags+=("$1") ;;
-            --transfer-to=*)
+            --transfer-to=*|--erased-by-hand=*)
                 [ "$sub" = "erase" ] || { error "Unknown option for person $sub: $1"; exit 2; }
                 flags+=("$1") ;;
             --now)

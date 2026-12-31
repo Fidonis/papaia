@@ -1420,9 +1420,16 @@ def cmd_person_request(args: argparse.Namespace) -> int:
         transfer_to = None
         if args.transfer_to is not None:
             transfer_to = person.check_sub(args.transfer_to, "--transfer-to")
+        if args.erased_by_hand:
+            if args.operation != "erase":
+                raise person.PersonError("--erased-by-hand belongs to person erase")
+            person.check_by_hand(*person.collect(config_dir, Path(args.repo_root)),
+                                 args.erased_by_hand)
+            person_request.check_manager(config_dir)
         view = person_request.create(
             person_request.service_gate(config_dir), operation=args.operation, sub=sub,
             requested_by=requested_by, confirmed_by=confirmed_by, transfer_to=transfer_to,
+            erased_by_hand=args.erased_by_hand,
         )
     except (person.PersonError, person_request.RequestError) as exc:
         print(f"ERROR: person {args.operation}: {exc}", file=sys.stderr)
@@ -6152,6 +6159,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_person_request.add_argument("--requested-by", required=True)
     p_person_request.add_argument("--confirmed-by", required=True)
     p_person_request.add_argument("--transfer-to", default=None)
+    p_person_request.add_argument("--erased-by-hand", action="append", default=[])
     p_person_request.set_defaults(func=cmd_person_request)
 
     p_person_status = sub.add_parser("person-status")
