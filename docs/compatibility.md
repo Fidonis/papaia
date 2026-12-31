@@ -73,7 +73,8 @@ module's files, which a module no bill of materials lists needs to carry its nam
 ([architecture](architecture.md), "Names of the suite"). From 1.13.0 on,
 `papaia-ctl upgrade --accept-unlisted-images=<name>` accepts the images of such a module for
 one upgrade, recorded and audited, instead of holding the host back: exactly the digests the
-module runs, only when the target's bill of materials lists none of their repositories, and
+module runs (and, from 1.17.0 on, those of the new version `--addon-path` moves it to), only
+when the target's bill of materials lists none of their repositories, and
 only once stage 0 has passed (README, `upgrade`, "Add-ons outside the target's delivery"). The
 option works for upgrades that start from 1.13.0 or newer, because stage 0 runs the code of
 the installed release; a host on 1.12.x or older that runs one of these modules stays on
