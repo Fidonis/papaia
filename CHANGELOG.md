@@ -40,13 +40,18 @@ based on merged pull requests; this file mirrors the published releases.
   `addon start` in a second installation stopped the add-on of the first. In a named environment
   (`setup --env=dev`) a new add-on now gets the project `papaia-dev-<name>`. An add-on that is
   installed, or was uninstalled with its data kept, keeps its project, because its volumes carry
-  the name. When containers of the project were started from another configuration directory,
-  `addon start`, `stop`, `uninstall` and a first `install`, `restore` and `rollback` are refused
-  before they change anything, and `start` and `stop` of the stack leave the add-on out. A first
-  `install` is also refused when the project has volumes already and the configuration has no
-  settings of the add-on. Two installations that share a project already do not separate by
-  themselves: the message names the entry in `deployment.yaml` to change. A distributed
-  installation does not check whose containers they are (#1132).
+  the name. When containers of the project, running or stopped, were started by another
+  installation, `addon start`, `stop`, `upgrade`, `rollback`, `uninstall` and a first `install`,
+  `restore` and `rollback` are refused before they change anything, and `start` and `stop` of the
+  stack leave the add-on out. A restore is also refused when the point holds the add-on under
+  another project than the one recorded now and a volume it would write exists. A first `install`
+  is also refused when the project has volumes already and the configuration has no settings of
+  the add-on; that includes an install after `addon uninstall` and `addon forget` while the
+  volumes exist. Two installations that share a project already do not separate by themselves: the
+  message names the entry in `deployment.yaml` to change, and the add-on then starts with empty
+  volumes. Not protected are shared volumes without a container of the other installation, a
+  `backup`, which archives the volumes of a shared project, and a distributed installation, which
+  makes none of these checks (#1132).
 - **A request for information or erasure names every add-on it did not ask.** `papaia-ctl person
   export` and `person erase` left out an add-on whose manifest declares no stored personal data,
   said nothing and ended `done`. Each such add-on is now listed as `not included` with the reason,
