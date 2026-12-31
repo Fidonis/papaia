@@ -217,6 +217,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # mail_answer_file: no question round record
         SKIP,  # alerting: no ALERT_MAIL_TO
         PASS,  # addon_compat
+        PASS,  # addon_files: no add-on with a name of the suite on other files
         PASS,  # addon_data: the fixture add-on mounts no folder
         PASS,  # container_health
         SKIP,  # model_gateway: the fixture has no litellm profile
@@ -283,6 +284,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "mail_answer_file",
         "alerting",
         "addon_compat",
+        "addon_files",
         "addon_data",
         "container_health",
         "model_gateway",
@@ -3062,7 +3064,38 @@ def test_siem_fails_and_names_a_source_refused_for_a_taken_number(stack):
     assert found.details["refused_sources"] == refused
 
 
-@pytest.mark.parametrize("value", ["papaia-connect", [{"source": "papaia-connect"}]])
+@pytest.mark.parametrize("last, expected, number, texts", [
+    (2, 3, 9, ("the last stored source_seq is 2, the refused one 9; 6 rows are missing "
+               "(source_seq 3 to 8)",)),
+    (2, 3, 4, ("the last stored source_seq is 2, the refused one 4; 1 row is missing "
+               "(source_seq 3)",)),
+    (0, 1, 5, ("none is stored, the refused one 5; 4 rows are missing (source_seq 1 to 4)",)),
+])
+def test_siem_fails_and_names_what_is_missing_of_a_source_refused_for_a_gap(
+        stack, last, expected, number, texts):
+    refused = [{"source": "papaia-connect", "source_seq": number, "age_seconds": 40,
+                "expected_source_seq": expected, "last_source_seq": last}]
+    report = dict(siem_report(siem_target()), refused_sources=refused)
+
+    found = siem_result(stack, siem_docker(report),
+                        PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+
+    assert found.status == FAIL
+    assert "refuses the rows of papaia-connect for a gap" in found.summary
+    for text in (*texts, "A restored older backup can cause this",
+                 f"papaia-ctl audit continue --source=papaia-connect --at={number} "):
+        assert text in found.summary
+    # The switch is asked for by the command itself, once it has named the range.
+    assert "--accept-gap" not in found.summary and "is taken" not in found.summary
+
+
+@pytest.mark.parametrize("value", [
+    "papaia-connect",
+    [{"source": "papaia-connect"}],
+    [{"source": "papaia-connect", "source_seq": 9, "age_seconds": 1, "expected_source_seq": 9,
+      "last_source_seq": 8}],
+    [{"source": "papaia-connect", "source_seq": 9, "age_seconds": 1, "expected_source_seq": 3}],
+])
 def test_siem_does_not_pass_on_a_malformed_list_of_refused_sources(stack, value):
     report = dict(siem_report(siem_target()), refused_sources=value)
 

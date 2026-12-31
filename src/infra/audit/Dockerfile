@@ -27,9 +27,11 @@
 #   denial of service in the QUIC server of OpenSSL), fixed from 3.5.9-r2 on;
 # - busybox, busybox-binsh and ssl_client 1.37.0-r35: the base carries 1.37.0-r31 with
 #   CVE-2026-140044, CVE-2026-38753, CVE-2026-38754 and CVE-2026-124747;
-# - sqlite-libs 3.54.1-r1: the base carries 3.53.4-r0 with CVE-2026-119373,
+# - sqlite-libs 3.54.1-r2: the base carries 3.53.4-r0 with CVE-2026-119373,
 #   CVE-2026-119374 and CVE-2026-119379, fixed in 3.54.1-r0; 3.54.1-r1 also fixes
-#   CVE-2026-119586.
+#   CVE-2026-119586, 3.54.1-r2 CVE-2026-154739 and CVE-2026-154740;
+# - musl and musl-utils 1.2.6-r5: the base carries 1.2.6-r3, which has only the first part
+#   of the fix for CVE-2026-107891; 1.2.6-r5 has the rest and fixes OVE-20261229-0001.
 # These are the versions the repositories of the base serve, for both platforms.
 # The alpine-fixes stage runs on the build platform: apk fetches exactly these versions
 # for the target architecture from the Alpine repositories of the base, checks them with
@@ -54,7 +56,7 @@ RUN set -eu; \
     apk add --root=/target --arch="$arch" --no-scripts --logfile=no --no-cache --no-interactive \
         "krb5-libs=1.22.5-r0" "libcrypto3=3.5.10-r0" "libssl3=3.5.10-r0" \
         "busybox=1.37.0-r35" "busybox-binsh=1.37.0-r35" "ssl_client=1.37.0-r35" \
-        "sqlite-libs=3.54.1-r1"; \
+        "sqlite-libs=3.54.1-r2" "musl=1.2.6-r5" "musl-utils=1.2.6-r5"; \
     rm -f /target/var/cache/apk/APKINDEX.*
 
 FROM --platform=$BUILDPLATFORM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS wheels
@@ -95,7 +97,7 @@ COPY --from=python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f1058
 
 # The packages keep their license files in their *.dist-info folders.
 COPY --from=wheels /opt/wheels/ /usr/local/lib/python3.12/site-packages/
-COPY src/infra/audit/papaia_audit/__init__.py src/infra/audit/papaia_audit/__main__.py src/infra/audit/papaia_audit/access.py src/infra/audit/papaia_audit/person_requests.py src/infra/audit/papaia_audit/core.py src/infra/audit/papaia_audit/idp.py src/infra/audit/papaia_audit/read.py src/infra/audit/papaia_audit/report.py src/infra/audit/papaia_audit/retention.py src/infra/audit/papaia_audit/siem.py src/infra/audit/papaia_audit/watch.py src/infra/audit/papaia_audit/audit.v1.schema.json src/infra/audit/papaia_audit/schema.sql src/infra/audit/papaia_audit/schema_read.sql src/infra/audit/papaia_audit/schema_retention.sql src/infra/audit/papaia_audit/schema_access.sql src/infra/audit/papaia_audit/schema_siem.sql src/infra/audit/papaia_audit/schema_person.sql src/infra/audit/papaia_audit/schema_self_approval.sql src/infra/audit/papaia_audit/schema_numbering.sql /usr/local/lib/python3.12/site-packages/papaia_audit/
+COPY src/infra/audit/papaia_audit/__init__.py src/infra/audit/papaia_audit/__main__.py src/infra/audit/papaia_audit/access.py src/infra/audit/papaia_audit/person_requests.py src/infra/audit/papaia_audit/core.py src/infra/audit/papaia_audit/idp.py src/infra/audit/papaia_audit/read.py src/infra/audit/papaia_audit/report.py src/infra/audit/papaia_audit/retention.py src/infra/audit/papaia_audit/siem.py src/infra/audit/papaia_audit/watch.py src/infra/audit/papaia_audit/audit.v1.schema.json src/infra/audit/papaia_audit/schema.sql src/infra/audit/papaia_audit/schema_read.sql src/infra/audit/papaia_audit/schema_retention.sql src/infra/audit/papaia_audit/schema_access.sql src/infra/audit/papaia_audit/schema_siem.sql src/infra/audit/papaia_audit/schema_person.sql src/infra/audit/papaia_audit/schema_self_approval.sql src/infra/audit/papaia_audit/schema_numbering.sql src/infra/audit/papaia_audit/schema_gap.sql /usr/local/lib/python3.12/site-packages/papaia_audit/
 
 # What the base image sets for Python (python:3.12.16-alpine3.24; its GPG_KEY and
 # PYTHON_SHA256 only serve the build of Python and are left out). The version follows the

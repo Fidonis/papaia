@@ -33,9 +33,8 @@ exposes:
           features: [chat, tools, stream]
           min_context: 16384
           max_class: professional_secret
-        # The search by meaning in attached files. The workplace searches them by words
-        # where there is no embedding model, so this need counts only where the gateway
-        # configuration has the route (tools/lib/model_gateway.py).
+        # The search by meaning in attached files (work_bff/files). Without the route the
+        # files are searched by words only, so the core asks for it only where it has one.
         - alias: papaia-embed
           features: [embeddings]
           min_context: 2048
@@ -49,8 +48,8 @@ exposes:
       - name: work-admin
         title: {de: "Arbeitsplatz verwalten", en: "Manage the workplace"}
         description:
-          de: "Gibt MCP-Server und ihre Werkzeuge für den Arbeitsplatz frei."
-          en: "Approves MCP servers and their tools for the workplace."
+          de: "Gibt MCP-Server und ihre Werkzeuge für den Arbeitsplatz frei und verwaltet die Vorlagen."
+          en: "Approves MCP servers and their tools for the workplace and manages the templates."
     # The switcher entry as papaia-work declares it (work_bff/me/declaration.py, UI_ENTRY):
     # `admin_url` is the page "Anbindungen freischalten", where the MCP servers of the
     # modules are approved; persons with work-admin alone see the entry too.
@@ -73,13 +72,17 @@ exposes:
           admin: {pattern: /admin/integrations}
         admin_url: /admin/integrations
         opens_in: same_tab
-    # What the workplace keeps (papaia-work 0.1.0, as the module declares it): the data
-    # protection pack (`papaia-ctl privacy render`) lists it, the record of processing
-    # keeps it. Version 0.1.0 has no erasure journal and no erasure of one person; the
-    # notes say so.
+    # What the workplace keeps: the data protection pack (`papaia-ctl privacy render`) lists
+    # it, the record of processing keeps it. Every category is deleted by the erasure of a
+    # person (`papaia-work-bff person-erase`), which the erasure journal records.
     volumes:
       - name: work-pgdata
         backup: include
+      - name: work-erasure
+        backup: exclude
+        reason:
+          de: "Lokale Kopie des Löschjournals; das Journal liegt am Sicherungsziel, außerhalb der Sicherung"
+          en: "Local copy of the erasure journal; the journal is kept at the backup target, outside the backup"
     export:
       exit:
         format: papaia.work-export/1
@@ -90,24 +93,29 @@ exposes:
         until: deleted_by_person
         note:
           de: >-
-            Gespräche, Analysen, Postfächer, Anmeldungen und Einstellungen bis die Person sie
-            löscht; Sitzungen höchstens 12 Stunden. Ein Löschjournal und eine Löschung einer
-            Person mit allen Daten fehlen in Version 0.1.0.
+            Gespräche, Analysen, Postfächer, eigene Vorlagen, Anmeldungen und Einstellungen bis die
+            Person sie oder alle ihre Daten löscht; Gespräche und Analysen auch nach der
+            Betreiberfrist, falls gesetzt; Sitzungen max. 12 Stunden. Das Löschjournal wiederholt
+            Löschungen nach einer Wiederherstellung.
           en: >-
-            Conversations, analyses, mailboxes, sign-ins and settings until the person deletes
-            them; sessions 12 hours at most. Version 0.1.0 has no erasure journal and no erasure
-            of a person with all data.
+            Conversations, analyses, mailboxes, own templates, sign-ins and settings until the
+            person deletes them or all their data; conversations and analyses also after the
+            operator's period, where set; sessions 12 hours at most. Every deletion is in the
+            erasure journal and applies again after a restore.
       categories:
         - id: conversations
           title: {de: "Gespräche", en: "Conversations"}
           purpose:
             de: >-
-              Gespräche mit dem Modell: Nachrichten, Werkzeugaufrufe mit ihren Argumenten (ohne
-              Ergebnisse) und wartende Bestätigungen, damit die Person sie wieder öffnen und
-              fortsetzen kann.
+              Gespräche mit dem Modell: Nachrichten, angehängte Dateien mit Text und Suchindex,
+              Werkzeugaufrufe mit ihren Argumenten und Ergebnissen, wartende Bestätigungen, die
+              Vorlage beim Beginn und die Wahl zum Gedächtnis, damit die Person sie wieder
+              öffnen und fortsetzen kann.
             en: >-
-              Conversations with the model: messages, tool calls with their arguments (without
-              results) and pending confirmations, so the person can reopen and continue them.
+              Conversations with the model: messages, attached files with text and search index, tool calls
+              with their arguments and results, pending confirmations, the starting
+              template and the choice for the memory, so the person can reopen and continue
+              them.
           legal_basis:
             de: >-
               Art. 6 Abs. 1 lit. b DSGVO als Vorlage (Bereitstellung des Arbeitsplatzes für die
@@ -189,25 +197,15 @@ exposes:
             until: deleted_by_person
             note:
               de: >-
-                Bis die Person sich abmeldet oder die Verwaltung den Server entfernt; ein
-                entfernter Server bleibt 30 Tage wiederherstellbar.
+                Bis die Person sich unter „Konten und Anmeldungen“ abmeldet, die Verwaltung den
+                Server entfernt (danach 30 Tage wiederherstellbar) oder die Daten der Person
+                insgesamt gelöscht werden.
               en: >-
-                Until the person signs out or the administration removes the server; a removed
-                server can be restored for 30 days.
+                Until the person signs out under "Accounts and sign-ins", the administration
+                removes the server (then restorable for 30 days) or all of the person's data is
+                erased.
           data_class: confidential
-          erasure: on_request
-          on_request:
-            action: tool-sign-out
-            way:
-              de: >-
-                Die Person meldet sich unter „Konten und Anmeldungen“ im Arbeitsplatz selbst ab.
-                Entfernt die Verwaltung einen Server, gehen alle Anmeldungen dafür mit.
-              en: >-
-                The person signs out under "Accounts and sign-ins" in the workplace. When the
-                administration removes a server, all sign-ins to it go with it.
-            responsible:
-              de: "Die Person; für ganze Server die Verwaltung des Arbeitsplatzes"
-              en: "The person; for whole servers the administration of the workplace"
+          erasure: person_erase
         - id: tool_choices
           title: {de: "Werkzeugwahl", en: "Choice of tools"}
           purpose:
@@ -226,9 +224,17 @@ exposes:
               Art. 6(1)(b) GDPR as a template (providing the workplace to the person). The
               operator is the controller: checks § 26 BDSG for employee data and keeps the
               processing in the record of Art. 30 GDPR.
-          retention: {until: deleted_by_person}
+          retention:
+            until: deleted_by_person
+            note:
+              de: >-
+                Die Person ändert ihre Vorgaben im Arbeitsplatz; die Wahl eines Gesprächs geht
+                mit dem Gespräch.
+              en: >-
+                The person changes the defaults in the workplace; the choice of a conversation
+                goes with the conversation.
           data_class: personal
-          erasure: me_api
+          erasure: person_erase
         - id: tool_access
           title: {de: "Zugang zu Werkzeugen auf Anfrage", en: "Access to tools on request"}
           purpose:
@@ -252,25 +258,48 @@ exposes:
             until: account_deleted
             note:
               de: >-
-                Bis die Verwaltung den Zugang entzieht oder den Server entfernt (danach 30 Tage).
-                In Version 0.1.0 löscht das Entfernen eines Kontos diese Einträge nicht selbst.
+                Bis die Verwaltung den Zugang entzieht oder den Server entfernt (danach 30 Tage)
+                oder die Daten der Person insgesamt gelöscht werden; dann geht auch ihr Name an
+                den Entscheidungen der Verwaltung.
               en: >-
                 Until the administration withdraws the access or removes the server (then 30
-                days). In version 0.1.0 removing an account does not delete these entries itself.
+                days) or all of the person's data is erased; then the person's name on the
+                administration's decisions goes as well.
           data_class: personal
-          erasure: on_request
-          on_request:
-            action: tool-access-withdrawal
-            way:
+          erasure: person_erase
+        - id: presets
+          title: {de: "Eigene Vorlagen", en: "Own templates"}
+          purpose:
+            de: >-
+              Vorlagen, die eine Person für sich anlegt: Titel, Beschreibung, Anweisungen,
+              Werkzeugwahl, Modell, Beispielfragen. Frühere Fassungen bleiben, solange ein damit
+              begonnenes Gespräch besteht, danach bis zum nächsten Speichern. Niemand sonst liest
+              sie; die Verwaltung sieht ihre Anzahl.
+            en: >-
+              Templates a person writes for themselves: title, description, instructions, tools,
+              model, example questions. Earlier wordings stay while a conversation started with
+              them exists, then until the next save. Nobody else reads them; the administration
+              sees their number.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. b DSGVO als Vorlage (Bereitstellung des Arbeitsplatzes für die
+              Person). Verantwortlicher ist der Betreiber: er prüft bei Beschäftigtendaten § 26
+              BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(b) GDPR as a template (providing the workplace to the person). The
+              operator is the controller: checks § 26 BDSG for employee data and keeps the
+              processing in the record of Art. 30 GDPR.
+          retention:
+            until: deleted_by_person
+            note:
               de: >-
-                Anfrage an die Verwaltung des Arbeitsplatzes: sie entzieht den Zugang oder
-                entfernt den Server.
+                Bis die Person die Vorlage löscht oder ihre Daten insgesamt gelöscht werden; das
+                bleibt auch so, solange die eigenen Vorlagen abgeschaltet sind.
               en: >-
-                Request to the administration of the workplace: it withdraws the access or
-                removes the server.
-            responsible:
-              de: "Verwaltung des Arbeitsplatzes (Rolle work-admin)"
-              en: "Administration of the workplace (role work-admin)"
+                Until the person deletes the template or all of the person's data is erased; this
+                also holds while own templates are switched off.
+          data_class: personal
+          erasure: person_erase
         - id: settings
           title: {de: "Einstellungen und Startseite", en: "Settings and start page"}
           purpose:
@@ -289,9 +318,17 @@ exposes:
               Art. 6(1)(b) GDPR as a template (providing the workplace to the person). The
               operator is the controller: checks § 26 BDSG for employee data and keeps the
               processing in the record of Art. 30 GDPR.
-          retention: {until: deleted_by_person}
+          retention:
+            until: account_deleted
+            note:
+              de: >-
+                Die Person ändert die Werte in papaia Me oder im Arbeitsplatz; gelöscht werden
+                sie mit allen Daten der Person.
+              en: >-
+                The person changes the values in papaia Me or in the workplace; they are deleted
+                with all of the person's data.
           data_class: confidential
-          erasure: me_api
+          erasure: person_erase
         - id: sessions
           title: {de: "Anmeldesitzungen", en: "Sign-in sessions"}
           purpose:
@@ -370,11 +407,11 @@ exposes:
         days: 1
         note:
           de: >-
-            Antworten an papaia Me 24 Stunden; Löschquittungen bleiben in Version 0.1.0 ohne
-            Frist als Nachweis der Löschung.
+            Antworten an papaia Me 24 Stunden; Löschquittungen als Zeilen des Löschjournals
+            so lange wie das Journal.
           en: >-
-            Answers to papaia Me 24 hours; in version 0.1.0 deletion receipts stay without a
-            term as proof of the deletion.
+            Answers to papaia Me 24 hours; deletion receipts as lines of the erasure journal as
+            long as the journal.
       categories:
         - id: me_requests
           title: {de: "Wiederholschutz für papaia Me", en: "Repeat protection for papaia Me"}
@@ -420,16 +457,14 @@ exposes:
             until: legal_obligation
             note:
               de: >-
-                In Version 0.1.0 in work-db ohne Frist; mit dem Löschjournal des Kits gehen sie
-                dorthin und folgen seiner Aufbewahrung.
+                Die Quittung ist eine Zeile des Löschjournals am Sicherungsziel (nur Verweise,
+                die Person als HMAC) und folgt dessen Aufbewahrung über die älteste Sicherung
+                hinaus. Ohne den Schlüssel des Löschjournals bleibt sie in work-db, bis die
+                Daten der Person insgesamt gelöscht werden.
               en: >-
-                In version 0.1.0 in work-db without a term; with the kit's erasure journal they
-                move there and follow its retention.
+                The receipt is a line of the erasure journal at the backup target (references
+                only, the person as an HMAC) and follows its retention beyond the oldest backup.
+                Without the key of the erasure journal it stays in work-db until all of the
+                person's data is erased.
           data_class: personal
-          erasure: on_request
-          on_request:
-            action: receipt-removal
-            way:
-              de: "Anfrage an den Betreiber; er entfernt die Quittungen einer Person in work-db."
-              en: "Request to the operator; the operator removes a person's receipts in work-db."
-            responsible: {de: "Betreiber der Installation", en: "Operator of the installation"}
+          erasure: retention

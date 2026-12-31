@@ -61,9 +61,13 @@ webSearch:
   # Scraper Configuration
   firecrawlApiKey: "${FIRECRAWL_API_KEY}"
   firecrawlApiUrl: "${FIRECRAWL_API_URL}"
-  #firecrawlVersion: "${FIRECRAWL_VERSION}"
+  # API version of the Firecrawl image the core ships: 2.x serves /v2/scrape only. A
+  # literal on purpose, so an older FIRECRAWL_VERSION=v1 in .env has no effect. For a
+  # Firecrawl server of your own with another API, set it in
+  # overlay/ai/librechat/librechat.yaml.
+  firecrawlVersion: "v2"
+  # No parsePDF: v2 refuses the whole request with it and reads PDF files by default.
   firecrawlOptions:
-    parsePDF: true
     blockAds: true
     onlyMainContent: true
     formats: ["markdown", "rawHtml"]
@@ -72,7 +76,9 @@ webSearch:
   # Reranker Configuration
   jinaApiKey: "${JINA_API_KEY}"
   jinaApiUrl: "${JINA_API_URL}"
-  rerankerType: "jina" # Options: "jina", "cohere"
+  # Options: "jina", "cohere", "none". While RERANKER_MODEL in ai/jinaai/.env names no model,
+  # the render writes "none" here, unless overlay/ai/librechat/librechat.yaml sets a type.
+  rerankerType: "jina"
 
   # General Settings
   scraperTimeout: 7500 # Timeout in milliseconds for scraper requests (default: 7500)

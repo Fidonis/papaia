@@ -610,16 +610,26 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
     A client whose export cannot be read, or whose secret is not generated yet, is left out
     with a warning: the next run picks it up once it is in place. So is a client the add-on
     may not export (lib/client_bounds.py, ADR 0049)."""
-    from . import addon_names, client_bounds  # they import this module
+    from . import addon_names, client_bounds, provenance, realm_sync  # they import this module
 
     clients: list[dict] = []
     deployed = deployment.load(config_dir)
     known, unread = None, False
+    left_out = realm_sync.held_back(config_dir, repo_root)
     for addon in deployment.active_addons(deployed):
         name = addon.get("name")
         if not name or (names is not None and name not in names):
             continue
         addon_path = deployment.resolve_addon_path(addon, repo_root)
+        origin = provenance.verdict(
+            name, addon_path, repo_root, config_dir, provenance.root_env(config_dir)
+        )
+        if origin.refused:
+            print(f"  clients of add-on {name} skipped: {origin.reason}", file=sys.stderr)
+            continue
+        if name in left_out:
+            print(f"  clients of add-on {name} skipped: {left_out[name]}", file=sys.stderr)
+            continue
         if (found := addon_names.unverified(config_dir, name, addon_path)) is not None:
             print(f"  clients of add-on {name} skipped: {found[0]}", file=sys.stderr)
             continue

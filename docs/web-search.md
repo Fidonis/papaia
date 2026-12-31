@@ -23,12 +23,31 @@ search under the earlier name `librechat-websearch` gets `web-search` at its nex
 workplace. `start` and `stop --profiles=librechat-websearch` (the name up to 1.15) act on web
 search as a whole: `start` on the parts that are on, `stop` on every part.
 
+## Reranking in the chat
+
+The chat can have the passages of the pages it read ranked by a reranker model before they
+reach the chat model. The model is optional: `setup --reranker-model=NAME`, or
+`RERANKER_MODEL` in `ai/jinaai/.env`, names one the model gateway serves; `start` then puts it
+into effect.
+
+While no model is named, the rendered `librechat.yaml` sets `webSearch.rerankerType: none`: the
+chat takes the passages in the order of the page and sends no request to `jina-reranker-api`.
+Two settings of yours are left as they are: a `webSearch.rerankerType` in
+`overlay/ai/librechat/librechat.yaml`, and an address of another Jina service in `JINA_API_URL`
+(`ai/librechat/.env`) or `webSearch.jinaApiUrl`.
+
 ## Offer it to persons in the workplace
 
 Three steps, each by a different role:
 
 1. The operator releases the workplace to exchange a person's token for the server, and
-   starts so the realm follows:
+   starts so the realm follows. The bill of materials of suite 1.16.0 lists the pairing, so
+   it is confirmed with the list; `papaia-ctl pairing list` shows its state and the sha256:
+
+       papaia-ctl pairing confirm --approve-pairings=<sha256>
+       papaia-ctl start
+
+   To release this pairing alone:
 
        papaia-ctl pairing approve --client=papaia-work --audience=mcp-websearch --effects=rx
        papaia-ctl start

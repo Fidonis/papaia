@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -165,16 +166,18 @@ def own_event(
     object_ref: dict[str, str] | None,
     operation: str | None,
     count: int | None = None,
+    account: str | None = None,
 ) -> str:
-    """One event of papaia-audit itself, checked like any submission, in canonical form."""
+    """One event of papaia-audit itself, checked like any submission, in canonical form.
+    `account`: the host account (`host:<name>`) that ran the command, where one did."""
     body = {
         "format": core.FORMAT,
         "time": time_text(moment),
         "source_seq": source_seq,
         "correlation_id": correlation_id,
         "writer": writer,
-        "role": None,
-        "sub": None,
+        "role": "caller" if account else None,
+        "sub": account,
         "identity_kind": "service",
         "service_account": OWN_SOURCE,
         "azp": None,
@@ -190,10 +193,30 @@ def own_event(
     return canonical.decode("utf-8")
 
 
-def parse_continue(document: object) -> tuple[str, int, str]:
+# The host account as papaia-ctl writes it into its own rows (`host:<name>`).
+ACCOUNT_RE = re.compile(r"host:[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+@dataclass(frozen=True)
+class ContinueRequest:
+    """What `source-continue` is asked to do; `accept_gap`: the rows before `source_seq` are
+    missing for good, and the operator accepts that."""
+
+    source: str
+    source_seq: int
+    reason: str
+    accept_gap: bool
+    account: str
+
+
+def parse_continue(document: object) -> ContinueRequest:
     """The request on stdin of `source-continue`, checked again inside the service."""
-    if not isinstance(document, dict) or set(document) != {"source", "source_seq", "reason"}:
-        raise ValueError("audit continue takes source, source_seq and reason")
+    if not isinstance(document, dict) or set(document) != {
+        "source", "source_seq", "reason", "accept_gap", "account"
+    }:
+        raise ValueError(
+            "audit continue takes source, source_seq, reason, accept_gap and account"
+        )
     source, source_seq, reason = document["source"], document["source_seq"], document["reason"]
     if not isinstance(source, str) or not core.SOURCE_RE.fullmatch(source):
         raise ValueError("audit continue needs a source name")
@@ -203,7 +226,49 @@ def parse_continue(document: object) -> tuple[str, int, str]:
         (ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in reason.strip()
     ):
         raise ValueError("audit continue needs a reason (20 to 1000 characters)")
-    return source, source_seq, reason.strip()
+    accept_gap, account = document["accept_gap"], document["account"]
+    if type(accept_gap) is not bool:
+        raise ValueError("audit continue: accept_gap must be true or false")
+    if not isinstance(account, str) or not ACCOUNT_RE.fullmatch(account):
+        raise ValueError("audit continue needs the host account that runs it")
+    return ContinueRequest(source, source_seq, reason.strip(), accept_gap, account)
+
+
+def missing_text(source: str, start: int, end: int) -> str:
+    """The missing rows of a source in one phrase."""
+    if start == end:
+        return f"1 row of {source} is missing (source_seq {start})"
+    return f"{end - start + 1} rows of {source} are missing (source_seq {start} to {end})"
+
+
+def continue_event(
+    check: core.SubmissionCheck,
+    *,
+    source: str,
+    first: int,
+    missing: tuple[int, int] | None,
+    account: str,
+    moment: datetime,
+    source_seq: int,
+    correlation_id: str,
+    writer: str,
+) -> str:
+    """The `config_changed` event of a continuation. An accepted gap has an operation of its
+    own and names the range in `object_ref.id` and the number of missing rows in
+    `detail.count`; the reason stays in audit.numbering, `detail` has no field for it."""
+    # The longest source name and three 19-digit numbers stay well below the 256 characters
+    # of an id.
+    ref = f"{source}@{first}"
+    if missing is not None:
+        ref += f":missing:{missing[0]}-{missing[1]}"
+    return own_event(
+        check, event="config_changed", moment=moment, source_seq=source_seq,
+        correlation_id=correlation_id, writer=writer, effect="write",
+        object_ref={"type": SOURCE_REF, "id": ref},
+        operation="audit_source.continue" if missing is None else "audit_source.accept_gap",
+        count=None if missing is None else missing[1] - missing[0] + 1,
+        account=account,
+    )
 
 
 def changed_settings(current: dict[str, str], stored: dict[str, str]) -> list[str]:

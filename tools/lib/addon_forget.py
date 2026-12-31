@@ -78,9 +78,8 @@ USER_LIMIT = 1000
 
 # papaia-connect takes service accounts of installed add-ons from the release that closes
 # Fidonis/papaia-connect#28. That release has to offer the removal of their bindings and keys,
-# which `forget` then has to call before it releases the name. None while no release that
-# takes them is pinned.
-CONNECT_ADDON_ACCOUNTS: tuple[int, int, int] | None = None
+# which `forget` then has to call before it releases the name.
+CONNECT_ADDON_ACCOUNTS: tuple[int, int, int] | None = (0, 3, 0)
 _CONNECT_COMPOSE = Path("src") / "infra" / "connect" / "docker-compose.yml"
 _CONNECT_IMAGE = re.compile(r"papaia-connect:(\d+)\.(\d+)\.(\d+)")
 

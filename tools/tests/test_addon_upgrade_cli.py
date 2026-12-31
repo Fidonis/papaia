@@ -50,6 +50,7 @@ py_cli() {
                 case "$a" in
                     --answers-out=*) echo "KEY=secret-value" > "${a#*=}" ;;
                     --names-out=*) printf '%s' "@NAMES@" > "${a#*=}" ;;
+                    --files-out=*) printf '%s' "sha256:shown" > "${a#*=}" ;;
                 esac
             done
             echo "PLAN"
@@ -573,6 +574,10 @@ def test_accept_unlisted_images_records_after_the_switch_and_before_the_recreate
     accept_at = verbs.index("py_cli image-accept")
     recreate_at = verbs.index("py_cli pki-issue")
     assert apply_at < accept_at < recreate_at
+    # The files as well, for a module no bill of materials lists (lib/provenance.py).
+    assert "--accept-files" in calls[apply_at] and "--withheld-ok" not in calls[apply_at]
+    # Exactly the files the plan step showed.
+    assert "--files-shown=sha256:shown" in calls[apply_at]
     accept = calls[accept_at]
     assert "--addon=paperless" in accept and "--command=addon-upgrade" in accept
     assert f"--correlation-id={_DEFAULTS['CID']}" in accept
@@ -586,6 +591,7 @@ def test_without_the_option_nothing_is_accepted(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stderr
     assert not any("image-accept" in c or "--accept-unlisted-images" in c for c in calls)
+    assert not any("--accept-files" in c or "--files-shown" in c for c in calls)
 
 
 def test_a_refused_check_accepts_nothing(tmp_path: Path) -> None:

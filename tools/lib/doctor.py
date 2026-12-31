@@ -98,6 +98,7 @@ from . import (
     module_health,
     overlay_drift,
     pki,
+    provenance,
     render_core,
     revocations,
     security_profile,
@@ -2174,6 +2175,62 @@ def check_addon_compat(ctx: Context) -> CheckResult:
     )  # fmt: skip
 
 
+def check_addon_files(ctx: Context) -> CheckResult:
+    """Installed add-ons that are withheld from the platform: a name of the suite on files
+    that are neither those of a release nor confirmed (lib/provenance.py). And those the realm
+    sync leaves out for what they declare (`realm_sync.held_back`)."""
+    from . import realm_sync
+
+    name = "addon_files"
+    try:
+        deployed = deployment.load(ctx.config_dir)
+        if not deployed:
+            return _not_set_up(name)
+        found = provenance.installed(ctx.config_dir, ctx.repo_root, deployed=deployed)
+        left_out = realm_sync.held_back(ctx.config_dir, ctx.repo_root)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return CheckResult(name, FAIL, f"the installed add-ons cannot be read: {exc}")
+    withheld = [v for v in found.values() if v.refused]
+    tested = sorted(v.name for v in found.values() if v.test)
+    if withheld or left_out:
+        parts = []
+        for verdict in withheld:
+            parts.append(f"{verdict.name} is withheld from the platform: {verdict.reason}")
+            parts.append(provenance.remedy(verdict))
+        for addon, reason in left_out.items():
+            parts.append(
+                f"{addon} is left out of the realm sync, and its clients and service accounts "
+                f"are switched off: {reason}"
+            )
+            parts.append(
+                f"install a version of {addon} that does not declare this ('papaia-ctl addon "
+                f"upgrade {addon} --path=DIR'), or uninstall it"
+            )
+        return CheckResult(name, FAIL, "; ".join(parts), {
+            "withheld": [
+                {"addon": v.name, "reason": v.reason, "files": list(v.files),
+                 "confirmable": v.unlisted}
+                for v in withheld
+            ],
+            "left_out": [
+                {"addon": addon, "reason": reason} for addon, reason in left_out.items()
+            ],
+        })
+    if tested:
+        return CheckResult(
+            name, WARN,
+            f"{', '.join(tested)}: not verified against a release; {provenance.TEST_KEY} "
+            "lists it (test installation)",
+            {"unverified": tested},
+        )
+    confirmed = sorted(v.name for v in found.values() if v.confirmed)
+    note = f" ({', '.join(confirmed)}: confirmed by the operator)" if confirmed else ""
+    return CheckResult(
+        name, PASS, f"every add-on with a name of the suite may carry it{note}",
+        {"confirmed": confirmed},
+    )
+
+
 def check_addon_data(ctx: Context) -> CheckResult:
     """Data an add-on can lose with the directory of a version, or that a backup does not
     hold (lib/addon_data.py): folders inside the directory of the installed version, files
@@ -2682,8 +2739,8 @@ def _lifecycle_health(ctx: Context) -> CheckResult:
 
 
 def _refused_sources(text: str) -> list[dict[str, Any]]:
-    """The sources papaia-audit refuses for a taken number, from the same report; an image
-    without the key refuses none."""
+    """The sources papaia-audit refuses for a taken number or, with `expected_source_seq`,
+    for a gap, from the same report; an image without the key refuses none."""
     refused = json.loads(status.first_line(text)).get("refused_sources", [])
     if not isinstance(refused, list):
         raise ValueError("refused sources")
@@ -2692,7 +2749,35 @@ def _refused_sources(text: str) -> list[dict[str, Any]]:
             raise ValueError("refused source")
         _count_field(entry, "source_seq")
         _count_field(entry, "age_seconds")
+        if "expected_source_seq" in entry:
+            _count_field(entry, "expected_source_seq")
+            _count_field(entry, "last_source_seq")
+            if not 1 <= entry["expected_source_seq"] < entry["source_seq"]:
+                raise ValueError("refused source")
     return refused
+
+
+def _refusal_text(entry: dict[str, Any]) -> str:
+    """One refused source of `_refused_sources` in `doctor siem`."""
+    source, number = entry["source"], entry["source_seq"]
+    command = f"'papaia-ctl audit continue --source={source} --at={number} --reason=...'"
+    expected = entry.get("expected_source_seq")
+    if expected is None:
+        return (
+            f"papaia-audit refuses the rows of {source}: source_seq {number} is taken or "
+            "belongs to an earlier numbering (set up again, or only its database restored); "
+            f"the rows wait in its outbox ({command}, docs/audit.md)"
+        )
+    last, count = entry["last_source_seq"], number - expected
+    rows = f"source_seq {expected}" if count == 1 else f"source_seq {expected} to {number - 1}"
+    return (
+        f"papaia-audit refuses the rows of {source} for a gap: "
+        + (f"the last stored source_seq is {last}, " if last else "none is stored, ")
+        + f"the refused one {number}; {count} row{'s are' if count > 1 else ' is'} missing "
+        f"({rows}). A restored older backup can cause this, or rows removed from the outbox; "
+        f"the rows from {number} on wait in its outbox (find the cause first, then {command}, "
+        "docs/audit.md)"
+    )
 
 
 def _siem_report(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -2735,7 +2820,8 @@ def check_siem(ctx: Context) -> CheckResult:
     sources.
 
     `fail` when the rows of a source are refused because their number holds another event
-    (the source started over, `audit continue`), when a target has not taken events for
+    (the source started over, `audit continue`) or because rows before it are missing (a
+    gap, `audit continue --accept-gap`), when a target has not taken events for
     more than 10 minutes (lag or failing deliveries), a chain does not verify, the volume
     of papaia-audit-db is 95 % full or more, or the service does not run; `warn` for more
     than 60 s behind, from 80 %, a target no longer configured that still holds events
@@ -2782,13 +2868,7 @@ def check_siem(ctx: Context) -> CheckResult:
     if refused:
         details["refused_sources"] = refused
     for entry in refused:
-        failures.append(
-            f"papaia-audit refuses the rows of {entry['source']}: source_seq "
-            f"{entry['source_seq']} is taken or belongs to an earlier numbering (set up "
-            "again, or only its database restored); the rows wait in its outbox "
-            f"('papaia-ctl audit continue --source={entry['source']} "
-            f"--at={entry['source_seq']} --reason=...', docs/audit.md)"
-        )
+        failures.append(_refusal_text(entry))
     for target in targets:
         line = f"{target['target']} {target['text']}"
         if target["status"] == "fail":
@@ -4802,10 +4882,25 @@ def _gateway_findings(ctx: Context) -> list[str]:
     return found
 
 
+# A file written this moment is loaded within a second.
+GATEWAY_FILE_WAIT_SECONDS = 3
+
+
+def _gateway_runs_earlier_file(ctx: Context, guard: str) -> bool:
+    """Whether the running agentgateway says that it has not loaded its rendered file as it is
+    now (agentgateway.take_effect, Fidonis/papaia#1098). No answer is no finding."""
+    question = agentgateway.loaded_question(ctx.files_dir, GATEWAY_FILE_WAIT_SECONDS)
+    if question is None:
+        return False
+    done = ctx.run(["docker", "exec", guard, *question], GATEWAY_PROBE_TIMEOUT_SECONDS)
+    return done.returncode == 0 and agentgateway.loaded_answer(done.stdout) is False
+
+
 def check_model_gateway(ctx: Context) -> CheckResult:
     """The model gateway that serves the consumers runs and is ready (`doctor
     model_gateway`, BE-26, BE-29 no. 1): its container state and its readiness, asked
-    inside LiteLLM's container or, for agentgateway, from model-guard."""
+    inside LiteLLM's container or, for agentgateway, from model-guard, and whether
+    agentgateway has loaded its rendered file as it is now."""
     name = "model_gateway"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4826,6 +4921,13 @@ def check_model_gateway(ctx: Context) -> CheckResult:
     if probe["ready"] != 200:
         code = probe["ready"] or "no answer"
         return CheckResult(name, FAIL, f"{product} is not ready (readiness: {code})", details)
+    if product == "agentgateway" and _gateway_runs_earlier_file(ctx, container):
+        details["configuration"] = "earlier"
+        return CheckResult(
+            name, FAIL, f"{product} is ready but still runs an earlier version of "
+            f"{agentgateway.CONFIG_FILE.as_posix()}: a module whose key was made since is "
+            "refused (HTTP 401). Run 'papaia-ctl start', which restarts it; on a node of a "
+            "distributed installation, restart its container", details)
     findings = _gateway_findings(ctx)
     if findings:
         return CheckResult(name, WARN, "; ".join([f"{product} running and ready", *findings]),
@@ -6328,6 +6430,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("mail_answer_file", check_mail_answer_file),
     ("alerting", check_alerting),
     ("addon_compat", check_addon_compat),
+    ("addon_files", check_addon_files),
     ("addon_data", check_addon_data),
     ("container_health", check_container_health),
     ("model_gateway", check_model_gateway),

@@ -132,10 +132,15 @@ def test_two_addons_that_shared_a_project_are_not_installed_again_into_it(
 
 def test_an_addon_named_like_the_core_project_is_refused(repo_root, config_dir, tmp_path, capsys):
     _setup(repo_root, config_dir)
-    path = _bundle(tmp_path, "papaia", "papaia")
+    # `papaia` itself is refused before, as a name of the platform (lib/provenance.py).
+    env = config_dir / ".env"
+    env.write_text(
+        env.read_text(encoding="utf-8") + "\nCOMPOSE_PROJECT_NAME=acme\n", encoding="utf-8"
+    )
+    path = _bundle(tmp_path, "acme", "acme")
     capsys.readouterr()
-    assert _install(config_dir, repo_root, "papaia", path) == 2
-    assert "Compose project 'papaia' is the core's" in capsys.readouterr().err
+    assert _install(config_dir, repo_root, "acme", path) == 2
+    assert "Compose project 'acme' is the core's" in capsys.readouterr().err
 
 
 def test_an_upgrade_may_change_the_directory_once_the_project_is_recorded(tmp_path):

@@ -75,7 +75,8 @@ def test_a_lowered_class_names_the_declared_one(tmp_path):
     assert _marks(entry) == marks
 
 
-def test_the_declared_class_stays_out_while_an_old_profile_is_on(tmp_path, caplog):
+def test_the_declared_class_stays_out_while_an_old_profile_is_on(tmp_path, caplog, monkeypatch):
+    monkeypatch.setitem(catalog.NO_WIDGETS_PROFILES, "knowledge-map", "papaia-knowledge-map 0.3.1")
     config_dir = _with_widgets(tmp_path, [WIDGET])
     env = config_dir / ".env"
     profiles = common.parse_env_file(env).get("COMPOSE_PROFILES", "")
@@ -186,7 +187,8 @@ def test_an_old_reader_that_is_not_active_takes_no_widget_away(tmp_path):
     assert "widgets" in _rendered(config_dir)
 
 
-def test_every_old_reader_is_named_once(tmp_path, caplog):
+def test_every_old_reader_is_named_once(tmp_path, caplog, monkeypatch):
+    monkeypatch.setitem(catalog.NO_WIDGETS_PROFILES, "knowledge-map", "papaia-knowledge-map 0.3.1")
     config_dir = _with_widgets(tmp_path, [WIDGET])
     env = config_dir / ".env"
     env.write_text(

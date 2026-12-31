@@ -386,7 +386,8 @@ def test_a_new_failure_sends_one_mail_and_is_recorded(tmp_path, config, relay):
     assert len(mailbox.sent) == 1
     assert mailbox.sent[0][:2] == ("papaia@example.org", ("ops@example.org",))
     msg = mailbox.last()
-    assert msg["Subject"] == (
+    # A long subject starts on a line of its own; older Python 3.12 keeps its indent on reading.
+    assert msg["Subject"].strip() == (
         "papaia alert: failing paperless/inbox-age, paperless/mail-fetch-failures"
     )
     assert "3 mails could not be archived" in msg.get_content()

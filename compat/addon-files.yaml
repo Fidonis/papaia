@@ -1,0 +1,295 @@
+# The files of the add-ons the suite ships, by path and SHA-256, for the commits the signed
+# bills of materials of this core's suite and of the suite before it name. An add-on carries
+# a name of the suite only on exactly these files (tools/lib/provenance.py). Written by
+# tools/addon_files.py; docs/compatibility.md says when.
+schema: papaia.addon-files/1
+releases:
+  - repository: papaia-addons
+    version: 1.7.0
+    commit: 3ad95d202075b258940565b4042bce0c2cbb400e
+    addons:
+      espocrm:
+        .env.example: 6e9acc48a24c332c6a4d356f13b1865c4fbd4aea7e11a8d30816d957527182d5
+        CHANGELOG.md: cecf572996232455cb969a7c3a1bb2cd8e7d36f1b832db588e0069ba083bda77
+        README.md: 5a2c03d8113ef456623294d056b56f402651d5039b815e391688992ca59f6296
+        audit/prepare.sh: 5f219ca2df1b5bced9061af49f71ea7a2f11cace15f34a3e928fea2a7cd76760
+        bridge/Dockerfile: 4fd8e3411d52ee3607bc6f2550805943ffc83313288325624fbb102b0c620ffa
+        bridge/VERSION: 80447316529fc62014fbaa047fb67c51ac30e32830cda370405349d8d66d196c
+        bridge/espocrm_bridge/__init__.py: 491f64c09b48b44498206484653693f2817137e44c374a3f6b04cb081506b71b
+        bridge/espocrm_bridge/relay.py: 3caef521e2de850c7d595e69185005311460aadfd4851fde34a97b37bc4b30bb
+        docker-compose.yml: e668e0d937aa3d55bac37bff20514a6ce6bcf4527455eecc78af6db01e3c5a1c
+        image/Dockerfile: acb111d14a01e631d69831b9c2e1daefb119e09ac59c1c20c0b235b00fc9f71d
+        image/PapaiaSource/Resources/i18n/de_DE/Global.json: 7838c1a8a62eda904e5052732f05e2e3401fa6c1eda413ebc81e63ebc8b5ea4c
+        image/PapaiaSource/Resources/i18n/en_US/Global.json: 85ee0c53cf4dc66508bd45385fc6aa1690342dc8cbe6a63de0f0ecbc9a552a75
+        image/PapaiaSource/Resources/metadata/app/client.json: 2e8771279f36ed664de874ef2781c6d24b58c367931299058f496b2c1d5d2710
+        image/PapaiaSource/Resources/module.json: a2cafd785110c28716aa326777462e65067a3d75fb8fb9a0cff61e396615db4b
+        image/PapaiaSource/footer-link.js: 3112f7228f83602b05c12a2953f649eb25bd34f29b118f4beef6bd9db0e8286f
+        image/README.md: 8f488d54b19d7f438163c556f9f2ab1cf0a472c88321f8c3dd85da689c841827
+        image/about-source.md: 1a02c68e8140b9e55d9f54a33228e5628af2a0a2c4553c5eecdb6d4da1e85214
+        image/papaia-currency.php: 2a03b5d23eeb6395a79325a109d33fc7eb7273be6b9225750b1de1e5009c1258
+        image/papaia-published.conf: 631dfa7d69152a59d4722a3478812e6f07d45ba0a9cfb40ead62a7ea7f7a8c25
+        image/papaia-start.sh: d2f6758549df33f7cd4ed4df8b3b1ebc7a01229b3d597893cf96fa0a4fc63dac
+        image/vendor.lock: 52e0cc55373042e0d0e5220ad86cdaea96eb5d7344fcb35e20d5b195bd06227f
+        integration/infra/keycloak/espocrm.json: 225fcc5e5fe5a492eecb936a63a7317f6816f32859039e7893e4e7ce187b2609
+        operator/import_instance.py: e225f4732ed58d4678dd41af9a3816b9127dcca34b3e76f7625653a277d0a115
+        operator/realm.py: 94f154a86fbadf6d9795f6f97d8cb78e88521d45e46cba72453057966b026032
+        papaia-app.yaml: 6df812dbbec3d949292b96f77a83918273fe517042cbe51a88d4f4967d4e4c07
+        runtime/provision.php: 6a63c7064c179bf96d4ef86df9e37b13356858691c0385c75405fe8fe59c2fc0
+        schemas/espocrm-exit-1.json: 5260d7032eed4473f282e709f3dbf1c453a9059c0f3049031a31ebe0a8936ac8
+        tests/image_contents.sh: 15a2eee6bd3368259ba098c477f847f36d6bd9384371c1499a0766ef11e4e2c9
+        tests/published_headers.sh: eacd38abebacdca8da26913955a66d9a81579a94f1eb6f355cb22d924df49381
+      paperless:
+        .env.example: aa7b1b42b071ad5d25f7dbb90a408f334435235e35d22a32dd0b1ea70fc9e493
+        CHANGELOG.md: 87fc53fad6ed9c8674db9290a4b0c35eb3c14fd8e618ed7ebd88904d5e80d9ae
+        README.md: f18bebd55e77cd6aa7ebcdabdae2a4d4db06787d53e809e1888820b139d2af52
+        audit/prepare.sh: fd2ea7996245d92fe6e6320e4441a46ed70f316ac5af33a03f46e8fe6d137d76
+        bridge/Dockerfile: e3010651add04ae8b2b382805f5632592ca238971e71310a60c824b051634283
+        bridge/VERSION: 71015c979ccb0fc8a0be7ca0ae83046ab045cdc2c8faa09fb2f0f7e440f9b4a6
+        bridge/papaia_bridge/__init__.py: 1365b6a1035cd2746ba79b7950333ac85d5b0be4aac5cce1620e7d921e073ca5
+        bridge/papaia_bridge/actions.py: 1ada5884e71635b9908670078979a38e896584d084da5465d9b444cafbbc871f
+        bridge/papaia_bridge/events.py: dc63a3e651b6b3bdb81b5a470856280442546b33e9fb2e1a9ed74ed24975c6ff
+        bridge/papaia_bridge/export.py: c2e998acb729ce09fd48c1b4fcb6164b2cbf92aa2855b1f60b20d1806868a66b
+        bridge/papaia_bridge/groups.py: 41ed8f03448ad6e8cfc634ceb626e912beafc69bd72871a6ca5a72bbcda728ed
+        bridge/papaia_bridge/jobs.py: 6bffe9bc672735337b07b21a3d539481cc4b894117b53421eb71f7ac74a704e1
+        bridge/papaia_bridge/journal.py: 5c312eac8efcf671f74149de6e262039746ebf67774ec31886179963dd0161af
+        bridge/papaia_bridge/log.py: 3c23aa1aceb88563c7c7cbe88801fecb6d4bc4685d7db5c78b9df69527f763a4
+        bridge/papaia_bridge/paperless.py: dbd8ba9b7b8f4e4d36f95ab86620a57abdb2459eb520ae56fd047fcff4a9dade
+        bridge/papaia_bridge/person.py: 0aa0f85f9f3a18ae9530d38d7ddeefbb02fe70f9550ef4b211850de65f44c091
+        bridge/papaia_bridge/privileges.py: e216880f07cb7ffabdb655b0782fb624aff8d383bc2cd330e990465edca436c9
+        bridge/papaia_bridge/relay.py: 8dedd67bed886c5abf98a89bed93ccc56094e3284b475162af6b76629f238876
+        bridge/papaia_bridge/release.py: ed02799801b27dd7fcc1b10cf1b772846c8309377d10891756b6c661525ab20b
+        bridge/papaia_bridge/restore.py: 2ed4a264266ffe9232ea211397eca50a6406a3af4f45d4d0e78642b2052cdbec
+        bridge/papaia_bridge/retention.py: f954b0ad098faa6c0c8ce020a4e397f9019bafaa0024ed49350754bbd6c55dcf
+        bridge/papaia_bridge/state.py: 13b9a95911a9337ac505ff7543238938e759a3f19c6cf177495490ed144265e0
+        bridge/post-consume: 8bca2d9d422ba223b0fd2683c9d7e246c0dc5d7e3d464f82575b48514d154883
+        docker-compose.yml: 3b5f3a0be92d14e5cc272d12597baefb4ee4b80bce242886ccb85ca4c10828e5
+        gate/gate.sh: ecfcd8de5a305b4ae9d5c3d8d59b747f8bce2742babc2bb9235ebef2e2c5d410
+        gate/nginx.conf: 37c7154cabcf32db254963865569f1ff07763d4d1286aca81d5b186845a61ed1
+        integration/infra/keycloak/paperless.json: 95ec0ef6e8ea6092ecbef9a003f56e74056bca6a8d05698e66c4bb6838c47ebe
+        integration/infra/nginx/paperless.conf: 7e71442317d6adfcd6befc63282aadffb60198caa207892c3fad12c68b74ed3b
+        papaia-app.yaml: 225b9ffdd275e476354d35f72c5a87f93ed50d824a93c5631974e63649773da7
+        retention.yaml: a7bb6ab19afe16f7dab3afaaeffbdc6377df6189dbe5be9edc46d010cb605bcd
+        schemas/paperless-export-1.json: 8bce834c46c3470abc3e5acfb876f0e80b6f6003f7960048eb888c03283d849e
+      paperless-connect:
+        .env.example: 26180f17e077438c5eb014c2625ed5856bcaa6dc18c77e55325cdcca30d27fb3
+        CHANGELOG.md: 0cd3a72a7205d6c770e88fc67f6b064c1767c1ca4c62c5384d24c5cb05108d16
+        README.md: 7f40023de9544cd0c3f94a23776ef1fa04bca2862cb8522401980891d3808898
+        docker-compose.yml: 13a57aae841793554670260b6d4df5b4878fdabb44a904a999e14285c5881e17
+        papaia-app.yaml: cc71a79b11d3b1033b3f06dbf3659f183010facc3ec17b4670ada2b0b160523a
+      qdrant:
+        .env.example: a6f7d5e99c55d45fda9ab7044c1fc0a1094f5feef02b410e0d09ce135ba2cf4a
+        CHANGELOG.md: f2cdd0fb53d16b33ed2bc66dd6e956a3c5a54a0e9a9690de32e21620a9aace31
+        README.md: 2da31e5861d7cf8b9b2b7df9329ba2b7cb32a5a872206ddfaaf85f88a9d30971
+        docker-compose.yml: 32025699ea9f92aee2353147a9240cc8cc6bf6eb088bd52f1093550170f1d6c2
+        integration/infra/keycloak/qdrant-admin-role.json: b1e4add32e9040034595c913606d2b45efd514007290e9e3761a67eff23cd3ec
+        papaia-app.yaml: 34fff49542005edea27ebb95f49fc8a71147402548cd69081903cbab03039371
+      qdrant-connect:
+        .env.example: abc596402f35f1d222a448673f0f12d5993c6567d50f0cf21977409fd9af69da
+        CHANGELOG.md: b3aa94228c7957c79f166ef62769ef0aade738de8b5d13423e13630eccc3dd61
+        README.md: 38ffdd07f65f99dfb18f753ea38c1e96d41561fdee887524c46389a5c2b60163
+        docker-compose.yml: aeb95be1e5a5e29e1bc9f7cd219560c28fdb854da2031e03013b74aaaec6e544
+        integration/infra/keycloak/qdrant-admin-role.json: b1e4add32e9040034595c913606d2b45efd514007290e9e3761a67eff23cd3ec
+        papaia-app.yaml: ea3a7db1f80624e32691c78675768d66d1353570f10d1e5f3ffe5ff052f8bcfc
+      qdrant-ingest:
+        .env.example: 6199f97b60bf91605912db8fc6ba450f2ce4cf361bf5a1a6aa1d694b12a9a77a
+        CHANGELOG.md: 8737d0e2b95ac813daa870c20e533091d32012c16b820aa802629c4a1a48b454
+        README.md: 172c68a150e53cd5615112c36544fc73b4a01ec2fea7eb072a3c947d58cffbf1
+        connections.example.yaml: 6dcf14e245a36f1f18ecf7b1eaabc31ce10958fc084236249f1acacd81bc3d4a
+        docker-compose.yml: 24b4952138918eaaf165a0e83575bd55f91804c23c57229b9eb2552a3367c1c1
+        integration/ai/librechat/librechat.yaml: 5e8377abebcb4d7245c6c3a733f21c8362e5bac4932ef6ed8df9f5aa56570c86
+        integration/infra/keycloak/librechat-audience-mapper.json: 99701ccb4c575a3e3665fb9c059cedaf9ceed0c1bb40ba62a107378b260a5de2
+        integration/infra/keycloak/mcp-qdrant-ingest.json: 742afd2bc4251f9f19fd11ac52a3591f4b279000769189455af8c9bd7039777d
+        integration/infra/keycloak/qdrant-ingest-operator-role.json: d7920bfd5824b8fa8801074cc9f155947938c1f8b3b5ad2fd22c9d7a7350dc7a
+        integration/infra/keycloak/qdrant-ingest-ui.json: f467a032b0a0d42c234a5764ce35b7337ae27b8fc23e938f35afaaa23fea892d
+        integration/infra/nginx/qdrant-ingest.conf: 534f031f6af02eef16861cadabb2b9b03d16fc3c2fbffd11024bc472386fbef6
+        jobs.example.yaml: a8b07ffc048b11a80611b436c70d4b39814019682a64926ff745e1090603b99f
+        papaia-app.yaml: 058f84650711fd8302b8dab3c777f04e137334bc3fdd9efeeb7bbcc2bcbb317d
+  - repository: papaia-addons
+    version: 1.8.0
+    commit: 98f02719e078962ecf1153f017e34b12ecb5d3e8
+    addons:
+      espocrm:
+        .env.example: 7d4ed0c91468dbb2b7c58f0d8c262c76bd7179e876b2b220ef34ff16605a3bf7
+        CHANGELOG.md: dbbdd5f3cac73ad1bd8546aafa9d6d0a638da05aed82211924216a20eae2eebd
+        README.md: 70f1bd719d44e4c6fbf1340fd6460dcdfde32b9ecccc8ef4db1fa5a0787ea397
+        audit/prepare.sh: 5f219ca2df1b5bced9061af49f71ea7a2f11cace15f34a3e928fea2a7cd76760
+        bridge/Dockerfile: eb296a1fd40369ba6454a2675ed532d3f94002bb28addaf1816756933b369bf2
+        bridge/VERSION: 297b50f08386d3521f8fdaf2f78eb8d9d0acdf452d2e61596905fba37208c792
+        bridge/espocrm_bridge/__init__.py: 491f64c09b48b44498206484653693f2817137e44c374a3f6b04cb081506b71b
+        bridge/espocrm_bridge/relay.py: 3caef521e2de850c7d595e69185005311460aadfd4851fde34a97b37bc4b30bb
+        docker-compose.yml: edcca9ea68ded5ad0bbe5a68bce37df907689576425a4d19f7877a2fc1394135
+        image/Dockerfile: acb111d14a01e631d69831b9c2e1daefb119e09ac59c1c20c0b235b00fc9f71d
+        image/PapaiaSource/Resources/i18n/de_DE/Global.json: 7838c1a8a62eda904e5052732f05e2e3401fa6c1eda413ebc81e63ebc8b5ea4c
+        image/PapaiaSource/Resources/i18n/en_US/Global.json: 85ee0c53cf4dc66508bd45385fc6aa1690342dc8cbe6a63de0f0ecbc9a552a75
+        image/PapaiaSource/Resources/metadata/app/client.json: 2e8771279f36ed664de874ef2781c6d24b58c367931299058f496b2c1d5d2710
+        image/PapaiaSource/Resources/module.json: a2cafd785110c28716aa326777462e65067a3d75fb8fb9a0cff61e396615db4b
+        image/PapaiaSource/footer-link.js: 3112f7228f83602b05c12a2953f649eb25bd34f29b118f4beef6bd9db0e8286f
+        image/README.md: 8f488d54b19d7f438163c556f9f2ab1cf0a472c88321f8c3dd85da689c841827
+        image/about-source.md: 1a02c68e8140b9e55d9f54a33228e5628af2a0a2c4553c5eecdb6d4da1e85214
+        image/papaia-currency.php: 2a03b5d23eeb6395a79325a109d33fc7eb7273be6b9225750b1de1e5009c1258
+        image/papaia-published.conf: 631dfa7d69152a59d4722a3478812e6f07d45ba0a9cfb40ead62a7ea7f7a8c25
+        image/papaia-start.sh: d2f6758549df33f7cd4ed4df8b3b1ebc7a01229b3d597893cf96fa0a4fc63dac
+        image/vendor.lock: 52e0cc55373042e0d0e5220ad86cdaea96eb5d7344fcb35e20d5b195bd06227f
+        integration/infra/keycloak/espocrm.json: 225fcc5e5fe5a492eecb936a63a7317f6816f32859039e7893e4e7ce187b2609
+        operator/import_instance.py: e225f4732ed58d4678dd41af9a3816b9127dcca34b3e76f7625653a277d0a115
+        operator/realm.py: 94f154a86fbadf6d9795f6f97d8cb78e88521d45e46cba72453057966b026032
+        papaia-app.yaml: 32d27cd9b97619a2931e1da5aaa7fbd8cf99a73bba6f5b08ede6a669147c4496
+        runtime/provision.php: 6a63c7064c179bf96d4ef86df9e37b13356858691c0385c75405fe8fe59c2fc0
+        schemas/espocrm-exit-1.json: 5260d7032eed4473f282e709f3dbf1c453a9059c0f3049031a31ebe0a8936ac8
+        tests/image_contents.sh: 15a2eee6bd3368259ba098c477f847f36d6bd9384371c1499a0766ef11e4e2c9
+        tests/published_headers.sh: eacd38abebacdca8da26913955a66d9a81579a94f1eb6f355cb22d924df49381
+      paperless:
+        .env.example: e5c1eb32fc85cbdca7b227239cdf54e30ea29e35765ddc9445f6396fd25a7175
+        CHANGELOG.md: 84e34b5a31662ae547984785dfec02e942a43956b28d4623056c783d262fe8b8
+        README.md: 965274e244c65e6a64de9e16baf67cccfd319003a5fb85eb82c5fcb2242a99e1
+        audit/prepare.sh: fd2ea7996245d92fe6e6320e4441a46ed70f316ac5af33a03f46e8fe6d137d76
+        bridge/Dockerfile: 55efe1e50821f91378d3fa0471b2847162faafdeaf95cda9373b0cce4492af6b
+        bridge/VERSION: 998f6b887ed7a6ef44e84210d0237b715bed42ea7254f48dc418afec0a484103
+        bridge/papaia_bridge/__init__.py: 1365b6a1035cd2746ba79b7950333ac85d5b0be4aac5cce1620e7d921e073ca5
+        bridge/papaia_bridge/actions.py: 1ada5884e71635b9908670078979a38e896584d084da5465d9b444cafbbc871f
+        bridge/papaia_bridge/events.py: dc63a3e651b6b3bdb81b5a470856280442546b33e9fb2e1a9ed74ed24975c6ff
+        bridge/papaia_bridge/export.py: c2e998acb729ce09fd48c1b4fcb6164b2cbf92aa2855b1f60b20d1806868a66b
+        bridge/papaia_bridge/groups.py: 41ed8f03448ad6e8cfc634ceb626e912beafc69bd72871a6ca5a72bbcda728ed
+        bridge/papaia_bridge/jobs.py: 6bffe9bc672735337b07b21a3d539481cc4b894117b53421eb71f7ac74a704e1
+        bridge/papaia_bridge/journal.py: 5c312eac8efcf671f74149de6e262039746ebf67774ec31886179963dd0161af
+        bridge/papaia_bridge/log.py: 3c23aa1aceb88563c7c7cbe88801fecb6d4bc4685d7db5c78b9df69527f763a4
+        bridge/papaia_bridge/paperless.py: dbd8ba9b7b8f4e4d36f95ab86620a57abdb2459eb520ae56fd047fcff4a9dade
+        bridge/papaia_bridge/person.py: dc3188c892662a6dff9c71f9d9bb247bd7f4b840e112cb30fa5e7e960f1f1c02
+        bridge/papaia_bridge/privileges.py: e216880f07cb7ffabdb655b0782fb624aff8d383bc2cd330e990465edca436c9
+        bridge/papaia_bridge/relay.py: 8dedd67bed886c5abf98a89bed93ccc56094e3284b475162af6b76629f238876
+        bridge/papaia_bridge/release.py: 84b025bbb22d83cf0590bc6c53108b0b373df3b72feb4ffc1084e9facd3d3c51
+        bridge/papaia_bridge/restore.py: 2ed4a264266ffe9232ea211397eca50a6406a3af4f45d4d0e78642b2052cdbec
+        bridge/papaia_bridge/retention.py: f954b0ad098faa6c0c8ce020a4e397f9019bafaa0024ed49350754bbd6c55dcf
+        bridge/papaia_bridge/state.py: 13b9a95911a9337ac505ff7543238938e759a3f19c6cf177495490ed144265e0
+        bridge/post-consume: 8bca2d9d422ba223b0fd2683c9d7e246c0dc5d7e3d464f82575b48514d154883
+        docker-compose.yml: 3894c66b113eecef8be1a4096c893e9c2f4592066a77cdd09aa55e57347cd2d7
+        gate/gate.sh: 42ccddf40532690d8b258ffa674b9bf80166c649913cc3aca36e4e8fccdcced3
+        gate/nginx.conf: 6baadcf9155b84eb3402a7b091d9bfcec2f7f58befb7cdaaeef4670e41443fd1
+        integration/infra/keycloak/paperless.json: 95ec0ef6e8ea6092ecbef9a003f56e74056bca6a8d05698e66c4bb6838c47ebe
+        integration/infra/nginx/paperless.conf: 7e71442317d6adfcd6befc63282aadffb60198caa207892c3fad12c68b74ed3b
+        papaia-app.yaml: 22a48e5a8cd34eeb10283551747039f471dd859eb463460ee83f2028a7cc607c
+        retention.yaml: a7bb6ab19afe16f7dab3afaaeffbdc6377df6189dbe5be9edc46d010cb605bcd
+        schemas/paperless-export-1.json: 5730caabc83538b913789875401fc8f0d62364e05a618937da9fbe594d95172d
+      paperless-connect:
+        .env.example: 26180f17e077438c5eb014c2625ed5856bcaa6dc18c77e55325cdcca30d27fb3
+        CHANGELOG.md: 244601f33c477ae04d44c6bf45d0058ee029ba1e1b3c4e7e089deb34984c9589
+        README.md: ba04c02bfab68392a85c525163bd3b1a1231d5dd17209a7771f74f9cdf996420
+        docker-compose.yml: 13a57aae841793554670260b6d4df5b4878fdabb44a904a999e14285c5881e17
+        papaia-app.yaml: d634606f46cbbe8c2751b4d57bdf48c68c9dbc7af63b204f1b13cfe181d44a8a
+      qdrant:
+        .env.example: dac7af27242f486e8d51a5a38276e61d1fdc773f595729fa7039112c829a9cff
+        CHANGELOG.md: ff93d94da5049a71e746dbec5595809b31067214230d3404b4966654b1b0b4b4
+        README.md: 1975c52c45a5b20bb928c3b366680951ac7c8d1d87f66fc5418855aaa3782ef5
+        docker-compose.yml: 57752a93dbb1d8101b63a0e1bcb2a2c1ea8765d83b5b652fc4fb6a85cf17bf20
+        integration/infra/keycloak/qdrant-admin-role.json: b1e4add32e9040034595c913606d2b45efd514007290e9e3761a67eff23cd3ec
+        papaia-app.yaml: e6573dab0b094c6af6da32299774f30db550986b99956081167246a0f86c988d
+      qdrant-connect:
+        .env.example: 779559dc0bb8c32b6477baeb19e321ba1fd3b6821817405d57a86018cefb9b12
+        CHANGELOG.md: d036fca81f20f18a051cf6a2895802c2f6287dd69fde25a802ad55869c1ae621
+        README.md: 6c1514879f4390bc07795439233e19b25353207af780f85c858047ec008e97ae
+        docker-compose.yml: d51591670fe7e7eb7d0ce125f15d1fea5e21d916d63d6ac47eeb0ca2a24d0289
+        integration/infra/keycloak/qdrant-admin-role.json: b1e4add32e9040034595c913606d2b45efd514007290e9e3761a67eff23cd3ec
+        papaia-app.yaml: 473936fab5d0b4a2203e74f3ea678199e5ae9ced95411357b9e239783cc49935
+      qdrant-ingest:
+        .env.example: 0063f10106b3a4e0be77d777df43226c7c1e43277a50dc897e02b24c70eac39c
+        CHANGELOG.md: af70703da5fd3c335ad9d9d907538dc8b724ad19b5ca9a04e889ecef89f58485
+        README.md: 3c5b856ce1ebf2dbc2fc1293d0a1138db1d9d0606f76a51a7456a873b44f96a8
+        connections.example.yaml: 20726b7428a2e26072bab58e7ff8c856215146d0914c33d6fdedf2b278253f23
+        docker-compose.yml: dfd85c1c9f2a2a4b6b3fa7940cfc875cc1c77522c9470fccba618ae008ee1002
+        integration/ai/librechat/librechat.yaml: 5e8377abebcb4d7245c6c3a733f21c8362e5bac4932ef6ed8df9f5aa56570c86
+        integration/infra/keycloak/librechat-audience-mapper.json: 99701ccb4c575a3e3665fb9c059cedaf9ceed0c1bb40ba62a107378b260a5de2
+        integration/infra/keycloak/mcp-qdrant-ingest.json: 742afd2bc4251f9f19fd11ac52a3591f4b279000769189455af8c9bd7039777d
+        integration/infra/keycloak/qdrant-ingest-operator-role.json: d7920bfd5824b8fa8801074cc9f155947938c1f8b3b5ad2fd22c9d7a7350dc7a
+        jobs.example.yaml: cdf63968abead2477bb2766983d0dad1956c32340ec0f3c5fccc55df37ee141a
+        papaia-app.yaml: bcca8cd2a120365ebdfe03cdbb607807439a47eceb0da6daeb21d66a199e2bc2
+  - repository: papaia-assist
+    version: 0.2.0
+    commit: 04db603e80d2ece46a680298739f4e161cd914eb
+    addons:
+      papaia-assist:
+        .env.example: 94e2c55d8f76665c04233583bd24a35956143dbae02cac24859e4ed3bb796128
+        README.md: 07e36ccb9ecea01a48844ffbf0a2775f90d47fa85635bd4215f57bcc66aa1a17
+        docker-compose.yml: af94a122690dddbdc77a5618b413f35949c394cd2a3260d9b017671396aad739
+        integration/assist-audit/copy-client.sh: 36c42da6cc76668b99ebf5d33957936f06832535bb98b4368f03d484321cf71f
+        integration/assist-db/pg_hba-tls.conf: e9017fb7eddb24ccfcd5c7698634a2bd2908e2ec0f63fb1b8756ada5ffb57610
+        integration/assist-db/start.sh: 608d9cd80dad96bfec35b512c1f00c42f3726933f902c3440effecef9d244ecd
+        papaia-app.yaml: 11bc1ab7b9e8353c18a43ca451dee7239ac6562de22cb5d2facb608a3d284b16
+  - repository: papaia-flow
+    version: 0.3.0
+    commit: 0da83ba07b7678690fe58e20d732d9614f33f70e
+    addons:
+      papaia-flow:
+        .env.example: c46ff4e435f90ab10622ec64ee4e8a2a88f845e1ee129af6d490a26a6175b67a
+        CHANGELOG.md: 78a83c3db3bf93d1aab0ab29cc61fa662f37079ee3311f33679ac2e6a8eff43b
+        README.md: 190d7052f3c1bbbd20cfd981a67e60f489c529a10cdffa5e9749994c18e9db17
+        docker-compose.yml: fde5b227ed5ebb745977be74cecd5e997ffc3e63e137ae15a54337631f74a7de
+        integration/librechat/librechat.yaml: 9a4996f292909ef80f724c849a84184ef7b00541bcbe10ca57e9744f44e85f72
+        integration/papaia-flow/codetermination.example.toml: ee7dfa58b9560431ba704825bfc222d0753a8965bfe009b85b4a355e1b04c592
+        integration/papaia-flow/egress.json: dba54b4bde29591b7c105589dfaa9f60a07e5081d1d422832bf76f18d492f880
+        integration/papaia-flow/environment-dev.json: 418ba10a8a40154ff97a041318e8a33845759bf40e442db4b1eaf878925de769
+        integration/papaia-flow/environment-prod.json: 0afae6d4506c7f9c6c1d4ac18e3c8b188bfc01e8070424a4e55da289912ddb53
+        integration/papaia-flow/environment-test.json: adf8fa9a1b0713af9f0bacc5d61c35ad76291d3dfad14942bdb3777f00b8e4ea
+        integration/papaia-flow/idp-setup.toml: e15bce9b2c36499023c3f33c1dda951e161a72a45fb0dc79454748db40acc78e
+        integration/papaia-flow/link/README.md: 1eaaac57977a155cd9195cf0029cd121395640a00fd9bac0793dc1b4201f550f
+        integration/papaia-flow/pki-init.sh: d7bc5d5ab0d7d43f7ef54437411151ae60f7e4dfb368bf5ec8918cfced976b21
+        integration/papaia-flow/postgres/flow-db-start.sh: 3f3bfa8c48568ff6ba364162da56d5c361da184a211dccf2668ea1e41768ce6d
+        integration/papaia-flow/postgres/pg_hba-tls.conf: a49be79e8d9d0bed04a70c8c5f5313f63c5550d8da4671a025adbb14ab66f2f3
+        integration/papaia-flow/prometheus/flow-slo.rules.yml: 167e5c431a474d1a1524818e5beddbfd2c0c8ea680a9a142ad24cce3df5c4f24
+        integration/papaia-flow/prometheus/prometheus.yml: a7dd3c84958e4f598b0d44ddbb944da34ac4b77a0899be7b5904c030a7d0c84f
+        papaia-app.yaml: 2c6a85a2c3c16705ddb48f49c947848fe675fcac3f1eedc46153593a053ffef7
+        tests/smoke-answers.txt: 41fe0119be7bdf48c7612d1d9731d66d25d16f5c750b698ebd901481dae62ac7
+        tests/smoke.sh: 8e64e619fac86c513c78c70d46a5e2509ff1a63a8d05bda29fdc28fdd3396be0
+  - repository: papaia-flow
+    version: 0.3.1
+    commit: cc4c2fc99dbcd221f8e7a6fe98f2a3125b6b5414
+    addons:
+      papaia-flow:
+        .env.example: 1afe1828f0b258a438ef7f26f8509496461383007f91e2e05733c6612d4543e7
+        CHANGELOG.md: 2456f7207375a8e65f02a6a7014aad533eeb9adf05d2f4ee954e37a8faceb867
+        README.md: a275785af65992b56610e235ad564efe7f49bbebd7231fc14bb8ce9bda926260
+        docker-compose.yml: 3357aef174a8a9325d1fa1bbe357f74cd837b5431b3c76dbf0920167fc4fef77
+        integration/librechat/librechat.yaml: 9a4996f292909ef80f724c849a84184ef7b00541bcbe10ca57e9744f44e85f72
+        integration/papaia-flow/codetermination.example.toml: ee7dfa58b9560431ba704825bfc222d0753a8965bfe009b85b4a355e1b04c592
+        integration/papaia-flow/egress.json: dba54b4bde29591b7c105589dfaa9f60a07e5081d1d422832bf76f18d492f880
+        integration/papaia-flow/environment-dev.json: 418ba10a8a40154ff97a041318e8a33845759bf40e442db4b1eaf878925de769
+        integration/papaia-flow/environment-prod.json: 0afae6d4506c7f9c6c1d4ac18e3c8b188bfc01e8070424a4e55da289912ddb53
+        integration/papaia-flow/environment-test.json: adf8fa9a1b0713af9f0bacc5d61c35ad76291d3dfad14942bdb3777f00b8e4ea
+        integration/papaia-flow/idp-setup.toml: e15bce9b2c36499023c3f33c1dda951e161a72a45fb0dc79454748db40acc78e
+        integration/papaia-flow/link/README.md: 1eaaac57977a155cd9195cf0029cd121395640a00fd9bac0793dc1b4201f550f
+        integration/papaia-flow/pki-init.sh: d7bc5d5ab0d7d43f7ef54437411151ae60f7e4dfb368bf5ec8918cfced976b21
+        integration/papaia-flow/postgres/flow-db-start.sh: 3f3bfa8c48568ff6ba364162da56d5c361da184a211dccf2668ea1e41768ce6d
+        integration/papaia-flow/postgres/pg_hba-tls.conf: a49be79e8d9d0bed04a70c8c5f5313f63c5550d8da4671a025adbb14ab66f2f3
+        integration/papaia-flow/prometheus/flow-slo.rules.yml: 167e5c431a474d1a1524818e5beddbfd2c0c8ea680a9a142ad24cce3df5c4f24
+        integration/papaia-flow/prometheus/prometheus.yml: a7dd3c84958e4f598b0d44ddbb944da34ac4b77a0899be7b5904c030a7d0c84f
+        papaia-app.yaml: 82f4305c6e9b73e90d3743fec0748158bd924964686411732e99871ddf8a6d82
+        tests/smoke-answers.txt: 41fe0119be7bdf48c7612d1d9731d66d25d16f5c750b698ebd901481dae62ac7
+        tests/smoke.sh: 36c2f7fca7efee2265de2fb61e5d50ca18f154f3214693dc11fe12b5d1798618
+  - repository: papaia-studio
+    version: 0.3.0
+    commit: 06753edbd90bf1f0ca2c2795fcc8b7548c588fd2
+    addons:
+      papaia-studio:
+        .env.example: 0ae3318f6d4eee23e2c826b1c42805b3757453df293430df0c491858248649c6
+        CHANGELOG.md: f382139efdd1e0137d428f4475b63497fbd713f6e0ecc8a3af5ce1b385e73af3
+        README.md: 09536c7efd49768a9eb4faf6dc9da57d123f2aa809e9668d54887196f307c560
+        docker-compose.yml: 1cb27c21c8acc376d48b8165779c81c92a213fa9e740d3e9c0f3ba61b108cfb8
+        integration/ai/librechat/librechat.yaml: 9df7664d94e01d983fd6da3793ed521989173f42a32fb06bf1db20897a8ae91d
+        integration/infra/keycloak/papaia-studio-gateway.json: e7d82a114b3326421e6cfae3781ca0735b365e38b7a8458fcce2c18eb510eac5
+        integration/infra/keycloak/papaia-studio-realm-roles.json: 872eea4a6ff2f67de282bfb29006a60eab57c413f657c896009084659a0c4111
+        integration/papaia-studio/README.md: d0fbb44f3c719df1622bd4cc4d1e70e0e86919f144f54c88d2ed29615c21e80f
+        integration/papaia-studio/builder-clients.yaml: 496d5ecc3e877458c1a653d5acf37957bb58c5b50584b4ac5cde9477f67c6ea6
+        integration/papaia-studio/llm-catalog.yaml: 97075d3c4ed05fce3d95ab996d54e6c090a5af06fa6c8617ca46005145d2afb1
+        integration/papaia-studio/role-mapping.yaml: 372b09a5788d2c8b22cc13545ea9e215929612d7688d058d36d8264a1524ac63
+        integration/papaia-studio/seed/default/llm-models/papaia-chat.yaml: 4799b7ce9c4cc0838724a70b65f5f82848668c49116c8f25eafd8ad99f0a1eb3
+        integration/papaia-studio/seed/default/llm-models/papaia-structured.yaml: 3c51b7f28530e05c16b6ecb625b69187aaaae99f561bcd8b133d1b8a9e779f85
+        integration/studio-audit/copy-client.sh: 9111e8010326d6313c0bb82167222ca206b822ac778233357b93ddeeed94d157
+        papaia-app.yaml: a5cb5e47dce90afd65ffeb79b6b89eed09248043bf54154055610da67f529e49
+        pki/README.md: 26247d5ce0138c92b71a939c4cf18bcc8c8609fa7193c1f3bb56bef29ed6b6b4
+        pki/papaia-studio/papaia-studio-app-host/.keep: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        pki/papaia-studio/papaia-studio-control-plane/.keep: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        pki/papaia-studio/papaia-studio-gateway/.keep: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        pki/papaia-studio/papaia-studio-postgres/.keep: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        postgres/conf/pg_hba-tls.conf: f4a7fe5b11bddb4e24fc11b04e632da77c0071846b83801a62b002f1e7e02a04
+        postgres/conf/postgresql-tls.conf: c10ee0421be5369b53118567d28d5a0a82a0f92b16c0cfe996fcd074fd4f60c6
+        postgres/conf/postgresql.conf: 6c46daf61fb022b233b960a17727f30f70bedbf67b606bb47be38dbfe2f91e02
+        postgres/initdb/10-papaia-studio-schemas.sh: 7bc9473fbf8e5f3af23a54175816ceee46f1c18304b1bb46df2cfbee1ae2ed68

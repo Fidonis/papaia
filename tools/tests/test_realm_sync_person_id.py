@@ -20,8 +20,12 @@ and tests/test_realm_sync_role_claim_live.py.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
+from lib import keycloak_role_sync
 from lib import realm_sync as rs
 from tests.realm_fake import FakeRealm
 from tests.test_realm_sync import _flow, _pairings, _paperless, _plan, _run, _studio
@@ -96,6 +100,48 @@ def test_every_managed_client_that_issues_tokens_for_persons_maps_person_id():
         assert realm.scope_names(client_id, "default") == set(rs.DEFAULT_SCOPES), client_id
     assert _run(realm, plan, apply=False) == []
     assert _run(realm, plan) == []
+
+
+TEMPLATE = (Path(__file__).resolve().parents[2]
+            / "src/infra/keycloak/realm-import/papaia-realm.json.template")
+
+
+def test_of_the_realm_template_only_the_chat_maps_the_same_person_id():
+    """The chat sends its own token to Flow's tool server (Fidonis/papaia#1075)."""
+    clients = json.loads(TEMPLATE.read_text(encoding="utf-8"))["clients"]
+    found = {
+        client["clientId"]: mapper
+        for client in clients
+        for mapper in client.get("protocolMappers") or []
+        if CLAIM in (mapper["name"], mapper["config"].get("claim.name"))
+    }
+    assert set(found) == {"librechat"}
+    mapper = found["librechat"]
+    assert {k: mapper[k] for k in rs.PERSON_ID_MAPPER} == rs.PERSON_ID_MAPPER
+    # A service account of the chat would be both person and service in one token.
+    (chat,) = [c for c in clients if c["clientId"] == "librechat"]
+    assert chat["serviceAccountsEnabled"] is False
+
+
+def test_an_installed_chat_gets_the_mapper_once_and_keeps_the_others(monkeypatch):
+    clients = json.loads(TEMPLATE.read_text(encoding="utf-8"))["clients"]
+    (chat,) = [c for c in clients if c["clientId"] == "librechat"]
+    live = [m for m in chat["protocolMappers"] if m["name"] != CLAIM]
+    before = [dict(m) for m in live]
+
+    def api(base_url, ctx, token, method, path, body=None):
+        if path.startswith("/clients?"):
+            return [{"id": "1"}]
+        if method == "POST":
+            live.append(body)
+            return None
+        return live
+
+    monkeypatch.setattr(keycloak_role_sync, "_api", api)
+    realm = {"clients": [chat]}
+    assert keycloak_role_sync._sync_protocol_mappers("", None, "t", realm) == 1
+    assert live[:-1] == before and live[-1]["name"] == CLAIM
+    assert keycloak_role_sync._sync_protocol_mappers("", None, "t", realm) == 0
 
 
 def test_the_mapper_names_the_user_id_in_the_access_token_only():

@@ -123,7 +123,7 @@ def test_install_refuses_an_add_on_that_claims_a_core_audience(tmp_path, capsys,
         assert cli_addon.cmd_addon_install(_install_args(config_dir, "claim", claim)) == 2
 
     _unchanged_after(config_dir, run)
-    assert f"claim: audience '{audience}' belongs to the core" in _err(capsys)
+    assert f"audience '{audience}' belongs to the core" in _err(capsys)
 
 
 @pytest.mark.parametrize("audience", ["mcp-paperless", "mcp-qdrant-ingest"])
@@ -140,7 +140,7 @@ def test_install_refuses_the_audience_of_an_add_on_that_is_not_installed(
         assert cli_addon.cmd_addon_install(_install_args(config_dir, "claim", claim)) == 2
 
     _unchanged_after(config_dir, run)
-    assert f"claim: audience '{audience}' may be declared only by" in _err(capsys)
+    assert f"audience '{audience}' may be declared only by" in _err(capsys)
     deployed = yaml.safe_load((config_dir / "deployment.yaml").read_text())
     deployed["addons"].append({"name": "claim", "path": str(claim), "active": True})
     (config_dir / "deployment.yaml").write_text(yaml.safe_dump(deployed))
@@ -157,6 +157,10 @@ def test_install_refuses_the_audience_of_another_installed_add_on(tmp_path, caps
     audience = manifest["exposes"][0]["audience"]
     assert REGISTER.audience(audience) is None
     claim = _claiming(tmp_path, audience)
+    # Without the probe's service account, which is refused before the audience.
+    declared = yaml.safe_load((claim / "papaia-app.yaml").read_text())
+    del declared["exposes"][0]["service_accounts"]
+    (claim / "papaia-app.yaml").write_text(yaml.safe_dump(declared))
 
     def run() -> None:
         assert cli_addon.cmd_addon_install(_install_args(config_dir, "claim", claim)) == 2

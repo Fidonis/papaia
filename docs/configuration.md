@@ -313,10 +313,18 @@ file points the workplace at the rendered `platform/presets.json` (`WORK_PRESETS
 | `WORK_RETENTION_DAYS` | Retention period of the workplace in days (default 0: none; papaia-work 0.6.0 and later). Conversations and analyses without activity for longer are deleted for good with their files and tool results, from a minute after the next start on also those that exist already; mail accounts, settings and connections stay. Opening or reading is no activity, and a person cannot exempt a conversation. The workplace states the period and marks what goes within a week |
 | `WORK_FILE_SEARCH` | Search in attached files, from papaia-work 0.6.0 on: `on` (default) starts new conversations with it, `off` offers it nowhere, a long file is cut and the key of the workplace holds no `papaia-embed` |
 | `WORK_ANALYSIS_MAX_BYTES`, `WORK_ANALYSIS_MAX_ROWS` | Largest upload of an analysis in bytes and most rows per file (defaults 10485760 and 20000; `work-web` takes at most 12 MB) |
+| `WORK_TOOL_CHOICE` | The automatic choice of tool servers for each question, one model request more each time: `on` (default) or `off`, for everybody. This and the five settings below are read from papaia-work 0.6.0 on |
+| `WORK_CALCULATION_TOOLS` | The calculation tools of the workplace: `on` (default) starts new conversations with them, `off` offers them nowhere |
+| `WORK_OWN_PRESETS` | Whether people may write presets of their own, visible to them only (default `true`). `false`: none can be created or used; the existing ones are kept and can be listed, deleted and exported |
+| `WORK_TURN_TOKEN_BUDGET` | Tokens (prompt and answer) all model calls of one answer may use before no further tool runs and the model writes its answer. `0` (default): no limit |
+| `WORK_FILE_MAX_BYTES` | Largest file of a conversation in bytes (default and highest value 20971520, 20 MiB; with more the workplace does not start). A lower `EXTRACT_MAX_BYTES` of the text extraction applies as well |
+| `WORK_FILES_PERSON_MAX_BYTES` | What the files of one person and their text may take in `work-db`, in bytes (default 209715200, 200 MiB). A lower value deletes nothing; it stops further uploads |
 | `WORK_MAIL_PORTS`, `WORK_MAIL_HOSTS` | Ports and, optionally, servers people may enter for a mail account (`.example.org` allows every host below it) |
 | `WORK_MAIL_ALLOW_PRIVATE_HOSTS`, `WORK_MAIL_ALLOW_PLAINTEXT` | `true` allows a mail server in a private network, and plain connections without TLS (for internal relays only); both `false` by default |
 | `WORK_MAIL_MICROSOFT_CLIENT_ID`, `WORK_MAIL_MICROSOFT_CLIENT_SECRET`, `WORK_MAIL_MICROSOFT_TENANT` | outlook.com accounts: the app registration at Microsoft with the redirect URI `<WORK_PUBLIC_URL>/api/v1/mail/oauth/microsoft/callback`. Empty: outlook.com is not offered |
 | `WORK_MCP_INTERNAL_HOSTS` | Hosts besides container names without a dot where a person's papaia token may go (comma-separated; `.example.org` allows every host below it) |
+| `WORK_KNOWLEDGE_MAP_BINDING`, `WORK_KNOWLEDGE_MAP_URL` | **Experimental**, papaia-work 0.6.0 and later (an earlier workplace ignores them). `true` binds the workplace's tool servers to the [knowledge map](knowledge-map.md): the workplace asks the map (`POST <URL>/api/v1/candidates`, the person's token exchanged for `mcp-knowledge-map`) which servers may be offered for the person and the class of the conversation, and offers nothing else from outside. Default `false`: the map is never called. The URL defaults to `http://knowledge-map-mcp:8200` (an internal service, without `/mcp`) and is required with `true`. Needs the profile `knowledge-map`, papaia-knowledge-map 0.4.0 and the confirmed pairing `papaia-work` -> `mcp-knowledge-map`; costs of switching it on (the class check, servers added by hand, the map's own tools not offered) are in the workplace's documentation, section "Bound to the knowledge map" |
+| `WORK_KNOWLEDGE_MAP_AUDIENCE`, `WORK_KNOWLEDGE_MAP_TIMEOUT`, `WORK_KNOWLEDGE_MAP_CACHE_SECONDS`, `WORK_KNOWLEDGE_MAP_FAILURE_SECONDS`, `WORK_KNOWLEDGE_MAP_ALLOW_UNVERIFIED`, `WORK_KNOWLEDGE_MAP_REQUIRE_CLASS_CHECK`, `WORK_KNOWLEDGE_MAP_TEXT_CHARS` | Experimental, with the binding: the map's audience (`mcp-knowledge-map`), seconds a request may take (2), seconds an answer is reused (60), seconds a failure is remembered (10), whether servers the map marks `unverified` and servers added by hand are offered (`false`), whether servers whose class limits the map does not know are left out (`true`) and characters of the map's text per server that go to the model (1600) |
 | `WORK_MCP_ALLOW_EXTERNAL` | `true` allows MCP servers outside the installation; they need outgoing internet through the egress (default `false`) |
 
 Set in the compose file, not in `.env`:
@@ -469,6 +477,7 @@ is no variable but a setting, see [Delegation lifetime](#delegation-lifetime).
 | Variable | Purpose |
 |---|---|
 | `PAPAIA_SECURITY_PROFILE` | `standard` (default) or `kritis`. Any other value stops the render and the realm sync |
+| `PAPAIA_UNVERIFIED_SUITE_ADDONS` | Root `.env`, test installations only. Add-ons with a name of the suite (comma separated) that run from other files than those of a release, such as a development checkout. Empty by default; under `kritis` the add-ons it names are withheld ([architecture](architecture.md), "Names of the suite") |
 | `KEYCLOAK_CONSOLE_WINDOW_MAX_MINUTES` | Root `.env`. The longest window in which the bundled proxy serves Keycloak's admin console under `/admin` (`papaia-ctl keycloak-console open`, papaia-manager's *Users* page; [README](../README.md#keycloak-admin-console-window)): 1 to 120 minutes. `0` (the default) refuses every window and ends a running one at the next `start`; refused under `kritis` whatever the value |
 | `KC_REALM_ADMIN_PASSWORD` | Password of the realm account `admin` (role `papaia-admin`), generated by setup. The rendered realm gives it to `admin` as a temporary password, to be changed at the first sign-in; unset, `admin` gets no password. A value shorter than 16 characters or a template password stops the render and the realm sync |
 
@@ -573,6 +582,11 @@ installation, the same for both holders because Keycloak keeps it per realm:
 |---|---|---|---|
 | `delegations.idle_days` | days without use after which a delegation ends (Offline Session Idle) | default 90, 1 to 365 | default 7, at most 7 |
 | `delegations.max_days` | days after the grant after which a delegation ends, however often it is used (Offline Session Max, always on) | default 180, 1 to 365 | default 30, at most 30 |
+
+Only an account with the realm role `offline_access` can grant one. Every account has it
+through `default-roles-papaia`, except the `admin` of a realm imported before 1.16.0
+([Keycloak README](../src/infra/keycloak/README.md#default-mode--internal-keycloak), "Realm
+account", has the step that adds it).
 
 `idle_days` is never greater than `max_days`. With an external identity provider
 (federation) 7 / 30 days are recommended in profile `standard` as well.

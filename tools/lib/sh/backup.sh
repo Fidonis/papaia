@@ -483,16 +483,24 @@ _restore_distributed() {
     rm -f "$out"
     [ "$rc" -eq 2 ] && exit 2
     case "$result" in
-        ok)      success "restore complete: $restore_id" ;;
-        partial) warn "restore completed with errors: $restore_id" ;;
-        *)       error "restore failed: $restore_id"; exit 3 ;;
+        ok|partial) ;;
+        *) error "restore failed: $restore_id"; exit 3 ;;
     esac
+    [ "$result" = "ok" ] || warn "restore completed with errors: $restore_id"
+    # The data is back, but the start or a step after it failed; the reason is above. What
+    # is said below holds for the restored data all the same.
+    if [ "$rc" -ne 0 ]; then
+        error "The data of $restore_id is restored, but the platform is not in order (see above)."
+    elif [ "$result" = "ok" ]; then
+        success "restore complete: $restore_id"
+    fi
     warn "Once the platform is up, 'papaia-ctl person verify-erasures' lists erased accounts"
     warn "that are back; this restore does not run it."
     warn "post-restore does not run in a distributed installation yet: sessions and"
     warn "delegations from the restore point stay usable until the realm's 'not before' is"
     warn "set and the consents of flow-engine and assist-gate are removed in Keycloak."
     _restore_audit_hint
+    [ "$rc" -eq 0 ] || exit 3
 }
 
 # The tar stream of the sidecar never touches the disk in clear: backup-seal encrypts it
@@ -977,7 +985,16 @@ cmd_restore() {
         if [ -n "$only" ]; then
             _restore_teardown_scoped "$sel_profiles" "$sel_addons"
         else
+            # Told while deployment.yaml still names the add-ons installed now.
+            local unheld
+            if ! unheld="$(py_cli restore-unheld --backup-dir="$backup_dir" \
+                    --restore-point="$restore_id" | tr -d '\r')"; then
+                unheld=""
+                warn "Which add-ons the restore point does not hold cannot be told (reason above);"
+                warn "their networks stay."
+            fi
             _restore_teardown "$restart_clean"
+            _restore_drop_networks "$unheld"
         fi
     fi
 
@@ -1205,6 +1222,7 @@ cmd_restore() {
         if [ -n "$only" ]; then
             _restore_restart_scoped "$sel_profiles" "$sel_addons" "$insecure_images"
         else
+            _restore_networks_left
             info "Starting the stack again..."
             local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
             [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
@@ -1960,6 +1978,55 @@ _restore_teardown() {
     local gateway="$CONFIG_DIR/overrides/agentgateway.compose.yml"
     [ ! -f "$gateway" ] || files+=(-f "$gateway")
     docker compose ${files[@]+"${files[@]}"} --env-file "$env_file" down ${extra[@]+"${extra[@]}"}
+}
+
+# An add-on installed after the restore point was taken is not installed once the point is
+# back, but its network may still be there: its `down` came before the one of the core, whose
+# containers were attached to it. With PAPAIA_SUBNET_POOL the start then takes the network for
+# one of another stack and refuses, so it goes while the add-on is still known. Only a network
+# nothing uses goes: `network rm` would take one that only stopped containers are attached to,
+# and they would not start again. $1 = the lines of `restore-unheld`.
+_RESTORE_NETWORKS_LEFT=()
+_restore_drop_networks() {
+    local name project rows id net members holders
+    _RESTORE_NETWORKS_LEFT=()
+    while IFS=$'\t' read -r name project; do
+        [ -n "$project" ] || continue
+        if ! rows="$(_project_listing network "$project")" \
+                || ! members="$(_project_listing container "$project" | cut -f2)"; then
+            _RESTORE_NETWORKS_LEFT+=("Docker did not list the networks and containers of add-on $name; see: docker network ls --filter label=com.docker.compose.project=$project")
+            continue
+        fi
+        while IFS=$'\t' read -r id net; do
+            [ -n "$id" ] || continue
+            # A project that still has containers may be somebody else's by now.
+            if ! holders="$({ [ -z "$members" ] || printf '%s\n' "$members"
+                    docker ps --all --filter "network=$id" --format '{{.Names}}' < /dev/null
+                } | tr -d '\r' | sort -u | paste -sd ' ' -)"; then
+                holders="containers Docker did not list"
+            fi
+            if [ -z "$holders" ]; then
+                _remove_networks "$project" "$id"$'\t'"$net"
+                [ -n "$_NETWORKS_LEFT" ] || continue
+                holders="${_NETWORKS_LEFT#*$'\t'}"
+                holders="${holders%$'\n'}"
+            fi
+            _RESTORE_NETWORKS_LEFT+=("$net of add-on $name${holders:+, used by $holders}: remove these containers or take them off it (docker network disconnect $net <container>), then: docker network rm $net")
+        done <<< "$rows"
+    done <<< "$1"
+    _restore_networks_left
+}
+
+# Said after the teardown and again right before the start, which may refuse over it.
+_restore_networks_left() {
+    [ "${#_RESTORE_NETWORKS_LEFT[@]}" -gt 0 ] || return 0
+    local item
+    warn "The restore point does not hold these add-ons, and a network of them stays:"
+    for item in ${_RESTORE_NETWORKS_LEFT[@]+"${_RESTORE_NETWORKS_LEFT[@]}"}; do
+        warn "  $item"
+    done
+    warn "With PAPAIA_SUBNET_POOL the start refuses while such a network exists; once it is gone,"
+    warn "run 'papaia-ctl start --addons'. No other address range is needed."
 }
 
 # The volumes `--restart-clean` left in place as an add-on's own copy of its erasure journal.

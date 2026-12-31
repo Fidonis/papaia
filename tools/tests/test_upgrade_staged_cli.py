@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import age, backup_crypt
+from lib import age, backup_crypt, provenance
 from lib import upgrade_stages as us
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -142,6 +142,7 @@ def _addon(tmp_path: Path, name: str, version: str) -> Path:
     (path / "papaia-app.yaml").write_text(
         yaml.safe_dump({"name": name, "version": version}), encoding="utf-8"
     )
+    (path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
     return path
 
 
@@ -188,6 +189,9 @@ def clone(tmp_path: Path) -> dict:
     identity.chmod(0o600)
     new_data = _addon(tmp_path / "new", "papaia-data", "0.1.1")
     new_studio = _addon(tmp_path / "new", "papaia-studio", "0.2.1")
+    # No bill of materials lists the two modules: the operator confirmed their files.
+    for path in (data, studio, new_data, new_studio):
+        provenance.confirm(path.name, path, config, "addon-install", None)
     return {"repo": repo, "config": config, "identity": identity, "log": tmp_path / "calls.log",
             "harness": tmp_path / "harness.sh", "new_data": new_data, "new_studio": new_studio}
 
@@ -731,3 +735,58 @@ def test_a_dry_run_shows_a_missing_confirmation_and_fails_on_a_refusal(
     result = _staged(clone, "--dry-run", NAMES_STAGE_RC=status)
     assert result.returncode == expected, result.stdout + result.stderr
     assert not any(c.startswith(("backup", "stop", "addon-upgrade")) for c in _calls(clone))
+
+
+# ── add-ons the target would leave out (lib/provenance.py) ───────────────────
+
+
+def test_a_changed_module_stops_the_upgrade_unless_the_run_moves_it(clone: dict):
+    """The preflight judges the files the module runs from afterwards: upgrade.sh hands it
+    the stage plan."""
+    deployed = yaml.safe_load((clone["config"] / "deployment.yaml").read_text())
+    old_data = next(Path(a["path"]) for a in deployed["addons"] if a["name"] == "papaia-data")
+    (old_data / "changed.txt").write_text("x", encoding="utf-8")
+    before = _head(clone)
+    args = ("--version=1.9.0", "-y", "--insecure-images", f"--identity={clone['identity']}")
+    result = _run(clone, *args)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "add-on papaia-data: the target core would leave it out" in result.stderr
+    assert "--accept-unlisted-images=papaia-data" in result.stderr
+    assert _head(clone) == before and _calls(clone) == ["verify-images"]
+
+    moved = _run(clone, *args, f"--addon-path=papaia-data={clone['new_data']}")
+    assert moved.returncode == 0, moved.stdout + moved.stderr
+    (upgrade,) = [c for c in _calls(clone) if c.startswith("addon-upgrade")]
+    assert "--withheld-ok" in upgrade
+
+
+@pytest.mark.real_provenance
+def test_the_accepted_modules_are_confirmed_under_the_write_lock(clone: dict):
+    text = UPGRADE_SH.read_text(encoding="utf-8")
+    record = text[text.index("_upgrade_accept_record() {"):text.index("\ncmd_upgrade() {")]
+    (clone["new_data"] / "changed.txt").write_text("x", encoding="utf-8")
+    steps = clone["config"].parent / "steps.json"
+    steps.write_text(json.dumps([{"stage": "data", "addon": "papaia-data", "action": "upgrade",
+                                  "path": str(clone["new_data"])}]), encoding="utf-8")
+    (clone["config"].parent / "files-shown").write_text(json.dumps({
+        "papaia-data": provenance.files_digest("papaia-data", clone["new_data"],
+                                               clone["config"])}), encoding="utf-8")
+    script = "\n".join([
+        "set -euo pipefail", f'CONFIG_DIR="{clone["config"]}"',
+        f'_UPGRADE_TMPDIR="{clone["config"].parent}"', 'IMAGES_CORRELATION_ID=""',
+        "error() { echo \"$*\" >&2; }", "_upgrade_log() { :; }", "py_cli() { :; }",
+        "_py_cli_at() { local root=\"$1\"; shift; "
+        f'PYTHONPATH="{TOOLS}" "{sys.executable}" -m lib.cli --repo-root "$root" '
+        '--config-dir "$CONFIG_DIR" "$@"; }',
+        record,
+        f'_upgrade_accept_record "{clone["repo"]}" 1.9.0 1.8.0 "{steps}" papaia-data',
+    ])
+    done = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "Confirmed the files of add-on papaia-data" in done.stdout
+    found = provenance.verdict(
+        "papaia-data", clone["new_data"], clone["repo"], clone["config"], {})
+    assert found.confirmed
+    assert text.index("cmd_backup") < text.index('_upgrade_accept_record "$worktree"')
+    assert text.index('_upgrade_accept_record "$worktree"') < text.index(
+        "Stopping and removing the containers")

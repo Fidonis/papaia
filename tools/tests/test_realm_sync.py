@@ -2059,3 +2059,184 @@ def test_a_drifted_add_on_keeps_the_confirmed_roles_its_widgets_name():
 
     # studio-member is declared by the manifest but not confirmed.
     assert planned.exposes[0]["ui"] == [{"visible_for_roles": ["studio-admin"]}]
+
+
+# ── add-ons that are withheld (lib/provenance.py) ────────────────────────────
+
+
+def _account_flow() -> rs.Module:
+    return _with_account("4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+                         "7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6", {})
+
+
+def test_clients_of_a_withheld_add_on_are_switched_off_and_on_again(tmp_path):
+    realm, keys = FakeRealm(), rs.keystore(tmp_path / "config")
+
+    def run(plan: rs.Plan, *, apply: bool = True) -> list[rs.Change]:
+        return rs.reconcile(realm.call, plan, apply=apply, keys=keys, master=realm.call)
+
+    run(_plan([_account_flow(), _studio()]))
+    owned = {c["clientId"] for c in realm.clients.values()
+             if (c.get("attributes") or {}).get(rs.OWNER) == "flow"}
+    assert "svc-flow-events" in owned and len(owned) > 1
+    before = {name: realm.by_client_id(name)["id"] for name in owned}
+    key = keys.key_path("svc-flow-events").read_bytes()
+
+    held = _plan([_studio()])
+    held.withheld, held.standing = frozenset({"flow"}), frozenset({"studio"})
+    run(held)
+    for name in owned:
+        assert realm.by_client_id(name)["enabled"] is False, name
+        assert realm.by_client_id(name)["attributes"][rs.WITHHELD] == "true"
+    assert realm.by_client_id("papaia-studio").get("enabled") is not False
+    assert run(held, apply=False) == []
+
+    again = _plan([_account_flow(), _studio()])
+    again.standing = frozenset({"flow", "studio"})
+    run(again)
+    # The same clients: no key, secret or assignment had to be made again.
+    assert {name: realm.by_client_id(name)["id"] for name in owned} == before
+    assert keys.key_path("svc-flow-events").read_bytes() == key
+    assert all(realm.by_client_id(name)["enabled"] is True for name in owned)
+    assert run(again, apply=False) == []
+
+
+def test_a_mark_alone_switches_nothing_on():
+    realm = FakeRealm()
+    _run(realm, _plan([_flow()]))
+    held = _plan([])
+    held.withheld = frozenset({"flow"})
+    _run(realm, held)
+    # Neither installed nor withheld any more: nobody vouches for it, so it stays off.
+    _run(realm, _plan([]))
+    assert realm.by_client_id("flow")["enabled"] is False
+
+
+def test_the_sync_switches_the_clients_of_a_withheld_add_on_off(
+    tmp_path, connected, monkeypatch
+):
+    from lib import provenance
+
+    config_dir, repo_root = _config(tmp_path)
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert connected.by_client_id("flow").get("enabled") is not False
+    real = provenance.verdict
+    monkeypatch.setattr(
+        provenance, "verdict",
+        lambda name, *a: provenance.Verdict(name, True, False, "other files")
+        if name == "papaia-flow" else real(name, *a))
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert connected.by_client_id("flow")["enabled"] is False
+    monkeypatch.setattr(provenance, "verdict", real)
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert connected.by_client_id("flow")["enabled"] is True
+
+
+_PAIRED = {
+    "format": "papaia.pairings/1",
+    "pairings": [{"client": "flow-engine", "audience": "mcp-paperless", "effects": ["r"],
+                  "state": "confirmed"}],
+}
+
+
+def _set_roles(repo_root, roles: list[str]) -> None:
+    entry = _with_account("4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f",
+                          "7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6", {}).exposes[0]
+    entry["service_accounts"][0]["roles"] = roles
+    (repo_root / "papaia-flow" / "papaia-app.yaml").write_text(
+        yaml.safe_dump({"name": "papaia-flow", "exposes": [entry]}))
+
+
+@pytest.mark.parametrize("role", ["studio-member", "flow-admin", "papaia-confirm"])
+def test_a_role_an_account_may_not_hold_switches_that_add_on_off_and_syncs_the_rest(
+    tmp_path, connected, capsys, role
+):
+    """With a confirmed pairing of its client: the sync goes on, and nothing of the add-on is
+    deleted, so its key and its assignments work again once the declaration is corrected."""
+    config_dir, repo_root = _config(tmp_path, _PAIRED)
+    paperless = _paperless()
+    paperless.exposes[0]["identity"] = ["person", "service"]
+    for module in (_studio(), paperless):
+        folder = repo_root / module.name
+        folder.mkdir()
+        (folder / "papaia-app.yaml").write_text(
+            yaml.safe_dump({"name": module.name, "exposes": module.exposes}))
+    _set_roles(repo_root, ["flow-member"])
+    addons = [{"name": n, "path": str(repo_root / n), "active": True}
+              for n in ("papaia-flow", "paperless", "papaia-studio")]
+    deployed = config_dir / "deployment.yaml"
+    deployed.write_text(yaml.safe_dump({"addons": addons[:2]}))
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    account = connected.by_client_id("svc-flow-events")["id"]
+    key = rs.keystore(config_dir).key_path("svc-flow-events").read_bytes()
+    assert "aud-mcp-paperless" in connected.scope_names("flow-engine", "optional")
+
+    _set_roles(repo_root, [role])
+    deployed.write_text(yaml.safe_dump({"addons": addons}))
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert "add-on papaia-flow is left out of the realm sync" in capsys.readouterr().err
+    for name in ("flow", "svc-flow-events"):
+        assert connected.by_client_id(name)["enabled"] is False, name
+    assert connected.by_client_id("papaia-studio").get("enabled") is not False
+    assert rs.sync(_tree(), config_dir, repo_root, check=True) == 0
+
+    _set_roles(repo_root, ["flow-member"])
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert connected.by_client_id("svc-flow-events")["id"] == account
+    assert rs.keystore(config_dir).key_path("svc-flow-events").read_bytes() == key
+    for name in ("flow", "svc-flow-events"):
+        assert connected.by_client_id(name)["enabled"] is True, name
+    assert "aud-mcp-paperless" in connected.scope_names("flow-engine", "optional")
+
+
+def test_a_pairing_to_an_add_on_left_out_rests_until_the_declaration_is_corrected(
+    tmp_path, connected
+):
+    row = {**_PAIRED["pairings"][0], "client": "papaia-studio-gateway", "audience": "flow"}
+    config_dir, repo_root = _config(tmp_path, {**_PAIRED, "pairings": [row]})
+    paperless = _paperless()
+    paperless.exposes[0]["identity"] = ["person", "service"]
+    for module in (_studio(), paperless):
+        (repo_root / module.name).mkdir()
+        (repo_root / module.name / "papaia-app.yaml").write_text(
+            yaml.safe_dump({"name": module.name, "exposes": module.exposes}))
+    (config_dir / "deployment.yaml").write_text(yaml.safe_dump({"addons": [
+        {"name": n, "path": str(repo_root / n), "active": True}
+        for n in ("papaia-flow", "paperless", "papaia-studio")]}))
+
+    for role, paired in (("flow-member", True), ("studio-member", False), ("flow-member", True)):
+        _set_roles(repo_root, [role])
+        assert rs.sync(_tree(), config_dir, repo_root) == 0
+        held = connected.scope_names("papaia-studio-gateway", "optional")
+        assert ("aud-flow" in held) is paired, role
+        assert rs.sync(_tree(), config_dir, repo_root, check=True) == 0
+
+
+def test_an_add_on_that_claims_an_audience_does_not_get_the_client_of_a_withheld_one(
+    tmp_path, connected, monkeypatch
+):
+    from lib import provenance
+
+    config_dir, repo_root = _config(tmp_path)
+    for name in ("paperless", "acme"):
+        (repo_root / name).mkdir()
+        (repo_root / name / "papaia-app.yaml").write_text(yaml.safe_dump(
+            {"name": name, "exposes": [{"id": f"{name}.mcp", "kind": "mcp",
+                                        "audience": "mcp-paperless"}]}))
+    addons = [{"name": n, "path": str(repo_root / n), "active": True}
+              for n in ("papaia-flow", "paperless", "acme")]
+    deployed = config_dir / "deployment.yaml"
+    deployed.write_text(yaml.safe_dump({"addons": addons[:2]}))
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    assert connected.by_client_id("mcp-paperless").get("enabled") is not False
+    real = provenance.verdict
+    monkeypatch.setattr(
+        provenance, "verdict",
+        lambda name, *a: provenance.Verdict(name, True, False, "other files")
+        if name == "paperless" else real(name, *a))
+    deployed.write_text(yaml.safe_dump({"addons": addons}))
+    assert rs.sync(_tree(), config_dir, repo_root) == 0
+    client = connected.by_client_id("mcp-paperless")
+    assert client["enabled"] is False
+    assert client["attributes"][rs.OWNER] == "paperless"
+    assert connected.by_client_id("flow").get("enabled") is not False

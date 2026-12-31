@@ -97,7 +97,10 @@ def test_the_widget_is_in_the_catalog_while_the_profile_is_on(tmp_path):
     assert [r["name"] for r in entry["roles"]] == [ROLE]
 
 
-def test_the_widget_is_left_out_while_the_knowledge_map_is_on(tmp_path, caplog):
+def test_the_widget_is_left_out_while_a_core_profile_has_an_old_reader(
+    tmp_path, caplog, monkeypatch
+):
+    monkeypatch.setitem(catalog.NO_WIDGETS_PROFILES, "knowledge-map", "papaia-knowledge-map 0.3.1")
     entry = _rendered(_install(tmp_path, "rag,knowledge-map", []))
 
     assert "widgets" not in entry

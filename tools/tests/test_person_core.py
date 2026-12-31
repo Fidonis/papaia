@@ -1267,3 +1267,112 @@ def test_the_chat_lookup_reads_only_and_answers_ids_and_mails(install):
     request = json.loads(script.splitlines()[0].removeprefix("const req = ").rstrip(";"))
     assert request["operation"] == "lookup" and request["actions"] == ["find"]
     assert "if (req.operation === 'lookup')" in script
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# add-ons that are withheld from the platform (lib/provenance.py)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _withhold(monkeypatch, *names: str, core_fault: bool = False) -> None:
+    from lib import provenance
+
+    real = provenance.verdict
+    monkeypatch.setattr(provenance, "suite_addons", lambda: frozenset(names))
+    monkeypatch.setattr(
+        provenance, "verdict",
+        lambda name, *a: provenance.Verdict(
+            name, True, False, "other files", core_fault=core_fault)
+        if name in names else real(name, *a))
+
+
+def test_a_withheld_add_on_erases_and_the_request_stays_partial_with_the_account(
+    install, desk, monkeypatch
+):
+    _withhold(monkeypatch, "tasks")
+    core = FakeCore(account=True)
+    report, request = _run(install, desk, "erase", core)
+    assert report.modules["tasks"] == "done"
+    assert report.state == "partial", person.render(report)
+    assert pr.get(_gate(desk), request)["state"] == "partial"
+    assert core.accounts != {}
+    (note,) = [n for n in report.notes if n.startswith("tasks is withheld")]
+    assert "other files" in note and "It was asked to erase" in note
+    assert "account stays" in note and "file a new request" in note
+
+
+def test_an_information_request_is_complete_with_the_answer_of_a_withheld_add_on(
+    install, desk, monkeypatch
+):
+    _withhold(monkeypatch, "tasks")
+    report, _ = _run(install, desk, "export", FakeCore(account=True))
+    assert report.state == "done", person.render(report)
+    (note,) = [n for n in report.notes if n.startswith("tasks is withheld")]
+    assert "its answer is that of these files" in note
+
+
+@pytest.mark.parametrize("operation", ["export", "erase"])
+@pytest.mark.parametrize("core_fault", [False, True])
+def test_the_note_on_an_answer_names_what_to_do(
+    install, desk, monkeypatch, operation, core_fault
+):
+    _withhold(monkeypatch, "tasks", core_fault=core_fault)
+    report, _ = _run(install, desk, operation, FakeCore(account=True))
+    (note,) = [n for n in report.notes if n.startswith("tasks is withheld")]
+    assert ("put the files back" in note) is not core_fault
+    assert ("leave the files of tasks as they are" in note) is core_fault
+
+
+@pytest.mark.parametrize(("declares", "says"), [
+    (False, "does not say which personal data it holds"),
+    (True, "says that it holds no personal data"),
+])
+def test_a_withheld_add_on_without_personal_data_is_named_with_what_it_says(
+    install, desk, monkeypatch, declares, says
+):
+    """The archive of the person says what the add-on states; the files are for the operator."""
+    manifest = install["tmp"] / "addons" / "notes" / "papaia-app.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    entries = doc.pop("exposes")
+    if declares:
+        doc["exposes"] = [{**e, "storage": {"personal_data": False}} for e in entries]
+    manifest.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+    _withhold(monkeypatch, "notes")
+    report, _ = _run(install, desk, "export", FakeCore(account=True))
+    assert report.state == "partial"
+    (row,) = [r for r in report.rows if r.module == "notes"]
+    assert says in row.reason and "other files" not in row.reason
+    (note,) = [n for n in report.notes if n.startswith("notes is withheld")]
+    assert "other files" in note and "put the files back as the release has them" in note
+
+
+@pytest.mark.parametrize("operation", ["export", "erase"])
+def test_a_withheld_add_on_that_cannot_be_asked_leaves_the_request_partial(
+    install, desk, monkeypatch, operation
+):
+    # `notes` holds personal data and declares no person action.
+    _withhold(monkeypatch, "notes")
+    core = FakeCore(account=True)
+    report, request = _run(install, desk, operation, core)
+    assert report.state == "partial"
+    assert pr.get(_gate(desk), request)["state"] == "partial"
+    # The others ran, the account waits.
+    assert report.modules["tasks"] == ("done" if operation == "erase" else "ok")
+    assert core.accounts != {}
+    (note,) = [n for n in report.notes if n.startswith("notes is withheld")]
+    assert "could not be asked" in note and "papaia-ctl doctor addon_files" in note
+    (row,) = [r for r in report.rows if r.module == "notes"]
+    assert not row.included and "no release of the suite vouches" in row.reason
+
+
+def test_the_account_goes_with_the_next_request_once_the_add_on_is_no_longer_withheld(
+    install, desk, monkeypatch
+):
+    with monkeypatch.context() as held:
+        _withhold(held, "notes")
+        core = FakeCore(account=True)
+        _run(install, desk, "erase", core)
+        assert core.accounts != {}
+    report, _ = _run(install, desk, "erase", core)
+    assert report.state == "done", person.render(report)
+    assert core.accounts == {}

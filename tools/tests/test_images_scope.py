@@ -390,10 +390,28 @@ def test_addon_install_records_the_acceptance_after_the_registration(tmp_path):
     install = next(i for i, c in enumerate(calls) if c.startswith("py_cli addon-install"))
     accept = next(i for i, c in enumerate(calls) if c.startswith("py_cli image-accept"))
     assert verify < install < accept
+    # The files as well, for a module no bill of materials lists (lib/provenance.py).
+    assert calls[install].endswith(" --accept-files")
     assert "--pending-file=" in calls[verify] and "--accept-unlisted-images" in calls[verify]
     assert f"--correlation-id={_CORRELATION}" in calls[verify]
     assert f"--correlation-id={_CORRELATION}" in calls[accept]
     assert "--addon=wiki" in calls[accept]
+
+
+def test_addon_install_confirms_the_files_when_no_image_is_left_to_accept(tmp_path):
+    """An installed module after an upgrade: no path, and its images were accepted before."""
+    done = _shell_with(
+        tmp_path, "cmd_addon_install wiki --accept-unlisted-images",
+        patch=("        active-addons)",
+               "        image-verify|addon-install|image-accept) echo \"py_cli $*\"; return 0 ;;\n"
+               "        new-correlation-id) echo " + _CORRELATION + "; return ;;\n"
+               "        active-addons)"))
+    assert done.returncode == 0, done.stderr
+    calls = done.stdout.splitlines()
+    verify = next(c for c in calls if c.startswith("py_cli image-verify"))
+    assert f"--addon-path={tmp_path.as_posix()}/addons/wiki" in verify
+    assert "py_cli addon-install --name=wiki --accept-files" in calls
+    assert not any(c.startswith("py_cli image-accept") for c in calls)
 
 
 def test_addon_install_hands_the_test_anchor_to_the_acceptance(tmp_path):

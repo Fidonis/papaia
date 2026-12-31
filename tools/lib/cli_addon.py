@@ -57,6 +57,7 @@ from . import (
     paperless_gate,
     people_members,
     pki,
+    provenance,
     realm_sync,
     render_core,
     reporting,
@@ -477,14 +478,181 @@ def _anchored(args: argparse.Namespace) -> tuple[Path, str, str | None] | None:
     return Path(args.config_dir), key_file, getattr(args, "correlation_id", None)
 
 
+def _provenance_refuses(name: str, addon_path: Path, repo_root: Path,
+                        config_dir: Path, correlation: str | None = None, *,
+                        accepted: bool = False, withheld_ok: bool = False,
+                        returning: bool = False, shown: dict[str, str] | None = None,
+                        expected: str | None = None) -> bool:
+    """A name of the suite only on the files of a release of the suite, or, for an add-on no
+    verified bill of materials lists, on files the operator confirms (lib/provenance.py).
+    `accepted`: `--accept-unlisted-images` was given; the files are shown, their digest goes
+    into `shown` under the name, and `_confirm_files` confirms exactly these once the add-on
+    is registered. `expected`: the digest an earlier step of the command showed; other files
+    are refused. `withheld_ok` (a stage of `upgrade`): a
+    version whose files are still to be confirmed goes in place withheld. `returning` (the way
+    back an upgrade takes by itself): so does any version that was there before. An add-on
+    the root `.env` lists as an unverified test add-on passes and leaves an audit row.
+    Not forcible."""
+    found = provenance.verdict(
+        name, addon_path, repo_root, config_dir, provenance.root_env(config_dir)
+    )
+    if found.refused and (returning or (withheld_ok and found.unlisted)):
+        print(
+            f"WARNING: addon '{name}' is withheld from the platform: {found.reason}. "
+            "'papaia-ctl doctor addon_files' names what to do.",
+            file=sys.stderr,
+        )
+        return False
+    if found.refused and found.unlisted:
+        digest = ""
+        try:
+            refusal = provenance.confirmation_refusal(name, addon_path, config_dir)
+            digest = provenance.files_digest(name, addon_path, config_dir)
+        except provenance.ProvenanceError as exc:
+            refusal = str(exc)
+        if refusal is None and accepted:
+            if expected is not None and digest != expected:
+                print(
+                    f"ERROR: addon '{name}' is refused: its files in {addon_path} are not "
+                    f"those shown before ({expected or 'none were'}; now {digest}). Look at "
+                    "them and run the command again.",
+                    file=sys.stderr,
+                )
+                print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+                return True
+            for line in _name_disclosure(name, addon_path, digest):
+                print(line, file=sys.stderr)  # standard output may be a JSON document
+            if shown is not None:
+                shown[name] = digest
+            return False
+        print(f"ERROR: addon '{name}' is refused: {found.reason}.", file=sys.stderr)
+        if refusal is not None:
+            print(f"Its files cannot be confirmed: {refusal}.", file=sys.stderr)
+        else:
+            for line in _name_disclosure(name, addon_path, digest):
+                print(line, file=sys.stderr)
+            print(
+                f"If you trust these files, repeat the command with {provenance.CONFIRM_FLAG}: "
+                "exactly they are then confirmed for this name, and the decision is audited.",
+                file=sys.stderr,
+            )
+        print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+        return True
+    if found.refused:
+        print(f"ERROR: addon '{name}' is refused: {found.reason}.", file=sys.stderr)
+        shipped = (
+            "" if name not in provenance.suite_addons()
+            else f"'{name}' is a name of the suite: install it from a release of the suite "
+            "(the signed bill of materials of this core names its repository and commit). "
+        )
+        print(
+            f"What to do: {provenance.remedy(found)}." if found.core_fault
+            else f"{shipped}Install your own add-on under a name of its own.",
+            file=sys.stderr,
+        )
+        print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+        return True
+    if found.test:
+        print(
+            f"WARNING: addon '{name}' is not verified against a release of the suite; "
+            f"{provenance.TEST_KEY} lists it (test installation).",
+            file=sys.stderr,
+        )
+        images.append_audit(
+            config_dir,
+            images._row(
+                "addon-provenance",
+                provenance.TEST_EVENT,
+                {"addon": name, "key": provenance.TEST_KEY,
+                 "operator": images.confirming_user()},
+                correlation,
+            ),
+        )
+    return False
+
+
+def _name_disclosure(name: str, addon_path: Path, digest: str) -> list[str]:
+    """What the add-on gets with its name once its files, those of `digest`, are confirmed."""
+    manifest, _ = deployment.load_addon_manifest(addon_path)
+    declared = sorted(addon_names.declared(name, manifest or {}), key=lambda d: (d[1], d[0]))
+    lines = [f"Add-on {name} from {addon_path}: no bill of materials of the suite vouches for "
+             f"these files ({digest}). With its name it gets:"]
+    lines += [f"    {kind} {what}" for what, kind in declared]
+    return lines if declared else [*lines, "    no role, service account or audience"]
+
+
+def _declaration_refuses(
+    name: str, addon_path: Path, manifest: dict, deployed: dict, repo_root: Path,
+    config_dir: Path,
+) -> bool:
+    """Refuse a version the realm sync would leave out for what it declares: a service account
+    with a role it may not hold, or an audience of another module
+    (`realm_sync.declaration_refusal`). For `addon install` and `addon upgrade`, never the
+    way back or `addon start`: an installed one keeps running. Not forcible."""
+    register = realm_sync.reading_register(config_dir)
+    reason = realm_sync.declaration_refusal(
+        register, name, manifest, catalog.module_names(repo_root, deployed)
+    )
+    if reason is None:
+        return False
+    print(
+        f"ERROR: addon '{name}' is refused: {reason}. {addon_path / 'papaia-app.yaml'} "
+        "declares it.",
+        file=sys.stderr,
+    )
+    print("Nothing was changed; deployment.yaml is unchanged.", file=sys.stderr)
+    return True
+
+
+def _confirm_files(
+    args: argparse.Namespace, addon_path: Path, command: str, shown: str
+) -> bool:
+    """With `--accept-unlisted-images`, once the add-on is registered and before anything is
+    rendered: confirm its files when no verified bill of materials lists it, as long as they
+    are those of the digest `shown` at the check. False when that failed; the add-on is
+    withheld then."""
+    if not getattr(args, "accept_files", False):
+        return True
+    config_dir = Path(args.config_dir)
+    try:
+        found = provenance.verdict(
+            args.name, addon_path, Path(args.repo_root), config_dir,
+            provenance.root_env(config_dir),
+        )
+        if not (found.refused and found.unlisted):
+            return True
+        digest = provenance.confirm(
+            args.name, addon_path, config_dir, command, getattr(args, "correlation_id", None),
+            shown=shown,
+        )
+    except provenance.ProvenanceError as exc:
+        print(
+            f"ERROR: addon '{args.name}' is registered, but its files are not confirmed: "
+            f"{exc}. It is withheld from the platform until they are: "
+            f"{provenance.confirmation_command(args.name)}",
+            file=sys.stderr,
+        )
+        return False
+    print(f"Confirmed the files of add-on {args.name} ({digest}).")
+    return True
+
+
 def _gate_refuses(name: str, addon_path: Path, repo_root: Path,
-                  anchored: tuple[Path, str, str | None] | None = None) -> bool:
+                  anchored: tuple[Path, str, str | None] | None, config_dir: Path,
+                  correlation: str | None = None, *, accepted: bool = False,
+                  withheld_ok: bool = False, returning: bool = False,
+                  shown: dict[str, str] | None = None, expected: str | None = None) -> bool:
     """The one check `addon install`, `addon upgrade` and `addon rollback` run on the
     version they would put in place: Paperless only with its gate in the add-on's
-    compose file and, with a signed bill of materials in the checkout, in that bill too.
-    Not forcible."""
-    return _paperless_gate_missing(name, addon_path) or _bom_withholds(
-        name, repo_root, anchored
+    compose file and, with a signed bill of materials in the checkout, in that bill too;
+    a name of the suite only on the files of a release of the suite, or on confirmed ones
+    (`_provenance_refuses`). Not forcible."""
+    return (
+        _paperless_gate_missing(name, addon_path)
+        or _bom_withholds(name, repo_root, anchored)
+        or _provenance_refuses(name, addon_path, repo_root, config_dir, correlation,
+                               accepted=accepted, withheld_ok=withheld_ok,
+                               returning=returning, shown=shown, expected=expected)
     )
 
 
@@ -1078,7 +1246,12 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             print(f"ERROR: {refusal}", file=sys.stderr)
             return 2
 
-    if _gate_refuses(name, addon_path, repo_root, _anchored(args)):
+    shown: dict[str, str] = {}
+    if _gate_refuses(name, addon_path, repo_root, _anchored(args), config_dir,
+                     getattr(args, "correlation_id", None),
+                     accepted=getattr(args, "accept_files", False), shown=shown):
+        return 2
+    if _declaration_refuses(name, addon_path, manifest, deployed, repo_root, config_dir):
         return 2
     if (existing is None or addon_path != registered_at.resolve()) and _widgets_refuse(
         name, addon_path
@@ -1226,7 +1399,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         writer.record(names.offer, confirmation, "install")
     deployment.save(config_dir, deployed)
     held.close()  # recorded and registered
+    confirmed = _confirm_files(args, addon_path, "addon-install", shown.get(name, ""))
     _render_integration(config_dir, repo_root)
+    if not confirmed:
+        return 2
     # The add-on is registered; `addon start` tries again after a failure here.
     if _ensure_audit_certificate(config_dir, repo_root, name):
         return 2
@@ -1765,7 +1941,8 @@ def _compat_json(result: compat.CompatResult) -> dict:
 
 def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Candidate] | None:
     """The deployment and the candidate version for `addon upgrade`, or None
-    after printing why the request cannot be met."""
+    after printing why the request cannot be met. The digest of the files the gate showed is
+    in `args.files_digest` afterwards, empty where it had none to show."""
     deployed = deployment.load(Path(args.config_dir))
     if not deployed:
         print("ERROR: deployment.yaml not found. Run 'papaia-ctl setup' first.", file=sys.stderr)
@@ -1777,7 +1954,16 @@ def _upgrade_candidate(args: argparse.Namespace) -> tuple[dict, addon_upgrade.Ca
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args)):
+    shown: dict[str, str] = {}
+    if _gate_refuses(args.name, candidate.new_path, Path(args.repo_root), _anchored(args),
+                     Path(args.config_dir), getattr(args, "correlation_id", None),
+                     accepted=getattr(args, "accept_files", False),
+                     withheld_ok=getattr(args, "withheld_ok", False), shown=shown,
+                     expected=getattr(args, "files_shown", None)):
+        return None
+    args.files_digest = shown.get(args.name, "")
+    if _declaration_refuses(args.name, candidate.new_path, candidate.new_manifest, deployed,
+                            Path(args.repo_root), Path(args.config_dir)):
         return None
     if _widgets_refuse(args.name, candidate.new_path):
         return None
@@ -1883,6 +2069,8 @@ def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) ->
         )  # fmt: skip
         if getattr(args, "names_out", None):
             Path(args.names_out).write_text(confirmation or "", encoding="utf-8")
+        if getattr(args, "files_out", None):
+            Path(args.files_out).write_text(args.files_digest, encoding="utf-8")
         try:
             given = addon_upgrade.read_answers(Path(args.answers_file)) if args.answers_file else {}
             answers = addon_upgrade.collect_answers(plan, given, interactive=sys.stdin.isatty())
@@ -2092,7 +2280,10 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
     if args.restore_point:
         detail["restore_point"] = args.restore_point
     _audit_addon_upgrade(config_dir, detail, getattr(args, "correlation_id", None))
+    confirmed = _confirm_files(args, candidate.new_path, "addon-upgrade", args.files_digest)
     _render_integration(config_dir, repo_root)
+    if not confirmed:
+        return 2
 
     # Managed clients: their secrets were filled in by apply_upgrade before the .env was
     # materialized; the clients follow now, so a running add-on that bash recreates next
@@ -2168,7 +2359,10 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
     except addon_upgrade.UpgradeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return None
-    if _gate_refuses(args.name, target, repo_root, _anchored(args)):
+    # An upgrade that failed goes back to the version it found, withheld or not.
+    if _gate_refuses(args.name, target, repo_root, _anchored(args), Path(args.config_dir),
+                     getattr(args, "correlation_id", None),
+                     returning=getattr(args, "automatic", False)):
         return None
     if _compat_gate_addon(
         args.name, manifest, deployed, repo_root, force=args.force, dependents=True,
