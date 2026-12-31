@@ -126,6 +126,7 @@ files = [
   "test_memory_isolation_docker.py",
   "test_memory_service_docker.py",
   "test_memory_store_docker.py",
+  "test_memory_upgrade_docker.py",
   "test_me_connect_candidates_docker.py",
   "test_egress_docker.py",
   "test_knowledge_map_setup.py",

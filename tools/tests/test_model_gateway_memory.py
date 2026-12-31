@@ -427,7 +427,7 @@ def test_a_title_asked_for_in_german_is_told_from_a_wish(hooks, asked, learned):
 
 @pytest.fixture
 def learner(memory):
-    """The hook of `memory`; `.learned` lists (token, message, conversation)."""
+    """The hook of `memory`; `.learned` lists (token, message, conversation, data class)."""
     memory.learned = []
 
     async def learn(*handed):
@@ -450,7 +450,8 @@ def test_a_message_is_handed_on_once_and_names_its_conversation(learner):
     first = request()
     first["proxy_server_request"]["headers"]["x-papaia-conversation"] = "c-1"
     rounds(learner, first, request(), request(messages=[{"role": "user", "content": "Other"}]))
-    assert learner.learned == [(TOKEN, "Hi", "c-1"), (TOKEN, "Other", "")]
+    assert learner.learned == [(TOKEN, "Hi", "c-1", "professional_secret"),
+                               (TOKEN, "Other", "", "professional_secret")]
     assert "x-papaia-conversation" not in text_of(first)
 
 
@@ -458,7 +459,24 @@ def test_the_block_is_never_learned_from(learner):
     data = request(messages=[{"role": "user", "content": "Hi"}])
     rounds(learner, data)
     assert data["messages"][0]["content"].startswith("[MEMORY]")
-    assert learner.learned == [(TOKEN, "Hi", "")]
+    assert learner.learned == [(TOKEN, "Hi", "", "professional_secret")]
+
+
+@pytest.mark.parametrize(("header", "model", "said"), [
+    (None, "local", "professional_secret"),  # no class named: all the route may take
+    (None, "mid", "personal"),
+    ("internal", "local", "internal"),
+    ("professional_secret", "local", "professional_secret"),
+    ("secret", "mid", "professional_secret"),  # malformed: the highest
+    ("", "mid", "professional_secret"),
+])
+def test_a_message_is_handed_on_with_the_class_of_its_conversation(learner, header, model,
+                                                                    said):
+    data = request(model=model)
+    if header is not None:
+        data["proxy_server_request"]["headers"]["x-papaia-data-class"] = header
+    rounds(learner, data)
+    assert [handed[3] for handed in learner.learned] == [said]
 
 
 @pytest.mark.parametrize(("learner_class", "model", "learned"), [
@@ -504,7 +522,7 @@ def test_the_answer_never_waits_for_learning(live, capsys):
 
     assert asyncio.run(one()) < 0.5
     headers, body = live.handler.seen[0]
-    assert body == {"message": "Hi", "conversation": ""}
+    assert body == {"message": "Hi", "conversation": "", "data_class": "professional_secret"}
     assert headers["Authorization"] == f"Bearer {TOKEN}"
     # The stand-in answered 200, not 202: one line, without content.
     said = capsys.readouterr().err

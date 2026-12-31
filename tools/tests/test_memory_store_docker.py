@@ -20,7 +20,8 @@ import live_names
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SCHEMA = REPO / "src" / "infra" / "memory" / "papaia_memory" / "schema.sql"
+PACKAGE = REPO / "src" / "infra" / "memory" / "papaia_memory"
+SCHEMA = PACKAGE / "schema.sql"
 # The database image of the preference store, which the memory store shares.
 IMAGE = re.search(
     r"image: (postgres:\S+)",
@@ -102,7 +103,9 @@ def container() -> Iterator[Database]:
             time.sleep(0.5)
         else:
             raise AssertionError("PostgreSQL did not start")
-        database.sql("memory_owner", SCHEMA.read_text(encoding="utf-8"))
+        # As the schema job: the baseline, then every migration.
+        for step in (SCHEMA, *sorted(PACKAGE.glob("migration_*.sql"))):
+            database.sql("memory_owner", step.read_text(encoding="utf-8"))
         yield database
     finally:
         subprocess.run(["docker", "rm", "-f", PROJECT], capture_output=True)
