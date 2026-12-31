@@ -58,6 +58,18 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    oder Kerndienst fehlt (Auskunft) oder eine Übergabe, Löschung oder der Abgleich scheiterte
    (Löschung). Nach Behebung einen neuen Antrag stellen.
 
+   **Add-ons ohne Angabe.** Ein aktives Add-on, das in seinem Manifest keine Personendaten
+   angibt (`storage.personal_data: true` fehlt), kann nicht gefragt werden. Die Ausgabe und
+   `index.json` nennen es mit Grund („not included <Add-on> (add-on)“). Sieht man dem Manifest
+   an, dass es doch welche hält (Aktion `person-export`, `person-erase` oder
+   `transfer-ownership`, Daten im persönlichen Bereich), endet der Antrag „teilweise“, bei einer
+   Löschung bleibt das Konto deaktiviert stehen, und das Audit-Log hält je Add-on eine Zeile
+   `not_asked` fest. Dann die Daten in diesem Add-on selbst beauskunften oder löschen; ein neuer
+   Antrag fragt es, sobald eine Version installiert ist, die ihre Daten angibt. Ohne solches
+   Anzeichen kann der Antrag „erledigt“ enden: selbst prüfen, ob das genannte Add-on Daten der
+   Person hält. Ein mit `addon remove` herausgenommenes Add-on wird nicht genannt; seine Volumes
+   bleiben bis `addon uninstall` und sind gesondert zu prüfen.
+
    Reihenfolge einer Löschung: Zuerst wird das Konto deaktiviert, Sitzungen und
    Einwilligungen enden. Dann folgen Übergaben, Module, Chat und Modell-Gateway mit je einem
    Eintrag im Löschjournal (`core-chat`, `model-gateway`). Das Konto wird zuletzt gelöscht.

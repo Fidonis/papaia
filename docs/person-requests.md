@@ -55,7 +55,7 @@ correlation id: the request id.
 | `rejected` | abgelehnt | — |
 | `running` | läuft | the run ends with `done` or `partial` |
 | `done` | erledigt | — |
-| `partial` | teilweise | file a new request after the failure is fixed. An add-on that is withheld ([architecture](architecture.md), "Names of the suite") is asked like any other, but an erasure ends here whatever it answered, and the account stays: bring the add-on to a release or confirm its files, then file a new request. An information request ends here when such an add-on declares no way to answer. The report names the add-on, the files and what to do |
+| `partial` | teilweise | file a new request after the failure is fixed. An add-on that is withheld ([architecture](architecture.md), "Names of the suite") is asked like any other, but an erasure ends here whatever it answered, and the account stays: bring the add-on to a release or confirm its files, then file a new request. An information request ends here when such an add-on declares no way to answer. The report names the add-on, the files and what to do. Both end here while an add-on that declares no stored personal data shows signs of holding some ([below](#output-of-a-run)); the account stays then as well |
 | (open after 7 days, confirmed after 24 hours) | abgelaufen | file a new request |
 
 1. **File.** `person export|erase` sends the request to `papaia-audit` through
@@ -131,6 +131,25 @@ erasure journal), `papaia-audit` (the audit trail is kept on erasure as evidence
 contents of uploaded chat files with their text sections in the file search, the gateway's
 usage rows and the container logs of chat and gateway are listed as not included, with the
 reason ([what the core paths do not reach](#the-core-services)).
+
+**Add-ons without a declaration.** An active add-on that declares no personal data (no
+`exposes` entry with `storage.personal_data: true`) cannot be asked: nothing says which
+categories it would have to answer for. It is named as `not included  <add-on> (add-on)` with
+the reason, in the output and in `not_connected[]` of `index.json`:
+
+- When its manifest declares a person action (`person-export`, `person-erase`,
+  `transfer-ownership`) or data in the personal area (`personal_settings.data`), the request
+  ends `partial`, also when `storage` says `personal_data: false`. An erasure asks every other
+  part and keeps the account, disabled. A `note` line says so, and one audit row per add-on
+  (`person.export` or `person.erase`, `error_code` `not_asked`) keeps it with the request.
+  `addon install` warns about such a manifest. What the add-on holds of the person has to be
+  answered or erased with the means of the add-on itself; a new request asks it once an
+  installed version declares its data.
+- Without such a sign the request can end `done`; check whether the add-on named holds data
+  of the person.
+
+An add-on taken out with `addon remove` is not named, and its volumes stay: answer for it
+separately until `addon uninstall` deletes them.
 
 ## The core services
 

@@ -57,6 +57,7 @@ from . import (
     pairing_approval,
     paperless_gate,
     people_members,
+    person,
     pki,
     provenance,
     realm_sync,
@@ -1395,6 +1396,9 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         warning = addon_image_pins.kept_warning(
             pin, bundle_env_path, addon_upgrade.manifest_version(manifest))
         print(f"WARNING: {warning}", file=sys.stderr)
+    undeclared = person.undeclared_warning(manifest)
+    if undeclared is not None:
+        print(f"WARNING: addon '{name}': {undeclared}", file=sys.stderr)
     with _names_undo(config_dir, name, env_before):
         if confirmation is not None or names.offer.restricted:
             addon_names.check_again(
