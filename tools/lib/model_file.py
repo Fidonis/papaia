@@ -144,8 +144,10 @@ def address(value: object) -> bool:
         _ = parts.port  # a port that is no number raises
     except ValueError:
         return False
+    # "?" and "#" also without anything behind them: what is appended to the address
+    # would become part of the query or the fragment.
     return (parts.scheme in ("http", "https") and bool(parts.hostname)
-            and not (parts.username or parts.password or parts.query or parts.fragment))
+            and not (parts.username or parts.password or "?" in value or "#" in value))
 
 
 def _unique(rel: str, names: list[str]) -> None:

@@ -267,21 +267,26 @@ def _pending(config_dir: Path) -> dict | None:
     return data
 
 
-def _proposed(item: dict) -> dict:
+def _proposed(item: dict, old: dict) -> dict:
     """An entry of a waiting request as the request names it, so that the second person sees
-    what is to be applied: never its `key`, and the price as `show` writes one."""
+    what is to be applied: never its `key`, and the price as `show` writes one. `old` is the
+    entry it replaces; `key_removed` says that its key goes, which leaving `key` out does
+    not."""
     shown = {k: item[k] for k in _ORDER if k != "key" and item.get(k) is not None}
     if "price" in shown:
         shown["price"] = model_prices.shown(model_prices.parse(shown["price"], written=True))
+    if "key" in item and item["key"] is None and old.get("key") is not None:
+        shown["key_removed"] = True
     return shown
 
 
-def _pending_shown(pending: dict | None) -> dict | None:
+def _pending_shown(pending: dict | None, items: dict[str, dict]) -> dict | None:
     if pending is None:
         return None
     shown = {k: pending.get(k) for k in
              ("id", "requested_by", "requested_at", "changes", "defaults", "trust", "new_key")}
-    shown["set"] = [_proposed(item) for item in (pending.get("request") or {}).get("set", [])]
+    shown["set"] = [_proposed(item, items.get(item.get("name"), {}))
+                    for item in (pending.get("request") or {}).get("set", [])]
     return shown
 
 
@@ -319,7 +324,7 @@ def show(config_dir: Path, repo_root: Path) -> dict:
         "trusted_endpoints": env.get(hosted_model.TRUSTED_VAR, "").replace(",", " ").split(),
         "has_comments": raw is not None and _has_comment(raw.decode("utf-8", "replace")),
         "models": sorted(models, key=lambda m: m["name"]),
-        "pending": _pending_shown(_pending(config_dir)),
+        "pending": _pending_shown(_pending(config_dir), items),
     }
 
 

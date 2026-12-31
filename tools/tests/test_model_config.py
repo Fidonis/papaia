@@ -461,6 +461,8 @@ def test_a_stored_key_is_not_sent_to_another_address(installation):
 @pytest.mark.parametrize(("members", "expected"), [
     ({"set": [{"name": "x", "url": _LOCAL, "bogus": 1}]}, ("invalid_field", "x", "bogus")),
     ({"set": [{"name": "x", "url": "localai"}]}, ("invalid_field", "x", "url")),
+    ({"set": [{"name": "x", "url": f"{_LOCAL}?"}]}, ("invalid_field", "x", "url")),
+    ({"set": [{"name": "x", "url": f"{_LOCAL}#"}]}, ("invalid_field", "x", "url")),
     ({"set": [{"name": "papaia-x", "url": _LOCAL}]}, ("invalid_field", "papaia-x", "name")),
     ({"set": [{"name": "x", "url": _LOCAL, "price": {"input": -1}}]},
      ("invalid_field", "x", "price.input")),
@@ -562,6 +564,27 @@ def test_the_last_change_can_be_taken_back(installation):
     assert not root.get(hosted_model.TRUSTED_VAR)
     assert _audit_rows(installation)[-1]["operation"] == "model_config.model_revert"
     _render(installation)
+
+
+def test_the_second_person_sees_that_a_change_removes_a_key(installation):
+    _render(installation)
+    trust = [f"https://{_HOST}:8443"]
+    _apply(installation, _request(
+        installation, set=[_external()], provider_key_for="team-chat", trust=trust), _KEY)
+    run_cli(installation.repo, installation.config, "settings-set",
+            "--key=approvals.four_eyes", "--value=on")
+
+    def waiting(**more) -> dict:
+        answer = _apply(installation, _request(
+            installation, set=[_external(context=4096, **more)]))
+        assert answer["status"] == "pending"
+        shown = model_config.show(installation.config, installation.repo)["pending"]
+        model_config.reject(installation.config, answer["id"], "ben")
+        assert "INFERENCE_HOST" not in json.dumps(shown)
+        return shown["set"][0]
+
+    assert "key_removed" not in waiting()  # a key left out is kept
+    assert waiting(key=None)["key_removed"] is True
 
 
 def test_with_four_eyes_a_second_person_applies_a_change(installation):
