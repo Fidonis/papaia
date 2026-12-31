@@ -275,11 +275,12 @@ _verify_images() {
 # upgrade) runs: ADDON_IMAGE_FLAGS gets one --addon-images=NAME=FILE per add-on, so an
 # image accepted outside the bill of materials counts for its own add-on only;
 # ADDON_IMAGE_FILES the files, removed by _addon_image_files_remove. Uses the add-on
-# helpers of addon.sh.
+# helpers of addon.sh. $@ = NAME=DIR of the add-ons an upgrade moves (--addon-path): their
+# list also holds what the version at DIR starts, listed as `addon upgrade` lists it.
 ADDON_IMAGE_FLAGS=()
 ADDON_IMAGE_FILES=()
 _addon_image_flags() {
-    local addon_name addon_path list
+    local addon_name addon_path list moved
     ADDON_IMAGE_FLAGS=()
     ADDON_IMAGE_FILES=()
     while IFS= read -r addon_name; do
@@ -288,6 +289,15 @@ _addon_image_flags() {
         list="$(mktemp)"
         ADDON_IMAGE_FILES+=("$list")
         _addon_image_list "$addon_name" "$addon_path" "$list"
+        for moved in "$@"; do
+            [ "${moved%%=*}" = "$addon_name" ] || continue
+            # In a subshell: a listing that fails ends there, and the way on is named here.
+            if ! ( _addon_upgrade_image_list "$addon_name" "${moved#*=}" "$list" ); then
+                error "To upgrade the core without it, leave --addon-path=$addon_name=DIR out and run"
+                error "'papaia-ctl addon upgrade $addon_name --path=DIR' afterwards."
+                exit 2
+            fi
+        done
         ADDON_IMAGE_FLAGS+=(--addon-images="$addon_name=$list")
     done < <(py_cli active-addons 2>/dev/null)
 }
