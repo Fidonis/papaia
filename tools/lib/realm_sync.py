@@ -91,6 +91,9 @@ What it manages:
   Flow serves `flow`, and pairings only for the task sources `papaia-data` and
   `papaia-studio` and for `papaia-prefs` (the language and appearance its frame reads and
   writes); no client with token exchange keeps an `aud-*` default scope;
+- Flow's command line `flow-cli`, public with the device flow and without token exchange:
+  `aud-flow` as an optional sign-in scope while Flow serves `flow`, and no other `aud-*`
+  scope;
 - the assistant's API `assist-api`, a sign-in client that is its own audience:
   `aud-assist-api` as an optional sign-in scope while the assistant serves `assist-api`,
   so the token of its own sign-in names it; never a default scope;
@@ -388,7 +391,13 @@ PERSON_ID_MAPPER = {
 # accepts only a token whose `aud` is `assist-api`, so `aud-assist-api` is an optional
 # scope it asks for at sign-in, like `aud-flow` at Flow's console. It exchanges no token,
 # so this is its only `aud-*` scope and no pair policy applies to it.
-SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
+# The command line of Flow (`flow-cli`, public, device flow) calls the same API as the
+# console and exchanges no token either, so `aud-flow` is its only one (Fidonis/papaia#1134).
+SIGN_IN_AUDIENCES = {
+    "flow-console": ("flow",),
+    "flow-cli": ("flow",),
+    "assist-api": ("assist-api",),
+}
 # A server that runs the kit's check chain takes a person's module roles only from the flat
 # claim `roles` (papaia-kit contract/authz.md, step 6), and its tokens come from clients
 # without the shared person scope: a sign-in client asking for its `aud-*` scope, or a
