@@ -64,6 +64,7 @@ from . import (
     common,
     deployment,
     envtree,
+    idp_bridge,
     link,
     migrations,
     node_audit_outbox,
@@ -496,6 +497,9 @@ def materialize(ctx: Context) -> None:
             # and the override of `render` name the controller's account.
             override["services"].update(
                 {name: {"user": user} for name in _reads_bundle_files(ctx)})
+        if ctx.remote and idp_bridge.PROFILE in ctx.profiles:
+            # And the certificate of the bridge to an external Keycloak.
+            override["services"][idp_bridge.SERVICE] = {"user": user}
         common.atomic_write(
             ctx.bundle / "overrides" / RUNTIME_OVERRIDE,
             common.with_generated_marker(json.dumps(override, indent=2) + "\n"),

@@ -53,6 +53,7 @@ Internal support containers (no published ports): `keycloak-postgres`, `litellm-
 | papaia-manager | `manager` | 8120 | Browser control plane for the add-on lifecycle, the service overview, host health, model usage, backup/restore with scheduled backups, the nodes of a distributed installation, with the `rag` profile the RAG system's connections, collections and ingest jobs, and with the `knowledge-map` profile the AI map. Native OIDC. Linux hosts and Docker Desktop on macOS — see [papaia-manager](#papaia-manager). |
 | Web search | `web-search` | — | SearXNG (metasearch) and Firecrawl (crawler), for the chat (with the Firecrawl MCP bridge and the Jina reranker, profile `librechat-websearch`) and for persons of the workplace (`mcp-websearch`, profile `web-search-mcp`). All internal-only. See [docs/web-search.md](docs/web-search.md). |
 | RAG system | `rag` | 6333 / 8300 | Qdrant vector database, an OIDC + RBAC MCP server for LibreChat, and a scheduled document ingester, managed in papaia-manager. Not LibreChat's built-in file search — see [RAG system](#rag-system). |
+| Bridge to an external Keycloak | `idp-bridge` | — | Answers to `keycloak:8443` while the identity provider is an external Keycloak, so add-ons work unchanged. Switched on and off by `setup` — see [External Keycloak](#external-keycloak--external-oidc). |
 | Mail relay | `smtp` | — | One internal SMTP relay that forwards to your mail server, so Keycloak can send password-reset mails and add-ons can attach it. No published port — see [Outbound mail](#outbound-mail). |
 | agentgateway | `agentgateway` | 8201 | The model gateway of a new installation: [agentgateway](https://agentgateway.dev) with the platform's class guard (`model-guard`), its own metrics and, with `memory`, the processor of the memory. An installation from before keeps LiteLLM until it is switched (`setup --model-gateway=agentgateway`); a distributed installation [runs one of the two](docs/distributed.md#the-model-gateway). Its read-only administration UI signs in at Keycloak for the role `agentgateway-admin`; while it serves, the same address takes model calls with a key under `/v1` — see [docs/model-gateway.md](docs/model-gateway.md#which-gateway-serves-the-consumers). |
 | Voice | `voice` | — | Local speech-to-text (Whisper) and text-to-speech (Chatterbox) behind LiteLLM, for dictation and reading aloud in the workplace and LibreChat's speech panel. All internal-only — see [Voice](#voice-local-speech). |
@@ -2813,6 +2814,7 @@ raw values behind its summary in `details`.
 | `paperless_gate` | While an active add-on serves `mcp-paperless`: the name list of the Paperless gate `security/paperless-gate/users.json` exists and is in the gate's format; with an external identity provider it also matches the names in `security/paperless-gate-users.yaml` (see *The Paperless gate's name list with an external identity provider*). With the bundled Keycloak, whether it matches the realm is part of `realm`. | `fail` for a missing list (the gate does not start), one that cannot be read and, with an external provider, a stale one (`papaia-ctl realm sync` rewrites it); `warn` for an empty list and for names not yet kept in the operator file; `skip` without such an add-on and inside a container |
 | `people_members` | Modules that list their persons at `papaia-people` (a declared service account with the audience `papaia-people`, [docs/people.md](docs/people.md#module-members)). | `warn` while the profile `people` is off or a module waits for `addon members allow`; `skip` without such a module |
 | `realm` | The realm matches the declarations: `papaia-ctl realm sync --check`, without a write. A removed scope assignment of a client shows up here. | `fail` for every deviation (`papaia-ctl realm sync` corrects it) or a refused declaration; `warn` when the comparison could not run; `skip` before the sync account exists, inside a container and while Keycloak is not healthy. With an external Keycloak realm: whether it knows each sign-in client with its address and scopes, asked without an access ([docs/external-realm.md](docs/external-realm.md#what-doctor-tells)); never `fail`: `warn` for one it refuses, when it does not answer and when the group list was never filled; `skip` for another provider |
+| `idp_bridge` | Reported only with an external Keycloak (profile `idp-bridge`): the bridge runs, and the provider answers through it at `keycloak:8443` with the issuer of `OIDC_ISSUER`. | `fail` when the bridge does not run, when the provider is not reached (with the reason: name, connection or certificate) or names another issuer; `warn` for an add-on that asks for another realm and while the CA file for add-ons is missing |
 | `person_export` | Archives of information requests without an account in `state/person-export/` (see [docs/person-requests.md](docs/person-requests.md)). | `warn` while an archive waits for its hand-over; `fail` for one older than 14 days or a folder others can open; `pass` without any |
 | `erasure_journal` | Only while the `lifecycle` profile is on: every file of `$PAPAIA_BACKUP_DIR/erasure-journal` and the bind mounts of every container of the core and the add-ons (see *Each module reaches its own journal alone* under [`restore`](#restore)). | `fail` for a missing folder (target not mounted), a container other than `papaia-lifecycle` that can write the folder, the backup target, `epoch` or a journal not its own (a shared read-write mount), a journal or `epoch` that is a link, has a second name, belongs to another account or can be written by others, and a journal holding a line of another module; `warn` for an add-on that can read journals not its own and when Docker does not answer; `skip` while the profile is off |
 | `halt` | The platform's emergency halt (`state/halt.json`, see `papaia-ctl halt`). | `fail` while the halt is set (every write, send and delete is stopped) and for a halt file that cannot be used, which every service treats as set; `skip` before the first start |
@@ -3923,7 +3925,9 @@ Core needs to know your add-on exists.
 ### External Keycloak / external OIDC
 
 When your organisation already runs an identity provider, papAIa can use it instead of the
-bundled Keycloak. The bundled Keycloak and its database are then excluded from the stack.
+bundled Keycloak. The bundled Keycloak and its database are then excluded from the stack. With
+an external **Keycloak**, a small bridge keeps answering to `https://keycloak:8443`, the address
+add-ons know the identity provider by (see *Add-ons with an external Keycloak* below).
 
 **1. Point setup at the external issuer**
 
@@ -3935,9 +3939,9 @@ tools/papaia-ctl setup \
 
 `--oidc-issuer` is mandatory the first time you switch, if you are running non-interactively.
 `setup` derives all OIDC endpoints from the issuer URL (RFC 8414 layout), drops the `keycloak`
-profile, and clears `SSL_CERT_FILE` for oauth2-proxy, LocalAI, papaia-manager, the RAG
-services and the knowledge map so they validate the issuer against the system CA bundle
-instead of the bundled self-signed CA. LiteLLM builds its own bundle from the public roots
+profile, and has the services that call the issuer validate it against the public roots
+instead of the bundled self-signed CA; with an external Keycloak they trust the company roots
+of `setup --ca-bundle` as well. LiteLLM builds its own bundle from the public roots
 and adds `certs/local-ca.crt` only when that file exists.
 
 Client secrets cannot be generated for an issuer papAIa does not control, so each one is
@@ -3981,8 +3985,32 @@ Create the realm role `localai-access` and a custom browser flow on the `localai
 CONDITIONAL sub-flow with a *Condition – User Role* authenticator negating `localai-access`,
 followed by *Deny Access*. Assign the role to the users who should be allowed in.
 
+**Add-ons with an external Keycloak.** papaia Flow, Studio, Assist and Data call the identity
+provider at `https://keycloak:8443`, from networks that may have no route out of the host. While
+`OIDC_ISSUER` is the https address of a Keycloak realm (`https://<host>/realms/<realm>`, also
+with a path such as `/auth` in front), `setup` adds the profile `idp-bridge`: an HAProxy without
+rights of its own that carries the name `keycloak`, with a certificate of the platform PKI, and
+passes the paths of this one realm on to the provider over verified TLS. There is nothing to
+configure, and an installation from before gets it with its next `setup` or `upgrade`.
+
+- **Realm name.** Add-ons ship with the realm `papaia`. If yours has another name, set it in the
+  add-on's settings under `$PAPAIA_CONFIG_DIR/addons/<add-on>/.env` before its start: for Flow
+  `PAPAIA_FLOW_REALM`, for Data the realm in `DATA_IDENTITY_INTERNAL_URL`. Assist and n8n take
+  the addresses from the core when they are installed. `papaia-ctl doctor idp_bridge` names an
+  add-on that asks for another realm, and says when the provider cannot be reached.
+- **Certificates.** A provider with a certificate of your company CA needs its root imported once
+  (`papaia-ctl setup --ca-bundle=FILE`, [docs/pki.md](docs/pki.md#company-ca-certificates)). The
+  host needs its package `ca-certificates`: add-ons that attach `keycloak` get one CA file with
+  the platform CA, the company roots and the public roots of the host.
+- **What the bridge does not do.** It creates no client, role or scope in your realm. It passes
+  nothing of the master realm and no other realm, and it is not offered for an issuer with an
+  IP address, without https or with the realm `master`; `setup` then says so.
+
+The design is in [ADR 0054](docs/adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md).
+
 Configuring a non-Keycloak provider (Entra ID, Authentik, Okta, Auth0) works the same way; only
-the issuer URL layout differs. See
+the issuer URL layout differs. Such a provider gets no bridge: nothing answers to
+`keycloak:8443`, and add-ons that call Keycloak's addresses cannot be used with it. See
 [`src/infra/keycloak/README.md`](src/infra/keycloak/README.md) for the per-provider issuer
 patterns and the step-by-step browser-flow configuration.
 
@@ -5322,6 +5350,7 @@ Common failure modes — OIDC redirect mismatches, cookie loops behind oauth2-pr
 │   │   ├── .env.example        # all stack-wide variables (source of truth)
 │   │   ├── infra/              # keycloak · nginx · oauth2-proxy · smtp-relay (optional, profile: smtp)
 │   │   │                       # link-gateway (distributed installations only, not in the include list)
+│   │   │                       # idp-bridge (only with an external Keycloak, profile: idp-bridge)
 │   │   │                       # me (optional, profile: me) · connect (optional, profile: connect)
 │   │   ├── ai/                 # librechat · litellm · localai · mcp-firecrawl · jinaai · rag
 │   │   ├── manager/            # papaia-manager (optional, profile: manager)

@@ -1593,6 +1593,10 @@ def _write_trust_bundle(config_dir: Path, platform_bundle: str) -> None:
     if not path.is_file() or path.read_text(encoding="utf-8") != text:
         common.atomic_write(path, text)
         os.chmod(path, 0o644)
+    from . import idp_bridge  # it imports the deployment, which reaches back here
+
+    # What add-ons trust with an external Keycloak follows the bundle.
+    idp_bridge.write_addon_ca(config_dir)
 
 
 def import_bundle(config_dir: Path, path: Path) -> int:
