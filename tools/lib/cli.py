@@ -82,7 +82,6 @@ from . import (
     ingress,
     keycloak_admin_path,
     keycloak_role_sync,
-    knowledge_journal,
     librechat_history,
     localai_native,
     migrations,
@@ -3826,6 +3825,9 @@ def cmd_knowledge_journal(args: argparse.Namespace) -> int:
     first request (nothing with an empty journal), `match` the second request from the
     first answer, `row` the `erasure_replayed` line from the second one. Answers and
     requests pass on standard input and output: they name persons. Exit 3 on any failure."""
+    # Here, not at the top: it needs papaia_kit, which a node does not have.
+    from . import knowledge_journal
+
     config_dir = Path(args.config_dir)
     try:
         if args.step == "script":
