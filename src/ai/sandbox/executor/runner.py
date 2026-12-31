@@ -53,7 +53,7 @@ def run(source: str) -> int:
 
 
 def main() -> int:
-    config = json.loads(sys.argv[1])
+    config = json.loads(sys.stdin.buffer.readline())
     request = sys.stdin.buffer.read()
     # The request is consumed; the code gets an empty standard input.
     with open(os.devnull, "rb") as empty:

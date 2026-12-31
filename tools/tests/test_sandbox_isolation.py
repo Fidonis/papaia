@@ -414,6 +414,15 @@ def test_the_times_of_the_work_folder_tell_the_next_run_nothing(sandbox: Sandbox
     assert mtime == 0 and atime != 123456789 * 10**9
 
 
+def test_the_command_line_of_a_run_holds_nothing_of_its_job(sandbox: Sandbox) -> None:
+    out = sandbox.output(
+        "import sys\n"
+        "print(len(sys.argv), len(open('/proc/self/cmdline', 'rb').read().split(b'\\0')))"
+    )
+    # The interpreter, -I, -X, utf8, the runner and the end of the last one.
+    assert out.split() == ["1", "6"]
+
+
 def test_the_environment_holds_nothing_of_the_container(sandbox: Sandbox) -> None:
     out = sandbox.output("import os; print(sorted(os.environ))")
     assert eval(out) == sorted([
