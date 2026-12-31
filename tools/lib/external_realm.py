@@ -37,6 +37,11 @@ installation in the same realm uses the same names. The rules:
   nothing for a client whose tokens carry every role of a person. What an earlier run with the
   option added stays.
 
+In a distributed installation the command runs on the controller, whose configuration
+directory holds every `.env` and every add-on. Only the public keys an add-on makes on
+another node are not there: that node reads them out (`client-keys` of lib/node_shell.py).
+What `apply` writes reaches a node with its next bundle (`addon start`, `start`).
+
 A run that stops half way is completed by the next one, since each step compares first.
 Every write is one `papaia.audit/1` row (writer `papaia-ctl/external-realm`).
 """
@@ -59,6 +64,7 @@ from . import (
     chat_relay,
     chat_servers,
     client_bounds,
+    client_keys,
     common,
     deployment,
     memory_profile,
@@ -175,6 +181,17 @@ class ClientTarget:
         )
 
 
+@dataclass(frozen=True)
+class Nodes:
+    """Where the add-ons of a distributed installation run; empty on one host. `keys`: the
+    public keys of the clients of add-ons on another node than the controller, None while
+    their module has not written them or the node did not hand them over."""
+
+    controller: str = ""
+    placed: dict[str, str] = field(default_factory=dict)
+    keys: dict[str, list[dict] | None] = field(default_factory=dict)
+
+
 @dataclass
 class Target:
     plan: rs.Plan
@@ -182,6 +199,7 @@ class Target:
     scopes: dict[str, ScopeTarget]
     clients: dict[str, ClientTarget]
     notes: list[str]
+    nodes: Nodes = Nodes()
 
     def names(self) -> set[str]:
         return (
@@ -191,7 +209,79 @@ class Target:
         )
 
 
-def build(tree: dict, config_dir: Path, repo_root: Path) -> Target:
+def nodes_of(config_dir: Path, repo_root: Path) -> Nodes:
+    """The nodes of a distributed installation, asked for the keys of their add-ons. One
+    that does not answer is named and stops nothing: its keys wait for the next run."""
+    from . import cluster, executor, topology  # they import the render path
+
+    try:
+        if not topology.load_config(config_dir).distributed:
+            return Nodes()
+        found = cluster.load(config_dir, repo_root)
+    except (topology.TopologyError, cluster.ClusterError) as exc:
+        raise ExternalRealmError(str(exc)) from None
+    controller = found.topology.controller
+    placed: dict[str, str] = {}
+    declared: dict[str, list[tuple[str, client_keys.Declaration]]] = {}
+    for addon in deployment.active_addons(deployment.load(config_dir) or {}):
+        name, node = str(addon.get("name") or ""), topology.addon_node(found.topology, addon)
+        placed[name] = node
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(addon, repo_root))  # fmt: skip
+        if node == controller or not (manifest or {}).get("client_keys"):
+            continue
+        try:
+            entries = client_keys.parse_declarations(manifest["client_keys"], f"add-on {name}")
+        except client_keys.ClientKeyError as exc:
+            raise ExternalRealmError(str(exc)) from None
+        declared.setdefault(node, []).extend((name, entry) for entry in entries)
+    keys: dict[str, list[dict] | None] = {}
+    for node, entries in sorted(declared.items()):
+        answer: dict = {}
+        try:
+            result = found.executor(node).run(["client-keys"], capture=True, timeout=60)
+            if result.ok:
+                answer = json.loads(result.stdout)
+                problem = None if isinstance(answer, dict) else "its answer is no key list"
+            else:
+                lines = (result.stderr or result.stdout).strip().splitlines()
+                problem = lines[-1] if lines else f"exit {result.returncode}"
+        except executor.ExecutorError as exc:
+            problem = str(exc)
+        except ValueError:
+            problem = "its answer is no key list"
+        if problem:
+            answer = {}
+            print(f"WARNING: node {node}: the public keys of its add-ons cannot be read: "
+                  f"{problem}", file=sys.stderr, flush=True)  # fmt: skip
+        for name, entry in entries:
+            jwks = answer.get(entry.client)
+            try:
+                keys[entry.client] = None if jwks is None else client_keys.check_jwks(
+                    jwks, f"add-on {name} on node {node}, {entry.client}")  # fmt: skip
+            except client_keys.ClientKeyError as exc:
+                raise ExternalRealmError(str(exc)) from None
+    return Nodes(controller, placed, keys)
+
+
+def _take_node_keys(plan: rs.Plan, nodes: Nodes) -> None:
+    """The keys of add-ons on another node in place of what the controller's folder holds."""
+    for client_id, jwks in nodes.keys.items():
+        spec = plan.clients.get(client_id)
+        if spec is None or spec.key_file is None:
+            continue  # its add-on is left out of the plan, which says why
+        missing = f"module {spec.owner}: no key file {spec.key_file} for {client_id};"
+        plan.notes = [note for note in plan.notes if not note.startswith(missing)]
+        spec.key_file += f" on node {nodes.placed.get(spec.owner)}"
+        spec.jwks, spec.key_missing = jwks or [], not jwks
+        if not jwks:
+            plan.notes.append(f"module {spec.owner}: no key file {spec.key_file} for "
+                              f"{client_id}; it cannot sign in until its key is registered")
+
+
+def build(
+    tree: dict, config_dir: Path, repo_root: Path, nodes: Nodes = Nodes()  # noqa: B008
+) -> Target:
     """What the realm of the external provider must hold for this installation, built
     offline and without a write. ExternalRealmError for a declaration that is refused."""
     root = tree.get("", {})
@@ -199,6 +289,7 @@ def build(tree: dict, config_dir: Path, repo_root: Path) -> Target:
     template = json.loads((repo_root / TEMPLATE).read_text(encoding="utf-8"))
     try:
         plan, _ = rs.installation_plan(tree, config_dir, repo_root, person_policies=False)
+        _take_node_keys(plan, nodes)
         plan.hardening = _hardening(tree, config_dir, repo_root, plan)
         servers = chat_servers.servers(config_dir, repo_root)
         exports = kcs.addon_clients(config_dir, repo_root, generate=False)
@@ -228,6 +319,7 @@ def build(tree: dict, config_dir: Path, repo_root: Path) -> Target:
         _scopes(plan),
         clients,
         [*plan.notes, *plan.hardening.notes, *_not_covered(tree, plan, profiles)],
+        nodes,
     )
 
 
@@ -604,7 +696,10 @@ class _Applier(rs._Actions):
         self.on_hold: list[str] = []
         self.refused: list[str] = []
         self.waiting: list[str] = []
+        # What has to start again for a generated secret: add-ons by name, "" for the core.
         self.restart: set[str] = set()
+        # In a distributed installation: the add-ons whose keys are awaited.
+        self.keyless: set[str] = set()
         # Its rules for the roles of a token scope only read (GET); it never runs.
         self._rules = rs._Reconciler(call, target.plan, False, None, keys=self.keys, master=call)
         # Roles somebody else made: those this run may use, and those that must not count.
@@ -967,19 +1062,22 @@ class _Applier(rs._Actions):
             body["defaultClientScopes"] = sorted(target.default)
             body["optionalClientScopes"] = sorted(target.optional - self._unsound)
         if target.spec is not None and target.spec.service_account:
-            body["attributes"]["jwks.string"] = _jwks([self._account_key(target.client_id)])
+            body["attributes"]["jwks.string"] = _jwks([self._account_key(target)])
             body["attributes"][rs.ROTATED_AT] = rs._now_iso()
         if target.secret is not None and with_secret:
             body["clientAuthenticatorType"] = "client-secret"
             body["secret"] = self._secret(target.secret)
         return body
 
-    def _account_key(self, account: str) -> dict:
+    def _account_key(self, target: ClientTarget) -> dict:
         assert self.keys is not None  # `apply` and `export` have the configuration directory
+        account, nodes = target.client_id, self.target.nodes
         jwk = self.keys.public_jwk(account)
         if jwk is None:
             jwk = self.keys.generate(account)
             print(f"  new key pair of {account} in the configuration directory", flush=True)
+            if nodes.placed.get(target.owner, nodes.controller) != nodes.controller:
+                self.restart.add(target.owner)
         return jwk
 
     def _env_value(self, slot: tuple[str, str]) -> str:
@@ -999,11 +1097,7 @@ class _Applier(rs._Actions):
         value = common.generate_secret(key)
         common.write_env_file(self.config_dir / node / ".env", {key: value})
         print(f"  {key} generated in {node or '.'}/.env", flush=True)
-        self.restart.add(
-            f"papaia-ctl addon start {node.removeprefix('addons/')}"
-            if node.startswith("addons/")
-            else "papaia-ctl setup -y && papaia-ctl start"
-        )
+        self.restart.add(node.removeprefix("addons/") if node.startswith("addons/") else "")
         return value
 
     def _update_attributes(self, change: rs.Change, live: dict, attributes: dict) -> bool:
@@ -1102,6 +1196,8 @@ class _Applier(rs._Actions):
             return
         if not wanted and not spec.service_account:
             self.wait("client", client_id, f"the key file {source}, which its module writes")
+            if spec.owner in self.target.nodes.placed:
+                self.keyless.add(spec.owner)
             return
         attributes = live.get("attributes") or {}
         try:
@@ -1114,7 +1210,7 @@ class _Applier(rs._Actions):
             self.conflict("client", client_id, f"does not hold the public key of {source}")
             return
         if not wanted and self.apply:
-            wanted = [self._account_key(client_id)]
+            wanted = [self._account_key(target)]
         self._update_attributes(
             rs.Change("client", client_id, f"public key registered from {source}",
                       "rotate_client_key" if registered else "set_client_key", rs.KEY_EVENT),
@@ -1361,7 +1457,7 @@ def _run(
     out: Path | None,
 ) -> int:
     realm = _realm(tree)
-    target = build(tree, config_dir, repo_root)
+    target = build(tree, config_dir, repo_root, nodes_of(config_dir, repo_root))
     adopted = _adopted(adopt, target)
     way = connect(realm) if connect is not None else None
     installation = backup_crypt.installation_id(config_dir, create=mode != "plan")
@@ -1425,8 +1521,8 @@ def _summary(applier: _Applier, realm: access.Realm, apply: bool, groups: int) -
             f"its rights in papaia:\n  --adopt={','.join(sorted(applier.held))}",
             flush=True,
         )
-    for command in sorted(applier.restart):
-        print(f"A secret was generated: run '{command}' so its service uses it.", flush=True)
+    if apply:
+        _next_steps(applier)
     found = len(applier.changes) + groups
     open_ = sum(map(len, (applier.conflicts, applier.on_hold, applier.refused, applier.waiting)))
     counts = (
@@ -1439,6 +1535,30 @@ def _summary(applier: _Applier, realm: access.Realm, apply: bool, groups: int) -
     print(f"Realm plan for {realm.name}: {found} missing, {counts}. Nothing was changed.",
           flush=True)  # fmt: skip
     return 1 if found or open_ else 0
+
+
+def _next_steps(applier: _Applier) -> None:
+    """The commands that put what the run generated to use. In a distributed installation in
+    one line and in their order: `addon start` hands the add-on's node its bundle, `start`
+    the others and joins the core services to the add-on."""
+    nodes = applier.target.nodes
+    if not nodes.controller:
+        for name in sorted(applier.restart, key=lambda n: (not n, n)):
+            command = f"papaia-ctl addon start {name}" if name else (
+                "papaia-ctl setup -y && papaia-ctl start")  # fmt: skip
+            print(f"A secret was generated: run '{command}' so its service uses it.", flush=True)
+        return
+    addons = sorted((applier.restart | applier.keyless) - {""})
+    if not addons and not applier.restart:
+        return
+    commands = ["papaia-ctl setup -y"] if "" in applier.restart else []
+    commands += [f"papaia-ctl addon start {name}" for name in addons]
+    why = ["the nodes get the secrets this run generated"] if applier.restart else []
+    why += [f"{name} makes its keys on node {nodes.placed[name]}"
+            for name in sorted(applier.keyless)]  # fmt: skip
+    again = ", then this command once more to register the keys" if applier.keyless else ""
+    print(f"Next: run '{' && '.join([*commands, 'papaia-ctl start'])}'{again} "
+          f"({'; '.join(why)}).", flush=True)  # fmt: skip
 
 
 def main(

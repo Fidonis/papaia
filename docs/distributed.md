@@ -460,7 +460,9 @@ runs on the controller as well and reaches the bridge there directly.
 With an external Keycloak, an add-on that attaches `keycloak` is joined by `idp-bridge`, which
 runs once in the installation. The add-on therefore goes to the node of the bridge, as it goes to
 Keycloak's node with the bundled one; place `idp-bridge` where these add-ons run. On the other
-nodes the link gateway carries `keycloak:8443` to the bridge.
+nodes the link gateway carries `keycloak:8443` to the bridge. The clients of the add-ons of
+every node are created from the controller
+([external-realm.md](external-realm.md#a-distributed-installation)).
 
 What an add-on brings for LibreChat travels in the bundle of the node that runs
 LibreChat, which need not be the add-on's node. `start` installs them there.
@@ -505,6 +507,8 @@ LibreChat, which need not be the add-on's node. `start` installs them there.
   node of Keycloak also holds the secrets of the clients that sign in there, in
   `infra/keycloak/.env` of its bundle, as Keycloak's own database does: with Keycloak at the
   edge those of Mein Bereich and the workplace too, which the role sync sets in the realm.
+  With an external Keycloak, the node of an add-on holds the private keys of the service
+  accounts that add-on declares.
 - **The audit rows of a node** (the realm sync, the proxy hosts) reach papaia-audit through
   the controller, which reads them over the control channel and takes them over as rows of the
   source `papaia-ctl` (two more verbs of the shim, `audit-outbox-read` and `audit-outbox-drop`;

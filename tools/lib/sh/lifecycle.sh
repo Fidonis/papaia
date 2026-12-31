@@ -1400,12 +1400,6 @@ cmd_realm_external() {
     fi
     CONFIG_DIR="$config_dir"
     _require_setup_done
-    local topology
-    topology="$(_topology_mode)" || exit 3
-    if [ "$topology" = "distributed" ]; then
-        error "'realm external' is not available in a distributed installation yet."
-        exit 2
-    fi
     py_cli realm-external "$mode" ${flags[@]+"${flags[@]}"}
 }
 

@@ -29,7 +29,8 @@ changed: no access is stored, so nothing here runs by itself.
 
 It needs an issuer of the form `https://<host>/realms/<realm>` that Keycloak serves. For any
 other provider the command says so and changes nothing; the checklist of `papaia-ctl setup`
-names the objects to create by hand. In a distributed installation it is not available yet.
+names the objects to create by hand.
+On several machines see [A distributed installation](#a-distributed-installation).
 
 ## The order of an installation
 
@@ -44,6 +45,35 @@ names the objects to create by hand. In a distributed installation it is not ava
    fails.
 5. Give persons the roles (`work-user`, `flow-member`, `studio-member`, `papaia-admin`, …) in
    Keycloak. No command does it, and without a role a module lets nobody in.
+
+### A distributed installation
+
+The commands are the same and run on the controller, whose configuration directory holds the
+settings of every node. No node needs an access to the realm. In step 4, `papaia-ctl start`
+follows each `addon start`: it joins the core services to the add-on's network.
+
+```bash
+papaia-ctl addon install <name> [--node=NODE]
+papaia-ctl realm external apply --client=papaia-setup      # clients, secrets, account keys
+papaia-ctl addon start <name> && papaia-ctl start          # hands every node its part
+papaia-ctl realm external apply --client=papaia-setup      # the keys the module made
+```
+
+`apply` ends with a line `Next:` that names these commands while something is left to do.
+
+- **Secrets.** `apply` writes a generated secret into the `.env` on the controller. The node of
+  the service gets it with its next bundle: `addon start` for an add-on, `setup -y` and `start`
+  for a core service. The private key of a service account that an add-on on another node
+  declares travels the same way.
+- **Keys of a module** stay on the node where it made them. `plan`, `apply` and `export` ask
+  that node for the public keys. A node that does not answer is named in a warning; its keys
+  are reported as `waits:`, a registered key stays, and everything else is done.
+- **Where add-ons run.** An add-on that attaches `keycloak` runs on the node of `idp-bridge`
+  ([distributed.md](distributed.md#add-ons)). papaia Flow, Studio, Data and Assist also attach
+  papaia-audit, which runs on the controller: with them leave `idp-bridge` there, and keep a
+  proxy, the model gateway and the chat there as well.
+- `papaia-ctl doctor` asks the provider once, from the controller, about the clients of every
+  node.
 
 **Sign-out.** Signing out in one module ends the session at the provider. For the others to end
 at once, Keycloak calls them at `https://<module>.<domain>/…/backchannel-logout`: its host has to

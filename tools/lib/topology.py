@@ -1654,6 +1654,23 @@ def _retained_volumes(
     return sorted(k for k, owner in owners.items() if profiles.intersection(owner.profiles))
 
 
+def _ship_account_keys(config_dir: Path, staging: Path, addon: str) -> None:
+    """The private keys of the service accounts of an add-on on another node. With the
+    bundled Keycloak the realm sync makes them on that node; for an external one
+    `papaia-ctl realm external apply` makes them on the controller."""
+    from . import realm_sync  # local: it reaches this module through the render path
+
+    keys = realm_sync.keystore(config_dir)
+    if not keys.root.is_dir():
+        return
+    accounts = realm_sync.reading_register(config_dir).service_accounts
+    for folder in sorted(keys.root.iterdir()):
+        entry = accounts.get(folder.name)
+        if entry is not None and entry.declared_by(addon):
+            key = keys.key_path(folder.name)
+            _copy_path(key, staging / key.relative_to(config_dir))
+
+
 @dataclass
 class NodeBundle:
     node: str
@@ -1822,6 +1839,8 @@ def project_node(
             # containers and volumes are named after it.
             node_path = f"{node.config_dir}/addons/{name}/{local_path.name}"
             _copy_addon(local_path, staging / "addons" / name / local_path.name)
+            if idp_bridge.external(root):
+                _ship_account_keys(config_dir, staging, name)
         bundle_env = config_dir / "addons" / name / ".env"
         if bundle_env.is_file():
             _copy_path(bundle_env, staging / "addons" / name / ".env")
