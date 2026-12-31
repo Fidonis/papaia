@@ -52,6 +52,9 @@ MAX_CODE = 512 * 1024
 # What the memory of the container holds besides a full work folder: /tmp and /dev/shm
 # (64 MB each), the supervisor and an interpreter.
 MEMORY_BESIDES_DISK_MB = 256
+# While a run ends, the supervisor itself holds the files the run was given and the files
+# it collects, each up to SANDBOX_SESSION_MB.
+SESSIONS_HELD = 2
 
 
 class CleanupError(Exception):
@@ -89,10 +92,12 @@ class Settings:
             raise ValueError("SANDBOX_CPUS must be above 0 and at most 64")
         memory = number("SANDBOX_MEMORY_MB", 1024)
         disk = number("SANDBOX_DISK_MB", 256)
+        session = number("SANDBOX_SESSION_MB", 100)
         # The files of a run are memory: filling them must not end the container.
-        if memory < disk + MEMORY_BESIDES_DISK_MB:
+        if memory < disk + MEMORY_BESIDES_DISK_MB + SESSIONS_HELD * session:
             raise ValueError(
-                f"SANDBOX_MEMORY_MB must be at least SANDBOX_DISK_MB + {MEMORY_BESIDES_DISK_MB}"
+                "SANDBOX_MEMORY_MB must be at least SANDBOX_DISK_MB + "
+                f"{SESSIONS_HELD} x SANDBOX_SESSION_MB + {MEMORY_BESIDES_DISK_MB}"
             )
         return cls(
             control=text("SANDBOX_CONTROL_SOCKET", "/run/papaia-sandbox/control.sock"),
@@ -105,7 +110,7 @@ class Settings:
             disk_mb=disk,
             cpus=cpus,
             max_file=number("SANDBOX_MAX_FILE_MB", 20) * MIB,
-            max_total=number("SANDBOX_SESSION_MB", 100) * MIB,
+            max_total=session * MIB,
         )
 
     @property
@@ -569,6 +574,8 @@ class Executor:
                             reply.get("duration_ms"),
                         )
                         protocol.send_message(sock, reply, attached)
+                        # Not held on to while the next job is received.
+                        del header, blobs, reply, attached
             except (OSError, protocol.ProtocolError) as error:
                 _log.debug("no gateway: %s", type(error).__name__)
                 time.sleep(1.0)

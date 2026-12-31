@@ -105,7 +105,7 @@ Set in the root `.env`; empty keeps the default. `papaia-ctl start` applies a ch
 |---|---|---|
 | `SANDBOX_EXECUTORS` | 2 | executor containers, and so runs at the same time |
 | `SANDBOX_TIMEOUT_SECONDS` | 60 | time of one run |
-| `SANDBOX_MEMORY_MB` | 1024 | memory of one executor, its work directory included; at least `SANDBOX_DISK_MB` + 256 |
+| `SANDBOX_MEMORY_MB` | 1024 | memory of one executor, its work directory included; at least `SANDBOX_DISK_MB` + 2 × `SANDBOX_SESSION_MB` + 256 |
 | `SANDBOX_CPUS` | 1 | processors of one executor |
 | `SANDBOX_DISK_MB` | 256 | size of the work directory of a run |
 | `SANDBOX_MAX_FILE_MB` | 20 | one file, in and out |

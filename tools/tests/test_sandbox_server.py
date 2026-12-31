@@ -370,6 +370,8 @@ def test_files_the_client_expects_must_still_be_there(build):
         "missing": [gone],
     }
     assert app.executor.jobs == []
+    [row] = [row for row in app.rows if row["operation"] == "run_code"]
+    assert (row["result"], row["error_code"]) == ("denied", "PK-ACCESS-001")
     assert payload(call(app, meta={"papaia/files": [stored.file_id]}))["ok"] is True
 
 
@@ -671,6 +673,26 @@ def test_a_file_goes_up_is_listed_comes_down_and_is_deleted(served):
     assert sent["X-Content-Type-Options"] == "nosniff"
     assert request("DELETE", f"/files/{entry['file_id']}")[0] == 204
     assert request("GET", f"/files/{entry['file_id']}")[0] in (403, 404)
+
+
+def test_a_file_whose_deletion_cannot_be_recorded_stays(served):
+    app, request = served
+    status, _, body = request("POST", "/files?name=a.txt", b"x")
+    assert status == 201
+    file_id = json.loads(body)["file_id"]
+    record = app.audit.writer.record
+
+    def full(row):
+        if row["operation"] == "delete_file":
+            raise OSError("no space left")
+        return record(row)
+
+    app.audit.writer.record = full
+    status, _, body = request("DELETE", f"/files/{file_id}")
+    assert status != 204 and json.loads(body)["code"] == "PK-UPSTREAM-001"
+    app.audit.writer.record = record
+    assert request("GET", f"/files/{file_id}")[0] == 200
+    assert request("DELETE", f"/files/{file_id}")[0] == 204
 
 
 def test_the_list_of_files_is_bounded_and_recorded_like_the_tool(served):

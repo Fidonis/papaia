@@ -230,7 +230,12 @@ def test_times_set_on_the_work_folder_do_not_reach_the_next_run(tmp_path: Path):
 def test_a_work_folder_that_could_fill_the_memory_is_refused(tmp_path: Path):
     with pytest.raises(ValueError, match="SANDBOX_MEMORY_MB"):
         settings(tmp_path, SANDBOX_MEMORY_MB="512", SANDBOX_DISK_MB="512")
-    assert settings(tmp_path, SANDBOX_MEMORY_MB="768", SANDBOX_DISK_MB="512").disk_mb == 512
+    # The supervisor holds the files of a session twice: given to the run and collected.
+    with pytest.raises(ValueError, match="SANDBOX_SESSION_MB"):
+        settings(tmp_path, SANDBOX_MEMORY_MB="967", SANDBOX_DISK_MB="512")
+    assert settings(tmp_path, SANDBOX_MEMORY_MB="968", SANDBOX_DISK_MB="512").disk_mb == 512
+    with pytest.raises(ValueError, match="SANDBOX_SESSION_MB"):
+        settings(tmp_path, SANDBOX_SESSION_MB="400")
 
 
 def test_only_new_and_changed_plain_files_are_collected(tmp_path: Path):
