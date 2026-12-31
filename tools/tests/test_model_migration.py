@@ -26,6 +26,7 @@ from lib import (
     model_file,
     model_gateway,
     model_migration,
+    model_routes,
     topology,
 )
 
@@ -208,12 +209,18 @@ def test_write_puts_models_and_keys_into_files_start_takes(installation):
     lines = "\n".join(model_migration.write(installation.config, installation.repo, _database()))
 
     assert "model 'team-db': written" in lines and "NOT WRITTEN 'cloud'" in lines
+    assert "its server key is not taken over" in lines
+    assert "PAPAIA_MODEL_DATABASE_ROUTES names it" in lines
     env = common.parse_env_file(installation.config / ".env")
-    assert env["PAPAIA_MODEL_DATABASE_ROUTES"] == "other=internal", "its class is in the file now"
+    assert env["PAPAIA_MODEL_DATABASE_ROUTES"] == "team-db=public,other=internal"
     assert keys.read_text(encoding="utf-8").startswith(_TYPED_KEYS), "what was there stays"
     found = {name: models for name, models, _ in model_file.keys(installation.config)}
     assert found["kept"] == ["team-db"] and found["one-model"] == ["team-db"]
     assert "team-db" in found["everything"] and "papaia-chat" in found["everything"]
+
+    # On LiteLLM the name stands in both places and takes the lower class.
+    _render(installation)
+    assert _litellm(installation)["team-db"]["model_info"][model_routes.CLASS_KEY] == "public"
 
     # With agentgateway as the gateway, the render takes both files as they are.
     common.write_env_file(installation.config / ".env", {
@@ -232,7 +239,89 @@ def test_write_puts_models_and_keys_into_files_start_takes(installation):
     assert keys.read_bytes() == before and "written" not in again.replace("NOT WRITTEN", "")
     outstanding = model_migration.inventory(
         installation.config, _database(), installation.repo).outstanding(installation.config)
-    assert outstanding == ["model 'cloud'"]
+    assert len(outstanding) == 2 and outstanding[1] == "model 'cloud'"
+    assert outstanding[0].startswith("model 'team-db': ") and "still holds it" in outstanding[0]
+
+
+def _class_change(inst, name: str, value: str) -> dict:
+    """A change in the browser that sets model `name` with the class `value`."""
+    return model_config.checked_request({
+        "format": model_config.CHANGE_FORMAT, "revision": model_config.revision(inst.config),
+        "set": [{"name": name, "url": "http://localai:8080/v1", "class": value}]})
+
+
+def _refused(inst, request: dict) -> list[str]:
+    with pytest.raises(model_config.Refused) as refused:
+        model_config.apply(inst.config, inst.repo, request, "anna", None)
+    return [e["code"] for e in refused.value.errors]
+
+
+def test_a_browser_change_keeps_a_database_declaration(installation):
+    env = installation.config / ".env"
+    common.write_env_file(env, {"PAPAIA_MODEL_DATABASE_ROUTES": "team-db=internal"})
+    _render(installation)
+
+    assert _refused(installation, _class_change(installation, "team-db", "confidential")) == [
+        "name_taken"]
+    assert common.parse_env_file(env)["PAPAIA_MODEL_DATABASE_ROUTES"] == "team-db=internal"
+    assert not (installation.config / model_file.MODELS_FILE).exists()
+
+
+def test_a_model_taken_over_stays_at_the_database_ceiling(installation):
+    env = installation.config / ".env"
+    model_migration.write(installation.config, installation.repo, Admin(_stored("team-db")))
+    assert common.parse_env_file(env)["PAPAIA_MODEL_DATABASE_ROUTES"] == "team-db=internal"
+    _render(installation)
+
+    raised = _class_change(installation, "team-db", "confidential")
+    assert _refused(installation, raised) == ["class_not_allowed"]
+    # The operator has deleted the model in LiteLLM and removes the name: no limit left.
+    common.write_env_file(env, {"PAPAIA_MODEL_DATABASE_ROUTES": ""})
+    raised = _class_change(installation, "team-db", "confidential")
+    assert model_config.apply(installation.config, installation.repo, raised, "anna",
+                              None)["status"] == "applied"
+
+
+def test_a_database_model_the_file_names_still_keeps_litellm(installation):
+    _from_before(installation)
+    model_migration.write(installation.config, installation.repo, Admin(_stored("team-db")))
+
+    options, said, _ = _move(installation, Admin(_stored("team-db")))
+
+    assert options is None and "still holds it" in said, said
+    assert _move(installation, Admin())[0] == _SWITCH  # deleted in LiteLLM
+
+
+def test_limits_on_module_keys_and_further_deployments_are_named(installation):
+    _from_before(installation)
+    admin = Admin(
+        _stored("team-db"), _stored("team-db"),
+        keys=(_key(model_gateway.key_alias("wiki"), "papaia-chat", max_budget=10,
+                   blocked=True),))
+
+    options, said, _ = _move(installation, admin)
+
+    assert options is None, said
+    assert "key of module 'wiki': agentgateway does not apply its blocked, budget 10" in said
+    assert "model 'team-db' (2 deployments)" in said
+
+
+def test_a_team_key_gets_no_more_than_its_team_allows(installation):
+    admin = Admin(
+        keys=(_key("tool", team_id="t1"),
+              _key("two", "papaia-chat", "papaia-embed", team_id="t1", max_budget=3),
+              _key("other", "papaia-embed", team_id="t1"), _key("orphan", team_id="t9")),
+        teams=({"team_id": "t1", "team_alias": "research", "models": ["papaia-chat"]},))
+
+    lines = "\n".join(model_migration.write(installation.config, installation.repo, admin))
+
+    found = {name: models for name, models, _ in model_file.keys(installation.config)}
+    assert found == {"tool": ["papaia-chat"], "two": ["papaia-chat"]}, lines
+    assert "not carried over: budget 3" in lines
+    assert "NOT WRITTEN key 'other'" in lines and "NOT WRITTEN key 'orphan'" in lines
+    left = model_migration.inventory(
+        installation.config, admin, installation.repo).outstanding(installation.config)
+    assert "key 'two': agentgateway does not apply its budget 3" in left
 
 
 def test_one_model_that_cannot_be_declared_stops_no_other(installation):
@@ -274,7 +363,9 @@ def test_two_keys_of_one_name_and_keys_that_are_over(installation):
     assert "stopped" not in lines
     outstanding = model_migration.inventory(
         installation.config, admin, installation.repo).outstanding(installation.config)
-    assert outstanding == ["key 'ci-tool': models 'papaia-chat'"]
+    assert outstanding == [
+        "key 'CI tool': agentgateway does not apply its expiry '2099-01-01T00:00:00+00:00'",
+        "key 'ci-tool': models 'papaia-chat'"]
 
 
 def test_write_creates_the_key_file(installation):
@@ -290,9 +381,10 @@ def test_write_creates_the_key_file(installation):
                                   "keys:\n  - name: a\n    models: [papaia-chat]\n...\n"])
 def test_a_key_file_that_cannot_be_extended_stays_as_it_is(installation, text):
     path = _write_keys_file(installation, text)
-    with pytest.raises((model_gateway.ModelGatewayError, model_file.ModelFileError)):
-        model_migration.write(installation.config, installation.repo,
-                              Admin(keys=(_key("tool", "papaia-chat"),)))
+    lines = "\n".join(model_migration.write(
+        installation.config, installation.repo,
+        Admin(_stored("team-db"), keys=(_key("tool", "papaia-chat"),))))
+    assert "NOT WRITTEN key tool" in lines and "model 'team-db': written" in lines, lines
     assert path.read_text(encoding="utf-8") == text
 
 
@@ -308,7 +400,10 @@ def test_write_waits_for_a_second_person(installation):
     assert "waits for a second person" in lines and "model 'team-db': written" not in lines
     assert not (installation.config / model_file.MODELS_FILE).exists()
     assert [name for name, _, _ in model_file.keys(installation.config)] == ["chat"]
-    assert model_config.show(installation.config, installation.repo)["pending"]
+    pending = model_config.show(installation.config, installation.repo)["pending"]
+    model_config.approve(installation.config, installation.repo, pending["id"], "ben")
+    env = common.parse_env_file(installation.config / ".env")
+    assert env["PAPAIA_MODEL_DATABASE_ROUTES"] == "team-db=internal"
 
 
 def test_the_commands_of_the_move(installation, monkeypatch, capsys):
@@ -321,7 +416,11 @@ def test_the_commands_of_the_move(installation, monkeypatch, capsys):
     assert "written" in capsys.readouterr().out
 
     _from_before(installation)
-    assert cli.main([*argv, "model-gateway-move", "--from=1.16.0"]) == 0
+    move = [*argv, "model-gateway-move", "--from=1.16.0"]
+    assert cli.main(move) == cli.MODEL_GATEWAY_STAYS  # LiteLLM's database still holds team-db
+    capsys.readouterr()
+    monkeypatch.setattr(model_gateway, "connect", lambda config_dir: Admin())
+    assert cli.main(move) == 0
     assert capsys.readouterr().out.split() == _SWITCH
     assert cli.main([*argv, "model-gateway-move", "--from=1.17.0"]) == cli.MODEL_GATEWAY_STAYS
 
@@ -331,47 +430,77 @@ def test_the_commands_of_the_move(installation, monkeypatch, capsys):
 _HARNESS = """
 set -euo pipefail
 source "@SH@/log.sh"; source "@SH@/prompt.sh"; source "@SH@/upgrade.sh"
-CONFIG_DIR=/nowhere
+CONFIG_DIR="@DIR@"
 py_cli() { @PY_CLI@; }
-cmd_setup() { echo "setup $*"; @SETUP@; echo "setup done"; }
-cmd_start() { echo "start $*"; @START@; }
+cmd_setup() {
+    echo "setup $*"
+    case "$*" in
+        *=agentgateway*) echo "COMPOSE_PROFILES=agentgateway" > "$CONFIG_DIR/.env" ;;
+    esac
+    @SETUP@; echo "setup done"
+}
+cmd_start() { echo "start on $(cat "$CONFIG_DIR/.env")"; echo "start $*"; @START@; }
 _upgrade_move_gateway 1.16.0 0 0
 echo "step over"
 """
 _MOVES = 'printf "%s\\n" --model-gateway=agentgateway'
+_BEFORE = "COMPOSE_PROFILES=litellm\n"
 
 
-def _step(*, py_cli: str = _MOVES, setup: str = ":", start: str = "return 0"):
-    script = (_HARNESS.replace("@SH@", (REPO / "tools" / "lib" / "sh").as_posix())
-              .replace("@PY_CLI@", py_cli).replace("@SETUP@", setup).replace("@START@", start))
-    done = subprocess.run([shutil.which("bash") or "bash", "-c", script], capture_output=True,
-                          text=True, timeout=60, check=False, stdin=subprocess.DEVNULL)
-    return done.returncode, done.stdout + done.stderr
+@pytest.fixture
+def step(tmp_path: Path):
+    env = tmp_path / ".env"
+    env.write_text(_BEFORE, encoding="utf-8")
+
+    def run(*, py_cli: str = _MOVES, setup: str = ":", start: str = "return 0"):
+        script = _HARNESS.replace("@SH@", (REPO / "tools" / "lib" / "sh").as_posix())
+        for placeholder, value in (("@DIR@", tmp_path.as_posix()), ("@PY_CLI@", py_cli),
+                                   ("@SETUP@", setup), ("@START@", start)):
+            script = script.replace(placeholder, value)
+        env.write_text(_BEFORE, encoding="utf-8")
+        done = subprocess.run(
+            [shutil.which("bash") or "bash", "-c", script], capture_output=True, text=True,
+            timeout=60, check=False, stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout + done.stderr, env.read_text(encoding="utf-8")
+
+    return run
 
 
-def test_the_upgrade_step_leaves_alone_what_stays():
+def test_the_upgrade_step_leaves_alone_what_stays(step):
     for nothing in ("return 10", ":"):
-        code, said = _step(py_cli=nothing)
+        code, said, env = step(py_cli=nothing)
         assert code == 0 and "step over" in said and "setup" not in said, (nothing, said)
+        assert env == _BEFORE
 
 
-def test_the_upgrade_step_moves_and_starts():
-    code, said = _step()
+def test_the_upgrade_step_moves_and_starts(step):
+    code, said, env = step()
     assert code == 0, said
-    assert "setup -y --model-gateway=agentgateway --config-dir=/nowhere" in said
-    assert "start --addons --config-dir=/nowhere" in said and "agentgateway serves" in said
-    assert _step(start="return 4")[0] == 0
+    assert "setup -y --model-gateway=agentgateway --config-dir=" in said
+    assert "start --addons --config-dir=" in said and "agentgateway serves" in said
+    assert env != _BEFORE
+    assert step(start="return 4")[0] == 0
 
 
-def test_a_setup_that_fails_on_its_way_moves_nothing():
-    code, said = _step(setup="false; echo ran-past")
+def test_a_setup_that_fails_on_its_way_moves_nothing(step):
+    code, said, env = step(setup="false; echo ran-past")
     assert code == 0 and "ran-past" not in said, said
     assert "not moved" in said and "start " not in said and "step over" in said
+    assert env == _BEFORE  # also what `setup` had stored before it refused
 
 
-def test_a_start_that_fails_goes_back_to_litellm():
-    once = 'if [ -e "$mark" ]; then return 0; fi; : > "$mark"; return 1'
-    code, said = _step(start=f'mark="${{TMPDIR:-/tmp}}/papaia-move-$$"; {once}')
+def test_a_start_that_cannot_bring_the_stack_up_goes_back_to_litellm(step, tmp_path: Path):
+    once = f'if [ -e "{tmp_path.as_posix()}/once" ]; then return 0; fi; : > "$CONFIG_DIR/once"'
+    code, said, env = step(start=f"{once}; return 1")
     assert code == 0 and "setup -y --model-gateway=litellm" in said and "serves again" in said
-    code, said = _step(start="return 1")
+    # The way back starts from the settings before the move: no profile agentgateway.
+    assert said.rindex("start on COMPOSE_PROFILES=litellm") > said.index("=litellm --config")
+    assert env == _BEFORE
+    code, said, env = step(start="return 1")
     assert code == 1 and "did not come back" in said and "step over" not in said, said
+
+
+def test_a_step_of_start_that_fails_keeps_the_move(step):
+    code, said, env = step(start="return 3")
+    assert code == 3 and "did not complete" in said, said
+    assert "--model-gateway=litellm --config" not in said and env != _BEFORE

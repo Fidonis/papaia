@@ -37,18 +37,24 @@ This amends point 1 of ADR 0053 for the upgrade from 1.16.
    and teams of LiteLLM's database and what agentgateway would not serve of the configuration.
 2. Where nothing stays behind, the question whether to move has "yes" as its default, and a run
    without a terminal takes it. Where something stays behind, each item is named and only a yes
-   moves. A model that is in the operator's model file, and a key that is in the key file,
-   counts as taken over.
+   moves. A model counts as long as LiteLLM's database holds it, also when the operator's model
+   file names it, since only the database may have its server key. A key that is in the key
+   file counts as taken over; its budget, rate limits and expiry, and limits somebody set on
+   the keys of modules, count as left behind.
 3. A run without a terminal also keeps LiteLLM where the operator named it (on one host,
    `PAPAIA_MODEL_GATEWAY=litellm`, which a person or a switch that was refused wrote), where an
    own reverse proxy is in front and nobody has confirmed that no forward to the gateway is
    left, and where LiteLLM cannot be asked. Each of these is said, with how to move later.
 4. The move is `setup --model-gateway=agentgateway` followed by `start`. A `setup` that
-   refuses leaves LiteLLM; a `start` that fails switches back.
+   refuses leaves the settings as they were. A `start` that cannot bring the stack up takes the settings from
+   before the move back and starts again; a step that fails once the containers run keeps the
+   move.
 5. `model-gateway migrate-report --write` puts what can be taken over into the operator's model
    and key files. The models are checked by the rules of a change in the browser, the four-eyes
    rule included; the key entries go into the file directly. It declares a server outside the
-   installation only when asked to, and it writes no key value: LiteLLM gives none out.
+   installation only when asked to, and it writes no key value: LiteLLM gives none out. While
+   LiteLLM holds a model, `PAPAIA_MODEL_DATABASE_ROUTES` names it and it takes the lower of
+   that class and its own.
 6. An upgrade from a release before 1.16 keeps the answer it gave to the question of 1.16.0
    and stays on LiteLLM where that was "no"; it says how to move.
 7. The way back, `setup --model-gateway=litellm`, stays for this release.

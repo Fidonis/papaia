@@ -1335,12 +1335,19 @@ _upgrade_move_gateway() {
     local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
     [ "$force" = "1" ] && start_flags+=(--force)
     [ "$insecure_images" = "1" ] && start_flags+=(--insecure-images)
+    # The settings from before the move: the way back takes the profile agentgateway out
+    # again unless it ran already, which `setup --model-gateway=litellm` does not.
+    local before
+    before="$(mktemp)"
+    cat "$CONFIG_DIR/.env" > "$before"
     info "Moving the model gateway to agentgateway..."
     set +e
     ( set -e; cmd_setup -y ${move[@]+"${move[@]}"} --config-dir="$CONFIG_DIR" )
     rc=$?
     set -e
     if [ "$rc" -ne 0 ]; then
+        cat "$before" > "$CONFIG_DIR/.env"
+        rm -f "$before"
         warn "The installation was not moved (see above); LiteLLM keeps serving."
         return 0
     fi
@@ -1350,10 +1357,21 @@ _upgrade_move_gateway() {
     set -e
     # Status 4: the core runs and only add-ons did not start, which `start` named.
     if [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]; then
+        rm -f "$before"
         success "agentgateway serves the models. Back: papaia-ctl setup --model-gateway=litellm, then start."
         return 0
     fi
+    # Status 3: a step of `start` failed, which is no reason to undo the move.
+    if [ "$rc" -eq 3 ]; then
+        rm -f "$before"
+        error "The installation is set to agentgateway, but 'start' did not complete (see above)."
+        error "Fix the cause and run: papaia-ctl start --addons. Back to LiteLLM:"
+        error "papaia-ctl setup --model-gateway=litellm, then papaia-ctl start."
+        return 3
+    fi
     warn "The stack did not start on agentgateway; going back to LiteLLM."
+    cat "$before" > "$CONFIG_DIR/.env"
+    rm -f "$before"
     set +e
     (
         set -e

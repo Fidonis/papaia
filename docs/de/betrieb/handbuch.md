@@ -286,8 +286,10 @@ laufende LiteLLM, was nur dort liegt, und was agentgateway an der Konfiguration 
 - Bleibt nichts zurück, ist die Vorgabe der Frage „ja“. **Ohne Terminal** (Ein- oder Ausgabe
   ist keines, etwa bei einem Upgrade aus dem Manager) wechselt die Installation dann **ohne
   Rückfrage**.
-- Bleibt etwas zurück (Modelle, Schlüssel, Teams oder Routen), nennt das Upgrade jeden Punkt;
-  ohne ein „ja“ bleibt LiteLLM.
+- Bleibt etwas zurück, nennt das Upgrade jeden Punkt; ohne ein „ja“ bleibt LiteLLM. Dazu
+  zählen jedes Modell, das noch in der Datenbank von LiteLLM steht (auch wenn die Modelldatei
+  es schon nennt: nur dort liegt sein Serverschlüssel), Schlüssel, Budgets, Ratengrenzen und
+  Sperren, Teams und Routen.
 - LiteLLM bleibt außerdem, wenn `PAPAIA_MODEL_GATEWAY=litellm` gesetzt ist (ein Host), wenn bei
   eigenem Reverse Proxy nicht bestätigt ist, dass keine Weiterleitung auf Port 4000 mehr besteht
   (auf einem Terminal fragt das Upgrade danach), oder wenn LiteLLM nicht antwortet.
@@ -299,7 +301,10 @@ mit `papaia-ctl setup --model-gateway=litellm` und `papaia-ctl start`.
 **Vorher ansehen:** `papaia-ctl model-gateway migrate-report` nennt, was in der Datenbank von
 LiteLLM liegt. Mit `--write` übernimmt der Befehl Modelle und Schlüssel, soweit das geht, in
 `models.yaml` und `keys.yaml`; einen noch nicht angegebenen Modellserver außerhalb der
-Installation trägt er nur mit `--declare-servers` ein. Schlüsselwerte schreibt er nicht.
+Installation trägt er nur mit `--declare-servers` ein. Schlüsselwerte schreibt er nicht: den
+Serverschlüssel eines Modells vor dem Löschen in LiteLLM eintragen. Solange LiteLLM das Modell
+noch führt, steht sein Name in `PAPAIA_MODEL_DATABASE_ROUTES` und es gilt die niedrigere
+Datenklasse; den Namen danach dort entfernen.
 
 **Was mit dem Wechsel wegfällt,** auch wenn nichts genannt wird: die Nutzungshistorie von
 LiteLLM wird nicht mehr angezeigt (sie bleibt in seiner Datenbank), Bildgenerierung und die

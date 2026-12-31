@@ -99,7 +99,7 @@ It runs after every stage is complete, asks the running LiteLLM what it holds, a
 | The installation | On a terminal | Without one |
 |---|---|---|
 | leaves nothing behind | asked, yes by default | moves |
-| leaves a model, key, team or route behind | each is named; asked, no by default | stays |
+| leaves a model, key, team, limit or route behind | each is named; asked, no by default | stays |
 | was told to use LiteLLM (`PAPAIA_MODEL_GATEWAY=litellm`, one host) | asked, no by default | stays |
 | has a reverse proxy of its own without the [confirmation](#the-public-address) | asked, no by default; a yes confirms | stays |
 | runs a LiteLLM that does not answer | stays | stays |
@@ -107,8 +107,16 @@ It runs after every stage is complete, asks the running LiteLLM what it holds, a
 "Without one" is a run whose input, output or error output is no terminal, such as an upgrade
 started from the manager. An upgrade started with `-y` on a terminal still asks. Where the
 installation stays, the upgrade says why and how to move later; it is complete either way. A
-`setup` that refuses leaves LiteLLM serving, and when `start` fails after the move, the
-upgrade switches back to LiteLLM and starts again.
+`setup` that refuses leaves the settings as they were, and when `start` cannot bring the stack up after the
+move, the upgrade takes the settings from before the move back and starts again. When the
+containers run and a later step of `start` fails, the move stays, and the upgrade ends with
+exit status 3.
+
+Named as left behind are: every model LiteLLM's database still holds, also one the model file
+names, because only the database may have its server key; every key that the key file does not
+name; the budgets, rate limits and expiry dates of keys, and a budget, limit or block
+somebody set on the key of a module; teams; and what agentgateway would not serve of the
+configuration.
 
 An upgrade from a release before 1.16 asks the question of 1.16.0 as before and keeps its
 answer.
@@ -731,7 +739,10 @@ Rules of the render:
   ```
 
   The entries go into the route file with every render, so they stay through `start` and an
-  upgrade; a line added to the file by hand does not. The class is `internal` at most: the
+  upgrade; a line added to the file by hand does not. A name of the
+  [model file](#models-and-keys-of-your-own) may stand here as well, which
+  [taking over](#taking-over-models-and-keys) does: the model then takes the lower of the two
+  classes. The class is `internal` at most: the
   render checks neither the address nor the exit of such a model. It does not see a fallback
   set in the admin interface either, so declare the lowest class among the models it can reach.
   Fallbacks and groups of the rendered configuration count for a declared model: it receives
@@ -1130,7 +1141,7 @@ calls the core):
 | `model-config-apply --request=FILE --requested-by=PERSON` | the same checks, then writes |
 | `model-config-approve --id=ID --approved-by=PERSON` | a second person applies a waiting change |
 | `model-config-reject --id=ID --rejected-by=PERSON` | drops a waiting change |
-| `model-config-revert --id=ID --requested-by=PERSON` | brings back what the last applied change replaced |
+| `model-config-revert --id=ID --requested-by=PERSON` | brings back what the last applied change replaced, without a second person: it is for a change whose apply job failed |
 
 The request is a JSON file (`papaia.model-change/1`) with the `revision` of `show` and, as
 needed, `set` (whole entries of models.yaml), `remove`, `defaults` (`chat`, `structured`,
@@ -1141,7 +1152,8 @@ it picks (`INFERENCE_HOST_<NAME>` outside, `MODEL_KEY_<NAME>` inside the install
 never shows it. A stored key is used only for the scheme, host and port it serves already;
 another address needs the key again. A refused change (exit 3) writes nothing and names
 entry, field and a fixed code; so is a change that would name a data class the route cannot
-take (plain http, a hosted test model).
+take (plain http, a hosted test model, a name `PAPAIA_MODEL_DATABASE_ROUTES` declares). A
+change cannot add a model under such a name, and never removes a name from the variable.
 
 **A change cannot point the gateway at the installation's services or networks**
 (`inside_installation`). A server it names, with `url` or `trust`, is one of the model servers
@@ -1282,17 +1294,22 @@ what became of each:
 - A model is checked by the rules of a [change in the browser](#change-the-models-in-the-browser),
   the four-eyes rule included, and left out with the reason when it breaks one. A server
   outside the installation that is not declared is declared only with `--declare-servers`.
-  A class that `PAPAIA_MODEL_DATABASE_ROUTES` gave a model moves into its entry.
-- A model's **server key** is not written: set it in the model's entry afterwards.
+- While LiteLLM still holds a model, `PAPAIA_MODEL_DATABASE_ROUTES` names it: the command
+  adds a model that is not named there with `internal`. A model named in both places takes
+  the lower class. Remove the name once you have deleted the model in LiteLLM.
+- A model's **server key** is not written, because LiteLLM gives none out: set it for the
+  model before you delete it in LiteLLM.
 - A key gets the name from its alias, in the characters a name takes, and the models it had
   that agentgateway serves; a key for all models gets all of those. After the next `start`
   its new value is in `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/<name>`: give it
-  to whoever held the old one. Budgets and expiry dates are not taken over; a blocked or
-  expired key is left out. Of two aliases that give the same name, the first is written and
-  the other named.
+  to whoever held the old one. Budgets, rate limits and expiry dates are not taken over; a
+  blocked or expired key is left out. The key of a team gets no more than the team allows,
+  and is left out when that cannot be told. Of two aliases that give the same name, the first
+  is written and the other named.
 - What is in the files already stays as it is, so the command can be run again.
 
-Delete the models in LiteLLM's Admin UI once the files hold them.
+Delete the models in LiteLLM's Admin UI once the files hold them and each has its server key.
+The upgrade does not move an installation without a yes while LiteLLM's database holds one.
 
 ### Checks
 

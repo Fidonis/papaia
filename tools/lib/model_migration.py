@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import tempfile
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -50,7 +50,8 @@ _NO_COUNTERPART = ("agentgateway has no budgets, users or teams, does not take o
                    "usage history, generates no images and serves no Ollama API.")
 # The team LiteLLM files the sessions of its own Admin UI under: no key anybody made.
 _UI_TEAM = "litellm-dashboard"
-_ALL_MODELS = "all-proxy-models"
+# What LiteLLM writes in a list of models for "no restriction".
+_ANY_MODEL = frozenset({"all-proxy-models", "all-team-models"})
 # Written by `--write` into the audit log as who changed the model file.
 _PERSON = "papaia-ctl"
 _KEYS_HEADER = ("# Keys for tools of your own (docs/model-gateway.md, \"Models and keys of "
@@ -148,12 +149,32 @@ def _proposal(entry: dict, classes: dict[str, str],
     return item, notes
 
 
+def _limits(row: dict) -> tuple[str, ...]:
+    """What LiteLLM holds a key to and agentgateway does not know."""
+    found = ["blocked"] if row.get("blocked") is True else []
+    for column, label in (("max_budget", "budget"), ("rpm_limit", "requests per minute"),
+                          ("tpm_limit", "tokens per minute"),
+                          ("max_parallel_requests", "parallel requests")):
+        value = row.get(column)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            found.append(f"{label} {value}")
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    if (row.get("model_max_budget") or metadata.get("model_rpm_limit")
+            or metadata.get("model_tpm_limit")):
+        found.append("limits per model")
+    if isinstance(row.get("expires"), str):
+        found.append(f"expiry {_shown(row['expires'])}")
+    return tuple(found)
+
+
 @dataclass(frozen=True)
 class Key:
     alias: str | None
     models: tuple[str, ...]  # empty: every model
-    budget: float | None = None
-    expires: str | None = None
+    limits: tuple[str, ...] = ()
+    team: str | None = None
+    # The models the key's team allows; None: the team, if any, restricts none.
+    team_models: tuple[str, ...] | None = None
 
     @property
     def name(self) -> str:
@@ -163,8 +184,7 @@ class Key:
     def line(self) -> str:
         return (f"{_shown(self.alias) if self.alias else '(without a name)'}: models "
                 f"{', '.join(_shown(m) for m in self.models) or 'all'}"
-                + (f", budget {self.budget}" if self.budget is not None else "")
-                + (f", expires {_shown(self.expires)}" if self.expires else ""))
+                + "".join(f", {limit}" for limit in self.limits))
 
 
 def _expired(value: object) -> bool:
@@ -175,9 +195,11 @@ def _expired(value: object) -> bool:
     return until.replace(tzinfo=until.tzinfo or timezone.utc) < datetime.now(timezone.utc)
 
 
-def _own_keys(admin) -> list[Key]:
-    """The keys of LiteLLM that are no module's and no session of its Admin UI."""
+def _own_keys(admin) -> tuple[list[Key], list[str]]:
+    """The keys of LiteLLM that are no module's and no session of its Admin UI, and the
+    limits somebody set on the keys of modules."""
     found: list[Key] = []
+    held: list[str] = []
     page = pages = 1
     while page <= pages:
         status, body = admin.call(
@@ -189,33 +211,46 @@ def _own_keys(admin) -> list[Key]:
                 continue
             alias = row.get("key_alias")
             if isinstance(alias, str) and alias.startswith(model_gateway.key_alias("")):
+                if _limits(row):  # the core sets none
+                    module = alias.removeprefix(model_gateway.key_alias(""))
+                    held.append(f"key of module {_shown(module)}: agentgateway does not apply "
+                                f"its {', '.join(_limits(row))}")
                 continue
             if (row.get("team_id") == _UI_TEAM or row.get("blocked") is True
                     or _expired(row.get("expires"))):
                 continue
             models = row.get("models") if isinstance(row.get("models"), list) else []
-            budget = row.get("max_budget")
             found.append(Key(
                 alias if isinstance(alias, str) else None,
-                tuple(m for m in models if isinstance(m, str) and m != _ALL_MODELS),
-                budget if isinstance(budget, int | float) else None,
-                row["expires"] if isinstance(row.get("expires"), str) else None,
+                tuple(m for m in models if isinstance(m, str) and m not in _ANY_MODEL),
+                _limits(row),
+                row["team_id"] if isinstance(row.get("team_id"), str) else None,
             ))
         pages = body.get("total_pages") if isinstance(body.get("total_pages"), int) else 1
         page += 1
-    return found
+    return found, held
 
 
-def _teams(admin) -> list[str]:
+def _teams(admin) -> list[dict]:
     status, body = admin.call("GET", "/team/list")
     rows = body.get("teams") if isinstance(body, dict) else body
     if status != 200 or not isinstance(rows, list):
         raise model_gateway.ModelGatewayError(f"LiteLLM refused to list its teams ({status})")
-    return sorted(
-        _shown(str(row.get("team_alias") or row.get("team_id")))
-        for row in rows
-        if isinstance(row, dict) and row.get("team_id") != _UI_TEAM
-    )
+    return [r for r in rows if isinstance(r, dict) and r.get("team_id") != _UI_TEAM]
+
+
+def _restricted(key: Key, teams: list[dict]) -> Key:
+    """`key` with what its team allows. A team that is not listed allows nothing: what it
+    would allow cannot be told."""
+    if key.team is None:
+        return key
+    team = next((t for t in teams if t.get("team_id") == key.team), None)
+    if team is None:
+        return replace(key, team_models=())
+    models = [m for m in team.get("models") or [] if isinstance(m, str)]
+    if not models or _ANY_MODEL.intersection(models):
+        return key
+    return replace(key, team_models=tuple(models))
 
 
 @dataclass
@@ -226,22 +261,35 @@ class Inventory:
     models: list[tuple[str, dict | None, list[str]]] = field(default_factory=list)
     keys: list[Key] = field(default_factory=list)
     teams: list[str] = field(default_factory=list)
+    limits: list[str] = field(default_factory=list)  # of the keys of modules
     routes: list[str] = field(default_factory=list)
 
     def outstanding(self, config_dir: Path) -> list[str]:
         """One line for everything that would be left behind by a move, empty when nothing
-        would. A model or key the operator's files name already is taken over."""
+        would. A model counts as long as LiteLLM's database holds it, whether the operator's
+        file names it or not: only the database may have its server key. A key the file names
+        is taken over, its limits are not."""
         declared = _declared_models(config_dir)
         named = {name for name, _, _ in model_file.keys(config_dir)}
-        found = [f"model {_shown(name)}" for name in dict.fromkeys(n for n, _, _ in self.models)
-                 if name not in declared]
+        names = [n for n, _, _ in self.models]
+        found = []
+        for name in dict.fromkeys(names):
+            count = names.count(name)
+            found.append(
+                f"model {_shown(name)}" + (f" ({count} deployments)" if count > 1 else "")
+                + (f": {model_file.MODELS_FILE} names it and LiteLLM's database still holds it; "
+                   "delete it there once the entry works" if name in declared else ""))
         taken: set[str] = set()
         for key in self.keys:  # an entry of the file takes over one key, not two of its name
             if key.name in named and key.name not in taken:
                 taken.add(key.name)
+                if key.limits:
+                    found.append(f"key {_shown(key.alias)}: agentgateway does not apply its "
+                                 f"{', '.join(key.limits)}")
             else:
                 found.append(f"key {key.line()}")
         found += [f"team {team}" for team in self.teams]
+        found += self.limits
         found += self.routes
         return found
 
@@ -270,8 +318,10 @@ def inventory(config_dir: Path, admin, repo_root: Path | None = None) -> Invento
         if item is not None:
             taken.add(item["name"])
         found.models.append((name, item, notes))
-    found.keys = _own_keys(admin)
-    found.teams = _teams(admin)
+    keys, found.limits = _own_keys(admin)
+    teams = _teams(admin)
+    found.keys = [_restricted(key, teams) for key in keys]
+    found.teams = sorted(_shown(str(t.get("team_alias") or t.get("team_id"))) for t in teams)
     if repo_root is not None:
         from . import agentgateway  # it imports the render, which this module does not need
 
@@ -310,6 +360,7 @@ def report(config_dir: Path, admin, repo_root: Path | None = None) -> str:
     else:
         comments.append("No keys besides those of the modules.")
     for title, lines in (("Teams, which agentgateway has not:", found.teams),
+                         ("Limits on keys of modules:", found.limits),
                          ("What agentgateway does otherwise with LiteLLM's configuration:",
                           found.routes)):
         if lines:
@@ -337,7 +388,8 @@ def _write_models(config_dir: Path, repo_root: Path, items: list[dict], *, decla
             "revision": model_config.revision(config_dir), "set": set_, "trust": trust})
 
     def check(item: dict, trust: list[str]) -> None:
-        model_config.check(config_dir, repo_root, request([item], trust), None)
+        model_config.check(
+            config_dir, repo_root, request([item], trust), None, take_over=True)
 
     def reason(error: dict) -> str:
         return error["message"] + ("; --declare-servers declares it"
@@ -367,7 +419,8 @@ def _write_models(config_dir: Path, repo_root: Path, items: list[dict], *, decla
         return [], [], lines
     names = [item["name"] for item in taken]
     try:
-        answer = model_config.apply(config_dir, repo_root, request(taken, trust), _PERSON, None)
+        answer = model_config.apply(
+            config_dir, repo_root, request(taken, trust), _PERSON, None, take_over=True)
     except model_config.Refused as exc:
         waiting = names if any(e["code"] == "change_pending" for e in exc.errors) else []
         return [], waiting, lines + [f"NOT WRITTEN: {e['message']}" for e in exc.errors]
@@ -427,24 +480,39 @@ def _write_keys(config_dir: Path, keys: Iterable[Key], served: list[str],
         claimed.add(key.name)
         if key.name in named:
             continue
-        if set(waiting) and (not key.models or set(key.models) & set(waiting)):
+        wanted = list(key.models)
+        if key.team_models is not None:  # never more than its team allows
+            wanted = [m for m in (wanted or key.team_models) if m in key.team_models]
+            if not wanted:
+                lines.append(f"NOT WRITTEN key {key.line()}: its team allows none of its models")
+                continue
+        if set(waiting) and (not wanted or set(wanted) & set(waiting)):
             lines.append(f"NOT WRITTEN key {key.line()}: a model of it is not written yet; "
                          "run this again once it is")
             continue
-        models = [m for m in key.models if m in served] if key.models else served
+        models = [m for m in wanted if m in served] if wanted else served
         if not models:
             lines.append(f"NOT WRITTEN key {key.line()}: none of its models is served")
             continue
         added.append({"name": key.name, "models": models})
-        dropped = sorted(set(key.models) - set(models))
+        dropped = sorted(set(wanted) - set(models))
         lines.append(
             f"key {key.name}: written to {model_file.KEYS_FILE}; after the next start "
             f"agentgateway's key is in $PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/"
             f"{key.name}" + (f"; not served: {', '.join(map(_shown, dropped))}" if dropped else "")
-            + (f"; it expires {_shown(key.expires)} in LiteLLM, which is not carried over"
-               if key.expires else ""))
-    if not added:
-        return lines
+            + ("; limited to what its team allows" if key.team_models is not None else "")
+            + (f"; not carried over: {', '.join(key.limits)}" if key.limits else ""))
+    if added:
+        try:
+            _extend_keys(config_dir, path, added)
+        except (model_gateway.ModelGatewayError, model_file.ModelFileError, OSError) as exc:
+            # What was said about the models stays said.
+            return [line for line in lines if line.startswith("NOT WRITTEN")] + [
+                f"NOT WRITTEN key {item['name']}: {exc}" for item in added]
+    return lines
+
+
+def _extend_keys(config_dir: Path, path: Path, added: list[dict]) -> None:
     text = path.read_text(encoding="utf-8") if path.is_file() else _KEYS_HEADER
     # Added to the end of the list, indented as its entries are: what is there stays as typed.
     indent = next((m.group(1) for m in re.finditer(r"(?m)^([ ]*)- ", text)), "  ")
@@ -460,6 +528,25 @@ def _write_keys(config_dir: Path, keys: Iterable[Key], served: list[str],
     common.ensure_owned_dir(path.parent)
     common.atomic_write(path, text, mode=0o644)
     config_owner.give_back(config_dir, (model_file.KEYS_FILE,))
+
+
+def _after_write(config_dir: Path, names: list[str], waiting: list[str]) -> list[str]:
+    """What is left to do for each model of LiteLLM's database that the files name."""
+    entries = {str(item.get("name")): item for item in model_file.raw_models(config_dir)}
+    env = common.parse_env_file(config_dir / ".env")
+    listed = {p.partition("=")[0].strip()
+              for p in env.get(model_routes.DATABASE_VAR, "").split(",")}
+    lines = []
+    for name in dict.fromkeys(names):
+        if name in waiting or (name in entries and "key" not in entries[name]):
+            lines.append(
+                f"model {_shown(name)}: its server key is not taken over (LiteLLM gives none "
+                "out); if its server asks for one, enter it for the model before you delete "
+                "the model in LiteLLM")
+        if name in entries and name in listed:
+            lines.append(
+                f"model {_shown(name)}: {model_routes.DATABASE_VAR} names it and limits its "
+                "class; remove it there once you have deleted the model in LiteLLM")
     return lines
 
 
@@ -484,8 +571,10 @@ def write(config_dir: Path, repo_root: Path, admin, *, declare: bool = False) ->
     for name, item, notes in found.models:
         if name in (*written, *waiting) and item is not None and item["name"] == name:
             lines += [f"model {_shown(name)}: {note}" for note in notes]
+    lines += _after_write(config_dir, [n for n, _, _ in found.models], waiting)
     lines += _write_keys(config_dir, found.keys, _served(config_dir, repo_root), waiting)
     lines += [f"team {team}: has no counterpart" for team in found.teams]
+    lines += found.limits
     lines += found.routes
     return lines or ["Nothing to take over: LiteLLM holds no model or key of its own."]
 
