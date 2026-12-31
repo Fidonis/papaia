@@ -1,6 +1,7 @@
 """Release selection for `papaia-ctl upgrade`.
 
-The bash side owns every git invocation; this module owns the question
+The bash side owns every git invocation but the fetch of the release tags, which needs a
+time limit and lives in lib/upgrade_fetch.py; this module owns the question
 "which release is the target, and is moving there allowed at all". Keeping
 the version arithmetic here rather than in `sort -V` pipelines is what makes
 pre-releases behave: `git tag --sort=-v:refname` happily ranks `v1.0.0-rc.1`

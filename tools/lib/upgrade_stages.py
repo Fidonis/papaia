@@ -273,6 +273,13 @@ def plan_modules(results: list[dict], versions: dict[str, str | None], matrix: d
     return steps, warnings
 
 
+def moved_addons(steps: list[dict], state: dict | None = None) -> list[tuple[str, str]]:
+    """(add-on, checkout) of every stage that upgrades an add-on; with the state of a run,
+    of those whose stage is not done."""
+    return [(s["addon"], s["path"]) for s in steps
+            if s.get("action") == "upgrade" and _status(state, s["stage"]) not in _DONE]
+
+
 def describe(steps: list[dict], stages: list[str]) -> list[str]:
     """The plan as lines for the operator, one per stage and module step."""
     lines: list[str] = []
