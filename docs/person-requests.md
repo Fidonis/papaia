@@ -140,13 +140,31 @@ the reason, in the output and in `not_connected[]` of `index.json`:
 - When its manifest declares a person action (`person-export`, `person-erase`,
   `transfer-ownership`) or data in the personal area (`personal_settings.data`), the request
   ends `partial`, also when `storage` says `personal_data: false`. An erasure asks every other
-  part and keeps the account, disabled. A `note` line says so, and one audit row per add-on
+  part and does not delete the account. With the `lifecycle` profile the account is disabled;
+  without it the run does not touch the account. A `note` line says so, and one audit row per add-on
   (`person.export` or `person.erase`, `error_code` `not_asked`) keeps it with the request.
   `addon install` warns about such a manifest. What the add-on holds of the person has to be
   answered or erased with the means of the add-on itself; a new request asks it once an
   installed version declares its data.
 - Without such a sign the request can end `done`; check whether the add-on named holds data
   of the person.
+
+**With papaia Flow, papaia Studio, papaia Assist or papaia Data** every erasure ends `partial` and
+the account stays, until a version of the add-on is installed that declares its data: the
+versions of these add-ons at the time of core 1.16.2 do not. Filing the request again does not
+change that. Until then:
+
+1. Run the erasure all the same: it erases in every other part.
+2. Erase the data of the person in each add-on named, with the means of that add-on. For an
+   information request, get the data there and hand it over with the archive.
+3. Without the `lifecycle` profile, disable the account in the identity provider by hand. Leave it
+   there and do not delete it: the next request needs the `sub`.
+4. Keep the output of the run with a note of what was erased in the add-on, when and by whom. The
+   platform has no place for that note yet.
+5. After a restore of a point from before step 2, erase in the add-on again: no erasure journal
+   holds what was erased by hand, and `person verify-erasures` does not name it.
+6. Once a version that declares its data is installed, file a new request. It asks the add-on and,
+   when every step succeeds, deletes the account (with the `lifecycle` profile).
 
 An add-on taken out with `addon remove` is not named, and its volumes stay: answer for it
 separately until `addon uninstall` deletes them.

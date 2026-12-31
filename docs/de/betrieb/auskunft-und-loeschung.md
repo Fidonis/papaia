@@ -63,12 +63,30 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    `index.json` nennen es mit Grund („not included <Add-on> (add-on)“). Sieht man dem Manifest
    an, dass es doch welche hält (Aktion `person-export`, `person-erase` oder
    `transfer-ownership`, Daten im persönlichen Bereich), endet der Antrag „teilweise“, bei einer
-   Löschung bleibt das Konto deaktiviert stehen, und das Audit-Log hält je Add-on eine Zeile
+   Löschung wird das Konto nicht gelöscht (mit dem Profil `lifecycle` ist es deaktiviert, ohne
+   das Profil bleibt es unverändert), und das Audit-Log hält je Add-on eine Zeile
    `not_asked` fest. Dann die Daten in diesem Add-on selbst beauskunften oder löschen; ein neuer
    Antrag fragt es, sobald eine Version installiert ist, die ihre Daten angibt. Ohne solches
    Anzeichen kann der Antrag „erledigt“ enden: selbst prüfen, ob das genannte Add-on Daten der
    Person hält. Ein mit `addon remove` herausgenommenes Add-on wird nicht genannt; seine Volumes
    bleiben bis `addon uninstall` und sind gesondert zu prüfen.
+
+   **Mit papaia Flow, papaia Studio, papaia Assist oder papaia Data** endet deshalb jede Löschung
+   „teilweise“, und das Konto bleibt, bis eine Version des Add-ons installiert ist, die ihre Daten
+   angibt; die Versionen zum Stand von Core 1.16.2 tun das nicht. Ein erneuter Antrag ändert daran
+   nichts. Bis dahin:
+
+   - Die Löschung trotzdem ausführen; sie löscht in allen übrigen Teilen.
+   - Die Daten der Person in jedem genannten Add-on mit dessen eigenen Mitteln löschen. Bei einer
+     Auskunft die Daten dort beschaffen und mit dem Archiv übergeben.
+   - Ohne das Profil `lifecycle` das Konto im Anmeldedienst von Hand deaktivieren, aber nicht
+     löschen: Der nächste Antrag braucht die Kennung.
+   - Zur Ausgabe des Laufs vermerken, was im Add-on wann und von wem gelöscht wurde. Die Plattform
+     hat dafür noch keinen Platz.
+   - Nach einer Wiederherstellung auf einen Stand vor dieser Löschung im Add-on erneut löschen:
+     Kein Löschjournal enthält sie, und `person verify-erasures` nennt sie nicht.
+   - Ist eine Version installiert, die ihre Daten angibt, einen neuen Antrag stellen. Er fragt das
+     Add-on und löscht, wenn alles gelingt, auch das Konto (mit dem Profil `lifecycle`).
 
    Reihenfolge einer Löschung: Zuerst wird das Konto deaktiviert, Sitzungen und
    Einwilligungen enden. Dann folgen Übergaben, Module, Chat und Modell-Gateway mit je einem
