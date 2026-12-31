@@ -1329,6 +1329,7 @@ _upgrade_move_gateway() {
         [ "$rc" -eq 10 ] || warn "The move to agentgateway could not be checked; LiteLLM keeps serving."
         return 0
     fi
+    [ -n "$options" ] || return 0
     local -a move=()
     mapfile -t move <<< "$options"
     local -a start_flags=(--addons --config-dir="$CONFIG_DIR")

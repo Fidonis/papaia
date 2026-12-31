@@ -289,8 +289,9 @@ def _step(*, py_cli: str = _MOVES, setup: str = ":", start: str = "return 0"):
 
 
 def test_the_upgrade_step_leaves_alone_what_stays():
-    code, said = _step(py_cli="return 10")
-    assert code == 0 and "step over" in said and "setup" not in said
+    for nothing in ("return 10", ":"):
+        code, said = _step(py_cli=nothing)
+        assert code == 0 and "step over" in said and "setup" not in said, (nothing, said)
 
 
 def test_the_upgrade_step_moves_and_starts():
