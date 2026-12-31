@@ -864,7 +864,7 @@ the volume key `papaia-revocations`, or
 names a service under `revocations:` that the file does not have, is refused, also with
 `--force`. The volume holds no key, and backups leave it out. An add-on that declares
 `revocations:` can only be placed on the node of `papaia-lifecycle`: a volume does not
-reach another node.
+reach another node, and the link gateway carries connections, not volumes.
 
 The refusal reads the compose file as it is written. A volume that Compose only resolves
 from a variable (`name: ${LIST_VOLUME}`), an `extends` or an `include` is not in that text,

@@ -477,10 +477,14 @@ terminal it needs `-y`). The next `start` issues everything again, with `--ca` f
 ## Distributed installations
 
 The CA key never leaves the controller, and certificates are issued there only: by
-`setup`, `start`, the add-on commands and the `pki` commands run on the controller. When a
+`setup`, `start`, the add-on commands and the `pki` commands run on the controller. The
+certificates of an add-on on another node, and the CA bundle, are part of that node's bundle:
+`addon start` and `start` hand them over, the node gives each private key to the numeric user
+its `pki:` entry names, and `PAPAIA_PKI_DIR` is the node's own folder there. When a
 run changes the certificates of a service placed on another node, it names the node and
 the service in a warning: that service loads them only after its files are in place on
-its node and it was restarted there. This version does not carry them over to other nodes.
+its node and it was restarted there. `start` carries them over; the restart stays with the
+operator.
 
 ## Commands and files
 

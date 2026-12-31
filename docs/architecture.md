@@ -2197,6 +2197,15 @@ node reach only the services the edge table in `tools/lib/link.py` allows. The i
 protocol is passed through untouched, and a peer that is down means a refused connection.
 `papaia-ctl topology firewall` lists the connections between nodes that this opens.
 
+An add-on apart from core services it attaches to ([ADR
+0062](adr/0062-carry-the-networks-of-an-add-on-over-the-link.md), `tools/lib/addon_link.py`) gets
+containers of the same image, the lanes, in projects of their own
+(`<project>-link-<add-on>`, target `link:<add-on>` of the compose verbs): on the add-on's node
+under the names of the core services, on the service's node under the names of the add-on's
+containers, on a stand-in network. They hand over to the gateway on the network
+`<project>-link-relay`. What the add-on mounts of the configuration directory travels in the
+bundle of its node (`tools/lib/addon_carry.py`, `addon_files` of `node.json`).
+
 **Operations** (`tools/lib/cluster.py`). A distributed installation is set up once, as a new
 installation (`setup --topology=distributed`); `setup` never changes the shape of an existing
 one. `start` renders the bundles, hands each node its release and bundle, and starts the link
@@ -2218,8 +2227,8 @@ artifact records its `node`, and `node:NAME` selects one node for `backup --only
 taken, a lock (`upgrade.lock`, plus any node on another release) blocks everything but the
 upgrade and the way back, every node gets the release, and each migration runs on the node of
 the service it names (`# papaia-migration: runs-with=<service>`), recorded with its node in the
-ledger. An **add-on** runs on one node: `addon install --node`, and the compatibility gate
-refuses an add-on that attaches to core services on two nodes. The operator guide is
+ledger. An **add-on** runs on one node: `addon install --node`; the compatibility gate refuses
+a placement the link cannot serve (`addon_link.refusal`). The operator guide is
 [distributed.md](distributed.md).
 
 ---
@@ -2444,7 +2453,8 @@ certificates and overrides. The decision is recorded in ADR 0009.
 
 With several proxies every public host name is served by exactly one of them
 (`tools/lib/proxies.py`): the proxy on the node of its service or add-on, else the default
-proxy, unless `ingress` names another. Each proxy node's bundle carries `ingress-proxy.json`
+proxy, unless `ingress` names another. A node whose proxy serves an add-on of another node has
+its manifest and an entry under `addons_elsewhere` of its `deployment.yaml`. Each proxy node's bundle carries `ingress-proxy.json`
 with its share, and `npm-provision` runs once per proxy node (docs/distributed.md, "Several
 proxies").
 

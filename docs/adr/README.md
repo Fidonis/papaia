@@ -73,6 +73,7 @@ See [`0000-template.md`](./0000-template.md).
 | [0052](./0052-keep-the-memory-of-persons-and-the-company-in-a-core-service.md) | Keep the memory of persons and the company in a core service and add it at the gateway | Proposed | 2026-12-23 |
 | [0053](./0053-serve-the-consumers-from-agentgateway-and-keep-litellm-for-installations-that-have-it.md) | Serve the consumers from agentgateway, and keep LiteLLM for installations that have it | Proposed | 2026-12-27 |
 | [0054](./0054-answer-to-the-keycloak-address-with-an-external-keycloak.md) | Answer to the address of the bundled Keycloak with an external Keycloak | Proposed | 2026-12-31 |
+| [0062](./0062-carry-the-networks-of-an-add-on-over-the-link.md) | Carry the networks of an add-on over the link to core services on other nodes | Proposed | 2026-12-31 |
 
 ## Reserved numbers
 

@@ -68,10 +68,10 @@ papaia-ctl realm external apply --client=papaia-setup      # the keys the module
 - **Keys of a module** stay on the node where it made them. `plan`, `apply` and `export` ask
   that node for the public keys. A node that does not answer is named in a warning; its keys
   are reported as `waits:`, a registered key stays, and everything else is done.
-- **Where add-ons run.** An add-on that attaches `keycloak` runs on the node of `idp-bridge`
-  ([distributed.md](distributed.md#add-ons)). papaia Flow, Studio, Data and Assist also attach
-  papaia-audit, which runs on the controller: with them leave `idp-bridge` there, and keep a
-  proxy, the model gateway and the chat there as well.
+- **Where add-ons run.** On any node; the link carries them to `idp-bridge`, papaia-audit, the
+  proxy and the model gateway wherever these run ([distributed.md](distributed.md#add-ons)). With
+  an external Keycloak both presets, `dmz-split` and `dmz-edge`, hold for papaia Flow, Studio, Data
+  and Assist.
 - `papaia-ctl doctor` asks the provider once, from the controller, about the clients of every
   node.
 

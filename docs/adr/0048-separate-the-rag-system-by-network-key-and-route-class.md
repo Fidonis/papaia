@@ -174,7 +174,9 @@ route class in the header `X-Papaia-Route-Class` (qdrant-mcp-rbac 0.7.0).
     controller. The render joins a server of `PAIRED_CORE_SERVERS` to an add-on's network
     only on the server's node and otherwise warns with the pairing, instead of naming a
     service the node does not run. A gateway route for add-ons would need a placement rule
-    for add-on callers first.
+    for add-on callers first. (Since [ADR
+    0062](0062-carry-the-networks-of-an-add-on-over-the-link.md) the link carries the joined
+    server to Flow on another node.)
 19. **Qdrant, the search server, its bridge and the ingester have no route out of the host.**
     With the pins that read the internal signing keys (decision 9) they leave `papaia-net`
     for `papaia-rag-net`, an internal network of the fragment. A generated override

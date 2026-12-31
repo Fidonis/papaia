@@ -169,8 +169,10 @@ two dock onto each other (papaia Studio and Flow), where no order serves both.
   offered network which exists, optional dockings included, and names
   `papaia-ctl addon start <name>`.
 
-Single host only: a network cannot span two nodes of a distributed installation. `start`
-connects nothing there, and `doctor` sees the containers of the controller alone. A node
-starts an add-on with every offer override of its bundle, also one whose network is missing
-on that node, and `up` of the add-on then fails: for a module on another node, and for two
-add-ons that dock onto each other while neither network exists yet.
+In a distributed installation `start` does not connect a running add-on to a network that came
+later, and `doctor` sees the containers of the controller alone. For two modules on different
+nodes the offered network gets a stand-in on the node of the module that joins it, and the link
+carries the declared addresses of both ([ADR
+0062](adr/0062-carry-the-networks-of-an-add-on-over-the-link.md)); `start` makes the stand-in
+before the add-ons. A module started before the one it docks onto joins the network with the next
+`start --addons`.
