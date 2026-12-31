@@ -26,7 +26,7 @@ RUN set -eu; \
         "sqlite-libs=3.54.1-r2" "musl=1.2.6-r5" "musl-utils=1.2.6-r5"; \
     rm -f /target/var/cache/apk/APKINDEX.*; \
     mkdir -m 0700 /target/var/lib/papaia-sandbox; \
-    mkdir -m 0750 -p /target/run/papaia-sandbox; \
+    mkdir -m 0750 /target/run/papaia-sandbox; \
     chown 65532:65532 /target/var/lib/papaia-sandbox /target/run/papaia-sandbox; \
     touch -d @0 /target/var/lib/papaia-sandbox /target/run/papaia-sandbox
 
