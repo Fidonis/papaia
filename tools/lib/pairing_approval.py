@@ -398,6 +398,31 @@ def _pid(client: str, audience: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────
 
 
+def _waits_for(recorded: rs.Pairing, person: str) -> bool:
+    """Whether confirming the list approves the recorded write pairing for `person` while
+    approvals.four_eyes is off: it waits, and nobody else requested it."""
+    return (recorded.writes and not recorded.confirmed
+            and recorded.requested_by in (None, person))
+
+
+def undecided(config_dir: Path, register: rs.Register, entries: list[rs.Pairing],
+              *, person: str) -> list[tuple[rs.Pairing, str]]:
+    """The pairings of the list that confirming it would record or approve, with their
+    state: those not recorded yet, and while approvals.four_eyes is off the write pairings
+    of `person` that still wait."""
+    known = {(p.client, p.audience): p for p in _load(config_dir, register)}
+    alone = rs.self_approval_allowed(config_dir)
+    found: list[tuple[rs.Pairing, str]] = []
+    for entry in entries:
+        recorded = known.get((entry.client, entry.audience))
+        if recorded is None:
+            found.append((entry, "not recorded"))
+        elif (alone and _waits_for(recorded, person)
+              and _sorted_effects(recorded.effects) == _sorted_effects(entry.effects)):
+            found.append((entry, "waiting for approval"))
+    return found
+
+
 def confirm_installation(
     config_dir: Path,
     register: rs.Register,
@@ -444,8 +469,7 @@ def confirm_installation(
             if recorded is not None:
                 if _sorted_effects(recorded.effects) != _sorted_effects(entry.effects):
                     result.kept.append((entry, recorded))
-                elif (recorded.writes and not recorded.confirmed
-                      and recorded.requested_by in (None, person)):
+                elif _waits_for(recorded, person):
                     why = second_person(entry)
                     if why is None:
                         changed[pair] = replace(recorded, confirmed=True,
@@ -648,9 +672,19 @@ def revoke(
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _trusted_bom(repo_root: Path) -> dict | None:
+def _register_of(repo_root: Path, config_dir: Path) -> rs.Register:
+    """The naming register of the core tree at `repo_root` with the names of the installed
+    add-ons. An upgrade reads the pairings of its target with the installed code, and the
+    target may pair names the installed register does not know."""
+    path = Path(repo_root) / "tools" / "lib" / rs.REGISTER_PATH.name
+    return rs.reading_register(config_dir, path if path.is_file() else rs.REGISTER_PATH)
+
+
+def _trusted_bom(repo_root: Path, anchor: str | None = None) -> dict | None:
     """The verified bill of materials of this checkout; None when the checkout has none.
-    A file that is there but does not verify is an error, never "no pairings"."""
+    A file that is there but does not verify is an error, never "no pairings". `anchor`
+    is the release key of the installed core when the checkout is the target of an
+    upgrade (images.load_trusted_bom)."""
     try:
         path = images.bom_path(repo_root, images.core_version(repo_root))
     except images.ImageError:
@@ -658,7 +692,7 @@ def _trusted_bom(repo_root: Path) -> dict | None:
     if not path.is_file():
         return None
     try:
-        return images.load_trusted_bom(repo_root)
+        return images.load_trusted_bom(repo_root, anchor)
     except images.ImageError as exc:
         raise PairingError(str(exc)) from None
 
@@ -736,7 +770,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     except PairingError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    register = rs.reading_register(Path(args.config_dir))
+    register = _register_of(Path(args.repo_root), Path(args.config_dir))
     try:
         entries = bom_pairings(doc, register) if doc else []
         config_dir = Path(args.config_dir)
@@ -792,16 +826,70 @@ def cmd_list(args: argparse.Namespace) -> int:
     for row in rows:
         print(_list_line(row))
     print(f"sha256 of the list: {digest}")
-    if rs.self_approval_allowed(Path(args.config_dir)):
-        print("Confirming this list confirms the read pairings; approvals.four_eyes is off, so "
-              "it also approves each write pairing as yours (audited as selbstfreigabe).")
-    else:
-        print("Confirming this list confirms the read pairings; each write pairing then waits "
-              "for a second person ('papaia-ctl pairing approve').")
+    print(_confirm_note(Path(args.config_dir)))
     if differing:
         print("Recorded with other effects; confirming the list keeps them:")
         for entry, found in differing:
             print(f"  {_change_hint(entry, found)}")
+    return 0
+
+
+def _confirm_note(config_dir: Path) -> str:
+    """What confirming the list decides, following the four-eyes setting."""
+    if rs.self_approval_allowed(config_dir):
+        return ("Confirming this list confirms the read pairings; approvals.four_eyes is off, so "
+                "it also approves each write pairing as yours (audited as selbstfreigabe).")
+    return ("Confirming this list confirms the read pairings; each write pairing then waits "
+            "for a second person ('papaia-ctl pairing approve').")
+
+
+def _open_of(doc: dict, repo_root: Path, config_dir: Path, *, person: str
+             ) -> tuple[list[tuple[rs.Pairing, str]], str | None]:
+    """The undecided pairings of the bill of materials `doc` of the tree at `repo_root`
+    and the sha256 of its whole list (None: it names none)."""
+    register = _register_of(repo_root, config_dir)
+    entries = bom_pairings(doc, register)
+    if not entries:
+        return [], None
+    return undecided(config_dir, register, entries, person=person), list_digest(entries)
+
+
+def unrecorded(config_dir: Path, repo_root: Path) -> tuple[str, list[str]] | None:
+    """(suite, one description per pairing of the installed suite that is not recorded);
+    None where the checkout has no bill of materials. PairingError when it cannot be read."""
+    doc = _trusted_bom(repo_root)
+    if doc is None:
+        return None
+    found, _ = _open_of(doc, repo_root, config_dir, person=UNKNOWN)
+    return str(doc["suite"]), [describe(p) for p, state in found if state == "not recorded"]
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    """For `upgrade`: tab-separated lines naming the suite, the sha256 of its list, what
+    confirming it decides and each pairing still undecided. Prints nothing for a checkout
+    without a bill of materials."""
+    try:
+        if args.test_trust_anchor is None:
+            doc = _trusted_bom(Path(args.repo_root), args.anchor)
+        else:
+            doc = _anchored_bom(args, "pairing-list")
+        if doc is None:
+            return 0
+        found, digest = _open_of(doc, Path(args.repo_root), Path(args.config_dir),
+                                 person=acting_person())
+    except (PairingError, rs.RealmSyncError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(f"SUITE\t{doc['suite']}")
+    if digest is None:
+        return 0
+    print(f"DIGEST\t{digest}")
+    print(f"NOTE\t{_confirm_note(Path(args.config_dir))}")
+    for pairing, state in found:
+        row = {"kind": "write" if pairing.writes else "read", "client": pairing.client,
+               "audience": pairing.audience, "effects": _effects_text(pairing.effects),
+               "state": state, "roles": []}
+        print(f"OPEN\t{_list_line(row)}")
     return 0
 
 
@@ -827,7 +915,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     config_dir = Path(args.config_dir)
-    register = rs.reading_register(config_dir)
+    register = _register_of(Path(args.repo_root), config_dir)
     try:
         if doc is None:
             raise PairingError("no signed bill of materials in this checkout")
@@ -939,6 +1027,12 @@ def add_parsers(sub) -> None:
     p.add_argument("--test-trust-anchor", default=None)
     p.add_argument("--correlation-id", default=None)
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("pairing-open")
+    p.add_argument("--anchor", default=None)
+    p.add_argument("--test-trust-anchor", default=None)
+    p.add_argument("--correlation-id", default=None)
+    p.set_defaults(func=cmd_open)
 
     p = sub.add_parser("pairing-confirm")
     p.add_argument("--approve-pairings", required=True)
