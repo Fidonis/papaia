@@ -1457,14 +1457,17 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
         return CONFIRM
 
     try:
-        with realm_sync.AuditLog(
-            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(), writer=WRITER
-        ) as audit:
-            if in_connect:
-                change = realm_sync.Change(
-                    "module-name", module, "removed its service from papaia-connect",
-                    "forget_connect", effect="delete",
-                )
+        correlation = realm_sync.new_correlation_id()
+        if in_connect:
+            change = realm_sync.Change(
+                "module-name", module, "removed its service from papaia-connect",
+                "forget_connect", effect="delete",
+            )
+            # Open before the removal: nothing goes that could not be recorded. Closed
+            # again before _drop_records, which takes the lock of the same outbox.
+            with realm_sync.AuditLog(
+                realm_sync.audit_path(config_dir), correlation, writer=WRITER
+            ) as audit:
                 try:
                     _remove_from_connect(config_dir, module, service)
                 except connect_profile.ConnectError as exc:
@@ -1474,8 +1477,11 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
                           file=sys.stderr)
                     return REFUSED
                 audit.write(change, "allowed", host=True)
-                print(f"papaia-connect removed the service '{service}': {in_connect.counts}")
-            _drop_records(config_dir, module)
+            print(f"papaia-connect removed the service '{service}': {in_connect.counts}")
+        _drop_records(config_dir, module)
+        with realm_sync.AuditLog(
+            realm_sync.audit_path(config_dir), correlation, writer=WRITER
+        ) as audit:
             for label, path in removals:
                 shutil.rmtree(path)
                 audit.write(
