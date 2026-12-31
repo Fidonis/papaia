@@ -320,6 +320,10 @@ papaia-ctl start
   und meldet das; ihre Teile sind dann einzeln zu nennen.
 - Die Rollen wirken je Zielgruppe: Halten mehrere Clients dieselbe Zielgruppe, gilt nur, was
   alle ihre Kopplungen nennen. Der Abgleich meldet zurückgehaltene Rollen.
+- Hält ein deklariertes Dienstkonto dieselbe Zielgruppe und keine der genannten Rollen, fehlt sie
+  danach in seinen Tokens, und der Server lehnt es mit 401 ab. `pairing approve` und
+  `realm sync` warnen und nennen das Konto. Ausweg: die Kopplung mit `pairing revoke`
+  entziehen und `papaia-ctl realm sync` ausführen.
 - Solange das Dienstkonto `svc-flow-knowledge` die Zielgruppe `mcp-qdrant` hält, ordnet der
   Abgleich ihrem Scope keine Rolle aus einer Kopplung zu, auch für keinen anderen Client. Das
   Beispiel oben wirkt dann nicht; Personen brauchen eine Freigabe, die sie selbst nennt

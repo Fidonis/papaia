@@ -3038,6 +3038,48 @@ def _plan_scope_roles(
     return planned
 
 
+def accounts_without_audience(plan: Plan, audience: str, roles: frozenset[str]) -> list[str]:
+    """The declared service accounts whose tokens lose `audience` once its scope maps
+    `roles`: the identity provider leaves a scope that maps roles out of the token of a user
+    who holds none of them (Fidonis/papaia#1131). Not the account of READ_ONLY_ACCOUNTS,
+    whose scope maps no role (`build_plan`), nor one that declares a mapped role itself."""
+    scopes = {s for s, a in plan.exchange_scopes.items() if a == audience}
+    return sorted(
+        spec.client_id
+        for spec in plan.clients.values()
+        if spec.service_account
+        and scopes & spec.optional_scopes
+        and not (
+            READ_ONLY_ACCOUNTS.get(audience) == spec.client_id
+            and spec.record.get(READ_ONLY_ATTRIBUTE) == "true"
+        )
+        and not roles & spec.role_scope
+    )
+
+
+def lost_audience_warning(
+    audience: str, roles: frozenset[str], accounts: list[str], client: str = "<client>"
+) -> str:
+    """What the operator reads about `accounts_without_audience`, and the way out."""
+    return (
+        f"audience {audience}: with the roles {', '.join(sorted(roles))} of a pairing on its "
+        f"scope, the tokens of the service account {', '.join(accounts)} lose the audience "
+        f"{audience} and its server answers them with 401. To give it back, run 'papaia-ctl "
+        f"pairing revoke --client={client} --audience={audience}' and then 'papaia-ctl realm "
+        "sync'"
+    )
+
+
+def lost_audience_warnings(plan: Plan) -> list[str]:
+    """One warning per audience whose pairing roles take it from a declared account."""
+    found = []
+    for scope, roles in sorted(plan.scope_roles.items()):
+        audience = plan.exchange_scopes[scope]
+        if accounts := accounts_without_audience(plan, audience, roles):
+            found.append(lost_audience_warning(audience, roles, accounts))
+    return found
+
+
 def _plan_chat_relay(
     register: Register,
     clients: dict[str, ClientSpec],
@@ -6154,7 +6196,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
     except (RealmSyncError, rh.HardeningError, delegation_lifetime.LifetimeError) as exc:
         print(f"Realm sync refused: {exc}. Nothing was changed.", file=sys.stderr, flush=True)
         return 2
-    for warning in plan.warnings:
+    for warning in plan.warnings + lost_audience_warnings(plan):
         print(f"WARNING: {warning}", file=sys.stderr, flush=True)
     for note in plan.notes + plan.hardening.notes:
         print(f"  {note}", flush=True)

@@ -961,7 +961,11 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
   it (a write pairing with roles waits for a second person, who confirms them unchanged);
   other roles for a recorded pairing are refused until it is revoked. `pairing list` shows
   them, also for recorded pairings outside the bill of materials. The roles are no part of
-  the bill of materials and of the digest of its list.
+  the bill of materials and of the digest of its list. Keycloak leaves a scope that maps
+  roles out of the token of an account that holds none of them: a declared service account
+  of the same audience gets no `aud` then, and the server answers `401`. `pairing approve`
+  and `realm sync` warn and name the account; to give the audience back, revoke the pairing
+  and run `realm sync` (Fidonis/papaia#1131).
 
 The acting person is the host account that runs `papaia-ctl` (`host:<login>`; as root,
 the `SUDO_USER` that called `sudo`, which is believed only then); running `papaia-ctl` on
