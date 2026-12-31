@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -377,6 +378,24 @@ def test_the_ui_stays_behind_the_sign_in_on_the_public_port(stack):
             said = stack.outside(path, key)
             assert said["status"] == 302, (path, said["status"])
             assert said["headers"]["location"].startswith("/ui/login"), said["headers"]
+
+
+def test_the_ui_says_where_models_are_changed(stack):
+    """agentgateway words its read-only notice in its script alone, and the gateway replaces
+    that sentence on the way out (ADR 0056). A version that words or serves it differently
+    fails here."""
+    page = stack.outside("/ui/login", None)
+    assert page["status"] == 200, page["status"]
+    script = "/ui/" + re.search(r'src="\./(assets/index-[A-Za-z0-9_-]+\.js)"',
+                                page["body"]).group(1)
+
+    said = stack.outside(script, None, **{"Accept-Encoding": "gzip, deflate, br, zstd"})
+
+    assert said["status"] == 200, said["status"]
+    assert "javascript" in said["headers"]["content-type"]
+    assert "content-encoding" not in said["headers"]
+    assert agentgateway_access.NOTICE in said["body"]
+    assert agentgateway_access.NOTICE_SHIPPED not in said["body"]
 
 
 def test_the_sign_in_of_the_ui_completes(stack):

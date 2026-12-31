@@ -50,10 +50,11 @@ FIRST, SECOND, THIRD = SAYS
 
 @pytest.fixture
 def world(service):  # noqa: F811
-    def setup(says=None, common=TOLD, topics=None, like=None, careful=False, **switches):
+    def setup(says=None, common=TOLD, topics=None, like=None, careful=False, alone=None,
+              **switches):
         service.switch(**{"gather_company": "review", "gather_teams": "review", **switches})
         rows = {m: [i] if isinstance(i, dict) else i for m, i in (says or SAYS).items()}
-        service.model(about_us=rows, common=common, like=like, careful=careful,
+        service.model(about_us=rows, common=common, like=like, careful=careful, alone=alone,
                       **(topics or {}))
         return service
     return setup
@@ -170,6 +171,19 @@ def test_the_editor_gets_what_all_said_and_nobody_who_said_it(world):
     accepted = service.shared("POST", f"/scopes/company/suggestions/{waiting['id']}/accept", {})
     assert accepted.status == 200, accepted.json
     assert TOLD in service.context(DORA, "professional_secret")
+
+
+@pytest.mark.parametrize(("seen", "counted"), [(True, [TOLD]), (False, [])])
+def test_a_statement_with_an_extra_clause_counts_when_the_model_sees_it_alone(world, seen,
+                                                                             counted):
+    longer = "Rechnungen gehen über DATEV, Papierrechnungen gibt es nicht."
+    other = "Den Urlaub beantragt man im Portal."
+    says = {"Unser Urlaub läuft über das Portal.": {"text": other},
+            FIRST: SAYS[FIRST], SECOND: SAYS[SECOND], THIRD: {"text": longer}}
+    service = world(says, alone={longer: TOLD} if seen else None)  # noqa: F811
+    for sub, message in zip((DORA, ANNA, BEN, CARLA), says, strict=True):
+        tell(service, message, sub)
+    assert [s["text"] for s in scope(service)["suggestions"]] == counted
 
 
 def test_what_stands_next_to_confidential_entries_is_asked_as_confidential(world):
