@@ -267,11 +267,22 @@ def _pending(config_dir: Path) -> dict | None:
     return data
 
 
+def _proposed(item: dict) -> dict:
+    """An entry of a waiting request as the request names it, so that the second person sees
+    what is to be applied: never its `key`, and the price as `show` writes one."""
+    shown = {k: item[k] for k in _ORDER if k != "key" and item.get(k) is not None}
+    if "price" in shown:
+        shown["price"] = model_prices.shown(model_prices.parse(shown["price"], written=True))
+    return shown
+
+
 def _pending_shown(pending: dict | None) -> dict | None:
     if pending is None:
         return None
-    return {k: pending.get(k) for k in
-            ("id", "requested_by", "requested_at", "changes", "defaults", "trust", "new_key")}
+    shown = {k: pending.get(k) for k in
+             ("id", "requested_by", "requested_at", "changes", "defaults", "trust", "new_key")}
+    shown["set"] = [_proposed(item) for item in (pending.get("request") or {}).get("set", [])]
+    return shown
 
 
 def show(config_dir: Path, repo_root: Path) -> dict:
