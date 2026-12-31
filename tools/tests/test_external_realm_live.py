@@ -276,7 +276,7 @@ def test_a_role_of_the_operator_counts_only_when_named(tmp_path, capsys):
         (FULL, set()),
         (("manage-clients", "manage-realm", "manage-users"), set()),
         (("manage-clients", "manage-realm"), {"service-account"}),
-        (("manage-clients", "view-realm"), {"role"}),
+        (("manage-clients", "view-realm"), {"role", "service-account"}),
     ],
 )
 def test_what_each_set_of_rights_can_do(tmp_path, rights, refused, capsys):
