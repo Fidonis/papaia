@@ -1426,7 +1426,7 @@ cmd_addon_upgrade() {
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
         || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     if [ -n "$ADDON_RESTORE_POINT" ]; then
-        info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data' goes back to it, data included."
+        info "Restore point: $ADDON_RESTORE_POINT. 'papaia-ctl addon rollback $addon_name --restore-data --identity=FILE' goes back to it, data included (FILE: the backup key of a recipient)."
     fi
     _me_web_reload_module_ca
     success "addon upgrade complete: $addon_name"
@@ -1634,11 +1634,19 @@ _addon_upgrade_failed() {
 cmd_addon_rollback() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" accept_names=""
     local restore_data=0 no_restart=0 force=0 assume_yes=0 insecure_images=0 delete_roles=0
+    local identity=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
             --insecure-images) insecure_images=1 ;;
             --restore-data) restore_data=1 ;;
+            --identity=*)
+                identity="${1#*=}"
+                if [ -z "$identity" ]; then
+                    error "--identity needs a key file or - (the key on standard input)."
+                    exit 2
+                fi
+                ;;
             --accept-names=*) accept_names="${1#*=}" ;;
             --delete-roles) delete_roles=1 ;;
             --no-restart) no_restart=1 ;;
@@ -1651,7 +1659,7 @@ cmd_addon_rollback() {
         shift
     done
     if [ -z "$addon_name" ]; then
-        error "Usage: papaia-ctl addon rollback <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images] [-y]"
+        error "Usage: papaia-ctl addon rollback <name> [--restore-data [--identity=FILE|-]] [--no-restart] [--accept-names=HASH] [--delete-roles] [--force] [--insecure-images] [-y]"
         exit 2
     fi
     _addon_refuse_delete_without_restart "$delete_roles" "$no_restart"
@@ -1659,9 +1667,27 @@ cmd_addon_rollback() {
         error "--restore-data replaces the add-on's volumes, which needs its containers down; it cannot be combined with --no-restart."
         exit 2
     fi
+    if [ -n "$identity" ] && [ "$restore_data" -eq 0 ]; then
+        error "--identity opens the restore point and goes with --restore-data."
+        exit 2
+    fi
+    if [ "$identity" = "-" ] && [ "$assume_yes" -eq 0 ]; then
+        error "--identity=- reads the key from standard input, which then cannot answer"
+        error "the confirmation. Add -y to confirm the rollback, or pass --identity=FILE."
+        exit 2
+    fi
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    # `restore` refuses it there too, but only after the add-on went back a version.
+    if [ -n "$identity" ]; then
+        local mode
+        mode="$(_topology_mode)" || exit 3
+        if [ "$mode" = "distributed" ]; then
+            error "--identity is not available in a distributed installation yet."
+            exit 2
+        fi
+    fi
     local roles_here=0
     _addon_roles_deletable_here "$delete_roles" && roles_here=1
 
@@ -1685,6 +1711,7 @@ cmd_addon_rollback() {
         esac
     done <<< "$plan"
 
+    local key_text=""
     if [ "$restore_data" -eq 1 ]; then
         if [ -z "$restore_point" ]; then
             error "No restore point was recorded for the last upgrade of $addon_name (it ran with --no-backup, or the add-on has no data)."
@@ -1692,8 +1719,15 @@ cmd_addon_rollback() {
             exit 2
         fi
         # Fails here, not after the add-on has been repointed, when the restore
-        # point was pruned or deleted in the meantime.
-        py_cli restore-resolve --restore-point="$restore_point" --only="addon:$addon_name" >/dev/null
+        # point was pruned or deleted in the meantime or the key does not open it. The key is
+        # read once and stays in this process, as in cmd_restore.
+        if [ -n "$identity" ]; then
+            key_text="$(py_cli backup-identities --identity="$identity")" || exit 2
+            printf '%s\n' "$key_text" | py_cli restore-resolve --restore-point="$restore_point" \
+                --only="addon:$addon_name" --identity=- >/dev/null
+        else
+            py_cli restore-resolve --restore-point="$restore_point" --only="addon:$addon_name" >/dev/null
+        fi
     fi
 
     info "Rolling $addon_name back from ${from:-unknown} to ${to:-unknown} ($to_path)."
@@ -1701,7 +1735,7 @@ cmd_addon_rollback() {
         warn "Its data is reset to restore point $restore_point: whatever the add-on wrote since is lost."
     else
         info "Its data is not touched; the volumes keep what the newer version wrote."
-        [ -n "$restore_point" ] && info "Add --restore-data to reset them to restore point $restore_point."
+        [ -n "$restore_point" ] && info "Add --restore-data --identity=FILE to reset them to restore point $restore_point."
     fi
     if [ "$assume_yes" -eq 0 ]; then
         if ! is_tty; then
@@ -1747,7 +1781,13 @@ cmd_addon_rollback() {
         [ "$insecure_images" -eq 1 ] && restore_flags+=(--insecure-images)
         # shellcheck disable=SC2034  # read by cmd_restore (backup.sh)
         RESTORE_TRIGGER="rollback"
-        cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"}
+        if [ -n "$key_text" ]; then
+            # Not a pipe: the restore would run in a subshell and its result be lost.
+            cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"} --identity=- \
+                < <(printf '%s\n' "$key_text")
+        else
+            cmd_restore_scoped ${restore_flags[@]+"${restore_flags[@]}"}
+        fi
         _egress_follow "$addon_name" "$egress_had"
         _addon_connect_core "$addon_name" "$insecure_images"
     elif [ "$was_running" -eq 1 ]; then
