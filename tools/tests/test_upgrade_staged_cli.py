@@ -20,8 +20,12 @@ from pathlib import Path
 import pytest
 import yaml
 from test_images import _new_keypair
+from test_pairing_approval import BOM_PAIRINGS, REGISTER, _bom_with
+from test_suite import _sign
 
-from lib import age, backup_crypt, provenance
+from lib import age, backup_crypt, provenance, suite
+from lib import pairing_approval as pa
+from lib import realm_sync as rs
 from lib import upgrade_stages as us
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -49,9 +53,19 @@ warn() { echo "WARN: $*" >&2; }
 error() { echo "ERROR: $*" >&2; }
 success() { echo "OK: $*"; }
 usage() { :; }
-is_tty() { return 1; }
-confirm() { return 0; }
+is_tty() { [ -n "${TTY:-}" ]; }
+# The pairing question is recorded and answered by the test; every other one with yes.
+confirm() {
+    case "$1" in
+        "Confirm these pairings"*)
+            echo "confirm $1" >> "@LOG@"
+            [ "${PAIRINGS_ANSWER:-n}" = "y" ]
+            return ;;
+    esac
+    return 0
+}
 py_cli() {
+    [ "$1" != "pairing-confirm" ] || echo "pairing-confirm $2" >> "@LOG@"
     PYTHONPATH="@TOOLS@" "@PYTHON@" -m lib.cli --repo-root "$REPO_ROOT" \
         --config-dir "$CONFIG_DIR" "$@"
 }
@@ -897,3 +911,183 @@ def test_a_host_ssh_does_not_know_ends_in_the_fallback(clone: dict, tmp_path: Pa
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Host key verification failed." in result.stderr
     assert "-oBatchMode=yes" in (tmp_path / "ssh-call").read_text("utf-8")
+
+
+# ── the pairings the target suite brings ─────────────────────────────────────
+
+
+def _digest() -> str:
+    return pa.list_digest(pa.bom_pairings(_bom_with(BOM_PAIRINGS), REGISTER))
+
+
+def _with_bill(clone: dict) -> None:
+    """Both releases pin one release key; 1.9.0 ships a bill of materials, signed with
+    it, that names three pairings, none of them recorded."""
+    repo = clone["repo"]
+    private, public = _new_keypair(repo.parent)
+    for version in ("1.8.0", "1.9.0"):
+        _git(repo, "checkout", "-q", "--detach", f"v{version}")
+        (repo / "compat").mkdir(exist_ok=True)
+        (repo / "compat" / "release-key.pub").write_text(public, encoding="ascii")
+        if version == "1.9.0":
+            doc = _bom_with(BOM_PAIRINGS)
+            doc["suite"] = version
+            doc["signing_key"] = {**doc["signing_key"], "public_key": public,
+                                  "fingerprint": suite.key_fingerprint(public)}
+            bill = repo / "compat" / f"suite-{version}.yaml"
+            bill.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+            _sign(private, bill)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", f"release {version} with a key")
+        _git(repo, "tag", "-f", f"v{version}")
+    _git(repo, "checkout", "-q", "--detach", "v1.8.0")
+
+
+def _upgrade(clone: dict, *args: str, **kwargs) -> subprocess.CompletedProcess:
+    return _run(clone, "--version=1.9.0", f"--identity={clone['identity']}", *args, **kwargs)
+
+
+def _recorded(clone: dict) -> dict[tuple[str, str], bool]:
+    """(client, audience) -> confirmed, of the pairings the installation recorded."""
+    path = rs.pairings_path(clone["config"])
+    if not path.is_file():
+        return {}
+    return {(x.client, x.audience): x.confirmed for x in rs.load_pairings(path, REGISTER)}
+
+
+def _asked(clone: dict) -> list[str]:
+    return [c for c in _calls(clone) if c.startswith("confirm Confirm these pairings")]
+
+
+def _confirmed_before_start(clone: dict) -> bool:
+    calls = _calls(clone)
+    confirmed = calls.index(f"pairing-confirm --approve-pairings={_digest()}")
+    return any(c.startswith("start ") for c in calls[confirmed:])
+
+
+ALL_CONFIRMED = {(x["client"], x["audience"]): True for x in BOM_PAIRINGS}
+
+
+def test_an_interactive_upgrade_asks_once_and_confirms_before_the_start(clone: dict):
+    _with_bill(clone)
+    result = _upgrade(clone, env={"TTY": "1", "PAIRINGS_ANSWER": "y"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _asked(clone) == [f"confirm Confirm these pairings ({_digest()})?"]
+    assert "read   papaia-studio-gateway -> mcp-paperless (r)  [not recorded]" in result.stdout
+    assert "write  flow-engine -> mcp-paperless (rwd)  [not recorded]" in result.stdout
+    assert _confirmed_before_start(clone)
+    assert _recorded(clone) == ALL_CONFIRMED
+    assert "not confirmed" not in result.stderr
+
+
+def test_a_no_to_the_pairings_leaves_the_upgrade_going_and_names_them_at_the_end(clone: dict):
+    _with_bill(clone)
+    result = _upgrade(clone, env={"TTY": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(_asked(clone)) == 1
+    assert _recorded(clone) == {}
+    assert "Pairings of suite 1.9.0 not confirmed: 3" in result.stderr
+
+
+def test_minus_y_confirms_nothing_and_the_closing_report_names_the_command(clone: dict):
+    _with_bill(clone)
+    result = _upgrade(clone, "-y", env={"TTY": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _asked(clone) == []
+    assert _recorded(clone) == {}
+    assert "-y never confirms exchange rights" in result.stderr
+    assert "Pairings of suite 1.9.0 not confirmed: 3" in result.stderr
+    assert f"papaia-ctl pairing confirm --approve-pairings={_digest()}" in result.stderr
+
+
+def test_approve_pairings_confirms_them_without_a_terminal(clone: dict):
+    _with_bill(clone)
+    result = _upgrade(clone, "-y", f"--approve-pairings={_digest()}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _confirmed_before_start(clone)
+    assert _recorded(clone) == ALL_CONFIRMED
+    assert "not confirmed" not in result.stderr
+
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+def test_the_digest_of_another_list_is_refused_before_anything_changes(clone: dict, extra):
+    _with_bill(clone)
+    before = _head(clone)
+    result = _upgrade(clone, "-y", f"--approve-pairings=sha256:{'0' * 64}", *extra)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "--approve-pairings does not match the pairing list" in result.stderr
+    assert _head(clone) == before
+    assert not any(c.startswith(("backup", "stop", "start")) for c in _calls(clone))
+    assert _recorded(clone) == {}
+
+
+def test_a_dry_run_shows_the_open_pairings_and_changes_nothing(clone: dict):
+    _with_bill(clone)
+    result = _upgrade(clone, "--dry-run", env={"TTY": "1", "PAIRINGS_ANSWER": "y"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "write  flow-engine -> mcp-paperless (rwd)  [not recorded]" in result.stdout
+    assert f"sha256 of the list: {_digest()}" in result.stdout
+    assert _asked(clone) == []
+    assert _recorded(clone) == {}
+    assert not rs.audit_path(clone["config"]).is_file()
+
+
+def test_an_upgrade_without_new_pairings_asks_nothing(clone: dict):
+    _with_bill(clone)
+    entries = pa.bom_pairings(_bom_with(BOM_PAIRINGS), REGISTER)
+    pa.confirm_installation(clone["config"], REGISTER, entries, _digest(), person="host:ops")
+    result = _upgrade(clone, env={"TTY": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _asked(clone) == []
+    assert "Pairings of suite" not in result.stdout + result.stderr
+
+
+def test_with_four_eyes_a_write_pairing_confirmed_by_the_upgrade_still_waits(clone: dict):
+    _with_bill(clone)
+    overlay = clone["config"] / "overlay" / "platform"
+    overlay.mkdir(parents=True)
+    (overlay / "approvals.yaml").write_text('four_eyes: "on"\n', encoding="utf-8")
+    result = _upgrade(clone, "-y", f"--approve-pairings={_digest()}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _recorded(clone)[("flow-engine", "mcp-paperless")] is False
+    assert _recorded(clone)[("papaia-studio-gateway", "mcp-paperless")] is True
+
+
+def test_resume_takes_approve_pairings_and_refuses_another_digest_first(clone: dict):
+    _with_bill(clone)
+    failed = _upgrade(clone, "-y", env={"START_RC": "3"})
+    assert failed.returncode == 3, failed.stdout + failed.stderr
+    calls = _calls(clone)
+    wrong = _run(clone, "--resume", "-y", f"--approve-pairings={'0' * 64}")
+    assert wrong.returncode == 2, wrong.stdout + wrong.stderr
+    # Only the refused confirmation ran, for its audit row: nothing was stopped or started.
+    assert _calls(clone)[len(calls):] == [f"pairing-confirm --approve-pairings={'0' * 64}"]
+    resumed = _run(clone, "--resume", "-y", f"--approve-pairings={_digest()}")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert _recorded(clone) == ALL_CONFIRMED
+
+
+def test_a_retry_hands_approve_pairings_to_the_continuation(clone: dict):
+    _with_bill(clone)
+    failed = _upgrade(clone, "-y", env={"START_RC": "3"})
+    assert failed.returncode == 3, failed.stdout + failed.stderr
+    retried = _upgrade(clone, "-y", f"--approve-pairings={_digest()}")
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert _recorded(clone) == ALL_CONFIRMED
+
+
+def test_the_second_phase_after_an_earlier_release_asks_nothing(clone: dict):
+    _with_bill(clone)
+    result = _run(clone, "--version=1.9.0", "-y", "--insecure-images", phase1=PHASE1_1_10,
+                  env={"TTY": "1", "PAIRINGS_ANSWER": "y"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _asked(clone) == []
+    assert _recorded(clone) == {}
+    assert "Pairings of suite 1.9.0 not confirmed: 3" in result.stderr
+
+
+@pytest.mark.parametrize("option", ["--release-lock", "--finalize", "--verify-changes"])
+def test_approve_pairings_goes_with_an_upgrade_only(clone: dict, option: str):
+    result = _run(clone, option, "-y", f"--approve-pairings={'0' * 64}")
+    assert result.returncode == 2
+    assert "--approve-pairings goes with an upgrade" in result.stderr
