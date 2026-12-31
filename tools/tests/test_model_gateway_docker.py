@@ -798,6 +798,27 @@ def test_the_workplace_dictates_and_has_an_answer_read_aloud(gateway):
     assert paths == [("/v1/audio/transcriptions", True, False),
                      ("/v1/audio/speech", False, True)]
 
+    # An add-on: the transcription with its declaration, never speech output, and without the
+    # declaration neither, though its key names the same model.
+    for transcription, outcome in ((True, 200), (False, 403)):
+        model_gateway.ensure_module_key(
+            config_dir, REPO, MODULE, [hear], admin, transcription=transcription,
+            need_classes={hear: "professional_secret"})
+        own = common.parse_env_file(config_dir / "addons" / MODULE / ".env")["PAPAIA_MODEL_KEY"]
+        before = _recording("speech")
+        for path in ("/v1/audio/transcriptions", "/audio/transcriptions"):
+            said = _call(own, "POST", path, {"model": hear}, top, upload=recorded)
+            assert said["status"] == outcome, (transcription, path, said)
+        reached = len(_recording("speech")) - len(before)
+        assert reached == (2 if transcription else 0)
+        for model in (hear, say):
+            said = _call(own, "POST", "/v1/audio/speech", {**voice, "model": model}, top)
+            assert said["status"] == 403, said
+        said = _call(own, "POST", "/v1/audio/transcriptions", {"model": "papaia-chat"}, top,
+                     upload=recorded)
+        assert said["status"] in (401, 403), said
+        assert len(_recording("speech")) == len(before) + reached
+
     # Above the class of a route: refused at the gateway, nothing reaches the engine. The
     # route file is written in place, because the test binds the single file.
     route_file = config_dir / "ai/litellm/model-routes.json"

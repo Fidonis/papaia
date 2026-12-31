@@ -1,0 +1,5 @@
+{
+  "format": "papaia.schema-supplement/1",
+  "kit": "0.6.0",
+  "model_features": ["transcription"]
+}

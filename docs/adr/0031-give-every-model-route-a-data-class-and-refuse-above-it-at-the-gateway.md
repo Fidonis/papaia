@@ -549,3 +549,27 @@ included, and an alias that falls back to a declared model receives no more than
 outside the stack and `papaia-egress` still do not see it, which is why the ceiling is that of
 a hosted test backend. A model that needs a higher class goes into the overlay. The platform
 catalog does not list these models. Without the variable nothing changes.
+
+## Amendment 7 (2026-12-31): transcriptions for an add-on that declares them
+
+The text above and amendments 1 to 6 stand unchanged, except that decision 2 of amendment 5
+("no other module key holds them") now holds for speech output alone.
+
+**Context.** Only the workplace reached the speech routes, by its name. An add-on that receives
+recordings had no way to the speech engine through the gateway, and a way past it would leave
+out the halt and the class guard.
+
+**Decision.** `models.needs[].features` takes `transcription`. An add-on that declares such a need
+gets `/v1/audio/transcriptions` on its key, at LiteLLM through `allowed_routes` and at
+agentgateway through a mark in the key file of `model-guard`. Nothing else changes for that key,
+and nothing at all for any other: the mark is written for the declaration alone, a key file with
+any other value in its place is refused as a whole, and the second key of a module for the memory
+never carries it. The name of a model in a need opens no route. The operator sees the declaration
+in the manifest like every other model need.
+
+**Consequences.** A `model-guard` process of an earlier release refuses a key file with the mark,
+and with it every model request. `upgrade` takes the stack down, so none survives it, and the
+file carries the mark only once an add-on declares the need. After a checkout replaced by hand,
+`stop` and `start` come before such an add-on: `start` alone keeps the running guard. The key is not bound to one
+model per route: an add-on that also declares a chat model can name it on this route, where it is
+judged by the class of that model like any request.

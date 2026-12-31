@@ -548,7 +548,7 @@ class _Keys:
         self.guard: dict[str, dict] = {}
 
     def add(self, label: str, module: str, key: str, allowed: list[str],
-            need_classes: dict[str, str], judged: bool) -> bool:
+            need_classes: dict[str, str], judged: bool, transcription: bool = False) -> bool:
         """Whether the key was taken: one without a model the gateway serves is not, because
         an entry without `allowedModels` could use every model."""
         models = sorted(set(allowed) & self.names)
@@ -563,6 +563,9 @@ class _Keys:
         self.guard[key_id] = {
             "module": module, "need_classes": dict(sorted(need_classes.items())), "judged": judged,
         }
+        if transcription:
+            # Written only where an add-on declares it: every other entry stays as it was.
+            self.guard[key_id]["transcription"] = True
         return True
 
 
@@ -662,8 +665,8 @@ def _keys(config_dir: Path, repo_root: Path, names: set[str], chat: list[str], m
     """The keys, and the files of the processor's second call (name -> key)."""
     keys = _Keys(names)
     grants = model_gateway.module_grants(config_dir, repo_root)
-    for module, key, aliases, classes in grants:
-        keys.add(module, module, key, aliases, classes, True)
+    for module, key, aliases, classes, transcription in grants:
+        keys.add(module, module, key, aliases, classes, True, transcription)
     again: dict[str, str] = {}
     if not memory:
         return keys, again
@@ -676,7 +679,8 @@ def _keys(config_dir: Path, repo_root: Path, names: set[str], chat: list[str], m
 
     second(f"{AGAIN_PREFIX}chat-key", CHAT_MODULE, chat, {}, False)
     listed = _memory_modules(config_dir)
-    for module, _key, aliases, classes in grants:
+    # The second call completes a conversation; no key for it transcribes.
+    for module, _key, aliases, classes, _transcription in grants:
         if module == WORK_MODULE:
             second(f"{AGAIN_PREFIX}work-key", module, aliases, classes, True)
         if module in listed:

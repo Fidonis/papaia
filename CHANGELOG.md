@@ -12,6 +12,17 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- **An add-on may declare the model need `transcription`.** Its key then reaches
+  `/v1/audio/transcriptions` at both model gateways, under the same checks as every request
+  (halt, data class, routing fields, own models). Without the declaration nothing opens, also not
+  for a need that names `voice-stt`, and speech output stays with the workplace. The vendored
+  papaia-kit release does not list the feature yet, so the core adds it to the schema of
+  `exposes:` from `tools/lib/schema_supplement.json`, which can name nothing else and goes with
+  the kit release that lists it ([docs/model-gateway.md](docs/model-gateway.md), ADR 0031
+  amendment 7).
+
 ## [1.16.1] - 2026-12-30
 
 Release of suite 1.16.1: corrections of the core 1.16.0, with papaia-manager 1.14.1. The suite

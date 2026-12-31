@@ -1699,10 +1699,12 @@ def _ensure_model_key(config_dir: Path, repo_root: Path, name: str, manifest: di
         if not aliases and model_gateway._current_key(config_dir, name) is None:
             return 0
         need_classes = model_gateway.module_need_classes(manifest)
+        transcription = model_gateway.transcribes(manifest)
         admin = model_gateway.issuer_for(config_dir)
         outcome = model_gateway.ensure_module_key(
             config_dir, repo_root, name, aliases, admin,
             correlation=model_gateway.new_correlation(), need_classes=need_classes,
+            transcription=transcription,
         )
     except model_gateway.ModelGatewayError as exc:
         print(f"ERROR: addon '{name}': model key: {exc}", file=sys.stderr)
