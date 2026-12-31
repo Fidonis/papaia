@@ -3851,16 +3851,52 @@ def cmd_core_journal_images(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_core_journal_restore_services(args: argparse.Namespace) -> int:
+    """What a restore stops before it writes `--volume`, one line (lib/core_journal.py);
+    nothing for every other volume."""
+    print(" ".join(core_journal.restore_services(
+        Path(args.config_dir), Path(args.repo_root), args.volume)))
+    return 0
+
+
+def cmd_knowledge_journal(args: argparse.Namespace) -> int:
+    """The steps of `start` that apply the erasure journal of the search server
+    (lib/knowledge_journal.py): `script` prints what runs in its container, `begin` the
+    first request (nothing with an empty journal), `match` the second request from the
+    first answer, `row` the `erasure_replayed` line from the second one. Answers and
+    requests pass on standard input and output: they name persons. Exit 3 on any failure."""
+    # Here, not at the top: it needs papaia_kit, which a node does not have.
+    from . import knowledge_journal
+
+    config_dir = Path(args.config_dir)
+    try:
+        if args.step == "script":
+            print(knowledge_journal.SCRIPT)
+        elif args.step == "begin":
+            request = knowledge_journal.holders_request(config_dir)
+            if request is not None:
+                print(json.dumps(request))
+        elif args.step == "match":
+            found = knowledge_journal.answer(sys.stdin.read())
+            print(json.dumps(knowledge_journal.matched(config_dir, Path(args.repo_root), found)))
+        else:
+            print(knowledge_journal.replayed_row(sys.stdin.read(), args.cid or ""))
+    except knowledge_journal.KnowledgeJournalError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_core_journal_unsupported(args: argparse.Namespace) -> int:
     """Exit 0 when the pinned papaia-work of this checkout keeps no erasure journal."""
     return int(core_journal.supported(Path(args.repo_root), core_journal.WORKPLACE))
 
 
 def cmd_core_journal_replays(args: argparse.Namespace) -> int:
-    """Exit 0 when a restore that writes the database of the workplace leaves its erasure
-    journal to be applied, 1 when nothing applies it."""
+    """Exit 0 when a restore that writes the database of the core module --module leaves
+    its erasure journal to be applied, 1 when nothing applies it."""
     due = core_journal.restore_due(Path(args.config_dir), Path(args.repo_root),
-                                   core_journal.WORKPLACE)  # fmt: skip
+                                   core_journal.module(args.module))  # fmt: skip
     return 0 if due else 1
 
 
@@ -6755,10 +6791,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_cj_plan.set_defaults(func=cmd_core_journal_plan)
     sub.add_parser("core-journal-blocked-services").set_defaults(
         func=cmd_core_journal_blocked_services)
-    sub.add_parser("core-journal-replays").set_defaults(func=cmd_core_journal_replays)
+    p_cj_replays = sub.add_parser("core-journal-replays")
+    p_cj_replays.add_argument("--module", choices=[m.name for m in core_journal.MODULES],
+                              default=core_journal.WORKPLACE.name)  # fmt: skip
+    p_cj_replays.set_defaults(func=cmd_core_journal_replays)
+    p_knowledge = sub.add_parser("knowledge-journal")
+    p_knowledge.add_argument("step", choices=["script", "begin", "match", "row"])
+    p_knowledge.add_argument("--cid", default=None)
+    p_knowledge.set_defaults(func=cmd_knowledge_journal)
     sub.add_parser("core-journal-unsupported").set_defaults(
         func=cmd_core_journal_unsupported)
     sub.add_parser("core-journal-images").set_defaults(func=cmd_core_journal_images)
+    p_cj_services = sub.add_parser("core-journal-restore-services")
+    p_cj_services.add_argument("--volume", required=True)
+    p_cj_services.set_defaults(func=cmd_core_journal_restore_services)
     p_cj_mark = sub.add_parser("core-journal-restore-mark")
     p_cj_mark.add_argument("--volume", required=True)
     p_cj_mark.add_argument("--trigger", choices=module_actions.TRIGGERS, required=True)

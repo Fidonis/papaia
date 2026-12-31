@@ -39,7 +39,9 @@ of an erasure and checks, audits and journals every answer.
   environment. The export holds the documents put back together from their pieces and the
   grants; the erase drops the collection, its entry in the meta collection and those
   grants, as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does. Documents of shared
-  collections are not touched: they belong to the source the ingester reads.
+  collections are not touched: they belong to the source the ingester reads. The erasure
+  is entered in the journal `knowledge-base`, which `start` applies again after a restore
+  (lib/knowledge_journal.py).
 
 Every operation also has `check`, the reconciliation after an erasure: the number of
 documents, end users and accounts that still name the person by `sub`, chat account or
@@ -283,23 +285,20 @@ KNOWLEDGE_MAX_PAGES = 400
 # api-key) and the names of the meta and grant collections come from the container's
 # environment; no proxy is used. It prints one JSON line: the answer, or {"error": word}.
 # The collection name is the one qdrant-mcp-rbac 0.7.0 derives (src/auth/personal.py).
-KNOWLEDGE_SCRIPT = r"""
+# The first part is shared with the script of the erasure journal (lib/knowledge_journal.py).
+KNOWLEDGE_PRELUDE = r"""
 import hashlib,json,os,sys,urllib.error,urllib.parse,urllib.request
 def out(**k):
     print(json.dumps(k,ensure_ascii=False)); raise SystemExit(0)
-try: req=json.loads(sys.stdin.read(65536))
+try: req=json.loads(sys.stdin.read(REQUEST))
 except ValueError: out(error='request')
-op,sub=req.get('operation'),req.get('sub')
-if op not in ('export','erase','check') or not isinstance(sub,str) or not sub.strip():
-    out(error='request')
 o=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 u=os.environ.get('QDRANT_URL','').rstrip('/')
 if not u.startswith(('http://','https://')): out(error='config')
 meta=os.environ.get('EMBEDDING_META_COLLECTION') or '_collection_meta'
 acl=os.environ.get('RBAC_ACL_COLLECTION') or '_rbac_acl'
 h={'api-key':os.environ.get('QDRANT_JWT_SECRET',''),'Content-Type':'application/json'}
-name='personal-'+hashlib.sha256(sub.encode('utf-8')).hexdigest()
-holder='user:'+sub
+def personal(sub): return 'personal-'+hashlib.sha256(sub.encode('utf-8')).hexdigest()
 def call(method,path,body=None,missing=None):
     q=urllib.request.Request(u+path,data=None if body is None else json.dumps(body).encode(),
                              headers=h,method=method)
@@ -314,38 +313,59 @@ def call(method,path,body=None,missing=None):
     return r
 def c(n): return '/collections/'+urllib.parse.quote(n,safe='')
 def match(key,value): return {'key':key,'match':{'value':value}}
-def scroll(n,flt,fields):
+def scroll(n,flt,fields,pages=PAGES):
     found=[]; nxt=None
-    for i in range(PAGES):
-        b={'limit':PAGE,'with_payload':fields,'with_vector':False,'filter':flt}
+    for i in range(pages):
+        b={'limit':PAGE,'with_payload':fields,'with_vector':False}
+        if flt is not None: b['filter']=flt
         if nxt is not None: b['offset']=nxt
         r=call('POST',c(n)+'/points/scroll',b,missing={'points':[]})
         if not isinstance(r,dict) or not isinstance(r.get('points'),list): out(error='answer')
-        found+=[x.get('payload') or {} for x in r['points'] if isinstance(x,dict)]
+        found+=[x for x in r['points'] if isinstance(x,dict)]
         nxt=r.get('next_page_offset')
         if nxt is None: return found
     out(error='too_many')
-def count(n,flt):
-    r=call('POST',c(n)+'/points/count',{'exact':True,'filter':flt},missing={'count':0})
+def payloads(n,flt,fields): return [x.get('payload') or {} for x in scroll(n,flt,fields)]
+def count(n,flt=None):
+    b={'exact':True}
+    if flt is not None: b['filter']=flt
+    r=call('POST',c(n)+'/points/count',b,missing={'count':0})
     v=r.get('count') if isinstance(r,dict) else None
     if not isinstance(v,int): out(error='answer')
     return v
+def exists(n): return bool((call('GET',c(n)+'/exists') or {}).get('exists'))
+"""
+
+
+def knowledge_script(body: str, *, request_bytes: int = 65536) -> str:
+    """The shared part with `body`, as `python -I -c` takes it."""
+    prelude = KNOWLEDGE_PRELUDE.replace("PAGES", str(KNOWLEDGE_MAX_PAGES))
+    prelude = prelude.replace("PAGE", str(KNOWLEDGE_PAGE))
+    return prelude.replace("REQUEST", str(request_bytes)) + body
+
+
+KNOWLEDGE_SCRIPT = knowledge_script(r"""
+op,sub=req.get('operation'),req.get('sub')
+if op not in ('export','erase','check') or not isinstance(sub,str) or not sub.strip():
+    out(error='request')
+name=personal(sub)
+holder='user:'+sub
 mine={'must':[match('owner_sub',sub)]}
 grants={'must':[match('role',holder)]}
 # Everything the erasure removes, apart from the collection: its meta entry, the grants
 # that name the person and any grant on the collection (the server writes none).
 entry={'must':[match('collection',name)]}
 removed={'should':[match('role',holder),match('collection',name)]}
-exists=bool((call('GET',c(name)+'/exists') or {}).get('exists'))
+there=exists(name)
 if op=='check':
-    out(counts={'personal_collection':int(exists),
-                'personal_points':count(name,mine) if exists else 0,
+    out(counts={'personal_collection':int(there),
+                'personal_points':count(name,mine) if there else 0,
                 'personal_meta':count(meta,entry),'personal_grants':count(acl,removed)})
 if op=='export':
     docs={}
-    if exists:
-        for p in scroll(name,mine,['document_id','chunk_index','char_start','text','title',
-                                   'metadata','added_at']):
+    if there:
+        for p in payloads(name,mine,['document_id','chunk_index','char_start','text','title',
+                                     'metadata','added_at']):
             d=docs.setdefault(str(p.get('document_id')),
                               {'document_id':p.get('document_id'),'title':p.get('title'),
                                'metadata':p.get('metadata'),'added_at':p.get('added_at'),
@@ -362,18 +382,18 @@ if op=='export':
             parts.append(piece[max(0,covered-s):]); covered=s+len(piece)
         d['text']=''.join(parts); documents.append(d)
     held=[{'collection':g.get('collection'),'access':g.get('access')}
-          for g in scroll(acl,grants,['collection','access'])]
-    out(data={'collection':name,'exists':exists,'documents':documents,'grants':held})
-points=count(name,mine) if exists else 0
-if exists: call('DELETE',c(name))
+          for g in payloads(acl,grants,['collection','access'])]
+    out(data={'collection':name,'exists':there,'documents':documents,'grants':held})
+points=count(name,mine) if there else 0
+if there: call('DELETE',c(name))
 call('POST',c(meta)+'/points/delete?wait=true',{'filter':entry},missing={})
 gone=count(acl,removed)
 call('POST',c(acl)+'/points/delete?wait=true',{'filter':removed},missing={})
 # Counts are reported as erased only once Qdrant holds none of it any more.
-if (call('GET',c(name)+'/exists') or {}).get('exists') is not False: out(error='left')
+if exists(name) is not False: out(error='left')
 if count(meta,entry) or count(acl,removed): out(error='left')
-out(counts={'personal_collection':int(exists),'personal_points':points,'personal_grants':gone})
-""".replace("PAGES", str(KNOWLEDGE_MAX_PAGES)).replace("PAGE", str(KNOWLEDGE_PAGE))
+out(counts={'personal_collection':int(there),'personal_points':points,'personal_grants':gone})
+""")
 
 
 def knowledge_answer(stdout: str) -> dict:
@@ -551,10 +571,15 @@ class DockerCore:
         return {"data": {"end_users": rows}}
 
     def _knowledge(self, operation: str, request: dict) -> dict:
+        return self.in_search_server(
+            KNOWLEDGE_SCRIPT, {"operation": operation, "sub": request["sub"]})
+
+    def in_search_server(self, script: str, request: dict) -> dict:
+        """`script` in the running search server, the request on its standard input."""
         container = self._container(KNOWLEDGE_SERVICE)
         done = self.runner(
-            ["docker", "exec", "-i", container, "python", "-I", "-c", KNOWLEDGE_SCRIPT],
-            json.dumps({"operation": operation, "sub": request["sub"]}),
+            ["docker", "exec", "-i", container, "python", "-I", "-c", script],
+            json.dumps(request),
             EXEC_TIMEOUT_SECONDS,
         )
         if done.returncode != 0:

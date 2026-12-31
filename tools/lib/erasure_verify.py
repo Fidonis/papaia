@@ -16,6 +16,9 @@ this check is independent of both and only reads:
   purpose. Deactivations and group removals can be reversed on purpose, so they are
   checked only from a point in time on (`--since`, or the restore point of the run).
   A reset of credentials and a role removal without a group cannot be compared.
+* The search server (profile `rag`), once its journal `knowledge-base` has entries:
+  personal documents, collections and grants of an erased person that applying the journal
+  again would remove (lib/knowledge_journal.py), asked in the running server.
 * Every active add-on that declares the reserved action `erasure-verify`: it runs as
   `docker compose run --rm -T` of the declared service with PAPAIA_ERASURE_SINCE (ISO
   8601 UTC, empty for the whole journal) and PAPAIA_CORRELATION_ID. Exit 0: nothing of an
@@ -602,8 +605,30 @@ def plan(config_dir: Path, repo_root: Path, work: Path, *, since_raw: str | None
     return lines
 
 
+def _search_server(config_dir: Path, repo_root: Path, run: Callable | None,
+                   notes: list[str], problems: list[str]) -> dict | None:
+    """What of erased persons the search server holds again; None without erasures there."""
+    core = core_journal.KNOWLEDGE
+    if not core_journal.has_entries(config_dir, core):
+        return None
+    if not core_journal.profile_on(config_dir, core):
+        notes.append("the search server is not checked while the profile rag is off")
+        return None
+    from . import knowledge_journal, person_core  # the first imports this module
+
+    try:
+        back = knowledge_journal.left_behind(
+            config_dir, repo_root,
+            run or person_core.DockerCore(config_dir, repo_root).in_search_server)
+    except (knowledge_journal.KnowledgeJournalError, person_core.CoreError) as exc:
+        problems.append(f"the search server could not be checked: {exc}")
+        return {"state": "failed", "persons_back": None}
+    return {"state": "checked", "persons_back": back}
+
+
 def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
-           keycloak=None, hold_runner=None, gate_runner=None, sleep=time.sleep) -> dict:
+           keycloak=None, hold_runner=None, gate_runner=None, search=None,
+           sleep=time.sleep) -> dict:
     """Compare, record and (after a restore) hold or lift the gate; the result."""
     try:
         doc = json.loads((Path(work) / PLAN_FILE).read_text(encoding="utf-8"))
@@ -660,6 +685,7 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
         except VerifyError as exc:
             problems.append(str(exc))
             identity["state"] = "failed"
+    searched = _search_server(Path(config_dir), Path(repo_root), search, notes, problems)
     addons = {name: addon_result(Path(work), name) for name in doc["addons"]}
     for name in doc["without"]:
         addons[name] = {"state": "not_checked", "returned": None}
@@ -668,7 +694,7 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
         problems.append(f"the check of {', '.join(failed_addons)} did not answer")
     count = sum(len(v) for v in found.values()) + sum(
         r["returned"] or 0 for r in addons.values() if r["state"] == "findings"
-    )
+    ) + ((searched or {}).get("persons_back") or 0)
     code = FOUND if count else (UNCHECKED if problems else CLEAN)
     result = {
         "format": FORMAT,
@@ -682,6 +708,7 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
         "findings": count,
         "identity": {**identity, **found},
         "addons": addons,
+        **({"search_server": searched} if searched else {}),
         "start_gate": gate,
         "problems": problems,
         "notes": notes,
@@ -708,6 +735,7 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
         "accounts_back": len(found["account_back"]),
         "accounts_enabled": len(found["account_enabled"]),
         "groups_back": len(found["group_back"]),
+        **({"search_persons_back": searched["persons_back"]} if searched else {}),
         "addons_with_findings": sum(1 for r in addons.values() if r["state"] == "findings"),
         "addons_not_checked": sum(1 for r in addons.values() if r["state"] != "clean"
                                   and r["state"] != "findings"),
@@ -768,6 +796,11 @@ def render(result: dict) -> str:
     if skipped.get("credential_reset") or skipped.get("role_revoke"):
         lines.append(f"  not comparable: {skipped.get('credential_reset', 0)} credential "
                      f"reset(s), {skipped.get('role_revoke', 0)} role removal(s) without group")
+    searched = result.get("search_server")
+    if searched and searched["state"] == "checked":
+        lines.append(f"  search server: {searched['persons_back']} erased person(s) with "
+                     "data back; 'papaia-ctl recover-snapshot' applies its erasure journal "
+                     "again" if searched["persons_back"] else "  search server: nothing back")
     for name, add in sorted(result["addons"].items()):
         state = add["state"]
         text = {"clean": "nothing back", "not_checked": "not checked (no erasure-verify action)",

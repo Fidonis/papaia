@@ -144,7 +144,7 @@ a database. Each path runs where its service runs, through `docker exec`:
 | Chat (`core-chat`) | the chat accounts whose OIDC id is the `sub` (name, user name, mail, provider, times), conversations, messages, file records, presets, prompts, shared links, tags, tool calls, memories, balances and transactions | all of these, plus stored keys, plugin settings, tokens and sessions, then the accounts | a `mongosh` script in the chat database container. It creates a role and a login for this one call (read only for an export, find and remove for an erasure, on the chat's collections only), signs in with it and drops both before it ends. The password is made for the call and lives only in memory and on the script's standard input |
 | Model gateway (`model-gateway`) | the usage sum (`spend`) of every end user that is the `sub`, a chat account id of the person or her mail address | the end-user records of those end users | the gateway's management API inside its container: `GET /customer/info`, `POST /customer/delete`. The per-request spend-log rows and the daily sums are not reached; see "What the core paths do not reach" below |
 | Request log of agentgateway (`model-gateway`, profile `agentgateway`) | the rows under a pseudonym of her `sub`, a chat account id or her mail address, with every column (metadata only) | those rows, and again after a restore ([ledger of erasures](model-gateway.md#usage-and-personal-data)) | `psql` inside the database's container; the ids of the person become pseudonyms first and are passed on its standard input ([model gateway](model-gateway.md#usage-and-personal-data)). While the profile is off and the log exists, it is listed as not included; while `librechat` is off and the chat ran beside the log at some time, the rows under chat account ids are (`agentgateway-chat-ids`, in the erasure proof `not erased model-gateway/usage_rows_of_chat_ids`), unless the ids are still known from an unfinished erasure |
-| Knowledge base (`knowledge-base`, profile `rag`) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (title, metadata, time added, the text put back together from its pieces) and the grants that name her as `user:<sub>` | that collection with its entry in the meta collection, and those grants (as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does). It reports them as erased only after the search server's store holds none of them any more, and fails otherwise | a script run with the search server's interpreter inside its container (`python -I`), which calls Qdrant directly with the api-key of that container's environment; the person is named on its standard input only. Documents of shared collections are not touched (below) |
+| Knowledge base (`knowledge-base`, profile `rag`; journal [of the search server](lifecycle.md#the-journal-of-the-search-server)) | the person's own documents in the search server's collection `personal-<SHA-256 of sub>` (title, metadata, time added, the text put back together from its pieces) and the grants that name her as `user:<sub>` | that collection with its entry in the meta collection, and those grants (as `erase_personal_data` of qdrant-mcp-rbac 0.7.0 does). It reports them as erased only after the search server's store holds none of them any more, and fails otherwise | a script run with the search server's interpreter inside its container (`python -I`), which calls Qdrant directly with the api-key of that container's environment; the person is named on its standard input only. Documents of shared collections are not touched (below) |
 | Identity provider (`identity`) | the account (user name, name, mail, attributes, state, creation), groups, realm roles, linked upstream identities, consents (no tokens), stored sign-in events (time, type, client, address) | the account, last | `papaia-lifecycle`'s command `person` as `svc-papaia-lifecycle`, the one account that may end sessions and delete persons; no other account gets these rights |
 
 Stored keys, plugin settings, tokens and sessions of the chat are sign-in material, not data
@@ -153,12 +153,14 @@ identity provider has no account there.
 
 **Order of an erasure.** First the account is disabled and its sessions and consents end
 (`person.identity_revoke`); then the transfers, the modules, the chat, the gateway and the
-knowledge base; the core writes the journal entries `core-chat` and `model-gateway`
-(`erase_subject`, `object_ref` `person_request:<request>`, the person as `subject_ref`
-only). The knowledge base has no journal source yet: its erasure is proven as `not
-journaled: a restore can bring it back`, and a `note` line says that a restore of Qdrant
-from before the erasure brings the documents back, so the erasure must be run again; the
-account is
+knowledge base; the core writes the journal entries `core-chat`, `model-gateway` and
+`knowledge-base` (`erase_subject`, `object_ref` `person_request:<request>`, the person as
+`subject_ref` only). `start` applies the journal of the knowledge base again after a restore
+([lifecycle.md](lifecycle.md#the-journal-of-the-search-server)). Where it does not now
+(profile `lifecycle` off since, or no `start` since the profile went on), a `note` line says
+so: a restore of Qdrant from before the erasure leaves the journal due, and `start` keeps the
+search server stopped while it cannot apply it. A distributed installation keeps no such
+journal; there the documents come back, and the line says that. The account is
 deleted last (`person.identity_delete`). The running `papaia-lifecycle` journals the
 deactivation and the deletion in `identity` from their admin events and keeps the
 tombstone. When any step before fails, the account is not deleted: it stays disabled, the
@@ -380,6 +382,9 @@ erasure journals record as gone is back. It only reads:
   deactivated that is enabled, a group it removed (`role_revoke` of `group:<id>`) that the
   account holds again. Persons are matched by the journal's `subject_ref` (HMAC under
   `security/erasure-hmac`), never by name or mail address;
+- the search server, once the journal `knowledge-base` has entries: documents, collections
+  and grants of an erased person that applying the journal again would remove, asked in the
+  running server. With the profile `rag` off it is not checked, and the output says so;
 - every active add-on that declares the reserved action `erasure-verify` (below). An add-on
   with a journal and without the action is listed as not checked.
 
