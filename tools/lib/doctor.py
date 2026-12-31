@@ -6420,6 +6420,38 @@ def check_paperless_gate(ctx: Context) -> CheckResult:
     return CheckResult(name, status_of[level], message, details)
 
 
+def check_pairings(ctx: Context) -> CheckResult:
+    """Every pairing of the installed suite is recorded: the realm sync assigns nothing for
+    one that was never confirmed, and the function that needs it stays off without a
+    word. `warn` for those, and when the list of the bill of materials cannot be read;
+    a pairing that waits for a second person was decided on. External OIDC included: the
+    checklist for the provider names the token exchanges of recorded pairings only.
+    `skip` without a bill of materials."""
+    name = "pairings"
+    if not ctx.configured:
+        return _not_set_up(name)
+    from . import pairing_approval, realm_sync
+
+    try:
+        found = pairing_approval.unrecorded(ctx.files_dir, ctx.repo_root)
+    except (pairing_approval.PairingError, realm_sync.RealmSyncError) as exc:
+        return CheckResult(name, WARN, f"the pairings of the suite cannot be read: {exc}")
+    if found is None:
+        return CheckResult(name, SKIP, "no signed bill of materials in this checkout")
+    suite_name, missing = found
+    details: dict[str, Any] = {"suite": suite_name, "not_recorded": missing}
+    if not missing:
+        return CheckResult(name, PASS, f"every pairing of suite {suite_name} is recorded",
+                           details=details)
+    return CheckResult(
+        name, WARN,
+        f"{len(missing)} pairing(s) of suite {suite_name} are not recorded, so nothing is "
+        "assigned for them: 'papaia-ctl pairing list' shows them with the command that "
+        "confirms them",
+        details=details,
+    )
+
+
 CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("docker_version", check_docker_version),
     ("disk_space", check_disk_space),
@@ -6465,6 +6497,7 @@ CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("source_protection", check_source_protection),
     ("identity", check_identity),
     ("realm", check_realm),
+    ("pairings", check_pairings),
     ("paperless_gate", check_paperless_gate),
     ("people_members", check_people_members),
     ("rollback_window", check_rollback_window),

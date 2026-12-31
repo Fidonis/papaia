@@ -243,6 +243,7 @@ def test_healthy_installation_passes_and_validates(stack):
         SKIP,  # source_protection: no SQL Server source
         SKIP,  # identity: no federation
         SKIP,  # realm: no realm sync account in the fixture
+        SKIP,  # pairings: the fixture checkout has no bill of materials
         SKIP,  # paperless_gate: no add-on serves mcp-paperless
         SKIP,  # people_members: no module lists persons of the realm
         SKIP,  # rollback_window: no rollback key on this host
@@ -310,6 +311,7 @@ def test_registry_names_are_unique_and_in_the_documented_order():
         "source_protection",
         "identity",
         "realm",
+        "pairings",
         "paperless_gate",
         "people_members",
         "rollback_window",
@@ -3270,3 +3272,28 @@ def test_an_edge_the_services_reach_is_not_named(stack, monkeypatch, case):
 
     assert check.status == PASS
     assert "edge_reach" not in check.details
+
+
+def test_pairings_of_the_suite_that_are_not_recorded_warn(stack, monkeypatch):
+    from lib import pairing_approval
+
+    pairing = {"client": "papaia-studio-gateway", "audience": "mcp-paperless", "effects": ["r"]}
+    monkeypatch.setattr(pairing_approval, "_trusted_bom",
+                        lambda root, anchor=None: {"suite": "1.17.0", "pairings": [pairing]})
+    found = result(run_doctor(stack), "pairings")
+    assert found.status == WARN
+    assert "1 pairing(s) of suite 1.17.0 are not recorded" in found.summary
+    assert found.details["not_recorded"] == ["papaia-studio-gateway -> mcp-paperless (r)"]
+    # An external provider takes its token exchanges from the recorded list, too.
+    set_env(stack, AUTH_PROVIDER="external_oidc")
+    assert result(run_doctor(stack), "pairings").status == WARN
+
+    monkeypatch.setattr(pairing_approval, "_trusted_bom",
+                        lambda root, anchor=None: {"suite": "1.17.0", "pairings": []})
+    assert result(run_doctor(stack), "pairings").status == PASS
+
+    def unreadable(root, anchor=None):
+        raise pairing_approval.PairingError("signature does not verify")
+
+    monkeypatch.setattr(pairing_approval, "_trusted_bom", unreadable)
+    assert result(run_doctor(stack), "pairings").status == WARN

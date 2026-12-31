@@ -923,6 +923,10 @@ write, recorded state) and the sha256 of the list, and asks once. The digest is
   A digest of another list confirms nothing.
 - `-y` never confirms: `setup -y` without `--approve-pairings` completes, assigns nothing
   of the list and prints the command with the digest.
+- `upgrade` asks for what a new suite brings, with the same list, digest and option
+  (`pairing-open` reads the target's bill of materials, checked against the installed
+  release key, and the target's naming register). The first phase asks; the second writes
+  the decision before it starts the stack and never asks.
 - A pairing the file already holds is left as it is, in whatever state; a second
   confirmation of the same list changes nothing. That holds as well where the list gives
   the pair other effects than the file (a later suite that adds `w` to a pair confirmed

@@ -244,11 +244,176 @@ _upgrade_accept_record() {
     done
 }
 
+# The pairings of a core tree's suite that wait for a decision, into UPGRADE_PAIRINGS_*
+# (`pairing-open`, lib/pairing_approval.py). $1 = the target's worktree, which the installed
+# code reads against the installed release key; empty for the checkout this command runs from.
+_upgrade_pairings_read() {
+    local root="$1" out key value
+    local -a flags=()
+    UPGRADE_PAIRINGS_SUITE="" UPGRADE_PAIRINGS_DIGEST="" UPGRADE_PAIRINGS_NOTE=""
+    UPGRADE_PAIRINGS_OPEN=()
+    if [ -n "${TEST_TRUST_ANCHOR:-}" ]; then
+        flags+=(--test-trust-anchor="$TEST_TRUST_ANCHOR" --correlation-id="$IMAGES_CORRELATION_ID")
+    elif [ -n "$root" ]; then
+        flags+=(--anchor="$IMAGES_ANCHOR")
+    fi
+    if [ -n "$root" ]; then
+        out="$(_py_cli_at "$root" pairing-open ${flags[@]+"${flags[@]}"} | tr -d '\r')" || return 1
+    else
+        out="$(py_cli pairing-open ${flags[@]+"${flags[@]}"} | tr -d '\r')" || return 1
+    fi
+    while IFS=$'\t' read -r key value; do
+        case "$key" in
+            SUITE)  UPGRADE_PAIRINGS_SUITE="$value" ;;
+            DIGEST) UPGRADE_PAIRINGS_DIGEST="$value" ;;
+            NOTE)   UPGRADE_PAIRINGS_NOTE="$value" ;;
+            OPEN)   UPGRADE_PAIRINGS_OPEN+=("$value") ;;
+        esac
+    done <<< "$out"
+}
+
+# $1 = info or warn
+_upgrade_pairings_lines() {
+    local line
+    for line in ${UPGRADE_PAIRINGS_OPEN[@]+"${UPGRADE_PAIRINGS_OPEN[@]}"}; do
+        "$1" "$line"
+    done
+}
+
+# --approve-pairings=$1 names another list than the one just read: nothing is confirmed
+# and nothing changes. $2 = the worktree of the list (empty: this checkout), $3 = 1 for a
+# dry run, which writes no audit row either.
+_upgrade_pairings_match() {
+    local approved="$1" root="$2" dry_run="$3"
+    [ "sha256:${approved#sha256:}" != "$UPGRADE_PAIRINGS_DIGEST" ] || return 0
+    if [ "$dry_run" -eq 0 ] && [ -n "$UPGRADE_PAIRINGS_DIGEST" ]; then
+        # Confirms nothing: it writes the audit row of the refused confirmation.
+        if [ -n "$root" ]; then
+            _py_cli_at "$root" pairing-confirm --approve-pairings="$approved" >/dev/null 2>&1 || true
+        else
+            py_cli pairing-confirm --approve-pairings="$approved" >/dev/null 2>&1 || true
+        fi
+    fi
+    error "--approve-pairings does not match the pairing list (${UPGRADE_PAIRINGS_DIGEST:-it names none})."
+    error "Nothing has been changed."
+    exit 2
+}
+
+# Stage 0: the pairings of the target's suite, and --approve-pairings=$3 compared with its
+# list before anything changes. $1 = the target's worktree, $2 = target version, $4 = 1 for
+# a dry run. What the option confirms is set in UPGRADE_APPROVE_PAIRINGS.
+_upgrade_pairings_stage0() {
+    local worktree="$1" target="$2" approved="$3" dry_run="$4"
+    UPGRADE_PAIRINGS_OPEN=()
+    if [ -z "$IMAGES_ANCHOR" ] && [ -z "${TEST_TRUST_ANCHOR:-}" ] ||
+            ! _upgrade_pairings_read "$worktree"; then
+        if [ -n "$approved" ]; then
+            error "--approve-pairings: the pairing list of $target cannot be checked here."
+            error "Nothing has been changed."
+            exit 2
+        fi
+        warn "The pairings of $target cannot be shown; 'papaia-ctl pairing list' shows them after the upgrade."
+        return 0
+    fi
+    [ -n "$approved" ] || return 0
+    _upgrade_pairings_match "$approved" "$worktree" "$dry_run"
+    if [ "${#UPGRADE_PAIRINGS_OPEN[@]}" -eq 0 ]; then
+        warn "--approve-pairings is not used: no pairing of $target waits for a decision."
+    else
+        UPGRADE_APPROVE_PAIRINGS="$approved"
+    fi
+}
+
+# Shows the pairings that wait and, on a terminal and without -y, asks once whether to
+# confirm them (default: no); -y never confirms. $1 = 1 with -y, $2 = 1 for a dry run.
+_upgrade_pairings_decide() {
+    local assume_yes="$1" dry_run="$2"
+    [ "${#UPGRADE_PAIRINGS_OPEN[@]}" -gt 0 ] || return 0
+    info "Pairings of suite $UPGRADE_PAIRINGS_SUITE that are not confirmed yet:"
+    _upgrade_pairings_lines info
+    info "sha256 of the list: $UPGRADE_PAIRINGS_DIGEST"
+    info "$UPGRADE_PAIRINGS_NOTE"
+    if [ "$dry_run" -eq 1 ]; then
+        info "A dry run confirms nothing. --approve-pairings=$UPGRADE_PAIRINGS_DIGEST confirms them with the upgrade."
+    elif [ -n "$UPGRADE_APPROVE_PAIRINGS" ]; then
+        info "They are confirmed (--approve-pairings) before the stack starts."
+    elif [ "$assume_yes" -eq 0 ] && is_tty; then
+        if confirm "Confirm these pairings ($UPGRADE_PAIRINGS_DIGEST)?" "N"; then
+            UPGRADE_APPROVE_PAIRINGS="$UPGRADE_PAIRINGS_DIGEST"
+        else
+            warn "Pairings not confirmed; nothing of them is assigned. The upgrade goes on."
+        fi
+    else
+        warn "Pairings not confirmed: -y never confirms exchange rights, and without a terminal only"
+        warn "--approve-pairings does. The upgrade goes on."
+    fi
+}
+
+# Confirms what was decided before the checkout moved (or with --resume), so the realm sync
+# of the start that follows assigns it. A refusal does not stop the upgrade.
+_upgrade_confirm_pairings() {
+    [ -n "$UPGRADE_APPROVE_PAIRINGS" ] || return 0
+    local -a flags=()
+    if [ -n "${TEST_TRUST_ANCHOR:-}" ]; then
+        flags+=(--test-trust-anchor="$TEST_TRUST_ANCHOR" --correlation-id="$IMAGES_CORRELATION_ID")
+    fi
+    info "Confirming the pairings..."
+    if py_cli pairing-confirm --approve-pairings="$UPGRADE_APPROVE_PAIRINGS" ${flags[@]+"${flags[@]}"}; then
+        UPGRADE_APPROVE_PAIRINGS=""
+    else
+        warn "The pairings were not confirmed (see above); the upgrade goes on."
+    fi
+}
+
+# `upgrade --resume`: the pairings of the suite of this checkout. $1 = --approve-pairings,
+# $2 = 1 with -y, $3 = 1 when the core stage runs again, whose start assigns them.
+_upgrade_pairings_resume() {
+    local approved="$1" assume_yes="$2" core_due="$3"
+    if ! _upgrade_pairings_read ""; then
+        if [ -n "$approved" ]; then
+            error "--approve-pairings: the pairing list of this checkout cannot be checked."
+            error "Nothing has been changed."
+            exit 2
+        fi
+        return 0
+    fi
+    [ -z "$approved" ] || _upgrade_pairings_match "$approved" "" 0
+    if [ "${#UPGRADE_PAIRINGS_OPEN[@]}" -eq 0 ]; then
+        [ -z "$approved" ] || warn "--approve-pairings is not used: no pairing waits for a decision."
+        return 0
+    fi
+    UPGRADE_APPROVE_PAIRINGS="$approved"
+    if [ "$core_due" -eq 1 ]; then
+        _upgrade_pairings_decide "$assume_yes" 0
+    elif [ -n "$approved" ]; then
+        # No start of the core follows: confirmed now, and the realm sync assigns them.
+        _upgrade_confirm_pairings
+        py_cli keycloak-role-sync ||
+            warn "The realm does not have them yet: 'papaia-ctl keycloak-role-sync' retries."
+    fi
+}
+
+# The closing report: the pairings of the installed suite nobody confirmed. It never
+# fails the run.
+_upgrade_pairings_report() {
+    if ! _upgrade_pairings_read ""; then
+        warn "The pairings of the installed suite cannot be read: see 'papaia-ctl pairing list'."
+        return 0
+    fi
+    [ "${#UPGRADE_PAIRINGS_OPEN[@]}" -gt 0 ] || return 0
+    warn "Pairings of suite $UPGRADE_PAIRINGS_SUITE not confirmed: ${#UPGRADE_PAIRINGS_OPEN[@]}. Nothing of them is assigned:"
+    _upgrade_pairings_lines warn
+    warn "Confirm them with:"
+    warn "    papaia-ctl pairing confirm --approve-pairings=$UPGRADE_PAIRINGS_DIGEST --config-dir=$CONFIG_DIR"
+    warn "    papaia-ctl start --config-dir=$CONFIG_DIR"
+}
+
 cmd_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" version="" force=0
     local assume_yes=0 dry_run=0 insecure_images=0 external_proxy_checked=0 exclude_volumes=""
     local identity="" stage_sel="" resume=0 release_lock=0 finalize=0 no_rollback_key=0
-    local answers_file="" verify_changes=0 json=0
+    local answers_file="" verify_changes=0 json=0 approve_pairings=""
+    UPGRADE_APPROVE_PAIRINGS=""
     local -a addon_paths=() accept_addons=()
     local resume_from="" resume_target="" resume_restore_point=""
     local resume_anchor="" resume_correlation="" resume_stages="" resume_started=""
@@ -279,6 +444,14 @@ cmd_upgrade() {
             --answers=*) answers_file="${1#*=}" ;;
             --verify-changes) verify_changes=1 ;;
             --json) json=1 ;;
+            # Confirms the pairing list with exactly this sha256 (`-y` never does).
+            --approve-pairings=*)
+                approve_pairings="${1#*=}"
+                if ! [[ "$approve_pairings" =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+                    error "Invalid --approve-pairings value: expected the sha256 of the pairing list (sha256:<64 hex digits>)"
+                    exit 2
+                fi
+                ;;
             # Never stored: names one active add-on whose images the target does not list.
             --accept-unlisted-images=*) accept_addons+=("${1#*=}") ;;
             -y|--yes) assume_yes=1 ;;
@@ -304,6 +477,10 @@ cmd_upgrade() {
         exec 4>&1 1>&2
     fi
     _require_setup_done
+    if [ -n "$approve_pairings" ] && [ "$release_lock$finalize$verify_changes" != "000" ]; then
+        error "--approve-pairings goes with an upgrade or 'upgrade --resume' only."
+        exit 2
+    fi
     if [ "$verify_changes" -eq 1 ]; then
         # The verify of every required action an upgrade recorded as open (ADR 0039).
         py_cli change-verify
@@ -365,7 +542,11 @@ cmd_upgrade() {
         # A finished run with required actions still open (after_lock): only their verify.
         local settled=0
         py_cli change-verify --if-finished || settled=$?
-        [ "$settled" -ne 10 ] && return "$settled"
+        if [ "$settled" -ne 10 ]; then
+            [ -z "$approve_pairings" ] ||
+                warn "--approve-pairings is not used: the upgrade is finished; see 'papaia-ctl pairing list'."
+            return "$settled"
+        fi
         if [ "${#accept_addons[@]}" -gt 0 ]; then
             _upgrade_accept_resume ${accept_addons[@]+"${accept_addons[@]}"}
         fi
@@ -386,6 +567,7 @@ cmd_upgrade() {
         if [ "$r_key" != "1" ] || [ -n "$identity" ]; then
             _upgrade_check_key "$identity" || exit 2
         fi
+        _upgrade_pairings_resume "$approve_pairings" "$assume_yes" "$r_core_due"
         if [ "$r_core_due" -eq 1 ]; then
             _upgrade_continue_core "$r_from" "$r_to" "$r_point" "$force" "$distributed" \
                 "$insecure_images" "$stage_sel"
@@ -415,6 +597,8 @@ cmd_upgrade() {
         if ! [[ "$resume_started" =~ ^[0-9]{1,12}$ ]]; then
             resume_started="$(date +%s)"
         fi
+        # Decided by the first phase, which asked; this one never asks.
+        UPGRADE_APPROVE_PAIRINGS="$approve_pairings"
         _upgrade_adopt "$resume_from" "$resume_target" "$resume_restore_point" "$force"
         _upgrade_apply "$resume_from" "$resume_target" "$resume_restore_point" "$force" \
             "$distributed" "$insecure_images" "$resume_stages" "$resume_started"
@@ -506,6 +690,7 @@ cmd_upgrade() {
             [ "$force" -eq 1 ] && again+=(--force)
             [ "$insecure_images" -eq 1 ] && again+=(--insecure-images)
             [ "$assume_yes" -eq 1 ] && again+=(-y)
+            [ -n "$approve_pairings" ] && again+=(--approve-pairings="$approve_pairings")
             local item
             for item in ${accept_addons[@]+"${accept_addons[@]}"}; do
                 again+=(--accept-unlisted-images="$item")
@@ -515,6 +700,8 @@ cmd_upgrade() {
             return $?
         fi
         success "Already at $current — no newer release available."
+        [ -z "$approve_pairings" ] ||
+            warn "--approve-pairings is not used: nothing to upgrade; see 'papaia-ctl pairing list'."
         return 0
     fi
 
@@ -666,6 +853,10 @@ cmd_upgrade() {
         exit 2
     fi
 
+    # The pairings the target's suite brings: what --approve-pairings names is compared now,
+    # the question follows the confirmation of the upgrade.
+    _upgrade_pairings_stage0 "$worktree" "$target" "$approve_pairings" "$dry_run"
+
     info "Migrations to run:"
     local migrations_due=1
     if ! _upgrade_print_migrations "$worktree" "$current" "$target"; then
@@ -777,6 +968,7 @@ cmd_upgrade() {
         if [ "${#accept_addons[@]}" -gt 0 ]; then
             info "The images shown above are not accepted by a dry run."
         fi
+        _upgrade_pairings_decide "$assume_yes" 1
         _upgrade_cleanup
         success "dry run complete — nothing was changed."
         return 0
@@ -819,6 +1011,8 @@ cmd_upgrade() {
             exit 3
         fi
     fi
+    # Before anything changes: confirmed by the second phase, before its start.
+    _upgrade_pairings_decide "$assume_yes" 0
 
     # --- stage 1: restore point R0 and write lock --------------------------
     local restore_point=""
@@ -923,6 +1117,8 @@ cmd_upgrade() {
     for accepted_names in ${UPGRADE_ACCEPT_NAMES[@]+"${UPGRADE_ACCEPT_NAMES[@]}"}; do
         resume_flags+=(--accept-names="$accepted_names")
     done
+    [ -n "$UPGRADE_APPROVE_PAIRINGS" ] &&
+        resume_flags+=(--approve-pairings="$UPGRADE_APPROVE_PAIRINGS")
     resume_flags+=(--resume-started="$stage_started")
     [ "$force" -eq 1 ] && resume_flags+=(--force)
     # This command's own second phase; the flag, the anchor and the correlation id are
@@ -1076,6 +1272,13 @@ _UPGRADE_ADDONS_DOWN=0
 UPGRADE_ACCEPT_NAMES=()
 # The add-ons whose stage accepts the unlisted images of the new version (--resume only).
 UPGRADE_ACCEPT_IMAGES=()
+# The sha256 of the pairing list still to confirm before the start of the target, and the
+# pairings _upgrade_pairings_read last read.
+UPGRADE_APPROVE_PAIRINGS=""
+UPGRADE_PAIRINGS_SUITE=""
+UPGRADE_PAIRINGS_DIGEST=""
+UPGRADE_PAIRINGS_NOTE=""
+UPGRADE_PAIRINGS_OPEN=()
 _upgrade_addons_down_warning() {
     _UPGRADE_ADDONS_DOWN=1
     warn "The core runs on $1; the add-on(s) named above did not start. The upgrade goes on."
@@ -1150,6 +1353,7 @@ _upgrade_apply() {
             "every migration ran, but the configuration was not re-rendered — the stack is stopped" \
             "stage=render"
     fi
+    _upgrade_confirm_pairings
 
     local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
     [ "$force" = "1" ] && start_flags+=(--force)
@@ -1309,6 +1513,7 @@ _upgrade_module_stages() {
     # Actions that write through a module (after_lock): shown now that the lock is off.
     py_cli change-verify --after-finish || true
     info "Restore point taken before the upgrade: $restore_point"
+    _upgrade_pairings_report
     # With ALERT_MAIL_TO set: how to start the timer that runs the checks (lib/sh/checks.sh).
     if declare -F _checks_timer_offer >/dev/null; then _checks_timer_offer; fi
 }
@@ -1331,6 +1536,7 @@ _upgrade_apply_distributed() {
             "every migration ran, but the configuration was not re-rendered — every node is stopped" \
             "stage=render"
     fi
+    _upgrade_confirm_pairings
     local -a start_flags=(--addons --config-dir="$CONFIG_DIR")
     [ "$force" = "1" ] && start_flags+=(--force)
     [ "$insecure_images" -eq 1 ] && start_flags+=(--insecure-images)
@@ -1414,6 +1620,8 @@ _upgrade_failed() {
         error "  (with --identity=FILE when the upgrade has no rollback key)"
     fi
     _upgrade_names_hint error
+    [ -z "$UPGRADE_APPROVE_PAIRINGS" ] ||
+        error "  (the pairings are not confirmed yet: add --approve-pairings=$UPGRADE_APPROVE_PAIRINGS)"
     exit 3
 }
 
