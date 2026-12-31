@@ -16,6 +16,7 @@ code, a file name or content.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
@@ -34,7 +35,7 @@ import time
 import urllib.request
 import uuid
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -561,7 +562,7 @@ class Store:
 
 
 class Busy(Exception):
-    """Every executor is taken."""
+    """Every executor is taken, or all that one person may take."""
 
 
 class NoExecutor(Exception):
@@ -839,6 +840,32 @@ class RateLimit:
             return None
 
 
+class Places:
+    """The runs one person has at the same time: all executors but one, so that another
+    person finds one free; with a single executor that cannot be. A further run of the
+    person waits for a place as a run waits for an executor."""
+
+    def __init__(self, executors: int) -> None:
+        self._share = max(1, executors - 1)
+        self._held: dict[str, int] = {}
+        self._left = threading.Condition()
+
+    @contextlib.contextmanager
+    def held(self, person: str, wait: float) -> Iterator[None]:
+        with self._left:
+            if not self._left.wait_for(lambda: self._held.get(person, 0) < self._share, wait):
+                raise Busy
+            self._held[person] = self._held.get(person, 0) + 1
+        try:
+            yield
+        finally:
+            with self._left:
+                self._held[person] -= 1
+                if not self._held[person]:
+                    del self._held[person]
+                self._left.notify_all()
+
+
 class _Transport:
     """The ingest transport, rebuilt when a certificate file is replaced."""
 
@@ -905,6 +932,27 @@ class Audit:
 # ── the server ──────────────────────────────────────────────────────────────
 
 
+def check_reply(reply: Mapping[str, Any], attached: list[bytes]) -> None:
+    """An executor's reply is checked like any input, before anything of it is kept."""
+    status = reply.get("status")
+    names = reply.get("files")
+    code = reply.get("exit_code")
+    if status == "unavailable":
+        raise NoExecutor
+    if (
+        status not in ("finished", "timeout", "memory", "killed")
+        or not (code is None or type(code) is int)
+        or type(reply.get("duration_ms")) is not int
+        or not isinstance(names, list)
+        or not isinstance(reply.get("notes"), list)
+        or len(attached) != len(names) + 2
+        or len(names) > MAX_SESSION_FILES
+        or not all(protocol.valid_name(n) for n in names)
+        or len(set(names)) != len(names)
+    ):
+        raise protocol.ProtocolError("result refused")
+
+
 @dataclass(frozen=True)
 class Caller:
     """A request the check chain admitted."""
@@ -923,6 +971,7 @@ class App:
         self.revocations = RevocationFiles(settings.revocations_dir)
         self.halt = HaltGuard.from_env()
         self.runs = RateLimit(settings.calls_per_minute)
+        self.places = Places(settings.executors)
         self.transfers = RateLimit(4 * settings.calls_per_minute)
         self.uploads = threading.BoundedSemaphore(MAX_UPLOADS)
         self.store = Store(
@@ -1104,6 +1153,14 @@ class App:
             self.record(caller, "delete_file", Effect.READ, "denied", "PK-ACCESS-001")
             raise ToolError("PK-ACCESS-001")
         self.record(caller, "delete_file", Effect.READ, "allowed")
+
+    def listing(self, caller: Caller, session: str) -> list[StoredFile]:
+        """The files of a session for the file endpoint: bounded by the route class and
+        recorded, like the tool list_files."""
+        files, _ = self.files_of(caller, "list_files", session, {})
+        if not self.record(caller, "list_files", TOOLS["list_files"].effect, "allowed"):
+            raise ToolError("PK-UPSTREAM-001")
+        return files
 
     # -- MCP ---------------------------------------------------------------
 
@@ -1310,15 +1367,18 @@ class App:
         }
         blobs = [arguments["code"].encode("utf-8", "replace"), *(f.data for f in files)]
         try:
-            reply, attached = self.pool.run(header, blobs, seconds)
-            payload = self.result(reply, attached, caller, session, data_class)
+            with self.places.held(caller.principal.sub, QUEUE_SECONDS):
+                reply, attached = self.pool.run(header, blobs, seconds)
+                check_reply(reply, attached)
+                # The row first: a run that cannot be recorded leaves the session as it was.
+                if not self.record(caller, name, tool.effect, "allowed"):
+                    raise ToolError("PK-UPSTREAM-001")
+                payload = self.result(reply, attached, caller, session, data_class)
         except Busy:
             raise refuse("PK-RATE-001", 5) from None
         except (NoExecutor, protocol.ProtocolError):
             self.record(caller, name, tool.effect, "error", "PK-UPSTREAM-001")
             raise ToolError("PK-UPSTREAM-001") from None
-        if not self.record(caller, name, tool.effect, "allowed"):
-            raise ToolError("PK-UPSTREAM-001")
         return payload, data_class
 
     def result(
@@ -1329,28 +1389,11 @@ class App:
         session: str,
         data_class: str,
     ) -> dict[str, Any]:
-        """The result of a run from an executor's reply, which is checked like any input;
-        the new files go into the session."""
-        status = reply.get("status")
-        names = reply.get("files")
-        code = reply.get("exit_code")
-        duration = reply.get("duration_ms")
-        notes = reply.get("notes")
-        if status == "unavailable":
-            raise NoExecutor
-        if (
-            status not in ("finished", "timeout", "memory", "killed")
-            or not (code is None or type(code) is int)
-            or type(duration) is not int
-            or not isinstance(names, list)
-            or not isinstance(notes, list)
-            or len(attached) != len(names) + 2
-            or len(names) > MAX_SESSION_FILES
-            or not all(protocol.valid_name(n) for n in names)
-            or len(set(names)) != len(names)
-        ):
-            raise protocol.ProtocolError("result refused")
-        notes = [shown_text(str(n).encode("utf-8", "replace"), 300) for n in notes[:20]]
+        """The result of a run from a reply that passed check_reply; the new files go into
+        the session."""
+        status, code = reply["status"], reply["exit_code"]
+        duration, names = reply["duration_ms"], reply["files"]
+        notes = [shown_text(str(n).encode("utf-8", "replace"), 300) for n in reply["notes"][:20]]
         entries = []
         for filename, data in zip(names, attached[2:], strict=True):
             stored = self.store.put(caller.principal.sub, session, filename, data, data_class)
@@ -1588,7 +1631,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.server.app
 
         def listing(caller: Caller, session: str) -> None:
-            files = app.store.files(caller.principal.sub, session)
+            files = app.listing(caller, session)
             self._send(200, {"files": [f.entry() for f in files]})
 
         def one(caller: Caller, session: str) -> None:

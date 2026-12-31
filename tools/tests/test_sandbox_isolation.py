@@ -55,7 +55,6 @@ def hardening() -> list[str]:
         flags += ["--security-opt", option]
     for mount in service["tmpfs"]:
         flags += ["--tmpfs", _resolve(mount)]
-    flags += ["--shm-size", _resolve(service["shm_size"])]
     flags += ["--memory", _resolve(service["mem_limit"])]
     flags += ["--memory-swap", _resolve(service["memswap_limit"])]
     flags += ["--cpus", _resolve(service["cpus"])]
@@ -73,8 +72,12 @@ def docker(*args: str, check: bool = True) -> str:
 class Sandbox:
     """One executor container and the stand-in for its gateway."""
 
-    def __init__(self) -> None:
+    def __init__(self, memory: str | None = None) -> None:
         name = f"sbx-test-{uuid.uuid4().hex[:8]}"
+        flags = hardening()
+        if memory:
+            for option in ("--memory", "--memory-swap"):
+                flags[flags.index(option) + 1] = memory
         self.volume, self.executor, self.driver_name = f"{name}-ctl", f"{name}-exec", f"{name}-gw"
         docker("volume", "create", self.volume)
         self.driver = subprocess.Popen(
@@ -88,7 +91,7 @@ class Sandbox:
         )
         assert json.loads(self.driver.stdout.readline()) == {"listening": True}
         docker("run", "-d", "--restart", "unless-stopped", "--name", self.executor,
-               "-v", f"{self.volume}:/run/papaia-sandbox:ro", *hardening(), IMAGE)
+               "-v", f"{self.volume}:/run/papaia-sandbox:ro", *flags, IMAGE)
 
     def run(
         self,
@@ -349,6 +352,66 @@ def test_nothing_of_a_run_reaches_the_next_one(sandbox: Sandbox) -> None:
         "print(os.stat('/work').st_mode & 0o777 == 0o700)"
     )
     assert out.splitlines() == ["[] [] []", "True", "True"], out
+
+
+def test_the_scratch_places_are_bounded_in_size_and_number(sandbox: Sandbox) -> None:
+    out = sandbox.output(
+        "import os\n"
+        "for path in ('/work', '/tmp', '/dev/shm'):\n"
+        "    s = os.statvfs(path)\n"
+        "    print(path, s.f_files, s.f_blocks * s.f_frsize >> 20)"
+    )
+    assert out.splitlines() == ["/work 16384 256", "/tmp 4096 64", "/dev/shm 1024 64"]
+
+
+def test_many_empty_files_do_not_end_the_executor() -> None:
+    """Empty files take memory and no size. With a quarter of the default memory: only the
+    bound on their number keeps the container's limit away."""
+    box = Sandbox(memory="256m")
+    try:
+        out = box.output(
+            "import errno, os\n"
+            "for folder in ('/work', '/tmp', '/dev/shm'):\n"
+            "    made = 0\n"
+            "    try:\n"
+            "        while made < 2_000_000:\n"
+            "            os.close(os.open(f'{folder}/{made}', os.O_CREAT | os.O_WRONLY))\n"
+            "            made += 1\n"
+            "    except OSError as error:\n"
+            "        print(folder, errno.errorcode[error.errno], made < 20000)",
+        )
+        assert out.splitlines() == [
+            "/work ENOSPC True", "/tmp ENOSPC True", "/dev/shm ENOSPC True"
+        ]
+        assert box.output("import os; print(os.listdir('/work'))").strip() == "[]"
+        assert box.restarts() == 0
+    finally:
+        box.close()
+
+
+def test_folders_deeper_than_any_path_are_emptied(sandbox: Sandbox) -> None:
+    before = sandbox.restarts()
+    sandbox.output(
+        "import os\n"
+        "for top in ('/work', '/tmp', '/dev/shm'):\n"
+        "    os.chdir(top)\n"
+        "    for _ in range(300):\n"
+        "        os.mkdir('d' * 200)\n"
+        "        os.chdir('d' * 200)\n"
+        "    open('mine', 'w').write('secret')"
+    )
+    out = sandbox.output(
+        "import os; print(os.listdir('/work'), os.listdir('/tmp'), os.listdir('/dev/shm'))"
+    )
+    assert out.strip() == "[] [] []"
+    assert sandbox.restarts() == before
+
+
+def test_the_times_of_the_work_folder_tell_the_next_run_nothing(sandbox: Sandbox) -> None:
+    sandbox.output("import os; os.utime('/work', (123456789, 987654321))")
+    out = sandbox.output("import os; s = os.stat('/work'); print(s.st_atime_ns, s.st_mtime_ns)")
+    atime, mtime = (int(value) for value in out.split())
+    assert mtime == 0 and atime != 123456789 * 10**9
 
 
 def test_the_environment_holds_nothing_of_the_container(sandbox: Sandbox) -> None:

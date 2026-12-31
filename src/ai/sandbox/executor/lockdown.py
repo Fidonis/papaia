@@ -31,7 +31,7 @@ AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
 X32_BIT = 0x40000000
 
 # Numbers of the system calls of each architecture, from the kernel headers
-# (asm/unistd_64.h and asm-generic/unistd.h). tests/test_sandbox_lockdown.py compares them
+# (asm/unistd_64.h and asm-generic/unistd.h). tests/test_sandbox_executor.py compares them
 # with the headers of the host.
 SYSCALLS: dict[str, dict[str, int]] = {
     "x86_64": {
@@ -236,6 +236,7 @@ def install_filter(network: bool) -> None:
 
 _SYS_CREATE, _SYS_ADD_RULE, _SYS_RESTRICT = 444, 445, 446
 _RULE_PATH_BENEATH = 1
+_CREATE_RULESET_VERSION = 1
 _EXECUTE, _WRITE_FILE, _READ_FILE, _READ_DIR = 1 << 0, 1 << 1, 1 << 2, 1 << 3
 # The rights of the first ABI (bits 0 to 12); a kernel that knows more grants those anyway.
 _ALL = (1 << 13) - 1
@@ -250,6 +251,12 @@ class _Ruleset(ctypes.Structure):
 class _PathBeneath(ctypes.Structure):
     _pack_ = 1
     _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+
+def landlock_abi() -> int:
+    """The version of Landlock this kernel offers, 0 where it offers none."""
+    version = ctypes.c_uint32(_CREATE_RULESET_VERSION)
+    return max(0, _libc.syscall(_SYS_CREATE, None, ctypes.c_size_t(0), version))
 
 
 def landlock(readable: tuple[str, ...], writable: tuple[str, ...]) -> bool:

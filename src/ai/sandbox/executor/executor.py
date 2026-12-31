@@ -13,11 +13,13 @@ nothing a run leaves behind.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import json
 import logging
 import os
+import secrets
 import selectors
 import signal
 import socket
@@ -33,6 +35,7 @@ from typing import Any
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
+import lockdown  # noqa: E402
 import protocol  # noqa: E402
 
 _log = logging.getLogger("papaia_sandbox_executor")
@@ -46,6 +49,9 @@ STDERR_MAX = 8 * 1024
 MAX_FILES_OUT = 20
 PROXY_PORT = 3128
 MAX_CODE = 512 * 1024
+# What the memory of the container holds besides a full work folder: /tmp and /dev/shm
+# (64 MB each), the supervisor and an interpreter.
+MEMORY_BESIDES_DISK_MB = 256
 
 
 class CleanupError(Exception):
@@ -81,6 +87,13 @@ class Settings:
         cpus = float(text("SANDBOX_CPUS", "1"))
         if not 0 < cpus <= 64:
             raise ValueError("SANDBOX_CPUS must be above 0 and at most 64")
+        memory = number("SANDBOX_MEMORY_MB", 1024)
+        disk = number("SANDBOX_DISK_MB", 256)
+        # The files of a run are memory: filling them must not end the container.
+        if memory < disk + MEMORY_BESIDES_DISK_MB:
+            raise ValueError(
+                f"SANDBOX_MEMORY_MB must be at least SANDBOX_DISK_MB + {MEMORY_BESIDES_DISK_MB}"
+            )
         return cls(
             control=text("SANDBOX_CONTROL_SOCKET", "/run/papaia-sandbox/control.sock"),
             egress=text("SANDBOX_EGRESS_SOCKET", "/run/papaia-sandbox/egress.sock"),
@@ -88,8 +101,8 @@ class Settings:
             tmp=Path("/tmp"),  # noqa: S108 - the tmpfs of the container
             shared=(Path("/dev/shm"), Path("/dev/mqueue")),  # noqa: S108
             timeout_max=number("SANDBOX_TIMEOUT_SECONDS", 60),
-            memory_mb=number("SANDBOX_MEMORY_MB", 1024),
-            disk_mb=number("SANDBOX_DISK_MB", 256),
+            memory_mb=memory,
+            disk_mb=disk,
             cpus=cpus,
             max_file=number("SANDBOX_MAX_FILE_MB", 20) * MIB,
             max_total=number("SANDBOX_SESSION_MB", 100) * MIB,
@@ -130,21 +143,41 @@ def kill_all() -> None:
     raise CleanupError("processes remain")
 
 
-def remove(path: str) -> None:
-    """Remove a file or tree that a run made, whatever rights it took away; links are
-    removed, never followed. Without recursion: a run can nest folders deeper than the
-    interpreter's stack."""
-    pending, folders = [path], []
-    while pending:
-        current = pending.pop()
-        if stat.S_ISDIR(os.lstat(current).st_mode):
-            os.chmod(current, 0o700)
-            folders.append(current)
-            pending.extend(os.path.join(current, name) for name in os.listdir(current))
-        else:
-            os.unlink(current)
-    for folder in reversed(folders):
-        os.rmdir(folder)
+def clear(folder: str) -> None:
+    """Remove all that a run made in `folder`, whatever rights it took away; links are
+    removed, never followed. A run can nest folders deeper than the longest path, the
+    interpreter's stack or the number of open files, so there is no path, no recursion and
+    no open folder per level: every entry is reached by its name from an open folder, and a
+    folder found inside another is first moved up into `folder`."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # A run cannot guess the names the moved folders get.
+    token, moved = secrets.token_hex(8), 0
+    top = os.open(folder, flags)
+    try:
+        pending = os.listdir(top)
+        while pending:
+            name = pending.pop()
+            if not stat.S_ISDIR(os.lstat(name, dir_fd=top).st_mode):
+                os.unlink(name, dir_fd=top)
+                continue
+            os.chmod(name, 0o700, dir_fd=top)
+            inner = os.open(name, flags, dir_fd=top)
+            try:
+                for entry in os.listdir(inner):
+                    if not stat.S_ISDIR(os.lstat(entry, dir_fd=inner).st_mode):
+                        os.unlink(entry, dir_fd=inner)
+                        continue
+                    # Before the move: a folder that changes its parent is written to.
+                    os.chmod(entry, 0o700, dir_fd=inner)
+                    moved += 1
+                    above = f"{token}-{moved}"
+                    os.rename(entry, above, src_dir_fd=inner, dst_dir_fd=top)
+                    pending.append(above)
+            finally:
+                os.close(inner)
+            os.rmdir(name, dir_fd=top)
+    finally:
+        os.close(top)
 
 
 def empty(folders: tuple[Path, ...], work: Path) -> None:
@@ -156,10 +189,16 @@ def empty(folders: tuple[Path, ...], work: Path) -> None:
         for folder in folders:
             if not folder.is_dir():
                 continue
-            for name in os.listdir(folder):
-                remove(os.path.join(folder, name))
+            clear(str(folder))
             if os.listdir(folder):
                 raise CleanupError(f"{folder} is not empty")
+            if folder != work:
+                # Not owned by this process: the time can only be set to now.
+                with contextlib.suppress(OSError):
+                    os.utime(folder)
+        if work.is_dir():
+            # A run owns the work folder and can give it any times: none reach the next one.
+            os.utime(work, (0, 0))
     except OSError as error:
         raise CleanupError(f"cleanup failed: {type(error).__name__}") from None
 
@@ -572,6 +611,11 @@ def main() -> int:
         print(f"ERROR: {reason}", file=sys.stderr)
         return 2
     ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
+    if not lockdown.landlock_abi():
+        _log.warning(
+            "this kernel offers no Landlock: files are kept from a run by the read-only "
+            "container and the rights of its user alone"
+        )
     # Process 1 takes a signal from inside its container only where it handles it, and the
     # interpreter handles SIGINT by default.
     signal.signal(signal.SIGINT, signal.SIG_IGN)

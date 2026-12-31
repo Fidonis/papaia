@@ -93,6 +93,8 @@ services:
     read_only: true
     # The files of the conversations are held in memory: SANDBOX_STORE_MB plus the server.
     mem_limit: ${SANDBOX_GATEWAY_MEMORY_MB:-768}m
+    # As much as mem_limit: no page of them is swapped to disk.
+    memswap_limit: ${SANDBOX_GATEWAY_MEMORY_MB:-768}m
     pids_limit: 256
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -127,11 +129,11 @@ services:
       - papaia-sandbox-control:/run/papaia-sandbox:ro
     read_only: true
     # The only places a run can write to, in memory and counted against mem_limit; each is
-    # emptied after every run.
+    # emptied after every run. Empty files take memory and no size: nr_inodes bounds them.
     tmpfs:
-      - /work:uid=65532,gid=65532,mode=0700,size=${SANDBOX_DISK_MB:-256}m
-      - /tmp:mode=1777,size=64m
-    shm_size: 64m
+      - /work:uid=65532,gid=65532,mode=0700,size=${SANDBOX_DISK_MB:-256}m,nr_inodes=16384
+      - /tmp:mode=1777,size=64m,nr_inodes=4096
+      - /dev/shm:mode=1777,size=64m,nr_inodes=1024
     mem_limit: ${SANDBOX_MEMORY_MB:-1024}m
     memswap_limit: ${SANDBOX_MEMORY_MB:-1024}m
     cpus: ${SANDBOX_CPUS:-1}
