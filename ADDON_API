@@ -9,6 +9,22 @@
 #   breaking seam change  -> current += 1 and min = current
 #   additive seam change  -> current += 1, min unchanged
 #
+# The audience of a personal area, beside `exposes:` (generation 7):
+#   An entry of kind `me` admits persons only, and that makes its whole audience
+#   person-only: no entry for services (`identity` with `service`) may use the same
+#   audience. A module whose tools serve service accounts therefore gives its personal
+#   area an audience of its own, named `mcp-<system>-me` (a module of papaia:
+#   `papaia-<module>-me`). One service may serve both, on its own port or base path, with
+#   one check chain per audience, and mounts both allow list folders
+#   (`security/addon-azp/<audience>/`). Mein Bereich reaches the personal area through the
+#   pairing `papaia-me -> mcp-<system>-me`.
+#   Holds from generation 29 on: the realm sync of every core that serves generation 29 or
+#   later refuses a shared audience (papaia 1.15.0 is the first release with the rule).
+#   From papaia 1.17.0 on `papaia-ctl addon check` and the install gates refuse it before
+#   the installation, with the same text. With an external identity provider the sync sets
+#   no client policy, so they let it pass and `addon check` only warns. ADR 0045; example
+#   in docs/architecture.md.
+#
 # Generations (all additive, so `min` stays 1). Binding meaning; the same table
 # is ADDON_API_GENERATIONS in tools/lib/compat.py and in the contract snapshot.
 #   1  base contract: `networks.app_network`, `networks.attach`, `integration.<service>`

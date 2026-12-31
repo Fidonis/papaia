@@ -1649,25 +1649,6 @@ def require_whole_stack(manifest: dict) -> None:
         )
 
 
-def require_plain(manifest: dict) -> None:
-    """Refuse to hand an encrypted point to a restore that reads archives as plain tar.
-
-    The point names its recipients; restoring it needs the private key of one of them,
-    and nothing starts with new keys in its place (BE-14)."""
-    encryption = manifest.get("encryption")
-    if not encryption:
-        return
-    recipients = ", ".join(
-        f"{r.get('name')} {r.get('key')}"
-        for r in encryption.get("recipients") or []
-        if isinstance(r, dict)
-    )
-    raise EncryptedRestorePointError(
-        f"The key for restore point {manifest.get('id')} is missing (recipients: {recipients})."
-        " This restore reads unencrypted points only; nothing was changed."
-    )
-
-
 LATEST = "latest"
 
 
