@@ -135,6 +135,18 @@ def test_nobody_sees_it_until_enough_persons_said_it(world):
     assert service.shared("GET", "/scopes").json["company"]["waiting"] == 0
 
 
+@pytest.mark.parametrize(("data_class", "noted"), [
+    ("internal", "1"), ("confidential", "1"), ("special", "0"), ("professional_secret", "0"),
+    (None, "0"),  # a gateway that does not say
+])
+def test_nothing_is_gathered_from_a_conversation_above_the_class_of_the_entry(world, data_class,
+                                                                               noted):
+    service = world()  # noqa: F811
+    done = service.learn(FIRST, ANNA, data_class=data_class, jti=str(uuid.uuid4()))
+    assert done.startswith("kept=")  # her own memory learns as before
+    assert service.sql("SELECT count(*) FROM memory.observation") == [noted]
+
+
 def test_the_editor_gets_what_all_said_and_nobody_who_said_it(world):
     service = world()  # noqa: F811
     for sub, message in zip((ANNA, BEN, CARLA), SAYS, strict=True):

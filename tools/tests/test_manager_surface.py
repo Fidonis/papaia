@@ -45,10 +45,12 @@ def test_evaluate_addon_signature():
     params = list(sig.parameters)
     # `addon_path` (keyword, default None; addon_api 16) is additive: a caller without it
     # keeps working and gets a warning that `internal: true` of networks.isolated was not
-    # checked.
-    assert params == ["name", "manifest", "core", "active_profiles", "addon_path"], (
-        _SURFACE_CHANGED
-    )
+    # checked. `person_policies` (keyword, default True; #1092) is additive: a caller without
+    # it gets the verdict of the bundled Keycloak, which refuses a personal area that shares
+    # its audience with tools for services.
+    assert params == [
+        "name", "manifest", "core", "active_profiles", "addon_path", "person_policies",
+    ], _SURFACE_CHANGED
 
 
 def test_resolve_core_services_signature():

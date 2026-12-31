@@ -5584,9 +5584,10 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
         return 2
     try:
         backup_dir = _resolve_backup_dir(found.config_dir, args.backup_dir)
+        identities = backup_crypt.read_identities(args.identity) if args.identity else None
         if args.plan:
             entry, _snapshot, _manifest, artifacts = cluster_data.resolve(
-                found, backup_dir, args.restore_point, args.only
+                found, backup_dir, args.restore_point, args.only, identities
             )
             print(f"ID\t{entry.get('id')}")
             for line in cluster_data.describe(artifacts, scoped=bool(args.only)):
@@ -5600,6 +5601,7 @@ def cmd_cluster_restore(args: argparse.Namespace) -> int:
             restore_point=args.restore_point,
             only=args.only,
             no_restart=args.no_restart,
+            identities=identities,
         )
     except (
         backup.ScopedRestorePointError, backup.EncryptedRestorePointError, backup.SelectionError,
@@ -5844,6 +5846,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cluster_restore.add_argument("--only", default=None)
     p_cluster_restore.add_argument("--no-restart", action="store_true")
     p_cluster_restore.add_argument("--plan", action="store_true")
+    p_cluster_restore.add_argument("--identity", default=None)
     p_cluster_restore.set_defaults(func=cmd_cluster_restore)
 
     p_cluster_upgrade_check = sub.add_parser("cluster-upgrade-check")

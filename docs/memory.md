@@ -117,6 +117,18 @@ wrong, or who plant it together in words of their own.
 `auto` is experimental: known defences against planted statements need to know where a
 statement comes from, and this one forgets it on purpose.
 
+**Class of the conversation.** What comes about by itself is `confidential`, whatever it was
+taken from. So nothing is read from a conversation of a higher class (`special`,
+`professional_secret`): its content would end up in an entry rated below it. The class is
+the one the request names in `x-papaia-data-class`, as the workplace does; a request that
+names none, as of the chat, counts as the class of its route. So where the chat runs on a
+route rated `special` or `professional_secret`, nothing is gathered from it, while her own
+memory learns as before. To gather from the chat there, rate its route at most
+`confidential` and the route of `papaia-structured` at least `confidential`
+([model-gateway.md](model-gateway.md)); the chat route then refuses what a module sends as a
+higher class, uploads and mail of the workplace by default. Statements that already waited
+before this rule are handed on as before.
+
 This is no anonymity. In a small team colleagues often guess who said something, with or
 without a name; in a team no larger than the number, everybody said it. The platform does not
 know how large a group is. And whoever says a guess herself learns from the entry that others
@@ -252,6 +264,20 @@ memory does not answer nothing is left out. Whoever wants to be sure starts a ne
 Not covered: what the person writes herself or a tool returned is part of the conversation
 and may be searched for. That a tool is called at all, and which, can depend on the memory. A
 model outside the chat, and tools the chat calls without the gateway, are not seen here.
+
+## Upgrades
+
+The database carries the version of its schema (the comment of the schema `memory`;
+`schema.sql` of 1.16.0 is version 1). Before the service starts, the schema job applies the
+migrations of the release in one transaction: all of them or none, and what the database
+holds stays. There is no way back. A `papaia-memory` that finds a newer database refuses to
+start, and `papaia-ctl person export` and `erase` of it refuse too; return with the restore
+point from before the upgrade ([restore](de/wiederherstellung.md)). Releases up to 1.16.x
+cannot tell that a database is newer.
+
+For contributors: `schema.sql` is not changed any more. A change of the schema is a new file
+`papaia_memory/migration_NNNN_<name>.sql`, listed in the Dockerfile and in
+`compat/own-images.yaml` (`papaia_memory/migrations.py`).
 
 ## A person whose account is gone
 
