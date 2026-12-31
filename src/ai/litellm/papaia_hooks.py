@@ -1262,11 +1262,12 @@ class _PersonMemory(CustomLogger):
         except Exception as error:  # noqa: BLE001 - learning never touches a conversation
             _memory_log(f"nothing learned ({type(error).__name__})")
 
-    def _may_learn(self, route_class):
+    def _may_learn(self, route_class, data_class):
         """Learning gives the message to a second model: never one rated below the route the
-        person chose, and none while that route is not known."""
+        person chose or below the class the request names, and none while that route is not
+        known."""
         learner = self.lowest_class(LEARN_ALIAS) if route_class else None
-        return learner is not None and _RANK[learner] >= _RANK[route_class]
+        return learner is not None and _RANK[learner] >= max(_RANK[route_class], _RANK[data_class])
 
     def _hand_on(self, token, messages, conversation, data_class):
         message = said_now(messages)
@@ -1343,7 +1344,8 @@ class _PersonMemory(CustomLogger):
             block = await self._ask(token, route_class, room) if route_class else ""
             told, classes = await self._told(
                 token, module, data, route_class, room) if block else ({}, {})
-            learn = self._may_learn(route_class)
+            data_class = self._conversation_class(data, route_class)
+            learn = self._may_learn(route_class, data_class)
             messages = await self._fitting(token, messages, route_class, block, room)
             data["messages"] = messages
         except Exception as error:  # noqa: BLE001 - a conversation never fails for its memory
@@ -1354,8 +1356,7 @@ class _PersonMemory(CustomLogger):
                 self._unchecked(data, messages, route_class)
             return data
         if learn and module is not None:  # nothing is learned where no person speaks
-            self._hand_on(token, messages, conversation,
-                          self._conversation_class(data, route_class))
+            self._hand_on(token, messages, conversation, data_class)
         if block:
             self._hold(data, messages, block, told, classes, person=module is not None)
             # A plain string: nothing but the block itself goes on with the request.
