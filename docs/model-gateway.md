@@ -46,11 +46,11 @@ is there. The manager removes it itself.
 
 **What agentgateway does not have.** It reads nothing from LiteLLM's database: models added
 in LiteLLM's Admin UI, the keys, teams, users and budgets made there and the usage history.
-It has no budgets and no interface that changes a model; models come from files. It serves
-chat, embeddings, reranking and the speech routes only, so no image generation, and not
-Ollama's own API. `papaia-ctl model-gateway migrate-report` names what an installation
-holds of this, and [`--write`](#without-litellm) takes over the models and keys that can
-move.
+It has no budgets and no interface of its own that changes a model; models come from files,
+which [papaia-manager changes too](#who-may-change-models). It serves chat, embeddings,
+reranking and the speech routes only, so no image generation, and not Ollama's own API.
+`papaia-ctl model-gateway migrate-report` names what an installation holds of this, and
+[`--write`](#without-litellm) takes over the models and keys that can move.
 
 **Ollama.** agentgateway serves no route whose provider is `ollama` or `ollama_chat`: that
 is Ollama's own API. An upgrade keeps LiteLLM where a model the core uses has such a route.
@@ -1375,6 +1375,23 @@ takes model calls with a key ([the public address](#the-public-address)).
 | Address | `AGENTGATEWAY_PUBLIC_URL`, derived by `papaia-ctl setup`: `https://agentgateway.<domain>` behind the edge or an external proxy, `PAPAIA_HOST` with `AGENTGATEWAY_EXT_PORT` (8201) with direct port access |
 | Sign-in | the realm of the bundled Keycloak, client `agentgateway` |
 | Who gets in | holders of the realm role `agentgateway-admin`, which is part of `papaia-admin`. Anyone else who signs in is refused |
+
+#### Who may change models
+
+Models are not changed here: the notice of the UI says so and names the place and the role
+([ADR 0056](adr/0056-change-models-in-papaia-manager-and-keep-agentgateways-ui-read-only.md)).
+
+| Realm role | What it allows | In `papaia-admin` |
+|---|---|---|
+| `agentgateway-admin` | read this UI: configuration, request log, analytics | yes |
+| `agentgateway-editor` | change the models, provider keys, prices and default models on the page of papaia-manager | **no**: it is given to a person on purpose |
+
+Give the role in Keycloak (realm `papaia`, the user, "Role mapping"); it applies with the next
+sign-in. An administrator of the realm can give it to their own account: it separates the
+task, it does not bar `papaia-admin` from it. `papaia-ctl start` adds the role to the realm of
+an installation from before. What a holder can and cannot change is in the ADR; every change
+needs the second person while `approvals.four_eyes` is on and is in the audit log. Without
+papaia-manager, models are changed in [`models.yaml`](#models-and-keys-of-your-own).
 
 The UI is configured only while all of it can work: the bundled Keycloak, an address, the
 client's secret and the signing keys of the realm. `start` fetches the keys once Keycloak
