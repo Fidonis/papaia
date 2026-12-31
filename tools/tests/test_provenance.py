@@ -937,6 +937,23 @@ def test_a_stage_of_an_upgrade_goes_on_with_a_withheld_module(release, tmp_path,
     assert _verdict("papaia-data", path, root).refused
 
 
+def test_a_stage_of_an_upgrade_that_is_asked_to_confirms_the_files(release, tmp_path, capsys):
+    """`upgrade --resume --accept-unlisted-images` on files no earlier stage confirmed: the
+    stage shows and confirms them instead of putting the module in place withheld, which the
+    confirmation after the switch would then fail on (Fidonis/papaia#1113)."""
+    _, _, root = release
+    path = _module(tmp_path)
+    config = _config(tmp_path, path, "papaia-data")
+    shown: dict[str, str] = {}
+    assert not cli_addon._gate_refuses("papaia-data", path, root, None, config,
+                                       accepted=True, withheld_ok=True, shown=shown)
+    assert "is withheld" not in capsys.readouterr().err
+    args = argparse.Namespace(accept_files=True, config_dir=str(config), repo_root=str(root),
+                              name="papaia-data", correlation_id=None)
+    assert cli_addon._confirm_files(args, path, "addon-upgrade", shown.get("papaia-data", ""))
+    assert not _verdict("papaia-data", path, root).refused
+
+
 def test_only_the_way_back_takes_other_files_of_a_released_add_on(release, tmp_path):
     top, _, root = release
     (top / "qdrant" / "extra").write_text("x", encoding="utf-8")
