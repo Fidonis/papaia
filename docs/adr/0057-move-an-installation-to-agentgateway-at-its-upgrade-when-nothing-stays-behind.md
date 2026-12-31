@@ -46,9 +46,9 @@ This amends point 1 of ADR 0053 for the upgrade from 1.16.
 4. The move is `setup --model-gateway=agentgateway` followed by `start`. A `setup` that
    refuses leaves LiteLLM; a `start` that fails switches back.
 5. `model-gateway migrate-report --write` puts what can be taken over into the operator's model
-   and key files, checked by the rules of a change in the browser (the four-eyes rule included).
-   It declares a server outside the installation only when asked to, and it writes no key
-   value: LiteLLM gives none out.
+   and key files. The models are checked by the rules of a change in the browser, the four-eyes
+   rule included; the key entries go into the file directly. It declares a server outside the
+   installation only when asked to, and it writes no key value: LiteLLM gives none out.
 6. An upgrade from a release before 1.16 keeps the answer it gave to the question of 1.16.0
    and stays on LiteLLM where that was "no"; it says how to move.
 7. The way back, `setup --model-gateway=litellm`, stays for this release.

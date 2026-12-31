@@ -153,6 +153,7 @@ class Key:
     alias: str | None
     models: tuple[str, ...]  # empty: every model
     budget: float | None = None
+    expires: str | None = None
 
     @property
     def name(self) -> str:
@@ -162,7 +163,8 @@ class Key:
     def line(self) -> str:
         return (f"{_shown(self.alias) if self.alias else '(without a name)'}: models "
                 f"{', '.join(_shown(m) for m in self.models) or 'all'}"
-                + (f", budget {self.budget}" if self.budget is not None else ""))
+                + (f", budget {self.budget}" if self.budget is not None else "")
+                + (f", expires {_shown(self.expires)}" if self.expires else ""))
 
 
 def _expired(value: object) -> bool:
@@ -188,7 +190,8 @@ def _own_keys(admin) -> list[Key]:
             alias = row.get("key_alias")
             if isinstance(alias, str) and alias.startswith(model_gateway.key_alias("")):
                 continue
-            if row.get("team_id") == _UI_TEAM or _expired(row.get("expires")):
+            if (row.get("team_id") == _UI_TEAM or row.get("blocked") is True
+                    or _expired(row.get("expires"))):
                 continue
             models = row.get("models") if isinstance(row.get("models"), list) else []
             budget = row.get("max_budget")
@@ -196,6 +199,7 @@ def _own_keys(admin) -> list[Key]:
                 alias if isinstance(alias, str) else None,
                 tuple(m for m in models if isinstance(m, str) and m != _ALL_MODELS),
                 budget if isinstance(budget, int | float) else None,
+                row["expires"] if isinstance(row.get("expires"), str) else None,
             ))
         pages = body.get("total_pages") if isinstance(body.get("total_pages"), int) else 1
         page += 1
@@ -231,7 +235,12 @@ class Inventory:
         named = {name for name, _, _ in model_file.keys(config_dir)}
         found = [f"model {_shown(name)}" for name in dict.fromkeys(n for n, _, _ in self.models)
                  if name not in declared]
-        found += [f"key {key.line()}" for key in self.keys if key.name not in named]
+        taken: set[str] = set()
+        for key in self.keys:  # an entry of the file takes over one key, not two of its name
+            if key.name in named and key.name not in taken:
+                taken.add(key.name)
+            else:
+                found.append(f"key {key.line()}")
         found += [f"team {team}" for team in self.teams]
         found += self.routes
         return found
@@ -270,7 +279,8 @@ def inventory(config_dir: Path, admin, repo_root: Path | None = None) -> Invento
             lost, left_out = agentgateway.switch_check(config_dir, repo_root)
         except agentgateway.AgentGatewayError as exc:
             raise model_gateway.ModelGatewayError(str(exc)) from None
-        found.routes = [f"model {name}: a module uses it" for name in lost] + list(left_out)
+        found.routes = [f"model {name}: a module uses it and agentgateway would not serve it"
+                        for name in lost] + list(left_out)
     return found
 
 
@@ -300,7 +310,7 @@ def report(config_dir: Path, admin, repo_root: Path | None = None) -> str:
     else:
         comments.append("No keys besides those of the modules.")
     for title, lines in (("Teams, which agentgateway has not:", found.teams),
-                         ("Routes of LiteLLM's configuration agentgateway does not serve:",
+                         ("What agentgateway does otherwise with LiteLLM's configuration:",
                           found.routes)):
         if lines:
             comments += [title, *(f"  {line}" for line in lines)]
@@ -317,49 +327,58 @@ def report(config_dir: Path, admin, repo_root: Path | None = None) -> str:
 def _write_models(config_dir: Path, repo_root: Path, items: list[dict], *, declare: bool
                   ) -> tuple[list[str], list[str], list[str]]:
     """(names written, names that wait for a second person, what to say). Checked with the
-    rules of a change in the browser (lib/model_config.py): what is refused is left out."""
+    rules of a change in the browser (lib/model_config.py): each model on its own first, so
+    that one that cannot be taken stops no other, then all of them as one change."""
     from . import model_config
 
+    def request(set_: list[dict], trust: list[str]) -> dict:
+        return model_config.checked_request({
+            "format": model_config.CHANGE_FORMAT,
+            "revision": model_config.revision(config_dir), "set": set_, "trust": trust})
+
+    def check(item: dict, trust: list[str]) -> None:
+        model_config.check(config_dir, repo_root, request([item], trust), None)
+
+    def reason(error: dict) -> str:
+        return error["message"] + ("; --declare-servers declares it"
+                                   if error["code"] == "untrusted_endpoint" else "")
+
     lines: list[str] = []
+    taken: list[dict] = []
     trust: list[str] = []
-    while items:
-        request = {"format": model_config.CHANGE_FORMAT,
-                   "revision": model_config.revision(config_dir), "set": items, "trust": trust}
+    for item in items:
+        wanted = list(trust)  # with the servers of the models before: their number is limited
         try:
-            answer = model_config.apply(config_dir, repo_root,
-                                        model_config.checked_request(request), _PERSON, None)
+            try:
+                check(item, wanted)
+            except model_config.Refused as exc:
+                outside = [e["origin"] for e in exc.errors if e["code"] == "untrusted_endpoint"]
+                if not (declare and outside):
+                    raise
+                wanted += [origin for origin in outside if origin not in wanted]
+                check(item, wanted)
         except model_config.Refused as exc:
-            outside = sorted({e["origin"] for e in exc.errors
-                              if e["code"] == "untrusted_endpoint"} - set(trust))
-            if declare and outside:
-                trust += outside
-                continue
-            names = [item["name"] for item in items]
-            bad: dict[str, str] = {}
-            for error in exc.errors:
-                if error["entry"] in names:
-                    hint = ("; --declare-servers declares it"
-                            if error["code"] == "untrusted_endpoint" else "")
-                    bad.setdefault(error["entry"], error["message"] + hint)
-            if not bad:
-                waiting = names if any(
-                    e["code"] == "change_pending" for e in exc.errors) else []
-                return [], waiting, lines + [f"NOT WRITTEN: {e['message']}" for e in exc.errors]
-            lines += [f"NOT WRITTEN {_shown(name)}: {message}" for name, message in bad.items()]
-            items = [item for item in items if item["name"] not in bad]
+            lines.append(f"NOT WRITTEN {_shown(item['name'])}: "
+                         + "; ".join(reason(e) for e in exc.errors))
             continue
-        names = [item["name"] for item in items]
-        lines += [f"declared as a server of yours, requests and keys go there: {origin}"
-                  for origin in answer["trust_added"]]
-        if answer["status"] == "pending":
-            lines.append(
-                f"change {answer['id']} waits for a second person (four-eyes rule): "
-                f"{', '.join(map(_shown, names))}. Approve it in papaia-manager.")
-            return [], names, lines
-        lines += [f"model {_shown(name)}: written to {model_file.MODELS_FILE}"
-                  for name in names]
-        return names, [], lines
-    return [], [], lines
+        taken.append(item)
+        trust = wanted
+    if not taken:
+        return [], [], lines
+    names = [item["name"] for item in taken]
+    try:
+        answer = model_config.apply(config_dir, repo_root, request(taken, trust), _PERSON, None)
+    except model_config.Refused as exc:
+        waiting = names if any(e["code"] == "change_pending" for e in exc.errors) else []
+        return [], waiting, lines + [f"NOT WRITTEN: {e['message']}" for e in exc.errors]
+    lines += [f"declared as a server of yours, requests and keys go there: {origin}"
+              for origin in answer["trust_added"]]
+    if answer["status"] == "pending":
+        lines.append(f"change {answer['id']} waits for a second person (four-eyes rule): "
+                     f"{', '.join(map(_shown, names))}. Approve it in papaia-manager.")
+        return [], names, lines
+    lines += [f"model {_shown(name)}: written to {model_file.MODELS_FILE}" for name in names]
+    return names, [], lines
 
 
 def _served(config_dir: Path, repo_root: Path) -> list[str]:
@@ -396,10 +415,16 @@ def _write_keys(config_dir: Path, keys: Iterable[Key], served: list[str],
     named = {name for name, _, _ in model_file.keys(config_dir)}
     lines: list[str] = []
     added: list[dict] = []
+    claimed: set[str] = set()
     for key in keys:
         if not key.name:
             lines.append(f"NOT WRITTEN key {key.line()}: it has no name")
             continue
+        if key.name in claimed:
+            lines.append(f"NOT WRITTEN key {key.line()}: another key has the name {key.name} "
+                         "in the file; add it by hand under another one")
+            continue
+        claimed.add(key.name)
         if key.name in named:
             continue
         if set(waiting) and (not key.models or set(key.models) & set(waiting)):
@@ -410,13 +435,14 @@ def _write_keys(config_dir: Path, keys: Iterable[Key], served: list[str],
         if not models:
             lines.append(f"NOT WRITTEN key {key.line()}: none of its models is served")
             continue
-        named.add(key.name)
         added.append({"name": key.name, "models": models})
         dropped = sorted(set(key.models) - set(models))
         lines.append(
             f"key {key.name}: written to {model_file.KEYS_FILE}; after the next start "
             f"agentgateway's key is in $PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/"
-            f"{key.name}" + (f"; not served: {', '.join(map(_shown, dropped))}" if dropped else ""))
+            f"{key.name}" + (f"; not served: {', '.join(map(_shown, dropped))}" if dropped else "")
+            + (f"; it expires {_shown(key.expires)} in LiteLLM, which is not carried over"
+               if key.expires else ""))
     if not added:
         return lines
     text = path.read_text(encoding="utf-8") if path.is_file() else _KEYS_HEADER
@@ -460,7 +486,7 @@ def write(config_dir: Path, repo_root: Path, admin, *, declare: bool = False) ->
             lines += [f"model {_shown(name)}: {note}" for note in notes]
     lines += _write_keys(config_dir, found.keys, _served(config_dir, repo_root), waiting)
     lines += [f"team {team}: has no counterpart" for team in found.teams]
-    lines += [f"{route}: not served by agentgateway" for route in found.routes]
+    lines += found.routes
     return lines or ["Nothing to take over: LiteLLM holds no model or key of its own."]
 
 

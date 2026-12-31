@@ -1287,7 +1287,9 @@ what became of each:
 - A key gets the name from its alias, in the characters a name takes, and the models it had
   that agentgateway serves; a key for all models gets all of those. After the next `start`
   its new value is in `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/<name>`: give it
-  to whoever held the old one. Budgets are not taken over.
+  to whoever held the old one. Budgets and expiry dates are not taken over; a blocked or
+  expired key is left out. Of two aliases that give the same name, the first is written and
+  the other named.
 - What is in the files already stays as it is, so the command can be run again.
 
 Delete the models in LiteLLM's Admin UI once the files hold them.

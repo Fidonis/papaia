@@ -216,6 +216,48 @@ def test_write_puts_models_and_keys_into_files_start_takes(installation):
     assert outstanding == ["model 'cloud'"]
 
 
+def test_one_model_that_cannot_be_declared_stops_no_other(installation):
+    admin = Admin(
+        _stored("team-local"),
+        _stored("team-lan", api_base="https://inference.example.lan:8443/v1"),
+        _stored("team-name", api_base="http://gpu.example.lan:8000/v1"),
+    )
+
+    lines = "\n".join(model_migration.write(installation.config, installation.repo, admin,
+                                            declare=True))
+
+    written = {item["name"] for item in model_file.raw_models(installation.config)}
+    assert written == {"team-local", "team-lan"}, lines
+    assert "NOT WRITTEN 'team-name'" in lines and "plain http" in lines
+    env = common.parse_env_file(installation.config / ".env")
+    assert env["PAPAIA_MODEL_TRUSTED_ENDPOINTS"] == "https://inference.example.lan:8443"
+    _render(installation)
+
+
+def test_without_the_word_no_server_is_declared(installation):
+    lines = "\n".join(model_migration.write(
+        installation.config, installation.repo,
+        Admin(_stored("team-lan", api_base="https://inference.example.lan:8443/v1"))))
+    assert "--declare-servers declares it" in lines, lines
+    assert not (installation.config / model_file.MODELS_FILE).exists()
+
+
+def test_two_keys_of_one_name_and_keys_that_are_over(installation):
+    admin = Admin(keys=(
+        _key("CI tool", "papaia-chat", expires="2099-01-01T00:00:00+00:00"),
+        _key("ci-tool", "papaia-chat"), _key("stopped", "papaia-chat", blocked=True),
+    ))
+
+    lines = "\n".join(model_migration.write(installation.config, installation.repo, admin))
+
+    assert [name for name, _, _ in model_file.keys(installation.config)] == ["ci-tool"]
+    assert "not carried over" in lines and "another key has the name ci-tool" in lines
+    assert "stopped" not in lines
+    outstanding = model_migration.inventory(
+        installation.config, admin, installation.repo).outstanding(installation.config)
+    assert outstanding == ["key 'ci-tool': models 'papaia-chat'"]
+
+
 def test_write_creates_the_key_file(installation):
     model_migration.write(installation.config, installation.repo,
                           Admin(keys=(_key("tool", "papaia-chat"),)))
