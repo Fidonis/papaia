@@ -194,6 +194,45 @@ def test_emptying_removes_whatever_a_run_left(tmp_path: Path):
     assert os.stat(work).st_mode & 0o777 == 0o700
 
 
+def test_emptying_reaches_folders_past_the_longest_path(tmp_path: Path):
+    # 1500 levels of 200 letters: longer than any path, deeper than the interpreter's stack
+    # and more levels than a process may hold open folders.
+    work = tmp_path / "work"
+    work.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text("keep")
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    at = os.open(work, flags)
+    for level in range(1500):
+        os.mkdir("d" * 200, dir_fd=at)
+        inner = os.open("d" * 200, flags, dir_fd=at)
+        if level % 500 == 100:
+            os.symlink(outside, "link", dir_fd=at)
+            os.close(os.open("file", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=at))
+            os.fchmod(at, 0)
+        os.close(at)
+        at = inner
+    os.close(at)
+    executor.empty((work,), work)
+    assert os.listdir(work) == [] and outside.read_text() == "keep"
+
+
+def test_times_set_on_the_work_folder_do_not_reach_the_next_run(tmp_path: Path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "file").write_text("x")
+    os.utime(work, (123456789, 987654321))
+    executor.empty((work,), work)
+    info = os.stat(work)
+    assert (info.st_atime_ns, info.st_mtime_ns) == (0, 0)
+
+
+def test_a_work_folder_that_could_fill_the_memory_is_refused(tmp_path: Path):
+    with pytest.raises(ValueError, match="SANDBOX_MEMORY_MB"):
+        settings(tmp_path, SANDBOX_MEMORY_MB="512", SANDBOX_DISK_MB="512")
+    assert settings(tmp_path, SANDBOX_MEMORY_MB="768", SANDBOX_DISK_MB="512").disk_mb == 512
+
+
 def test_only_new_and_changed_plain_files_are_collected(tmp_path: Path):
     made = settings(tmp_path, SANDBOX_MAX_FILE_MB="1", SANDBOX_SESSION_MB="2")
     work = made.work

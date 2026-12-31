@@ -66,7 +66,8 @@ can neither read its memory or environment nor attach to it. For each job it
    of the code this process
    - raises its own OOM score, sets limits for CPU time, address space, file size, open files
      and core dumps,
-   - restricts file access with Landlock where the kernel offers it,
+   - restricts file access with Landlock where the kernel offers it (the supervisor says at
+     its start when it does not),
    - installs a seccomp filter that refuses other architectures and x32 calls, every socket
      but a connected pair, System V and POSIX message queues, shared memory and semaphores
      (they outlive processes and would carry data to the next job), `ptrace` and reading
@@ -75,19 +76,24 @@ can neither read its memory or environment nor attach to it. For each job it
 3. ends the run after `SANDBOX_TIMEOUT_SECONDS`;
 4. kills every process but itself until none is left, collects the new and changed regular
    files of the work directory (no links, pipes or sockets), and empties every writable
-   place (`/work`, `/tmp`, `/dev/shm`, `/dev/mqueue`).
+   place (`/work`, `/tmp`, `/dev/shm`, `/dev/mqueue`), reaching each entry from an open
+   folder so that no depth or length of names stops it, and resets the times of the work
+   directory.
 
 A step of the cleanup that fails ends the supervisor, and Docker starts a clean container.
 
 The container itself is read-only, without capabilities, with `no-new-privileges`, limits for
-memory, CPU and processes, and `tmpfs` sizes.
+memory, CPU and processes, and `tmpfs` mounts bounded in size and in number of files: empty
+files take memory and no size. The supervisor refuses a work directory that could fill the
+container's memory.
 
 ### Sessions and files
 
 A session is a conversation of one person. The gateway keys files by the token's `sub` and
 the session the calling client names; a person never names another person. Files are held in
 memory only, are gone after their lifetime or a restart, and are bounded per file, session,
-person and in total. They are neither backed up nor written to disk.
+person and in total. They are neither backed up nor written to disk, and the gateway's
+memory is not swapped. One person's runs take at most all executors but one at a time.
 
 ### Network
 
@@ -111,9 +117,9 @@ text only: paragraphs, or sentences where a PDF is involved.
 ## What the isolation protects against, and what it does not
 
 It protects against code that tries to read secrets or other persons' files, reach other
-services or the internet, stay alive after its run, leave something for a later run, or
-exhaust memory, processes or disk: there is nothing to read, no interface to use, nothing
-survives, and the limits are the kernel's.
+services or the internet, stay alive after its run, leave a process or a file for a later
+run, or exhaust memory, processes or disk: there is nothing to read, no interface to use, no
+process or file survives, and the limits are the kernel's.
 
 It does **not** protect against
 
@@ -122,6 +128,8 @@ It does **not** protect against
   second kernel between, such as gVisor or Kata Containers (a Compose override setting
   `runtime:`; not tested by this project);
 - side channels of the shared processor;
+- two runs written to talk to each other through what the kernel counts, or through timing:
+  process and inode numbers of an executor go on from one run to the next;
 - an executor taken over through such a flaw: it would see the jobs it is given afterwards,
   though never the token, the files of the store or a secret;
 - a wrong or misleading result: what the code computes is as trustworthy as the model that

@@ -441,6 +441,87 @@ def test_runs_are_limited_per_person(build):
     assert payload(call(app, sub=BOB))["ok"]
 
 
+def test_one_person_does_not_take_every_executor(build, monkeypatch):
+    monkeypatch.setattr(gw, "QUEUE_SECONDS", 0.2)
+    app = build()  # two executors
+    second = Executor(app.settings.control)
+    deadline = time.monotonic() + 5
+    while app.pool._idle.qsize() < 2:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    taken, finish = threading.Semaphore(0), threading.Event()
+
+    def slow(header, blobs):
+        taken.release()
+        finish.wait(10)
+        return Executor.finished(header, blobs)
+
+    app.executor.reply = second.reply = slow
+    replies: dict[str, dict] = {}
+
+    def run(person: str) -> threading.Thread:
+        def one() -> None:
+            replies[person] = call(app, sub=person)
+
+        thread = threading.Thread(target=one)
+        thread.start()
+        assert taken.acquire(timeout=5)
+        return thread
+
+    try:
+        first = run(ANNA)
+        refused = call(app, sub=ANNA)
+        assert error_code(refused) == "PK-RATE-001"
+        other = run(BOB)  # finds an executor while the first person's run goes on
+        finish.set()
+        first.join(10)
+        other.join(10)
+        assert payload(replies[ANNA])["ok"] and payload(replies[BOB])["ok"]
+        assert payload(call(app, sub=ANNA))["ok"]  # the place is free again
+        assert [row["result"] for row in app.rows if row["operation"] == "run_code"].count(
+            "denied"
+        ) == 1
+    finally:
+        finish.set()
+        second.sock.close()
+
+
+@pytest.mark.parametrize(("executors", "share"), [(1, 1), (2, 1), (4, 3)])
+def test_the_places_of_one_person(executors, share):
+    places = gw.Places(executors)
+    held = [places.held("a", 0) for _ in range(share)]
+    for place in held:
+        place.__enter__()
+    with pytest.raises(gw.Busy), places.held("a", 0):
+        pass
+    with places.held("b", 0):
+        pass
+    for place in held:
+        place.__exit__(None, None, None)
+    with places.held("a", 0):
+        pass
+
+
+def test_a_run_that_cannot_be_recorded_leaves_the_session_as_it_was(build):
+    app = build()
+    before = upload(app, "data.csv", b"mine")
+    app.executor.reply = lambda h, b: Executor.finished(
+        h, b, {"data.csv": b"changed", "new.txt": b"x"}
+    )
+    record = app.audit.writer.record
+
+    def full(row):
+        if row["operation"] == "run_code":
+            raise OSError("no space left")
+        return record(row)
+
+    app.audit.writer.record = full
+    assert error_code(call(app)) == "PK-UPSTREAM-001"
+    app.audit.writer.record = record
+    files = payload(call(app, "list_files"))["files"]
+    assert [(f["name"], f["file_id"]) for f in files] == [("data.csv", before.file_id)]
+
+
 # ── executors ───────────────────────────────────────────────────────────────
 
 
@@ -590,6 +671,20 @@ def test_a_file_goes_up_is_listed_comes_down_and_is_deleted(served):
     assert sent["X-Content-Type-Options"] == "nosniff"
     assert request("DELETE", f"/files/{entry['file_id']}")[0] == 204
     assert request("GET", f"/files/{entry['file_id']}")[0] in (403, 404)
+
+
+def test_the_list_of_files_is_bounded_and_recorded_like_the_tool(served):
+    app, request = served
+    status, _, _ = request(
+        "POST", "/files?name=a.csv", b"x", extra={"X-Papaia-Data-Class": "professional_secret"}
+    )
+    assert status == 201
+    status, _, body = request("GET", "/files", extra={"X-Papaia-Route-Class": "internal"})
+    assert status == 403 and json.loads(body)["code"] == "PK-CLASS-001"
+    assert b"a.csv" not in body
+    assert request("GET", "/files")[0] == 200
+    listed = [row["result"] for row in app.rows if row["operation"] == "list_files"]
+    assert listed == ["denied", "allowed"]
 
 
 def test_a_file_without_a_class_counts_as_the_highest(served):
@@ -768,6 +863,16 @@ def test_a_document_that_cannot_be_made_starts_no_run(build, tmp_path, arguments
     assert reply["result"]["isError"] is True and payload(reply)["reason"] == reason
     assert app.executor.jobs == []
     assert [r["result"] for r in app.rows if r["operation"] == "create_document"] == ["denied"]
+
+
+def test_a_document_operation_takes_a_place_like_a_run(build, tmp_path, monkeypatch):
+    monkeypatch.setattr(gw, "QUEUE_SECONDS", 0.1)
+    app = documents_app(build, tmp_path)
+    upload(app, name="a.txt", data=b"a")
+    with app.places.held(ANNA, 0):
+        reply = call(app, "compare_documents", {"old": "a.txt", "new": "a.txt"})
+        assert error_code(reply) == "PK-RATE-001"
+    assert app.executor.jobs == []
 
 
 def test_two_documents_of_the_conversation_are_compared(build, tmp_path):

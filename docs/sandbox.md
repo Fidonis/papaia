@@ -152,7 +152,7 @@ Set in the root `.env`; empty keeps the default. `papaia-ctl start` applies a ch
 |---|---|---|
 | `SANDBOX_EXECUTORS` | 2 | executor containers, and so runs at the same time |
 | `SANDBOX_TIMEOUT_SECONDS` | 60 | time of one run |
-| `SANDBOX_MEMORY_MB` | 1024 | memory of one executor, its work directory included |
+| `SANDBOX_MEMORY_MB` | 1024 | memory of one executor, its work directory included; at least `SANDBOX_DISK_MB` + 256 |
 | `SANDBOX_CPUS` | 1 | processors of one executor |
 | `SANDBOX_DISK_MB` | 256 | size of the work directory of a run |
 | `SANDBOX_MAX_FILE_MB` | 20 | one file, in and out |
@@ -166,12 +166,23 @@ A run prints at most 24 KiB of output and 8 KiB of errors (the start and the end
 returns at most 20 new or changed files and has at most 128 processes. Each executor can use
 its `SANDBOX_MEMORY_MB` at once: plan `SANDBOX_EXECUTORS` times that.
 
+The places a run can write to also bound the number of files and folders: 16384 in the work
+directory, 4096 in `/tmp` and 1024 in `/dev/shm`. One person's runs take at most all
+executors but one at the same time, so that another person finds one free; a further run
+waits briefly and is then refused (`PK-RATE-001`). With a single executor one person can
+keep it busy.
+
 ## What it protects against
 
 Code written by a model is treated as hostile: it may follow instructions planted in a
 document or a page. It finds no secret, no configuration, no file of another person or
-conversation, no network unless released, and no service of the stack; nothing it starts or
-writes survives the run; time, memory, processes and disk are limited by the kernel.
+conversation, no network unless released, and no service of the stack; no process it starts
+and no file it writes survives the run; time, memory, processes and disk are limited by the
+kernel.
+
+It does not stop two runs that are written to talk to each other through what the kernel
+counts, or through timing: the process and file numbers of an executor go on from one run to
+the next.
 
 It does not protect against a flaw of the Linux kernel, which the executor shares with the
 host, or against side channels of the processor, and it says nothing about whether a result
