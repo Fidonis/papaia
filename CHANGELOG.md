@@ -12,6 +12,18 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- **`person erase --erased-by-hand=<add-on>` states that the person's data in an add-on was erased
+  by hand** ([#1143](https://github.com/Fidonis/papaia/issues/1143)). An add-on that shows signs of
+  personal data but declares none cannot be asked, and every erasure ended `partial` with the
+  account kept. The second person confirms the statement with the request, the manager shows it,
+  and one audit row per add-on records it. When everything else succeeds, the request ends `done`
+  and the account is deleted. The option takes only add-ons that could not be asked, one at a
+  time, and counts for its own request. `person verify-erasures` names such add-ons as not checked.
+  Needs papaia-manager 1.15.0 or later. The store of `papaia-audit` gets a new column with the next
+  `start` ([docs/person-requests.md](docs/person-requests.md#erased-by-hand)).
+
 ### Fixed
 
 - **`addon uninstall --purge-data` deletes folders a container wrote as root** (#1129), such as the
