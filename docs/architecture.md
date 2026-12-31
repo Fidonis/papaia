@@ -1618,9 +1618,15 @@ read-only; the core is their only writer.
   `visible_for_roles: []`, while the profile `me` is on. Its `ui` item `me` is what the
   page frame of papaia-kit links in its account menu ("My area"), from the brand and in
   the switcher. Mein Bereich's `exposes.yaml` with the REST offer `prefs` is read by the
-  realm sync only. A `ui` item of the core needs a public https address
-  (`WORK_PUBLIC_URL`, `ME_PUBLIC_URL`); without one its entry stays out of the catalog,
-  with a note. Every section is
+  realm sync only. The manager is the second such page (`src/manager/catalog.yaml`, while
+  the profile `manager` is on): modules link its pages for modules (`manager:modules:-`),
+  accounts (`manager:users:-`) and the audit log (`manager:audit:-`, with `module` for one
+  module's rows) through it, and its `visible_for_roles` names the roles the manager admits
+  beyond `user`, so only their holders find it in a switcher. A module's frame reads those
+  roles from the ID token of its own sign-in client, so a client whose token scope does not
+  hold them offers the links but no switcher entry. A `ui` item of the core needs a public
+  https address (`WORK_PUBLIC_URL`, `ME_PUBLIC_URL`, `MANAGER_PUBLIC_URL`); without one its
+  entry stays out of the catalog, with a note. Every section is
   checked against the papaia-kit schema `exposes.v1`, vendored under
   `tools/schemas/kit` with the digests of `snapshot.json`. `addon check`, `addon
   install`, `addon start` and `addon upgrade` refuse an invalid section, name the field

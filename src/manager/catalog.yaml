@@ -1,0 +1,41 @@
+# The manager in the platform catalog. Modules leave their links to its pages out while the
+# catalog does not list it: the rows "roles" (`manager:users:-`) and "audit log"
+# (`manager:audit:-`) of a module's line, and the way back from a module
+# (`catalog.surface("manager")`). The entry of the kit's reference catalog is the model.
+#
+# `visible_for_roles` names who finds the manager in a module switcher: the roles the manager
+# admits beyond the realm role every account holds (`user`), so a person without one of
+# them sees no entry. The manager checks the role of each page itself.
+#
+# `tools/lib/catalog.py` (CORE_PAGES) lists it while the profile `manager` is on and
+# MANAGER_PUBLIC_URL is an https address (host key `manager`, CORE_HOST_KEYS); without one
+# it stays out of the catalog, with a note. It is in the catalog's own form
+# (`papaia.platform-services/1`; the core adds provider, version, state, trust, public_url
+# and content_hash), not a module declaration: it passes no exposes check and gives the
+# realm sync nothing. The REST offer of `exposes.yaml` beside this file is apart from it.
+page:
+  id: manager
+  kind: ui
+  title: {de: "Manager", en: "Manager"}
+  identity: [person]
+  ui:
+    - id: manager
+      title: {de: "Manager", en: "Manager"}
+      summary:
+        de: "Dienste, Module, Benutzerkonten und das Audit-Log verwalten"
+        en: "Manage services, modules, user accounts and the audit log"
+      icon: manager
+      order: 90
+      host_key: manager
+      path: /
+      visible_for_roles:
+        - manager-admin
+        - papaia-admin
+        - papaia-auditor
+        - papaia-confirm
+        - memory-editor
+      targets:
+        modules: {pattern: /modules}
+        users: {pattern: /users}
+        audit: {pattern: /audit}
+      opens_in: same_tab
