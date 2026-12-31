@@ -63,6 +63,7 @@ files = [
 [shards.link-runtime]
 files = [
   "test_link.py",
+  "test_addon_link.py",
   "test_ctl_runtime.py",
   "test_person.py",
   "test_settings.py",
