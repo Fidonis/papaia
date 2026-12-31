@@ -12,6 +12,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+
+- `setup --smtp-from-name=NAME` sets the sender name of every mail. Before, it could only repeat the
+  name of the installation. The name is kept on later runs and survives a rename of the installation;
+  without one the mails carry the name of the installation as before, and passing exactly that name
+  returns to it.
+
 ## [1.16.1] - 2026-12-30
 
 Release of suite 1.16.1: corrections of the core 1.16.0, with papaia-manager 1.14.1. The suite

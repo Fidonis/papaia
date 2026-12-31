@@ -672,7 +672,8 @@ def ensure_relay_sender(
 ) -> list[str]:
     """The relay's sender name and From header follow the name of the installation (the
     catalog's) on every render of `start` and of the add-on commands, as they do on every
-    setup run (resolve._follow_installation_name). After a rename without setup
+    setup run (resolve._follow_installation_name). A sender name the operator set
+    (`setup --smtp-from-name`) stays. After a rename without setup
     (`papaia-ctl settings set branding.name`, the manager's settings page) the relay and
     Mein Bereich then send under the same name from the next start on.
 
@@ -697,15 +698,11 @@ def ensure_relay_sender(
     try:
         if installation_name is None:
             installation_name = catalog.installation_name(config_dir)
-        name = smtp.validate_display_name(installation_name)
+        name = smtp.sender_name(current, installation_name)
     except catalog.CatalogError as exc:
         raise RenderError(f"{RELAY_ENV_REF}: platform catalog: {exc}") from exc
     except smtp.SmtpConfigError as exc:
-        raise RenderError(
-            f"{RELAY_ENV_REF}: the name of the installation ('{installation_name}') is the"
-            f" sender name of every mail and cannot be used as it is: {exc} Change `name` in"
-            " overlay/platform/branding.yaml."
-        ) from exc
+        raise RenderError(f"{RELAY_ENV_REF}: {exc}") from exc
     wanted = {
         smtp.KEY_FROM_NAME: name,
         smtp.KEY_FROM_HEADER: smtp.sender_header(name, address),

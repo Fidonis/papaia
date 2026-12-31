@@ -191,6 +191,7 @@ def test_the_example_env_matches_the_keys_and_defaults_of_the_helper():
         smtp.KEY_USER,
         smtp.KEY_FROM,
         smtp.KEY_FROM_NAME,
+        smtp.KEY_FROM_NAME_OVERRIDE,
         smtp.KEY_FROM_HEADER,
         smtp.KEY_SENDER_DOMAINS,
         smtp.KEY_TLS_LEVEL,
@@ -199,6 +200,7 @@ def test_the_example_env_matches_the_keys_and_defaults_of_the_helper():
     }
     assert example[smtp.KEY_HOST] == "", "empty means not configured"
     assert example[smtp.KEY_FROM] == ""
+    assert example[smtp.KEY_FROM_NAME_OVERRIDE] == "", "empty follows the installation"
     assert example[smtp.KEY_SECURITY] == "starttls"
     assert example[smtp.KEY_PORT] == str(smtp.DEFAULT_PORTS["starttls"])
     derived = smtp.derived_keys("starttls", "noreply@example.org")

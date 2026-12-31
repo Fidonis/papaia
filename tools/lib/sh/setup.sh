@@ -1680,5 +1680,6 @@ _prompt_smtp() {
             "SMTP_RELAY_FROM_ADDRESS" "${SMTP_FROM_STICKY:-}")"
     fi
     # No question for the sender name: every mail goes out under the name of the
-    # installation (overlay/platform/branding.yaml), whichever module sends it.
+    # installation (overlay/platform/branding.yaml), whichever module sends it, unless
+    # --smtp-from-name sets another one.
 }

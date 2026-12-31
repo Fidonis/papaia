@@ -357,14 +357,24 @@ def test_a_relay_stored_before_the_header_existed_gets_it_on_the_next_run(repo_r
     assert tree[smtp.MODULE_DIR][smtp.KEY_FROM_HEADER] == "papAIa <noreply@example.org>"
 
 
-def test_a_different_sender_name_is_refused(repo_root, config_dir):
-    tree = _tree(repo_root)
-    before = {k: dict(v) for k, v in tree.items()}
+def test_a_sender_name_of_its_own_is_kept_over_later_runs_and_a_rename(repo_root, config_dir):
+    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir, smtp_from_name="Example Post"))
+    tree = resolve.resolve_smtp(tree, _on(config_dir))
+    tree = resolve.resolve_smtp(tree, _args(config_dir, installation_name="Rathaus Musterstadt"))
 
-    with pytest.raises(resolve.SetupError, match="name of the installation"):
-        resolve.resolve_smtp(tree, _on(config_dir, smtp_from_name="papAIa – Flow"))
+    module = tree[smtp.MODULE_DIR]
+    assert module[smtp.KEY_FROM_NAME] == "Example Post"
+    assert module[smtp.KEY_FROM_NAME_OVERRIDE] == "Example Post"
+    assert module[smtp.KEY_FROM_HEADER] == "Example Post <noreply@example.org>"
 
-    assert tree == before
+
+def test_the_installation_name_as_sender_name_ends_the_own_one(repo_root, config_dir):
+    tree = resolve.resolve_smtp(_tree(repo_root), _on(config_dir, smtp_from_name="Example Post"))
+    tree = resolve.resolve_smtp(tree, _on(config_dir, smtp_from_name="papAIa"))
+    assert tree[smtp.MODULE_DIR][smtp.KEY_FROM_NAME_OVERRIDE] == ""
+
+    tree = resolve.resolve_smtp(tree, _args(config_dir, installation_name="Rathaus Musterstadt"))
+    assert tree[smtp.MODULE_DIR][smtp.KEY_FROM_NAME] == "Rathaus Musterstadt"
 
 
 def test_the_installation_name_given_as_sender_name_is_accepted(repo_root, config_dir):
@@ -634,18 +644,18 @@ def test_turning_the_relay_off_removes_the_block_from_the_next_render(
     assert "smtpServer" not in _realm(config_dir)
 
 
-def test_setup_takes_the_sender_name_from_the_brand_and_refuses_another(
-    repo_root, config_dir, monkeypatch, capsys
+def test_setup_takes_the_sender_name_from_the_brand_or_from_the_flag(
+    repo_root, config_dir, monkeypatch
 ):
     monkeypatch.setenv("PAPAIA_SMTP_PASSWORD", PASSWORD)
     _brand(config_dir, "Rathaus Musterstadt")
 
-    assert _setup(repo_root, config_dir, *FLAGS, "--smtp-from-name=Rathaus – Flow") == 3
-    assert "name of the installation" in capsys.readouterr().err
-
-    monkeypatch.setenv("PAPAIA_SMTP_PASSWORD", PASSWORD)  # setup takes it out each run
     assert _setup(repo_root, config_dir, *FLAGS) == 0
     assert _module_env(config_dir)[smtp.KEY_FROM_HEADER] == (
         "Rathaus Musterstadt <noreply@example.org>"
     )
     assert _realm(config_dir)["smtpServer"]["fromDisplayName"] == "Rathaus Musterstadt"
+
+    assert _setup(repo_root, config_dir, "--smtp-from-name=Example Post") == 0
+    assert _module_env(config_dir)[smtp.KEY_FROM_HEADER] == "Example Post <noreply@example.org>"
+    assert _realm(config_dir)["smtpServer"]["fromDisplayName"] == "Example Post"

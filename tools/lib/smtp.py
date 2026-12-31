@@ -56,6 +56,7 @@ KEY_SECURITY = "SMTP_RELAY_UPSTREAM_SECURITY"
 KEY_USER = "SMTP_RELAY_UPSTREAM_USER"
 KEY_FROM = "SMTP_RELAY_FROM_ADDRESS"
 KEY_FROM_NAME = "SMTP_RELAY_FROM_NAME"
+KEY_FROM_NAME_OVERRIDE = "SMTP_RELAY_FROM_NAME_OVERRIDE"
 KEY_FROM_HEADER = "SMTP_RELAY_FROM_HEADER"
 KEY_SENDER_DOMAINS = "SMTP_RELAY_SENDER_DOMAINS"
 KEY_TLS_LEVEL = "SMTP_RELAY_TLS_LEVEL"
@@ -198,10 +199,31 @@ def _encoded_words(text: str) -> str:
     )
 
 
+def sender_name(module_env: dict[str, str], installation_name: str) -> str:
+    """The one name every mail goes out under: the operator's own sender name when one is
+    stored, else the name of the installation. Raises SmtpConfigError with the source of a
+    name the relay cannot send with."""
+    own = module_env.get(KEY_FROM_NAME_OVERRIDE, "").strip()
+    try:
+        return validate_display_name(own or installation_name)
+    except SmtpConfigError as exc:
+        if own:
+            raise SmtpConfigError(
+                f"The stored sender name ('{own}', {KEY_FROM_NAME_OVERRIDE}) cannot be used as"
+                f" it is: {exc} Pass another one with `setup --smtp-from-name`."
+            ) from exc
+        raise SmtpConfigError(
+            f"The name of the installation ('{installation_name}') is the sender name of every"
+            f" mail and cannot be used as it is: {exc} Change `name` in"
+            " overlay/platform/branding.yaml, or set a sender name of its own with"
+            " `setup --smtp-from-name`."
+        ) from exc
+
+
 def sender_header(name: str, address: str) -> str:
     """The From header value the relay writes into every mail: `<name> <address>`.
 
-    The name is the installation's for every module (Ä-32: never `<name> – <module>`).
+    The name is the same for every module (`sender_name`; Ä-32: never `<name> – <module>`).
     The result is ASCII and holds no `{`, `}`, `,`, `$`, `#` or quote, so it fits into
     the relay's inline rule table and into the env file unchanged."""
     display = validate_display_name(name)
