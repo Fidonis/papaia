@@ -1853,7 +1853,8 @@ check looks again for two minutes and opens it when nothing is back any more. Ot
 `restore` ends with a warning and exit code 3 although the data is restored: run
 `papaia-ctl person verify-erasures` first. A clean run opens the platform; what is still back
 is erased again, or an administrator acknowledges with
-`papaia-ctl person verify-erasures --ack --reason=<text>`.
+`papaia-ctl person verify-erasures --ack --reason=<text>`. When the output says that the platform
+could not be held closed, users may get in: run `papaia-ctl start`, then the check again.
 Run it by hand at any time; see
 [docs/person-requests.md](docs/person-requests.md#erasure-check-after-a-restore).
 

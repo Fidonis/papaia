@@ -1698,24 +1698,35 @@ _person_verify() {
 
 # After restore, rollback and recover-snapshot, once the stack is up: $1 the trigger,
 # $2 the restore point (empty for recover-snapshot). Findings hold the start gate closed
-# (lib/erasure_verify.py); _ERASURE_HELD is 1 then, and the command that ran it ends with
-# another status than 0. Only with the lifecycle profile, which keeps the erasure journal.
+# (lib/erasure_verify.py). _ERASURE_PROBLEM then says what the state of the platform is, and
+# the command that ran it repeats that and ends with another status than 0; empty when there
+# is nothing to do. Only with the lifecycle profile, which keeps the erasure journal.
 _erasure_verify_after() {
     local trigger="$1" point="${2:-}"
     local -a flags=(--trigger="$trigger")
     [ -n "$point" ] && flags+=(--restore-point="$point")
     local rc=0
-    _ERASURE_HELD=0
+    _ERASURE_PROBLEM=""
     ( _person_verify ${flags[@]+"${flags[@]}"} ) || rc=$?
     case "$rc" in
         0|3) ;;
-        1) _ERASURE_HELD=1
+        2) warn "The erasure check could not check every part (see above); run"
+           warn "'papaia-ctl person verify-erasures' once it is reachable." ;;
+        4) _ERASURE_PROBLEM="the platform is held closed for data of erased persons"
            warn "The platform is held closed for data of erased persons (see above). Check again:"
            warn "  papaia-ctl person verify-erasures"
            warn "What is still back then: erase it again, or acknowledge:"
            warn "  papaia-ctl person verify-erasures --ack --reason=<text>" ;;
-        *) warn "The erasure check could not check every part (see above); run"
-           warn "'papaia-ctl person verify-erasures' once it is reachable." ;;
+        5) _ERASURE_PROBLEM="data of erased persons is back and the platform could not be held closed"
+           warn "Data of erased persons is back and the platform could not be held closed (see above):"
+           warn "users may get in. Bring papaia-lifecycle up, then check again, which sets the hold:"
+           warn "  papaia-ctl start"
+           warn "  papaia-ctl person verify-erasures"
+           warn "If the hold fails again, keep users out with 'papaia-ctl stop' until it is resolved." ;;
+        *) _ERASURE_PROBLEM="the erasure check did not finish"
+           warn "The erasure check did not finish (exit code $rc, see above). Whether data of erased"
+           warn "persons is back and whether the platform is closed is not known. Check again:"
+           warn "  papaia-ctl person verify-erasures" ;;
     esac
     return 0
 }

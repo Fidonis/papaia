@@ -261,6 +261,10 @@ höchstens 60 Minuten.
   `papaia-ctl person verify-erasures` ausführen: Läuft es sauber durch, öffnet die Plattform.
   Was dann noch da ist, erneut löschen und noch einmal prüfen, oder eine Administratorin bestätigt
   mit `papaia-ctl person verify-erasures --ack --reason=<Text>` (ein Audit-Eintrag).
+  Meldet die Ausgabe „could not be held closed“, ließ sich die Sperre nicht setzen, weil
+  `papaia-lifecycle` nicht läuft, nicht antwortet oder zu alt ist: Dann kommen Personen
+  möglicherweise hinein. `papaia-ctl start` ausführen, danach die Prüfung erneut; sie setzt die
+  Sperre. Gelingt das nicht, die Plattform mit `papaia-ctl stop` geschlossen halten.
 - **Widerrufene Modulschlüssel bleiben widerrufen.** Jeder `start` löscht am Modell-Gateway
   alle Schlüssel, die das Journal `model-gateway` als widerrufen führt, und stellt den
   betroffenen Modulen neue aus. Ohne das Profil `lifecycle` gibt es dieses Journal nicht:

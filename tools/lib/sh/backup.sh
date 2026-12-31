@@ -1301,9 +1301,9 @@ cmd_restore() {
 
     [ "$result" = "failed" ] || _restore_audit_hint
 
-    if [ "${_ERASURE_HELD:-0}" -eq 1 ] && [ "$result" != "failed" ]; then
+    if [ -n "${_ERASURE_PROBLEM:-}" ] && [ "$result" != "failed" ]; then
         [ "$result" = "ok" ] || warn "restore completed with errors: $restore_id ($failed of ${#kinds[@]} artifacts failed)"
-        warn "Restore point $restore_id is written, but the platform is held closed; run 'papaia-ctl person verify-erasures' first."
+        warn "Restore point $restore_id is written, but $_ERASURE_PROBLEM. Follow the steps above; 'papaia-ctl person verify-erasures' says when it is in order."
         # A rollback has steps to do after this one and ends with the failure itself.
         [ "${RESTORE_TRIGGER:-restore}" = "restore" ] || return 0
         exit 3

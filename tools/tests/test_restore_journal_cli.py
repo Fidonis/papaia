@@ -489,14 +489,15 @@ def test_a_restore_that_leaves_the_platform_held_does_not_end_as_complete(
 
     done, _calls = _run(
         tmp_path, stack,
-        f'_erasure_verify_after() {{ _ERASURE_HELD=1; }}\nRESTORE_TRIGGER={trigger}\n'
+        f'_erasure_verify_after() {{ _ERASURE_PROBLEM="the platform is not in order"; }}\n'
+        f'RESTORE_TRIGGER={trigger}\n'
         f'cmd_restore -y --only=addon:flow --identity="{stack["key"]}"'
         f' --backup-dir="{stack["target"]}"',
     )
     assert done.returncode == status, done.stderr + done.stdout
     assert "OK: restore complete" not in done.stdout
     last = done.stderr.strip().splitlines()[-1]
-    assert "held closed" in last and "papaia-ctl person verify-erasures" in last
+    assert "the platform is not in order" in last and "papaia-ctl person verify-erasures" in last
 
 
 def test_the_restore_records_its_duration(tmp_path):

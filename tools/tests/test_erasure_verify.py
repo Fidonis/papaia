@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -132,13 +133,20 @@ def _no_docker(argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(argv, 1, "", "no docker here")
 
 
+ABSENT = object()
+
+
 def _gate(*states):
     """papaia-lifecycle's health report, one state per question, the last one for good: a
-    status, (status, what failed), or None for a service that gives none."""
+    status, (status, what failed), None for a service that gives none, or ABSENT without one."""
     left = list(states)
 
     def runner(argv: list[str]) -> subprocess.CompletedProcess:
         if argv[:2] == ["docker", "ps"]:
+            if left[0] is ABSENT:
+                if len(left) > 1:
+                    left.pop(0)
+                return subprocess.CompletedProcess(argv, 0, "", "")
             return subprocess.CompletedProcess(argv, 0, "abc\n", "")
         state = left.pop(0) if len(left) > 1 else left[0]
         if state is None:
@@ -241,9 +249,10 @@ def test_keycloak_is_matched_by_reference_and_paged(install):
     ]
 
 
-def test_on_the_host_the_admin_step_reads_no_key_and_writes_no_file(install):
+def test_on_the_host_the_admin_step_reads_no_key_and_writes_no_file(install, monkeypatch):
     """The one-shot container lists ids and reads the groups it is asked for; the
     references are made in papaia-ctl, so neither the key nor a file goes to it."""
+    monkeypatch.setattr(ev.common, "in_container", lambda: False)  # also where the tests run in one
     repo = Path(__file__).resolve().parents[2]
     install.journal("account_delete", ANNA, at=AFTER)
     install.journal("role_revoke", BEN, at=AFTER, obj=f"group:{GROUP}")
@@ -479,6 +488,26 @@ def test_the_wait_ends_when_only_an_add_on_is_left_or_the_time_is_up(install):
     assert _wait(install, None) == (None, ev.GATE_WAIT_SECONDS)
 
 
+@pytest.mark.parametrize("state", [ABSENT, "unverified"])
+def test_the_wait_ends_early_where_nothing_will_replay(install, state):
+    """No container of papaia-lifecycle is left after the start, or a second comparison
+    could not read the backup target either."""
+    status, waited = _wait(install, state)
+    assert status == (None if state is ABSENT else "unverified")
+    assert waited == ev.STUCK_SECONDS["absent" if state is ABSENT else "unverified"]
+    assert waited < ev.GATE_WAIT_SECONDS / 3
+
+
+def test_a_container_that_is_gone_for_a_moment_is_waited_for(install):
+    assert _wait(install, ABSENT, ABSENT, "checking", ABSENT, ABSENT, "open") == ("open", 25)
+
+
+def test_a_docker_that_does_not_answer_says_nothing_about_the_container(install):
+    status = ev.wait_for_gate(install.config, runner=_no_docker, sleep=install.sleep,
+                              clock=lambda: install.time)
+    assert (status, install.time) == (None, ev.GATE_WAIT_SECONDS)
+
+
 def _replayed_later(install, looks: int):
     """Keycloak with Anna's account back for `looks` looks; then the gate erased it."""
     left = [looks]
@@ -521,6 +550,119 @@ def test_a_look_that_cannot_ask_keycloak_lifts_nothing(install):
     assert len(install.holds) == 1 and "--clear" not in install.holds[0]
 
 
+class Lifecycle:
+    """papaia-lifecycle for the hold: `answers` per call (the last for good): "ok", "down",
+    "old" (an image without the hold) or "timeout" (the file is written, the answer lost)."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.held = False
+        self.calls: list[str] = []
+
+    def __call__(self, args: list[str]) -> subprocess.CompletedProcess:
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        self.calls.append(args[1].split("=")[0])
+        if answer == "down":
+            return subprocess.CompletedProcess(args, 1, "", "papaia-lifecycle does not run")
+        if answer == "old":
+            return subprocess.CompletedProcess(
+                args, 2, "", "lifecycle.py: error: argument command: invalid choice: "
+                "'startgate-hold' (choose from serve, health)")
+        self.held = args[1] != "--clear"
+        if answer == "timeout":
+            raise subprocess.TimeoutExpired(args, 60)
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+
+def _finish(install, users, lifecycle) -> dict:
+    return ev.finish(
+        install.config, Path("."), install.work, {"": {"AUTH_PROVIDER": "internal_keycloak"}},
+        keycloak=_keycloak(install, users) if isinstance(users, dict) else users,
+        hold_runner=lifecycle, gate_runner=_gate("open"), sleep=install.sleep,
+        clock=lambda: install.time)
+
+
+BACK = {ANNA: {"enabled": True, "groups": []}}
+
+
+def test_a_hold_that_could_not_be_set_is_tried_again_with_the_same_findings(install):
+    install.journal("account_delete", ANNA, at=AFTER)
+    install.plan(trigger="restore", point=POINT)
+    lifecycle = Lifecycle("down", "down", "ok")
+    result = _finish(install, BACK, lifecycle)
+    assert result["hold"] == "set" and lifecycle.held
+    assert lifecycle.calls == ["--findings"] * 3
+    assert ev.load_state(install.config)["hold"] == "set"
+
+
+def test_a_failed_hold_is_tried_again_while_keycloak_cannot_be_asked(install):
+    install.journal("account_delete", ANNA, at=AFTER)
+    first, looks = _keycloak(install, BACK), []
+
+    def ask(*args):
+        looks.append(1)
+        if len(looks) > 1:
+            raise ev.VerifyError("Keycloak cannot be asked: URLError")
+        return first(*args)
+
+    install.plan(trigger="restore", point=POINT)
+    lifecycle = Lifecycle("down", "ok")
+    result = _finish(install, ask, lifecycle)
+    assert result["exit_code"] == 1 and result["hold"] == "set" and lifecycle.held
+
+
+def test_a_run_by_hand_sets_the_hold_a_restore_could_not_set(install):
+    install.journal("account_delete", ANNA, at=AFTER)
+    install.plan(trigger="restore", point=POINT)
+    assert _finish(install, BACK, Lifecycle("down"))["hold"] == "failed"
+    level, line = ev.doctor_line(install.config)
+    assert level == "fail" and "could not be held closed" in line
+
+    install.plan()  # papaia-lifecycle is up again, Anna's account still there
+    lifecycle = Lifecycle("ok")
+    result = _finish(install, BACK, lifecycle)
+    assert result["hold"] == "set" and lifecycle.held
+
+
+def test_a_run_that_cannot_ask_keeps_that_the_hold_failed(install):
+    install.journal("account_delete", ANNA, at=AFTER)
+    install.plan(trigger="restore", point=POINT)
+    _finish(install, BACK, Lifecycle("down"))
+
+    def ask(*_args):
+        raise ev.VerifyError("Keycloak cannot be asked: URLError")
+
+    install.plan()
+    assert _finish(install, ask, Lifecycle("ok"))["hold"] == "failed"
+
+
+def test_a_hold_whose_answer_was_lost_is_lifted_by_a_clean_run(install):
+    """The file is there, the state says `failed`: without a `--clear` the platform would
+    stay closed for good, and nothing would be left to acknowledge."""
+    install.journal("account_delete", ANNA, at=AFTER)
+    install.plan(trigger="restore", point=POINT)
+    lifecycle = Lifecycle("timeout")
+    assert _finish(install, BACK, lifecycle)["hold"] == "failed" and lifecycle.held
+
+    install.plan()
+    lifecycle.answers = ["down"]
+    assert _finish(install, {}, lifecycle)["hold"] == "kept"  # not lifted yet: tried again
+    install.plan()
+    lifecycle.answers = ["ok"]
+    assert _finish(install, {}, lifecycle)["hold"] == "lifted" and not lifecycle.held
+
+
+def test_an_image_that_does_not_know_the_hold_has_none_to_lift(install):
+    install.journal("account_delete", ANNA, at=AFTER)
+    install.plan(trigger="restore", point=POINT)
+    assert _finish(install, BACK, Lifecycle("old"))["hold"] == "failed"
+    install.plan()
+    lifecycle = Lifecycle("old")
+    assert _finish(install, {}, lifecycle)["hold"] == "none"
+    assert lifecycle.calls == ["--clear"]
+    assert ev.doctor_line(install.config)[0] == "pass"
+
+
 def test_a_run_by_hand_neither_waits_nor_looks_again(install):
     install.journal("account_delete", ANNA, at=AFTER)
     install.plan()
@@ -529,7 +671,8 @@ def test_a_run_by_hand_neither_waits_nor_looks_again(install):
 
 
 @pytest.mark.parametrize(("code", "hold", "status"), [
-    (0, "lifted", 0), (0, "kept", 1), (2, "kept", 1), (2, "none", 2), (1, "failed", 1),
+    (0, "lifted", 0), (0, "kept", 4), (2, "kept", 4), (2, "none", 2), (1, "set", 4),
+    (1, "failed", 5), (2, "failed", 5),
 ])
 def test_the_run_after_a_restore_says_with_its_status_that_the_gate_is_held(
         tmp_path, monkeypatch, capsys, code, hold, status):
@@ -544,25 +687,137 @@ def test_the_run_after_a_restore_says_with_its_status_that_the_gate_is_held(
 # ── the shell after a restore ────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(("status", "held"), [(0, "0"), (1, "1"), (2, "0"), (3, "0")])
-def test_the_shell_keeps_that_the_platform_is_held(tmp_path, status, held):
-    body = LIFECYCLE_SH.read_text(encoding="utf-8")
-    function = body[body.index("_erasure_verify_after() {"):]
-    function = function[: function.index("\n}\n") + 3]
-    done = subprocess.run(
-        ["bash", "-c", f'''set -euo pipefail
+# A docker that is papaia-lifecycle and the one-shot container of the admin step, by the
+# files in @DIR@: `mode` (up, down, old, lost) and `accounts`.
+_DOCKER = """#!/bin/bash
+mode="$(cat @DIR@/mode)"
+case "$1" in
+    ps) [ "$mode" = down ] || echo abc ;;
+    run) printf '{"format": "@STEP@", "accounts": %s}\\n' "$(cat @DIR@/accounts)" ;;
+    exec)
+        case "$*" in
+            *" health "*) echo '{"startgate": {"status": "open"}}' ;;
+            *" startgate-hold "*)
+                if [ "$mode" = old ]; then
+                    echo "error: invalid choice: 'startgate-hold'" >&2; exit 2
+                fi
+                request="$(cat)"
+                case "$request" in
+                    *'"hold": true'*) echo "$request" > @DIR@/held ;;
+                    *) rm -f @DIR@/held ;;
+                esac
+                [ "$mode" != lost ] || exit 1
+                echo '{}' ;;
+        esac ;;
+esac
+"""
+
+
+class Shell:
+    """`_person_verify` and `_erasure_verify_after` of lifecycle.sh with the real check."""
+
+    def __init__(self, install: Install) -> None:
+        self.install, self.dir = install, install.tmp / "docker"
+        self.dir.mkdir()
+        docker = self.dir / "docker"
+        docker.write_text(_DOCKER.replace("@DIR@", str(self.dir)).replace(
+            "@STEP@", ev.STEP_FORMAT), encoding="utf-8")
+        docker.chmod(0o755)
+        self.set(mode="up", accounts=[])
+
+    def set(self, *, mode: str | None = None, accounts: list | None = None) -> None:
+        if mode is not None:
+            (self.dir / "mode").write_text(mode, encoding="utf-8")
+        if accounts is not None:
+            (self.dir / "accounts").write_text(json.dumps(accounts), encoding="utf-8")
+
+    @property
+    def held(self) -> bool:
+        return (self.dir / "held").exists()
+
+    def run(self, call: str, *, crash: bool = False) -> subprocess.CompletedProcess:
+        text = LIFECYCLE_SH.read_text(encoding="utf-8")
+        functions = ""
+        for name in ("_person_verify", "_erasure_verify_after"):
+            part = text[text.index(f"\n{name}() {{") + 1:]
+            functions += part[: part.index("\n}\n") + 3]
+        start = (
+            "import sys, time; time.sleep = lambda s: None\n"
+            "from lib import cli, common, erasure_verify as ev\n"
+            "common.in_container = lambda: False\n"
+            "ev.GATE_WAIT_SECONDS = 0\n"
+            + ("def crash(*a, **k): raise RuntimeError('boom')\nev.finish = crash\n"
+               if crash else "")
+            + "sys.exit(cli.main())")
+        env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}",
+               "PYTHONPATH": str(REPO / "tools"), "PAPAIA_CTL_NO_AUDIT_DELIVERY": "1"}
+        return subprocess.run(
+            ["bash", "-c", f'''set -euo pipefail
+info() {{ echo "INFO: $*"; }}
 warn() {{ echo "WARN: $*" >&2; }}
-_person_verify() {{ exit {status}; }}
-{function}
-_erasure_verify_after restore {POINT}
-echo "held=$_ERASURE_HELD"'''],
-        capture_output=True, text=True, check=False, timeout=30,
-    )
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == f"held={held}"
-    if held == "1":
-        first = done.stderr.index("papaia-ctl person verify-erasures\n")
-        assert first < done.stderr.index("--ack")
+py_cli() {{ "{sys.executable}" -c "$START" --repo-root "{REPO}" \\
+    --config-dir "{self.install.config}" "$@"; }}
+{functions}
+{call}'''],
+            capture_output=True, text=True, check=False, timeout=120, env={**env, "START": start},
+        )
+
+    def after_restore(self, **kwargs) -> tuple[str, str]:
+        done = self.run(f'_erasure_verify_after restore {POINT}; echo "problem=$_ERASURE_PROBLEM"',
+                        **kwargs)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip().splitlines()[-1].removeprefix("problem="), done.stderr
+
+
+@pytest.fixture()
+def shell(install) -> Shell:
+    install.journal("account_delete", ANNA, at=AFTER)
+    return Shell(install)
+
+
+def test_after_a_restore_the_platform_is_held_until_a_run_by_hand_is_clean(shell):
+    shell.set(accounts=[[ANNA, True]])
+    problem, err = shell.after_restore()
+    assert shell.held and "held closed" in problem and "not" not in problem
+    assert err.index("papaia-ctl person verify-erasures\n") < err.index("--ack")
+
+    shell.set(accounts=[])
+    done = shell.run("_person_verify")
+    assert done.returncode == 0 and not shell.held, done.stderr
+
+
+def test_after_a_restore_without_findings_nothing_is_a_problem(shell):
+    assert shell.after_restore()[0] == "" and not shell.held
+
+
+@pytest.mark.parametrize("mode", ["down", "old"])
+def test_a_platform_that_could_not_be_held_is_not_called_closed(shell, mode):
+    shell.set(mode=mode, accounts=[[ANNA, True]])
+    problem, err = shell.after_restore()
+    assert not shell.held
+    assert "could not be held closed" in problem
+    assert "is held closed" not in err
+    assert err.index("papaia-ctl start") < err.index("papaia-ctl person verify-erasures")
+    assert "papaia-ctl stop" in err
+
+    # What the text says to do: papaia-lifecycle runs again, the check by hand holds.
+    shell.set(mode="up")
+    done = shell.run("_person_verify")
+    assert done.returncode == 1 and shell.held, done.stderr
+
+
+def test_a_hold_whose_answer_was_lost_is_opened_by_the_next_clean_run(shell):
+    shell.set(mode="lost", accounts=[[ANNA, True]])
+    assert "could not be held closed" in shell.after_restore()[0] and shell.held
+    shell.set(mode="up", accounts=[])
+    assert shell.run("_person_verify").returncode == 0 and not shell.held
+
+
+def test_a_check_that_died_does_not_say_that_the_platform_is_held(shell):
+    shell.set(accounts=[[ANNA, True]])
+    problem, err = shell.after_restore(crash=True)
+    assert "did not finish" in problem and "RuntimeError" in err
+    assert "held closed for data" not in err
 
 
 def test_the_check_action_is_reserved():

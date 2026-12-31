@@ -2910,7 +2910,7 @@ def cmd_erasure_verify_plan(args: argparse.Namespace) -> int:
 
 def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
     """Compare, record, hold or lift the start gate; exit 0 clean, 1 findings, 2 not
-    every part checked. After a restore 1 also stands for a hold that is still there."""
+    every part checked. After a restore 4 while the gate is held, 5 when it could not be."""
     from . import erasure_verify as ev
 
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
@@ -2922,7 +2922,7 @@ def cmd_erasure_verify_finish(args: argparse.Namespace) -> int:
         return 2
     print(json.dumps(result, sort_keys=True) if args.json else ev.render(result))
     if result["trigger"] is not None and result["hold"] in ("set", "kept", "failed"):
-        return ev.FOUND
+        return ev.NOT_HELD if result["hold"] == "failed" else ev.HELD
     return int(result["exit_code"])
 
 
