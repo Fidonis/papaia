@@ -26,8 +26,9 @@ based on merged pull requests; this file mirrors the published releases.
   `infra/connect/.env`. The registry and the proxy
   share the internal network `<project>-papaia-connect-egress`. The registry's own network stays
   routed until a release of the registry reads its signing keys at an internal address
-  (ADR 0055); the pinned image does not, so nothing changes for an installation
-  yet (`docs/egress.md`, "The connection registry").
+  (ADR 0055); the pinned image does not, so the registry connects as before. The next
+  start recreates the registry and the proxy to join the new network, and a
+  `PAPAIA_SUBNET_POOL` takes one more block (`docs/egress.md`, "The connection registry").
 
 ## [1.16.1] - 2026-12-30
 

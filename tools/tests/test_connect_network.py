@@ -17,7 +17,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import connect_env, connect_network, egress, gen_override, me_connect, topology
+from lib import (
+    comm_matrix,
+    connect_env,
+    connect_network,
+    egress,
+    gen_override,
+    me_connect,
+    topology,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 NET = "papaia-connect-net"
@@ -236,3 +244,21 @@ def test_hosts_the_operator_names_for_an_add_on_never_reach_the_registry(tmp_pat
     source = next(s for s in config["sources"] if s["name"] == "papaia-connect")
     assert source["allow"] == [{"host": "login.microsoftonline.com", "ports": [443]}]
     assert "'papaia-connect' is not installed" in capsys.readouterr().err
+
+
+def test_the_key_provider_of_the_root_env_wins(tmp_path):
+    """Compose resolves it for the registry from the root .env first."""
+    held_outside = _config(tmp_path / "a", connect_env_values={"CONNECT_KEY_PROVIDER": "file"},
+                           CONNECT_KEY_PROVIDER="openbao")
+    assert not connect_network.route_closed(held_outside, reads_jwks=True)
+    inside = _config(tmp_path / "b", connect_env_values={"CONNECT_KEY_PROVIDER": "openbao"},
+                     CONNECT_KEY_PROVIDER="file")
+    assert connect_network.route_closed(inside, reads_jwks=True)
+
+
+@pytest.mark.parametrize("value, hosts", [("direct", ["login.microsoftonline.com"]), ("", [])])
+def test_the_firewall_list_names_the_token_host_only_with_the_setting(tmp_path, value, hosts):
+    config_dir = _config(tmp_path, connect_env_values={"CONNECT_M365_PERSONS": value})
+    found = [r for r in comm_matrix.routes(config_dir, REPO) if r["id"] == "K-37"]
+    assert [r["to_address"] for r in found] == hosts
+    assert all(r["ports"] == [443] and r["pending"] for r in found)

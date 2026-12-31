@@ -106,7 +106,9 @@ def route_closed(config_dir: Path, *, reads_jwks: bool | None = None) -> bool:
         and IDENTITY_PROVIDER in _host_profiles(env)
         and env.get("AUTH_PROVIDER", "internal_keycloak") == "internal_keycloak"
         and bool(env.get("OIDC_JWKS_URL", "").strip())
-        and _connect_env(config_dir).get(PROVIDER_KEY, "file") in LOCAL_KEY_PROVIDERS
+        # As Compose resolves it for the registry: the root .env wins over its own.
+        and env.get(PROVIDER_KEY, _connect_env(config_dir).get(PROVIDER_KEY, ""))
+        in LOCAL_KEY_PROVIDERS
     )
 
 

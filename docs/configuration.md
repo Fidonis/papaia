@@ -403,6 +403,10 @@ the manifest declares, the exact hosts in `$PAPAIA_CONFIG_DIR/security/egress-op
 the protected hosts from `$PAPAIA_CONFIG_DIR/security/protected-hosts.yaml` and the internal
 ranges an add-on may reach from `$PAPAIA_CONFIG_DIR/security/egress-internal-targets.yaml`.
 
+One switch of the exit lives in `infra/connect/.env`: `CONNECT_M365_PERSONS=direct` puts
+`login.microsoftonline.com:443`, and nothing else, on the list of the connection registry. Only
+`papaia-ctl` reads it, not the registry ([egress.md](egress.md#the-connection-registry)).
+
 ## SQL uplink variable
 
 Root `.env`, read by `papaia-ctl` when a SQL source is configured ([network.md](network.md)).

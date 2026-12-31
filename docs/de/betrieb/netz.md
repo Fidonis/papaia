@@ -51,6 +51,7 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-34 | intern | `papaia-replay` | `papaia-replay-usage-net` | `agentgateway-db` | 5432/tcp | nach einer Wiederherstellung die Löschungen von Personen im Anfrageprotokoll | Profile `agentgateway` und `lifecycle` | wahlweise | – |
 | K-35 | intern | Rand | `papaia-net` | `agentgateway` | 15002/tcp | die nur lesende Verwaltungsoberfläche von agentgateway, hinter der Anmeldung des Realms, und, solange agentgateway die Module bedient, Modellaufrufe unter `/v1` mit einem Schlüssel | Profil `agentgateway` | wahlweise | – |
 | K-36 | intern | `agentgateway` | `papaia-net` | `keycloak` | 8443/tcp | Token-Austausch bei der Anmeldung an der Verwaltungsoberfläche (TLS) | Profil `agentgateway` | wahlweise | – |
+| K-37 | ausgehend | `connect` (Verbindungsregister) | `papaia-egress-net` | Token-Endpunkt von Microsoft (`login.microsoftonline.com`) | 443/tcp | das Register löst die Tokens von Personen am Token-Endpunkt des Mandanten selbst ein | Profil `connect` und `CONNECT_M365_PERSONS=direct` | wahlweise | Ausgang |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
 SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`
@@ -158,6 +159,9 @@ Bei diesen Zeilen gilt der Weg der Tabelle in dieser Version noch nicht:
 - K-10: SMTP lässt sich nicht durch `papaia-egress` leiten (nur CONNECT); das Mail-Relais
   sendet direkt.
 - K-16: Die Föderation läuft in dieser Version nicht über `papaia-egress`.
+- K-37: Das Verbindungsregister geht in dieser Version noch nicht durch `papaia-egress`:
+  Sein Netz behält den Weg nach außen, und das Image beachtet keine Proxy-Einstellung
+  ([The connection registry](../../egress.md#the-connection-registry)).
 
 ## Ausgangsliste
 
@@ -174,6 +178,7 @@ Container mit eigenem Weg, sondern über den Host oder über `papaia-net`.
 | SIEM | K-11 | sobald ein Ziel eingetragen ist | ja, ohne Ziel |
 | SQL Server des Betreibers | K-14 | Data mit SQL-Quelle | ja, ohne SQL-Quelle |
 | Vorgelagerter Anmeldedienst | K-16, K-17 | Föderation | ja, ohne Föderation |
+| Token-Endpunkt von Microsoft (`login.microsoftonline.com`) | K-37 | Profil `connect` mit `CONNECT_M365_PERSONS=direct` | ja, ohne direkte Anbindung der Personen an Microsoft 365 |
 | Unternehmensproxy | K-18 | `PAPAIA_EGRESS_UPSTREAM_PROXY` ist gesetzt | ja |
 | Modellserver außerhalb der Installation | K-20 | Profil `small-no-model` oder `large`, oder eine eigene Modellroute | nein, nur durch Wechsel auf `small` mit lokalem Modell |
 | Modellquellen (`huggingface.co`) | keine; Einrichtungscontainer `localai-model-init` und `speaches-model-init` | erster Start mit lokalem Modell oder Sprache | ja, Volumes `localai-models` bzw. `speaches-hf-cache` vorbefüllen |

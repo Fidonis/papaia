@@ -291,8 +291,8 @@ is not used. The protected hosts win, as for every source.
 `papaia-ctl` writes `overrides/docker-compose.connect-net.override.yml`: the registry and the
 proxy share the internal network `<project>-papaia-connect-egress` (alias
 `egress-papaia-connect`) and nothing else is on it. The proxy is never put on
-`papaia-connect-net`, where Mein Bereich and the add-ons that attach the registry would share its
-allow list.
+`papaia-connect-net`, where Mein Bereich, the manager and the add-ons that attach the registry
+would share its allow list.
 
 `papaia-connect-net` has a route out only because the registry reads the signing keys of the
 identity provider's public address through the host. The override closes that route (the
@@ -324,8 +324,8 @@ Known limits, not built:
   registry) loses its route with the others, so a remote target of it is unreachable while the
   route is closed.
 - Docker cannot make an existing network internal: Compose recreates it, and with it the
-  registry, Mein Bereich and Keycloak on it, at the next `papaia-ctl start`. This is not
-  tested without a stack.
+  registry, Mein Bereich, the manager and Keycloak on it, at the next `papaia-ctl start`.
+  This is not tested without a stack.
 
 ## Corporate proxy
 

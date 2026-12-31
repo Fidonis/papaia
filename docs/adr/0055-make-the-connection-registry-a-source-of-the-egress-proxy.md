@@ -73,8 +73,8 @@ ignores proxy settings of the environment.
   cover that network. Closing it would take an internal app network for such add-ons, or an
   attachment of the registry on a network of its own per add-on. Not built here.
 - Closing the route changes a network: Docker cannot make an existing network internal, so
-  Compose has to recreate it, and with it the registry, Mein Bereich and Keycloak on it at the
-  next `start`. This is not tested without a stack; a live test belongs before the first image
+  Compose has to recreate it, and with it the registry, Mein Bereich, the manager and
+  Keycloak on it at the next `start`. This is not tested without a stack; a live test belongs before the first image
   that reads a key address.
 - The write-once copy of the journal (`export-journal`, started by the operator with an
   override of the registry) would also lose its route, so a remote target of it is
