@@ -93,28 +93,28 @@ exposes:
         until: deleted_by_person
         note:
           de: >-
-            Gespräche, Analysen, Postfächer, eigene Vorlagen, Anmeldungen und Einstellungen bis die
+            Gespräche, Projekte, Analysen, Postfächer, Vorlagen, Anmeldungen, Einstellungen, bis die
             Person sie oder alle ihre Daten löscht; Gespräche und Analysen auch nach der
             Betreiberfrist, falls gesetzt; Sitzungen max. 12 Stunden. Das Löschjournal wiederholt
             Löschungen nach einer Wiederherstellung.
           en: >-
-            Conversations, analyses, mailboxes, own templates, sign-ins and settings until the
+            Conversations, projects, analyses, mailboxes, templates, sign-ins and settings until the
             person deletes them or all their data; conversations and analyses also after the
-            operator's period, where set; sessions 12 hours at most. Every deletion is in the
-            erasure journal and applies again after a restore.
+            operator's period, where set; sessions 12 hours at most. Every deletion is journaled
+            and applies again after a restore.
       categories:
         - id: conversations
           title: {de: "Gespräche", en: "Conversations"}
           purpose:
             de: >-
-              Gespräche mit dem Modell: Nachrichten, angehängte Dateien mit Text und Suchindex,
-              Werkzeugaufrufe mit ihren Argumenten und Ergebnissen, wartende Bestätigungen, die
-              Vorlage beim Beginn und die Wahl zum Gedächtnis, damit die Person sie wieder
+              Gespräche mit dem Modell: Nachrichten, angehängte und erzeugte Dateien mit Text und
+              Suchindex, Werkzeugaufrufe mit ihren Argumenten und Ergebnissen, wartende Bestätigungen, die
+              Vorlage beim Beginn, das Projekt und die Wahl zum Gedächtnis, damit die Person sie wieder
               öffnen und fortsetzen kann.
             en: >-
-              Conversations with the model: messages, attached files with text and search index, tool calls
+              Conversations with the model: messages, attached and produced files with text and search index, tool calls
               with their arguments and results, pending confirmations, the starting
-              template and the choice for the memory, so the person can reopen and continue
+              template, the project and the choice for the memory, so the person can reopen and continue
               them.
           legal_basis:
             de: >-
@@ -299,6 +299,37 @@ exposes:
                 Until the person deletes the template or all of the person's data is erased; this
                 also holds while own templates are switched off.
           data_class: personal
+          erasure: person_erase
+        - id: projects
+          title: {de: "Projekte", en: "Projects"}
+          purpose:
+            de: >-
+              Projekte einer Person: Name, Anweisungen und Dateien mit ihrem Text, die für jedes
+              Gespräch des Projekts gelten. Niemand sonst liest sie.
+            en: >-
+              A person's projects: name, instructions and files with their text, which apply to
+              every conversation of the project. Nobody else reads them.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. b DSGVO als Vorlage (Bereitstellung des Arbeitsplatzes für die
+              Person). Verantwortlicher ist der Betreiber: er prüft bei Beschäftigtendaten § 26
+              BDSG und führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(b) GDPR as a template (providing the workplace to the person). The
+              operator is the controller: checks § 26 BDSG for employee data and keeps the
+              processing in the record of Art. 30 GDPR.
+          retention:
+            until: deleted_by_person
+            note:
+              de: >-
+                Bis die Person das Projekt oder eine Datei daraus löscht oder ihre Daten
+                insgesamt gelöscht werden. Die Betreiberfrist für Gespräche gilt nicht für
+                Projekte; die Gespräche eines Projekts bleiben beim Löschen des Projekts.
+              en: >-
+                Until the person deletes the project or a file of it, or all of the person's data
+                is erased. The operator's period for conversations does not apply to projects;
+                deleting a project keeps its conversations.
+          data_class: professional_secret
           erasure: person_erase
         - id: settings
           title: {de: "Einstellungen und Startseite", en: "Settings and start page"}

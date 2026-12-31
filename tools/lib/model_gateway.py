@@ -4,7 +4,8 @@ Modules reach models through LiteLLM alone and name aliases, never a model or a 
 (docs/model-gateway.md):
 
 * Aliases. The render adds `papaia-chat` and `papaia-structured` (mapped onto
-  `PAPAIA_DEFAULT_MODEL`) and `papaia-embed` (onto `PAPAIA_DEFAULT_EMBED_MODEL`) to
+  `PAPAIA_DEFAULT_MODEL`; `papaia-structured` onto `PAPAIA_DEFAULT_STRUCTURED_MODEL` when
+  it names one) and `papaia-embed` (onto `PAPAIA_DEFAULT_EMBED_MODEL`) to
   LiteLLM's model_list, each with the parameters of the model it names. An alias the
   overlay defines itself is kept as it is. `setup --local-ai` names the shipped default
   model, whose download the render adds to LocalAI's list, so nothing is entered by hand.
@@ -49,7 +50,7 @@ from urllib.parse import quote
 
 import yaml
 
-from . import common, images, memory_profile, model_routes, rag_images
+from . import common, images, memory_profile, model_prices, model_routes, rag_images
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,8 @@ VOICE_MODELS: dict[str, str] = {
     "WORK_VOICE_TTS_MODEL": "voice-tts",
 }
 DEFAULT_MODEL_VAR = "PAPAIA_DEFAULT_MODEL"
+# A model of its own for structured output; empty: the chat model.
+DEFAULT_STRUCTURED_VAR = "PAPAIA_DEFAULT_STRUCTURED_MODEL"
 DEFAULT_EMBED_VAR = "PAPAIA_DEFAULT_EMBED_MODEL"
 # The reranking model of the search server (`papaia-rerank`); empty: no reranking.
 DEFAULT_RERANK_VAR = "PAPAIA_DEFAULT_RERANK_MODEL"
@@ -149,7 +152,7 @@ DEFAULT_RERANK_VAR = "PAPAIA_DEFAULT_RERANK_MODEL"
 # Alias -> the root variable that names the model it maps onto (M-01).
 ALIASES: dict[str, str] = {
     "papaia-chat": DEFAULT_MODEL_VAR,
-    "papaia-structured": DEFAULT_MODEL_VAR,
+    "papaia-structured": DEFAULT_STRUCTURED_VAR,
     "papaia-embed": DEFAULT_EMBED_VAR,
     "papaia-rerank": DEFAULT_RERANK_VAR,
 }
@@ -438,6 +441,8 @@ def _alias_entries(model_list: list, env: dict[str, str]) -> tuple[list[dict], l
     for alias, variable in ALIASES.items():
         if alias in present:
             continue  # the overlay (or a fragment) defines it itself
+        if variable == DEFAULT_STRUCTURED_VAR and not env.get(variable, "").strip():
+            variable = DEFAULT_MODEL_VAR
         target = env.get(variable, "").strip()
         if not target:
             continue
@@ -476,6 +481,11 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         raise ModelGatewayError("model gateway: model_list must be a list")
     added, warnings = _alias_entries(model_list, env)
     config["model_list"] = model_list + added
+    if any(model_prices.of_entry(e) for e in model_list if isinstance(e, dict)):
+        # The operator's price is what a request costs, also where the provider names a
+        # total of its own (LiteLLM would take that one since 1.116.0).
+        config["litellm_settings"].setdefault(
+            "custom_pricing_overrides_provider_returned_cost", True)
     return config, warnings
 
 

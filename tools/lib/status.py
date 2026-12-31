@@ -147,12 +147,16 @@ class CommandResult:
 Runner = Callable[[Sequence[str], float], CommandResult]
 
 
-def run_command(cmd: Sequence[str], timeout: float = DOCKER_TIMEOUT_SECONDS) -> CommandResult:
+def run_command(cmd: Sequence[str], timeout: float = DOCKER_TIMEOUT_SECONDS, *,
+                env: Mapping[str, str] | None = None,
+                start_new_session: bool = False) -> CommandResult:
     """Run a probe command and never raise.
 
     A missing binary and a timeout come back as shell-style codes (127, 124)
     with a message in `stderr`, so callers can tell them apart from a command
     that ran and failed. This is the injection point tests replace.
+    `env` replaces the environment; `start_new_session` leaves the command without the
+    controlling terminal, so nothing it starts can ask a question there.
     """
     try:
         proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
@@ -163,6 +167,8 @@ def run_command(cmd: Sequence[str], timeout: float = DOCKER_TIMEOUT_SECONDS) -> 
             errors="replace",
             timeout=timeout,
             check=False,
+            env=env,
+            start_new_session=start_new_session,
         )
     except FileNotFoundError:
         return CommandResult(127, "", f"{cmd[0]}: command not found")

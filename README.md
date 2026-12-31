@@ -86,7 +86,7 @@ registry, and what an upgrade and a backup do with them: [Mein Bereich](#mein-be
 |---|---|---|
 | LibreChat | Native OIDC | `openid-client`, PKCE enforced; login requires `librechat-user`, `librechat-admin` grants LibreChat's ADMIN role |
 | LiteLLM (UI) | Generic OIDC | API key for programmatic access; `litellm-admin` grants Admin UI access |
-| agentgateway (UI) | OIDC | Read-only; only holders of the `agentgateway-admin` realm role. API keys for `/v1` |
+| agentgateway (UI) | OIDC | Read-only; only holders of the `agentgateway-admin` realm role. API keys for `/v1`. Models are changed in papaia-manager with the role `agentgateway-editor`, which `papaia-admin` does not include |
 | LocalAI | Native OIDC | Only users holding the `localai-access` realm role can sign in |
 | papaia-manager | Native OIDC | `MANAGER_ADMIN_ROLE` grants full access, `MANAGER_USER_ROLE` the dashboard only, `MANAGER_IDENTITY_ADMIN_ROLE` the Users page |
 | qdrant-mcp, qdrant-ingest (MCP) | OIDC bearer token | Validate the user token LibreChat forwards; audiences `mcp-qdrant` and `mcp-qdrant-ingest`; qdrant-ingest also requires the `qdrant-ingest-operator` realm role |
@@ -985,7 +985,8 @@ tools/papaia-ctl upgrade [--version=X.Y.Z] [--dry-run [--json]] [--force] [-y] \
   [--insecure-images] [--external-proxy-checked] [--exclude-volume=NAME[,NAME]] \
   [--identity=FILE|-] [--no-rollback-key] [--stage=NAME[,NAME]] \
   [--addon-path=NAME=DIR ...] [--answers=FILE] [--accept-unlisted-images=ADDON ...] [--config-dir=PATH]
-tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
+tools/papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y] \
+  [--accept-unlisted-images=ADDON ...]
 tools/papaia-ctl upgrade --verify-changes
 tools/papaia-ctl upgrade --release-lock [-y]
 tools/papaia-ctl upgrade --finalize [-y]
@@ -1005,7 +1006,12 @@ The run, in order:
    running `papaia-ctl` (root on an operator's clone, or the management panel) is still
    used when it and its `.git` belong to root or to the owner of `tools/`; when git
    cannot use a `.git` all the same, the refusal names git's own reason.
-2. Fetches the release tags and resolves the target version.
+2. Fetches the release tags and resolves the target version. The fetch never asks a
+   question: `git` prompts for nothing, and SSH runs in batch mode unless you set a command of
+   your own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), which finds no terminal to
+   ask at either. It ends after 60 seconds. When it fails, a warning names what `git` said
+   and the upgrade goes on with the tags the checkout has; with `--version` and a tag that is
+   already there, that warning is all it takes.
 3. Checks all active add-ons against the target release — the same evaluation as
    `addon check --target-core=PATH`, run against a temporary worktree of the target
    tag. An incompatible add-on aborts the upgrade before anything is touched, and so
@@ -1154,17 +1160,25 @@ tools/papaia-ctl upgrade --version=1.16.1 --accept-unlisted-images=papaia-data -
 ```
 
 - The option names one active add-on, never the core, and is repeated for another one;
-  it does not go with `--insecure-images`, `--resume`, `--release-lock` or `--finalize`.
+  it does not go with `--insecure-images`, `--release-lock` or `--finalize`.
 - It accepts exactly the digests the add-on runs now whose repositories the target's bill
-  of materials does not list at all. An image of a repository the target lists (another
-  tag or digest, no valid signature) is refused as before, and the unlisted images of an
-  add-on the option does not name still stop the upgrade; the refusal names the add-ons
+  of materials does not list at all and, for an add-on the run moves with `--addon-path`,
+  those of the new version as well, so that `addon rollback` still passes the image check.
+  Stage 0 checks the images of such a new version with or without the option: one that
+  would be refused stops the upgrade before anything is changed, instead of in the stage of
+  the add-on. An image of a repository the target lists (another tag or digest, no valid
+  signature) is refused as before, and the unlisted images of an add-on the option does not
+  name still stop the upgrade; the refusal names the add-ons
   the option could accept. An add-on that joins the suite with the target is such a case:
   see [docs/deployment.md](docs/deployment.md#studio-flow-and-the-assistant-on-the-way-to-1160)
   for Studio, Flow and the assistant on the way to 1.16.0.
 - Stage 0 shows what is accepted as `addon install` does: origin, digests, the declared
-  operations with their effect and the networks the add-on asks for. `--dry-run` shows
-  the same and accepts nothing.
+  operations with their effect and the networks the add-on asks for, of an add-on the run
+  moves as its new version declares them. `--dry-run` shows the same and accepts nothing.
+- A run started by an earlier release checked only what ran then. When the stage of an add-on
+  refuses the new images, the message names the way on: `upgrade --resume
+  --accept-unlisted-images=ADDON` hands the option to that stage's `addon upgrade`, and
+  `addon rollback` keeps the version to go back to.
 - The acceptance is written to `$PAPAIA_CONFIG_DIR/trust/accepted-images.json`, in addition
   to what the add-on was accepted with before, with one `papaia.audit/1` row per add-on
   (`addon_images_accepted`, `"command": "upgrade"`, the target version and the run's
@@ -2944,8 +2958,8 @@ or time (`2026-09-27`, `2026-09-27T10:15:00Z`); `--follow` keeps reading until C
 Every service writes its log through Docker's `json-file` driver and keeps at most 5 files of 10
 MiB, 50 MiB per container
 ([json-file driver](https://docs.docker.com/engine/logging/drivers/json-file/)). The core fragments
-set this for each of their 69 core services; with every core profile on, the core's logs therefore
-stay below 3450 MiB. Every active add-on gets the same rotation for each of its services through the
+set this for each of their 71 core services; with every core profile on, the core's logs therefore
+stay below 3550 MiB. Every active add-on gets the same rotation for each of its services through the
 generated `overrides/addons/docker-compose.<name>-logging.override.yml`, which `addon start`
 applies; add 50 MiB per add-on container to the bound. A container that is recreated starts a new
 log.

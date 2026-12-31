@@ -128,6 +128,31 @@ def test_quotes_and_code_are_not_the_words_of_the_person():
     assert text.own_words("```\nnever closed") == ""
 
 
+@pytest.mark.parametrize(("other", "found"), [
+    ("Invoices go out as PDF only, there are no paper invoices", True),
+    ("invoices go out  as pdf only", True),
+    ("Invoices go out as PDF only (never on paper).", True),
+    ("Invoices go out as PDF only - never on paper", True),
+    ("Invoices go out as PDF only. There are no paper invoices.", True),
+    ("Invoices go out as PDF only for Austria", False),
+    ("Invoices go out as PDF onlyx, never on paper", False),
+    ("We do not believe that invoices go out as PDF only", False),
+])
+def test_a_statement_contains_another_only_with_a_clause_set_off_after_it(other, found):
+    said = "Invoices go out as PDF only."
+    assert text.contains(said, other, 4) is found and text.contains(other, said, 4) is found
+
+
+def test_a_few_words_are_no_statement_to_contain():
+    assert not text.contains("PDF only", "PDF only, never on paper", 4)
+
+
+@pytest.mark.parametrize("more", [",5 Prozent", ".000 Euro", ":30 Uhr", "\u201317 Uhr", "0 Tage"])
+def test_a_longer_number_is_no_clause_set_off(more):
+    said = "Die Frist bei uns ist 2"
+    assert not text.contains(said, said + more, 4)
+
+
 def test_only_a_shared_run_of_words_gives_a_shared_mark():
     def shared(a, b, key=b"k", run=4):
         return len(set(text.marks(a, key, run)) & set(text.marks(b, b"k", run)))

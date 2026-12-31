@@ -14,6 +14,7 @@ the platform catalog (`platform/services.json`), which every module reads:
 | `chat.default_tools`  | `overlay/platform/chat.yaml`         | none (LibreChat at `start`) |
 | `memory.*`            | `overlay/platform/memory.yaml`       | none (papaia-memory, live) |
 | `work.web_search_default` | `overlay/platform/work.yaml`     | none (workplace at `start`) |
+| `models.currency`     | `overlay/platform/models.yaml`   | none (price list of the gateway) |
 
 `approvals.four_eyes` is the only four-eyes setting of the platform (E-18): `on` means an
 approval needs a second person, `off` lets the submitter approve with the audit flag
@@ -52,7 +53,16 @@ from pathlib import Path
 
 import yaml
 
-from . import catalog, chat_tools, common, exposes, memory_profile, schema_check, work_settings
+from . import (
+    catalog,
+    chat_tools,
+    common,
+    exposes,
+    memory_profile,
+    model_prices,
+    schema_check,
+    work_settings,
+)
 from . import realm_sync as rs
 
 WRITER = "papaia-ctl/settings"
@@ -70,11 +80,13 @@ CHAT_SERVERS_KEY = chat_tools.SERVERS_KEY
 CHAT_KEYS = (CHAT_TOOLS_KEY, CHAT_SERVERS_KEY)
 MEMORY_KEYS = tuple(f"memory.{name}" for name in memory_profile.DEFAULTS)
 WORK_SEARCH_KEY = work_settings.SETTING_KEY
+# The currency of the model prices (lib/model_prices.py): a label, nothing is converted.
+CURRENCY_KEY = "models.currency"
 KEYS = (*BRANDING_KEYS, LOGO_KEY, *CONTACT_KEYS, FOUR_EYES_KEY, *CHAT_KEYS, *MEMORY_KEYS,
-        WORK_SEARCH_KEY)
+        WORK_SEARCH_KEY, CURRENCY_KEY)
 UNSET_KEYS = (
     *BRANDING_KEYS, LOGO_KEY, "contact", "contact.mail", "contact.phone", *CHAT_KEYS, *MEMORY_KEYS,
-    WORK_SEARCH_KEY,
+    WORK_SEARCH_KEY, CURRENCY_KEY,
 )
 
 # Limits of the Branding definition of platform-services.v1.
@@ -136,8 +148,9 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
         memory = memory_profile.stored_switches(config_dir)
         active = common.parse_env_file(config_dir / ".env").get("COMPOSE_PROFILES", "")
         work_search = work_settings.stored(config_dir)
+        currency = model_prices.stored_currency(config_dir)
     except (catalog.CatalogError, chat_tools.ChatToolsError, memory_profile.MemoryProfileError,
-            work_settings.WorkSettingsError) as exc:
+            work_settings.WorkSettingsError, model_prices.PriceError) as exc:
         raise SettingsError(str(exc)) from None
     profile = _profile(config_dir)
     contact = branding.pop("contact", None)
@@ -169,6 +182,10 @@ def show(config_dir: Path, repo_root: Path | None = None) -> dict:
             "web_search_default": work_search or work_settings.default(config_dir),
             "default": work_search is None,
         },
+        "models": {
+            "currency": currency or model_prices.DEFAULT_CURRENCY,
+            "default": currency is None,
+        },
     }
 
 
@@ -192,6 +209,8 @@ def format_table(shown: dict) -> str:
         *((key, shown["memory"][key.split(".", 1)[1]]) for key in MEMORY_KEYS),
         (WORK_SEARCH_KEY, shown["work"]["web_search_default"]
          + (" (default)" if shown["work"]["default"] else "")),
+        (CURRENCY_KEY, shown["models"]["currency"]
+         + (" (default)" if shown["models"]["default"] else "")),
     ]
     width = max(len(key) for key, _ in rows)
     return "\n".join(f"{key.ljust(width)}  {value}" for key, value in rows)
@@ -475,6 +494,32 @@ def _store_work_search(config_dir: Path, value: str | None) -> bool:
     return True
 
 
+def _store_currency(config_dir: Path, value: str | None) -> bool:
+    """Write (three upper-case letters) or remove (None) `models.currency`; False when
+    nothing changes."""
+    if value is not None and not model_prices.is_currency(value):
+        raise SettingsError(
+            f"{CURRENCY_KEY}: the value must be a currency of three upper-case letters, "
+            "for example EUR")
+    try:
+        old = model_prices.stored_currency(config_dir)
+    except model_prices.PriceError as exc:
+        raise SettingsError(f"{exc}; fix or remove the file first") from None
+    if old == value:
+        return False
+    path = config_dir / model_prices.CURRENCY_FILE
+    if value is None:
+        change = rs.Change("setting", CURRENCY_KEY, f"{CURRENCY_KEY} removed",
+                           "models_currency_delete", effect="delete")
+        _apply(config_dir, change, lambda: _remove(path))
+    else:
+        change = rs.Change("setting", CURRENCY_KEY, f"{CURRENCY_KEY} written",
+                           "models_currency_write")
+        _apply(config_dir, change,
+               lambda: _write(path, f"currency: {value}\n".encode("ascii")))
+    return True
+
+
 def _chat_values(config_dir: Path, repo_root: Path, key: str, value: str) -> list[str]:
     if key == CHAT_TOOLS_KEY:
         return chat_tools.parse(value)
@@ -522,6 +567,8 @@ def _set_locked(config_dir: Path, repo_root: Path, key: str, value: str) -> Outc
         return Outcome(_set_memory(config_dir, key, parsed), at_once=True)
     if key == WORK_SEARCH_KEY:
         return Outcome(_store_work_search(config_dir, value), at_start=True)
+    if key == CURRENCY_KEY:
+        return Outcome(_store_currency(config_dir, value), at_start=True)
     value = _check(key, value)
     if key == FOUR_EYES_KEY:
         if not _set_four_eyes(config_dir, value):
@@ -566,6 +613,8 @@ def _unset_locked(config_dir: Path, repo_root: Path, key: str) -> Outcome:
         return Outcome(_store_chat(config_dir, key, None), at_start=True)
     if key == WORK_SEARCH_KEY:
         return Outcome(_store_work_search(config_dir, None), at_start=True)
+    if key == CURRENCY_KEY:
+        return Outcome(_store_currency(config_dir, None), at_start=True)
     if key == LOGO_KEY:
         path = config_dir / catalog.LOGO_OVERLAY
         if not (path.exists() or path.is_symlink()):

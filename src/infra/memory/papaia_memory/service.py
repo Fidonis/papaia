@@ -14,7 +14,14 @@ from typing import Any
 
 from papaia_memory.audit import audit_row
 from papaia_memory.auth import MODULES, Person, Request
-from papaia_memory.context import DEFAULT_ROOM, Entry, choose, render, render_company
+from papaia_memory.context import (
+    DEFAULT_ROOM,
+    Entry,
+    choose,
+    lines,
+    render,
+    render_company,
+)
 from papaia_memory.gather import Gather, closest
 from papaia_memory.journal import Journal, note
 from papaia_memory.judge import WAITING_SECONDS, Item, Judge, Unavailable
@@ -223,6 +230,19 @@ def _fields(body: Any, *, partial: bool) -> dict[str, Any]:
     return out
 
 
+def _batches(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The rows in their order, in groups a small model can read at once (MAX_COMPARED)."""
+    groups: list[list[dict[str, Any]]] = []
+    size = MAX_COMPARED
+    for row in rows:
+        if size + len(row["text"]) > MAX_COMPARED:
+            groups.append([])
+            size = 0
+        groups[-1].append(row)
+        size += len(row["text"])
+    return groups
+
+
 class Memory:
     def __init__(self, pool: Pool, settings: Callable[[], Settings], groups: Groups,
                  membership: Membership, judge: Judge, gather: Gather,
@@ -277,18 +297,28 @@ class Memory:
         settings = self._settings(cur)
         own = bool(now.personal and settings["enabled"] and module not in settings["modules_off"])
         if own:
-            cur.execute(f"SELECT text, kind, module FROM memory.entry WHERE state = 'active' "
-                        f"AND {_LIVE} AND (module IS NULL OR module = %s) "
-                        "ORDER BY created_at, id", (module,))
-            found += [Entry(r["text"], r["kind"], "module" if r["module"] else "person")
-                      for r in cur.fetchall()]
+            found += self._own(cur, module)
         return found, own, own and now.learning and settings["learning"] != "off"
 
-    def context(self, request: Request, route_class: Any, room: int = DEFAULT_ROOM) -> str:
+    @staticmethod
+    def _own(cur: Any, module: str) -> list[Entry]:
+        """Her own entries that count in the module."""
+        cur.execute(f"SELECT text, kind, module FROM memory.entry WHERE state = 'active' "
+                    f"AND {_LIVE} AND (module IS NULL OR module = %s) "
+                    "ORDER BY created_at, id", (module,))
+        return [Entry(r["text"], r["kind"], "module" if r["module"] else "person")
+                for r in cur.fetchall()]
+
+    def context(self, request: Request, route_class: Any,
+                room: int = DEFAULT_ROOM) -> dict[str, str]:
+        """The block for one request, and what a switch holds back of her own entries, so that
+        the gateway finds it in earlier answers."""
         teams = self.teams_of_request(request)
         with self._pool.person(request.person.sub, teams=[t.id for t in teams]) as cur:
             entries, own, learns = self._entries(cur, request.module, teams)
-        return render(entries, route_class, remember=own, learns=learns, room=room)
+            held = [] if own else self._own(cur, request.module)
+        return {"block": render(entries, route_class, remember=own, learns=learns, room=room),
+                "withheld": lines(held)}
 
     def company(self, module: str, route_class: Any, room: int = DEFAULT_ROOM) -> str:
         """The entries of the company for a request of a module without a person."""
@@ -374,6 +404,7 @@ class Memory:
                 continue
             if done:
                 counts[done] += 1
+        made: set[str] = set()
         for item in items:
             explicit = item.explicit and asked
             old = known[item.replaces - 1] if item.replaces and item.replaces not in gone \
@@ -388,14 +419,89 @@ class Memory:
                     mode = self._learns(cur, module, since)
                     if mode is None:
                         return counts
-                    done = self._take_up(cur, sub, item, old, explicit, mode, source)
+                    # What a request to forget brings along is only proposed.
+                    done = self._take_up(cur, sub, item, old, explicit,
+                                         "ask" if forget else mode, source)
                     if done:
                         counts[done[0]] += 1
                         record(cur, request.person, correlation_id, now, done[1],
                                "write", done[2])
+                        made.add(done[2])
             except Rejected:
                 counts["refused"] += 1
+        if forget:
+            try:
+                self._ask_about_rest(request, since, message, made, source, correlation_id,
+                                     now, counts)
+            except Unavailable:
+                counts["unchecked"] = 1  # what is left stays in Mein Bereich, as before
         return counts
+
+    def _ask_about_rest(self, request: Request, since: datetime, message: str, made: set[str],
+                        source: str | None, correlation_id: str, now: float,
+                        counts: dict[str, int]) -> None:
+        """After a request to forget: a second look at all her entries and open suggestions for
+        the same matter. A suggestion it finds is dropped, as it is no memory yet. An entry it
+        finds is not deleted; she is asked in Mein Bereich, one proposal per entry. `made`: the
+        entries this message brought itself."""
+        sub = request.person.sub
+        with self._pool.person(sub) as cur:
+            if self._learns(cur, request.module, since) is None:
+                return
+            # Suggestions first: what is dropped there makes room for the questions.
+            cur.execute("SELECT id, text FROM memory.entry e "
+                        "WHERE state IN ('active', 'proposed') AND NOT ends "
+                        f"AND {_LIVE} AND NOT EXISTS (SELECT 1 FROM memory.entry p "
+                        "WHERE p.replaces = e.id AND p.ends) "
+                        "ORDER BY state <> 'proposed', created_at, id")
+            left = [row for row in cur.fetchall() if str(row["id"]) not in made]
+        for batch in _batches(left):
+            for number in self._judge.same_matter(message, [row["text"] for row in batch]):
+                entry = batch[number - 1]
+                try:
+                    with self._pool.person(sub) as cur:
+                        if self._learns(cur, request.module, since) is None:
+                            return
+                        cur.execute("SELECT * FROM memory.entry WHERE id = %s "
+                                    "AND state <> 'replaced' AND NOT ends FOR UPDATE",
+                                    (entry["id"],))
+                        old = cur.fetchone()
+                        if old is None or old["text"] != entry["text"]:
+                            continue  # changed while the model was thinking
+                        if old["state"] == "proposed":
+                            self._drop(cur, sub, old, "person_forgot", request.person,
+                                       correlation_id, now)
+                            counts["removed"] += 1
+                            continue
+                        new = self._propose_end(cur, sub, old, old["text"], source)
+                        if new:
+                            record(cur, request.person, correlation_id, now, "propose", "write",
+                                   new)
+                            counts["proposed"] += 1
+                except Rejected:  # too many proposals wait already
+                    counts["refused"] += 1
+                    return
+
+    @staticmethod
+    def _propose_end(cur: Any, sub: str, old: dict[str, Any], text: str,
+                     source: str | None) -> str | None:
+        """A proposal to drop the entry, unless one is open; its id. It ends when the entry does:
+        it holds the entry's words, which must not stay longer than the entry."""
+        cur.execute("SELECT 1 FROM memory.entry WHERE replaces = %s AND ends", (old["id"],))
+        if cur.fetchone():
+            return None
+        cur.execute("INSERT INTO memory.entry (sub, kind, text, origin, source_ref, state, "
+                    "replaces, ends, valid_until) "
+                    "VALUES (%s, %s, %s, 'learned', %s, 'proposed', %s, true, %s) RETURNING id",
+                    (sub, old["kind"], text, source, old["id"], old["valid_until"]))
+        return str(cur.fetchone()["id"])
+
+    def _drop(self, cur: Any, sub: str, old: dict[str, Any], reason: str, person: Person,
+              correlation_id: str, now: float) -> None:
+        """Deletes the entry with its history, for good also after a restore."""
+        cur.execute(_WITH_HISTORY, (old["id"],))
+        note(cur, self._journal, sub, [r["name"] for r in cur.fetchall()], reason)
+        record(cur, person, correlation_id, now, "forget", "delete", str(old["id"]))
 
     def _end_entry(self, sub: str, module: str, since: datetime, entry: dict[str, Any],
                    text: str, forget: bool, plainly: bool, source: str | None, person: Person,
@@ -414,19 +520,13 @@ class Memory:
             if old["state"] == "proposed" and not forget and not plainly:
                 return None
             if forget or old["state"] == "proposed" or (mode == "silent" and plainly and not own):
-                cur.execute(_WITH_HISTORY, (old["id"],))
-                note(cur, self._journal, sub, [r["name"] for r in cur.fetchall()],
-                     "person_forgot" if forget else "ended")
-                record(cur, person, correlation_id, now, "forget", "delete", str(old["id"]))
+                self._drop(cur, sub, old, "person_forgot" if forget else "ended", person,
+                           correlation_id, now)
                 return "removed"
-            cur.execute("SELECT 1 FROM memory.entry WHERE replaces = %s AND ends", (old["id"],))
-            if cur.fetchone():
+            new = self._propose_end(cur, sub, old, text, source)
+            if new is None:
                 return None
-            cur.execute("INSERT INTO memory.entry (sub, kind, text, origin, source_ref, state, "
-                        "replaces, ends) VALUES (%s, %s, %s, 'learned', %s, 'proposed', %s, true) "
-                        "RETURNING id", (sub, old["kind"], text, source, old["id"]))
-            record(cur, person, correlation_id, now, "propose", "write",
-                   str(cur.fetchone()["id"]))
+            record(cur, person, correlation_id, now, "propose", "write", new)
             return "proposed"
 
     def gather(self, request: Request, message: str, handed_in: float,

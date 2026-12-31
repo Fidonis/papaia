@@ -57,6 +57,7 @@
 #                            data, studio, flow, assist, finish; rollback key, restore point
 #                            R0 and write lock first (--identity needed with --no-rollback-key)
 #   papaia-ctl upgrade --resume [--identity=FILE|-] [--stage=NAME[,NAME]] [-y]
+#                            [--accept-unlisted-images=ADDON] — for a stage still due
 #   papaia-ctl upgrade --release-lock [-y] — after going back to R0
 #   papaia-ctl upgrade --finalize [-y] — delete the rollback key before its window ends
 #   papaia-ctl upgrade --verify-changes — the verify of the open required actions of the
@@ -148,11 +149,13 @@
 #                            chat.default_tools (webSearch,fileSearch,... or none),
 #                            chat.default_mcp_servers (servers of the chat, or none),
 #                            work.web_search_default (on|off; web search on in a new
-#                            conversation of the workplace)
+#                            conversation of the workplace),
+#                            models.currency (three letters; the label of the model
+#                            prices, default USD)
 #   papaia-ctl settings unset <key> [--config-dir=PATH] — branding.name, branding.suffix,
 #                            branding.logo, contact, contact.mail, contact.phone,
 #                            chat.default_tools, chat.default_mcp_servers,
-#                            work.web_search_default
+#                            work.web_search_default, models.currency
 #   papaia-ctl overlay drift [--json] [--config-dir=PATH] — how far the overlay files and
 #                            the Compose overrides you added are from the standard:
 #                            redundant, overriding, conflicting, additive, orphaned;
@@ -350,7 +353,7 @@ COMPOSE_FILE="$REPO_ROOT/src/docker-compose.yml"
 usage() {
     # Prints the header block above verbatim -- keep this range in step with it
     # whenever a command or flag line is added.
-    sed -n '2,342p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,346p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- command libraries --------------------------------------------------------
