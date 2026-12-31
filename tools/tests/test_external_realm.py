@@ -434,11 +434,140 @@ def test_foreign_objects_with_papaias_names_survive_untouched(flow, capsys):
     lacks = "redirectUris lacks https://me.example.org/auth/callback"
     assert f"conflict: client papaia-me: {lacks}" in out
     assert "client:papaia-me" in applier.held and f"scope:{MEMORY_SCOPE}" in applier.held
-    assert "role:flow-admin" in applier.held or f"role:{rs.ADMIN_ROLE}" in applier.held
+    assert {"role:flow-admin", f"role:{rs.ADMIN_ROLE}"} <= applier.held
     assert "--adopt=" in out
     # A scope of somebody else that is not as planned reaches no client of papaia.
     assert MEMORY_SCOPE not in realm.scope_names("papaia-work", "optional")
     assert any("papaia-work" in w and MEMORY_SCOPE in w for w in applier.waiting)
+
+
+def _counting(realm: FakeRealm, role: str) -> list[str]:
+    """Where a role counts for papaia: composites, token scopes and service accounts."""
+    found = [f"in {n}" for n, r in realm.roles.items() if role in r["_composites"]]
+    found += [f"client {c['clientId']}" for c in realm.clients.values() if role in c["_role_scope"]]
+    found += [f"scope {s['name']}" for s in realm.scopes.values() if role in s["_role_scope"]]
+    found += [u["username"] for u in realm.users.values() if role in u["_realm"]]
+    return found
+
+
+def test_a_role_of_somebody_else_counts_nowhere_until_it_is_named(flow, capsys):
+    realm = flow.realm
+    for name in ("work-admin", "prefs-read"):
+        realm.add_realm_role(name)
+    before = copy.deepcopy(realm.roles)
+    applier, code = flow.run()
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "conflict: role work-admin: exists and was not made by this installation" in out
+    assert "would get its rights in papaia" in out
+    for name in ("work-admin", "prefs-read"):
+        assert realm.roles[name] == before[name]
+        assert _counting(realm, name) == []
+    assert "held: role papaia-admin: work-admin added to the composite" in out
+    assert "held: client papaia-work: role work-admin in token scope" in out
+    assert "held: service-account svc-flow-notify: realm role prefs-read granted" in out
+    # The tokens of these carry every role of a person, so the clients wait as well.
+    made = {c["clientId"] for c in realm.clients.values()}
+    assert "held: client librechat: created" in out
+    assert not made & {"librechat", "litellm", "oauth2-proxy", "papaia-manager"}
+    assert {"papaia-me", "papaia-work", "papaia-memory", "flow-console"} <= made
+    assert flow.secret("ai/librechat", "OPENID_CLIENT_SECRET") == PLACEHOLDER
+    assert applier.held == {"role:work-admin", "role:prefs-read"}
+
+    adopted = "role:work-admin,role:prefs-read"
+    applier, code = flow.run(adopt=adopted)
+    assert code == 0, (applier.conflicts, applier.on_hold)
+    assert realm.roles["work-admin"] == before["work-admin"]  # no mark, nothing added to it
+    assert {"in papaia-admin", "client papaia-work"} <= set(_counting(realm, "work-admin"))
+    assert "service-account-svc-flow-notify" in _counting(realm, "prefs-read")
+
+    # Without the option again: reported, nothing added, nothing undone.
+    state = _state(realm)
+    realm.writes.clear()
+    applier, code = flow.run()
+    assert code == 1 and len(applier.conflicts) == 2 and applier.on_hold == []
+    assert realm.writes == [] and _state(realm) == state
+    assert flow.run(adopt=adopted)[1] == 0
+    assert realm.writes == []
+
+
+def test_a_composite_of_somebody_else_gets_no_member(flow):
+    flow.realm.add_realm_role(rs.ADMIN_ROLE)
+    applier, _ = flow.run()
+    assert flow.realm.roles[rs.ADMIN_ROLE]["_composites"] == set()
+    assert any("flow-admin added to the composite" in t for t in applier.on_hold)
+    flow.run(adopt=f"role:{rs.ADMIN_ROLE}")
+    assert "flow-admin" in flow.realm.roles[rs.ADMIN_ROLE]["_composites"]
+    assert flow.realm.roles[rs.ADMIN_ROLE]["attributes"] == {}
+
+
+def test_an_own_role_that_includes_one_of_somebody_else_is_held_too(flow):
+    flow.run()
+    realm = flow.realm
+    realm.roles.pop("work-user")
+    realm.add_realm_role("work-user")
+    realm.roles["work-admin"].update(_composites={"work-user"}, composite=True)
+    me = realm.by_client_id("papaia-work")
+    me["_role_scope"] -= {"work-admin", "work-user"}
+    flow.run()
+    assert not me["_role_scope"] & {"work-admin", "work-user"}
+
+
+def test_the_memory_where_clients_and_roles_were_made_by_hand(inst):
+    """The clients and roles come from the checklist, so they are the operator's; a client
+    made in the console has the full scope."""
+    realm = inst.realm
+    hand_made = ("papaia-me", "papaia-work", "papaia-manager", "librechat")
+    for client_id in hand_made:
+        _foreign_client(realm, client_id, fullScopeAllowed=True)
+    roles = ("papaia-admin", "librechat-user", "librechat-admin", "manager-admin", "work-user",
+             "work-admin", "prefs-read")  # fmt: skip
+    for name in roles:
+        realm.add_realm_role(name)
+    state = _state(realm)
+    clients = ",".join(f"client:{c}" for c in hand_made)
+
+    # The clients alone: their tokens would carry the roles nobody has looked at yet.
+    applier, code = inst.run(adopt=clients)
+    assert code == 1
+    after = _state(realm)
+    for part in ("roles", "clients"):
+        assert {k: after[part][k] for k in state[part]} == state[part], part
+    assert "papaia-memory" in {c["clientId"] for c in realm.clients.values()}
+    assert "memory-editor" in realm.roles and MEMORY_SCOPE in {
+        s["name"] for s in realm.scopes.values()
+    }
+    assert applier.held == {f"role:{r}" for r in roles}
+
+    names = ",".join(f"role:{r}" for r in roles)
+    applier, _ = inst.run(adopt=f"{clients},{names}")
+    assert applier.on_hold == [] and applier.refused == [] and applier.waiting == []
+    for client_id in hand_made[:3]:
+        assert MEMORY_SCOPE in realm.scope_names(client_id, "optional")
+    assert set(memory_profile.CHAT_MAPPERS) <= set(_mappers(realm.by_client_id("librechat")))
+    assert all(rs.MANAGED not in realm.roles[r]["attributes"] for r in roles)
+    realm.writes.clear()
+    inst.run()
+    assert realm.writes == []
+
+
+def test_a_client_somebody_changes_during_the_run_is_not_sent_back(inst):
+    me = _foreign_client(inst.realm, "papaia-me", description="old")
+    reads = 0
+
+    def call(method, path, body=None):
+        nonlocal reads
+        if method == "GET" and path == "/clients?clientId=papaia-me":
+            reads += 1
+            if reads == 2:
+                me["description"] = "new"
+        return inst.realm.call(method, path, body)
+
+    applier, code = inst.run(adopt="client:papaia-me", call=call)
+    assert code == 1 and any("token exchange" in r for r in applier.refused)
+    assert me["description"] == "new" and rs.TOKEN_EXCHANGE not in me["attributes"]
+    inst.run(adopt="client:papaia-me")
+    assert me["description"] == "new" and me["attributes"][rs.TOKEN_EXCHANGE] == "true"
 
 
 def test_a_scope_that_adds_a_role_to_every_token_reaches_no_client(inst):
@@ -472,7 +601,7 @@ def test_adopt_adds_the_missing_parts_and_changes_nothing_that_is_set(inst):
     before = copy.deepcopy(me), copy.deepcopy(chat)
     applier, code = inst.run(adopt="client:papaia-me,client:librechat")
     assert code == 1  # fullScopeAllowed and the password grant differ and stay reported
-    assert applier.held == {} and applier.refused == [] and applier.waiting == []
+    assert not applier.held and applier.refused == [] and applier.waiting == []
     me, chat = realm.by_client_id("papaia-me"), realm.by_client_id("librechat")
     assert MEMORY_SCOPE in realm.scope_names("papaia-me", "optional")
     assert set(memory_profile.CHAT_MAPPERS) <= set(_mappers(chat))
@@ -679,16 +808,25 @@ def test_the_export_holds_the_plan_and_no_secret(flow, tmp_path, capsys):
     out = tmp_path / "files"
     assert er.main(flow.tree, flow.config, REPO, "export", out=out) == 0
     doc = json.loads((out / "partial-import.json").read_text())
+    later = json.loads((out / "clients-with-every-role.json").read_text())
     target = flow.target()
-    assert doc["ifResourceExists"] == "SKIP"
-    assert {c["clientId"] for c in doc["clients"]} == set(target.clients)
+    assert doc["ifResourceExists"] == later["ifResourceExists"] == "SKIP"
+    full = {c["clientId"] for c in later["clients"]}
+    assert full == {"librechat", "litellm", "oauth2-proxy", "papaia-manager"}
+    assert {c["clientId"] for c in doc["clients"]} == set(target.clients) - full
     assert {r["name"] for r in doc["roles"]["realm"]} == set(target.roles)
     scopes = [json.loads(p.read_text()) for p in (out / "client-scopes").iterdir()]
     assert {s["name"] for s in scopes} == set(target.scopes)
     text = "".join(p.read_text() for p in out.rglob("*") if p.is_file())
-    assert not any("secret" in c for c in doc["clients"])
+    assert not any("secret" in c for c in doc["clients"] + later["clients"])
+    # A member may be a role of somebody else: the composites are a step by hand, after the
+    # check that names every role.
+    assert not any("composites" in r for r in doc["roles"]["realm"])
     assert "PRIVATE KEY" not in text and "set-by-the-operator" not in text
     steps = (out / "STEPS.txt").read_text()
+    first, rest = steps.split("\n2. ", 1)
+    assert all(f"     {name}\n" in first for name in target.roles)
+    assert "leave the role out of" in first and "Associated roles" in rest
     for name in (MEMORY_SCOPE, "ME_OIDC_CLIENT_SECRET", "svc-flow-notify: prefs-read"):
         assert name in steps
     assert all(p.stat().st_mode & 0o077 == 0 for p in [out, *out.rglob("*")])
@@ -703,10 +841,11 @@ def test_imported_objects_are_recognised_as_its_own(flow, tmp_path):
         realm.call("POST", "/client-scopes", json.loads(path.read_text()))
     for role in doc["roles"]["realm"]:
         realm.call("POST", "/roles", role)
-    for client in doc["clients"]:
+    later = json.loads((out / "clients-with-every-role.json").read_text())
+    for client in doc["clients"] + later["clients"]:
         realm.call("POST", "/clients", client)
     applier, _ = flow.run()
-    assert applier.held == {} and applier.waiting == [] and applier.refused == []
+    assert not applier.held and applier.waiting == [] and applier.refused == []
     assert not [c for c in applier.changes if c.operation.startswith("create")]
     # Only the secrets are left: Keycloak made its own for the imported clients.
     assert all("copy the client's secret" in c for c in applier.conflicts), applier.conflicts
@@ -845,7 +984,7 @@ def _doctor(inst: Installation, answer) -> doctor.CheckResult:
 def test_doctor_reports_what_the_provider_refuses(inst):
     found = era.Findings(asked=4, scopes=[("papaia-me", MEMORY_SCOPE)])
     check = _doctor(inst, found)
-    assert check.status == doctor.FAIL
+    assert check.status == doctor.WARN
     assert MEMORY_SCOPE in check.summary and "realm external plan" in check.summary
     line = check.details["deviations"][0]
     assert re.fullmatch(rf"fail: client papaia-me: optional scope {MEMORY_SCOPE} added", line)
@@ -856,7 +995,7 @@ def test_doctor_reports_what_the_provider_refuses(inst):
     [
         (era.NotKeycloak("x"), doctor.SKIP),
         (era.AccessError("no answer"), doctor.WARN),
-        (er.ExternalRealmError("bad"), doctor.FAIL),
+        (er.ExternalRealmError("bad"), doctor.WARN),
         (era.Findings(asked=1, unclear=["a: http_503"]), doctor.WARN),
         (era.Findings(asked=1), doctor.WARN),  # the group list was never filled
     ],
@@ -880,6 +1019,7 @@ def test_the_checklist_points_to_the_command_for_a_keycloak_realm(inst, issuer, 
     reporting.print_external_oidc_checklist(inst.config, inst.tree)
     out = capsys.readouterr().out
     assert ("papaia-ctl realm external plan" in out) is named
+    assert ("--adopt=role:" in out) is named
     assert "1. Register these OIDC clients" in out
 
 
@@ -909,6 +1049,7 @@ def test_the_command_hands_its_options_to_py_cli(tmp_path):
         ("apply", "--client=a", "--secret=hunter2"),
         ("export",),
         ("export", "--out=x", "--client=a"),
+        ("export", "--out=x", "--adopt=role:work-user"),
         ("plan", "--out=x"),
         ("sync",),
     ],

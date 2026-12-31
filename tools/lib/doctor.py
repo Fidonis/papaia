@@ -6348,7 +6348,8 @@ def _check_external_realm(ctx: Context, name: str) -> CheckResult:
     """With an external Keycloak: whether it knows every sign-in client with its address and
     gives it every scope of its confirmed pairings, asked without an access
     (lib/external_realm_access.py), and whether the group list was ever read. Anything else
-    in that realm stays unknown here."""
+    in that realm stays unknown here. It warns and never fails: the realm is the operator's,
+    and installations that ran before this check existed must not turn red over it."""
     from . import catalog, external_realm
 
     try:
@@ -6358,7 +6359,7 @@ def _check_external_realm(ctx: Context, name: str) -> CheckResult:
             name, SKIP, "external OIDC: the provider is no Keycloak realm, so nothing can be told"
         )
     except external_realm.ExternalRealmError as exc:
-        return CheckResult(name, FAIL, f"a declaration was refused: {exc}")
+        return CheckResult(name, WARN, f"a declaration was refused: {exc}")
     except (external_realm_access.AccessError, OSError) as exc:
         return CheckResult(name, WARN, f"the external provider could not be asked: {exc}")
     # The scope lines have the form of `realm sync --check`: lib/diagnosis.py reads them.
@@ -6375,7 +6376,7 @@ def _check_external_realm(ctx: Context, name: str) -> CheckResult:
         named += [f"{c} does not get {s}" for c, s in found.scopes]
         more = f" (+{len(named) - 3} more)" if len(named) > 3 else ""
         return CheckResult(
-            name, FAIL,
+            name, WARN,
             f"the external provider lacks {len(named)} thing(s) the active modules need: "
             f"{'; '.join(named[:3])}{more} (see 'papaia-ctl realm external plan')", details)
     if found.unclear:

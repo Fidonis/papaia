@@ -30,7 +30,12 @@ installation in the same realm uses the same names. The rules:
 - an object with a planned name that somebody else made is reported where it differs and
   stays untouched. `--adopt=<kind>:<name>` lets this run add missing parts to it (a mapper, an
   optional scope, a role mapping, a switch that was never set); what is set stays as it is,
-  and it gets no mark: it remains the operator's.
+  and it gets no mark: it remains the operator's;
+- a role somebody else made may be held by people nobody meant to admit. Without
+  `--adopt=role:<name>` it is a conflict, and this run adds nothing that would make it count in
+  papaia: no composite with it, no place in a token scope, no service account's role, and
+  nothing for a client whose tokens carry every role of a person. What an earlier run with the
+  option added stays.
 
 A run that stops half way is completed by the next one, since each step compares first.
 Every write is one `papaia.audit/1` row (writer `papaia-ctl/external-realm`).
@@ -471,6 +476,16 @@ def _shown(value: object) -> str:
     return str(value)[:200] if value not in (None, "") else "not set"
 
 
+def _settings(client: dict) -> str:
+    """The settings of a client for a comparison of two readings: without the lists this
+    module adds to by calls of their own, and in an order (Keycloak keeps none)."""
+    added = ("protocolMappers", "defaultClientScopes", "optionalClientScopes")
+    rep = {k: sorted(v, key=str) if isinstance(v, list) else v
+           for k, v in client.items() if k not in added}  # fmt: skip
+    rep["attributes"] = {k: v for k, v in (client.get("attributes") or {}).items() if v}
+    return json.dumps(rep, sort_keys=True)
+
+
 def _covers(live: list[str], wanted: str) -> bool:
     """Whether a registered address admits the wanted one: the same, a pattern above it, or,
     where a whole host is planned, a narrower address on it."""
@@ -584,13 +599,19 @@ class _Applier(rs._Actions):
         self.config_dir = config_dir
         self.keys = rs.keystore(config_dir) if config_dir is not None else None
         self.conflicts: list[str] = []
-        self.held: dict[str, int] = {}
+        # `<kind>:<name>` of what `adopt` could release, and each addition held back.
+        self.held: set[str] = set()
+        self.on_hold: list[str] = []
         self.refused: list[str] = []
         self.waiting: list[str] = []
         self.restart: set[str] = set()
         # Its rules for the roles of a token scope only read (GET); it never runs.
         self._rules = rs._Reconciler(call, target.plan, False, None, keys=self.keys, master=call)
-        self._foreign_roles: list[str] = []
+        # Roles somebody else made: those this run may use, and those that must not count.
+        self._used_roles: list[str] = []
+        self._blocked: set[str] = set()
+        # The blocked roles the client at hand would put into its tokens.
+        self._exposed: set[str] = set()
         self._unsound: set[str] = set()
 
     # one write or one report -----------------------------------------------
@@ -635,13 +656,22 @@ class _Applier(rs._Actions):
         self, holder: str, own: bool, change: rs.Change, method: str, path: str,
         body: object = None,
     ) -> bool:  # fmt: skip
-        """`do` for a part of an existing object: of its own, or of one named by `adopt`."""
-        if own or holder in self.adopt:
+        """`do` for a part of an existing object: of its own, or of one named by `adopt`, and
+        never where it would make a blocked role count."""
+        holders = {f"role:{r}" for r in self._exposed}
+        if not own and holder not in self.adopt:
+            holders.add(holder)
+        if not holders:
             return self.do(change, method, path, body)
-        self.held[holder] = self.held.get(holder, 0) + 1
-        print(f"held: {change.kind} {change.name}: {change.action} (not made by this "
-              "installation)", flush=True)  # fmt: skip
+        self.hold(holders, change)
         return False
+
+    def hold(self, holders: set[str], change: rs.Change) -> None:
+        self.held |= holders
+        text = f"{change.kind} {change.name}: {change.action}"
+        self.on_hold.append(text)
+        print(f"held: {text} (not made by this installation: {', '.join(sorted(holders))})",
+              flush=True)  # fmt: skip
 
     def _marks(self, owner: str) -> dict[str, str]:
         return {
@@ -662,14 +692,24 @@ class _Applier(rs._Actions):
     def _role(self, name: str) -> dict:
         return self.call("GET", f"/roles/{urllib.parse.quote(name, safe='')}")
 
-    def _live_roles(self, wanted: set[str], kind: str, name: str) -> list[str]:
-        """`wanted` without the roles that do not exist after this run's creations."""
-        if not self.apply:
-            return sorted(wanted)
-        missing = sorted(wanted - set(self._rules.role_info))
-        if missing:
-            self.wait(kind, name, f"the role mapping of {', '.join(missing)}, which do not exist")
-        return sorted(wanted - set(missing))
+    def _reaches_blocked(self, role: str) -> set[str]:
+        return ({role} | self._rules._expand(role)[0]) & self._blocked
+
+    def _missing_roles(
+        self, wanted: set[str], have: set[str], change: rs.Change, action: str
+    ) -> list[str]:
+        """The roles of `wanted` to map: those not in `have` that exist after this run's
+        creations. One that is, or includes, a blocked role is held, a sentence each."""
+        found = []
+        for role in sorted(wanted - have):
+            if blocked := self._reaches_blocked(role):
+                self.hold({f"role:{r}" for r in blocked},
+                          replace(change, action=action.format(role)))  # fmt: skip
+            elif self.apply and role not in self._rules.role_info:
+                self.wait(change.kind, change.name, f"{action.format(role)}: no such role")
+            else:
+                found.append(role)
+        return found
 
     def run(self) -> None:
         self.roles()
@@ -678,10 +718,10 @@ class _Applier(rs._Actions):
         self.scope_roles()
         for client_id in sorted(self.target.clients):
             self.client(self.target.clients[client_id])
-        if self._foreign_roles:
+        if self._used_roles:
             print(
-                f"  note: these roles were not made by this installation; whoever holds one "
-                f"gets its rights in papaia: {', '.join(self._foreign_roles)}",
+                f"  note: roles of somebody else, used because --adopt names them; whoever "
+                f"holds one gets its rights in papaia: {', '.join(self._used_roles)}",
                 flush=True,
             )
 
@@ -690,8 +730,15 @@ class _Applier(rs._Actions):
         live = self._rules._roles()
         for name, role in sorted(self.target.roles.items()):
             if name in live:
-                if not self.owns(live[name].get("attributes")):
-                    self._foreign_roles.append(name)
+                if self.owns(live[name].get("attributes")):
+                    continue
+                if f"role:{name}" in self.adopt:
+                    self._used_roles.append(name)
+                    continue
+                self._blocked.add(name)
+                self.held.add(f"role:{name}")
+                self.conflict("role", name, "exists and was not made by this installation; "
+                              "whoever holds it would get its rights in papaia")  # fmt: skip
                 continue
             attributes = {k: [v] for k, v in self._marks(role.owner).items()}
             self.do(
@@ -721,6 +768,9 @@ class _Applier(rs._Actions):
         info = self._rules.role_info.get(member)
         own_member = info is None or self.owns(info.get("attributes"))
         marking = name == rs.ADMIN_ROLE and own and own_member
+        blocked = self._reaches_blocked(member) | ({name} & self._blocked)
+        if blocked and present:
+            return
         if not present:
             if self.apply and info is None:
                 self.wait("role", name, f"the member {member}, which does not exist")
@@ -730,13 +780,12 @@ class _Applier(rs._Actions):
                       flush=True)  # fmt: skip
                 return
             change = rs.Change("role", name, f"{member} added to the composite", "add_composite")
-            body = [self._role(member)] if self.apply else None
             # Whoever holds the composite gets the member, so both must be its own or named.
-            if own_member or f"role:{member}" in self.adopt:
-                added = self.add(f"role:{name}", own, change, "POST", path, body)
-            else:
-                added = self.add(f"role:{member}", False, change, "POST", path, body)
-            if not added:
+            if blocked:
+                self.hold({f"role:{r}" for r in blocked}, change)
+                return
+            body = [self._role(member)] if self.apply else None
+            if not self.do(change, "POST", path, body):
                 return
         if marking and not kcs.admin_marked(info):
             self.do(
@@ -818,15 +867,17 @@ class _Applier(rs._Actions):
             current = self.live_scopes.get(name)
             if current is None and self.apply:
                 continue  # its creation was refused and is named there
-            wanted = self._live_roles(self._rules._scope_mapping(name), "client-scope", name)
             base = f"/client-scopes/{(current or {}).get('id')}/scope-mappings/realm"
             have = {r["name"] for r in self.call("GET", base) or []} if current else set()
-            for role in [r for r in wanted if r not in have]:
+            change = rs.Change("client-scope", name, "", "add_scope_role", "exchange_right_changed")
+            action = "realm role {} into its scope mappings (pairing roles)"
+            own = current is None or self.owns(current.get("attributes"))
+            for role in self._missing_roles(
+                self._rules._scope_mapping(name), have, change, action
+            ):
                 self.add(
-                    f"scope:{name}", current is None or self.owns(current.get("attributes")),
-                    rs.Change("client-scope", f"{name}/{role}",
-                              f"realm role {role} into its scope mappings (pairing roles)",
-                              "add_scope_role", "exchange_right_changed"),
+                    f"scope:{name}", own,
+                    replace(change, name=f"{name}/{role}", action=action.format(role)),
                     "POST", base, [self._role(role)] if self.apply else None,
                 )  # fmt: skip
 
@@ -834,10 +885,17 @@ class _Applier(rs._Actions):
     def client(self, target: ClientTarget) -> None:
         client_id = target.client_id
         live = self._client(client_id)
+        # A client with the full scope puts every role a person holds into its tokens.
+        full = (live or target.rep).get("fullScopeAllowed", True) and not target.bearer
+        self._exposed = self._blocked if full else set()
         if live is None:
             event = "exchange_right_changed" if target.optional else "config_changed"
+            change = rs.Change("client", client_id, "created", "create_client", event)
+            if self._exposed:
+                self.hold({f"role:{r}" for r in self._exposed}, change)
+                return
             created = self.do(
-                rs.Change("client", client_id, "created", "create_client", event),
+                change,
                 "POST",
                 "/clients",
                 self.new_client(target) if self.apply else None,
@@ -953,11 +1011,18 @@ class _Applier(rs._Actions):
         body that leaves a part out can switch it off (the authorization services of a
         client), so the client is read again and sent back whole, as its console does."""
         body = self._client(live["clientId"]) if self.apply else None
+        if self.apply and (body is None or _settings(body) != _settings(live)):
+            text = f"{change.kind} {change.name}: {change.action}"
+            self.refused.append(text)
+            print(f"refused: {text}: somebody changed the client while this run compared it; "
+                  "run again", flush=True)  # fmt: skip
+            return False
         if body is not None:
             body["attributes"] = {**(body.get("attributes") or {}), **attributes}
         if not self.do(change, "PUT", f"/clients/{live['id']}", body):
             return False
-        live["attributes"] = {**(live.get("attributes") or {}), **attributes}
+        if self.apply:
+            live.update(self._client(live["clientId"]) or {})
         return True
 
     def _token_exchange(self, target: ClientTarget, live: dict, own: bool) -> None:
@@ -969,7 +1034,7 @@ class _Applier(rs._Actions):
             return
         change = rs.Change("client", client_id, "token exchange switched on", "update_client",
                            "exchange_right_changed")  # fmt: skip
-        if own or f"client:{client_id}" in self.adopt:
+        if (own or f"client:{client_id}" in self.adopt) and not self._exposed:
             self._update_attributes(change, live, {rs.TOKEN_EXCHANGE: "true"})
         else:
             self.add(f"client:{client_id}", own, change, "PUT", f"/clients/{live['id']}")
@@ -1009,9 +1074,11 @@ class _Applier(rs._Actions):
     def _role_scope(self, target: ClientTarget, live: dict, own: bool) -> None:
         assert target.spec is not None
         path = f"/clients/{live['id']}/scope-mappings/realm"
-        wanted = self._live_roles(self._rules._token_scope(target.spec), "client", target.client_id)
         have = {r["name"] for r in self.call("GET", path) or []}
-        missing = [r for r in wanted if r not in have]
+        missing = self._missing_roles(
+            self._rules._token_scope(target.spec), have,
+            rs.Change("client", target.client_id, "", "add_role_scope"), "role {} in token scope",
+        )  # fmt: skip
         if missing:
             self.add(
                 f"client:{target.client_id}", own,
@@ -1061,11 +1128,10 @@ class _Applier(rs._Actions):
         mapping them needs `manage-users`, which an access need not have."""
         spec, client_id = target.spec, target.client_id
         assert spec is not None
-        wanted = self._live_roles(self._rules._token_scope(spec), "client", client_id)
+        wanted = self._rules._token_scope(spec)
         if not wanted:
             return
-        change = rs.Change(rs.SERVICE_ACCOUNT, client_id, f"realm roles granted: "
-                           f"{', '.join(wanted)}", "grant_service_account_role")  # fmt: skip
+        change = rs.Change(rs.SERVICE_ACCOUNT, client_id, "", "grant_service_account_role")
         try:
             user = self.call("GET", f"/clients/{live['id']}/service-account-user")["id"]
             path = f"/users/{user}/role-mappings/realm"
@@ -1077,7 +1143,7 @@ class _Applier(rs._Actions):
             self.refused.append(text)
             print(f"refused: {text}: the access needs manage-users", flush=True)
             return
-        missing = [r for r in wanted if r not in have]
+        missing = self._missing_roles(wanted, have, change, "realm role {} granted")
         if missing:
             change = replace(change, action=f"realm roles granted: {', '.join(missing)}")
             roles = [self._role(r) for r in missing] if self.apply else None
@@ -1116,18 +1182,34 @@ Keycloak's partial import takes roles and clients. It carries no client scope, n
 token scope of a client or a scope, no role of a service account and no addition to an object
 that exists already. Those are the other steps, in this order.
 
-1. Client scopes, before the import: a client that names a scope the realm does not have is
+1. Look which of these roles the realm has already:
+
+     {roles}
+
+   papaia-ctl could not look. The import skips a role that exists, so its present holders would
+   get its rights in papaia. Unless you want that for every one of them, leave the role out of
+   all steps below, and do not import clients-with-every-role.json (step 4): the tokens of its
+   clients carry every role a person holds.
+
+2. Client scopes, before the import: a client that names a scope the realm does not have is
    imported without it. The admin console has no import for them; kcadm.sh has:
 
 {scopes}
-2. Realm settings > Action > Partial import: partial-import.json, with every role and client
+3. Realm settings > Action > Partial import: partial-import.json, with every role and client
    selected and "If a resource already exists: Skip".
+
+4. The same with clients-with-every-role.json, after step 1:
+
+     {full}
 """
 
 
 def export(applier: _Applier, out: Path, realm: str) -> list[Path]:
-    """Write the plan to the new folder `out`: `partial-import.json`, `client-scopes/*.json`
-    and `STEPS.txt` with what the import cannot carry. No secret and no private key."""
+    """Write the plan to the new folder `out`: `partial-import.json`,
+    `clients-with-every-role.json`, `client-scopes/*.json` and `STEPS.txt` with what the import
+    cannot carry. No secret and no private key. Nobody can look here whether a role exists
+    already, so nothing that would make such a role count is in `partial-import.json`: the
+    composites are a step by hand, and the clients with the full scope a file of their own."""
     target = applier.target
     try:
         out.mkdir(mode=0o700)
@@ -1157,21 +1239,28 @@ def export(applier: _Applier, out: Path, realm: str) -> list[Path]:
             "name": role.name,
             "description": role.description,
             "attributes": {k: [v] for k, v in applier._marks(role.owner).items()},
-            **({"composite": True, "composites": {"realm": sorted(role.members)}}
-               if role.members else {}),
         }
         for _, role in sorted(target.roles.items())
     ]  # fmt: skip
-    clients = [
-        applier.new_client(client, with_secret=False)
-        for _, client in sorted(target.clients.items())
-    ]
+    clients: dict[bool, list[dict]] = {False: [], True: []}
+    for _, client in sorted(target.clients.items()):
+        full = client.rep.get("fullScopeAllowed", True) and not client.bearer
+        clients[bool(full)].append(applier.new_client(client, with_secret=False))
     write(out / "partial-import.json", _document(
-        {"ifResourceExists": "SKIP", "roles": {"realm": roles}, "clients": clients}
+        {"ifResourceExists": "SKIP", "roles": {"realm": roles}, "clients": clients[False]}
+    ))  # fmt: skip
+    write(out / "clients-with-every-role.json", _document(
+        {"ifResourceExists": "SKIP", "clients": clients[True]}
     ))  # fmt: skip
     write(
         out / "STEPS.txt",
-        STEPS.format(realm=realm, line="=" * 60, scopes="\n".join(commands) + "\n")
+        STEPS.format(
+            realm=realm,
+            line="=" * 60,
+            scopes="\n".join(commands) + "\n",
+            roles="\n     ".join(sorted(target.roles)),
+            full="\n     ".join(c["clientId"] for c in clients[True]) or "(none)",
+        )
         + "\n".join(_steps(applier))
         + "\n",
     )
@@ -1185,7 +1274,8 @@ def _document(value: dict) -> str:
 def _steps(applier: _Applier) -> list[str]:
     target, rules = applier.target, applier._rules
     lines = [
-        "3. Clients > <client> > Client scopes > <client>-dedicated > Scope: assign these realm",
+        "",
+        "5. Clients > <client> > Client scopes > <client>-dedicated > Scope: assign these realm",
         "   roles, or its tokens carry none of them:",
         "",
     ]
@@ -1212,7 +1302,12 @@ def _steps(applier: _Applier) -> list[str]:
         for name in sorted(target.plan.scope_roles)
         if name in target.scopes
     ]
+    composites = [
+        f"     {name}: {', '.join(sorted(role.members))}"
+        for name, role in sorted(target.roles.items()) if role.members
+    ]  # fmt: skip
     sections = (
+        ("Realm roles > <role> > Associated roles: assign these realm roles:", composites),
         ("Client scopes > <scope> > Scope: assign these realm roles:", mappings),
         ("Clients > <client> > Service account roles: assign the same roles to the account:",
          accounts),
@@ -1220,10 +1315,10 @@ def _steps(applier: _Applier) -> list[str]:
          "   configuration directory, then run 'papaia-ctl setup -y && papaia-ctl start':",
          secret_lines),
         ("A client that existed before was skipped by the import. Give it what it lacks of this\n"
-         "   by hand (the mappers are in partial-import.json under protocolMappers):",
+         "   by hand (the mappers are in the two import files under protocolMappers):",
          additions),
     )  # fmt: skip
-    number = 3
+    number = 5
     for title, entries in sections:
         if entries:
             number += 1
@@ -1326,17 +1421,16 @@ def _summary(applier: _Applier, realm: access.Realm, apply: bool, groups: int) -
         print(
             "Held back: these objects have a name papaia needs and were made by somebody else. "
             "If they are meant for papaia, let 'realm external apply' add the missing parts "
-            f"(nothing that is set changes):\n  --adopt={','.join(sorted(applier.held))}",
+            "(nothing that is set changes). Name a role only when everyone who holds it may have "
+            f"its rights in papaia:\n  --adopt={','.join(sorted(applier.held))}",
             flush=True,
         )
     for command in sorted(applier.restart):
         print(f"A secret was generated: run '{command}' so its service uses it.", flush=True)
     found = len(applier.changes) + groups
-    open_ = len(applier.conflicts) + sum(applier.held.values()) + len(applier.refused) + len(
-        applier.waiting
-    )
+    open_ = sum(map(len, (applier.conflicts, applier.on_hold, applier.refused, applier.waiting)))
     counts = (
-        f"{len(applier.conflicts)} conflict(s), {sum(applier.held.values())} held back, "
+        f"{len(applier.conflicts)} conflict(s), {len(applier.on_hold)} held back, "
         f"{len(applier.refused)} refused, {len(applier.waiting)} waiting"
     )
     if apply:

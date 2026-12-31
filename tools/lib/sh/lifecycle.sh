@@ -1390,6 +1390,10 @@ cmd_realm_external() {
     if [ "$mode" = "export" ] && { [ -z "$out" ] || [ -n "$client$user" ]; }; then
         error "realm external export needs --out=DIR (a new folder) and takes no access."; exit 2
     fi
+    if [ "$mode" = "export" ] && [[ " ${flags[*]} " == *" --adopt "* ]]; then
+        error "realm external export knows no object of the realm to adopt; STEPS.txt names the check."
+        exit 2
+    fi
     if [ "$mode" != "export" ] && [ -n "$out" ]; then
         error "--out belongs to 'realm external export'."; exit 2
     fi

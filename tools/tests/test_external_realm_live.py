@@ -2,8 +2,9 @@
 same flows in memory).
 
 The throwaway Keycloak is the one of tests/test_realm_sync_live.py (PAPAIA_TEST_KEYCLOAK_URL,
-PAPAIA_TEST_KEYCLOAK_ADMIN_PASSWORD). The tests replace the realms `company` and
-`company-import` of it. Without both variables they are skipped.
+PAPAIA_TEST_KEYCLOAK_ADMIN_PASSWORD). The tests replace the realms `company`,
+`company-import`, `company-rights` and `company-roles` of it. Without both variables they are
+skipped.
 """
 
 from __future__ import annotations
@@ -238,6 +239,37 @@ def test_adding_to_a_client_of_the_operator_keeps_its_authorization_services(app
     assert after["redirectUris"] == before["redirectUris"]
 
 
+def test_a_role_of_the_operator_counts_only_when_named(tmp_path, capsys):
+    name = "company-roles"
+    _new_realm(name)
+    secret = _access_client(name, SETUP, FULL)
+    for role in ("work-admin", "prefs-read"):
+        _admin("POST", f"/{name}/roles", {"name": role, "attributes": {"note": ["ours"]}})
+    before = _admin("GET", f"/{name}/roles/work-admin")
+    inst = _install(tmp_path, name)
+
+    def members() -> set[str]:
+        found = _admin("GET", f"/{name}/roles/{rs.ADMIN_ROLE}/composites")
+        return {r["name"] for r in found}
+
+    assert _command(inst, tmp_path, "apply", secret) == 1
+    assert "work-admin" not in members() and "flow-admin" in members()
+    assert _admin("GET", f"/{name}/clients?clientId=librechat") == []
+    work = _realm_client(name, "papaia-work")
+    path = f"/{name}/clients/{work['id']}/scope-mappings/realm"
+    assert "work-admin" not in {r["name"] for r in _admin("GET", path)}
+    adopt = ["role:work-admin,role:prefs-read"]
+    capsys.readouterr()
+    assert _command(inst, tmp_path, "apply", secret, adopt=adopt) == 0, capsys.readouterr().out
+    assert "work-admin" in members()
+    assert "work-admin" in {r["name"] for r in _admin("GET", path)}
+    assert _admin("GET", f"/{name}/roles/work-admin") == before
+    rows = len(inst.rows())
+    assert _command(inst, tmp_path, "apply", secret) == 1
+    assert len(inst.rows()) == rows and "work-admin" in members()
+    _admin("DELETE", f"/{name}")
+
+
 @pytest.mark.parametrize(
     ("rights", "refused"),
     [
@@ -271,10 +303,12 @@ def test_the_exported_files_can_be_imported(tmp_path, capsys):
     assert er.main(inst.tree, inst.config, REPO, "export", out=out) == 0
     for path in sorted((out / "client-scopes").iterdir()):
         _admin("POST", f"/{name}/client-scopes", json.loads(path.read_text()))
-    result = _admin("POST", f"/{name}/partialImport",
-                    json.loads((out / "partial-import.json").read_text()))  # fmt: skip
+    added = [
+        _admin("POST", f"/{name}/partialImport", json.loads((out / file).read_text()))["added"]
+        for file in ("partial-import.json", "clients-with-every-role.json")
+    ]
     target = inst.target()
-    assert result["added"] == len(target.clients) + len(target.roles), result
+    assert sum(added) == len(target.clients) + len(target.roles), added
     capsys.readouterr()
     assert _command(inst, tmp_path, "plan", secret) == 1
     lines = capsys.readouterr().out.splitlines()
@@ -282,7 +316,7 @@ def test_the_exported_files_can_be_imported(tmp_path, capsys):
     left = [line for line in lines if line.startswith(("fail: ", "conflict: "))]
     # What STEPS.txt says the import cannot carry, and nothing else.
     expected = ("roles in token scope", "realm roles granted", "copy the client's secret",
-                "group list", "marked as a member")  # fmt: skip
+                "group list", "marked as a member", "added to the composite")  # fmt: skip
     assert not [line for line in left if not any(e in line for e in expected)], left
 
 

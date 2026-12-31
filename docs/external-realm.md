@@ -60,9 +60,23 @@ mappers, scopes, role mappings, and the switch for token exchange if it was neve
 set stays, secrets included, and the object gets no mark: it remains yours, and a later run
 needs the option again.
 
-Before the first `apply`, read the note about roles that exist already. A role has no content
-but its name: whoever holds a role `flow-admin` of another system becomes an administrator of
-papaia Flow.
+### Roles that exist already
+
+A role has no content but its name: whoever holds a role `work-user` or `qdrant-admin` of
+another system would be let into papAIa. So a role this installation did not make is reported as
+a `conflict`, and without `--adopt=role:<name>` nothing is added that would make it count:
+
+- no composite with it, as the parent or as a member,
+- no place in the token scope of a client or a client scope,
+- no role of a service account,
+- nothing for a client whose tokens carry every role of a person (`librechat`, `litellm`,
+  `oauth2-proxy`, `papaia-manager`, and any client made by hand with *Full scope allowed*): such
+  a client is not created, and an existing one gets no mapper, scope or token exchange.
+
+Each of these is a `held` line with the role. Look who holds the role, then name it, for example
+`--adopt=role:work-user`. It is used from then on and stays yours, without a mark. A later run
+without the option reports it again; it adds nothing to it and undoes nothing. Roles you created
+by hand from the checklist of `setup` are such roles as well.
 
 The lines of a run:
 
@@ -70,11 +84,16 @@ The lines of a run:
 |---|---|
 | `fail:` (plan), indented (apply) | Missing; created by `apply` |
 | `conflict:` | Differs. Change it in Keycloak if papAIa needs it as planned |
-| `held:` | A part missing at an object somebody else made; `--adopt` adds it |
+| `held:` | An addition held back because of the object named at its end, which somebody else made; `--adopt` releases it |
 | `waits:` | Depends on something that is not there: a role, a scope or the key file a module writes at its first start |
-| `refused:` | Keycloak refused the request; the other steps went on |
+| `refused:` | Keycloak refused the request, or somebody changed the client during the run; the other steps went on |
 
 A run that stops half way is completed by the next one.
+
+Keycloak has no request that sets one attribute of a client (the switch for token exchange, a
+key). The run therefore reads the client again and sends it back whole, and refuses when it
+changed since the run compared it. A change saved in the instant between this reading and the
+request would still be lost; do not edit these clients while `apply` runs.
 
 ## The access
 
@@ -118,8 +137,10 @@ account that ran the command as the subject and the client of the access as `azp
 papaia-ctl realm external export --out=papaia-realm
 ```
 
-writes `partial-import.json` for *Realm settings > Action > Partial import*, one file per client
-scope and `STEPS.txt` with the order. It holds no secret and no private key; the key pairs of
+writes `partial-import.json` and `clients-with-every-role.json` for *Realm settings > Action >
+Partial import*, one file per client scope and `STEPS.txt` with the order. The command cannot
+look whether a role exists already, so the first step is to do that yourself; the second file
+holds the clients whose tokens carry every role of a person, for after that check. It holds no secret and no private key; the key pairs of
 declared service accounts are made in the configuration directory, their public keys are in the
 file. Keycloak's partial import cannot carry:
 
@@ -127,6 +148,7 @@ file. Keycloak's partial import cannot carry:
   scope the realm lacks is imported without it),
 - the realm roles in the token scope of a client or a client scope,
 - the realm roles of a service account,
+- composites (left out on purpose, because a member may be a role of somebody else),
 - any addition to a client or role that exists already (it is skipped),
 - client secrets: Keycloak generates them, and you copy each into the `.env` named there.
 
@@ -157,7 +179,13 @@ later `plan` or `apply` recognises them.
 `papaia-ctl doctor` has no access to the realm. The check `realm` asks the provider's sign-in
 page, as a browser without a session would, about each sign-in client of the active profiles
 and add-ons: whether it knows the client with its address and gives it every scope of its
-confirmed pairings. It fails when the provider refuses one and names it, and warns while the
-group list was never filled. Each question leaves an event `LOGIN_ERROR` in a realm that
-records events. Roles, mappers, resource servers, keys and service accounts cannot be told
+confirmed pairings. It warns, and never fails, when the provider refuses one and names it, and
+while the group list was never filled.
+
+**Each question leaves a `LOGIN_ERROR` event** in a realm that records events, also when
+everything is in order (`login_required`; `invalid_scope` for a missing scope): one per sign-in
+client and `doctor` run from the address of this host, and one more per scope when one is
+missing. No account is involved. Tell whoever watches these events.
+
+Roles, mappers, resource servers, keys and service accounts cannot be told
 without an access; for these run `realm external plan`.
