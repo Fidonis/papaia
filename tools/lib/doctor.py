@@ -3922,6 +3922,8 @@ def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]
         network = addon.network_of(service)
         item: dict[str, Any] = {"neighbour": service, "network": network}
         answering = gateway_address.answering(service, ctx.env)
+        if service == idp_bridge.NAME and idp_bridge.PROFILE in ctx.installation_profiles:
+            answering = idp_bridge.SERVICE  # it carries the name for an external Keycloak
         found = _core_container(ctx, answering) if reachable else None
         if answering != service:
             service = f"{answering} (as {service})"
