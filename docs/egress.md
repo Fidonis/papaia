@@ -256,7 +256,9 @@ before stay in force until it is fixed, so **a host taken out of the file stays 
 as the file or a frame has an error**. `addon install`, `addon upgrade` and `addon rollback` check
 the frames of the version they are about to register and refuse one that does not take in a listed
 host, before anything changes. The way back that `addon upgrade` takes itself when an image of the
-new version may not start is not held by this: it returns to the version the containers still run.
+new version may not start is not held by this: it returns to the version the containers still run,
+and the configuration is rendered again only by a `papaia-ctl start` after the host is taken out of
+the file.
 
 Entries for add-ons that are not installed or not active are checked for form and otherwise
 ignored, so an uninstall never stops the exit of the others; a name that is not installed at all
