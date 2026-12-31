@@ -5261,6 +5261,13 @@ tools/papaia-ctl start --config-dir=/srv/papaia-dev/config
 tools/papaia-ctl stop  --config-dir=/srv/papaia-stage/config
 ```
 
+An add-on runs in a Compose project of its own, whose name is part of its volume names. In a
+named environment that is `papaia-<env>-<add-on>`, in the default one the add-on's name. An add-on
+installed before core 1.16.2 keeps the project recorded in its `deployment.yaml` entry (`project`),
+which is its bare name in a named environment too. If two installations on one host record the same
+project, `addon start`, `addon stop` and `addon uninstall` refuse while containers of the other one
+exist, and `start` leaves the add-on out; the message names the entry to change.
+
 Remember that `PAPAIA_HOST` feeds the OIDC redirect URIs, and that
 `OAUTH2_PROXY_COOKIE_SECURE` must match its scheme in every environment.
 

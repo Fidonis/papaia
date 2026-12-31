@@ -27,6 +27,7 @@ from . import (
     addon_forget,
     addon_image_pins,
     addon_names,
+    addon_owner,
     addon_upgrade,
     addons,
     agentgateway,
@@ -1326,10 +1327,10 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             existing["node"] = node
     else:
         # Installed, not yet started: the catalog lists it as stopped until `addon start`.
-        # Its Compose project is its own name: module bundles share their directory name.
+        # Its Compose project never is its directory's name, which module bundles share.
         entry: dict = {
             "name": name, "path": str(addon_path), "active": True, "state": catalog.STOPPED,
-            deployment.PROJECT_KEY: name,
+            deployment.PROJECT_KEY: deployment.new_addon_project(config_dir, name),
         }
         if args.version:
             entry["version"] = args.version
@@ -1373,6 +1374,9 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         print(f"ERROR: addon '{name}': {exc}", file=sys.stderr)
         return 2
     env_before = _bundle_env_text(config_dir, name)
+    if existing is None:
+        # Before the settings: without it they stand for an add-on under its own name.
+        deployment.record_project(config_dir, name, entry[deployment.PROJECT_KEY])
     addons.seed_addon_env(addon_path, config_dir, name)
 
     bundle_env_path = config_dir / "addons" / name / ".env"
@@ -2978,6 +2982,9 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     bundle_dir = config_dir / "addons" / name
     if purge and bundle_dir.is_dir():
         shutil.rmtree(bundle_dir)
+    elif not purge and deployment.PROJECT_KEY in entry:
+        # Also one an operator set: the volumes are kept, and a later install needs it.
+        deployment.record_project(config_dir, name, deployment.addon_project(entry, repo_root))
 
     deployed["addons"] = [a for a in addon_entries if a.get("name") != name]
     deployment.save(config_dir, deployed)
@@ -3177,14 +3184,23 @@ def cmd_addon_image_env(args: argparse.Namespace) -> int:
 
 def cmd_addon_project(args: argparse.Namespace) -> int:
     """Print the Compose project of an add-on (deployment.addon_project); for an add-on
-    that is not registered yet the one `addon install` will record, its name."""
-    project = deployment.addon_project_of(
-        Path(args.config_dir), Path(args.repo_root), args.name
-    )
-    project = project or args.name
+    that is not registered yet the one `addon install` will record. With --check=own, and
+    with --check=install for an add-on not registered yet, exit 4 when the project belongs
+    to another installation on this host (lib/addon_owner.py)."""
+    config_dir = Path(args.config_dir)
+    registered = deployment.addon_project_of(config_dir, Path(args.repo_root), args.name)
+    project = registered or deployment.new_addon_project(config_dir, args.name)
     if not deployment.is_project_name(project):
         print(f"ERROR: addon '{args.name}' has no usable Compose project name.", file=sys.stderr)
         return 2
+    check = getattr(args, "check", None)
+    if check == "own" or (check == "install" and registered is None):
+        problem = addon_owner.refusal(
+            config_dir, args.name, project, install=check == "install"
+        )
+        if problem:
+            print(f"ERROR: {problem}", file=sys.stderr)
+            return 4
     print(project)
     return 0
 

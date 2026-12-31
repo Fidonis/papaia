@@ -30,7 +30,8 @@ _cluster_require_unlocked() {
 # Run docker compose start/stop/up/down on every active addon. Goes through
 # _addon_compose (addon.sh) so teardown uses the same project name and env files
 # as bring-up -- a templated `networks.*.name` otherwise resolves to its bare
-# fallback here and leaves the per-deployment bridge orphaned.
+# fallback here and leaves the per-deployment bridge orphaned. An add-on whose Compose
+# project belongs to another installation on this host is named and left alone.
 # $1 = compose verb ("stop" or "down"), rest = extra docker compose flags
 _addon_compose_all() {
     local verb="$1"; shift
@@ -38,6 +39,10 @@ _addon_compose_all() {
     local addon_name addon_path
     while IFS= read -r addon_name; do
         [ -z "$addon_name" ] && continue
+        if ! _addon_require_own "$addon_name"; then
+            warn "  addon $addon_name: no 'docker compose $verb', its containers are not of this installation"
+            continue
+        fi
         addon_path="$(_addon_path "$addon_name")"
         info "  addon $addon_name: docker compose $verb"
         _addon_compose "$verb" "$addon_name" "$addon_path" ${extra[@]+"${extra[@]}"}

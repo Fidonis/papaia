@@ -536,7 +536,8 @@ _backup_artifact() {
             fi
             info "  $label $source ($owner)"
             if [ "$kind" = "binddir" ]; then
-                local project="${owner#addon:}"
+                local project
+                project="$(_addon_project "${owner#addon:}")" || return 1
                 # shellcheck disable=SC2046
                 _pause_containers $(_containers_of_project "$project")
             fi
@@ -929,6 +930,18 @@ cmd_restore() {
     if [ -n "$only" ] && _list_contains "$sel_profiles" manager; then
         error "A selection resolved to the 'manager' profile. Refusing."
         exit 2
+    fi
+
+    # The teardown and the volumes below go by the project of each add-on: never the one of
+    # another installation on this host.
+    if [ "$host_loss" -eq 0 ]; then
+        local addon_name
+        while IFS= read -r addon_name; do
+            addon_name="${addon_name%$'\r'}"
+            [ -n "$addon_name" ] || continue
+            _addon_require_own "$addon_name" || exit 2
+        done < <(if [ -n "$only" ]; then _split_list "$sel_addons"
+            else py_cli active-addons 2>/dev/null; fi)
     fi
 
     warn "Restore point $restore_id will overwrite:"

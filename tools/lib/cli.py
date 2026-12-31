@@ -6470,6 +6470,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_addon_project = sub.add_parser("addon-project")
     p_addon_project.add_argument("--name", required=True)
+    p_addon_project.add_argument("--check", choices=("own", "install"))
     p_addon_project.set_defaults(func=cli_addon.cmd_addon_project)
 
     p_late_joins = sub.add_parser("addon-late-joins")

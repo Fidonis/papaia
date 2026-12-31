@@ -1950,15 +1950,27 @@ own needs none of this.
 | `papaia-ctl addon uninstall <name> --purge-data` (formerly `--clean-up`) | Run the action marked `on_uninstall: true` (if any, also after `remove`, with the add-on's overrides; a failure, or a distributed installation, stops here unless `--force`) → like `uninstall` + delete its volumes, also those a restore created without Compose's labels + delete config bundle; a volume that stays is named and stops the command (exit 3, the add-on stays installed) |
 
 The Compose calls above run with `-p <project>`, the add-on's `docker-compose.yml` and the
-core `.env`. The project is the add-on's name, which `addon install` records in its entry of
-`deployment.yaml` (`project`); an add-on an earlier core installed has no such field and keeps the
-name of its directory, under which its containers and volumes exist (a re-install records it). The
-directory name is not used for a new add-on, because the suite modules all ship
+core `.env`. `addon install` records the project in the add-on's entry of `deployment.yaml`
+(`project`): the add-on's name, or in an environment of its own (`setup --env=dev`) the name behind
+the core's project (`papaia-dev-<name>`). It never changes afterwards, because the volumes carry it:
+an entry of an earlier core keeps the bare name in a named environment too, and an add-on uninstalled
+with its data kept gets the project it had (`addons/<name>/compose-project`). An entry without the
+field keeps the name of its directory, under which its containers and volumes exist (a re-install
+records it). The directory name is not used for a new add-on, because the suite modules all ship
 `deploy/papaia-addon`. An add-on whose project another registered add-on or the core already has is
-refused at install. When that file is missing (a deleted or half-written add-on directory), Compose cannot build
+refused at install.
+
+Another installation on the host may have recorded the same project. When containers of it were
+started from another configuration directory, `addon start`, `stop`, `uninstall` and a first
+`install`, `restore` and `rollback` are refused before they change anything, and `start` and `stop`
+of the stack leave that add-on out (`tools/lib/addon_owner.py`). A volume does not say whose it is, so
+a first `install` is also refused when the project has volumes already and the configuration has no
+settings of the add-on. A distributed installation makes none of these checks.
+
+When the compose file is missing (a deleted or half-written add-on directory), Compose cannot build
 the project, and with the core `.env` in play it would act on the core project instead of the add-on.
 `stop` and `down` (so `addon stop`, `addon uninstall` and the add-on part of `stop --addons` and
-`restore`) therefore run as `docker compose -p <name> stop|down` alone, without `-f`, `--env-file` or the
+`restore`) therefore run as `docker compose -p <project> stop|down` alone, without `-f`, `--env-file` or the
 caller's `COMPOSE_*` variables, and address the containers, networks and (with `-v`) volumes labelled with
 that project. `addon start` and every other verb that needs the file are refused with an error.
 

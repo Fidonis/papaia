@@ -10,12 +10,17 @@ _addon_path() {
 }
 
 # The Compose project of add-on $1 (lib/deployment.py, addon_project): the one its entry
-# records, its directory's name for an add-on an earlier core installed, its name for one
-# not registered yet. Fails, with nothing run, when there is no usable one, and when it
-# is the core stack's own project: every compose call of the add-on would act on the core.
+# records, its directory's name for an add-on an earlier core installed, the one `addon
+# install` will record for one not registered yet. Fails, with nothing run, when there is no
+# usable one, and when it is the core stack's own project: every compose call of the add-on
+# would act on the core.
+# $2 = `own`, or `install` before the add-on is registered: fails with 4 as well when the
+# project belongs to another installation on this host (lib/addon_owner.py).
 _addon_project() {
-    local project
-    project="$(py_cli addon-project --name="$1")" || return 1
+    local project rc=0
+    project="$(py_cli addon-project --name="$1" ${2:+--check="$2"})" || rc=$?
+    [ "$rc" -ne 4 ] || return 4
+    [ "$rc" -eq 0 ] || return 1
     case "$project" in
         ""|.|..|*/*)
             error "Cannot tell which containers belong to addon $1: no usable Compose project name."
@@ -27,6 +32,18 @@ _addon_project() {
         return 1
     fi
     printf '%s\n' "$project"
+}
+
+# Before a command changes anything for add-on $1: fails with 4 when its Compose project
+# belongs to another installation on this host ($2 as in _addon_project). In a distributed
+# installation the add-on runs on its node, which this host's Docker does not see. Any other
+# failure is left to the call that needs the project.
+_addon_require_own() {
+    local mode rc=0
+    mode="$(_topology_mode)" || return 0
+    [ "$mode" = "single" ] || return 0
+    _addon_project "$1" "${2:-own}" > /dev/null || rc=$?
+    [ "$rc" -ne 4 ] || return 4
 }
 
 # The core stack's Compose project: COMPOSE_PROJECT_NAME of the root .env, "papaia" when
@@ -95,6 +112,7 @@ cmd_addon_install() {
     if [ -n "$catalog" ]; then
         addon_path="$(py_cli addon-catalog-path --name="$addon_name" --catalog="$catalog" | tr -d '\r')" || exit 2
     fi
+    _addon_require_own "$addon_name" install || exit 2
     # One correlation id for the check, the registration and the acceptance.
     _addon_correlation_id
     # The add-on's images before it is registered: listed with digest and signature
@@ -236,15 +254,17 @@ _addon_compose_with_env() {
     [ -f "$root_env" ] && env_files+=(--env-file "$root_env")
     [ -f "$addon_env" ] && env_files+=(--env-file "$addon_env")
     # Pin the compose project name to the add-on's own project (lib/deployment.py,
-    # addon_project): its name, recorded at install, or for an add-on an earlier core
+    # addon_project): the one recorded at install, or for an add-on an earlier core
     # installed the name of its directory, under which its containers and volumes exist.
     # Without -p the root .env passed above carries COMPOSE_PROJECT_NAME=<core>, which
     # would bring the add-on up under the core stack's project. The directory name is no
     # longer used for a new add-on: the suite modules all ship `deploy/papaia-addon`, so
     # they shared one project: `up` of one counted the others as orphans, and the
     # `--remove-orphans` of `addon upgrade` and `addon rollback` removed them.
-    local project
-    project="$(_addon_project "$addon_name")" || return 1
+    # A verb that acts on containers is refused for the project of another installation.
+    local project check=own
+    [ "$verb" != "config" ] || check=""
+    project="$(_addon_project "$addon_name" "$check")" || return $?
     # With PAPAIA_IMAGE_MIRROR, the add-on's images come through the mirror like the core's,
     # from the override written for exactly the compose file used here (last, so it wins).
     # The image check verifies them at the mirror (lib/images.py, mirrored).
@@ -320,7 +340,7 @@ _addon_compose_by_name() {
             return 1
             ;;
     esac
-    project="$(_addon_project "$addon_name")" || return 1
+    project="$(_addon_project "$addon_name" own)" || return $?
     warn "$addon_path/docker-compose.yml not found -- running 'docker compose $verb' for project '$project' by name only."
     (
         unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
@@ -897,6 +917,7 @@ cmd_addon_start() {
     CONFIG_DIR="$config_dir"
     _require_setup_done
     _require_no_pending_post_restore
+    _addon_require_own "$addon_name" || exit 2
     local -a extra=()
     [ "$force" -eq 1 ] && extra+=(--force)
     # Materialize .env from the config bundle into the checkout, then
@@ -1911,6 +1932,7 @@ cmd_addon_uninstall() {
             _addon_uninstall_leftover "$addon_name" "$delete_roles"; return ;;
         *) exit "$leftover" ;;
     esac
+    _addon_require_own "$addon_name" || exit 2
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
     # The add-on's realm roles are listed and confirmed before anything is removed.
