@@ -887,6 +887,35 @@ def test_a_document_that_cannot_be_made_starts_no_run(build, tmp_path, arguments
     assert [r["result"] for r in app.rows if r["operation"] == "create_document"] == ["denied"]
 
 
+def test_a_template_with_unreadable_settings_is_still_offered(build, tmp_path):
+    app = documents_app(build, tmp_path)
+    # A date that does not exist: the parser raises ValueError, not an error of its own.
+    (tmp_path / "templates" / "brief.yaml").write_text("valid_from: 2026-02-30\n", "utf-8")
+    listed = payload(call(app, "list_templates"))["templates"]
+    assert {"id": "brief", "format": "pdf", "title": "brief", "description": ""} in listed
+    app.executor.reply = answers({"ok": True, "file": "a.pdf"}, {"a.pdf": b"%PDF"})
+    reply = call(app, "create_document", {"format": "pdf", "name": "a", "template": "brief"})
+    assert payload(reply)["ok"] is True
+
+
+def test_a_full_session_says_why_a_document_is_missing(build, tmp_path):
+    app = documents_app(build, tmp_path, SANDBOX_SESSION_MB="1", SANDBOX_MAX_FILE_MB="1")
+    upload(app, name="alt.txt", data=bytes(600 * 1024))
+    upload(app, name="neu.txt", data=bytes(400 * 1024))
+    summary = {"added": 0, "removed": 0, "changed": 0, "unchanged": 1}
+    app.executor.reply = answers(
+        {"ok": True, "summary": summary, "changes": [], "report": "r.docx", "notes": ["n"]},
+        {"r.docx": bytes(100 * 1024)},
+    )
+    result = payload(call(app, "compare_documents", {"old": "alt.txt", "new": "neu.txt"}))
+    assert result["ok"] is True and "report" not in result
+    assert result["notes"][0] == "n" and "session is full" in result["notes"][1]
+    app.executor.reply = answers({"ok": True, "file": "a.docx"}, {"a.docx": bytes(100 * 1024)})
+    reply = call(app, "create_document", {"format": "docx", "name": "a"})
+    assert reply["result"]["isError"] is True and payload(reply)["reason"] == "failed"
+    assert "session is full" in payload(reply)["detail"]
+
+
 def test_a_document_operation_takes_a_place_like_a_run(build, tmp_path, monkeypatch):
     monkeypatch.setattr(gw, "QUEUE_SECONDS", 0.1)
     app = documents_app(build, tmp_path)

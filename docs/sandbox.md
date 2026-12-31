@@ -98,9 +98,15 @@ that marks them. Paragraphs are compared; where a PDF is involved, sentences, be
 has no paragraphs.
 
 - A scan without a text layer cannot be compared (no text recognition here).
-- The text of the body and its tables is compared. Headers, footers, footnotes, comments,
-  pictures and formatting are not. Page headers and page numbers of a PDF are part of its
-  text and can show up as differences.
+- The text of the body and its tables is compared, equations with their characters (of
+  their layout only fractions, powers, indices and roots are told apart). Headers, footers,
+  footnotes, comments, pictures, SmartArt, charts, WordArt, embedded objects, the targets of
+  links, the automatic numbers of lists, the state of old form fields and formatting are not.
+  Page headers and page numbers of a PDF are part of its text and can show up as differences.
+- A Word file can hold a place twice, for different programs (alternate content). Where the
+  two read differently, both are compared and `notes` names the file: look at those places in
+  the document itself. A file with imported content (`altChunk`) is refused; saving it once
+  in a word processor takes the content in.
 - The answer to the model holds as many changes as fit (`truncated` says when more exist); the
   Word file holds all of them.
 

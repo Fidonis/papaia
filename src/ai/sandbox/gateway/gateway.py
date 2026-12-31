@@ -577,7 +577,10 @@ class Templates:
         try:
             raw = (self._folder / f"{ident}.yaml").read_bytes()[:64 * 1024]
             found = yaml.safe_load(raw.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except Exception:
+            # PyYAML raises more than its own errors: ValueError for a date that does not
+            # exist, KeyError for a wrong tag. Any of them means the template has no settings.
+            _log.warning("the settings of the template %s cannot be read", ident)
             return {}
         return found if isinstance(found, dict) else {}
 
@@ -1173,26 +1176,27 @@ def document_answer(
 
 
 def document_payload(
-    expect: Mapping[str, Any], answer: Mapping[str, Any], stored: list[dict[str, Any]]
+    expect: Mapping[str, Any], answer: Mapping[str, Any], run: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The result of a document operation from its checked answer and the files kept."""
-    entries = {entry["name"]: entry for entry in stored}
+    """The result of a document operation from its checked answer and from what the run
+    kept (`files`) and says about it (`notes`)."""
+    entries = {entry["name"]: entry for entry in run["files"]}
+    own = answer.get("notes")
+    notes = [str(n)[:300] for n in own[:10]] if isinstance(own, list) else []
+    # Why a file of the run was not kept stands in the notes of the run.
+    notes += run["notes"][:10]
     if expect["op"] == "create":
         entry = entries.get(expect["file"])
         if entry is None:
-            raise Unusable("failed", "The file was not kept: it is too large.")
-        notes = answer.get("notes")
-        return {
-            "ok": True,
-            "file": entry,
-            "notes": [str(n)[:300] for n in notes[:10]] if isinstance(notes, list) else [],
-        }
+            raise Unusable("failed", " ".join(["The file was not kept.", *notes])[:600])
+        return {"ok": True, "file": entry, "notes": notes}
     report = entries.get(str(answer.get("report")))
     return {
         "ok": True,
         "summary": {k: answer["summary"][k] for k in SUMMARY_KEYS},
         "changes": answer["changes"],
         "truncated": bool(answer.get("truncated")),
+        "notes": notes,
         **({"report": report} if report else {}),
     }
 
@@ -1655,7 +1659,7 @@ class App:
                     raise failure
                 payload = self.result(reply, attached, caller, session, data_class)
                 if document:
-                    payload = document_payload(document, answer, payload["files"])
+                    payload = document_payload(document, answer, payload)
         except Busy:
             raise refuse("PK-RATE-001", 5) from None
         except (NoExecutor, protocol.ProtocolError):
@@ -1755,7 +1759,12 @@ class App:
         for filename, data in zip(names, attached[2:], strict=True):
             stored = self.store.put(caller.principal.sub, session, filename, data, data_class)
             if stored is None:
-                notes.append(f"file {ascii(filename)} was not kept: the session is full")
+                why = (
+                    "it is too large"
+                    if len(data) > self.settings.max_file
+                    else "the session is full, delete files that are no longer needed"
+                )
+                notes.append(f"file {ascii(filename)} was not kept: {why}")
                 continue
             entries.append(stored.entry())
         return {

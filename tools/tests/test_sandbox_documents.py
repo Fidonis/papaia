@@ -86,7 +86,7 @@ def test_a_word_file_from_content(work, capsys):
         content=[*CONTENT, {"type": "image", "file": "logo.png", "width_cm": 4}],
     )
     assert result == {"ok": True, "file": "a.docx", "notes": []}
-    found = ooxml.passages((work / "a.docx").read_bytes())
+    found, _ = ooxml.passages((work / "a.docx").read_bytes())
     assert found[:3] == ["Angebot", "Überblick", "Erste Zeile.\nZweite <b>Zeile</b> & mehr."]
     assert "Betrag" in found and "wieder eins" in found
     numbering = part(work / "a.docx", "word/numbering.xml")
@@ -135,7 +135,7 @@ def test_a_word_template_is_filled(work, capsys):
     )
     assert result["ok"] is True
     assert result["notes"] == ["the template has no placeholder for: x"]
-    found = ooxml.passages((work / "a.docx").read_bytes())
+    found, _ = ooxml.passages((work / "a.docx").read_bytes())
     # The title stands where the template wants it, once.
     assert found == ["An Muster GmbH", "Angebot", "Weg 1\n12345 Ort", "eins", "Schluss"]
     document = part(work / "a.docx", "word/document.xml")
@@ -155,7 +155,7 @@ def test_a_template_filled_by_fields_alone_keeps_no_marker(work, capsys):
     assert result["notes"] == [
         "placeholders still unfilled in the file: {{address}}, {{number}}, {{title}}"
     ]
-    found = ooxml.passages((work / "a.docx").read_bytes())
+    found, _ = ooxml.passages((work / "a.docx").read_bytes())
     assert found == ["An Muster GmbH", "{{title}}", "{{address}}", "", "Schluss"]
 
 
@@ -340,7 +340,7 @@ def test_added_removed_and_changed_passages_and_a_report(work, capsys):
     assert removed["old_text"] == "Gerichtsstand ist Berlin." and removed["new_position"] is None
     assert added["new_text"] == "Die Kündigung bedarf der Schriftform."
     assert result["truncated"] is False
-    marked = ooxml.passages((work / result["report"]).read_bytes())
+    marked, _ = ooxml.passages((work / result["report"]).read_bytes())
     assert marked[0] == "Document comparison" and added["new_text"] in marked
 
 
@@ -407,12 +407,121 @@ def test_a_text_box_counts_once(work):
     with zipfile.ZipFile(out, "w") as package:
         document = f"<w:document {w}><w:body>{body}</w:body></w:document>"
         package.writestr("word/document.xml", document)
-    assert ooxml.passages(out.getvalue()) == ["Außen", "Im Kasten"]
+    assert ooxml.passages(out.getvalue()) == (["Außen", "Im Kasten"], False)
 
 
-def test_a_document_type_is_refused():
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as package:
-        package.writestr("word/document.xml", '<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>')
-    with pytest.raises(ooxml.Unreadable):
-        ooxml.passages(out.getvalue())
+def word(work: Path, name: str, body: str, parts: dict[str, str | bytes] | None = None) -> str:
+    """A Word file with this body XML, as an unusual or hostile program could write it."""
+    spaces = f'xmlns:w="{ooxml.W}" xmlns:m="{ooxml.M}" xmlns:mc="urn:mc"'
+    held = {"word/document.xml": f"<w:document {spaces}><w:body>{body}</w:body></w:document>"}
+    with zipfile.ZipFile(work / name, "w") as package:
+        for path, content in {**held, **(parts or {})}.items():
+            package.writestr(path, content)
+    return name
+
+
+def p(content: str) -> str:
+    return f"<w:p>{content}</w:p>"
+
+
+def r(text: str) -> str:
+    return f"<w:r><w:t>{text}</w:t></w:r>"
+
+
+def alternate(choice: str, fallback: str) -> str:
+    return (
+        f"<mc:AlternateContent><mc:Choice>{choice}</mc:Choice>"
+        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+    )
+
+
+def equation(content: str) -> str:
+    return p(f"<m:oMath>{content}</m:oMath>")
+
+
+def letters(text: str) -> str:
+    return f"<m:r><m:t>{text}</m:t></m:r>"
+
+
+def symbol(code: str) -> str:
+    return f'<w:r><w:sym w:font="Wingdings" w:char="{code}"/></w:r>'
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "named"),
+    [
+        # A program that does not know what the choice requires shows the fallback.
+        (p(alternate(r("100"), r("100"))), p(alternate(r("100"), r("1000"))), ["b.docx"]),
+        (equation(letters("x=100")), equation(letters("x=1000")), []),
+        (equation(f"<m:f><m:num>{letters('a')}</m:num><m:den>{letters('b')}</m:den></m:f>"),
+         equation(letters("ab")), []),
+        (equation(f'<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr>{letters("x")}</m:nary>'),
+         equation(f'<m:nary><m:naryPr><m:chr m:val="∏"/></m:naryPr>{letters("x")}</m:nary>'),
+         []),
+        (p(r("Ja ") + symbol("F06F")), p(r("Ja ") + symbol("F0FE")), []),
+        (p("<w:r><w:noBreakHyphen/><w:t>5</w:t></w:r>"), p(r("5")), []),
+    ],
+    ids=["fallback", "equation", "fraction", "operator", "symbol", "hyphen"],
+)
+def test_a_difference_in_any_form_of_text_is_found(work, capsys, old, new, named):
+    word(work, "a.docx", old)
+    word(work, "b.docx", new)
+    result = run(capsys, op="compare", old="a.docx", new="b.docx")
+    assert result["ok"] is True and result["changes"]
+    assert [note.split(" holds ")[0] for note in result["notes"]] == named
+    marked, _ = ooxml.passages((work / result["report"]).read_bytes())
+    assert any("b.docx enthält Stellen" in line for line in marked) == bool(named)
+
+
+@pytest.mark.parametrize(
+    ("body", "read"),
+    [
+        (p(alternate(r("100"), r("1000"))), ["100 | 1000"]),
+        (alternate(p(r("neu")), p(r("alt"))), ["neu", "alt"]),
+        # An emoji: only the fallback holds text.
+        (p(r("Gut ") + alternate("<w:r><mc:symEx/></w:r>", r("\U0001f600"))),
+         ["Gut \U0001f600"]),
+    ],
+    ids=["inline", "paragraphs", "fallback-only"],
+)
+def test_every_branch_that_reads_differently_is_read(work, body, read):
+    word(work, "a.docx", body)
+    assert ooxml.passages((work / "a.docx").read_bytes()) == (read, True)
+
+
+def test_imported_content_is_not_passed_over(work, capsys):
+    word(work, "a.docx", p(r("Text.")) + "<w:altChunk/>")
+    (work / "b.txt").write_text("Text.", "utf-8")
+    result = run(capsys, op="compare", old="a.docx", new="b.txt")
+    assert result["ok"] is False and result["reason"] == "unreadable"
+    assert "altChunk" in result["detail"]
+
+
+def test_the_part_the_package_names_is_the_one_read(work):
+    relations = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    rels = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'<Relationship Id="rId1" Type="{relations}/officeDocument" Target="word/other.xml"/>'
+        "</Relationships>"
+    )
+    shown = f'<w:document xmlns:w="{ooxml.W}"><w:body>{p(r("Shown"))}</w:body></w:document>'
+    word(work, "a.docx", p(r("Decoy")), {"_rels/.rels": rels, "word/other.xml": shown})
+    assert ooxml.passages((work / "a.docx").read_bytes()) == (["Shown"], False)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-le", "utf-16-be"])
+def test_a_document_type_is_refused(work, encoding):
+    declared = "UTF-8" if encoding == "utf-8" else "UTF-16"
+    xml = (
+        f'<?xml version="1.0" encoding="{declared}"?>'
+        '<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>'
+    )
+    word(work, "a.docx", "", {"word/document.xml": xml.encode(encoding)})
+    with pytest.raises(ooxml.Unreadable, match="document type"):
+        ooxml.passages((work / "a.docx").read_bytes())
+
+
+def test_a_part_in_utf_16_without_a_document_type_is_read(work):
+    xml = f'<w:document xmlns:w="{ooxml.W}"><w:body>{p(r("Text"))}</w:body></w:document>'
+    word(work, "a.docx", "", {"word/document.xml": xml.encode("utf-16")})
+    assert ooxml.passages((work / "a.docx").read_bytes()) == (["Text"], False)

@@ -13,9 +13,11 @@ import struct
 import zipfile
 from collections.abc import Iterable, Mapping, Sequence
 from xml.dom import minidom
+from xml.parsers import expat
 from xml.sax.saxutils import escape
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 # Uncompressed bytes of all parts: a small archive can unpack to far more.
 MAX_UNPACKED = 200 * 1024 * 1024
 MAX_PARTS = 2000
@@ -24,6 +26,13 @@ CONTENT_MARK = "content"
 _FILLED = re.compile(r"word/(document|header\d*|footer\d*)\.xml")
 # Characters XML 1.0 has no way to hold.
 _UNWRITABLE = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+# The two kinds of branch of alternate content.
+_BRANCHES = ("Choice", "Fallback")
+# How an equation is set, marked in its text: without a mark a fraction and a product of the
+# same letters read alike.
+_MATH_MARKS = {"den": "/", "sup": "^", "sub": "_", "rad": "\u221a"}
+# The characters of an equation that stand in an attribute: its operator and its brackets.
+_MATH_CHARACTERS = ("chr", "begChr", "endChr", "sepChr")
 
 
 class Unreadable(Exception):
@@ -45,12 +54,24 @@ def open_package(data: bytes) -> zipfile.ZipFile:
     return package
 
 
-def parse(data: bytes) -> minidom.Document:
-    # A document type would allow entities that multiply; Word never writes one.
-    if b"<!DOCTYPE" in data[:4096] or b"<!ENTITY" in data:
+def _refuse_document_type(data: bytes) -> None:
+    """A document type would allow entities that multiply; Word never writes one. The XML
+    parser looks for it itself, so no encoding of a part gets past."""
+
+    def refuse(*_: object) -> None:
         raise Unreadable("the file declares a document type")
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse
+    parser.Parse(data, True)
+
+
+def parse(data: bytes) -> minidom.Document:
     try:
+        _refuse_document_type(data)
         return minidom.parseString(data)
+    except Unreadable:
+        raise
     except Exception as exc:  # expat reports its errors as several types
         raise Unreadable("the file holds broken XML") from exc
 
@@ -63,8 +84,10 @@ def _text_of(element: minidom.Element) -> str:
     return "".join(c.data for c in element.childNodes if c.nodeType == c.TEXT_NODE)
 
 
-def paragraph_text(paragraph: minidom.Element) -> str:
-    """What a reader sees of a paragraph: tracked insertions count, deletions do not."""
+def paragraph_text(paragraph: minidom.Element, *, every_branch: bool = False) -> str:
+    """What a reader sees of a paragraph: tracked insertions count, deletions do not. Of
+    alternate content the fallback is left out, unless `every_branch`: then the copies have
+    been taken out before, and what is left differs."""
     found: list[str] = []
     stack = [iter(paragraph.childNodes)]
     while stack:
@@ -84,12 +107,86 @@ def paragraph_text(paragraph: minidom.Element) -> str:
             if node.localName in ("br", "cr"):
                 found.append("\n")
                 continue
+            if node.localName == "noBreakHyphen":
+                found.append("-")
+                continue
+            if node.localName == "sym":
+                # A character of a symbol font, a ticked box for one: its code stands for it.
+                found.append(f"[{node.getAttributeNS(W, 'char')}]")
+                continue
             if node.localName in ("del", "moveFrom", "instrText", "pPr", "rPr", "txbxContent"):
                 continue
-        elif node.localName == "Fallback":
-            continue
+        elif node.namespaceURI == M:
+            if node.localName == "t":
+                found.append(_text_of(node))
+                continue
+            if node.localName in _MATH_CHARACTERS:
+                found.append(node.getAttributeNS(M, "val"))
+                continue
+            found.append(_MATH_MARKS.get(node.localName, ""))
+        elif node.localName in _BRANCHES:
+            if not every_branch:
+                if node.localName == "Fallback":
+                    continue
+            elif _follows_an_element(node):
+                found.append(" | ")
         stack.append(iter(node.childNodes))
     return "".join(found)
+
+
+def _follows_an_element(node: minidom.Node) -> bool:
+    before = node.previousSibling
+    while before is not None and before.nodeType != before.ELEMENT_NODE:
+        before = before.previousSibling
+    return before is not None
+
+
+def _reading(branch: minidom.Element) -> str:
+    """All the text of a branch of alternate content, text boxes and equations included."""
+    found = []
+    for node in branch.getElementsByTagName("*"):
+        if node.localName == "t" and node.namespaceURI in (W, M):
+            found.append(_text_of(node))
+        elif node.localName == "sym" and node.namespaceURI == W:
+            found.append(node.getAttributeNS(W, "char"))
+    return " ".join("".join(found).split())
+
+
+def _prune_branches(document: minidom.Document) -> bool:
+    """Alternate content says one thing for several kinds of program (a text box, an emoji).
+    Branches that read alike count once. Where they read differently, which one is shown
+    depends on the program: every text stays, and True says so."""
+    varies = False
+    alternates = [
+        node for node in document.getElementsByTagName("*") if node.localName == "AlternateContent"
+    ]
+    # The innermost first, so an outer branch is read without the copies inside it.
+    for alternate in reversed(alternates):
+        branches = [
+            node for node in alternate.childNodes
+            if node.nodeType == node.ELEMENT_NODE and node.localName in _BRANCHES
+        ]
+        texts = [_reading(branch) for branch in branches]
+        differs = len(set(texts)) > 1
+        varies = varies or differs
+        kept: set[str] = set()
+        for branch, text in zip(branches, texts, strict=True):
+            if text in kept or (differs and not text):
+                alternate.removeChild(branch)
+            else:
+                kept.add(text)
+    return varies
+
+
+def _main_part(package: zipfile.ZipFile) -> str:
+    """The part a word processor opens. The package names it; `word/document.xml` is only
+    the usual name, and a file may hold both."""
+    if "_rels/.rels" in package.namelist():
+        for node in parse(package.read("_rels/.rels")).getElementsByTagName("*"):
+            kind = node.getAttribute("Type")
+            if node.localName == "Relationship" and kind.endswith("/officeDocument"):
+                return node.getAttribute("Target").lstrip("/")
+    return "word/document.xml"
 
 
 def _ancestors(node: minidom.Node) -> Iterable[minidom.Node]:
@@ -122,18 +219,19 @@ def style_ids(data: bytes) -> dict[str, str]:
     return found
 
 
-def passages(data: bytes) -> list[str]:
-    """The paragraphs of the body, table cells included, in reading order."""
+def passages(data: bytes) -> tuple[list[str], bool]:
+    """(the paragraphs of the body, table cells included, in reading order; whether the
+    file holds places that different programs show differently)."""
     package = open_package(data)
     try:
-        document = parse(package.read("word/document.xml"))
+        document = parse(package.read(_main_part(package)))
     except KeyError as exc:
         raise Unreadable("not a Word file") from exc
-    # A text box is stored twice, the second time as the fallback for old programs.
-    return [
-        paragraph_text(p) for p in _elements(document, "p")
-        if not any(a.localName == "Fallback" for a in _ancestors(p))
-    ]
+    # Content a word processor imports from another part when it opens the file.
+    if next(iter(_elements(document, "altChunk")), None) is not None:
+        raise Unreadable("it holds imported content (altChunk) that is not read")
+    varies = _prune_branches(document)
+    return [paragraph_text(p, every_branch=True) for p in _elements(document, "p")], varies
 
 
 def placeholders(data: bytes) -> set[str]:
