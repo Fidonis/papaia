@@ -152,7 +152,7 @@ class ClientTarget:
     owner: str
     rep: dict
     mappers: list[dict] = field(default_factory=list)
-    # None: not planned (a resource server, an add-on's export that names none).
+    # None: not planned (an add-on's export that names none).
     default: set[str] | None = None
     optional: set[str] = field(default_factory=set)
     exchange: bool = False
@@ -322,7 +322,7 @@ def _template_client(client: dict, plan: rs.Plan, profiles: set[str]) -> ClientT
         mappers=mappers,
         # Keycloak's own scopes by name, not the defaults of the realm: those may carry
         # claims of the organisation.
-        default=set(rs.DEFAULT_SCOPES) if "secret" in client else None,
+        default=set(rs.DEFAULT_SCOPES) if "secret" in client else set(),
         optional=optional,
         exchange=bool(optional),
         secret=_template_secret(client),

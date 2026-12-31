@@ -228,7 +228,7 @@ def test_adding_to_a_client_of_the_operator_keeps_its_authorization_services(app
     })  # fmt: skip
     before = _realm_client(REALM, "papaia-me")
     assert _command(inst, tmp_path, "apply", secret) == 1
-    assert _realm_client(REALM, "papaia-me") == before
+    assert _ordered(_realm_client(REALM, "papaia-me")) == _ordered(before)
     assert _command(inst, tmp_path, "apply", secret, adopt=["client:papaia-me"]) == 1
     after = _realm_client(REALM, "papaia-me")
     assert after["authorizationServicesEnabled"] is True and after["secret"] == "theirs"

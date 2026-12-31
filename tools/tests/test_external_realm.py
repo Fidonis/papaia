@@ -306,6 +306,14 @@ def test_apply_touches_nothing_but_roles_scopes_and_clients(inst):
     assert not [m for m, _ in inst.realm.writes if m == "DELETE"]
 
 
+def test_the_resource_servers_of_rag_inherit_nothing_from_the_realm(tmp_path):
+    inst = Installation(tmp_path, f"{PROFILES},rag")
+    applier, code = inst.run()
+    assert code == 0, applier.conflicts
+    for kind in ("default", "optional"):
+        assert inst.realm.scope_names("mcp-qdrant", kind) == set()
+
+
 def test_a_second_run_changes_nothing(flow):
     _, code = flow.run()
     assert code == 0
