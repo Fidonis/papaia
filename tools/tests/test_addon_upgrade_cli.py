@@ -207,6 +207,7 @@ def test_a_dry_run_asks_for_the_plan_only_after_checking_the_images(tmp_path: Pa
     assert done.returncode == 0, done.stderr
     v2 = (tmp_path / "v2" / "paperless").as_posix()
     assert _verbs(calls) == [
+        "py_cli addon-project",  # is it this installation's? (test_addon_owner.py)
         "py_cli new-correlation-id",
         *_RUNNING_CHECK,  # the real run checks the images only when it recreates
         "py_cli addon-image-env",  # listed twice, as addon install lists them
@@ -260,7 +261,8 @@ def test_a_dry_run_with_insecure_images_checks_nothing_and_writes_nothing(
     )
 
     assert done.returncode == 0, done.stderr
-    assert _verbs(calls) == ["py_cli new-correlation-id", "py_cli addon-upgrade-plan"]
+    assert _verbs(calls) == [
+        "py_cli addon-project", "py_cli new-correlation-id", "py_cli addon-upgrade-plan"]
     assert calls[-1].endswith("--images=not-checked")
 
 
@@ -333,6 +335,7 @@ def test_an_upgrade_checks_images_backs_up_applies_and_recreates_in_that_order(
 
     assert done.returncode == 0, done.stderr
     assert _verbs(calls) == [
+        "py_cli addon-project",  # is it this installation's? (test_addon_owner.py)
         "py_cli new-correlation-id",
         "py_cli addon-upgrade-plan",
         *_RUNNING_CHECK,
@@ -379,6 +382,7 @@ def test_refused_images_of_the_new_version_stop_before_anything_is_written(
     assert done.returncode == 2
     assert "Nothing was changed" in done.stderr
     assert _verbs(calls) == [
+        "py_cli addon-project",  # is it this installation's? (test_addon_owner.py)
         "py_cli new-correlation-id",
         "py_cli addon-upgrade-plan",
         *_RUNNING_CHECK,
@@ -436,7 +440,8 @@ def test_a_plan_that_says_no_stops_before_a_restore_point_is_taken(tmp_path: Pat
     done, calls = _run(tmp_path, "cmd_addon_upgrade paperless --path=@V2@ -y", PLAN_RC="2")
 
     assert done.returncode == 2
-    assert _verbs(calls) == ["py_cli new-correlation-id", "py_cli addon-upgrade-plan"]
+    assert _verbs(calls) == [
+        "py_cli addon-project", "py_cli new-correlation-id", "py_cli addon-upgrade-plan"]
 
 
 def test_without_a_terminal_an_upgrade_needs_the_flag_to_confirm(tmp_path: Path) -> None:
@@ -445,6 +450,7 @@ def test_without_a_terminal_an_upgrade_needs_the_flag_to_confirm(tmp_path: Path)
     assert done.returncode == 2
     assert "Re-run with -y" in done.stderr
     assert _verbs(calls) == [
+        "py_cli addon-project",  # is it this installation's? (test_addon_owner.py)
         "py_cli new-correlation-id", "py_cli addon-upgrade-plan", *_RUNNING_CHECK,
         *_IMAGE_CHECK,
     ]
@@ -758,6 +764,7 @@ def test_a_rollback_without_data_repoints_and_recreates(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stderr
     assert _verbs(calls) == [
+        "py_cli addon-project",  # is it this installation's? (test_addon_owner.py)
         "py_cli addon-rollback-plan",
         "py_cli addon-path",
         "py_cli addon-project",
@@ -862,7 +869,7 @@ def test_a_rollback_without_a_previous_version_exits_2_and_goes_no_further(
     done, calls = _run(tmp_path, "cmd_addon_rollback paperless -y", PLAN_RC="2")
 
     assert done.returncode == 2
-    assert _verbs(calls) == ["py_cli addon-rollback-plan"]
+    assert _verbs(calls) == ["py_cli addon-project", "py_cli addon-rollback-plan"]
 
 
 def test_without_a_terminal_a_rollback_needs_the_flag_to_confirm(tmp_path: Path) -> None:

@@ -302,6 +302,10 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="bash is not available")
         "cmd_addon_uninstall foreign",
         "cmd_addon_uninstall foreign --purge-data",
         "cmd_addon_install foreign --path=/x",
+        "cmd_addon_upgrade foreign --path=/x -y",
+        "cmd_addon_upgrade foreign --path=/x --dry-run",
+        "cmd_addon_rollback foreign -y",
+        "cmd_addon_rollback foreign --restore-data -y",
         "_addon_compose up foreign @ADDON@ -d",
         "_addon_compose run foreign @ADDON@ --rm app",
         "_addon_compose ps foreign @ADDON@ -q",
@@ -312,7 +316,8 @@ def test_a_command_is_refused_before_it_changes_anything(tmp_path, command):
     assert done.returncode != 0
     assert "not yours" in done.stderr
     assert not [c for c in calls if c.startswith("docker ")]
-    changing = ("addon-start", "addon-install", "addon-uninstall ", "addon-state", "pki-issue")
+    changing = ("addon-upgrade", "addon-rollback", "addon-start", "addon-install",
+                "addon-uninstall ", "addon-state", "pki-issue")
     assert not [c for c in calls if c.startswith(tuple(f"py_cli {v}" for v in changing))]
 
 

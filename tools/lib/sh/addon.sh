@@ -1262,6 +1262,7 @@ cmd_addon_upgrade() {
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    _addon_require_own "$addon_name" || exit 2
     local roles_here=0
     _addon_roles_deletable_here "$delete_roles" && roles_here=1
     # One correlation id for the checks, the switch and its outcome in the audit journal.
@@ -1687,6 +1688,7 @@ cmd_addon_rollback() {
     _addon_one_trust_option "$insecure_images"
     CONFIG_DIR="$config_dir"
     _require_setup_done
+    _addon_require_own "$addon_name" || exit 2
     # `restore` refuses it there too, but only after the add-on went back a version.
     if [ -n "$identity" ]; then
         local mode
