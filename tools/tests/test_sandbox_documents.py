@@ -146,10 +146,41 @@ def test_a_word_template_is_filled(work, capsys):
     assert numbering.index('w:abstractNumId="9"') < numbering.index('<w:num w:numId="7"')
 
 
+def test_a_template_filled_by_fields_alone_keeps_no_marker(work, capsys):
+    name = template(work, "template.docx", word_template())
+    result = run(
+        capsys, op="create", format="docx", name="a.docx", template=name,
+        fields={"name": "Muster GmbH"},
+    )
+    assert result["notes"] == [
+        "placeholders still unfilled in the file: {{address}}, {{number}}, {{title}}"
+    ]
+    found = ooxml.passages((work / "a.docx").read_bytes())
+    assert found == ["An Muster GmbH", "{{title}}", "{{address}}", "", "Schluss"]
+
+
 def test_a_template_that_is_no_word_file_is_named(work, capsys):
     name = template(work, "template.docx", b"not a zip")
     result = run(capsys, op="create", format="docx", name="a.docx", template=name)
     assert result["ok"] is False and result["reason"] == "unreadable"
+
+
+def test_the_lists_stand_before_the_clean_up_mark(work, capsys):
+    source = io.BytesIO(word_template())
+    out = io.BytesIO()
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(out, "w") as new:
+        for name in old.namelist():
+            data = old.read(name)
+            if name == "word/numbering.xml":
+                data = data.replace(
+                    b"</w:numbering>", b'<w:numIdMacAtCleanup w:val="7"/></w:numbering>'
+                )
+            new.writestr(name, data)
+    name = template(work, "template.docx", out.getvalue())
+    run(capsys, op="create", format="docx", name="a.docx", template=name,
+        content=[{"type": "bullets", "items": ["x"]}])
+    numbering = part(work / "a.docx", "word/numbering.xml")
+    assert numbering.index('w:numId="8"') < numbering.index("numIdMacAtCleanup")
 
 
 def test_an_image_has_to_be_one(work, capsys):
@@ -197,6 +228,23 @@ def test_an_excel_template_is_filled_and_its_formulas_count(work, capsys):
     assert filled["A2"].value == 100 and filled["A2"].font.bold
     assert filled["B2"].value == "=A2*1.19"
     assert [c.value for c in filled[3]] == ["x", 1]
+
+
+def test_rows_follow_the_last_value_and_open_placeholders_are_named(work, capsys):
+    source = openpyxl.Workbook()
+    sheet = source.active
+    sheet.title = "Liste"
+    sheet["A1"] = "Stand {{datum}}"
+    sheet["A200"].font = Font(bold=True)
+    buffer = io.BytesIO()
+    source.save(buffer)
+    name = template(work, "template.xlsx", buffer.getvalue())
+    result = run(
+        capsys, op="create", format="xlsx", name="a.xlsx", template=name,
+        sheets=[{"name": "Liste", "rows": [["erste"]]}],
+    )
+    assert result["notes"] == ["placeholders still unfilled in the file: {{datum}}"]
+    assert openpyxl.load_workbook(work / "a.xlsx")["Liste"]["A2"].value == "erste"
 
 
 # ── PDF ─────────────────────────────────────────────────────────────────────
@@ -338,6 +386,13 @@ def test_what_cannot_be_compared_is_named(work, capsys, name, data, reason):
     (work / "other.txt").write_text("Text.", "utf-8")
     result = run(capsys, op="compare", old=name, new="other.txt")
     assert result["ok"] is False and result["reason"] == reason
+
+
+def test_a_word_file_without_text_cannot_be_compared(work, capsys):
+    docx(work, "scan.docx", [""])
+    (work / "other.txt").write_text("Text.", "utf-8")
+    result = run(capsys, op="compare", old="scan.docx", new="other.txt")
+    assert result["reason"] == "no_text"
 
 
 def test_a_text_box_counts_once(work):

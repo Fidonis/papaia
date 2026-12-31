@@ -229,15 +229,19 @@ def fill_template(data: bytes, values: Mapping[str, str], body: str,
         if not _FILLED.fullmatch(name):
             continue
         document = parse(package.read(name))
-        mark = None
+        marks = []
         for paragraph in list(_elements(document, "p")):
             found = PLACEHOLDER.fullmatch(paragraph_text(paragraph).strip())
             if found and found.group(1) == CONTENT_MARK and name == "word/document.xml":
-                mark = paragraph
+                marks.append(paragraph)
                 continue
             filled |= replace_in_paragraph(paragraph, values)
-        if name == "word/document.xml" and body:
-            _insert(document, mark, body)
+        if name == "word/document.xml":
+            # The content goes to the first place for it; a place nothing goes to is emptied.
+            for spare in marks[1:] if body else marks:
+                replace_in_paragraph(spare, {CONTENT_MARK: ""})
+            if body:
+                _insert(document, marks[0] if marks else None, body)
         changed[name] = document.toxml(encoding="utf-8")
     parts = {n: changed.get(n, package.read(n)) for n in names}
     if images:
@@ -280,13 +284,13 @@ def _register_numbering(parts: dict[str, bytes], lists: Lists) -> None:
         root = document.documentElement
         ours = minidom.parseString(lists.xml().encode("utf-8")).documentElement
         first = next(iter(_elements(document, "num")), None)
+        cleanup = next(iter(_elements(document, "numIdMacAtCleanup")), None)
         for node in ours.childNodes:
             copy = document.importNode(node, True)
-            # The schema wants every abstract list before the first list.
-            if node.localName == "abstractNum":
-                root.insertBefore(copy, first)
-            else:
-                root.appendChild(copy)
+            # The schema wants every abstract list before the first list, and the mark of
+            # a Mac clean-up last.
+            root.insertBefore(copy, first or cleanup if node.localName == "abstractNum"
+                              else cleanup)
         parts["word/numbering.xml"] = document.toxml(encoding="utf-8")
     types = parts["[Content_Types].xml"].decode("utf-8")
     if "/word/numbering.xml" not in types:

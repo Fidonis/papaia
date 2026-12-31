@@ -162,7 +162,9 @@ def generate_override(config_dir: Path) -> Path | None:
     """Write or remove the override; returns its path while it exists. Also makes the
     folder of the templates, which the compose fragment mounts, while the profile runs."""
     if active(common.parse_env_file(config_dir / ".env")):
-        (config_dir / TEMPLATES).mkdir(parents=True, exist_ok=True)
+        common.ensure_dir(config_dir / TEMPLATES)
+        # The gateway runs as an account of its own: it lists what everyone may list.
+        common.share_tree(config_dir / TEMPLATES.parts[0])
     path = config_dir / "overrides" / OVERRIDE
     document = override(config_dir)
     if document is None:

@@ -592,12 +592,17 @@ class Templates:
     def list(self) -> list[dict[str, str]]:
         try:
             names = sorted(os.listdir(self._folder))
-        except OSError:
+        except OSError as error:
+            _log.warning("the templates cannot be listed: %s", type(error).__name__)
             return []
         found = []
         for name in names:
             ident, _, kind = name.rpartition(".")
-            if self._path(ident, kind) is None:
+            path = self._path(ident, kind)
+            if path is None:
+                continue
+            if not os.access(path, os.R_OK):
+                _log.warning("the template %s is not readable for the server", name)
                 continue
             about = self._about(ident)
             found.append(

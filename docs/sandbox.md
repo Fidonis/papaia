@@ -70,10 +70,11 @@ The operator puts the templates of the installation into
 `$PAPAIA_CONFIG_DIR/sandbox/templates/`, readable for everyone (mode `0644`); `start` makes
 the folder, and the gateway sees a change at the next call, without a restart. A template is
 `<id>.docx`, `<id>.xlsx` or `<id>.pdf`; the `id` is lower case letters, digits, `-` and `_`.
-An optional `<id>.yaml` beside it describes it for the model:
+An optional `<id>.yaml` beside it describes it for the model. The model does not see the
+file, so name its placeholders in `description`; `create_document` says which stayed unfilled.
 
     title: Angebot
-    description: Briefkopf für Angebote an Kunden
+    description: Angebot an Kunden. Platzhalter kunde, datum, nummer.
     # PDF only: the area left free around the content, in millimetres.
     margins_mm: {top: 50, bottom: 30, left: 25, right: 20}
 

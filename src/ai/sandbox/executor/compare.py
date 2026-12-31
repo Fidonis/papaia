@@ -81,9 +81,14 @@ def passages(path: Path) -> list[str]:
         return _pdf_passages(path)
     if suffix == ".docx":
         try:
-            return ooxml.passages(path.read_bytes())
+            found = ooxml.passages(path.read_bytes())
         except ooxml.Unreadable as exc:
             raise NotComparable("unreadable", f"{path.name}: {exc}.") from None
+        if not any(passage.strip() for passage in found):
+            raise NotComparable(
+                "no_text", f"{path.name} holds no text (a scan?); it cannot be compared."
+            )
+        return found
     if suffix in (".txt", ".md"):
         return _text_passages(path.read_bytes())
     raise NotComparable("format", f"{path.name}: only PDF, Word and plain text are compared.")

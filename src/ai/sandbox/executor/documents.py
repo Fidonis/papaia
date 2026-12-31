@@ -110,10 +110,18 @@ def _docx(request: dict, template: bytes | None, notes: list[str]) -> bytes:
     title = "title" not in ooxml.placeholders(template)
     body, images = _docx_body(request, ooxml.style_ids(template), lists, title)
     result, filled = ooxml.fill_template(template, fields, body, images, lists)
-    unused = sorted(set(request.get("fields", {})) - filled)
-    if unused:
-        notes.append(f"the template has no placeholder for: {', '.join(unused)}"[:300])
+    _report(notes, set(request.get("fields", {})) - filled,
+            ooxml.placeholders(template) - filled - {ooxml.CONTENT_MARK})
     return result
+
+
+def _report(notes: list[str], unused: set[str], left: set[str]) -> None:
+    """What the model has to know before the file goes to anyone."""
+    if unused:
+        notes.append(f"the template has no placeholder for: {', '.join(sorted(unused))}"[:300])
+    if left:
+        names = ", ".join("{{" + name + "}}" for name in sorted(left))
+        notes.append(f"placeholders still unfilled in the file: {names}"[:300])
 
 
 # ── Excel ───────────────────────────────────────────────────────────────────
@@ -134,11 +142,13 @@ def _xlsx(request: dict, template: bytes | None, notes: list[str]) -> bytes:
         blank = None
     fields = {name: _text(value) for name, value in request.get("fields", {}).items()}
     filled: set[str] = set()
+    left: set[str] = set()
 
     def fill(value: str) -> str:
         def one(match):
             name = match.group(1)
             if name not in fields:
+                left.add(name)
                 return match.group(0)
             filled.add(name)
             return fields[name]
@@ -176,8 +186,11 @@ def _xlsx(request: dict, template: bytes | None, notes: list[str]) -> bytes:
             sheet = book[name]
         else:
             sheet = book.create_sheet(name)
-        empty = sheet.max_row == 1 and sheet.max_column == 1 and sheet.cell(1, 1).value is None
-        at = 1 if empty else sheet.max_row + 1
+        # Below the last value: `max_row` also counts rows that are only formatted.
+        last = max(
+            (c.row for row in sheet.iter_rows() for c in row if c.value is not None), default=0
+        )
+        empty, at = not last, last + 1
         header = spec.get("header", [])
         if header and empty:
             for column, value in enumerate(header, start=1):
@@ -194,9 +207,8 @@ def _xlsx(request: dict, template: bytes | None, notes: list[str]) -> bytes:
             at += 1
     if blank is not None and len(book.sheetnames) > 1:
         book.remove(blank)
-    unused = sorted(set(fields) - filled)
-    if unused and template is not None:
-        notes.append(f"the template has no placeholder for: {', '.join(unused)}"[:300])
+    if template is not None:
+        _report(notes, set(fields) - filled, left)
     out = io.BytesIO()
     book.save(out)
     return out.getvalue()
