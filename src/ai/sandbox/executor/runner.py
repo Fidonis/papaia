@@ -61,6 +61,11 @@ def main() -> int:
     confine(config)
     if config["mode"] == "code":
         return run(request.decode("utf-8"))
+    if config["mode"] == "document":
+        # After the lockdown: the files it reads may come from anyone.
+        import documents
+
+        return documents.main(request.decode("utf-8"))
     raise SystemExit(f"unknown mode {config['mode']}")
 
 
