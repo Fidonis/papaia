@@ -424,16 +424,44 @@ def _probe_links(ctx: Context) -> list[dict]:
     peers: dict[str, str] = {}
     for out in summary.get("outgoing") or []:
         peers.setdefault(out["peer"], out["peer_address"])
-    return [
+    probes = [
         probe_link(peer, address, int(summary["link_port"]), ctx.bundle / link.LINK_DIR)
         for peer, address in sorted(peers.items())
     ]
+    return probes + _probe_lanes(ctx, summary)
+
+
+def _probe_lanes(ctx: Context, summary: dict) -> list[dict]:
+    """One failed probe per add-on whose lanes should run on this node and do not. None while
+    the add-on itself is stopped: its networks are not there then."""
+    found = []
+    for addon in addon_link.linked_addons(ctx.bundle):
+        path = addon_link.compose_file(ctx.bundle, addon)
+        if not all(_network_exists(n) for n in addon_link.external_networks(path)):
+            continue
+        project = addon_link.project_name(_project(ctx), addon)
+        running = set(_listing([
+            "docker", "ps", "--filter", f"label=com.docker.compose.project={project}",
+            "--filter", "status=running",
+            "--format", '{{.Label "com.docker.compose.service"}}',
+        ]))  # fmt: skip
+        down = sorted(set(addon_link.lane_services(path)) - running)
+        if down:
+            peers = sorted({out["peer"] for out in summary.get("outgoing") or []
+                            if out.get("addon") == addon})  # fmt: skip
+            found.append({
+                "peer": ", ".join(peers) or "the other nodes", "ok": False,
+                "stage": f"link of add-on {addon}",
+                "reason": f"{', '.join(down)} not running; run 'papaia-ctl start'",
+            })  # fmt: skip
+    return found
 
 
 # Checks of the controller, which its own doctor runs: the last two need papaia-ctl's runtime
 # environment, which a node does not have (it has PyYAML only).
-# addon_data: on a node an add-on has one directory for every version.
-DOCTOR_SKIP = ("addon_compat", "addon_data", "ctl_runtime", "state_epoch")
+# addon_data: on a node an add-on has one directory for every version. addon_files: what the
+# operator confirmed is recorded on the controller, whose files every bundle brings.
+DOCTOR_SKIP = ("addon_compat", "addon_data", "addon_files", "ctl_runtime", "state_epoch")
 
 
 def verb_doctor(ctx: Context, args: list[str]) -> int:

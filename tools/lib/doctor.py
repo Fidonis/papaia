@@ -59,6 +59,7 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_link,
     addon_master_key,
     agentgateway,
     agentgateway_access,
@@ -3943,6 +3944,9 @@ def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]
             item.update(status=WARN, text=f"neighbour {service} unknown, Docker not reachable")
         elif network is None:
             item.update(status=FAIL, text=f"attaches {service} but declares no app network")
+        elif found is None and (peer := addon_link.peer_of(ctx.config_dir, addon.name, answering)):
+            # Whether the lane runs is a matter of `links`.
+            item.update(status=PASS, text=f"{service} runs on node {peer}, reached over the link")
         elif found is None:
             item.update(status=WARN, text=f"neighbour {service} does not run on this host")
         elif found[0] is None or found[1] != "running":
