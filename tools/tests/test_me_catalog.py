@@ -149,7 +149,13 @@ def _unresolved(addresses: set[str], services: bytes) -> list[str]:
 
 
 def test_every_address_the_core_uses_resolves(tmp_path):
-    services = _render(tmp_path, ME_PUBLIC_URL=URL, WORK_PUBLIC_URL="https://work.papaia.example")
+    services = _render(
+        tmp_path,
+        "me,work,manager",
+        ME_PUBLIC_URL=URL,
+        WORK_PUBLIC_URL="https://work.papaia.example",
+        MANAGER_PUBLIC_URL="https://manager.papaia.example",
+    )
     assert _unresolved(_addresses(REAL_REPO), services) == []
 
 

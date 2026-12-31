@@ -345,7 +345,7 @@ included.
 
 ```sh
 tools/papaia-ctl backup [--only=node:edge|module:NAME|volume:NAME|addon:NAME]
-tools/papaia-ctl restore [--restore-point=ID] [--only=...]
+tools/papaia-ctl restore [--restore-point=ID] [--only=...] [--identity=FILE|-]
 ```
 
 A restore point holds the whole installation and is stored on the controller, in the same
@@ -389,7 +389,16 @@ these jobs, the platform stays closed until two administrators open it without t
 Chat or model gateway data is not restored without that database while a journal of the
 controller records a later erasure. A restore of the gateway data deletes the model keys
 revoked since the point again once the gateway runs (with `--no-restart`, at the next
-`start`). A distributed restore does not open encrypted restore points yet.
+`start`).
+
+**Encrypted restore points.** `restore` takes the operator's key as on one host:
+`--identity=FILE`, or `--identity=-` with the key on standard input and `-y`
+([Wiederherstellung](./de/wiederherstellung.md)). The point is opened on the controller. Each
+node receives only its own volumes and folders over the node channel and unpacks the stream as
+it arrives, so neither the controller nor a node writes a decrypted copy of an archive, also
+when a run breaks off. Without a key, with a key that does not open the point, or with a
+changed archive, `restore` ends before anything is changed. A run that breaks off leaves the
+volume or folder it was writing partly restored, as on one host: run it again.
 
 ## Upgrades
 
@@ -421,7 +430,8 @@ checkout fails. A retried `upgrade` is not held up by it.
 
 If the upgrade fails, it prints the way back for the controller and for each node:
 `stop --clean-up --addons`, `git checkout` of the previous tag and
-`restore --restore-point=ID`. The stop comes first because the previous release does not know
+`restore --restore-point=ID`, with `--identity=FILE` as for every
+[encrypted restore point](#backups). The stop comes first because the previous release does not know
 every service and add-on of the newer one. The restore puts the
 configuration back, and with it every node's previous release; `upgrade --release-lock -y`
 then ends the write lock. `start --addons --unlock` still releases the installation lock of an
@@ -515,13 +525,15 @@ directory, and every restore point holds that directory. To rebuild a lost contr
 1. Prepare a new machine with the controller's address (the nodes accept the controller's key
    from that address only), Docker, and a papAIa checkout of the installed release next to
    where the configuration directory goes.
-2. Unpack the configuration directory of the latest restore point:
-   `tar -xzf <backup dir>/<id>/papaia-config.tar.gz -C /srv/papaia-config`. It holds the SSH
-   keys, the pinned host keys and the link CA, so the nodes accept the new controller as before.
+2. Unpack the configuration directory of the latest restore point, with the
+   [`age`](https://age-encryption.org) command and the backup key:
+   `age -d -i <key file> <backup dir>/<id>/papaia-config.tar.gz.age | tar -xz -C /srv/papaia-config`.
+   It holds the SSH keys, the pinned host keys and the link CA, so the nodes accept the new
+   controller as before.
 3. `papaia-ctl doctor --config-dir=/srv/papaia-config` checks the nodes and the links, and
    `papaia-ctl start` brings the installation up again.
 4. The controller's own data (its volumes) comes back with
-   `papaia-ctl restore --restore-point=<id> --only=node:<controller>`.
+   `papaia-ctl restore --restore-point=<id> --only=node:<controller> --identity=<key file>`.
 
 Keep the backup directory off the controller (a mount from elsewhere), or it is lost with it.
 
