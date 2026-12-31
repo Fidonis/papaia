@@ -635,15 +635,15 @@ cmd_upgrade() {
     [ "$distributed" -eq 1 ] && tree=1
     # The add-ons this run moves (--addon-path), as the plan read them: what their new version
     # starts is checked here as well, not first in their stage, with the core on the target.
-    local -a moved=()
+    ADDON_IMAGE_MOVED=()
     if [ "${#addon_paths[@]}" -gt 0 ] && [ "$insecure_images" -eq 0 ]; then
         local moved_out m_tag m_name m_path
         moved_out="$(py_cli upgrade-stage moved --steps-file="$steps_file" | tr -d '\r')" || exit 2
         while IFS=$'\t' read -r m_tag m_name m_path; do
-            [ "$m_tag" != "MOVED" ] || moved+=("$m_name=$m_path")
+            [ "$m_tag" != "MOVED" ] || ADDON_IMAGE_MOVED+=("$m_name=$m_path")
         done <<< "$moved_out"
     fi
-    _addon_image_flags ${moved[@]+"${moved[@]}"}
+    _addon_image_flags
     # --accept-unlisted-images=NAME: images of NAME the target does not list are shown and
     # handed to a pending file, accepted only once stage 0 has passed and R0 is taken. An
     # add-on that moves is shown as the manifest of its new version declares it.
@@ -651,7 +651,7 @@ cmd_upgrade() {
     local accept_name accept_path item
     for accept_name in ${accept_addons[@]+"${accept_addons[@]}"}; do
         accept_path=""
-        for item in ${moved[@]+"${moved[@]}"}; do
+        for item in ${ADDON_IMAGE_MOVED[@]+"${ADDON_IMAGE_MOVED[@]}"}; do
             [ "${item%%=*}" != "$accept_name" ] || accept_path="${item#*=}"
         done
         [ -n "$accept_path" ] || accept_path="$(_addon_path "$accept_name")"
