@@ -83,10 +83,17 @@ With the UI read-only, the criteria that speak of writing are met through papaia
   the realm.
 - Point 4 lets the holder of the role do in the browser what takes access to the files today:
   declare a new server outside the installation, so that requests and the key of their model go
-  there, and name the data class that model may receive. Without the first, a provider cannot
-  be connected in the browser alone; the request that egress rules cannot be weakened through
-  the UI holds for the gateway's UI and for the rules of the egress proxy, not for the list of
-  declared servers.
+  there, and name the data class that model may receive. Without it, a provider cannot be
+  connected in the browser alone.
+- The egress rules of the gateway are therefore within the role's reach. The allow list of
+  `papaia-egress` for the model gateway is built from the declared servers that a route uses,
+  and a declared private address written as a number is opened as an internal target of exactly
+  that address. An editor can open a way from the gateway to any server outside over HTTPS,
+  and to a private address and port of the local network, also over plain HTTP.
+- An editor cannot open the installation itself: a service that is no model server, loopback,
+  link-local and metadata addresses and the installation's own networks are refused
+  (`model-config-*`, Fidonis/papaia#1108). The protected hosts of the egress proxy stay
+  refused whatever is declared, and no other source of the proxy is touched.
 - On an installation without papaia-manager, models are changed in the files as before.
 - agentgateway has no setting for the notice. The core replaces one sentence of the UI's script
   on the way out, on a route that serves that script alone. A version that words the sentence
