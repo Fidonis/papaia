@@ -56,7 +56,12 @@ their retention, as not included and in the proof as `not_erased`.
 
 Every row of the records of processing (an `exposes` entry with `personal_data: true`)
 is named in the result: included, or not included with the reason (a module without the
-action, a core service or a part whose path is not part of this version). Every module
+action, a core service or a part whose path is not part of this version). So is every
+add-on that declares no personal data at all: it is not asked. When its manifest shows all
+the same that it holds some (a person action, data in the personal area), the request is
+`partial` and an erasure keeps the account, unless the request states that the data there was
+erased by hand (`by_hand`). Such a statement is taken for an add-on that could not be asked
+and for no other, and counts for the one request it was filed and confirmed with. Every module
 call and every call of a core path is one `papaia.audit/1` row in the core's audit
 outbox, with the person as `object_ref` and the host account as the acting identity,
 never with content.
@@ -185,6 +190,103 @@ def _silent(name: str, reason: str, why: str, remedy: str) -> _Silent:
     row = _Silent((name, "add-on", reason, reason, None))
     row.why, row.remedy = why, remedy
     return row
+
+
+class _Undeclared(tuple):
+    """A row of `collect` for an add-on that declares no stored personal data and is
+    therefore not asked; `signs`: what in its manifest says that it holds some."""
+
+    signs: str
+
+
+def _signs(manifest: dict) -> str:
+    """What says that an add-on holds personal data, whatever its `storage` states."""
+    actions, settings = manifest.get("actions"), manifest.get("personal_settings")
+    signs = [f"the action {a}" for a in ACTIONS if isinstance(actions, dict) and a in actions]
+    if isinstance(settings, dict) and settings.get("data"):
+        signs.append("data in the personal area")
+    return " and ".join(signs)
+
+
+def _undeclared(name: str, manifest: dict) -> _Undeclared:
+    section = manifest.get("exposes") or []
+    says_none = bool(section) and all(
+        (e.get("storage") or {}).get("personal_data") is False for e in section
+    )
+    signs = _signs(manifest)
+    reason = "the add-on declares " + (
+        "that it stores no personal data" if says_none else "no stored data")
+    if signs:
+        reason += f", but it declares {signs}: what it holds of the person is missing here"
+    elif not says_none:
+        reason += ": whether it holds any of the person is not known"
+    row = _Undeclared((name, "add-on", reason, reason, None))
+    row.signs = signs
+    return row
+
+
+def undeclared_warning(manifest: dict) -> str | None:
+    """What `addon install` says about an add-on that shows signs of personal data and
+    declares none; None for any other."""
+    signs = _signs(manifest)
+    if not signs or any((e.get("storage") or {}).get("personal_data") is True
+                        for e in manifest.get("exposes") or []):
+        return None
+    return (
+        f"it declares {signs}, but no stored personal data (exposes[].storage): "
+        "'papaia-ctl person export' and 'person erase' cannot ask it, and every such "
+        "request ends partial (docs/person-requests.md)"
+    )
+
+
+def _undeclared_note(name: str, reason: str, action: str) -> str:
+    if action == ERASE:
+        return (
+            f"{name} was not asked: {reason}. The request is not complete and the person's "
+            f"account stays; erase the data in {name} by its own means, then file a new request "
+            f"with --erased-by-hand={name}, or without it once an installed version declares "
+            "its personal data"
+        )
+    return (
+        f"{name} was not asked: {reason}. The request is not complete; answer for "
+        f"{name} by its own means, and file a new request once a version of it is installed "
+        "that declares its personal data"
+    )
+
+
+_BY_HAND = (
+    "erased by hand, as the request states and its confirmation says; papaia-ctl did not check it"
+)
+
+
+def _by_hand_note(name: str) -> str:
+    return (
+        f"{name}: what was erased there by hand is in no erasure journal. After a restore of a "
+        "point from before that, erase it there again; 'person verify-erasures' cannot check it"
+    )
+
+
+def check_by_hand(modules: list[Module], core: list[tuple], names: list[str]) -> None:
+    """Refuse a statement `--erased-by-hand` for anything but an add-on that could not be
+    asked although it shows signs of personal data. PersonError names the first other one."""
+    if len(names) > pr.BY_HAND_MAX or len(set(names)) != len(names):
+        raise PersonError(f"--erased-by-hand names each add-on once, at most {pr.BY_HAND_MAX}")
+    rows = {row[0]: row for row in core if isinstance(row, (_Undeclared, _Silent))}
+    asked = {m.name: m for m in modules if m.core is None}
+    for name in names:
+        row, module = rows.get(name), asked.get(name)
+        if isinstance(row, _Undeclared) and row.signs:
+            continue
+        if isinstance(row, _Undeclared):
+            why = "shows no sign of personal data, so no request waits for it"
+        elif isinstance(row, _Silent) or (module is not None and module.withheld):
+            why = ("is withheld from the platform; 'papaia-ctl doctor addon_files' says what to "
+                   "do")
+        elif module is not None:
+            why = "declares its personal data; the request asks it or names what is missing"
+        else:
+            why = "is not an active add-on (name one add-on per option)"
+        raise PersonError(f"--erased-by-hand={name}: {name} {why}")
 
 
 def _withheld_note(name: str, reason: str, remedy: str, answered: bool, action: str) -> str:
@@ -458,6 +560,8 @@ class Report:
     reconciled: bool = False
     # What the operator must know about the order of the erasure (security 1.14 no. 2).
     notes: list[str] = field(default_factory=list)
+    # The add-ons the request states as erased by hand.
+    by_hand: list[str] = field(default_factory=list)
 
     @property
     def state(self) -> str:
@@ -549,8 +653,8 @@ def _profile_module(config_dir: Path, repo_root: Path, profile: str,
 
 def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple]]:
     """The add-ons with personal data, and the rows of the records of processing no module
-    action can serve (core profiles, core services and withheld add-ons that declare no
-    personal data) as (row name, entry, reason for export, reason for erase, core path)."""
+    action can serve (core profiles, core services and add-ons that declare no personal
+    data) as (row name, entry, reason for export, reason for erase, core path)."""
     try:
         sources = catalog.installation_sources(config_dir, repo_root, include_withheld=True)
     except catalog.CatalogError as exc:
@@ -595,6 +699,12 @@ def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple
             raise PersonError(f"add-on {source.provider}: {problem}")
         modules.append(replace(_module(source.provider, path, manifest, personal),
                                withheld=source.withheld, remedy=source.remedy))
+    named = {m.name for m in modules} | {row[0] for row in core}
+    for name in sorted(set(paths) - named):
+        manifest, problem = deployment.load_addon_manifest(paths[name])
+        if manifest is None:
+            raise PersonError(f"add-on {name}: {problem}")
+        core.append(_undeclared(name, manifest))
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     modules += [_profile_module(config_dir, repo_root, p, "lifecycle" in profiles)
                 for p in CORE_ACTIONS if p in profiles]
@@ -1047,13 +1157,15 @@ def render(report: Report) -> str:
             lines.append(f"  not erased    {where}: {item['reason']}")
         else:
             lines.append(f"  failed        {where}")
+    for name in report.by_hand:
+        lines.append(f"  by hand       {name}: {_BY_HAND}")
     if report.reconciled:
         for item in report.findings:
             count = "could not be checked" if item["count"] is None else item["count"]
             lines.append(f"  left          {item['place']}: {count}")
-        # The core rows without a path were not asked: named, never counted as clean.
+        # What is not included was not asked: named, never counted as clean.
         for row in report.rows:
-            if not row.included and row.module.startswith("core:"):
+            if not row.included:
                 lines.append(f"  not checked   {row.module} ({row.entry})")
         if not report.findings:
             lines.append("  reconciliation: nothing of the person left in the places checked; "
@@ -1197,6 +1309,12 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
             "request finds the gateway's records under those ids"
         ) from None
     modules, core = collect(config_dir, repo_root)
+    by_hand = _gate_call(pr.by_hand, view)
+    if by_hand:
+        if operation != "erase":
+            raise PersonError("only a request for erasure states what was erased by hand")
+        # Again, after the check as it was filed: an add-on may declare its data by now.
+        check_by_hand(modules, core, by_hand)
     paths = _core_paths(core)
     if operation == "export":
         queue = [[m.name, EXPORT] for m in modules if EXPORT in m.actions]
@@ -1216,7 +1334,12 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
             queue.append([RECONCILE, CORE_STEP + "check"])
     # A withheld add-on: the rest of the run goes on, the account of an erasure is held as
     # after a failed step.
-    notes, complete = _withheld_addons(modules, core, EXPORT if operation == "export" else ERASE)
+    action = EXPORT if operation == "export" else ERASE
+    notes, complete = _withheld_addons(modules, core, action)
+    not_asked = [row for row in core if isinstance(row, _Undeclared) and row.signs
+                 and row[0] not in by_hand]
+    notes += [_by_hand_note(name) for name in by_hand]
+    notes += [_undeclared_note(row[0], row[2], action) for row in not_asked]
     if operation == "erase":
         notes += [_not_journaled(profile) for profile in unjournaled]
     if operation == "erase" and pc.KNOWLEDGE in paths:
@@ -1229,7 +1352,16 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
             and "litellm" not in _profiles(config_dir))
     if owed:
         notes.append(_LITELLM_OWED + chat_ids.relative(sub).as_posix())
-    _gate_call(pr.start, gate, request)
+    if by_hand:
+        # The rows first: no account goes on a statement that is not in the audit trail.
+        with _log(config_dir, {"correlation_id": request}) as log:
+            _gate_call(pr.start, gate, request)
+            for name in by_hand:
+                _record(log, catalog_id=name if _CATALOG_RE.fullmatch(name) else CORE_CATALOG_ID,
+                        operation="person.erased_by_hand", effect="write", sub=sub, error=None,
+                        detail=None)
+    else:
+        _gate_call(pr.start, gate, request)
     _save(work, {
         "format": STATE_FORMAT,
         "operation": operation,
@@ -1240,7 +1372,7 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         "correlation_id": request,
         "queue": queue,
         "pending": None,
-        "ok": complete and not owed,
+        "ok": complete and not owed and not not_asked,
         "modules": {},
         "proof": [],
         "transfers": [],
@@ -1249,7 +1381,7 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
         # erasure left (lib/person_chat_ids.py).
         "core": {"paths": paths, "accounts": list(kept.accounts) if kept else [],
                  "mails": list(kept.mails) if kept else [], "findings": [],
-                 "reconciled": False, "notes": notes},
+                 "reconciled": False, "notes": notes, "by_hand": by_hand},
     })
 
 
@@ -1652,10 +1784,20 @@ def _result(config_dir: Path, repo_root: Path, work: Path, state: dict, gate: pr
         ok=state["ok"], modules=dict(state["modules"]), proof=list(state["proof"]),
         transfers=list(state["transfers"]), findings=list(state["core"]["findings"]),
         reconciled=state["core"]["reconciled"], notes=list(state["core"]["notes"]),
+        by_hand=list(state["core"]["by_hand"]),
     )
     if state["core"]["accounts"]:
         # Known from an unfinished erasure although the chat is off.
         report.rows = [r for r in report.rows if r.entry != "agentgateway-chat-ids"]
+    not_asked = [row[0] for row in core if isinstance(row, _Undeclared) and row.signs
+                 and row[0] not in report.by_hand]
+    if not_asked:
+        with _log(config_dir, state) as log:
+            for name in not_asked:
+                _record(log, catalog_id=name if _CATALOG_RE.fullmatch(name) else CORE_CATALOG_ID,
+                        operation=f"person.{operation}",
+                        effect="read" if operation == "export" else "delete",
+                        sub=state["sub"], error="not_asked", detail=None)
     ids_file = chat_ids.relative(state["sub"])
     if operation == "erase" and (config_dir / ids_file).exists():
         report.notes.append(_IDS_KEPT + ids_file.as_posix())

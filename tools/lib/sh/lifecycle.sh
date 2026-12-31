@@ -30,7 +30,8 @@ _cluster_require_unlocked() {
 # Run docker compose start/stop/up/down on every active addon. Goes through
 # _addon_compose (addon.sh) so teardown uses the same project name and env files
 # as bring-up -- a templated `networks.*.name` otherwise resolves to its bare
-# fallback here and leaves the per-deployment bridge orphaned.
+# fallback here and leaves the per-deployment bridge orphaned. An add-on whose Compose
+# project belongs to another installation on this host is named and left alone.
 # $1 = compose verb ("stop" or "down"), rest = extra docker compose flags
 _addon_compose_all() {
     local verb="$1"; shift
@@ -38,6 +39,10 @@ _addon_compose_all() {
     local addon_name addon_path
     while IFS= read -r addon_name; do
         [ -z "$addon_name" ] && continue
+        if ! _addon_require_own "$addon_name"; then
+            warn "  addon $addon_name: no 'docker compose $verb', its containers are not of this installation"
+            continue
+        fi
         addon_path="$(_addon_path "$addon_name")"
         info "  addon $addon_name: docker compose $verb"
         _addon_compose "$verb" "$addon_name" "$addon_path" ${extra[@]+"${extra[@]}"}
@@ -391,6 +396,30 @@ _me_web_reload_module_ca() {
     if ! docker compose ${core_args[@]+"${core_args[@]}"} restart me-web; then
         warn "me-web did not restart; it trusts the changed module CA once it is restarted"
         warn "('papaia-ctl start')."
+    fi
+}
+
+# After a switch back from `kritis` the bundled proxy starts with its folder of the platform
+# PKI once more, because its stored hosts name files there (lib/module_tls.py,
+# edge_hosts_left). Once npm-provision has rewritten them, a running proxy is recreated
+# without the folder, so `standard` does not keep a client key mounted. Nothing happens under
+# `kritis`, or while a host made by hand still names a file there. Never fatal: the next
+# `start` leaves the folder out as well.
+_edge_release_module_tls() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.module-tls.override.yml" ] || return 0
+    local released
+    released="$(py_cli module-tls-release)" || return 0
+    [ "${released%$'\r'}" = released ] || return 0
+    _core_overrides quiet
+    local -a core_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
+        --env-file "$REPO_ROOT/src/.env")
+    [ -n "$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running --quiet \
+        nginx-proxy-manager 2>/dev/null)" ] || return 0
+    info "Recreating the proxy without the certificates of the kritis profile"
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} up -d --no-deps --wait \
+            nginx-proxy-manager; then
+        warn "The proxy was not recreated without the certificates of the kritis profile; run"
+        warn "'papaia-ctl start' again."
     fi
 }
 
@@ -993,6 +1022,8 @@ cmd_start() {
         failed_steps+=("Add-on(s) not started: ${addons_not_started}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each (or upgrade the add-on to a version that starts).")
     fi
 
+    _edge_release_module_tls
+
     # papaia-ctl's own audit rows (this start's included) to papaia-audit, once it answers
     # (lib/audit_delivery.py). Rows that do not go now wait; `doctor audit_outbox` warns.
     py_cli audit-deliver --wait=60 --quiet || true
@@ -1506,7 +1537,7 @@ cmd_person() {
                 case "$sub" in export|erase) ;; *) error "Unknown option for person $sub: $1"; exit 2 ;; esac
                 case "$1" in --requested-by=*) requested=1 ;; *) confirmed=1 ;; esac
                 flags+=("$1") ;;
-            --transfer-to=*)
+            --transfer-to=*|--erased-by-hand=*)
                 [ "$sub" = "erase" ] || { error "Unknown option for person $sub: $1"; exit 2; }
                 flags+=("$1") ;;
             --now)
@@ -1667,20 +1698,35 @@ _person_verify() {
 
 # After restore, rollback and recover-snapshot, once the stack is up: $1 the trigger,
 # $2 the restore point (empty for recover-snapshot). Findings hold the start gate closed
-# (lib/erasure_verify.py); the command that ran it still succeeds and names the next
-# step. Only with the lifecycle profile, which keeps the erasure journal.
+# (lib/erasure_verify.py). _ERASURE_PROBLEM then says what the state of the platform is, and
+# the command that ran it repeats that and ends with another status than 0; empty when there
+# is nothing to do. Only with the lifecycle profile, which keeps the erasure journal.
 _erasure_verify_after() {
     local trigger="$1" point="${2:-}"
     local -a flags=(--trigger="$trigger")
     [ -n "$point" ] && flags+=(--restore-point="$point")
     local rc=0
+    _ERASURE_PROBLEM=""
     ( _person_verify ${flags[@]+"${flags[@]}"} ) || rc=$?
     case "$rc" in
         0|3) ;;
-        1) warn "Data of erased persons is back (see above). Erase it again, or acknowledge:"
-           warn "  papaia-ctl person verify-erasures --ack --reason=<text>" ;;
-        *) warn "The erasure check could not check every part (see above); run"
+        2) warn "The erasure check could not check every part (see above); run"
            warn "'papaia-ctl person verify-erasures' once it is reachable." ;;
+        4) _ERASURE_PROBLEM="the platform is held closed for data of erased persons"
+           warn "The platform is held closed for data of erased persons (see above). Check again:"
+           warn "  papaia-ctl person verify-erasures"
+           warn "What is still back then: erase it again, or acknowledge:"
+           warn "  papaia-ctl person verify-erasures --ack --reason=<text>" ;;
+        5) _ERASURE_PROBLEM="data of erased persons is back and the platform could not be held closed"
+           warn "Data of erased persons is back and the platform could not be held closed (see above):"
+           warn "users may get in. Bring papaia-lifecycle up, then check again, which sets the hold:"
+           warn "  papaia-ctl start"
+           warn "  papaia-ctl person verify-erasures"
+           warn "If the hold fails again, keep users out with 'papaia-ctl stop' until it is resolved." ;;
+        *) _ERASURE_PROBLEM="the erasure check did not finish"
+           warn "The erasure check did not finish (exit code $rc, see above). Whether data of erased"
+           warn "persons is back and whether the platform is closed is not known. Check again:"
+           warn "  papaia-ctl person verify-erasures" ;;
     esac
     return 0
 }

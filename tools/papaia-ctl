@@ -171,8 +171,10 @@
 #                            [--config-dir=PATH] — file a request for the data of a
 #                            person whose account is gone; prints the request id
 #   papaia-ctl person erase  --sub=SUB --now --requested-by=SUB --confirmed-by=SUB
-#                            [--transfer-to=SUB] [--config-dir=PATH] — file a request to
-#                            hand over her objects, then erase her data in every module
+#                            [--transfer-to=SUB] [--erased-by-hand=ADDON]...
+#                            [--config-dir=PATH] — file a request to hand over her
+#                            objects, then erase her data in every module; states that
+#                            her data in an add-on that cannot be asked was erased by hand
 #   papaia-ctl person status|run|handover REQUEST [--config-dir=PATH] — its state; run
 #                            it once the second person confirmed it in the manager
 #                            (archive in state/person-export/, encrypted to the
@@ -267,8 +269,8 @@
 #                              [--accept-names=HASH] [--delete-roles] [--force]
 #                              [--insecure-images | --accept-unlisted-images] [-y]
 #                              [--config-dir=PATH]
-#   papaia-ctl addon rollback  <name> [--restore-data] [--no-restart] [--accept-names=HASH] [--force]
-#                              [--delete-roles] [--insecure-images] [-y] [--config-dir=PATH]
+#   papaia-ctl addon rollback  <name> [--restore-data [--identity=FILE|-]] [--no-restart] [--accept-names=HASH]
+#                              [--force] [--delete-roles] [--insecure-images] [-y] [--config-dir=PATH]
 #   papaia-ctl addon list      [--json] [--config-dir=PATH]
 #   papaia-ctl addon stop      <name> [--clean-up] [--config-dir=PATH]
 #   papaia-ctl addon remove    <name> [--force] [--config-dir=PATH]

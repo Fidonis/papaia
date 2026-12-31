@@ -790,6 +790,7 @@ nothing = Path("/tmp/nothing.sql")
 nothing.write_text("SELECT 1")
 numbering, m.SCHEMA_NUMBERING_SQL = m.SCHEMA_NUMBERING_SQL, nothing
 gap, m.SCHEMA_GAP_SQL = m.SCHEMA_GAP_SQL, nothing
+m.SCHEMA_BY_HAND_SQL, by_hand = nothing, m.SCHEMA_BY_HAND_SQL
 assert m.schema() == 0
 stored = send(before)
 m.SCHEMA_NUMBERING_SQL = numbering
@@ -797,6 +798,8 @@ assert m.schema() == 0
 with m.connect("ingest", autocommit=True) as conn:
     conn.execute("SELECT audit.source_refusal_record('papaia-flow', 2)")
 m.SCHEMA_GAP_SQL = gap
+assert m.schema() == 0
+m.SCHEMA_BY_HAND_SQL = by_hand
 assert m.schema() == 0
 assert m.schema() == 0
 answers = send(after)
@@ -840,5 +843,163 @@ def test_the_schema_step_adds_the_numbering_to_a_store_with_rows(stack: Stack, t
             [2, "audit.source_seq_conflict", 4, "audit.source_seq_gap"],
             [[2, "taken", None, None], [8, "gap", 5, 4]],
         ]
+    finally:
+        _run("docker", "rm", "-f", "-v", database, check=False)
+
+
+# Runs next to an empty database: the store of an earlier release with one request in every
+# state, then the schema step that adds the statement "erased by hand", twice; then what the
+# database itself takes and refuses. Prints RESULT and one JSON list.
+_BY_HAND = r"""
+import json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+import psycopg
+from papaia_audit import __main__ as m, core, person_requests as pr
+
+check = core.SubmissionCheck()
+nothing = Path("/tmp/nothing.sql")
+nothing.write_text("SELECT 1")
+now = lambda: datetime.now(timezone.utc)
+
+
+def event(kind, sub, rid, operation="person_request.erase.x"):
+    def build(seq):
+        body = {"format": core.FORMAT, "time": now().strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "source_seq": seq, "correlation_id": rid, "writer": pr.WRITER, "role": "server",
+                "sub": sub, "identity_kind": "person", "service_account": None,
+                "azp": "papaia-ctl", "aud": "papaia-audit", "operation": operation,
+                "effect": "write", "object_ref": {"type": "person_request", "id": rid},
+                "result": "allowed", "error_code": None, "detail": None, "event": kind,
+                "catalog_id": pr.CATALOG_ID if kind == "operation" else None}
+        return check.check(json.dumps(body).encode(), "papaia-audit")[1].decode()
+    return build
+
+
+def rid(n):
+    return f"0b5c4a1e-1111-4aaa-8bbb-{n:012d}"
+
+
+def refused(step):
+    try:
+        step()
+    except psycopg.Error as exc:
+        return exc.sqlstate
+    except m.read.StoreError as exc:  # what the store makes of it
+        return exc.__context__.sqlstate
+    return "taken"
+
+
+by_hand, m.SCHEMA_BY_HAND_SQL = m.SCHEMA_BY_HAND_SQL, nothing
+assert m.schema() == 0
+old = [(1, "open"), (2, "confirmed"), (3, "rejected"), (4, "running"), (5, "done"), (6, "partial")]
+with m.connect("hold") as conn:
+    for n, state in old:
+        seq = lambda: conn.execute("SELECT audit.next_source_seq('papaia-audit')").fetchone()[0]
+        conn.execute("SELECT audit.person_request_add(%s,'erase','anna',NULL,'dana','emil',%s,%s)",
+                     (rid(n), now(), event("person_request_created", "dana", rid(n))(seq())))
+        if state == "open":
+            continue
+        verdict = "rejected" if state == "rejected" else "confirmed"
+        conn.execute("SELECT audit.person_request_decide(%s,%s,'emil',%s,NULL,%s)", (rid(n),
+                     verdict, now(), event("person_request_" + verdict, "emil", rid(n))(seq())))
+        steps = {"running": ["running"], "done": ["running", "done"],
+                 "partial": ["running", "partial"]}.get(state, [])
+        for a, b in zip(["confirmed", "running"], steps):
+            conn.execute("SELECT audit.person_request_advance(%s,%s,%s,%s,%s)",
+                         (rid(n), a, b, now(), event("operation", "dana", rid(n))(seq())))
+m.SCHEMA_BY_HAND_SQL = by_hand
+assert m.schema() == 0
+assert m.schema() == 0
+
+store = m.PgReadStore()
+kept = [[store.get_person_request(rid(n)).state, list(store.get_person_request(rid(n))
+         .erased_by_hand)] for n, _ in old]
+
+
+def request(n, names=(), operation="erase"):
+    return pr.PersonRequest(rid(n), operation, "anna", None, "dana", "emil", now(),
+                            erased_by_hand=tuple(names))
+
+
+def decide(n, names=(), by="emil", state="confirmed"):
+    return store.decide_person_request(rid(n), state, by, now(), None,
+                                       event("person_request_" + state, by, rid(n)), names)
+
+
+add = lambda item: store.add_person_request(
+    item, event("person_request_created", "dana", item.id))
+flow = ("papaia-data", "papaia-flow")
+# An open request of the earlier release still gets its confirmation.
+assert decide(1) is True
+add(request(10, flow))
+answers = {
+    "shape": [refused(lambda n=n, x=x: add(request(n, x))) for n, x in (
+        (20, ("b", "a")), (21, ("a", "a")), (22, ("A",)), (23, ("a b",)),
+        (24, tuple(f"a{i:02d}" for i in range(17))))],
+    "export": refused(lambda: add(request(25, flow, "export"))),
+    "named": [refused(lambda x=x: decide(10, x)) for x in ((), flow[:1], (*flow, "x"))],
+    "requester": refused(lambda: decide(10, flow, by="dana")),
+}
+with psycopg.connect(host=m.DB_HOST, dbname=m.DB_NAME, user="audit_hold",
+                     password=m._password("hold"), autocommit=True) as conn:
+    answers["update"] = refused(lambda: conn.execute(
+        "UPDATE audit.person_request SET erased_by_hand = '{x}'"))
+    answers["checked"] = refused(lambda: conn.execute(
+        "SELECT audit.person_request_decide_checked(%s,'confirmed','emil',now(),NULL,'{}')",
+        (rid(10),)))
+    answers["old add"] = refused(lambda: conn.execute(
+        "SELECT audit.person_request_add(%s,'erase','anna',NULL,'dana','emil',now(),'{}')",
+        (rid(26),)))
+answers["still"] = store.get_person_request(rid(10)).state
+answers["right"] = decide(10, flow)
+found = store.get_person_request(rid(10))
+answers["then"] = [found.state, list(found.erased_by_hand)]
+answers["listed"] = [list(i.erased_by_hand) for i in store.person_requests_of(
+    "emil", datetime(2026, 1, 1, tzinfo=timezone.utc)) if i.id == rid(10)]
+add(request(11, flow))
+answers["reject"] = decide(11, (), by="dana", state="rejected")
+print("RESULT " + json.dumps([kept, answers]))
+sys.exit(m.main(["verify"]))
+"""
+
+_BY_HAND_RESULT = [
+    [["open", []], ["confirmed", []], ["rejected", []], ["running", []], ["done", []],
+     ["partial", []]],
+    {
+        "shape": ["23514"] * 5, "export": "23514", "named": ["42501"] * 3, "requester": "42501",
+        "update": "42501", "checked": "42501", "old add": "42883", "still": "open",
+        "right": True, "then": ["confirmed", ["papaia-data", "papaia-flow"]],
+        "listed": [["papaia-data", "papaia-flow"]], "reject": True,
+    },
+]
+
+
+def test_the_schema_step_adds_the_statement_to_a_store_with_requests(stack: Stack, tmp_path):
+    database = f"{PROJECT}-by-hand-db"
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    for role in ("owner", "ingest", "read", "retention", "hold"):
+        (secrets / f"audit_db_{role}_password").write_text(f"test-{role}", encoding="utf-8")
+    image = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["papaia-audit-db"]
+    _run("docker", "run", "-d", "--name", database, "--network", "none",
+         "-e", "POSTGRES_DB=audit", "-e", "POSTGRES_USER=audit_owner",
+         "-e", "POSTGRES_PASSWORD=test-owner", image["image"])  # fmt: skip
+    try:
+        for _ in range(60):
+            ready = _run("docker", "exec", database, "pg_isready", "-h", "127.0.0.1",
+                         "-U", "audit_owner", "-d", "audit", check=False)  # fmt: skip
+            if ready.returncode == 0:
+                break
+            time.sleep(1)
+        assert ready.returncode == 0, ready.stdout + ready.stderr
+        result = _run("docker", "run", "--rm", "--network", f"container:{database}",
+                      "--user", f"{os.getuid()}:{os.getgid()}",
+                      "-e", "PAPAIA_AUDIT_DB_HOST=127.0.0.1",
+                      "-v", f"{secrets}:/run/secrets:ro", "--entrypoint", "python3", IMAGE,
+                      "-I", "-c", _BY_HAND, check=False)  # fmt: skip
+        assert result.returncode == 0, result.stdout + result.stderr
+        (line,) = [x for x in result.stdout.splitlines() if x.startswith("RESULT ")]
+        assert json.loads(line.removeprefix("RESULT ")) == _BY_HAND_RESULT
     finally:
         _run("docker", "rm", "-f", "-v", database, check=False)

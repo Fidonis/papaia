@@ -58,6 +58,51 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    oder Kerndienst fehlt (Auskunft) oder eine Übergabe, Löschung oder der Abgleich scheiterte
    (Löschung). Nach Behebung einen neuen Antrag stellen.
 
+   **Add-ons ohne Angabe.** Ein aktives Add-on, das in seinem Manifest keine Personendaten
+   angibt (`storage.personal_data: true` fehlt), kann nicht gefragt werden. Die Ausgabe und
+   `index.json` nennen es mit Grund („not included <Add-on> (add-on)“). Sieht man dem Manifest
+   an, dass es doch welche hält (Aktion `person-export`, `person-erase` oder
+   `transfer-ownership`, Daten im persönlichen Bereich), endet der Antrag „teilweise“, bei einer
+   Löschung wird das Konto nicht gelöscht (mit dem Profil `lifecycle` ist es deaktiviert, ohne
+   das Profil bleibt es unverändert), und das Audit-Log hält je Add-on eine Zeile
+   `not_asked` fest. Dann die Daten in diesem Add-on selbst beauskunften oder löschen; ein neuer
+   Antrag fragt es, sobald eine Version installiert ist, die ihre Daten angibt. Ohne solches
+   Anzeichen kann der Antrag „erledigt“ enden: selbst prüfen, ob das genannte Add-on Daten der
+   Person hält. Ein mit `addon remove` herausgenommenes Add-on wird nicht genannt; seine Volumes
+   bleiben bis `addon uninstall` und sind gesondert zu prüfen.
+
+   **Mit papaia Flow, papaia Studio, papaia Assist oder papaia Data** endet deshalb jede Löschung
+   „teilweise“, und das Konto bleibt, bis eine Version des Add-ons installiert ist, die ihre Daten
+   angibt; die Versionen zum Stand von Core 1.16.2 tun das nicht. Ein erneuter Antrag ändert daran
+   nichts. Bis dahin:
+
+   - Die Löschung trotzdem ausführen; sie löscht in allen übrigen Teilen.
+   - Die Daten der Person in jedem genannten Add-on mit dessen eigenen Mitteln löschen. Bei einer
+     Auskunft die Daten dort beschaffen und mit dem Archiv übergeben.
+   - Ohne das Profil `lifecycle` das Konto im Anmeldedienst von Hand deaktivieren, aber nicht
+     löschen: Der nächste Antrag braucht die Kennung.
+   - Danach einen neuen Antrag stellen, der das angibt, je Add-on einmal:
+
+     ```sh
+     papaia-ctl person erase --sub=<sub> --now --requested-by=<sub> --confirmed-by=<sub> \
+         --erased-by-hand=papaia-flow
+     ```
+
+     Das heißt: Die Daten dieser Person in diesem Add-on sind von Hand gelöscht. Die Plattform
+     prüft das nicht. Der Manager zeigt die Angabe, und die zweite Person bestätigt sie mit dem
+     Antrag. Gelingt alles Übrige, endet der Antrag „erledigt“, und das Konto wird endgültig
+     gelöscht (mit dem Profil `lifecycle`). Die Angabe deshalb erst machen, wenn das Konto
+     deaktiviert und im Add-on gelöscht ist.
+   - Nach einer Wiederherstellung auf einen Stand vor dieser Löschung im Add-on erneut löschen:
+     Kein Löschjournal enthält sie. `person verify-erasures` nennt das Add-on als nicht geprüft.
+
+   Angenommen wird `--erased-by-hand` nur für ein Add-on, das nicht gefragt werden konnte, und nie
+   für alle auf einmal. Die Angabe gilt für diesen einen Antrag, ein späterer braucht eine eigene.
+   Je Add-on steht eine Zeile `person.erased_by_hand` im Audit-Log, ohne Freitext. Nötig ist
+   papaia-manager ab 1.15.0; mit einem älteren lehnt der Befehl ab, und es entsteht kein Antrag.
+   Sobald eine Version installiert ist, die ihre Daten angibt, fragt ein neuer Antrag das Add-on
+   selbst, und die Angabe entfällt.
+
    Reihenfolge einer Löschung: Zuerst wird das Konto deaktiviert, Sitzungen und
    Einwilligungen enden. Dann folgen Übergaben, Module, Chat und Modell-Gateway mit je einem
    Eintrag im Löschjournal (`core-chat`, `model-gateway`). Das Konto wird zuletzt gelöscht.

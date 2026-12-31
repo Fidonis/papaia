@@ -41,6 +41,7 @@ class FileRequestStore:
                 for name in _TIMES:
                     if item[name] is not None:
                         item[name] = datetime.fromisoformat(item[name])
+                item["erased_by_hand"] = tuple(item["erased_by_hand"])
                 self.requests[rid] = pr.PersonRequest(**item)
             self.keys = {rid: bytes.fromhex(k) for rid, k in doc["keys"].items()}
             self.seq = doc["seq"]
@@ -80,11 +81,13 @@ class FileRequestStore:
         return [replace(r) for r in self.requests.values()
                 if sub in (r.requested_by, r.confirmed_by) and r.requested_at > since]
 
-    def decide_person_request(self, request_id, state, by, at, key, build) -> bool:
+    def decide_person_request(self, request_id, state, by, at, key, build,
+                              erased_by_hand=()) -> bool:
         item = self.requests[request_id]
         if item.state != "open":
             return False
         assert state != "confirmed" or (by == item.confirmed_by and by != item.requested_by)
+        assert state != "confirmed" or erased_by_hand == item.erased_by_hand
         self._event(build)
         if key is not None:
             self.keys[request_id] = key

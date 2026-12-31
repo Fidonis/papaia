@@ -28,9 +28,10 @@ Keycloak or an add-on check not reachable). Output, state file and the audit row
 counts and journal seqs only.
 
 `restore`, `rollback` and `recover-snapshot` run the check once the stack is up, after
-`post-restore` and once the start gate has finished comparing. With findings the run
-holds the start gate closed (`lifecycle.py startgate-hold`) until a clean run or
-`--ack --reason=TEXT` lifts it; both are audit rows.
+`post-restore` and once the start gate has replayed the journal in Keycloak. With findings
+the run holds the start gate closed (`lifecycle.py startgate-hold`) until a clean run or
+`--ack --reason=TEXT` lifts it; both are audit rows. It then looks at Keycloak again a few
+times itself: an account the start gate erased meanwhile leaves no hold behind.
 """
 
 from __future__ import annotations
@@ -64,6 +65,9 @@ ENV_SINCE = "PAPAIA_ERASURE_SINCE"
 ENV_CORRELATION = "PAPAIA_CORRELATION_ID"
 TRIGGERS = module_actions.TRIGGERS
 CLEAN, FOUND, UNCHECKED = 0, 1, 2
+# Exit codes of `erasure-verify-finish` after a restore, for the shell alone: the start gate
+# is held, or it should be and is not. Not 1, which a Python that died ends with as well.
+HELD, NOT_HELD = 4, 5
 PAGE = 100
 MAX_USERS = PAGE * 10_000
 MAX_STEP_OUT = 4096
@@ -71,7 +75,16 @@ MAX_FINDINGS = 1_000_000
 # How long a run after a restore waits for the start gate to finish comparing (its
 # replay deletes what came back; checking before would find it).
 GATE_WAIT_SECONDS = 300
-GATE_BUSY = ("checking", "behind")
+# The start gate passed its comparison, or two administrators opened it without one.
+GATE_DONE = ("open", "override")
+# With findings in Keycloak the run looks again this often. The gate repeats a comparison
+# every 60 s and may have started its replay only after the wait.
+RECHECKS = 4
+RECHECK_SECONDS = 30
+# A state that lasted this long ends the wait early. `absent`: papaia-lifecycle has no
+# container after the start, and nothing makes one. `unverified`: a second comparison (one
+# every 60 s) could not use the journal at the backup target either; the gate stays closed.
+STUCK_SECONDS = {"absent": 15, "unverified": 90}
 
 _ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 _REF_RE = re.compile(r"[0-9a-f]{64}")
@@ -438,6 +451,19 @@ def addon_checks(config_dir: Path, repo_root: Path, journals: list[str]) -> tupl
     return with_check, without
 
 
+def _undeclared_addons(config_dir: Path, repo_root: Path) -> list[str]:
+    """The active add-ons `person erase` cannot ask although they hold personal data."""
+    from . import person
+
+    found = []
+    for entry in deployment.active_addons(deployment.load(config_dir) or {}):
+        manifest, _problem = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(entry, repo_root))
+        if manifest is not None and person.undeclared_warning(manifest) is not None:
+            found.append(str(entry.get("name")))
+    return sorted(found)
+
+
 def step_line(name: str, spec: dict, since: datetime | None, cid: str) -> str:
     fields = [name, "-e", f"{ENV_CORRELATION}={cid}", "-e", f"{ENV_SINCE}={_iso(since) or ''}"]
     return "\t".join([*fields, spec["service"], *spec["args"]])
@@ -497,9 +523,10 @@ def _project(config_dir: Path) -> str:
     return root.get("COMPOSE_PROJECT_NAME") or "papaia"
 
 
-def set_hold(config_dir: Path, findings: int | None, cid: str, *, runner=None) -> bool:
+def set_hold(config_dir: Path, findings: int | None, cid: str, *, runner=None) -> bool | None:
     """Hold the start gate closed (`findings`) or lift the hold (None) through papaia-
-    lifecycle; False when it does not run or refused."""
+    lifecycle; False when it does not run, refused or gave no answer (the change may be
+    made all the same), None when its image is too old to know a hold."""
     run = runner or startgate.lifecycle_runner(_project(config_dir))
     args = (
         ["startgate-hold", "--clear"]
@@ -511,11 +538,14 @@ def set_hold(config_dir: Path, findings: int | None, cid: str, *, runner=None) -
         done = run(args)
     except (OSError, subprocess.SubprocessError, startgate.StartgateError):
         return False
+    if done.returncode == 2 and "invalid choice" in (done.stderr or ""):
+        return None
     return done.returncode == 0
 
 
-def gate_status(config_dir: Path, *, runner=None) -> str | None:
-    """The start gate's status from papaia-lifecycle's health report, None without it."""
+def gate_report(config_dir: Path, *, runner=None) -> dict:
+    """The start gate in papaia-lifecycle's health report, {} without one, {"absent": True}
+    when the service has no running container."""
     from . import doctor
     from . import status as probe
 
@@ -532,26 +562,48 @@ def gate_status(config_dir: Path, *, runner=None) -> str | None:
             "--filter", f"label=com.docker.compose.service={startgate.LIFECYCLE_SERVICE}",
         ])  # fmt: skip
         ids = found.stdout.split()
+        if found.returncode == 0 and not ids:
+            return {"absent": True}
         if found.returncode != 0 or len(ids) != 1:
-            return None
+            return {}
         done = run(["docker", "exec", ids[0], *doctor.LIFECYCLE_HEALTH_COMMAND])
         report = json.loads((done.stdout or "").strip().splitlines()[0])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
+        return {}
     gate = report.get("startgate") if isinstance(report, dict) else None
-    status = gate.get("status") if isinstance(gate, dict) else None
-    return status if isinstance(status, str) else None
+    return gate if isinstance(gate, dict) and isinstance(gate.get("status"), str) else {}
+
+
+def _replayed(gate: dict) -> bool:
+    """Whether the start gate is through with the accounts. A replay that failed for
+    another part than `identity` is; everything else, no status included, is tried again by
+    papaia-lifecycle every 60 s."""
+    if gate.get("status") == "replay_failed":
+        failed = gate.get("failed")
+        return isinstance(failed, list) and bool(failed) and IDENTITY not in failed
+    return gate.get("status") in GATE_DONE
 
 
 def wait_for_gate(config_dir: Path, *, runner=None, sleep=time.sleep,
                   clock=time.monotonic) -> str | None:
-    """Wait while the start gate still compares or replays, at most GATE_WAIT_SECONDS."""
-    deadline = clock() + GATE_WAIT_SECONDS
-    status = gate_status(config_dir, runner=runner)
-    while status in GATE_BUSY and clock() < deadline:
+    """Wait until the start gate has replayed the journal in Keycloak, at most
+    GATE_WAIT_SECONDS and not longer than STUCK_SECONDS in a state waiting does not end;
+    its status then, None without one."""
+    since = start = clock()
+    gate = gate_report(config_dir, runner=runner)
+    state = _state(gate)
+    while not _replayed(gate) and clock() - start < GATE_WAIT_SECONDS:
+        if clock() - since >= STUCK_SECONDS.get(state, GATE_WAIT_SECONDS):
+            break
         sleep(5)
-        status = gate_status(config_dir, runner=runner)
-    return status
+        gate = gate_report(config_dir, runner=runner)
+        if _state(gate) != state:
+            state, since = _state(gate), clock()
+    return gate.get("status")
+
+
+def _state(gate: dict) -> str | None:
+    return "absent" if gate.get("absent") else gate.get("status")
 
 
 # ── the run ──────────────────────────────────────────────────────────────────
@@ -603,8 +655,40 @@ def plan(config_dir: Path, repo_root: Path, work: Path, *, since_raw: str | None
 
 
 def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
-           keycloak=None, hold_runner=None, gate_runner=None, sleep=time.sleep) -> dict:
-    """Compare, record and (after a restore) hold or lift the gate; the result."""
+           keycloak=None, hold_runner=None, gate_runner=None, sleep=time.sleep,
+           clock=time.monotonic) -> dict:
+    """Compare, record and (after a restore) hold or lift the gate; the result. After a
+    restore, findings in Keycloak are looked at again: the hold is set with the first one,
+    tried again with every look while it could not be set, and lifted only by a look that
+    found nothing."""
+    result = _look(config_dir, repo_root, work, tree, keycloak=keycloak,
+                   gate_runner=gate_runner, sleep=sleep, clock=clock)
+    _record(config_dir, result, hold_runner)
+    if result["trigger"] is None:
+        return result
+    for _ in range(RECHECKS):
+        not_held = result["hold"] == "failed"
+        if not not_held and not any(
+            result["identity"][k] for k in ("account_back", "account_enabled", "group_back")
+        ):
+            break
+        sleep(RECHECK_SECONDS)
+        again = _look(config_dir, repo_root, work, tree, keycloak=keycloak,
+                      gate_runner=gate_runner, sleep=sleep, clock=clock, wait=False)
+        # A look that could not ask says nothing about the accounts found before.
+        if again["identity"]["state"] == "checked" and (
+            not_held or again["findings"] != result["findings"]
+        ):
+            result = again
+        elif not not_held:
+            continue
+        _record(config_dir, result, hold_runner)
+    return result
+
+
+def _look(config_dir: Path, repo_root: Path, work: Path, tree: dict, *, keycloak, gate_runner,
+          sleep, clock, wait: bool = True) -> dict:
+    """One comparison of what was planned; it changes nothing."""
     try:
         doc = json.loads((Path(work) / PLAN_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -632,13 +716,21 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
             "before it starts, and does not start when that fails" if LIFECYCLE_PROFILE in profiles
             else "the memory is not checked: it keeps no erasure journal without the "
                  "lifecycle profile")
+    for name in _undeclared_addons(config_dir, repo_root):
+        notes.append(f"{name} is not checked: it declares no stored personal data and keeps no "
+                     "erasure journal of it. After a restore, what was erased there by hand "
+                     "since that point is back: erase it there again")
     identity: dict = {"state": "not_checked", "skipped": {}}
     found: dict[str, list[int]] = {"account_back": [], "account_enabled": [], "group_back": []}
     gate = None
     if trigger is not None:
-        gate = wait_for_gate(config_dir, runner=gate_runner, sleep=sleep)
-        if gate in GATE_BUSY:
-            notes.append(f"the start gate is still {gate}; what it replays may show here")
+        # Without a journal to compare with there is nothing to wait for.
+        gate = (wait_for_gate(config_dir, runner=gate_runner, sleep=sleep, clock=clock)
+                if wait and not problems
+                else gate_report(config_dir, runner=gate_runner).get("status"))
+        if gate not in GATE_DONE:
+            notes.append(f"the start gate {f'is {gate}' if gate else 'gives no status'}; "
+                         "what it still replays may show here")
     if not problems:
         try:
             target, mirror, more = journal_folders(config_dir)
@@ -670,7 +762,7 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
         r["returned"] or 0 for r in addons.values() if r["state"] == "findings"
     )
     code = FOUND if count else (UNCHECKED if problems else CLEAN)
-    result = {
+    return {
         "format": FORMAT,
         "correlation_id": cid,
         "at": _iso(datetime.now(timezone.utc)),
@@ -687,19 +779,29 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
         "notes": notes,
         "hold": "none",
     }
+
+
+def _record(config_dir: Path, result: dict, hold_runner) -> None:
+    """Hold or lift the gate for `result`, save it as the last run and write its audit row."""
+    code, count, cid = result["exit_code"], result["findings"], result["correlation_id"]
+    trigger, addons = result["trigger"], result["addons"]
+    found = result["identity"]
     previous = load_state(config_dir) or {}
     held = previous.get("hold") in ("set", "kept")
-    if code == FOUND and trigger is not None:
+    # Not set as far as the run knew: its answer may have been lost after the hold was.
+    failed = previous.get("hold") == "failed"
+    if code == FOUND and (trigger is not None or failed):
         result["hold"] = "set" if set_hold(config_dir, count, cid, runner=hold_runner) else "failed"
     elif code == FOUND and held:
         result["hold"] = "kept"
-    elif code == CLEAN and held:
-        result["hold"] = "lifted" if set_hold(config_dir, None, cid, runner=hold_runner) \
-            else "failed"
-        if result["hold"] == "failed":
+    elif code == CLEAN and (held or failed):
+        lifted = set_hold(config_dir, None, cid, runner=hold_runner)
+        if lifted:
+            result["hold"] = "lifted"
+        elif held or lifted is not None:
             result["hold"] = "kept"
-    elif held:
-        result["hold"] = "kept"
+    elif held or failed:
+        result["hold"] = "kept" if held else "failed"
     _save_state(config_dir, result)
     _audit(config_dir, cid, "erasure_verify", "check", {
         "trigger": trigger,
@@ -713,7 +815,6 @@ def finish(config_dir: Path, repo_root: Path, work: Path, tree: dict, *,
                                   and r["state"] != "findings"),
         "hold": result["hold"],
     }, error="not_checked" if code == UNCHECKED else None)
-    return result
 
 
 def acknowledge(config_dir: Path, reason: str, *, runner=None) -> int:
@@ -780,9 +881,10 @@ def render(result: dict) -> str:
     code = result["exit_code"]
     if code == FOUND:
         lines.append(f"Findings: {result['findings']}. Data of erased persons is back.")
-        lines.append("  Next: erase again (the start gate replays the journal after a restore; "
-                     "delete what remains in Keycloak or with the add-on), then run "
-                     "'papaia-ctl person verify-erasures' again; or acknowledge with "
+        lines.append("  Next: run 'papaia-ctl person verify-erasures' again: the start gate "
+                     "replays the journal after a restore, and a clean run lifts the hold. "
+                     "What is still back then: delete it in Keycloak or with the add-on and "
+                     "run the check once more, or acknowledge with "
                      "'papaia-ctl person verify-erasures --ack --reason=<text>'.")
     elif code == UNCHECKED:
         lines.append("Not every part could be checked (see above); run it again once it is "
@@ -793,8 +895,9 @@ def render(result: dict) -> str:
             "kept": "The start gate stays closed (held by an earlier run).",
             "lifted": "The hold on the start gate is lifted.",
             "failed": "The start gate could not be held closed: papaia-lifecycle does not "
-                      "run or is older than this papaia-ctl and does not know the hold. Keep "
-                      "the platform closed by hand until this is resolved."}
+                      "run, gave no answer or is older than this papaia-ctl and does not know "
+                      "the hold. Run 'papaia-ctl start', then this check again, which sets the "
+                      "hold; until it does, keep users out ('papaia-ctl stop')."}
     if result["hold"] in hold:
         lines.append(hold[result["hold"]])
     return "\n".join(lines)
@@ -807,11 +910,17 @@ def doctor_line(config_dir: Path) -> tuple[str, str] | None:
         return None
     when = last.get("at") or "?"
     trigger = last.get("trigger") or "by hand"
-    if last.get("hold") in ("set", "kept", "failed"):
+    if last.get("hold") == "failed":
+        return "fail", (
+            f"person verify-erasures ({trigger}, {when}): data of erased persons was back and "
+            "the start gate could not be held closed. Run 'papaia-ctl start', then the check "
+            "again, which sets or lifts the hold (Handbuch §S-10)"
+        )
+    if last.get("hold") in ("set", "kept"):
         return "fail", (
             f"person verify-erasures ({trigger}, {when}) found {last.get('findings')} item(s) "
-            "of erased persons back; the start gate is held closed. Erase again and run it "
-            "again, or acknowledge with --ack --reason (Handbuch §S-10)"
+            "of erased persons back; the start gate is held closed. Run it again; erase again "
+            "what is still back then, or acknowledge with --ack --reason (Handbuch §S-10)"
         )
     if last.get("exit_code") == FOUND:
         return "warn", (f"person verify-erasures ({trigger}, {when}) found "

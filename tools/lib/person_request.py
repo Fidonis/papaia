@@ -34,12 +34,12 @@ import os
 import re
 import stat
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import access_report, audit, halt, status
+from . import access_report, audit, halt, semver, status
 from . import realm_sync as rs
 
 ARCHIVE_DIR = Path("state") / "person-export"
@@ -54,6 +54,11 @@ LIFECYCLE_SERVICE = "papaia-lifecycle"
 LIFECYCLE_KEY_DIR = "/var/lib/papaia-lifecycle"
 FIND_TIMEOUT_SECONDS = 30.0
 MAX_NAME = 320
+BY_HAND_FIELD = "erased_by_hand"
+BY_HAND_MAX = 16
+MANAGER_SERVICE = "papaia-manager"
+# The first papaia-manager that shows which add-ons a request states as erased by hand.
+MANAGER_BY_HAND = "1.15.0"
 
 # German labels of the states for the operator (betrieb BE-30, sicherheit 1.14 no. 2).
 STATE_LABELS = {
@@ -144,14 +149,56 @@ def _view(body: dict) -> dict:
 
 
 def create(gate: Gate, *, operation: str, sub: str, requested_by: str, confirmed_by: str,
-           transfer_to: str | None = None) -> dict:
-    """File a request; nothing runs. The checks of the persons are the service's."""
+           transfer_to: str | None = None, erased_by_hand: Sequence[str] = ()) -> dict:
+    """File a request; nothing runs. The checks of the persons are the service's.
+    `erased_by_hand`: the add-ons it states as erased by hand."""
     if operation not in ("export", "erase"):
         raise RequestError("the operation is export or erase")
-    return _view(_answer(*gate("/v1/person-requests", {
+    body: dict = {
         "operation": operation, "person": sub, "requested_by": requested_by,
         "confirmed_by": confirmed_by, "transfer_to": transfer_to,
-    }), expected=201))
+    }
+    if not erased_by_hand:
+        return _view(_answer(*gate("/v1/person-requests", body), expected=201))
+    code, answer = gate("/v1/person-requests", {**body, BY_HAND_FIELD: list(erased_by_hand)})
+    if code == 400:
+        # An earlier papaia-audit refuses the field as it refuses any other it does not know.
+        raise RequestError(
+            "papaia-audit does not take --erased-by-hand: the running one is older than this "
+            "papaia-ctl ('papaia-ctl start' brings it up to date). Nothing was filed"
+        )
+    view = _view(_answer(code, answer, expected=201))
+    if by_hand(view) != sorted(erased_by_hand):
+        raise RequestError("papaia-audit did not keep the add-ons erased by hand; do not "
+                           f"confirm request {view['id']}")
+    return view
+
+
+def by_hand(view: dict) -> list[str]:
+    """The add-ons a request states as erased by hand."""
+    names = view.get(BY_HAND_FIELD, [])
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise RequestError("papaia-audit answered something that is not a request")
+    return names
+
+
+def check_manager(config_dir: Path, *, run: Callable = status.run_command) -> None:
+    """Refuse a statement while the running papaia-manager is too old to show it to the
+    confirming person. Without a container on this host or a version in its image name
+    nothing is refused here: papaia-audit takes no confirmation that does not name the
+    add-ons."""
+    project = audit.common.parse_env_file(config_dir / ".env").get("COMPOSE_PROJECT_NAME")
+    found = run([
+        "docker", "ps", "--format", "{{.Image}}",
+        "--filter", f"label=com.docker.compose.project={project or 'papaia'}",
+        "--filter", f"label=com.docker.compose.service={MANAGER_SERVICE}",
+    ])  # fmt: skip
+    match = re.search(rf"/{MANAGER_SERVICE}:(\d+\.\d+\.\d+)(?:@|\s|$)", found.stdout or "")
+    if match and semver.compare(match[1], MANAGER_BY_HAND) < 0:
+        raise RequestError(
+            f"papaia-manager {match[1]} does not show the confirming person what was erased by "
+            f"hand; --erased-by-hand needs {MANAGER_BY_HAND} or later. Nothing was filed"
+        )
 
 
 def get(gate: Gate, request_id: str) -> dict:
@@ -194,6 +241,9 @@ def render_request(view: dict) -> str:
     ]
     if view.get("transfer_to"):
         lines.append(f"  transfer to   {view['transfer_to']}")
+    if by_hand(view):
+        lines.append(f"  by hand       {', '.join(by_hand(view))}: the request states that the "
+                     "data of the person there was erased by hand")
     return "\n".join(lines) + "\n"
 
 

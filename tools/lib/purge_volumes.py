@@ -190,7 +190,8 @@ def plan(config_dir: Path, repo_root: Path, listing: str, *, addon: str | None =
     prefixes = tuple(f"{project}{mark}" for project in installation for mark in "_-")
     # The core's label is its own; `papaia-ctl uninstall` always went by it.
     alone = addon is None or (
-        mine.project == addon and all(o.project != mine.project for o in others))
+        mine.project in (addon, deployment.scoped_project(config_dir, addon))
+        and all(o.project != mine.project for o in others))
     found = []
     for line in listing.splitlines():
         label, _, name = line.partition("\t")

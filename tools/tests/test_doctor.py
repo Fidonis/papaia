@@ -3105,6 +3105,57 @@ def test_siem_does_not_pass_on_a_malformed_list_of_refused_sources(stack, value)
     assert found.status == FAIL and "cannot be read" in found.summary
 
 
+def _audit_source(stack, monkeypatch, *, age: int = 3 * 3600, state: str = "running") -> None:
+    """The add-on of the stack is the audit source mcp-paperless, with a certificate issued
+    `age` seconds before the check."""
+    source = "mcp-paperless"
+    monkeypatch.setattr(doctor.cli_addon, "addon_source_owners",
+                        lambda *_: {source: "paperless", "papaia-flow": "flow"})
+    path = stack["config"] / "deployment.yaml"
+    deployed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for entry in deployed["addons"]:
+        entry["state"] = state
+    path.write_text(yaml.safe_dump(deployed), encoding="utf-8")
+    base = stack["config"] / "infra" / "audit"
+    folder = base / "clients" / source
+    folder.mkdir(parents=True)
+    issued = NOW.timestamp() - age
+    os.utime(folder, (issued, issued))
+    (base / "service").mkdir(exist_ok=True)
+    (base / "service" / "sources.json").write_text(json.dumps(
+        {"format": "papaia.audit-sources/1", "sources": {source: ["sha256:00"]}}))
+
+
+def _siem_with(stack, report: dict) -> doctor.CheckResult:
+    return siem_result(stack, siem_docker(report),
+                       PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
+
+
+def test_siem_warns_about_an_add_on_that_never_stored_an_event(stack, monkeypatch):
+    """Its rows wait in its own database, which nothing here reads (#1137)."""
+    _audit_source(stack, monkeypatch)
+    found = _siem_with(stack, siem_report(siem_target()))
+    assert found.status == WARN
+    assert "mcp-paperless (add-on paperless)" in found.summary
+    assert "papaia-flow" not in found.summary  # it has a chain
+    assert found.details["never_delivered"] == ["mcp-paperless"]
+
+
+@pytest.mark.parametrize("case", ["delivered", "new", "stopped", "refused", "unverified"])
+def test_siem_does_not_judge_a_source_it_cannot_or_need_not(stack, monkeypatch, case):
+    _audit_source(stack, monkeypatch, age=60 if case == "new" else 3 * 3600,
+                  state="stopped" if case == "stopped" else "running")
+    report = siem_report(
+        siem_target(), verify={"mcp-paperless": 1} if case == "delivered" else None,
+        verify_age=None if case == "unverified" else 600)
+    if case == "refused":
+        report["refused_sources"] = [
+            {"source": "mcp-paperless", "source_seq": 1, "age_seconds": 40}]
+    found = _siem_with(stack, report)
+    assert "never_delivered" not in found.details
+    assert found.status == {"refused": FAIL, "unverified": WARN}.get(case, PASS), found.summary
+
+
 def test_siem_fails_when_its_report_cannot_be_read(stack):
     found = siem_result(stack, siem_docker("not json", code=1),
                         PAPAIA_AUDIT_SIEM_TARGET="syslog-tls://siem.example.org")
