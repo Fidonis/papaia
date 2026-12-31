@@ -6,7 +6,7 @@ be refused there. This module adds it from a file of the core, `schema_supplemen
 what the core reads from the snapshot. The snapshot files are never changed.
 
 What the file may add is fixed here, not in the file: the feature `transcription` and nothing
-else. The file goes when the vendored kit lists the feature; tests/test_schema_supplement.py
+else. The file goes when the vendored kit lists the feature; tests/test_addon_transcription.py
 fails from then on.
 """
 
