@@ -517,6 +517,10 @@ Sicherungsziel.
   Container mehr hat, die Netze eines entfernten. Bleibt ein Container übrig oder ein Netz eines
   Add-ons, das R0 nicht enthält, hält `rollback` vor dem Wechsel mit Ausgang 3 an, nennt, was
   noch da ist, und wie es weitergeht. Nach der Behebung denselben Befehl erneut ausführen.
+- **Datenbank des Gedächtnisses** (Profil `memory`). Ihr Schema trägt ab 1.17.0 eine Version,
+  und Änderungen laufen nur vorwärts. Zurück führt allein der Wiederherstellungspunkt von vor
+  dem Upgrade. Ein `papaia-memory` ab 1.17.0 startet nicht auf einer neueren Datenbank; bis
+  1.16.x erkennt es das nicht.
 - **Volumes, die nur die neuere Version kennt** (etwa die Datenbank von agentgateway oder des
   Profils `memory`), löscht die ältere Version nicht. `rollback` nennt sie vor der Bestätigung und
   löscht sie endgültig, sobald der Checkout gewechselt hat; bis dahin bleibt jedes Volume

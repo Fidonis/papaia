@@ -338,6 +338,13 @@ def dependents_result(
     )
 
 
+def _person_policies(config_dir: Path) -> bool:
+    """Whether the realm sync sets client policies here: not with an external identity
+    provider, which it does not configure."""
+    root = common.parse_env_file(config_dir / ".env")
+    return root.get("AUTH_PROVIDER", "internal_keycloak") == "internal_keycloak"
+
+
 def _evaluate_gate(
     name: str,
     manifest: dict,
@@ -348,6 +355,7 @@ def _evaluate_gate(
     node: str | None = None,
     dependents: bool = False,
     addon_path: Path | None = None,
+    person_policies: bool = True,
 ) -> tuple[compat.CompatResult, int]:
     """The verdict on one addon against this checkout's core, and what the gate
     policy makes of it: 0 (proceed) or 2 (abort).
@@ -362,7 +370,8 @@ def _evaluate_gate(
     core = compat.resolve_core_target(repo_root)
     profiles = (deployed.get("core") or {}).get("profiles")
     result = compat.evaluate_addon(
-        name, manifest, core, active_profiles=profiles, addon_path=addon_path
+        name, manifest, core, active_profiles=profiles, addon_path=addon_path,
+        person_policies=person_policies,
     )
     result = _with_required_addons(result, name, manifest, deployed, repo_root)
     if dependents:
@@ -386,13 +395,14 @@ def _compat_gate_addon(
     node: str | None = None,
     dependents: bool = False,
     addon_path: Path | None = None,
+    person_policies: bool = True,
 ) -> int:
     """Evaluate one addon against this checkout's core and apply the gate
     policy. Returns 0 (proceed) or 2 (abort). Must run before any mutation,
     so a refused install/start leaves no trace."""
     result, exit_code = _evaluate_gate(
         name, manifest, deployed, repo_root, force=force, node=node, dependents=dependents,
-        addon_path=addon_path,
+        addon_path=addon_path, person_policies=person_policies,
     )
     _report_compat_result(result, fatal=bool(exit_code), force=force)
     return exit_code
@@ -1300,6 +1310,7 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         node=node,
         dependents=existing is not None,
         addon_path=addon_path,
+        person_policies=_person_policies(config_dir),
     ):
         return 2
     # Under the kritis security profile an add-on without a `pki:` request is refused
@@ -1496,7 +1507,8 @@ def cmd_addon_start(args: argparse.Namespace) -> int:
         print(f"ERROR: addon '{name}': model needs: {exc}", file=sys.stderr)
         return 2
     if _compat_gate_addon(
-        name, manifest, deployed, repo_root, force=args.force, addon_path=addon_path
+        name, manifest, deployed, repo_root, force=args.force, addon_path=addon_path,
+        person_policies=_person_policies(config_dir),
     ):
         return 2
     # What was confirmed is what starts (ADR 0049).
@@ -1775,7 +1787,7 @@ def _revoke_model_key(config_dir: Path, repo_root: Path, name: str, entry: dict)
 
 
 def evaluate_active_addons(
-    deployed: dict, repo_root: Path, core: compat.CoreTarget
+    deployed: dict, repo_root: Path, core: compat.CoreTarget, *, config_dir: Path | None = None
 ) -> list[compat.CompatResult]:
     """Evaluate every active addon of `deployed` against `core`.
 
@@ -1783,6 +1795,7 @@ def evaluate_active_addons(
     a verdict is. An addon whose manifest cannot be loaded is an ERROR result,
     not an exception."""
     profiles = (deployed.get("core") or {}).get("profiles")
+    person_policies = config_dir is None or _person_policies(config_dir)
     results: list[compat.CompatResult] = []
     for addon in deployment.active_addons(deployed):
         name = addon.get("name", "?")
@@ -1792,7 +1805,8 @@ def evaluate_active_addons(
             results.append(compat.CompatResult(name, compat.STATUS_ERROR, reason=manifest_error))
             continue
         result = compat.evaluate_addon(
-            name, manifest, core, active_profiles=profiles, addon_path=addon_path
+            name, manifest, core, active_profiles=profiles, addon_path=addon_path,
+            person_policies=person_policies,
         )
         result = _with_required_addons(result, name, manifest, deployed, repo_root)
         if result.status != compat.STATUS_ERROR:
@@ -1876,7 +1890,7 @@ def cmd_addon_check(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    results = evaluate_active_addons(deployed, repo_root, core)
+    results = evaluate_active_addons(deployed, repo_root, core, config_dir=config_dir)
     if core_label == "CORE":
         results = _with_left_out_presets(results, config_dir, repo_root)
 
@@ -2023,6 +2037,7 @@ def _addon_upgrade_plan(args: argparse.Namespace, held: contextlib.ExitStack) ->
         force=args.force,
         dependents=True,
         addon_path=candidate.new_path,
+        person_policies=_person_policies(Path(args.config_dir)),
     )
     plan = addon_upgrade.build_plan(candidate, Path(args.config_dir))
     plan["compat"] = _compat_json(result)
@@ -2229,7 +2244,7 @@ def _addon_upgrade_apply(args: argparse.Namespace, held: contextlib.ExitStack) -
 
     if _compat_gate_addon(
         name, candidate.new_manifest, deployed, repo_root, force=args.force, dependents=True,
-        addon_path=candidate.new_path,
+        addon_path=candidate.new_path, person_policies=_person_policies(config_dir),
     ):
         return 2
     # Once more, as the gate: a restore point was taken in between.
@@ -2382,7 +2397,7 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
         return None
     if _compat_gate_addon(
         args.name, manifest, deployed, repo_root, force=args.force, dependents=True,
-        addon_path=target,
+        addon_path=target, person_policies=_person_policies(Path(args.config_dir)),
     ):
         return None
     # An upgrade that failed goes back to the version its containers still run, whatever the
@@ -2570,7 +2585,8 @@ def _list_row(entry: dict, deployed: dict, config_dir: Path, repo_root: Path) ->
         core = compat.resolve_core_target(repo_root)
         profiles = (deployed.get("core") or {}).get("profiles")
         result = compat.evaluate_addon(
-            name, manifest, core, active_profiles=profiles, addon_path=path
+            name, manifest, core, active_profiles=profiles, addon_path=path,
+            person_policies=_person_policies(config_dir),
         )
         # The same verdict `addon check` gives, `requires.addons` included.
         row["compat"] = _compat_json(
