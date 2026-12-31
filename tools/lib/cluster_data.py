@@ -31,11 +31,12 @@ on the controller. The ledger records where each one ran.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO
@@ -483,19 +484,21 @@ def run_backup(
 # ─────────────────────────────────────────────────────────────────────────
 
 
+@contextlib.contextmanager
 def _opened(
     snapshot: Path, manifest: dict, archive: str, identities: list[str] | None,
-    unpack: Callable[[BinaryIO], bool],
-) -> bool:
-    """`unpack` of the tar.gz stream of one archive. An encrypted one is opened here, on
-    the controller, and reaches `unpack` on a pipe: no clear copy of it is written."""
+) -> Iterator[tuple[BinaryIO, list[backup.BackupError]]]:
+    """The tar.gz stream of one archive and what opening it failed with, complete once the
+    block is left. An encrypted one is opened here, on the controller, into a pipe: no
+    clear copy of it is written."""
     if not manifest.get("encryption"):
         with open(snapshot / archive, "rb") as stream:
-            return unpack(stream)
-    done, error = backup_crypt.open_input(snapshot, manifest, archive, identities or [], unpack)
-    if error is not None:
+            yield stream, []
+        return
+    with backup_crypt.open_input(snapshot, manifest, archive, identities or []) as opened:
+        yield opened
+    for error in opened[1]:
         print(f"WARNING: failed: {error}", file=sys.stderr, flush=True)
-    return done and error is None
 
 
 def _restore_config_dir(
@@ -517,10 +520,9 @@ def _restore_config_dir(
         "rm -rf /target/..?* /target/.[!.]* /target/* 2>/dev/null; tar xzf - -C /target",
     ]
 
-    def unpack(stream: BinaryIO) -> bool:
-        return subprocess.run(argv, stdin=stream, check=False).returncode == 0
-
-    return _opened(snapshot, manifest, archive, identities, unpack)
+    with _opened(snapshot, manifest, archive, identities) as (stream, errors):
+        done = subprocess.run(argv, stdin=stream, check=False)
+    return done.returncode == 0 and not errors
 
 
 def _is_bundled(artifact: backup.Artifact) -> bool:
@@ -633,12 +635,11 @@ def _put(
         return False
     _say(f"  {artifact.kind} {artifact.source} on {artifact.node}")
 
-    def upload(stream: BinaryIO) -> bool:
-        return cluster.executor(artifact.node).run(
+    with _opened(snapshot, manifest, artifact.archive, identities) as (stream, errors):
+        result = cluster.executor(artifact.node).run(
             ["restore-put", *_stream_args(artifact)], stdin=stream
-        ).ok
-
-    return _opened(snapshot, manifest, artifact.archive, identities, upload)
+        )
+    return result.ok and not errors
 
 
 def _lifecycle_node(cluster: Cluster) -> str | None:

@@ -642,30 +642,25 @@ def _sealed(directory: Path, payload: bytes) -> tuple[dict, str, str, bytes]:
 def test_a_sealed_archive_is_opened_into_a_pipe(tmp_path):
     # Far more than a pipe holds, so writer and reader have to run side by side.
     manifest, archive, identity, clear = _sealed(tmp_path, os.urandom(2 * 1024 * 1024))
-    seen = {}
 
-    def consume(reader) -> bool:
-        seen["pipe"] = stat.S_ISFIFO(os.fstat(reader.fileno()).st_mode)
-        seen["data"] = reader.read()
-        return True
+    with backup_crypt.open_input(tmp_path, manifest, archive, [identity]) as (reader, errors):
+        piped = stat.S_ISFIFO(os.fstat(reader.fileno()).st_mode)
+        data = reader.read()
 
-    assert backup_crypt.open_input(tmp_path, manifest, archive, [identity], consume) == (True, None)
-    assert seen == {"pipe": True, "data": clear}
+    assert piped and data == clear and errors == []
     assert [p.name for p in tmp_path.iterdir()] == [archive]
 
 
 def test_an_upload_that_stops_early_does_not_leave_the_decryption_waiting(tmp_path):
     manifest, archive, identity, _clear = _sealed(tmp_path, os.urandom(2 * 1024 * 1024))
 
-    consumed, error = backup_crypt.open_input(
-        tmp_path, manifest, archive, [identity], lambda reader: False)
-    assert consumed is False and error is not None
+    with backup_crypt.open_input(tmp_path, manifest, archive, [identity]) as (_reader, errors):
+        pass  # the command ends without reading
+    assert errors
 
-    def abort(reader) -> bool:
+    with pytest.raises(KeyboardInterrupt), \
+            backup_crypt.open_input(tmp_path, manifest, archive, [identity]):
         raise KeyboardInterrupt
-
-    with pytest.raises(KeyboardInterrupt):
-        backup_crypt.open_input(tmp_path, manifest, archive, [identity], abort)
     assert [p.name for p in tmp_path.iterdir()] == [archive]
 
 
@@ -673,11 +668,11 @@ def test_an_archive_that_differs_from_the_manifest_fails_at_its_end(tmp_path):
     manifest, archive, identity, clear = _sealed(tmp_path, b"data")
     manifest["artifacts"][0]["sha256"] = "0" * 64
 
-    consumed, error = backup_crypt.open_input(
-        tmp_path, manifest, archive, [identity], lambda reader: reader.read() == clear)
+    with backup_crypt.open_input(tmp_path, manifest, archive, [identity]) as (reader, errors):
+        data = reader.read()
 
-    assert consumed is True
-    assert error is not None and "checksum" in str(error)
+    assert data == clear
+    assert errors and "checksum" in str(errors[0])
 
 
 def test_the_controller_unpacks_its_sealed_configuration_from_a_pipe(tmp_path, monkeypatch):

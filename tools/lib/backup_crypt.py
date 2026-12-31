@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import getpass
 import hashlib
@@ -34,7 +35,7 @@ import tarfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO
@@ -749,15 +750,16 @@ def open_archive(
     return size
 
 
+@contextlib.contextmanager
 def open_input(
     snapshot: Path, manifest: dict, archive: str, identities: list[str],
-    consume: Callable[[BinaryIO], bool],
-) -> tuple[bool, BackupError | None]:
-    """Decrypt one archive into a pipe and run `consume(reader)` (a command unpacking the
-    tar.gz stream it reads), so the stream is never on disk in clear.
+) -> Iterator[tuple[BinaryIO, list[BackupError]]]:
+    """Decrypt one archive into a pipe. Yields (reader, errors): the command that unpacks
+    the tar.gz stream reads `reader`, so the stream is never on disk in clear.
 
-    Returns (consumed, the decryption error or None). Both have to be fine: a file that
-    differs from the manifest only shows at its end."""
+    `errors` holds the decryption error, if any, and is complete once the block is left: a
+    file that differs from the manifest only shows at its end. Both the command and
+    `errors` have to be fine."""
     read_fd, write_fd = os.pipe()
     errors: list[BackupError] = []
 
@@ -773,10 +775,9 @@ def open_input(
     worker = threading.Thread(target=produce, daemon=True)
     worker.start()
     try:
-        # Closed before the join: a consumer that stopped early must not leave the writer
+        # Closed before the join: a command that stopped early must not leave the writer
         # waiting on a full pipe.
         with os.fdopen(read_fd, "rb") as reader:
-            consumed = consume(reader)
+            yield reader, errors
     finally:
         worker.join()
-    return consumed, errors[0] if errors else None
