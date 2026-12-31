@@ -19,10 +19,11 @@
 #   (`security/addon-azp/<audience>/`). Mein Bereich reaches the personal area through the
 #   pairing `papaia-me -> mcp-<system>-me`.
 #   Holds from generation 29 on: the realm sync of every core that serves generation 29 or
-#   later refuses a shared audience (papaia 1.15.0 is the first release with the rule), and
-#   `papaia-ctl addon check` and `addon install` refuse it with the same text. With an
-#   external identity provider the sync sets no client policy, so both let it pass and
-#   `addon check` only warns. ADR 0045; example in docs/architecture.md.
+#   later refuses a shared audience (papaia 1.15.0 is the first release with the rule).
+#   From papaia 1.17.0 on `papaia-ctl addon check` and the install gates refuse it before
+#   the installation, with the same text. With an external identity provider the sync sets
+#   no client policy, so they let it pass and `addon check` only warns. ADR 0045; example
+#   in docs/architecture.md.
 #
 # Generations (all additive, so `min` stays 1). Binding meaning; the same table
 # is ADDON_API_GENERATIONS in tools/lib/compat.py and in the contract snapshot.

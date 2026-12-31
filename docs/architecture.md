@@ -1285,9 +1285,10 @@ named `mcp-<system>-me` (a module of the core: `papaia-<module>-me`):
 
 The rule holds from generation 29 on: every core that serves generation 29 or later refuses
 a shared audience in the realm sync (`papaia` 1.15.0 is the first release with the rule).
-`papaia-ctl addon check` and `addon install` name the two entries before anything is
-written, with the text of the realm sync; `--force` does not lift it. With an external
-identity provider the sync sets no client policy, so `addon check` only warns.
+From `papaia` 1.17.0 on `papaia-ctl addon check` and the gates of `addon install`, `start`,
+`upgrade` and `rollback` name the two entries before anything is written, with the text of
+the realm sync; `--force` does not lift it. With an external identity provider the sync sets
+no client policy, so `addon check` only warns.
 
 One service with tools that service accounts use and a personal area, each with its
 audience (names outside the platform register, [`addon-names.md`](addon-names.md)):
