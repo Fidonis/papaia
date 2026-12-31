@@ -23,6 +23,11 @@ from typing import Any
 FOLDER = Path(__file__).parent
 _FILE = re.compile(r"migration_([0-9]{4})_[a-z0-9_]+\.sql")
 _COMMENT = re.compile(r"papaia-memory schema ([1-9][0-9]{0,3})")
+# COMMENT ON takes no parameter: the version reaches this fixed statement as a setting of the
+# transaction, so that no query text is built here (PLT-63).
+_NAME_VERSION = (
+    "DO $$ BEGIN EXECUTE format('COMMENT ON SCHEMA memory IS %L', "
+    "'papaia-memory schema ' || current_setting('papaia.schema_version')); END $$")
 
 
 class SchemaError(Exception):
@@ -72,5 +77,7 @@ def upgrade(connection: Any, folder: Path = FOLDER) -> list[str]:
     for number, path in enumerate(files[version - 1:], start=version + 1):
         connection.execute(path.read_bytes())
         done.append(f"schema version {number}")
-    connection.execute(f"COMMENT ON SCHEMA memory IS 'papaia-memory schema {1 + len(files):d}'")
+    connection.execute("SELECT set_config('papaia.schema_version', %s, true)",
+                       (str(1 + len(files)),))
+    connection.execute(_NAME_VERSION)
     return done
