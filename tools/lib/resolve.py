@@ -87,10 +87,11 @@ class SetupArgs:
     smtp_user: str | None = None
     smtp_no_auth: bool = False  # drop the stored login and password
     smtp_from: str | None = None  # sender address
-    # Only accepted when it equals installation_name: one sender name for every mail.
+    # One sender name for every mail; equal to installation_name: follow that name again.
     smtp_from_name: str | None = None
     # Name of the installation (catalog brand, overlay/platform/branding.yaml); the
-    # relay's sender name. The caller reads it; the default is the product name.
+    # relay's sender name unless one is set. The caller reads it; the default is the
+    # product name.
     installation_name: str = smtp.DEFAULT_FROM_NAME
     smtp_password: str | None = field(default=None, repr=False)  # never printed or stored in env
     # Set by resolve_smtp, written by store_smtp_password once the setup is validated.
@@ -1784,7 +1785,7 @@ def _resolve_smtp_settings(module: dict[str, str], args: SetupArgs) -> tuple[dic
     if not from_value.strip():
         raise SetupError("--smtp-from is required: the sender address of the mails.")
     from_address = smtp.validate_address(from_value)
-    from_name = _sender_name(args)
+    from_name, own_name = _sender_name(module, args)
 
     if args.smtp_no_auth:
         user, password = "", ""
@@ -1821,43 +1822,39 @@ def _resolve_smtp_settings(module: dict[str, str], args: SetupArgs) -> tuple[dic
         smtp.KEY_USER: user,
         smtp.KEY_FROM: from_address,
         smtp.KEY_FROM_NAME: from_name,
+        smtp.KEY_FROM_NAME_OVERRIDE: own_name,
         **smtp.derived_keys(security, from_address, from_name),
     }
     return values, password
 
 
-def _sender_name(args: SetupArgs) -> str:
-    """The relay's sender name: the name of the installation, for every mail (PLT-78
-    with Ä-32, ASS-42-A6). `--smtp-from-name` may only repeat it."""
-    try:
-        name = smtp.validate_display_name(args.installation_name)
-    except smtp.SmtpConfigError as exc:
-        raise SetupError(
-            f"The name of the installation ('{args.installation_name}') is the sender name"
-            f" of every mail and cannot be used as it is: {exc} Change `name` in"
-            " overlay/platform/branding.yaml."
-        ) from None
-    if args.smtp_from_name is not None and smtp.validate_display_name(args.smtp_from_name) != name:
-        raise SetupError(
-            f"Every mail is sent with the name of the installation ('{name}'), not"
-            f" '{args.smtp_from_name.strip()}'. Drop --smtp-from-name, or change `name` in"
-            " overlay/platform/branding.yaml."
-        )
-    return name
+def _sender_name(module: dict[str, str], args: SetupArgs) -> tuple[str, str]:
+    """The relay's sender name for every mail, and the operator's own one to store ("" when
+    the sender follows the name of the installation, PLT-78 with Ä-32, ASS-42-A6).
+
+    `--smtp-from-name` sets the own name; the name of the installation given there ends it.
+    Without the flag the stored one stays."""
+    own = module.get(smtp.KEY_FROM_NAME_OVERRIDE, "").strip()
+    if args.smtp_from_name is not None:
+        own = smtp.validate_display_name(args.smtp_from_name)
+        if own == args.installation_name.strip():
+            own = ""
+    return smtp.sender_name({smtp.KEY_FROM_NAME_OVERRIDE: own}, args.installation_name), own
 
 
 def _follow_installation_name(tree: EnvTree, args: SetupArgs) -> EnvTree:
-    """A stored relay takes over a renamed installation, and one stored before the From
-    header existed gets it, on any setup run; nothing else of it changes."""
+    """A stored relay takes over a renamed installation, unless the operator set a sender
+    name, and one stored before the From header existed gets it, on any setup run; nothing
+    else of it changes."""
     module = tree.get(smtp.MODULE_DIR, {})
     from_address = module.get(smtp.KEY_FROM, "").strip()
     if not from_address:
         return tree
     try:
         from_address = smtp.validate_address(from_address)
+        name, _ = _sender_name(module, args)
     except smtp.SmtpConfigError as exc:
         raise SetupError(str(exc)) from exc
-    name = _sender_name(args)
     header = smtp.sender_header(name, from_address)
     if (module.get(smtp.KEY_FROM_NAME), module.get(smtp.KEY_FROM_HEADER)) != (name, header):
         module[smtp.KEY_FROM_NAME] = name
@@ -1869,7 +1866,8 @@ def resolve_smtp(tree: EnvTree, args: SetupArgs) -> EnvTree:
     """Add or remove the `smtp` Compose profile and store the relay's configuration.
 
     Without a flag and without a value whatever a prior run stored is kept (sticky);
-    only the sender name and the From header follow the name of the installation.
+    only the sender name and the From header follow the name of the installation, unless the
+    operator set a sender name.
     Values are stored whether the relay is on or off, so the settings can be prepared
     first and switched on later; they change the profile only
     together with a flag: `enable_smtp=True` adds it, `enable_smtp=False` removes it.

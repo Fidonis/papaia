@@ -757,7 +757,7 @@ tools/papaia-ctl setup [OPTIONS]
 | `--smtp-port=PORT` | by mode: 587, 465, 25 | Port of the mail server |
 | `--smtp-user=NAME` / `--smtp-no-auth` | _(prompted)_ | Login of the mail server, or none. The password is read from the environment variable `PAPAIA_SMTP_PASSWORD`, never from an argument |
 | `--smtp-from=ADDRESS` | _(prompted)_ | Address the mails are sent from |
-| `--smtp-from-name=NAME` | the installation name | Accepted only when it repeats the name of the installation (`name` in `overlay/platform/branding.yaml`, `papAIa` without it): every mail is sent under that name |
+| `--smtp-from-name=NAME` | the installation name | Sender name of every mail, kept on later runs. Without it the mails carry the name of the installation (`name` in `overlay/platform/branding.yaml`, `papAIa` without it); pass exactly that name to follow it again |
 | `--force` | — | Regenerate all secrets unconditionally |
 | `--answers=FILE` | — | A fresh installation from an answer file instead of the questions (see [Question round](#question-round)); refused for an existing installation |
 | `-y` / `--non-interactive` | — | Skip all prompts; supply required values as flags. Never confirms pairings |
@@ -4632,11 +4632,13 @@ sender address. The relay also refuses recipients whose domain does not resolve,
 made-up address (the seeded `*.lan` ones, say) cannot receive mail.
 
 **One sender for every mail.** Whatever a module or Keycloak writes into `From`, the relay sends
-the mail as `<name of the installation> <sender address>` and drops a `Sender` header, so a task
-from Flow and a reminder from the assistant arrive from the same sender. The name is `name` in
+the mail as `<sender name> <sender address>` and drops a `Sender` header, so a task
+from Flow and a reminder from the assistant arrive from the same sender. The sender name is the one
+set with `papaia-ctl setup --smtp-from-name=…`; without one it is the name of the installation,
+`name` in
 `$PAPAIA_CONFIG_DIR/overlay/platform/branding.yaml` (the name the interfaces show; `papAIa`
-without it; `papaia-ctl settings set branding.name …` writes it). After a rename the relay and
-Mein Bereich take the new name over with the next `papaia-ctl start` (or `setup`); the start
+without it; `papaia-ctl settings set branding.name …` writes it). After a rename Mein Bereich,
+and a relay without a sender name of its own, take the new name over with the next `papaia-ctl start` (or `setup`); the start
 recreates the relay. A name with characters beyond letters, digits, spaces, `-`, `_` and `+` is
 sent encoded (RFC 2047); `$`, `#`, quotes and backslashes cannot be part of it, and a start with
 such a name stops before anything is started.

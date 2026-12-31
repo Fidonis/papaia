@@ -186,3 +186,19 @@ def test_the_render_of_start_lets_the_relay_follow_the_name():
     assert source.index("ensure_relay_sender(") < source.index("bake_realm_secrets(")
     assert source.index("ensure_relay_sender(") < source.index("ensure_me_mail(")
     assert "installation_name(" in inspect.getsource(render_core.ensure_relay_sender)
+
+
+def test_a_start_keeps_a_sender_name_the_operator_set(tmp_path):
+    relay = _relay("Example Post", **{smtp.KEY_FROM_NAME_OVERRIDE: "Example Post"})
+    config = _config(tmp_path, relay)
+
+    assert render_core.ensure_relay_sender(config, tmp_path / "none", installation_name=NEW) == []
+    stored = common.parse_env_file(config / smtp.MODULE_DIR / ".env")
+    assert stored[smtp.KEY_FROM_HEADER] == f"Example Post <{ADDRESS}>"
+
+
+def test_a_start_names_the_stored_sender_name_it_cannot_use(tmp_path):
+    config = _config(tmp_path, _relay(**{smtp.KEY_FROM_NAME_OVERRIDE: "Mail $x"}))
+
+    with pytest.raises(render_core.RenderError, match=smtp.KEY_FROM_NAME_OVERRIDE):
+        render_core.ensure_relay_sender(config, tmp_path / "none", installation_name=NEW)
