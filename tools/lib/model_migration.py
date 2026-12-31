@@ -50,8 +50,9 @@ _NO_COUNTERPART = ("agentgateway has no budgets, users or teams, does not take o
                    "usage history, generates no images and serves no Ollama API.")
 # The team LiteLLM files the sessions of its own Admin UI under: no key anybody made.
 _UI_TEAM = "litellm-dashboard"
-# What LiteLLM writes in a list of models for "no restriction".
+# What LiteLLM writes in a list of models for "no restriction" and for "none of its own".
 _ANY_MODEL = frozenset({"all-proxy-models", "all-team-models"})
+_NO_DEFAULT_MODELS = "no-default-models"
 # Written by `--write` into the audit log as who changed the model file.
 _PERSON = "papaia-ctl"
 _KEYS_HEADER = ("# Keys for tools of your own (docs/model-gateway.md, \"Models and keys of "
@@ -173,8 +174,13 @@ class Key:
     models: tuple[str, ...]  # empty: every model
     limits: tuple[str, ...] = ()
     team: str | None = None
-    # The models the key's team allows; None: the team, if any, restricts none.
-    team_models: tuple[str, ...] | None = None
+    user: str | None = None
+    # The models the key's team or, without one, its user allows; None: no restriction.
+    allowed: tuple[str, ...] | None = None
+
+    @property
+    def holder(self) -> str:
+        return "team" if self.team else "user"
 
     @property
     def name(self) -> str:
@@ -225,6 +231,7 @@ def _own_keys(admin) -> tuple[list[Key], list[str]]:
                 tuple(m for m in models if isinstance(m, str) and m not in _ANY_MODEL),
                 _limits(row),
                 row["team_id"] if isinstance(row.get("team_id"), str) else None,
+                row["user_id"] if isinstance(row.get("user_id"), str) else None,
             ))
         pages = body.get("total_pages") if isinstance(body.get("total_pages"), int) else 1
         page += 1
@@ -239,18 +246,43 @@ def _teams(admin) -> list[dict]:
     return [r for r in rows if isinstance(r, dict) and r.get("team_id") != _UI_TEAM]
 
 
-def _restricted(key: Key, teams: list[dict]) -> Key:
-    """`key` with what its team allows. A team that is not listed allows nothing: what it
-    would allow cannot be told."""
-    if key.team is None:
-        return key
-    team = next((t for t in teams if t.get("team_id") == key.team), None)
-    if team is None:
-        return replace(key, team_models=())
-    models = [m for m in team.get("models") or [] if isinstance(m, str)]
+def _allowed(row: dict) -> tuple[str, ...] | None:
+    """The models a team or a user of LiteLLM is held to; None: any model."""
+    models = [m for m in row.get("models") or [] if isinstance(m, str)]
+    if _NO_DEFAULT_MODELS in models:
+        return ()
     if not models or _ANY_MODEL.intersection(models):
-        return key
-    return replace(key, team_models=tuple(models))
+        return None
+    return tuple(models)
+
+
+def _users(admin) -> dict[str, tuple[str, ...]]:
+    """The users of LiteLLM that are held to some models, with these."""
+    found: dict[str, tuple[str, ...]] = {}
+    page = pages = 1
+    while page <= pages:
+        status, body = admin.call("GET", f"/user/list?page={page}&page_size={_PAGE}")
+        rows = body.get("users") if isinstance(body, dict) else None
+        if status != 200 or not isinstance(rows, list):
+            raise model_gateway.ModelGatewayError(f"LiteLLM refused to list its users ({status})")
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("user_id"), str):
+                continue
+            allowed = _allowed(row)
+            if allowed is not None:
+                found[row["user_id"]] = allowed
+        pages = body.get("total_pages") if isinstance(body.get("total_pages"), int) else 1
+        page += 1
+    return found
+
+
+def _restricted(key: Key, teams: list[dict], users: dict[str, tuple[str, ...]]) -> Key:
+    """`key` with what LiteLLM holds it to: its team, or the user it belongs to. A team that
+    is not listed allows nothing: what it would allow cannot be told."""
+    if key.team is None:
+        return replace(key, allowed=users[key.user]) if key.user in users else key
+    team = next((t for t in teams if t.get("team_id") == key.team), None)
+    return replace(key, allowed=() if team is None else _allowed(team))
 
 
 @dataclass
@@ -320,7 +352,8 @@ def inventory(config_dir: Path, admin, repo_root: Path | None = None) -> Invento
         found.models.append((name, item, notes))
     keys, found.limits = _own_keys(admin)
     teams = _teams(admin)
-    found.keys = [_restricted(key, teams) for key in keys]
+    users = _users(admin)
+    found.keys = [_restricted(key, teams, users) for key in keys]
     found.teams = sorted(_shown(str(t.get("team_alias") or t.get("team_id"))) for t in teams)
     if repo_root is not None:
         from . import agentgateway  # it imports the render, which this module does not need
@@ -481,10 +514,11 @@ def _write_keys(config_dir: Path, keys: Iterable[Key], served: list[str],
         if key.name in named:
             continue
         wanted = list(key.models)
-        if key.team_models is not None:  # never more than its team allows
-            wanted = [m for m in (wanted or key.team_models) if m in key.team_models]
+        if key.allowed is not None:  # never more than its team or user allows
+            wanted = [m for m in (wanted or key.allowed) if m in key.allowed]
             if not wanted:
-                lines.append(f"NOT WRITTEN key {key.line()}: its team allows none of its models")
+                lines.append(
+                    f"NOT WRITTEN key {key.line()}: its {key.holder} allows none of its models")
                 continue
         if set(waiting) and (not wanted or set(wanted) & set(waiting)):
             lines.append(f"NOT WRITTEN key {key.line()}: a model of it is not written yet; "
@@ -500,7 +534,7 @@ def _write_keys(config_dir: Path, keys: Iterable[Key], served: list[str],
             f"key {key.name}: written to {model_file.KEYS_FILE}; after the next start "
             f"agentgateway's key is in $PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/"
             f"{key.name}" + (f"; not served: {', '.join(map(_shown, dropped))}" if dropped else "")
-            + ("; limited to what its team allows" if key.team_models is not None else "")
+            + (f"; limited to what its {key.holder} allows" if key.allowed is not None else "")
             + (f"; not carried over: {', '.join(key.limits)}" if key.limits else ""))
     if added:
         try:

@@ -898,6 +898,8 @@ cmd_start() {
     else
         docker compose ${compose_args[@]+"${compose_args[@]}"} up ${up_flags[@]+"${up_flags[@]}"}
     fi
+    # For the move of `upgrade` (upgrade.sh): a step that fails from here on leaves them up.
+    [ -z "${PAPAIA_STARTED_MARKER:-}" ] || : > "$PAPAIA_STARTED_MARKER"
 
     # After `up`, so LiteLLM is there when LocalAI answers. The init job need not have
     # finished: LocalAI reads a model's `<name>.yaml` on the first request for it.

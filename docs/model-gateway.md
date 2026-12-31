@@ -1304,8 +1304,8 @@ what became of each:
   its new value is in `$PAPAIA_CONFIG_DIR/ai/agentgateway/secrets/operator/<name>`: give it
   to whoever held the old one. Budgets, rate limits and expiry dates are not taken over; a
   blocked or expired key is left out. The key of a team gets no more than the team allows,
-  and is left out when that cannot be told. Of two aliases that give the same name, the first
-  is written and the other named.
+  and is left out when that cannot be told; a personal key gets no more than its user allows.
+  Of two aliases that give the same name, the first is written and the other named.
 - What is in the files already stays as it is, so the command can be run again.
 
 Delete the models in LiteLLM's Admin UI once the files hold them and each has its server key.

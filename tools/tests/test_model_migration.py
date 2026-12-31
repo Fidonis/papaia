@@ -37,9 +37,11 @@ prepared, installation = models.prepared, models.installation  # the fixtures
 class Admin(standalone.DatabaseLiteLLM):
     """LiteLLM with models, keys and teams of its database."""
 
-    def __init__(self, *models: dict, keys: tuple[dict, ...] = (), teams: tuple = ()) -> None:
+    def __init__(self, *models: dict, keys: tuple[dict, ...] = (), teams: tuple = (),
+                 users: tuple = ()) -> None:
         super().__init__(*models)
         self.teams = list(teams)
+        self.users = list(users)
         for number, row in enumerate(keys):
             self.keys[str(number)] = dict(row)
 
@@ -306,8 +308,26 @@ def test_limits_on_module_keys_and_further_deployments_are_named(installation):
     assert "model 'team-db' (2 deployments)" in said
 
 
+def test_a_personal_key_gets_no_more_than_its_user_allows(installation):
+    admin = Admin(
+        _stored("team-db"),  # a second model a key without a limit would get
+        keys=(_key("limited", user_id="u1"),
+              _key("closed", "papaia-chat", user_id="u2"),
+              _key("free", "papaia-chat", user_id="u3")),
+        users=({"user_id": "u1", "models": ["team-db"]},
+               {"user_id": "u2", "models": ["no-default-models"]},
+               {"user_id": "u3", "models": []}))
+
+    lines = "\n".join(model_migration.write(installation.config, installation.repo, admin))
+
+    found = {name: models for name, models, _ in model_file.keys(installation.config)}
+    assert found == {"limited": ["team-db"], "free": ["papaia-chat"]}, lines
+    assert "NOT WRITTEN key 'closed'" in lines and "its user allows none" in lines
+
+
 def test_a_team_key_gets_no_more_than_its_team_allows(installation):
     admin = Admin(
+        _stored("team-db"),
         keys=(_key("tool", team_id="t1"),
               _key("two", "papaia-chat", "papaia-embed", team_id="t1", max_budget=3),
               _key("other", "papaia-embed", team_id="t1"), _key("orphan", team_id="t9")),
@@ -439,18 +459,23 @@ cmd_setup() {
     esac
     @SETUP@; echo "setup done"
 }
-cmd_start() { echo "start on $(cat "$CONFIG_DIR/.env")"; echo "start $*"; @START@; }
+cmd_start() {
+    echo "start on $(cat "$CONFIG_DIR/.env")"; echo "start $*"
+    @START@
+}
 _upgrade_move_gateway 1.16.0 0 0
 echo "step over"
+exit "$_UPGRADE_MOVE_STATUS"
 """
 _MOVES = 'printf "%s\\n" --model-gateway=agentgateway'
 _BEFORE = "COMPOSE_PROFILES=litellm\n"
+# What `start` does once the containers are up (lib/sh/lifecycle.sh).
+_UP = ': > "$PAPAIA_STARTED_MARKER"'
 
 
 @pytest.fixture
 def step(tmp_path: Path):
     env = tmp_path / ".env"
-    env.write_text(_BEFORE, encoding="utf-8")
 
     def run(*, py_cli: str = _MOVES, setup: str = ":", start: str = "return 0"):
         script = _HARNESS.replace("@SH@", (REPO / "tools" / "lib" / "sh").as_posix())
@@ -482,25 +507,43 @@ def test_the_upgrade_step_moves_and_starts(step):
     assert step(start="return 4")[0] == 0
 
 
-def test_a_setup_that_fails_on_its_way_moves_nothing(step):
-    code, said, env = step(setup="false; echo ran-past")
+def test_a_setup_that_refuses_at_once_moves_nothing(step):
+    code, said, env = step(setup='[[ "$*" == *=litellm* ]] || echo "$0" >/dev/null; '
+                                 'echo "COMPOSE_PROFILES=litellm" > "$CONFIG_DIR/.env"; '
+                                 'false; echo ran-past')
     assert code == 0 and "ran-past" not in said, said
     assert "not moved" in said and "start " not in said and "step over" in said
-    assert env == _BEFORE  # also what `setup` had stored before it refused
+    assert "--model-gateway=litellm --config" not in said and env == _BEFORE
+
+
+def test_a_setup_that_fails_after_it_wrote_is_undone(step):
+    code, said, env = step(setup='[[ "$*" == *=litellm* ]] || false')
+    assert code == 0 and "not moved" in said and "start " not in said, said
+    # Back to the settings from before, and what stands beside them is made again.
+    assert "setup -y --model-gateway=litellm --config-dir=" in said and env == _BEFORE
+    code, said, env = step(setup="false")
+    assert code == 1 and "before the next start" in said and "step over" in said, said
+    assert env == _BEFORE
 
 
 def test_a_start_that_cannot_bring_the_stack_up_goes_back_to_litellm(step, tmp_path: Path):
-    once = f'if [ -e "{tmp_path.as_posix()}/once" ]; then return 0; fi; : > "$CONFIG_DIR/once"'
-    code, said, env = step(start=f"{once}; return 1")
-    assert code == 0 and "setup -y --model-gateway=litellm" in said and "serves again" in said
-    # The way back starts from the settings before the move: no profile agentgateway.
-    assert said.rindex("start on COMPOSE_PROFILES=litellm") > said.index("=litellm --config")
-    assert env == _BEFORE
+    once = (f'if [ -e "$CONFIG_DIR/once" ]; then {_UP}; return 0; fi; '
+            ': > "$CONFIG_DIR/once"')
+    # Status 3 as well: `start` uses it before the containers are up, too.
+    for status in (1, 3):
+        (tmp_path / "once").unlink(missing_ok=True)
+        code, said, env = step(start=f"{once}; return {status}")
+        assert code == 0 and "setup -y --model-gateway=litellm" in said, said
+        assert "serves again" in said
+        # The way back starts from the settings before the move: no profile agentgateway.
+        assert said.rindex("start on COMPOSE_PROFILES=litellm") > said.index("=litellm --config")
+        assert env == _BEFORE
     code, said, env = step(start="return 1")
-    assert code == 1 and "did not come back" in said and "step over" not in said, said
+    assert code == 1 and "did not come back" in said and "step over" in said, said
 
 
-def test_a_step_of_start_that_fails_keeps_the_move(step):
-    code, said, env = step(start="return 3")
-    assert code == 3 and "did not complete" in said, said
-    assert "--model-gateway=litellm --config" not in said and env != _BEFORE
+def test_a_step_that_fails_once_the_containers_run_keeps_the_move(step):
+    for status in (1, 3):
+        code, said, env = step(start=f"{_UP}; return {status}")
+        assert code == 3 and "did not complete" in said and "step over" in said, said
+        assert "--model-gateway=litellm --config" not in said and env != _BEFORE
