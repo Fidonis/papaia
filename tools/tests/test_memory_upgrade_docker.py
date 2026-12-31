@@ -213,7 +213,12 @@ def test_an_upgrade_keeps_what_the_database_holds_and_applies_the_journal(instal
 
     expected = {table: [row for row in rows if DORA not in json.dumps(row)]
                 for table, rows in before.items()}
-    assert installed.snapshot() == expected != before
+    after = installed.snapshot()
+    # The journal's replay leaves its own audit row, once.
+    written = [row for row in after["audit_outbox"] if row not in expected["audit_outbox"]]
+    assert [row["row"]["event"] for row in written] == ["erasure_replayed"]
+    after["audit_outbox"] = [row for row in after["audit_outbox"] if row not in written]
+    assert after == expected != before
     assert installed.journal.read_bytes() == journal
     assert installed.version() == f"papaia-memory schema {NEWEST}"
     assert installed.sql(
