@@ -48,11 +48,14 @@ a second, separate question sorts each candidate into the topics that are never 
 claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
 asks, in a short message that starts with it ("Merk dir: ...", "Vergiss, dass ..."), it counts at
 once; one message forgets at most three entries, with their history. After a request to forget, a
-second question looks through all her entries for the same matter. What it finds is not deleted:
-Mein Bereich asks her, one proposal per entry, and what the message itself brings along is only
-proposed, also in the mode `silent`. It is a model's judgement, so an entry in very different words
-can stay; Mein Bereich shows all of them. Only a request to forget deletes without asking back: a request to remember, "Vergiss nicht ..." included, drops no entry
-on that ground. Quoted lines and blocks of code are not her
+second question looks through all entries and open suggestions of the person for the same matter.
+An open suggestion it finds is dropped. An entry it finds is not deleted: Mein Bereich asks, one
+proposal per entry, and the proposal ends when the entry does. What the message itself brings along
+is only proposed, also in the mode `silent`, unless the person asks to keep it. It is a model's
+judgement, so an entry in very different words can stay. Nothing more is asked when the model gives
+no answer or when 50 suggestions already wait. Mein Bereich shows all entries. Only a request to
+forget deletes without asking back: a request to remember, "Vergiss nicht ..." included, drops no
+entry on that ground. Quoted lines and blocks of code are not her
 words and teach nothing. A question of its own asks which entries no longer hold after a message. A second one asks for
 whom it ends, so that a colleague who stops something takes no entry of hers along. An end that is only
 mentioned becomes a proposal, and saving it leaves nothing behind; rewriting the entry withdraws the
@@ -269,7 +272,7 @@ off, altogether or for this application: the service names them to the gateway, 
 them. An entry an answer told in other words is not recognised. Whoever wants to be sure starts a
 new conversation.
 
-While `papaia-memory` does not answer, nothing can be compared. In a request of a person, every
+While `papaia-memory` does not answer, or does not accept the token, nothing can be compared. In a request of a person, every
 answer before her last message is then replaced by a note, and the arguments of the calls in them
 are emptied, when both hold: another model that holds conversations is rated higher than the one
 asked (or the one asked is not rated), and the one asked is rated below `confidential`, the highest

@@ -1292,8 +1292,7 @@ class _PersonMemory(CustomLogger):
         else:
             answer = await self._post("/v1/context", token, {"route_class": route_class, **size},
                                       MEMORY_TIMEOUT)
-        if answer.status_code == 401:
-            return ""  # an expired token seen for the first time, or nobody's
+        # A token that is not accepted (401) counts as no answer: nothing can be compared then.
         if answer.status_code != 200 or len(answer.content) > MEMORY_MAX_BYTES:
             raise ValueError(f"status {answer.status_code}")
         given = answer.json()

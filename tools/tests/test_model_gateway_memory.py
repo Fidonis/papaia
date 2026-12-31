@@ -858,6 +858,12 @@ def test_while_the_memory_is_away_earlier_answers_are_left_out(hooks, memory, er
         assert data["messages"][-1]["content"] == "And now shorter."
 
 
+def test_a_token_that_is_not_accepted_leaves_earlier_answers_out(hooks, live):
+    live.handler.answer = (401, {})
+    data = run(live.make(), request(model="cloud", messages=_history("912 euros.")))
+    assert _earlier(data) == [hooks.LEFT_OUT]
+
+
 def test_a_model_nobody_rated_gets_no_earlier_answer_while_the_memory_is_away(hooks, memory):
     data = run(_away(memory), request(model="unknown", messages=_history("912 euros.")))
     assert _earlier(data) == [hooks.LEFT_OUT]

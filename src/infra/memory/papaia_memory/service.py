@@ -440,16 +440,20 @@ class Memory:
     def _ask_about_rest(self, request: Request, since: datetime, message: str, made: set[str],
                         source: str | None, correlation_id: str, now: float,
                         counts: dict[str, int]) -> None:
-        """After a request to forget: a second look at all her entries for the same matter. What
-        it finds is not deleted; she is asked in Mein Bereich, one proposal per entry. `made`:
-        the entries this message brought itself."""
+        """After a request to forget: a second look at all her entries and open suggestions for
+        the same matter. A suggestion it finds is dropped, as it is no memory yet. An entry it
+        finds is not deleted; she is asked in Mein Bereich, one proposal per entry. `made`: the
+        entries this message brought itself."""
         sub = request.person.sub
         with self._pool.person(sub) as cur:
             if self._learns(cur, request.module, since) is None:
                 return
-            cur.execute("SELECT id, text FROM memory.entry e WHERE state = 'active' "
+            # Suggestions first: what is dropped there makes room for the questions.
+            cur.execute("SELECT id, text FROM memory.entry e "
+                        "WHERE state IN ('active', 'proposed') AND NOT ends "
                         f"AND {_LIVE} AND NOT EXISTS (SELECT 1 FROM memory.entry p "
-                        "WHERE p.replaces = e.id AND p.ends) ORDER BY created_at, id")
+                        "WHERE p.replaces = e.id AND p.ends) "
+                        "ORDER BY state <> 'proposed', created_at, id")
             left = [row for row in cur.fetchall() if str(row["id"]) not in made]
         for batch in _batches(left):
             for number in self._judge.same_matter(message, [row["text"] for row in batch]):
@@ -459,10 +463,16 @@ class Memory:
                         if self._learns(cur, request.module, since) is None:
                             return
                         cur.execute("SELECT * FROM memory.entry WHERE id = %s "
-                                    "AND state = 'active' FOR UPDATE", (entry["id"],))
+                                    "AND state <> 'replaced' AND NOT ends FOR UPDATE",
+                                    (entry["id"],))
                         old = cur.fetchone()
                         if old is None or old["text"] != entry["text"]:
                             continue  # changed while the model was thinking
+                        if old["state"] == "proposed":
+                            self._drop(cur, sub, old, "person_forgot", request.person,
+                                       correlation_id, now)
+                            counts["removed"] += 1
+                            continue
                         new = self._propose_end(cur, sub, old, old["text"], source)
                         if new:
                             record(cur, request.person, correlation_id, now, "propose", "write",
@@ -475,14 +485,23 @@ class Memory:
     @staticmethod
     def _propose_end(cur: Any, sub: str, old: dict[str, Any], text: str,
                      source: str | None) -> str | None:
-        """A proposal to drop the entry, unless one is open; its id."""
+        """A proposal to drop the entry, unless one is open; its id. It ends when the entry does:
+        it holds the entry's words, which must not stay longer than the entry."""
         cur.execute("SELECT 1 FROM memory.entry WHERE replaces = %s AND ends", (old["id"],))
         if cur.fetchone():
             return None
         cur.execute("INSERT INTO memory.entry (sub, kind, text, origin, source_ref, state, "
-                    "replaces, ends) VALUES (%s, %s, %s, 'learned', %s, 'proposed', %s, true) "
-                    "RETURNING id", (sub, old["kind"], text, source, old["id"]))
+                    "replaces, ends, valid_until) "
+                    "VALUES (%s, %s, %s, 'learned', %s, 'proposed', %s, true, %s) RETURNING id",
+                    (sub, old["kind"], text, source, old["id"], old["valid_until"]))
         return str(cur.fetchone()["id"])
+
+    def _drop(self, cur: Any, sub: str, old: dict[str, Any], reason: str, person: Person,
+              correlation_id: str, now: float) -> None:
+        """Deletes the entry with its history, for good also after a restore."""
+        cur.execute(_WITH_HISTORY, (old["id"],))
+        note(cur, self._journal, sub, [r["name"] for r in cur.fetchall()], reason)
+        record(cur, person, correlation_id, now, "forget", "delete", str(old["id"]))
 
     def _end_entry(self, sub: str, module: str, since: datetime, entry: dict[str, Any],
                    text: str, forget: bool, plainly: bool, source: str | None, person: Person,
@@ -501,10 +520,8 @@ class Memory:
             if old["state"] == "proposed" and not forget and not plainly:
                 return None
             if forget or old["state"] == "proposed" or (mode == "silent" and plainly and not own):
-                cur.execute(_WITH_HISTORY, (old["id"],))
-                note(cur, self._journal, sub, [r["name"] for r in cur.fetchall()],
-                     "person_forgot" if forget else "ended")
-                record(cur, person, correlation_id, now, "forget", "delete", str(old["id"]))
+                self._drop(cur, sub, old, "person_forgot" if forget else "ended", person,
+                           correlation_id, now)
                 return "removed"
             new = self._propose_end(cur, sub, old, text, source)
             if new is None:
