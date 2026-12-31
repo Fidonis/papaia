@@ -331,3 +331,37 @@ def test_a_config_is_read_without_the_check(tmp_path):
     done, calls = _shell(tmp_path, f"_addon_compose config foreign {tmp_path.as_posix()}/addon")
     assert done.returncode == 0, done.stderr
     assert any(c.startswith("docker compose -p foreign ") for c in calls)
+
+
+# ── a copied or moved configuration directory ────────────────────────────────
+
+
+def test_a_copy_of_the_configuration_is_the_same_installation(setup, tmp_path):
+    """`cp -a` to another place and the old directory still there: the containers were started
+    from the old one and are this installation's all the same."""
+    _, config_dir = setup("papaia-b")
+    old = tmp_path / "old-config"
+    shutil.copytree(config_dir, old)
+    run = _docker([_row("wiki-app-1", old)])
+    assert addon_owner.refusal(config_dir, NAME, NAME, run=run) is None
+    # Another core project: another installation. Without a readable name: not known as ours.
+    (old / ".env").write_text("COMPOSE_PROJECT_NAME='papaia-c'\n", encoding="utf-8")
+    assert addon_owner.refusal(config_dir, NAME, NAME, run=run) is not None
+    (old / ".env").unlink()
+    assert addon_owner.refusal(config_dir, NAME, NAME, run=run) is not None
+    # A file without the key is the default environment.
+    (old / ".env").write_text("OTHER=1\n", encoding="utf-8")
+    assert addon_owner.refusal(config_dir, NAME, NAME, run=run) is not None
+    _env(config_dir, "papaia")
+    assert addon_owner.refusal(config_dir, NAME, NAME, run=run) is None
+
+
+def test_a_refused_install_names_a_way_out(setup, tmp_path):
+    _, config_dir = setup("papaia-b")
+    other = tmp_path / "other-config"
+    other.mkdir()
+    run = _docker([_row("wiki-app-1", other)])
+    assert "setup --env" in addon_owner.refusal(config_dir, NAME, NAME, install=True, run=run)
+    deployment.record_project(config_dir, NAME, NAME)
+    problem = addon_owner.refusal(config_dir, NAME, NAME, install=True, run=run)
+    assert f"addon forget {NAME}" in problem
