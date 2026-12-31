@@ -105,8 +105,7 @@ The declaration belongs to add-on contract generation 7: a core below it would i
 add-on with the declaration unread, so `addon check` reports such a core as incompatible;
 `operator_hosts` belongs to generation 33. An add-on that declares it lists
 `requires.addon_api: [33]` and no older generation: with `[7, 33]` or without `requires` the check
-lets an older core pass, whose render then stops at the unknown field and removes the
-attachments of every add-on.
+lets an older core pass, whose render then stops at the unknown field, for every add-on.
 
 `papaia-ctl` then:
 
@@ -244,21 +243,26 @@ lists already gets 443 next to its ports) and stops, naming the file, the entry,
 add-on, when
 
 - an active add-on named in the file declares no frame, or a host lies outside every frame of it;
-- a host is one of the names in `security/protected-hosts.yaml` (compared in normal form);
 - an entry is malformed: unknown field, wildcard, address, port, scheme, upper case, trailing dot,
   an empty or too long list, or a name whose last label is a number (`127.1`, `0x7f.0.0.1`), which
   a resolver reads as an address.
 
+A host that is one of the names in `security/protected-hosts.yaml` (compared in normal form) is
+not added: the render warns and goes on, so that the protected list reaches the proxy.
+
 Like every unusable declaration, an error in the file or in the frame of one add-on stops the whole
-render and removes the attachments of all add-ons until it is fixed; the message names the file or
-the add-on. Entries for a name that is not installed at all (usually a typo) are skipped with a
-warning on the render.
+render; the message names the file or the add-on. The configuration and the attachments rendered
+before stay in force until it is fixed, so **a host taken out of the file stays reachable as long
+as the file or a frame has an error**. `addon install`, `addon upgrade` and `addon rollback` check
+the frames of the version they are about to register and refuse one that does not take in a listed
+host, before anything changes. The way back that `addon upgrade` takes itself when an image of the
+new version may not start is not held by this: it returns to the version the containers still run.
 
 Entries for add-ons that are not installed or not active are checked for form and otherwise
-ignored, so an uninstall never stops the exit of the others (a name that is not installed at all
-also gets a warning). After editing the file run
-`papaia-ctl start` (or any `addon` command); the proxy applies the change within five seconds of
-the render.
+ignored, so an uninstall never stops the exit of the others; a name that is not installed at all
+(usually a typo) also gets a warning on the render. After editing the file run `papaia-ctl start`
+(or any `addon` command) and check that it succeeds; the proxy applies the change within five
+seconds of the render.
 
 The protected hosts still win. The render compares names only, so a protected system listed by
 its address stays protected through the proxy, which checks the addresses behind every name

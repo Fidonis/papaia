@@ -1114,7 +1114,7 @@ def manifest_generation_features(manifest: dict) -> list[tuple[str, int]]:
     if isinstance(networks, dict) and networks.get("egress") is not None:
         used.append(("networks.egress", GENERATION_FEATURES["networks.egress"]))
         declared = networks["egress"]
-        if isinstance(declared, dict) and declared.get("operator_hosts") is not None:
+        if isinstance(declared, dict) and "operator_hosts" in declared:
             used.append((
                 "networks.egress.operator_hosts",
                 GENERATION_FEATURES["networks.egress.operator_hosts"],

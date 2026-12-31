@@ -230,17 +230,21 @@ die genauen Hosts in `$PAPAIA_CONFIG_DIR/security/egress-operator-hosts.yaml` ei
 
 Die Hosts gelten nur für die genannten Add-ons, nur auf Port 443, klein geschrieben, ohne
 Wildcard, Adresse, Port und Schema. Ohne Rahmen im Manifest bekommt ein Add-on keinen solchen
-Host; ein Host außerhalb des Rahmens oder ein geschützter Host (`security/protected-hosts.yaml`)
-bricht das Rendern mit einer Meldung ab, die Datei, Eintrag, Host und Add-on nennt. Nach der
-Änderung `papaia-ctl start` (oder ein beliebiger `addon`-Befehl) ausführen. Der Ausgang prüft die
+Host; ein Host außerhalb des Rahmens bricht das Rendern mit einer Meldung ab, die Datei, Eintrag,
+Host und Add-on nennt. Ein geschützter Host (`security/protected-hosts.yaml`) wird nicht in die
+Liste aufgenommen; das Rendern meldet ihn und läuft weiter, damit die Schutzliste den Ausgang
+erreicht. Nach der Änderung `papaia-ctl start` (oder ein beliebiger `addon`-Befehl) ausführen und
+prüfen, dass der Befehl durchläuft. Der Ausgang prüft die
 Adressen hinter jedem Namen wie sonst; interne Adressen bleiben gesperrt, bis der Betreiber den
 Bereich freigibt. Ausnahme wie bei jedem erlaubten Namen: Mit Unternehmensproxy geht ein Name,
 der im Stack nicht auflöst, nur nach dem Namen geprüft an den Unternehmensproxy weiter. Namen,
 die auf eine Zahl enden (`127.1`), sind nicht zulässig. Ein Fehler in der Datei oder im Rahmen
-eines Add-ons bricht das Rendern ab und entfernt die Anbindungen aller Add-ons, bis er behoben
-ist; ein Add-on-Name, der nicht installiert ist (meist ein Tippfehler), wird beim Rendern
-gemeldet und übersprungen. Ein Add-on, das den Rahmen erklärt, verlangt
-`requires.addon_api: [33]` und keine ältere Generation. Einzelheiten: [egress.md](../../egress.md#operator-hosts-operators).
+eines Add-ons bricht das Rendern ab. Bis er behoben ist, bleiben die zuletzt gerenderte
+Konfiguration und die Anbindungen in Kraft: **Ein aus der Datei entfernter Host bleibt so lange
+erreichbar.** `addon install`, `addon upgrade` und `addon rollback` lehnen eine Version, deren
+Rahmen einen eingetragenen Host nicht umfasst, ab, bevor sich etwas ändert. Ein Add-on-Name, der
+nicht installiert ist (meist ein Tippfehler), wird beim Rendern gemeldet und übersprungen. Ein
+Add-on, das den Rahmen erklärt, verlangt `requires.addon_api: [33]` und keine ältere Generation. Einzelheiten: [egress.md](../../egress.md#operator-hosts-operators).
 
 Prüfen lässt sich die Liste mit einem Mitschnitt am Ausgang des Hosts (zum Beispiel
 `tcpdump` auf der Schnittstelle nach außen) über einen Arbeitstag: Jede Verbindung muss zu

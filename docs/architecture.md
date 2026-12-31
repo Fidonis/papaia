@@ -573,9 +573,8 @@ manifest key an older core ignores: an add-on runs the same without its presets,
 not add 31 to `requires.addon_api` for them and stays installable on such a core.
 Generation 33 (`networks.egress.operator_hosts`, [`egress.md`](egress.md#operator-hosts-operators)):
 an add-on that declares the key lists `requires.addon_api: [33]` and no older generation,
-because the render of an older core stops at the unknown field and takes the exit away from
-every add-on. `addon check` refuses such an add-on on an older core only while it lists no
-generation below 33.
+because the render of an older core stops at the unknown field, for every add-on. `addon check`
+refuses such an add-on on an older core only while it lists no generation below 33.
 
 | Gen. | Meaning | ADR |
 |---|---|---|
