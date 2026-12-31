@@ -3001,20 +3001,31 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     join_override_file.unlink(missing_ok=True)
     egress.override_path(config_dir, name).unlink(missing_ok=True)
 
-    bundle_dir = config_dir / "addons" / name
-    if purge and bundle_dir.is_dir():
-        shutil.rmtree(bundle_dir)
-    elif not purge and deployment.PROJECT_KEY in entry:
+    if not purge and deployment.PROJECT_KEY in entry:
         # Also one an operator set: the volumes are kept, and a later install needs it.
         deployment.record_project(config_dir, name, deployment.addon_project(entry, repo_root))
 
     deployed["addons"] = [a for a in addon_entries if a.get("name") != name]
     deployment.save(config_dir, deployed)
 
+    # After the entry: a bundle that cannot be deleted never leaves a registered add-on
+    # without its settings. What belongs to root is gone by now (lib/sh/addon.sh).
+    bundle_dir = config_dir / "addons" / name
+    bundle_left = None
+    if purge and bundle_dir.is_dir():
+        try:
+            shutil.rmtree(bundle_dir)
+        except OSError as exc:
+            bundle_left = exc
+
     _render_integration(config_dir, repo_root)
     agentgateway.refresh(config_dir, repo_root)
 
     print(f"Addon uninstalled: {name}")
+    if bundle_left is not None:
+        print(f"WARNING: the settings of addon '{name}' could not be deleted completely: "
+              f"{bundle_left}. Delete what is left with: sudo rm -r '{bundle_dir}'",
+              file=sys.stderr)
     if kept_folders:
         print(f"WARNING: {addon_data.uninstall_warning(name, kept_folders)}", file=sys.stderr)
     return 0

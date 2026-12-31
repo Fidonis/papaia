@@ -1950,6 +1950,55 @@ _addon_down_purge() {
     _purge_volumes --name="$addon_name"
 }
 
+# The topmost folders in the config bundle of add-on $1 that this account cannot delete, one
+# per NUL: a step of the add-on wrote into them as root, for one into the `keys` folder of
+# its `client_keys`, which the container engine makes for root. An empty one needs only its
+# parent.
+_addon_foreign_folders() {
+    local bundle="$CONFIG_DIR/addons/$1"
+    [ -d "$bundle" ] && [ ! -L "$bundle" ] || return 0
+    find "$bundle" -type d \( ! -exec test -r {} \; -o ! -exec test -x {} \; \
+        -o ! -empty ! -exec test -w {} \; \) -print0 -prune 2>/dev/null || true
+}
+
+# Deletes those folders of add-on $1 the way they were written: as root in a short-lived
+# container that mounts the bundle. With $2 = check it deletes nothing and only finds out
+# whether that will work. Returns 1 when it does not, and names the command that hands the
+# folders over. The folders are never handed over while the add-on may run again: its steps
+# without capabilities write into them only as long as they are root's.
+_addon_delete_foreign_folders() {
+    local bundle="$CONFIG_DIR/addons/$1" step="$2" physical folder rc=0
+    local -a folders=() targets=()
+    while IFS= read -r -d '' folder; do
+        folders+=("$folder")
+        targets+=("/target${folder#"$bundle"}")
+    done < <(_addon_foreign_folders "$1")
+    [ "${#folders[@]}" -gt 0 ] || return 0
+
+    physical="$(_physical_path "$bundle")" || physical=""
+    # The bundle itself is not deleted here: its settings are read until the entry is gone.
+    if [ -z "$physical" ] || [ "${targets[0]}" = /target ]; then
+        rc=1
+    elif [ "$step" = check ]; then
+        # shellcheck disable=SC2016  # expanded by the shell in the container
+        _docker_run --network none -v "$(_docker_hostpath "$physical"):/target" "$BACKUP_IMAGE" \
+            sh -c 'for d in "$@"; do [ -w "$d" ] || exit 1; done' sh \
+            ${targets[@]+"${targets[@]}"} || rc=1
+    else
+        info "Some folders in $bundle belong to root (written by containers); deleting them through a container..."
+        _docker_run --network none -v "$(_docker_hostpath "$physical"):/target" "$BACKUP_IMAGE" \
+            rm -rf -- ${targets[@]+"${targets[@]}"} || rc=1
+    fi
+    [ "$rc" -ne 0 ] || return 0
+    error "These folders of addon $1 belong to another account, and a container cannot delete them:"
+    for folder in ${folders[@]+"${folders[@]}"}; do
+        error "  $folder"
+    done
+    error "Hand them over, then run the command again:"
+    error "  sudo chown -R $(id -u):$(id -g)$(printf " '%s'" ${folders[@]+"${folders[@]}"})"
+    return 1
+}
+
 cmd_addon_uninstall() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" purge_data=0 force=0 delete_roles=0
     while [ $# -gt 0 ]; do
@@ -1988,6 +2037,10 @@ cmd_addon_uninstall() {
     _addon_require_own "$addon_name" || exit 2
     local addon_path
     addon_path="$(_addon_path "$addon_name")"
+    if [ "$purge_data" -eq 1 ] && ! _addon_delete_foreign_folders "$addon_name" check; then
+        error "Nothing was removed."
+        exit 3
+    fi
     # The add-on's realm roles are listed and confirmed before anything is removed.
     local roles_plan
     roles_plan="$(mktemp)"
@@ -2017,6 +2070,11 @@ cmd_addon_uninstall() {
             error "command again after that; --force goes on when its clean-up action fails without"
             error "the data. 'addon uninstall $addon_name' without --purge-data leaves the volumes."
             exit "$purged"
+        fi
+        if ! _addon_delete_foreign_folders "$addon_name" delete; then
+            rm -f "$roles_plan"
+            error "Addon $addon_name is not uninstalled: its volumes are deleted, its settings are not."
+            exit 3
         fi
     else
         _addon_compose down "$addon_name" "$addon_path"

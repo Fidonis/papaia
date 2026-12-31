@@ -2338,6 +2338,11 @@ add-on's, by its name or by a project several add-ons shared, is named, but does
 command. In a distributed installation the volumes stay on the node of the add-on, and the
 command says so.
 
+A folder in the config bundle that a container wrote as root, such as `addons/<name>/keys` of an
+add-on with `client_keys`, is deleted through a short-lived container. When that cannot work, the
+command names the folder and the `sudo chown` that hands it over, and exits 3 before anything is
+removed.
+
 Up to 1.15.0 the command could report success and leave such volumes. To look for them:
 
 ```bash
