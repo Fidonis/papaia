@@ -677,7 +677,8 @@ def _register_of(repo_root: Path, config_dir: Path) -> rs.Register:
     add-ons. An upgrade reads the pairings of its target with the installed code, and the
     target may pair names the installed register does not know."""
     path = Path(repo_root) / "tools" / "lib" / rs.REGISTER_PATH.name
-    return rs.reading_register(config_dir, path if path.is_file() else rs.REGISTER_PATH)
+    other = path.is_file() and path.resolve() != rs.REGISTER_PATH.resolve()
+    return rs.reading_register(config_dir, path if other else None)
 
 
 def _trusted_bom(repo_root: Path, anchor: str | None = None) -> dict | None:

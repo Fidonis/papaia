@@ -1006,13 +1006,15 @@ def _add_installation(register: Register, config_dir: Path, register_path: Path)
     return register if installation is None else register.with_installation(installation)
 
 
-def layered_register(config_dir: Path, path: Path = REGISTER_PATH) -> Register:
+def layered_register(config_dir: Path, path: Path | None = None) -> Register:
     """`load_register` with the installation layer of `config_dir`, for whoever changes the
-    realm or releases rights: RealmSyncError where the layer cannot be used."""
-    return _add_installation(load_register(path), config_dir, path)
+    realm or releases rights: RealmSyncError where the layer cannot be used. `path` is the
+    register of another core tree."""
+    register = load_register() if path is None else load_register(path)
+    return _add_installation(register, config_dir, path or REGISTER_PATH)
 
 
-def reading_register(config_dir: Path, path: Path = REGISTER_PATH) -> Register:
+def reading_register(config_dir: Path, path: Path | None = None) -> Register:
     """`layered_register` for readers that must not stop the stack: a layer that cannot be
     used is a warning, and the platform layer alone counts, so no installed name is known
     and nothing is released for one."""
@@ -1029,7 +1031,7 @@ def reading_register(config_dir: Path, path: Path = REGISTER_PATH) -> Register:
             file=sys.stderr,
             flush=True,
         )
-    register = copy.copy(load_register(path))
+    register = copy.copy(load_register() if path is None else load_register(path))
     register.layered = True
     register.degraded = reason
     return register
