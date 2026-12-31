@@ -1582,6 +1582,33 @@ def test_a_second_look_without_an_answer_keeps_what_the_first_did(service):
         "kept=0 proposed=0 removed=1 refused=0 unchecked=1")
 
 
+def test_an_open_suggestion_about_the_same_matter_is_dropped(service):
+    service.add("Leitet das Lager")
+    service.propose("Leitet das Lager am Standort Nord")
+    service.propose("Mag Tee")
+    service.model(rest=["Lager"])
+    assert service.learn("Vergiss bitte, dass ich das Lager leite.") == (
+        "kept=0 proposed=1 removed=1 refused=0")
+    assert _asked_back(service) == ["Leitet das Lager"]
+    assert service.sql("SELECT text FROM memory.entry "
+                       "WHERE state = 'proposed' AND NOT ends") == ["Mag Tee"]
+
+
+def test_the_question_to_drop_an_entry_ends_when_the_entry_does(service):
+    values = service.me("GET").json["groups"]["learning"]
+    service.me("PUT", "/learning", {**values["values"], "learning": "silent"},
+               etag=values["etag"])
+    service.model([{"text": "Wohnt in Passau"}])
+    service.learn("Ich wohne in Passau.")  # learned: it runs out
+    service.model(rest=["Passau"])
+    assert "proposed=1" in service.learn("Vergiss bitte, wo ich wohne.")
+    assert service.sql("SELECT count(valid_until) || ' ' || count(DISTINCT valid_until) "
+                       "FROM memory.entry") == ["2 1"]
+    service.sql("UPDATE memory.entry SET valid_until = now() - interval '1 minute'")
+    service.sql("SELECT memory.sweep()")
+    assert service.sql("SELECT text FROM memory.entry") == []
+
+
 def test_the_model_never_promises_to_learn_where_nothing_is_learned(service):
     assert "are taken up on their own" in service.context()
     service.switch(learning=False)
