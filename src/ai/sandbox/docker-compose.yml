@@ -25,7 +25,7 @@ x-papaia-logging: &papaia-logging
 services:
   mcp-sandbox:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-sandbox:1.16.1@sha256:2e5bc91ad93e5446653accbc3ce0ce9fcf06ea9823f09bb1ba92dc2f15084eb5
+    image: ghcr.io/fidonis/papaia-sandbox:1.16.1@sha256:89c0c0c6133b8f8a0febe7dfda867589692557b58dc40f7514bfdcd085a9d5ee
     restart: unless-stopped
     environment:
       # The token check: issuer exact, signing keys at the identity provider's internal
@@ -120,7 +120,7 @@ services:
 
   papaia-sandbox-executor:
     logging: *papaia-logging
-    image: ghcr.io/fidonis/papaia-sandbox-executor:1.16.1@sha256:9139ceb8039b04874b71935491c27ba39010622a14fd2e28698d20d756d5fa61
+    image: ghcr.io/fidonis/papaia-sandbox-executor:1.16.1@sha256:3f845f30ab356334a528b8ec8178ebcc2bb14335abc3dc1e6931ea5bb8d4fb20
     restart: unless-stopped
     # No interface but loopback, whatever the operator sets: run_code_online goes through
     # the gateway's socket to papaia-egress.
