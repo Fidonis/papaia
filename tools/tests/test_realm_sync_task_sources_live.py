@@ -506,7 +506,8 @@ def _device_flow(password: str, scope: str) -> tuple[int, dict]:
 
 def test_flow_cli_signs_a_person_in_for_flow_and_gets_nothing_else(synced):
     """Fidonis/papaia#1134: the device flow with `aud-flow` names `flow`, like the console's
-    sign-in. No other audience, no delegation, no exchange, by the client or of its token."""
+    sign-in. No other audience, no delegation, no exchange, by the client or of its token.
+    Keycloak refuses no scope the client lacks in the device flow: it leaves it out."""
     key, *_, password = synced
     status, body = _device_flow(password, "openid aud-flow")
     assert status == 200, body.get("error")
@@ -515,8 +516,11 @@ def test_flow_cli_signs_a_person_in_for_flow_and_gets_nothing_else(synced):
     assert claims["sid"] and claims["person_id"] == claims["sub"]
     assert "papaia-admin" not in set(claims.get("roles") or [])
     for scope in ("aud-papaia-data", "aud-mcp-paperless", "offline_access"):
-        status, refused = _device_flow(password, f"openid {scope}")
-        assert (status, refused.get("error")) == (400, "invalid_scope"), scope
+        status, other = _device_flow(password, f"openid {scope}")
+        assert status == 200, (scope, other.get("error"))
+        plain = _claims(other["access_token"])
+        assert "aud" not in plain and scope not in plain["scope"].split(), scope
+        assert _claims(other["refresh_token"])["typ"] == "Refresh", scope
     exchange = {
         "grant_type": TE,
         "subject_token": body["access_token"],
@@ -526,7 +530,7 @@ def test_flow_cli_signs_a_person_in_for_flow_and_gets_nothing_else(synced):
         "scope": "aud-flow",
     }
     status, refused = _post(exchange)
-    assert status in (400, 401, 403), refused.get("error")
-    for client_id in (CONSOLE, "flow-engine"):
+    assert (status, refused.get("error")) == (400, "invalid_request")
+    for client_id in (CONSOLE, "flow-engine", "papaia-me", "papaia-studio-gateway"):
         status, result = _exchange(key, client_id, body["access_token"], "openid")
         assert (status, result["error"]) == (403, "access_denied"), client_id
