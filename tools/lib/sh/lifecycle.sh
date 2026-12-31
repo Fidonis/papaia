@@ -394,6 +394,30 @@ _me_web_reload_module_ca() {
     fi
 }
 
+# After a switch back from `kritis` the bundled proxy starts with its folder of the platform
+# PKI once more, because its stored hosts name files there (lib/module_tls.py,
+# edge_hosts_left). Once npm-provision has rewritten them, a running proxy is recreated
+# without the folder, so `standard` does not keep a client key mounted. Nothing happens under
+# `kritis`, or while a host made by hand still names a file there. Never fatal: the next
+# `start` leaves the folder out as well.
+_edge_release_module_tls() {
+    [ -f "$CONFIG_DIR/overrides/docker-compose.module-tls.override.yml" ] || return 0
+    local released
+    released="$(py_cli module-tls-release)" || return 0
+    [ "${released%$'\r'}" = released ] || return 0
+    _core_overrides quiet
+    local -a core_args=(-f "$COMPOSE_FILE" ${CORE_OVERRIDES[@]+"${CORE_OVERRIDES[@]}"}
+        --env-file "$REPO_ROOT/src/.env")
+    [ -n "$(docker compose ${core_args[@]+"${core_args[@]}"} ps --status running --quiet \
+        nginx-proxy-manager 2>/dev/null)" ] || return 0
+    info "Recreating the proxy without the certificates of the kritis profile"
+    if ! docker compose ${core_args[@]+"${core_args[@]}"} up -d --no-deps --wait \
+            nginx-proxy-manager; then
+        warn "The proxy was not recreated without the certificates of the kritis profile; run"
+        warn "'papaia-ctl start' again."
+    fi
+}
+
 # ── post-restore before the first module ────────────────────────────────
 # The step is `papaia-ctl post-restore` (backup.sh, lib/post_restore.py). A restore that
 # wrote something leaves $CONFIG_DIR/post-restore.pending with the second it began, until
@@ -992,6 +1016,8 @@ cmd_start() {
         addons_not_started="${failed_addons[*]}"
         failed_steps+=("Add-on(s) not started: ${addons_not_started}. The core and the other add-ons run; fix the cause above, then run 'papaia-ctl addon start <name>' for each (or upgrade the add-on to a version that starts).")
     fi
+
+    _edge_release_module_tls
 
     # papaia-ctl's own audit rows (this start's included) to papaia-audit, once it answers
     # (lib/audit_delivery.py). Rows that do not go now wait; `doctor audit_outbox` warns.

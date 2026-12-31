@@ -2444,6 +2444,19 @@ def cmd_npm_provision(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_module_tls_release(args: argparse.Namespace) -> int:
+    """Write the override of the platform certificates again and print `released` when it is
+    not needed any more (gen_override.generate_module_tls_override)."""
+    try:
+        path = gen_override.generate_module_tls_override(Path(args.config_dir))
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if path is None:
+        print("released")
+    return 0
+
+
 def cmd_proxy_list(args: argparse.Namespace) -> int:
     """Host name -> internal target for every interface (lib/ingress.py): what an
     external proxy forwards, what the bundled proxy serves."""
@@ -6248,6 +6261,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_npm = sub.add_parser("npm-provision")
     p_npm.add_argument("--profiles", default="")
     p_npm.set_defaults(func=cmd_npm_provision)
+
+    p_tls_release = sub.add_parser("module-tls-release")
+    p_tls_release.set_defaults(func=cmd_module_tls_release)
 
     p_secrets_rotate = sub.add_parser("secrets-rotate")
     p_secrets_rotate.add_argument("--target", required=True)
