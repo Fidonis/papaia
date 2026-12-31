@@ -637,17 +637,18 @@ def test_a_rollback_to_a_version_without_the_frame_is_refused_before_anything_ch
 
 def test_the_way_back_of_a_failed_upgrade_is_not_held_by_the_file(tmp_path, config_dir, run,
                                                                   capsys):
-    """The containers still run the old version: the registration goes back to it, and the
-    render names the host that version cannot take."""
+    """The containers still run the old version: the registration goes back to it, the command
+    succeeds and names the host and the next step; the render waits for the corrected file."""
     assert run("addon-install", f"--path={_version(tmp_path, 1, None)}") == 0
     assert run("addon-upgrade-apply", f"--path={_version(tmp_path, 2, [FRAME])}") == 0
     _hosts(config_dir, [_entry("contoso.sharepoint.com")])
     capsys.readouterr()
 
-    assert run("addon-rollback-apply", "--automatic") != 0
+    assert run("addon-rollback-apply", "--automatic") == 0
 
-    captured = capsys.readouterr()
-    assert "is refused" not in captured.err and "'contoso.sharepoint.com'" in captured.err
+    err = capsys.readouterr().err
+    assert "is refused" not in err and "'contoso.sharepoint.com'" in err
+    assert "papaia-ctl start" in err
     registered = deployment.load(config_dir)["addons"][0]
     assert Path(registered["path"]).parent.name == "v1"
 

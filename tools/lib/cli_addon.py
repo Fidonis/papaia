@@ -2386,7 +2386,7 @@ def _rollback_target(args: argparse.Namespace) -> tuple[dict, dict, Path, dict] 
     ):
         return None
     # An upgrade that failed goes back to the version its containers still run, whatever the
-    # operator hosts file lists; the render then names the host that version cannot take.
+    # operator hosts file lists (_addon_rollback_apply then leaves the render out).
     if not getattr(args, "automatic", False) and _operator_hosts_refuse(
         Path(args.config_dir), args.name, manifest
     ):
@@ -2531,7 +2531,18 @@ def _addon_rollback_apply(args: argparse.Namespace, held: contextlib.ExitStack) 
     else:
         _record_way_back(config_dir, repo_root, args.name, target, manifest, kept)
     deployment.save(config_dir, deployed)
-    _render_integration(config_dir, repo_root)
+    # The way back of a failed upgrade to a version whose frames do not take a listed host:
+    # the render would stop, so it is left to the start after the file is corrected. The way
+    # back itself is done; failing here would report it as not done.
+    unrendered = (
+        egress.operator_hosts_refusal(config_dir, args.name, manifest) if automatic else None
+    )
+    if unrendered is None:
+        _render_integration(config_dir, repo_root)
+    else:
+        print(f"WARNING: addon '{args.name}': {unrendered}.", file=sys.stderr)
+        print("The configuration was not rendered again; correct the file, then run"
+              " 'papaia-ctl start'.", file=sys.stderr)
     _print_image_pins(pins)
     print(f"Addon rolled back: {args.name} {old_version} -> {entry.get('version') or 'unknown'}")
     return 0
