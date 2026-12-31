@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_images import _new_keypair
 
 from lib import age, backup_crypt, provenance
 from lib import upgrade_stages as us
@@ -57,8 +58,13 @@ py_cli() {
 _lock() { if [ -f "$CONFIG_DIR/state/write-lock.json" ]; then echo on; else echo off; fi; }
 _require_setup_done() { :; }
 _topology_mode() { echo single; }
-_verify_images() { echo "verify-images" >> "@LOG@"; }
-_addon_image_flags() { :; }
+_verify_images() {
+    echo "verify-images" >> "@LOG@"
+    local a
+    for a in "$@"; do [[ "$a" != --accept-unlisted=* ]] || echo "verify-accept $a" >> "@LOG@"; done
+}
+# The add-ons the run moves, whose new images are listed as well (lib/sh/lifecycle.sh).
+_addon_image_flags() { [ "$#" -eq 0 ] || echo "image-flags $*" >> "@LOG@"; }
 _addon_image_files_remove() { :; }
 cmd_backup() {
     echo "backup lock=$(_lock)" >> "@LOG@"
@@ -71,7 +77,11 @@ cmd_backup() {
 cmd_stop() { echo "stop lock=$(_lock) $*" >> "@LOG@"; }
 cmd_setup() { echo "setup lock=$(_lock)" >> "@LOG@"; }
 cmd_start() { echo "start lock=$(_lock) $*" >> "@LOG@"; return "${START_RC:-0}"; }
-cmd_addon_upgrade() { echo "addon-upgrade lock=$(_lock) $*" >> "@LOG@"; }
+cmd_addon_upgrade() {
+    echo "addon-upgrade lock=$(_lock) $*" >> "@LOG@"
+    # The image check of `addon upgrade` refusing the new version of the named add-on.
+    [ "${REFUSE_IMAGES_OF:-}" != "$1" ] || [[ " $* " == *--accept-unlisted-images* ]] || return 2
+}
 cmd_addon_stop() { echo "addon-stop $*" >> "@LOG@"; }
 _cli_at() {
     # The target's runtime environment (lib/sh/runtime.sh) is not built here.
@@ -790,3 +800,96 @@ def test_the_accepted_modules_are_confirmed_under_the_write_lock(clone: dict):
     assert text.index("cmd_backup") < text.index('_upgrade_accept_record "$worktree"')
     assert text.index('_upgrade_accept_record "$worktree"') < text.index(
         "Stopping and removing the containers")
+
+
+# ── the images of the version --addon-path moves to (Fidonis/papaia#1113) ────
+
+
+def _pinned_key(clone: dict) -> None:
+    """A release key in the checkout, so that a run without --insecure-images finds its
+    trust anchor; the image check itself is the stand-in of the harness."""
+    _, public = _new_keypair(clone["repo"].parent)
+    key = clone["repo"] / "compat" / "release-key.pub"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text(public, encoding="ascii")
+
+
+def test_stage_0_lists_the_new_version_of_a_moved_add_on(clone: dict):
+    _pinned_key(clone)
+    result = _run(clone, "--version=1.9.0", "--dry-run", "--accept-unlisted-images=papaia-data",
+                  f"--addon-path=papaia-data={clone['new_data']}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _calls(clone)
+    assert f"image-flags papaia-data={clone['new_data']}" in calls
+    (accept,) = [c for c in calls if c.startswith("verify-accept ")]
+    # Disclosed as the new version declares it.
+    assert accept.startswith("verify-accept --accept-unlisted=papaia-data=")
+    assert accept.endswith(f"/accept-papaia-data={clone['new_data']}")
+
+
+def test_a_refused_image_of_a_new_version_names_how_to_continue(clone: dict):
+    """A stage 0 of an earlier release accepted only what ran then: the stage refuses the
+    new image, and `--resume` takes the option for exactly that add-on."""
+    _pinned_key(clone)
+    moves = (f"--addon-path=papaia-data={clone['new_data']}",
+             f"--addon-path=papaia-studio={clone['new_studio']}")
+    failed = _run(clone, "--version=1.9.0", "-y", f"--identity={clone['identity']}", *moves,
+                  env={"REFUSE_IMAGES_OF": "papaia-data"})
+    assert failed.returncode == 3, failed.stdout + failed.stderr
+    assert "papaia-ctl upgrade --resume --accept-unlisted-images=papaia-data" in failed.stderr
+    assert us.read_lock(clone["config"]).active
+
+    clone["log"].write_text("")
+    resumed = _run(clone, "--resume", "-y", "--accept-unlisted-images=papaia-data",
+                   f"--identity={clone['identity']}", env={"REFUSE_IMAGES_OF": "papaia-data"})
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    upgrades = {c.split()[2]: c for c in _calls(clone) if c.startswith("addon-upgrade")}
+    assert "--accept-unlisted-images" in upgrades["papaia-data"]
+    assert "--accept-unlisted-images" not in upgrades["papaia-studio"]
+    assert not us.read_lock(clone["config"]).active
+
+
+def test_resume_names_an_add_on_no_stage_upgrades_and_accepts_nothing_for_it(clone: dict):
+    _run(clone, "--version=1.9.0", "-y", "--insecure-images", "--stage=core",
+         f"--identity={clone['identity']}", f"--addon-path=papaia-data={clone['new_data']}")
+    clone["log"].write_text("")
+    resumed = _run(clone, "--resume", "-y", "--accept-unlisted-images=papaia-studio",
+                   f"--identity={clone['identity']}")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert "no stage still upgrades papaia-studio" in resumed.stderr
+    assert not any("--accept-unlisted-images" in c for c in _calls(clone))
+
+
+# ── the fetch of the release tags (Fidonis/papaia#1114) ─────────────────────
+
+
+def test_a_failed_fetch_names_the_reason_and_goes_on_with_the_tags_of_the_checkout(
+        clone: dict):
+    result = _run(clone, "--version=1.9.0", "--dry-run", "--insecure-images")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Could not reach the remote: " in result.stderr
+    assert "'origin' does not appear to be a git repository" in result.stderr
+    assert "Falling back to the tags already in this checkout" in result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="no POSIX stand-in for ssh")
+def test_a_host_ssh_does_not_know_ends_in_the_fallback(clone: dict, tmp_path: Path,
+                                                       monkeypatch: pytest.MonkeyPatch):
+    _git(clone["repo"], "remote", "add", "origin", "git@github.invalid:Fidonis/papaia.git")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        f'#!/bin/sh\necho "$@" > "{tmp_path / "ssh-call"}"\n'
+        'echo "Host key verification failed." >&2\nexit 255\n',
+        encoding="utf-8",
+    )
+    ssh.chmod(0o755)
+    for name in ("GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT"):
+        monkeypatch.delenv(name, raising=False)
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    result = _run(clone, "--version=1.9.0", "--dry-run", "--insecure-images", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Host key verification failed." in result.stderr
+    assert "-oBatchMode=yes" in (tmp_path / "ssh-call").read_text("utf-8")

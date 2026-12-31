@@ -155,7 +155,7 @@ _upgrade_changes_record() {
 }
 
 # upgrade --accept-unlisted-images=NAME: each NAME an active add-on, given once, with a
-# fresh upgrade (not --release-lock, --finalize, --resume or the second phase) that checks
+# fresh upgrade or --resume (not --release-lock, --finalize or the second phase) that checks
 # images (not --insecure-images). $1 insecure flag, $2 non-empty and not all zeros for
 # another mode, $3 the second phase's --resume-from, rest the names. Returns 2 refused.
 _upgrade_accept_check() {
@@ -166,8 +166,8 @@ _upgrade_accept_check() {
         return 2
     fi
     if [[ "$modes" == *1* ]] || [ -n "$resume_from" ]; then
-        error "--accept-unlisted-images belongs to the upgrade itself, not to --release-lock,"
-        error "--finalize or --resume: stage 0 already accepted the images of this run."
+        error "--accept-unlisted-images belongs to the upgrade itself or to --resume, not to --release-lock"
+        error "or --finalize."
         return 2
     fi
     active=" $(py_cli active-addons 2>/dev/null | tr -d '\r' | tr '\n' ' ') "
@@ -181,6 +181,26 @@ _upgrade_accept_check() {
             error "--accept-unlisted-images=$name: $name is not an active add-on. It names one"
             error "active add-on, never the core. Nothing has been changed."
             return 2
+        fi
+    done
+}
+
+# `upgrade --resume --accept-unlisted-images=NAME`: the stage that still upgrades NAME hands
+# the option to its `addon upgrade`, so that the add-on keeps the version it goes back to with
+# `addon rollback`. For a run whose stage 0, of an earlier release, accepted only the images
+# that ran then. A NAME without such a stage is named and left. $@ = the names.
+_upgrade_accept_resume() {
+    local out tag moved path name pending=" "
+    out="$(py_cli upgrade-stage moved | tr -d '\r')" || exit 2
+    while IFS=$'\t' read -r tag moved path; do
+        [ "$tag" != "MOVED" ] || pending+="$moved "
+    done <<< "$out"
+    UPGRADE_ACCEPT_IMAGES=()
+    for name in "$@"; do
+        if [[ "$pending" == *" $name "* ]]; then
+            UPGRADE_ACCEPT_IMAGES+=("$name")
+        else
+            warn "--accept-unlisted-images=$name: no stage still upgrades $name; nothing is accepted for it."
         fi
     done
 }
@@ -294,7 +314,7 @@ cmd_upgrade() {
         exit 2
     fi
     if [ "${#accept_addons[@]}" -gt 0 ]; then
-        _upgrade_accept_check "$insecure_images" "$release_lock$finalize$resume" \
+        _upgrade_accept_check "$insecure_images" "$release_lock$finalize" \
             "$resume_from" ${accept_addons[@]+"${accept_addons[@]}"} || exit 2
     fi
     local distributed=0 mode
@@ -346,6 +366,9 @@ cmd_upgrade() {
         local settled=0
         py_cli change-verify --if-finished || settled=$?
         [ "$settled" -ne 10 ] && return "$settled"
+        if [ "${#accept_addons[@]}" -gt 0 ]; then
+            _upgrade_accept_resume ${accept_addons[@]+"${accept_addons[@]}"}
+        fi
         local resumed key value r_from="" r_to="" r_point="" r_key=0 r_core_due=0
         resumed="$(py_cli upgrade-stage resume-check | tr -d '\r')" || exit 2
         while IFS=$'\t' read -r key value; do
@@ -433,8 +456,12 @@ cmd_upgrade() {
     fi
 
     info "Fetching release tags..."
-    if ! git -C "$REPO_ROOT" fetch --tags --quiet origin 2>/dev/null; then
-        warn "Could not reach the remote. Falling back to the tags already in this checkout —"
+    # lib/upgrade_fetch.py: it never asks a question and ends after a time limit. Standard
+    # input stays with this command: `--identity=-` reads the key from it later.
+    local fetch_reason
+    if ! fetch_reason="$(py_cli upgrade-fetch < /dev/null | tr -d '\r')"; then
+        warn "Could not reach the remote: ${fetch_reason:-no reason given (see above)}"
+        warn "Falling back to the tags already in this checkout —"
         warn "a newer release may exist that is not visible here."
     fi
 
@@ -479,6 +506,10 @@ cmd_upgrade() {
             [ "$force" -eq 1 ] && again+=(--force)
             [ "$insecure_images" -eq 1 ] && again+=(--insecure-images)
             [ "$assume_yes" -eq 1 ] && again+=(-y)
+            local item
+            for item in ${accept_addons[@]+"${accept_addons[@]}"}; do
+                again+=(--accept-unlisted-images="$item")
+            done
             info "The upgrade to $current is unfinished: its core stage did not complete. Continuing it."
             cmd_upgrade ${again[@]+"${again[@]}"}
             return $?
@@ -602,13 +633,29 @@ cmd_upgrade() {
     # it runs again after the render, before the first container.
     local verified=0 tree=installed
     [ "$distributed" -eq 1 ] && tree=1
-    _addon_image_flags
+    # The add-ons this run moves (--addon-path), as the plan read them: what their new version
+    # starts is checked here as well, not first in their stage, with the core on the target.
+    local -a moved=()
+    if [ "${#addon_paths[@]}" -gt 0 ] && [ "$insecure_images" -eq 0 ]; then
+        local moved_out m_tag m_name m_path
+        moved_out="$(py_cli upgrade-stage moved --steps-file="$steps_file" | tr -d '\r')" || exit 2
+        while IFS=$'\t' read -r m_tag m_name m_path; do
+            [ "$m_tag" != "MOVED" ] || moved+=("$m_name=$m_path")
+        done <<< "$moved_out"
+    fi
+    _addon_image_flags ${moved[@]+"${moved[@]}"}
     # --accept-unlisted-images=NAME: images of NAME the target does not list are shown and
-    # handed to a pending file, accepted only once stage 0 has passed and R0 is taken.
+    # handed to a pending file, accepted only once stage 0 has passed and R0 is taken. An
+    # add-on that moves is shown as the manifest of its new version declares it.
     local -a accept_flags=()
-    local accept_name
+    local accept_name accept_path item
     for accept_name in ${accept_addons[@]+"${accept_addons[@]}"}; do
-        accept_flags+=("--accept-unlisted=$accept_name=$_UPGRADE_TMPDIR/accept-$accept_name=$(_addon_path "$accept_name")")
+        accept_path=""
+        for item in ${moved[@]+"${moved[@]}"}; do
+            [ "${item%%=*}" != "$accept_name" ] || accept_path="${item#*=}"
+        done
+        [ -n "$accept_path" ] || accept_path="$(_addon_path "$accept_name")"
+        accept_flags+=("--accept-unlisted=$accept_name=$_UPGRADE_TMPDIR/accept-$accept_name=$accept_path")
     done
     ( _verify_images upgrade "$worktree" "" "$tree" "$insecure_images" \
         ${ADDON_IMAGE_FLAGS[@]+"${ADDON_IMAGE_FLAGS[@]}"} \
@@ -1027,6 +1074,8 @@ _upgrade_continue_core() {
 _UPGRADE_ADDONS_DOWN=0
 # `<add-on>=<hash>` of the source and names confirmed for the add-on stages (ADR 0049).
 UPGRADE_ACCEPT_NAMES=()
+# The add-ons whose stage accepts the unlisted images of the new version (--resume only).
+UPGRADE_ACCEPT_IMAGES=()
 _upgrade_addons_down_warning() {
     _UPGRADE_ADDONS_DOWN=1
     warn "The core runs on $1; the add-on(s) named above did not start. The upgrade goes on."
@@ -1196,6 +1245,9 @@ _upgrade_module_stages() {
                 for accepted in ${UPGRADE_ACCEPT_NAMES[@]+"${UPGRADE_ACCEPT_NAMES[@]}"}; do
                     [ "${accepted%%=*}" != "$addon" ] || flags+=(--accept-names="${accepted#*=}")
                 done
+                for accepted in ${UPGRADE_ACCEPT_IMAGES[@]+"${UPGRADE_ACCEPT_IMAGES[@]}"}; do
+                    [ "$accepted" != "$addon" ] || flags+=(--accept-unlisted-images)
+                done
                 # The restore point R0 covers the module; its own migrations run when the
                 # new version starts. In a subshell, so a refusal that exits still lands here.
                 local addon_rc=0
@@ -1206,6 +1258,14 @@ _upgrade_module_stages() {
                     if [ "$addon_rc" -eq 4 ]; then
                         error "Without a terminal, confirm with the hash shown above:"
                         error "    papaia-ctl upgrade --resume --accept-names=$addon=HASH --config-dir=$CONFIG_DIR"
+                    fi
+                    # Exit 2: a refusal, among them an image of the new version the bill of
+                    # materials does not list (a stage 0 of an earlier release checked only
+                    # the version that ran then).
+                    if [ "$addon_rc" -eq 2 ] && [ "$insecure_images" != "1" ]; then
+                        error "If images of the new version were refused as not listed (above) and you trust"
+                        error "them, continue the upgrade with:"
+                        error "    papaia-ctl upgrade --resume --accept-unlisted-images=$addon --config-dir=$CONFIG_DIR"
                     fi
                     _upgrade_failed "$from" "$target" "$restore_point" "v$from" \
                         "$addon did not complete its upgrade" "stage=$stage addon=$addon"
