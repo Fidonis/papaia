@@ -25,6 +25,11 @@ it. Until the realm no longer holds it, it is listed in security/addon-clients.j
 the name, or a role of the module that no other add-on declares, whatever keeps it from
 being deleted.
 
+For a module with service accounts `forget` also has papaia-connect remove what it holds
+for the module's service (lib/connect_profile.py): it shows the registry's dry run, removes
+after the confirmation and releases the name only when a second dry run finds nothing.
+While that cannot be done the name stays held.
+
 Files are read where papaia-ctl runs. Keycloak is asked by the admin step
 `addon-roles-step`, which runs in the one-shot container where the host cannot reach the
 admin API (lib/keycloak_admin_path.py). That container mounts the active add-ons only, so the
@@ -35,8 +40,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -53,8 +58,10 @@ from . import (
     catalog_state,
     client_bounds,
     common,
+    connect_profile,
     deployment,
     envtree,
+    images,
     keycloak_admin_path,
     name_layers,
     realm_sync,
@@ -76,12 +83,8 @@ WRITER = "papaia-ctl/addon"
 USER_SAMPLE = 10
 USER_LIMIT = 1000
 
-# papaia-connect takes service accounts of installed add-ons from the release that closes
-# Fidonis/papaia-connect#28. That release has to offer the removal of their bindings and keys,
-# which `forget` then has to call before it releases the name.
-CONNECT_ADDON_ACCOUNTS: tuple[int, int, int] | None = (0, 3, 0)
-_CONNECT_COMPOSE = Path("src") / "infra" / "connect" / "docker-compose.yml"
-_CONNECT_IMAGE = re.compile(r"papaia-connect:(\d+)\.(\d+)\.(\d+)")
+# How `forget` asks Docker about papaia-connect.
+_docker: connect_profile.Runner = subprocess.run
 
 # The imported clients an uninstall still has to remove, by module.
 _CLIENTS_FORMAT = "papaia.addon-clients/1"
@@ -1236,25 +1239,60 @@ def settle(
 # ─── forget ──────────────────────────────────────────────────────────────
 
 
-def connect_refusal(config_dir: Path, repo_root: Path, accounts: frozenset[str]) -> str | None:
-    """Why the name of a module with these service accounts stays held because of
-    papaia-connect, or None."""
-    if CONNECT_ADDON_ACCOUNTS is None or not accounts or not _connect_on(config_dir):
-        return None
-    try:
-        found = _CONNECT_IMAGE.search((repo_root / _CONNECT_COMPOSE).read_text(encoding="utf-8"))
-    except OSError:
-        found = None
-    if found and tuple(int(part) for part in found.groups()) < CONNECT_ADDON_ACCOUNTS:
-        return None
-    return (
-        "papaia-connect takes the accounts of installed add-ons, and this core cannot have "
-        "it remove their bindings and keys; the name stays held"
+def connect_service(module: str) -> str | None:
+    """The name under which papaia-connect files what belongs to `module`: a module of the
+    platform without its prefix, an add-on under its own name. None for an add-on that
+    bears the name of a service of the platform: the registry gives it no service, and
+    what it holds under that name belongs to the platform's module."""
+    platform = name_layers.platform().modules
+    if module.startswith("papaia-"):
+        return module.removeprefix("papaia-") if module in platform else None
+    return None if f"papaia-{module}" in platform else module
+
+
+def _in_connect(
+    config_dir: Path, module: str, accounts: frozenset[str]
+) -> tuple[str | None, connect_profile.Held | None]:
+    """(service, what papaia-connect holds of it) for a module with these service accounts;
+    (None, None) where it can hold nothing. Raises ConnectError when the name has to stay
+    held: what it holds cannot be told or cannot be removed."""
+    if not accounts:
+        return None, None
+    service = connect_service(module)
+    if service is None:
+        if module.startswith("papaia-"):
+            raise connect_profile.ConnectError(
+                f"papaia-connect cannot remove the service of '{module}'"
+            )
+        return None, None
+    root = common.parse_env_file(config_dir / ".env")
+    project = root.get("COMPOSE_PROJECT_NAME") or "papaia"
+    if "connect" not in common.cluster_profiles(root):
+        if connect_profile.has_database(project, _docker):
+            raise connect_profile.ConnectError(
+                "the profile connect is off, but its database is still there; switch it on "
+                "with 'papaia-ctl setup --connect' and 'papaia-ctl start', then run this again"
+            )
+        return None, None
+    return service, connect_profile.held_for(config_dir, project, service, run=_docker)
+
+
+def _remove_from_connect(config_dir: Path, module: str, service: str) -> None:
+    """Have papaia-connect remove what it holds for `service` and see that nothing is left."""
+    root = common.parse_env_file(config_dir / ".env")
+    project = root.get("COMPOSE_PROJECT_NAME") or "papaia"
+    connect_profile.remove_service(
+        config_dir,
+        project,
+        service,
+        operator=images.confirming_user(),
+        reason=f"papaia-ctl addon forget {module}",
+        run=_docker,
     )
-
-
-def _connect_on(config_dir: Path) -> bool:
-    return "connect" in common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
+    if connect_profile.held_for(config_dir, project, service, run=_docker) is not None:
+        raise connect_profile.ConnectError(
+            f"papaia-connect still holds something of the service '{service}'"
+        )
 
 
 def _leftovers(
@@ -1385,22 +1423,30 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
         for a in set(held.service_accounts) - set(needed.service_accounts)
         if not _of_another(register, "service-account", a, module, frozenset())
     )
-    if problem := connect_refusal(config_dir, repo_root, accounts):
-        return refuse(
-            f"{problem}. "
-            + ("It came from a local directory, so it cannot be installed again under this name "
-               "either; every add-on needs another name for now"
-               if name_layers.is_weak(held.identity) else
-               "The same add-on can be installed again under this name; another add-on needs "
-               "another name for now")
-        )
+    stays_held = (
+        "The name stays held. "
+        + ("It came from a local directory, so it cannot be installed again under this name "
+           "either; every add-on needs another name for now"
+           if name_layers.is_weak(held.identity) else
+           "The same add-on can be installed again under this name; another add-on needs "
+           "another name for now")
+    )
+    try:
+        service, in_connect = _in_connect(config_dir, module, accounts)
+    except connect_profile.ConnectError as exc:
+        return refuse(f"{exc}. {stays_held}")
 
     if not apply:
-        if accounts and _connect_on(config_dir):
+        if in_connect:
             print(
-                "papaia-connect offers no removal of the bindings and keys of a service: "
-                f"those of {', '.join(sorted(accounts))} stay."
+                f"papaia-connect holds the following for the service '{service}' "
+                f"({', '.join(sorted(accounts))}); releasing the name removes it:"
             )
+            print(f"  {in_connect.counts}")
+            for line in in_connect.accounts:
+                print(f"  {line}")
+        elif service:
+            print(f"papaia-connect holds nothing for the service '{service}'.")
         print(f"Releasing the name '{module}' lets an add-on of any source take it.")
         for label, path in removals:
             print(f"  removed, {label}: {path}")
@@ -1411,9 +1457,30 @@ def forget(config_dir: Path, repo_root: Path, module: str, *, apply: bool) -> in
         return CONFIRM
 
     try:
+        correlation = realm_sync.new_correlation_id()
+        if in_connect:
+            change = realm_sync.Change(
+                "module-name", module, "removed its service from papaia-connect",
+                "forget_connect", effect="delete",
+            )
+            # Open before the removal: nothing goes that could not be recorded. Closed
+            # again before _drop_records, which takes the lock of the same outbox.
+            with realm_sync.AuditLog(
+                realm_sync.audit_path(config_dir), correlation, writer=WRITER
+            ) as audit:
+                try:
+                    _remove_from_connect(config_dir, module, service)
+                except connect_profile.ConnectError as exc:
+                    audit.write(change, "error", "connect_removal_failed", host=True)
+                    # Part of it may be gone: a repeated run removes the rest.
+                    print(f"ERROR: addon '{module}': {exc}. {stays_held}; run this again.",
+                          file=sys.stderr)
+                    return REFUSED
+                audit.write(change, "allowed", host=True)
+            print(f"papaia-connect removed the service '{service}': {in_connect.counts}")
         _drop_records(config_dir, module)
         with realm_sync.AuditLog(
-            realm_sync.audit_path(config_dir), realm_sync.new_correlation_id(), writer=WRITER
+            realm_sync.audit_path(config_dir), correlation, writer=WRITER
         ) as audit:
             for label, path in removals:
                 shutil.rmtree(path)
