@@ -4,6 +4,7 @@ test_agentgateway.py."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,6 +26,7 @@ from lib import (
     model_gateway,
     model_prices,
     settings,
+    subnet_pool,
 )
 
 _HOST = "inference.example.lan"
@@ -281,6 +283,68 @@ def test_show_tells_whose_a_model_is_and_its_price(installation):
 
 
 # ── checking and applying ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("url", [
+    "http://keycloak:8080/v1",
+    "http://model-guard:8080/v1",
+    "http://localhost:11434/v1",
+    "http://127.0.0.1:8080/v1",
+    "http://127.1:8080/v1",
+    "http://[::1]:8080/v1",
+    "http://[::ffff:127.0.0.1]:8080/v1",
+    "http://0.0.0.0:8080/v1",
+    "http://169.254.169.254/v1",
+    "http://[fd00:ec2::254]/v1",
+    "http://host.docker.internal:5432/v1",
+    "https://api.localhost/v1",
+])
+def test_an_address_inside_the_installation_is_refused(installation, url):
+    _render(installation)
+    before = _snapshot(installation.config)
+    assert _codes(installation, _request(installation, set=[_external(url=url)])) == [
+        ("inside_installation", "team-chat", "url")]
+    assert _snapshot(installation.config) == before
+
+
+def test_the_networks_of_the_installation_are_no_server_of_the_lan(installation, monkeypatch):
+    """A private address is a server of the LAN after the confirmed step, unless it lies in
+    a network of the installation."""
+    _render(installation)
+    project = subnet_pool.project(common.parse_env_file(installation.config / ".env"))
+    monkeypatch.setattr(subnet_pool, "host_networks", lambda *a, **k: [
+        {"name": "x", "project": project, "key": "papaia-net",
+         "subnets": [ipaddress.ip_network("172.18.0.0/16")]},
+        {"name": "other", "project": "other", "key": "",
+         "subnets": [ipaddress.ip_network("172.19.0.0/16")]}])
+
+    def codes(address: str) -> list[tuple]:
+        request = _request(installation, set=[_external(url=f"http://{address}:8000/v1")],
+                           trust=[f"http://{address}:8000"])
+        try:
+            _check(installation, request)
+        except model_config.Refused as refused:
+            return [(e["code"], e["field"]) for e in refused.errors]
+        return []
+
+    inside = [("inside_installation", "trust"), ("inside_installation", "url")]
+    assert codes("172.18.0.5") == inside
+    assert codes("172.19.0.5") == [] and codes("192.168.50.10") == [], "a server of the LAN"
+
+    common.write_env_file(installation.config / ".env",
+                          {"PAPAIA_SUBNET_POOL": "10.200.0.0/16"})
+    assert codes("10.200.3.4") == inside
+
+
+def test_the_model_servers_of_the_stack_stay_reachable(installation):
+    _render(installation)
+    for url in (_LOCAL, "http://speaches:8000/v1", "http://jina-reranker-api:8000/v1"):
+        codes = None
+        try:
+            _check(installation, _request(installation, set=[_external(url=url)]))
+        except model_config.Refused as refused:
+            codes = [e["code"] for e in refused.errors]
+        assert codes is None or "inside_installation" not in codes, (url, codes)
 
 
 def test_check_writes_nothing_and_asks_for_the_server_to_be_declared(installation):
