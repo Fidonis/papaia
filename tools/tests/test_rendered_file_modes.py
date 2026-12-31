@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from lib import common, doctor, render_core, status
+from lib import common, doctor, envtree, render_core, status
 from tests.test_render_core import _setup_minimal
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
@@ -208,6 +208,41 @@ def test_render_under_umask_077_leaves_everything_the_containers_mount_readable(
     assert _mode(models) == 0o755
     assert _mode(models / "stub.yaml") == 0o644
     assert render_core.unreadable_paths(config_dir) == []
+
+
+def test_the_certificates_folder_is_open_under_umask_077(repo_root, config_dir, umask_077):
+    # Mounted into services that run as accounts of their own (#1147).
+    envtree.init(config_dir, repo_root, env_files=False)
+    assert _mode(config_dir / "certs") == 0o755
+
+
+def test_a_render_opens_the_certificates_folder_and_nothing_below_it(repo_root, config_dir):
+    _setup_minimal(repo_root, config_dir)
+    certs = config_dir / "certs"
+    private = certs / "operator"
+    private.mkdir(parents=True)
+    private.chmod(0o700)
+    certs.chmod(0o700)
+
+    render_core.render(config_dir, repo_root)
+
+    assert (_mode(certs), _mode(private)) == (0o755, 0o700)
+
+
+def test_share_dir_only_adds_bits_and_follows_no_link(tmp_path):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    folder.chmod(0o770)
+    link = tmp_path / "link"
+    private = tmp_path / "private"
+    private.mkdir()
+    private.chmod(0o700)
+    link.symlink_to(private, target_is_directory=True)
+
+    for path in (folder, link, tmp_path / "missing"):
+        common.share_dir(path)
+
+    assert (_mode(folder), _mode(private)) == (0o775, 0o700)
 
 
 def test_a_render_repairs_what_an_earlier_render_left_private(repo_root, config_dir):

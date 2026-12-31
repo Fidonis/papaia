@@ -109,6 +109,100 @@ def test_a_domain_gets_the_trust_but_no_host_mapping(tmp_path):
     assert entry["environment"] == {"NODE_EXTRA_CA_CERTS": "/certs/edge-trust.crt"}
 
 
+DOMAIN = {
+    "PAPAIA_HOST": "https://papaia.example.org",
+    "OIDC_ISSUER": "https://auth.papaia.example.org/realms/papaia",
+}
+PUBLIC_A = "-----BEGIN CERTIFICATE-----\nUFVCTElDQQ==\n-----END CERTIFICATE-----"
+PUBLIC_B = "-----BEGIN CERTIFICATE-----\nUFVCTElDQg==\n-----END CERTIFICATE-----"
+
+
+@pytest.fixture
+def host_roots(tmp_path, monkeypatch) -> Path:
+    """The host's file of public roots, as distributions write it: with comments."""
+    path = tmp_path / "ca-certificates.crt"
+    path.write_text(f"# Größte CA\n{PUBLIC_A}\n\n# Another\n{PUBLIC_B}\n", encoding="utf-8")
+    monkeypatch.setattr(edge_pki, "PUBLIC_ROOTS", (str(tmp_path / "missing"), str(path)))
+    return path
+
+
+def test_with_a_public_issuer_the_bundle_also_holds_the_hosts_public_roots(tmp_path, host_roots):
+    # A certificate of a public CA set on the issuer's proxy host (#1146).
+    config = _config(tmp_path, **DOMAIN)
+    edge_pki.issue(config, [], ("papaia.example.org",))
+    edge_reach.generate_override(config)
+    ca = edge_pki.ca_paths(config)[0].read_text()
+    bundle = edge_pki.trust_bundle_path(config)
+    assert bundle.read_text() == f"{PLATFORM_CA}{ca}{PUBLIC_A}\n{PUBLIC_B}\n"
+    assert _written(config)["papaia-work-bff"] == {
+        "environment": {"WORK_OIDC_CA_FILE": "/certs/edge-trust.crt"}
+    }
+    before = bundle.stat().st_mtime_ns
+    edge_reach.generate_override(config)
+    edge_pki.issue(config, [], ("papaia.example.org",))
+    assert bundle.stat().st_mtime_ns == before
+
+
+def test_a_local_issuer_adds_no_public_roots(tmp_path, host_roots):
+    config = _config(tmp_path)
+    edge_reach.generate_override(config)
+    assert edge_pki.trust_bundle_path(config).read_text() == PLATFORM_CA
+
+
+def test_a_ca_the_host_trusts_itself_is_named_once(tmp_path, host_roots):
+    config = _config(tmp_path, **DOMAIN)
+    host_roots.write_text(PLATFORM_CA + PUBLIC_A + "\n")
+    edge_reach.generate_override(config)
+    assert edge_pki.trust_bundle_path(config).read_text() == f"{PLATFORM_CA}{PUBLIC_A}\n"
+
+
+def test_a_host_without_a_file_of_roots_keeps_the_two_cas(tmp_path, monkeypatch):
+    monkeypatch.setattr(edge_pki, "PUBLIC_ROOTS", (str(tmp_path / "missing"),))
+    config = _config(tmp_path, **DOMAIN)
+    edge_reach.generate_override(config)
+    assert edge_pki.trust_bundle_path(config).read_text() == PLATFORM_CA
+
+
+def test_a_certificate_of_the_operator_gets_the_public_roots_too(tmp_path, host_roots):
+    # Without the edge CA the services were left with the platform CA alone.
+    from lib import setup_answers
+
+    config = _config(tmp_path, **DOMAIN)
+    (config / setup_answers.RECORD_FILE).write_text("answers:\n  tls: /etc/papaia/edge.pem\n")
+    edge_reach.generate_override(config)
+    assert _written(config)["papaia-work-bff"] == {
+        "environment": {"WORK_OIDC_CA_FILE": "/certs/edge-trust.crt"}
+    }
+    bundle = edge_pki.trust_bundle_path(config).read_text()
+    assert bundle == f"{PLATFORM_CA}{PUBLIC_A}\n{PUBLIC_B}\n"
+
+
+def test_the_bundle_with_the_hosts_own_roots_can_be_loaded(tmp_path):
+    import ssl
+
+    if not edge_pki.public_roots():
+        pytest.skip("this host keeps its public roots elsewhere")
+    config = _config(tmp_path, **DOMAIN)
+    (config / "certs" / "local-ca.crt").unlink()
+    edge_pki.issue(config, [], ("papaia.example.org",))
+    context = ssl.create_default_context(cafile=str(edge_pki.trust_bundle_path(config)))
+    assert len(context.get_ca_certs()) > 10
+
+
+@pytest.mark.parametrize(
+    ("issuer", "public"),
+    [
+        ("https://auth.example.org/realms/papaia", True),
+        ("https://auth.itest.papaia.localhost:52143/realms/papaia", False),
+        ("https://localhost:8110/realms/papaia", False),
+        ("", False),
+        ("https://[broken", False),
+    ],
+)
+def test_which_issuer_a_public_ca_can_certify(issuer, public):
+    assert edge_pki.public_issuer({"OIDC_ISSUER": issuer}) is public
+
+
 def test_a_local_issuer_without_the_edge_ca_only_maps_the_name(tmp_path):
     config = _config(tmp_path)
     (config / "answers.yaml").write_text("answers:\n  tls: acme\n")

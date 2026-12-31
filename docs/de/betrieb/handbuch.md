@@ -119,7 +119,10 @@ TLS-Serverzertifikate zu vertrauen, oder gibt den Befehl aus.
   `$PAPAIA_CONFIG_DIR/overrides/docker-compose.edge-reach.override.yml`: Ein lokaler Name
   (unterhalb von `localhost`) zeigt auf den Host (`extra_hosts` mit `host-gateway`), und die
   Variable für zusätzliche Stammzertifikate nennt `certs/edge-trust.crt` (Plattform-CA und
-  Rand-CA in einer Datei, nur öffentliche Zertifikate). Die Anmeldung im Chat braucht dafür
+  Rand-CA in einer Datei, nur öffentliche Zertifikate). Hat der Anmeldedienst einen
+  öffentlichen Namen, enthält die Datei auch die Stammzertifikate, denen dieser Host
+  vertraut: Die Dienste erreichen ihn dann auch mit einem Zertifikat einer öffentlichen
+  Zertifizierungsstelle auf seinem Proxy-Host. Die Anmeldung im Chat braucht dafür
   kein `--allow-direct-port-access`. Der Rand muss auf der Adresse antworten, für die
   `host-gateway` steht: mit dem Standard `HOST_IP=0.0.0.0` tut er das; mit `HOST_IP=127.0.0.1`
   auf Docker Desktop ja, auf Docker Engine unter Linux **nicht** (ein Container erreicht dort
