@@ -27,9 +27,11 @@ class Database:
 
     def __init__(self, exists: bool, comment: str | None = None) -> None:
         self.answer, self.statements = (exists, comment), []
+        self.parameters = []
 
-    def execute(self, statement):
+    def execute(self, statement, parameters=None):
         self.statements.append(statement)
+        self.parameters += parameters or ()
         return self
 
     def fetchone(self):
@@ -49,7 +51,10 @@ def _ran(database: Database) -> list[str]:
 
 
 def _written(database: Database) -> str:
-    return database.statements[-1]
+    """The version the database was told to name in its comment."""
+    assert database.statements[-1] == migrations._NAME_VERSION
+    [version] = database.parameters
+    return version
 
 
 def test_schema_sql_is_the_one_of_1_16_0_and_a_change_is_a_migration():
@@ -122,4 +127,4 @@ def test_a_database_gets_what_it_lacks_in_order(tmp_path, exists, comment, ran, 
     database = Database(exists, comment)
     assert migrations.upgrade(database, folder) == said
     assert _ran(database) == ran
-    assert _written(database) == "COMMENT ON SCHEMA memory IS 'papaia-memory schema 3'"
+    assert _written(database) == "3"
