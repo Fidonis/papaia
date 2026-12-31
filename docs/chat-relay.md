@@ -171,9 +171,10 @@ cannot be written (`audit_unavailable`).
 | `upstream_unavailable`, `upstream_timeout` | The add-on is stopped, not on a network the relay reaches, or slower than 60 s. |
 | `busy` | 128 requests are already in progress; the chat retries after `Retry-After`. Persistent: an add-on answers slowly for many persons at once. |
 
-With `external_oidc` the core does not manage the realm: the client, the scope
-`aud-<audience>`, the mapper on the chat's client and the two policies are created there by
-hand, and the relay refuses every call until the exchange answers as above. The relay takes
+With `external_oidc` the core does not manage the realm. In a Keycloak realm
+`papaia-ctl realm external apply` creates the client, the scope `aud-<audience>` and the mapper
+on the chat's client ([external-realm.md](external-realm.md)); the two policies, and everything
+at another provider, are created by hand, and the relay refuses every call until the exchange answers as above. The relay takes
 the realm from `OIDC_ISSUER` (`https://<host>[/prefix]/realms/<realm>`, any realm name) and
 reaches a realm other than the bundled `papaia` at the issuer's own origin, for its keys and
 the token exchange, trusting the system's certificate authorities as well as the core's own

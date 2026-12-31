@@ -36,6 +36,8 @@ Welcome to the papAIa documentation.
   TLS, with a fixed chat role, counts only
 - [Federation with the company directory](./federation.md) — sign-in through an upstream
   OpenID Connect provider, groups mapped by immutable id, the status sync of locks
+- [The realm of an external Keycloak](./external-realm.md) — `papaia-ctl realm external`:
+  what papAIa needs in the realm of your organisation, created without changing anything else
 - [Attached add-on catalogs](./attached-catalogs.md) — `papaia-ctl catalog add | confirm |
   refresh | detach`: catalogs as core state, publisher name registers and their signature
 - [Source and names of an add-on](./addon-names.md) — the confirmation at `addon install` and

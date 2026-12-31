@@ -110,6 +110,14 @@
 #   papaia-ctl realm sync    [--check] [--config-dir=PATH]
 #   papaia-ctl realm keys apply <module> [--config-dir=PATH] — register the public keys
 #                            a module wrote for the clients in its client_keys
+#   papaia-ctl realm external plan [--client=ID|--user=NAME] [--secret-file=FILE|-]
+#                            [--admin-url=URL] [--config-dir=PATH] — with an external
+#                            Keycloak: what its realm lacks for papaia; writes nothing
+#   papaia-ctl realm external apply --client=ID|--user=NAME [--secret-file=FILE|-]
+#                            [--adopt=KIND:NAME[,...]] [--admin-url=URL] [--config-dir=PATH]
+#                            — create it; adds only, --adopt also to objects of others
+#   papaia-ctl realm external export --out=DIR [--config-dir=PATH] — the plan as files
+#                            for Keycloak's partial import (docs/external-realm.md)
 #   papaia-ctl catalog render [--config-dir=PATH] — write platform/services.json from
 #                            the exposes declarations and platform/presets.json from the
 #                            workplace presets (setup, start and addon do it too)
@@ -519,7 +527,8 @@ case "$cmd" in
         case "$sub" in
             sync)      cmd_realm_sync "$@" ;;
             keys)      cmd_realm_keys "$@" ;;
-            *) error "Unknown 'realm' subcommand: '${sub:-<none>}'. Valid: sync, keys."; exit 2 ;;
+            external)  cmd_realm_external "$@" ;;
+            *) error "Unknown 'realm' subcommand: '${sub:-<none>}'. Valid: sync, keys, external."; exit 2 ;;
         esac
         ;;
     catalog)

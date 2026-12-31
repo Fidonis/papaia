@@ -411,6 +411,10 @@ copy each one from the external provider into the matching papaia env file (see 
 
 ### 2. Create OIDC clients in the external provider
 
+When the provider is a Keycloak realm, `papaia-ctl realm external plan` lists what is missing
+there and `realm external apply` creates it ([docs/external-realm.md](../../../docs/external-realm.md)).
+The rest of this section is the way by hand, for other providers and for the `localai` client.
+
 Register a confidential client for each service. When using an external Keycloak the client
 settings mirror the bundled realm (`src/infra/keycloak/realm-import/papaia-realm.json.template`):
 

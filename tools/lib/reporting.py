@@ -147,6 +147,16 @@ def print_external_oidc_checklist(
     print("External OIDC — manual steps required before 'papaia-ctl start'")
     print(sep)
     print()
+    if _is_keycloak_realm(issuer):
+        print("If this is a Keycloak realm, papaia-ctl compares it with what papaia needs and")
+        print("creates what is missing, with the secrets, mappers, scopes and roles below:")
+        print()
+        print("   papaia-ctl realm external plan  --client=<ID>    (writes nothing)")
+        print("   papaia-ctl realm external apply --client=<ID>")
+        print("   papaia-ctl realm external export --out=<DIR>     (without any access)")
+        print()
+        print("docs/external-realm.md names the rights the client needs. By hand instead:")
+        print()
     print(f"1. Register these OIDC clients on {issuer}:")
     print()
     id_w = max(len(c[0]) for c in clients) + 2
@@ -240,6 +250,17 @@ def print_external_oidc_checklist(
         "See src/infra/keycloak/README.md"
         " 'Switching to an External OIDC Provider' for details."
     )
+
+
+def _is_keycloak_realm(issuer: str) -> bool:
+    """Whether the issuer has the form of a Keycloak realm; the command asks it itself."""
+    from . import external_realm_access  # it needs the TLS modules, which import this
+
+    try:
+        external_realm_access.realm_of(issuer)
+    except external_realm_access.AccessError:
+        return False
+    return True
 
 
 def _origin(url: str) -> str:

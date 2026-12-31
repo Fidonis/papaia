@@ -1353,6 +1353,57 @@ cmd_realm_keys() {
     py_cli realm-keys-apply --module "$module"
 }
 
+# papaia-ctl realm external plan|apply|export: the objects papaia needs in the Keycloak realm
+# of an external identity provider (lib/external_realm.py). The secret of the access comes
+# from a file, a pipe, standard input or the terminal, never from the command line.
+cmd_realm_external() {
+    local mode="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" client="" user="" out=""
+    local -a flags=()
+    shift || true
+    case "$mode" in
+        plan|apply|export) ;;
+        -h|--help) usage; exit 0 ;;
+        *) error "Unknown 'realm external' subcommand: '${mode:-<none>}'. Valid: plan, apply, export."; exit 2 ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --client=?*) client="${1#*=}"; flags+=(--client "$client") ;;
+            --user=?*) user="${1#*=}"; flags+=(--user "$user") ;;
+            --secret-file=?*) flags+=(--secret-file "${1#*=}") ;;
+            --admin-url=?*) flags+=(--admin-url "${1#*=}") ;;
+            --adopt=?*) flags+=(--adopt "${1#*=}") ;;
+            --out=?*) out="${1#*=}"; flags+=(--out "$out") ;;
+            -h|--help) usage; exit 0 ;;
+            # Never repeated: it may hold a secret somebody tried to pass here.
+            *) error "Unknown option for realm external $mode: ${1%%=*}"; exit 2 ;;
+        esac
+        shift
+    done
+    if [ -n "$client" ] && [ -n "$user" ]; then
+        error "Name either --client or --user."; exit 2
+    fi
+    if [ "$mode" = "apply" ] && [ -z "$client$user" ]; then
+        error "realm external apply needs an access to the realm: --client=ID (its service account) or --user=NAME."
+        exit 2
+    fi
+    if [ "$mode" = "export" ] && { [ -z "$out" ] || [ -n "$client$user" ]; }; then
+        error "realm external export needs --out=DIR (a new folder) and takes no access."; exit 2
+    fi
+    if [ "$mode" != "export" ] && [ -n "$out" ]; then
+        error "--out belongs to 'realm external export'."; exit 2
+    fi
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    local topology
+    topology="$(_topology_mode)" || exit 3
+    if [ "$topology" = "distributed" ]; then
+        error "'realm external' is not available in a distributed installation yet."
+        exit 2
+    fi
+    py_cli realm-external "$mode" ${flags[@]+"${flags[@]}"}
+}
+
 # papaia-ctl catalog render: platform/services.json from the exposes declarations of the
 # installed add-ons and the active core profiles, and platform/presets.json from the
 # workplace presets. setup, start and every addon command render them as well; this renders
