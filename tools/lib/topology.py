@@ -1514,6 +1514,17 @@ def _node_paths(topo: Topology, node: Node, config_dir: Path, root: dict[str, st
     }
 
 
+def _holds_certificates(config_dir: Path, repo_root: Path, topo: Topology, node: Node) -> bool:
+    """Whether an add-on on this node has certificates of the platform PKI (`pki:`). They are
+    in its bundle then, and the root `.env` names them there."""
+    for entry in deployment_module.active_addons(deployment_module.load(config_dir)):
+        if addon_node(topo, entry) == node.name and entry.get("path"):
+            path = deployment_module.resolve_addon_path(entry, repo_root)
+            if (deployment_module.load_addon_manifest(path)[0] or {}).get("pki"):
+                return True
+    return False
+
+
 def _bind_ip(node: Node, cluster_profiles: list[str]) -> str:
     if node.bind_ip:
         return node.bind_ip
@@ -1663,13 +1674,19 @@ def _retained_volumes(
     return sorted(k for k, owner in owners.items() if profiles.intersection(owner.profiles))
 
 
-def _ship_account_keys(config_dir: Path, staging: Path, addon: str) -> None:
-    """The private keys of the service accounts of an add-on on another node. With the
-    bundled Keycloak the realm sync makes them on that node; for an external one
-    `papaia-ctl realm external apply` makes them on the controller."""
+def _ship_account_keys(
+    config_dir: Path, staging: Path, addon: str, make: Iterable[str] = ()
+) -> None:
+    """The private keys of the service accounts of an add-on on another node. For an
+    external Keycloak `papaia-ctl realm external apply` makes them on the controller. The
+    bundled one registers the keys it finds: those of the accounts `make` are made here, so
+    the add-on has them at its first start."""
     from . import realm_sync  # local: it reaches this module through the render path
 
     keys = realm_sync.keystore(config_dir)
+    for account in make:
+        if keys.public_jwk(account) is None:
+            keys.generate(account)
     if not keys.root.is_dir():
         return
     accounts = realm_sync.reading_register(config_dir).service_accounts
@@ -1764,6 +1781,8 @@ def project_node(
             # The admin UI of this node's own proxy: its login sidecar's callback.
             root["NPM_ADMIN_HOST"] = node.npm_admin_host
     root.update(_node_paths(topo, node, config_dir, root))
+    if node.name != topo.controller and _holds_certificates(config_dir, repo_root, topo, node):
+        root["PAPAIA_PKI_DIR"] = f"{node.config_dir}/pki"
     librechat_url = tree.get("ai/librechat", {}).get("DOMAIN_SERVER", "")
     if librechat_url:
         # npm_provision reads the LibreChat URL from LibreChat's own .env, which only
@@ -1841,14 +1860,16 @@ def project_node(
         _ship_addon_chat_content(config_dir, staging, node_config_dir(topo, node, config_dir))
 
     # --- add-ons placed on this node ------------------------------------
-    from . import addon_link  # local: it builds on this module
+    from . import addon_carry, addon_link  # local: they build on this module
 
     node_addons: list[dict] = []
+    addon_files: dict[str, addon_carry.Carry] = {}
     for entry in deployment_module.active_addons(deployment_module.load(config_dir)):
         name = str(entry.get("name") or "")
         if not name or addon_node(topo, entry) != node.name:
             continue
         local_path = deployment_module.resolve_addon_path(entry, repo_root)
+        apart = False
         if controller:
             node_path = str(local_path)
         else:
@@ -1856,8 +1877,17 @@ def project_node(
             # containers and volumes are named after it.
             node_path = f"{node.config_dir}/addons/{name}/{local_path.name}"
             _copy_addon(local_path, staging / "addons" / name / local_path.name)
+            manifest_ = deployment_module.load_addon_manifest(local_path)[0] or {}
+            apart = addon_carry.needed(topo, repo_root, manifest_, node.name, active)
+            if apart:
+                carry = addon_carry.ship(config_dir, staging, name, manifest_, local_path)
+                addon_files[name] = carry
             if idp_bridge.external(root):
                 _ship_account_keys(config_dir, staging, name)
+            elif apart and idp_bridge.NAME in active:
+                _ship_account_keys(
+                    config_dir, staging, name, sorted(addon_carry.declared_accounts(manifest_))
+                )
         bundle_env = config_dir / "addons" / name / ".env"
         if bundle_env.is_file():
             _copy_path(bundle_env, staging / "addons" / name / ".env")
@@ -1868,6 +1898,9 @@ def project_node(
         if addon_overrides.is_dir():
             for path in sorted(addon_overrides.glob(f"docker-compose.{name}-*.override.yml")):
                 _copy_path(path, staging / "overrides" / "addons" / path.name)
+        if apart:
+            addon_files[name].journal = addon_carry.move_journal(
+                config_dir, staging, name, f"{node.root.rstrip('/')}/backup")
         node_addons.append({**entry, "path": node_path})
 
     # --- add-ons of other nodes a core service here joins (lib/addon_link.py) ---
@@ -1921,6 +1954,10 @@ def project_node(
     retained = _retained_volumes(config_dir, repo_root, topo, node.name, active)
     if retained:
         manifest["retained_volumes"] = retained
+    if addon_files:
+        manifest[addon_carry.MANIFEST_KEY] = {
+            name: carry.as_dict() for name, carry in addon_files.items()
+        }
     common.atomic_write(
         staging / NODE_MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )

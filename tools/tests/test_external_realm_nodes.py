@@ -204,15 +204,15 @@ def test_the_provider_is_asked_by_the_controller_alone(two, monkeypatch):
     assert ["realm" in skip for skip in asked] == [True, False]
 
 
-def test_an_add_on_with_the_audit_store_runs_with_the_bridge_on_the_controller_only():
-    """What docs/external-realm.md says about Flow, Studio, Data and Assist."""
+def test_an_add_on_with_the_audit_store_runs_on_any_node_wherever_the_bridge_is():
+    """What docs/external-realm.md says about Flow, Studio, Data and Assist (ADR 0062)."""
     nodes_ = {"internal": topology.Node("internal", executor="local"),
               "edge": topology.Node("edge")}  # fmt: skip
     manifest = {"networks": {"attach": ["keycloak", "papaia-audit"]}}
     active = ["idp-bridge", "audit"]
-    for bridge, places in (("internal", ["internal"]), ("edge", [])):
+    for bridge in ("internal", "edge"):
         topo = topology.Topology(topology.DISTRIBUTED, "internal", nodes_, {"idp-bridge": bridge})
-        assert places == [
+        assert ["internal", "edge"] == [
             n for n in nodes_
             if topology.placement_problem(topo, REPO, manifest, n, active) is None
         ]  # fmt: skip

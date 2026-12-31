@@ -728,6 +728,10 @@ def refusal(
             f" declares are set up only by a Keycloak on the controller '{topo.controller}'"
             " (preset dmz-edge) or an external one"
         )
-    if node != topo.controller:
-        return apart + "what it mounts of the configuration directory is on the controller"
+    if node != topo.controller and addon_path is not None:
+        from . import addon_carry  # it builds on this module
+
+        problem = addon_carry.problem(name, manifest, addon_path)
+        if problem:
+            return apart + problem
     return None

@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    addon_carry,
     addon_link,
     common,
     doctor,
@@ -484,6 +485,8 @@ def start(
     # As on one host (docs/adr/0033): the role sync creates the realm's clients, roles and
     # rights, so its failure fails `start`; the proxy hosts grant nothing and only warn.
     failed = 0
+    if any(cluster.topology.nodes_of("keycloak")[0] == n for n in names):
+        take_client_keys(cluster)
     for hook, service in (("npm-provision", "nginx"), ("keycloak-role-sync", "keycloak")):
         if service not in cluster.active:
             continue
@@ -502,6 +505,7 @@ def start(
                     file=sys.stderr,
                     flush=True,
                 )
+    _push_carried(cluster, names)
     if not node and not profiles:
         for name in names:
             _drop_links(cluster, name, links)
@@ -579,6 +583,63 @@ def _drop_links(cluster: Cluster, name: str, links: dict[str, list[str]]) -> Non
         nodes.record_state(
             cluster.config_dir, name, addon_links=sorted({*links[name], *kept} & set(known))
         )
+
+
+def take_client_keys(cluster: Cluster) -> None:
+    """The public keys the add-ons of other nodes made, into the configuration directory, where
+    the realm sync of a Keycloak on the controller reads them. A node that does not answer is
+    named; its registered keys stay as they are."""
+    from . import client_keys, deployment
+
+    topo = cluster.topology
+    if "keycloak" not in cluster.active or topo.node_of("keycloak") != topo.controller:
+        return
+    for entry in deployment.active_addons(deployment.load(cluster.config_dir)):
+        name, node = str(entry.get("name") or ""), topology.addon_node(topo, entry)
+        if node == topo.controller:
+            continue
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(entry, cluster.repo_root))  # fmt: skip
+        label = f"add-on {name}"
+        try:
+            declared = client_keys.parse_declarations(
+                (manifest or {}).get("client_keys") or [], label)
+            if not declared:
+                continue
+            answer, reason = _node_json(cluster, node, "client-keys", timeout=60)
+            if not isinstance(answer, dict):
+                raise client_keys.ClientKeyError(reason or "its answer is no key list")
+            for item in declared:
+                if answer.get(item.client) is None:
+                    continue
+                keys = client_keys.check_jwks(answer[item.client], f"{label}, {item.client}")
+                target = cluster.config_dir / "addons" / name / item.jwks_file
+                common.atomic_write(target, json.dumps({"keys": keys}, indent=2) + "\n")
+        except (client_keys.ClientKeyError, OSError) as exc:
+            _warn(f"node {node}: the public keys of {label} could not be taken over: {exc}")
+
+
+def _push_carried(cluster: Cluster, names: list[str]) -> None:
+    """The realm sync has written allow lists and the catalog on the controller: the nodes
+    whose add-ons read a copy get it. A failure is named; the next start does it again."""
+    def carries(name: str) -> bool:
+        path = topology.bundle_dir(cluster.config_dir, name) / topology.NODE_MANIFEST
+        try:
+            return addon_carry.MANIFEST_KEY in json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+
+    due = [n for n in names if n != cluster.topology.controller and carries(n)]
+    if not due:
+        return
+    before = {name: nodes.bundle_digest(cluster.config_dir, name) for name in due}
+    try:
+        topology.project(cluster.config_dir, cluster.repo_root, cluster.topology)
+        push(cluster, [n for n in due
+                       if nodes.bundle_digest(cluster.config_dir, n) != before[n]])
+    except (topology.TopologyError, ClusterError) as exc:
+        _warn(f"what the realm sync wrote did not reach the add-ons of {', '.join(due)}: {exc}."
+              " Run 'papaia-ctl start' again.")
 
 
 def _replay_chat_role(cluster: Cluster, names: list[str]) -> bool:

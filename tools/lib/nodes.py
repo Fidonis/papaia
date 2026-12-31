@@ -466,6 +466,16 @@ _AGENTGATEWAY_INPUTS = (
 )
 
 
+def bundle_digest(config_dir: Path, name: str) -> str:
+    """The digest of every file in the node's bundle."""
+    bundle = topology.bundle_dir(config_dir, name)
+    digest = hashlib.sha256()
+    for path in sorted(p for p in bundle.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(bundle).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def agentgateway_digest(config_dir: Path, name: str) -> str:
     """The digest of those files in the node's bundle, as `push` records it."""
     bundle = topology.bundle_dir(config_dir, name)
