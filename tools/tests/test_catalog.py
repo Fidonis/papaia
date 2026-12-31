@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import addon_names, catalog, cli_addon, compat, exposes, schema_check, suite
+from lib import addon_names, catalog, cli_addon, compat, exposes, schema_check, semver, suite
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).parent / "fixtures" / "catalog"
@@ -258,6 +258,8 @@ def test_addon_install_with_a_colliding_id_changes_nothing(tmp_path, capsys):
     shutil.copytree(FIXTURES / "addon-probe", second)
     manifest = yaml.safe_load((second / "papaia-app.yaml").read_text())
     manifest["name"] = "probe2"
+    for entry in manifest["exposes"]:  # its account holds a role of `probe`, refused earlier
+        entry.pop("service_accounts", None)
     (second / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
 
     def run() -> None:
@@ -428,6 +430,7 @@ def test_canonical_json_refuses_values_without_a_canonical_form():
     ("case", "profiles", "addons"),
     [
         ("core-rag", "rag", []),
+        ("core-knowledge-map", "knowledge-map", []),
         (
             "rag-probe-flow",
             "rag,knowledge-map",
@@ -467,15 +470,16 @@ def _flow_in_the_suite(monkeypatch) -> None:
 
 def test_a_module_the_matrix_row_leaves_out_is_an_addon_outside_the_suite(tmp_path):
     """With the matrix of this checkout: Flow is `platform` only while the row of this
-    core (or the one before) names it; in suite 1.10.0 it does not (ADR 0029)."""
+    core (or the one before) names its version; in suite 1.10.0 it does not (ADR 0029)."""
     config_dir = _install(
         tmp_path, "rag", [("addon-console", "papaia-flow", "stopped")]
     )
     assert catalog.render(config_dir, REPO, now=NOW) is True
     matrix = suite.load_matrix(REPO)
     row, before = suite.matrix_rows(matrix, compat.resolve_core_target(REPO).platform_version)
-    listed = any("papaia-flow" in (r or {}).get("versions", {}) for r in (row, before))
+    cells = [(r or {}).get("versions", {}).get("papaia-flow") for r in (row, before)]
     flow = [e for e in _services(config_dir)["services"] if e["provider"] == "papaia-flow"]
+    listed = any(cell and semver.satisfies(flow[0]["version"], cell) for cell in cells)
     assert flow and {e["trust"] for e in flow} == {"platform" if listed else "addon"}
 
 

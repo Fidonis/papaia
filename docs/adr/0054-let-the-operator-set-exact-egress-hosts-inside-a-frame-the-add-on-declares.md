@@ -49,9 +49,12 @@ the generation table in `ADDON_API` and `tools/lib/compat.py`); the kit does not
    already keeps its ports and gets 443 next to them.
 4. **Checks when the configuration is applied.** The render stops, naming the file, the entry,
    the host and the add-on, when an entry is malformed, when an active add-on named in the file
-   declares no frame, when a host lies outside every frame of it, or when a host is a name in
-   `security/protected-hosts.yaml`. The same check runs when the attachment overrides are
-   written, which then remove the attachments, as for any unusable declaration. Entries of
+   declares no frame or when a host lies outside every frame of it. A render that stops writes
+   nothing: the configuration and the attachments rendered before stay in force. A host that is
+   a name in `security/protected-hosts.yaml` therefore does not stop the render; it is left off
+   the allow list with a warning, so the protected list reaches the proxy. `addon install`,
+   `addon upgrade` and `addon rollback` refuse a version whose frames do not take in a listed
+   host before anything changes. Entries of
    add-ons that are not installed or not active are checked for form and otherwise ignored, so
    an uninstall does not stop the exit of the others; a name that is not installed at all gets a
    warning, since it is most likely a typo. Like any unusable declaration, an error in the file

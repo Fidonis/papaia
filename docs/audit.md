@@ -71,8 +71,9 @@ line that is not stored the request ends; the lines before it are acknowledged (
 `{"acknowledged": [{"source_seq": …, "seq": …}]}`). When already the first line is refused,
 the answer is `422` with `{"error_code": "audit.invalid_submission" |
 "audit.unsupported_format" | "audit.source_seq_gap" | "audit.source_seq_conflict"}`; with
-the database unreachable it is `503`. A gap in `source_seq` is never closed by
-`papaia-audit`: it means that rows were removed from a source's outbox.
+the database unreachable it is `503`. A gap in `source_seq` means that the store lacks rows
+the source numbered. `papaia-audit` never fills it in and never goes on by itself: an operator
+accepts it on the record ([A source with missing rows](#a-source-with-missing-rows---accept-gap)).
 
 The service logs reason codes, sources and line counts only, never an event.
 
@@ -108,9 +109,9 @@ papaia-ctl audit continue --source=papaia-connect --at=1 \
 source there. The reason (20 to 1000
 characters) is required and kept in `audit.numbering`; in the same transaction
 `papaia-audit` writes one `config_changed` event of its own (writer `papaia-audit/config`,
-operation `audit_source.continue`, `object_ref` `audit_source` `<source>@<source_seq>`,
-without the reason). The source delivers at its next attempt. `seq` and the hash chain
-continue, and the earlier events stay as they are; `(source, seq)` names an event, while
+operation `audit_source.continue`, `object_ref` `audit_source` `<source>@<source_seq>`, `sub`
+the host account that ran the command as `host:<name>`, without the reason). The source
+delivers at its next attempt. `seq` and the hash chain continue, and the earlier events stay as they are; `(source, seq)` names an event, while
 `source_seq` can repeat after a continuation. The command takes only the number
 `doctor siem` names at that moment: with any other number, also one of a refusal that is no
 longer reported, it fails and changes nothing.
@@ -134,8 +135,8 @@ event on. Once the platform runs:
 
 A backup made by 1.15.0 or earlier archived the audit database before other sources. Restored,
 it can lack rows that a source had delivered and no longer holds. That source is refused for a
-gap (`audit.source_seq_gap`): `doctor siem` does not name it, `audit continue` does not take
-it, and its rows wait in its outbox. Make a new backup after the upgrade.
+gap ([A source with missing rows](#a-source-with-missing-rows---accept-gap)). Make a new backup
+after the upgrade.
 
 A source has one writer. Two installations of an add-on that deliver to the same store share
 its numbering and one of them is refused: remove one of them before continuing the source,
@@ -150,6 +151,47 @@ event keep the jump visible.
 
 No sender of the core and no release of the platform kit's audit writer needs a change for
 this: they hold their rows on every refusal other than `audit.invalid_submission`.
+
+### A source with missing rows: `--accept-gap`
+
+`papaia-audit` refuses a row whose number is higher than the next one with `422`
+`audit.source_seq_gap`, and nothing of the source is stored from there on. The rows in between
+were numbered by the source, but the store does not hold them. Two things can cause this, and
+the store cannot tell which:
+
+* the audit database is older than the source: a backup of 1.15.0 or earlier was restored, or
+  only the audit database was restored, and the source has already dropped the rows it had
+  delivered,
+* rows were removed from the outbox of the source.
+
+`doctor siem` fails and names the source, the last stored and the refused number and how many
+rows are missing, under the same conditions as for a taken number. Find out why the rows are
+missing before anything else: where a newer copy of the audit database or of the outbox exists,
+restoring it brings them back, and continuing does not.
+
+When the rows are gone for good, `audit continue` stores the waiting ones. Without the switch it
+names the missing range, changes nothing and ends with exit status 2; with it, the source goes on:
+
+```sh
+papaia-ctl audit continue --source=papaia-connect --at=9 \
+    --reason="Restore of the backup of 2026-12-28, made by 1.15.0" --accept-gap
+```
+
+Nothing is filled in. The gap stays visible for good:
+
+* `audit.numbering` holds the missing range (`missing_from`, `missing_until`), the reason and the
+  host account (`continued_by`),
+* the `config_changed` event has the operation `audit_source.accept_gap`, the range in
+  `object_ref.id` (`<source>@<source_seq>:missing:<from>-<until>`), the number of missing rows in
+  `detail.count` and the host account as `sub`. It is part of the hash chain of `papaia-audit`
+  and goes to the SIEM like every event,
+* `audit.source_refusal` keeps the refusal with its `reason` (`gap`, or `taken` for a taken
+  number), the number that was expected and the last one stored.
+
+The command takes the switch only for a source that is refused for a gap; for a taken number it
+fails with it and changes nothing. Only the number `doctor siem` names is accepted, and a source
+that was never refused cannot be continued. As for every `audit continue`, one person at the host
+decides; the four-eyes setting does not apply.
 
 ### Rows papaia-audit refuses
 
@@ -190,7 +232,8 @@ other answer holds the rows where they are, and the delivery tries again with ba
 * `audit.unsupported_format`: the row has a format the running `papaia-audit` does not
   know yet. That is version skew (a `papaia-audit` older than its sources, for example in
   the middle of an upgrade), not a bad row; the rows go once `papaia-audit` is current.
-* A gap (`audit.source_seq_gap`), `403` and `503`.
+* A gap (`audit.source_seq_gap`, [`--accept-gap`](#a-source-with-missing-rows---accept-gap)),
+  `403` and `503`.
 * A taken number (`audit.source_seq_conflict`): the rows are intact, the numbering of the
   source started over ([`audit continue`](#a-source-that-started-over-audit-continue)).
 * A row refused while an upgrade is underway (the write lock of a staged upgrade,
@@ -792,6 +835,7 @@ level of the volume of `papaia-audit-db` (mounted read-only into the service, on
 | volume 95 % full or more | `fail` and one warning mail |
 | a chain that does not verify (at the last hourly verification) | `fail` |
 | a source refused for a taken number (`audit.source_seq_conflict`), up to 7 days after its last attempt | `fail` in `doctor siem`, no mail ([`audit continue`](#a-source-that-started-over-audit-continue)) |
+| a source refused for missing rows (`audit.source_seq_gap`), up to 7 days after its last attempt | `fail` in `doctor siem`, no mail ([`--accept-gap`](#a-source-with-missing-rows---accept-gap)) |
 | no hourly verification yet, or the last one older than 2 h | `warn` |
 | `PAPAIA_OPERATIONS_MAIL` set without an active mail relay | `warn` |
 

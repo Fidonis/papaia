@@ -486,7 +486,7 @@ audit source `mcp-qdrant` ([audit.md](audit.md)). The profile prepares it alread
 The same release reads `RBAC_DEFAULT_ROUTE_CLASS=internal`, `RBAC_MAX_ROUTE_CLASS=
 professional_secret` and `RBAC_FENCE_RESULTS=true`, and offers the administrator operation
 `set_collection_class`, which sets `data_class` of a collection in `_collection_meta`
-(catalog entry `qdrant.collections`). They take effect with the pinned 0.7.0
+(catalog entry `qdrant.collections`). They take effect from 0.7.0 on; the core pins 0.8.0
 (Fidonis/papaia#864).
 
 ## Group rights from the workplace and Mein Bereich
@@ -513,32 +513,56 @@ group's grant has no effect in the chat.
 
 The catalog entry `qdrant.collections` (`src/ai/rag/exposes.yaml`) declares every operation of
 the search server; its `operations.json` is generated from that file. Besides the operations
-of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0:
+of 0.5.x and `set_collection_class`, it declares those of qdrant-mcp-rbac 0.7.0 and, marked
+below, two of 0.8.0:
 
 | Operation | Effect | Highest data class | What it does |
 |---|---|---|---|
 | `search_my_collections` | read | `confidential` | one text query over every collection the person may read, or the ones named |
 | `search_collection_by_keyword` | read | `confidential` | full-text match on the stored text of one collection, paged |
 | `read_document` | read | `confidential` | the pieces of one document in order, paged |
-| `upsert_documents` | write | `confidential` | writes documents as text; the server embeds them with the collection's model |
+| `outline_document` | read | `confidential` | the headings of one document in order, from qdrant-mcp-rbac 0.8.0 on |
+| `check_quotes` | read | `confidential` | whether quotations stand in one document word for word, from qdrant-mcp-rbac 0.8.0 on |
+| `upsert_documents` | write | `internal` | writes documents as text into a shared collection; the server embeds them with the collection's model |
 | `add_personal_document` | write | `personal` | stores a text in the person's own collection |
 | `list_personal_documents`, `search_personal_documents`, `export_personal_documents` | read | `personal` | lists, searches and exports the person's own documents |
 | `delete_personal_document` | delete | `personal` | deletes one of the person's own documents |
 | `export_personal_data`, `erase_personal_data` | read, delete | `personal` | the personal collection of one person, by `sub`; collection administrators only |
 
+From qdrant-mcp-rbac 0.8.0 on the searches take further, optional parameters, and their
+operations have version 2. `mode` (`hybrid` or `dense`) and `rerank` choose how
+`search_collection_by_text` searches, `max_per_document` (also `search_my_collections`)
+limits the hits of one document, and `phrase` makes `search_collection_by_keyword` find the
+words side by side in their order. `phrase` needs a full-text index made for phrases; a
+collection without one answers `phrase_not_supported`.
+
+The operations that write into a shared collection, `upsert_documents` and `upsert_points`,
+have the highest data class `internal` (before core 1.16.0 `confidential`). A module that
+goes by the class of the catalog, such as the workplace, refuses such a write from a
+conversation above `internal`. The class of the collection does not change this, and a
+ceiling of the operator can only lower it further. The search server does not check this
+class itself, and the chat (LibreChat) does not go by it: there a person with a write grant
+writes as before. Reading, the person's own documents and the jobs of the ingester are as
+before.
+
 Mein Bereich calls the personal operations with the person's token exchanged for
 `mcp-qdrant`, through the pairing `papaia-me` -> `mcp-qdrant` with exactly the effects r, w
 and d (a write pairing; Fidonis/papaia-me#100). The personal operations take no collection name: the server derives the collection
 (`personal-<SHA-256 of sub>`) from the token, and no operation that names a collection reaches
-it, not even for an administrator. The pinned 0.7.0 offers them (Fidonis/papaia#864).
+it, not even for an administrator. The pinned 0.8.0 offers them (Fidonis/papaia#864).
 
-**Pairings for the next bill of materials.** The pairings come from the signed bill of
-materials of a suite; the core proposes these with the pin of 0.7.0 (Fidonis/papaia#864):
+**Pairings of the search server and the ingester.** The signed bill of materials of suite
+1.16.0 lists these; `papaia-ctl pairing list` shows them with the sha256 to confirm:
 
 | Pairing | Effects | Why |
 |---|---|---|
+| `papaia-work` -> `mcp-qdrant` | `r`, `w`, `d`, `x` | the workplace offers the search server's tools to the person |
 | `papaia-me` -> `mcp-qdrant` | `r`, `w`, `d` (fixed, `realm_sync.PAIRING_EFFECTS`) | Mein Bereich keeps the person's own documents (Fidonis/papaia-me#100) |
 | `flow-engine` -> `mcp-qdrant` | `r` | a workflow searches a collection as the delegating person (Fidonis/papaia-flow#69) |
+
+It lists no pairing with `mcp-qdrant-ingest`: the ingester admits only persons with the role
+`qdrant-ingest-operator`, and a bill of materials cannot name roles. To let the workplace or
+Flow call it, see [The ingester's tool server](#the-ingesters-tool-server).
 
 **Approved callers and client effects** (ADR 0048 decision 11, Fidonis/papaia#880). The
 catalog names in `azp` of `qdrant.collections` the clients of the pairings with `mcp-qdrant`
@@ -561,7 +585,7 @@ pairing, whatever the person holds.
 The file holds the clients with the effects of their pairing in the kit's format, for
 example `{"version": 1, "audiences": {"mcp-qdrant": {"flow-engine": ["read"]}}}`; `start`
 writes an empty list before the first realm sync. With an external identity provider the
-list follows the confirmed pairings whose sides are both installed. The pinned 0.7.0 reads
+list follows the confirmed pairings whose sides are both installed. The pinned 0.8.0 reads
 the file and both settings (Fidonis/qdrant-mcp-rbac#127): a token for `mcp-qdrant` reaches
 only the operations of the letters of its pairing.
 
@@ -646,15 +670,16 @@ The entry `qdrant.collections` declares one widget for the start page of the wor
 - **The data class of the call.** A personal collection holds data of class `personal`, so the
   call needs a route class of at least `personal` (header `X-Papaia-Route-Class`); without the
   header the server applies `RBAC_DEFAULT_ROUTE_CLASS` (`internal`) and refuses it with
-  `class_exceeded`. The workplace does not send the header with a widget call yet. Until it
-  does, the widget shows 0 to a person without documents and its error state to a person who
-  has some.
+  `class_exceeded`. papaia-work sends the header with a widget call from 0.6.0 on, with no more
+  than the maximum class an administrator approved the search server with. Approved up to
+  `internal`, the widget shows 0 to a person without documents and its error state to a person
+  who has some: raise the class to `personal` in the workplace (*Verwaltung › Werkzeuge*).
 - **Rendering.** The catalog carries the widget while the profile is on, except while a
-  reader of an older kit is installed that refuses a catalog with widgets: the profile
-  `knowledge-map` with its pinned image (`catalog.NO_WIDGETS_PROFILES`) or an active add-on
+  reader of an older kit is installed that refuses a catalog with widgets: a core
+  profile with such a pinned image (`catalog.NO_WIDGETS_PROFILES`, none today) or an active add-on
   such as Data, Assist before 0.2.0, Flow before 0.2.0 or Studio before 0.3.0
-  (`catalog.OLD_READER_ADDONS`). Then the core leaves every widget out. The workplace shows it
-  once it renders widgets (Fidonis/papaia-work#34).
+  (`catalog.OLD_READER_ADDONS`). Then the core leaves every widget out. The workplace shows
+  widgets from papaia-work 0.6.0 on.
 
 A widget listing the person's collections needs an operation that answers in a shape a widget
 reads (`items` with `title`); `list_collections` answers with `collections`.
@@ -707,6 +732,22 @@ standard operations `describe_access` and `check_access`, and the events `docume
 generates from that entry (`mcp-qdrant-ingest`); the profile's chat fragment names only the
 search server. Every operation needs the realm role `qdrant-ingest-operator`.
 
+The workplace and Flow reach it only through a pairing you approve by hand, because the bill of
+materials lists none. Name the role with it, or the exchanged token does not carry it and the
+ingester refuses the call:
+
+```sh
+papaia-ctl pairing approve --client=papaia-work --audience=mcp-qdrant-ingest --effects=r \
+    --roles=qdrant-ingest-operator
+papaia-ctl start
+```
+
+For Flow, use `--client=flow-engine`. If both are paired, name the role in both: only roles that
+every pairing with the audience names take effect. A token carries the role only if the person
+holds it. A pairing recorded without the role has to be revoked first
+(`papaia-ctl pairing revoke`). The ingester does not check which client calls it, so `r` does
+not keep a paired client from `trigger_reindex`; the person's role decides there.
+
 ## Source credentials from the connection registry
 
 A job of the ingester may name a credential of the connection registry
@@ -714,8 +755,11 @@ A job of the ingester may name a credential of the connection registry
 asks the registry with the service account `svc-rag-ingest` for the accounts that account owns,
 never for a person's account (ADR 0048 decision 17, Fidonis/papaia#879):
 
-In 1.15.0 the management panel cannot add such accounts yet: the pairing `papaia-manager` ->
-`papaia-connect` comes with a later release. Keep the source credentials in `secrets.yaml`.
+A person with the role `connect-admin` adds such an account in the management panel. It needs
+papaia-manager 1.14.1, the profiles `manager` and `connect` on the same host, and the confirmed
+pairing `papaia-manager` -> `papaia-connect` (`r`, `w` and `d`), which the bill of materials lists
+from suite 1.16.1 on. In 1.16.0 the panel cannot add them: keep the source credentials in
+`secrets.yaml` there.
 
 - **Account.** While `rag` and `connect` are on and the core's naming register lists
   `svc-rag-ingest` for `papaia-rag`, the realm sync keeps the client: client credentials only,
@@ -732,8 +776,8 @@ In 1.15.0 the management panel cannot add such accounts yet: the pairing `papaia
   sets `QI_CONNECT_URL=https://connect:8080`, `QI_CONNECT_TOKEN_URL` (the bundled Keycloak)
   and the paths. Only with the bundled identity provider.
 
-The register entry comes with the kit release that contains Fidonis/papaia-kit#123; the core
-and papaia-connect must both vendor it.
+The register entry comes with papaia-kit 0.5.0 and later; the core and the pinned papaia-connect
+both vendor such a release.
 
 ## Text of personal documents
 
@@ -753,7 +797,7 @@ The search server joins `papaia-rag-extract-net` for it. The network stays inter
 out of the host, and the extractors still reach nothing but their callers. A file that makes
 Tika fail harms Tika, not the search server, which only receives the text.
 
-The pinned qdrant-mcp-rbac 0.7.0 reads both settings and accepts a file in
+The pinned qdrant-mcp-rbac 0.8.0 reads both settings and accepts a file in
 `add_personal_document` (Fidonis/papaia#864).
 
 ## Encryption at rest
@@ -784,4 +828,4 @@ they were fetched once (30 s later at the latest), and one document may take 900
 and 1000 pages. It has no API key: the ingester is its only peer. `papaia-ctl doctor rag`
 fails when it runs on a network that is not internal.
 
-The pinned ingester 1.4.0 reads `QI_DOCLING_URL` (Fidonis/papaia#864).
+The pinned ingester 1.5.0 reads `QI_DOCLING_URL` (Fidonis/papaia#864).

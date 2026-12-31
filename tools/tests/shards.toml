@@ -142,6 +142,7 @@ files = [
   "test_doctor_distributed.py",
   "test_erasure_targetless.py",
   "test_restore_addon_folders.py",
+  "test_restore_addon_networks.py",
   "test_cluster_inactive_profiles.py",
   "test_model_keys_distributed.py",
   "test_agentgateway_distributed.py",

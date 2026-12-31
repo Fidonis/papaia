@@ -121,6 +121,8 @@ cmd_addon_install() {
     [ "$force" -eq 1 ]      && extra+=(--force)
     [ -n "$node" ]          && extra+=(--node="$node")
     [ -n "$accept_names" ]  && extra+=(--accept-names="$accept_names")
+    # Confirms the files too, for a module of the suite no bill of materials lists.
+    [ "$accept_unlisted" -eq 1 ] && extra+=(--accept-files)
     [ "$dry_run" -eq 1 ]    && extra+=(--dry-run)
     [ "$json" -eq 1 ]       && extra+=(--json)
     # The offer check (Paperless only with its gate in the bill of materials) reads the
@@ -131,7 +133,7 @@ cmd_addon_install() {
     local rc=0
     py_cli addon-install --name="$addon_name" ${extra[@]+"${extra[@]}"} || rc=$?
     if [ "$rc" -ne 0 ]; then
-        [ -s "$pending" ] && error "The add-on was not installed; no image was accepted."
+        [ -s "$pending" ] && error "addon install did not complete; no image was accepted."
         exit "$rc"
     fi
     [ "$dry_run" -eq 0 ] || return 0
@@ -1183,7 +1185,7 @@ _addon_switch_certificates() {
 cmd_addon_upgrade() {
     local config_dir="$DEFAULT_CONFIG_DIR" addon_name="" new_path="" answers_file=""
     local dry_run=0 json=0 no_backup=0 no_restart=0 force=0 assume_yes=0 insecure_images=0
-    local accept_unlisted=0 catalog="" accept_names="" delete_roles=0
+    local accept_unlisted=0 catalog="" accept_names="" delete_roles=0 withheld_ok=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --config-dir=*) config_dir="${1#*=}" ;;
@@ -1196,6 +1198,9 @@ cmd_addon_upgrade() {
             # question about them; -y is neither.
             --delete-roles) delete_roles=1 ;;
             --answers-file=*) answers_file="${1#*=}" ;;
+            # A stage of `papaia-ctl upgrade`: the add-on may stay withheld until its files
+            # are confirmed (lib/provenance.py).
+            --withheld-ok) withheld_ok=1 ;;
             --dry-run) dry_run=1 ;;
             --json) json=1 ;;
             --no-backup) no_backup=1 ;;
@@ -1241,6 +1246,8 @@ cmd_addon_upgrade() {
     # The offer check (Paperless) reads the bill of materials with the same anchor as the
     # image check.
     [ -n "${TEST_TRUST_ANCHOR:-}" ] && target+=(--test-trust-anchor="$TEST_TRUST_ANCHOR")
+    [ "$accept_unlisted" -eq 1 ] && target+=(--accept-files)
+    [ "$withheld_ok" -eq 1 ] && target+=(--withheld-ok)
     local -a correlated=()
     [ -n "$IMAGES_CORRELATION_ID" ] && correlated+=(--correlation-id="$IMAGES_CORRELATION_ID")
     local -a record=(--name="$addon_name" --path="$new_path" ${correlated[@]+"${correlated[@]}"})
@@ -1285,16 +1292,18 @@ cmd_addon_upgrade() {
 
     # The values the new version asks for travel from the plan step to the apply
     # step in a private file, never on a command line.
-    local answers_out names_out accepted=""
+    local answers_out names_out files_out accepted=""
     answers_out="$(mktemp)"
     names_out="$(mktemp)"
-    _ADDON_TMPFILES+=("$answers_out" "$names_out")
+    files_out="$(mktemp)"
+    _ADDON_TMPFILES+=("$answers_out" "$names_out" "$files_out")
     trap _addon_cleanup EXIT INT TERM
 
     # The names of the new version are confirmed with the plan (ADR 0049), before anything
     # changes. `|| exit`: the module stages of `upgrade` call this function where `set -e`
     # does not apply, and a refusal ends here there as well.
-    local -a plan_extra=(--answers-out="$answers_out" --names-out="$names_out")
+    local -a plan_extra=(--answers-out="$answers_out" --names-out="$names_out"
+        --files-out="$files_out")
     [ -n "$answers_file" ] && plan_extra+=(--answers-file="$answers_file")
     [ -n "$accept_names" ] && plan_extra+=(--accept-names="$accept_names")
     py_cli addon-upgrade-plan ${target[@]+"${target[@]}"} \
@@ -1352,6 +1361,8 @@ cmd_addon_upgrade() {
     local -a apply_extra=(--answers-file="$answers_out")
     [ -n "$ADDON_RESTORE_POINT" ] && apply_extra+=(--restore-point="$ADDON_RESTORE_POINT")
     [ -n "$accepted" ] && apply_extra+=(--accept-names="$accepted")
+    # The files the plan step showed: the apply step confirms these and no others.
+    [ "$accept_unlisted" -eq 1 ] && apply_extra+=(--files-shown="$(cat "$files_out")")
     # The apply step renders the egress attachment of the new version; whether the version
     # before had one is read first (see _egress_follow).
     local egress_had=0
@@ -1942,7 +1953,8 @@ cmd_addon_uninstall() {
     # add-on is gone by now, so a file that cannot be updated is reported, not a failure.
     if ! py_cli image-accept --addon="$addon_name" --forget; then
         warn "Addon $addon_name is uninstalled, but its accepted images could not be removed from"
-        warn "$CONFIG_DIR/trust/accepted-images.json. Repair or remove the file; an acceptance"
+        warn "$CONFIG_DIR/trust/accepted-images.json, or the confirmation of its files from"
+        warn "$CONFIG_DIR/security/addon-files-confirmed.json. Repair or remove the file; what is"
         warn "left in it applies only if an add-on named $addon_name is installed again."
     fi
     if [ "$chat_content" -eq 1 ]; then
@@ -2055,6 +2067,47 @@ cmd_addon_forget() {
         fi
     fi
     py_cli addon-forget --name="$addon_name" --apply
+}
+
+# The containers or networks ($1 = container or network) of Compose project $2, one
+# `id<TAB>name` per line. Fails when Docker does not list them: that is never "none".
+_project_listing() {
+    local kind="$1" project="$2" label="com.docker.compose.project" listing owner id name
+    if [ "$kind" = "container" ]; then
+        listing="$(docker ps --all --filter "label=$label=$project" \
+            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Names}}" < /dev/null)" || return 1
+    else
+        listing="$(docker network ls --filter "label=$label=$project" \
+            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Name}}" < /dev/null)" || return 1
+    fi
+    while IFS=$'\t' read -r owner id name; do
+        # Filtered by the label already; checked again, so nothing of another project gets
+        # through even if the filter was not applied.
+        if [ "$owner" = "$project" ] && [ -n "$id" ]; then
+            printf '%s\t%s\n' "$id" "$name"
+        fi
+    done <<< "${listing//$'\r'/}"
+    return 0
+}
+
+# Remove the networks $2 of Compose project $1, the lines of `_project_listing network`. No
+# container is disconnected, and Docker refuses a network that a running one uses. What stays
+# is in _NETWORKS_LEFT, one `name<TAB>containers on it` per line.
+_NETWORKS_LEFT=""
+_remove_networks() {
+    local project="$1" rows="$2" id name holders
+    _NETWORKS_LEFT=""
+    while IFS=$'\t' read -r id name; do
+        [ -n "$id" ] || continue
+        if docker network rm "$id" < /dev/null > /dev/null; then
+            info "Removed network $name of project $project."
+            continue
+        fi
+        holders="$(docker network inspect \
+            --format '{{range .Containers}}{{.Name}} {{end}}' "$id" < /dev/null)" || holders=""
+        holders="${holders%"${holders##*[![:space:]]}"}"
+        _NETWORKS_LEFT+="$name"$'\t'"$holders"$'\n'
+    done <<< "$rows"
 }
 
 # Core services that joined a network of the add-on keep it after the add-on's own `down`

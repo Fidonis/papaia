@@ -13,6 +13,12 @@ Volumes are no part of that. `restore --restart-clean` of the release gone back 
 ones its Compose files declare, so a volume only this release declares would stay: with data of
 persons, and with a database whose passwords fit nothing any more. `new_volumes` tells which
 those are while this release is still checked out; they are deleted once the checkout has moved.
+
+The volumes of an add-on R0 does not hold go with the add-on. The release gone back to leaves
+that to `docker compose down -v`, and from 5.7 on Compose spares every volume without its labels:
+a restore of a release before 1.16.0 made its volumes that way. So `addon_volumes` works them out
+like `addon uninstall --purge-data` does (lib/purge_volumes.py), and they are deleted by name with
+the others.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ from pathlib import Path
 
 import yaml
 
-from . import common, compat, core_journal, deployment, erasure_targetless
+from . import common, compat, core_journal, deployment, erasure_targetless, purge_volumes
 
 PROJECT_KEY = "COMPOSE_PROJECT_NAME"
 
@@ -103,6 +109,19 @@ def scope(config_dir: Path, repo_root: Path, manifest: dict) -> Scope:
     return Scope(core, tuple(found), removed)
 
 
+def unheld(config_dir: Path, repo_root: Path, manifest: dict) -> list[tuple[str, str]]:
+    """(name, project) of every add-on registered here that the restore point does not hold,
+    also one `addon remove` marked inactive: once the point is back it may not be registered
+    any more, and a network it left would count as one of another stack. Never the project of
+    the core or of an add-on the point holds."""
+    found = scope(config_dir, repo_root, manifest)
+    held = {str(name) for name in manifest["addons"]}
+    kept = {found.core, *(addon.project for addon in found.addons if addon.held)}
+    rows = [*((addon.name, addon.project) for addon in found.addons), *found.removed]
+    return [(name, project) for name, project in rows
+            if name not in held and project not in kept]
+
+
 @dataclass(frozen=True)
 class NewVolumes:
     """The volumes of the core that neither R0 nor the release gone back to knows: `drop` is
@@ -149,6 +168,70 @@ def _journal_copies(repo_root: Path) -> set[str]:
     return copies
 
 
+def _named_by(manifest: dict) -> set[str]:
+    """The volumes a restore point names, also the ones it left out."""
+    known = {str(entry.get("target")) for entry in manifest.get("artifacts") or []}
+    return known | {str(entry.get("volume")) for entry in manifest.get("excluded") or []}
+
+
+# What becomes of a volume of an add-on the restore point does not hold.
+DROP, KEEP, JOURNAL, UNKNOWN = "DROP", "KEEP", "JOURNAL", "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class AddonVolume:
+    """DROP: deleted; `detail` is the project its label names, empty without a label, and it
+    has to be the same when it is deleted. KEEP: stays, `detail` says why. JOURNAL: the
+    add-on's own copy of its erasure journal, `detail` as for DROP; not deleted here, and
+    whether the release gone back to deletes it is for `rollback` to say. UNKNOWN: nobody can
+    tell the volumes of `addon` (`name` is "-"), `detail` says why; nothing of it is deleted."""
+
+    kind: str
+    addon: str
+    name: str
+    detail: str = ""
+
+
+def addon_volumes(config_dir: Path, repo_root: Path, manifest: dict, listing: str,
+                  journal: Callable[[str], erasure_targetless.Volumes | None],
+                  ) -> list[AddonVolume]:  # fmt: skip
+    """What becomes of the volumes of the active add-ons the restore point does not hold, out
+    of `listing` (one `project label<TAB>name` per line, every volume of the host). Only those
+    add-ons: never a volume of one the point holds, of one removed before, whose data was
+    kept on purpose, of the core or of another project. `journal` tells the volume an add-on
+    names as the copy of its erasure journal."""
+    known = _named_by(manifest)
+    labels = {name.strip(): label.strip() for label, _, name in
+              (line.partition("\t") for line in listing.splitlines())}
+    found = []
+    for addon in scope(config_dir, repo_root, manifest).addons:
+        if addon.held:
+            continue
+        try:
+            rows = purge_volumes.plan(config_dir, repo_root, listing, addon=addon.name)
+            keys = purge_volumes.declared(config_dir, repo_root, addon.name)
+        except purge_volumes.PurgeError as exc:
+            found.append(AddonVolume(UNKNOWN, addon.name, "-", str(exc)))
+            continue
+        copy = journal(addon.name)
+        for kind, name, reason in rows:
+            if kind == purge_volumes.SKIP:
+                continue  # another add-on's in the same project
+            if kind != purge_volumes.DROP:
+                found.append(AddonVolume(KEEP, addon.name, name, reason))
+            elif name in known:
+                found.append(AddonVolume(KEEP, addon.name, name, "the restore point names it"))
+            elif copy is not None and copy.keep is None:
+                found.append(AddonVolume(
+                    KEEP, addon.name, name, f"it may be the add-on's copy of its erasure "
+                    f"journal: {copy.problem}"))
+            elif copy is not None and (keys.get(name) == copy.keep[0] or name == copy.keep[1]):
+                found.append(AddonVolume(JOURNAL, addon.name, name, labels[name]))
+            else:
+                found.append(AddonVolume(DROP, addon.name, name, labels[name]))
+    return found
+
+
 def new_volumes(listing: str, core: str, manifest: dict, repo_root: Path,
                 declared: set[str]) -> NewVolumes:  # fmt: skip
     """What becomes of the volumes `listing` names, one `name<TAB>project<TAB>Compose key<TAB>
@@ -160,8 +243,7 @@ def new_volumes(listing: str, core: str, manifest: dict, repo_root: Path,
     Volumes R0 names stay with the restore, also the ones it left out: they are older than
     the upgrade. The rest is compared by its Compose key, since a name may be spelled out in
     the Compose file, with the keys `declared` by the release gone back to."""
-    known = {str(entry.get("target")) for entry in manifest.get("artifacts") or []}
-    known |= {str(entry.get("volume")) for entry in manifest.get("excluded") or []}
+    known = _named_by(manifest)
     copies = _journal_copies(repo_root)
     drop, keep = [], []
     for line in listing.splitlines():

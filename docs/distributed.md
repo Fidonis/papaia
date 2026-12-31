@@ -365,8 +365,10 @@ last, after the data of every node ([audit.md](audit.md#backup-and-restore)).
 `restore --only=node:edge` puts back the data of the edge node only: it stops the services
 there whose data it replaces, writes the data back and starts them, and touches no other node.
 A whole restore stops every node, puts the configuration back, hands every node its bundle and
-release again, writes back each node's data and starts the installation. Restore points of a
-single host are refused in a distributed installation, and the other way round.
+release again, writes back each node's data and starts the installation. Where that start does
+not complete, the data is back all the same: `restore` says so and ends with exit code 3. Fix
+the cause it names, then run `papaia-ctl start`. Restore points of a single host are refused in
+a distributed installation, and the other way round.
 
 **The core start gate** (profile `lifecycle`). Its state and its erasure journal lie on the
 node of Keycloak. A restore that replaces Keycloak's database sets the gate back before the

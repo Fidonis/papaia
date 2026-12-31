@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 import yaml
 
-from lib import audit, cli, egress, gen_override
+from lib import audit, cli, egress, gen_override, realm_sync
 
 REPO = Path(__file__).resolve().parents[2]
 SERVICE_DIR = REPO / "src" / "infra" / "audit"
@@ -204,14 +204,30 @@ CONTINUE_REASON = "Add-on installed again with an empty database"
 
 
 def test_the_continue_request_travels_on_stdin_and_is_checked_again_in_the_service():
-    argv, stdin = audit.continue_command("papaia-connect", "12", f"  {CONTINUE_REASON}  ")
+    argv, stdin = audit.continue_command("papaia-connect", "12", f"  {CONTINUE_REASON}  ",
+                                         account="host:anna")
 
     assert argv == ["source-continue"]
     request = json.loads(stdin)
-    assert request == {"source": "papaia-connect", "source_seq": 12, "reason": CONTINUE_REASON}
-    assert retention.parse_continue(request) == ("papaia-connect", 12, CONTINUE_REASON)
+    assert request == {"source": "papaia-connect", "source_seq": 12, "reason": CONTINUE_REASON,
+                       "accept_gap": False, "account": "host:anna"}
+    assert retention.parse_continue(request) == retention.ContinueRequest(
+        "papaia-connect", 12, CONTINUE_REASON, False, "host:anna")
+    accepted = audit.continue_command("papaia-connect", "12", CONTINUE_REASON,
+                                      account="host:anna", accept_gap=True)[1]
+    assert retention.parse_continue(json.loads(accepted)).accept_gap is True
     with pytest.raises(ValueError):
         retention.parse_continue({**request, "extra": 1})
+    # A request that does not say whether a gap is accepted, or who runs it, is refused.
+    for key in ("accept_gap", "account"):
+        with pytest.raises(ValueError, match=key):
+            retention.parse_continue({k: v for k, v in request.items() if k != key})
+    for value in ("true", 1, None):
+        with pytest.raises(ValueError, match="accept_gap"):
+            retention.parse_continue({**request, "accept_gap": value})
+    for value in ("anna", "host:", "host:a b", "host:" + "a" * 65, None):
+        with pytest.raises(ValueError, match="host account"):
+            retention.parse_continue({**request, "account": value})
     with pytest.raises(ValueError):
         retention.parse_continue({**request, "source": "Papaia Connect"})
     for source_seq in (0, -1, True, "12", 2**63):
@@ -223,38 +239,72 @@ def test_audit_continue_runs_the_request_in_the_service(tmp_path, monkeypatch, c
     calls = []
     monkeypatch.setattr(audit, "run_in_service",
                         lambda config, argv, stdin: calls.append((config, argv, stdin)) or 0)
+    monkeypatch.setattr(realm_sync, "_host_account", lambda: "host:anna")
     base = ["--repo-root", str(REPO), "--config-dir", str(tmp_path), "audit-continue",
             "--source", "papaia-connect"]
 
     assert cli.main([*base, "--at", "12", "--reason", CONTINUE_REASON]) == 0
-    request = {"source": "papaia-connect", "source_seq": 12, "reason": CONTINUE_REASON}
-    assert calls == [(tmp_path, ["source-continue"], json.dumps(request))]
+    assert cli.main([*base, "--at", "12", "--reason", CONTINUE_REASON, "--accept-gap"]) == 0
+    request = {"source": "papaia-connect", "source_seq": 12, "reason": CONTINUE_REASON,
+               "accept_gap": False, "account": "host:anna"}
+    assert calls == [
+        (tmp_path, ["source-continue"], json.dumps(request)),
+        (tmp_path, ["source-continue"], json.dumps({**request, "accept_gap": True})),
+    ]
     # Without a reason or the refused number nothing is asked of the service.
     assert cli.main([*base, "--at", "12"]) == 2
     assert "needs --reason" in capsys.readouterr().err
     assert cli.main([*base, "--reason", CONTINUE_REASON]) == 2
-    assert "needs --at" in capsys.readouterr().err and len(calls) == 1
+    assert "needs --at" in capsys.readouterr().err and len(calls) == 2
+
+
+@pytest.mark.parametrize("missing, operation, object_id, detail", [
+    (None, "audit_source.continue", "papaia-connect@9", None),
+    ((3, 8), "audit_source.accept_gap", "papaia-connect@9:missing:3-8", {"count": 6}),
+])
+def test_the_event_of_a_continuation_names_the_account_and_the_missing_range(
+        missing, operation, object_id, detail):
+    line = retention.continue_event(
+        CHECK, source="papaia-connect", first=9, missing=missing, account="host:anna",
+        moment=NOW, source_seq=4, correlation_id="continue-1", writer="papaia-audit/config")
+
+    event = json.loads(line)
+    assert (event["event"], event["operation"]) == ("config_changed", operation)
+    assert event["object_ref"] == {"type": "audit_source", "id": object_id}
+    assert event["detail"] == detail
+    assert (event["role"], event["sub"]) == ("caller", "host:anna")
+    assert (event["identity_kind"], event["service_account"]) == ("service", "papaia-audit")
+
+
+def test_the_longest_missing_range_fits_into_the_event():
+    line = retention.continue_event(
+        CHECK, source="a" * 63, first=2**53, missing=(1, 2**53 - 1),
+        account="host:anna", moment=NOW, source_seq=4, correlation_id="continue-1",
+        writer="papaia-audit/config")
+    assert json.loads(line)["detail"]["count"] == 2**53 - 1
 
 
 @pytest.mark.parametrize("at", ["", "0", "-1", "1.5", "seq", "9" * 19])
 def test_continue_without_the_refused_number_is_refused(at):
     with pytest.raises(audit.AuditError, match="--at"):
-        audit.continue_command("papaia-connect", at, CONTINUE_REASON)
+        audit.continue_command("papaia-connect", at, CONTINUE_REASON, account="host:anna")
 
 
 @pytest.mark.parametrize("reason", ["", "   ", "zu kurz", "x" * 1001, "y" * 30 + "\x07"])
 def test_continue_without_a_reason_is_refused(reason):
     with pytest.raises(audit.AuditError, match="reason"):
-        audit.continue_command("papaia-connect", "1", reason)
-    with pytest.raises(ValueError, match="reason"):
-        retention.parse_continue({"source": "papaia-connect", "source_seq": 1, "reason": reason})
+        audit.continue_command("papaia-connect", "1", reason, account="host:anna")
+    with pytest.raises(ValueError, match="needs a reason"):
+        retention.parse_continue({"source": "papaia-connect", "source_seq": 1, "reason": reason,
+                                  "accept_gap": False, "account": "host:anna"})
 
 
-def test_the_image_carries_the_numbering_schema_and_only_an_operator_role_may_continue():
+@pytest.mark.parametrize("name", ["schema_numbering.sql", "schema_gap.sql"])
+def test_the_image_carries_the_numbering_schema_and_only_an_operator_role_may_continue(name):
     service = REPO / "src" / "infra" / "audit"
-    sql = (service / "papaia_audit" / "schema_numbering.sql").read_text(encoding="utf-8")
+    sql = (service / "papaia_audit" / name).read_text(encoding="utf-8")
     for text in (service / "Dockerfile", REPO / "compat" / "own-images.yaml"):
-        assert "papaia_audit/schema_numbering.sql" in text.read_text(encoding="utf-8")
+        assert f"papaia_audit/{name}" in text.read_text(encoding="utf-8")
     assert re.findall(r"GRANT EXECUTE ON FUNCTION audit\.source_continue\([^)]*\) TO (\w+);",
                       sql) == ["audit_retention"]
 

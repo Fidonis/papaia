@@ -136,7 +136,8 @@ The release ships one: `src/infra/lifecycle/pki.yaml`.
 In a core request, `client` may also depend on further profiles: a client certificate is
 issued only while every profile named in `with_profiles` is on as well, and removed when one
 of them goes. `src/infra/me/pki.yaml` uses it for `me-web`, which calls the connection
-registry with mutual TLS only while the profile `connect` is on too:
+registry with mutual TLS only while the profile `connect` is on too, and
+`src/manager/pki.yaml` for `papaia-manager`, which gets a client certificate only:
 
 ```yaml
 profile: me

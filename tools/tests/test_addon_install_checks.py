@@ -54,6 +54,8 @@ def _same_audience(tmp_path: Path) -> Path:
     other = _manifest_copy(tmp_path / "addons" / "other", FIXTURES / "addon-probe", name="other")
     manifest = yaml.safe_load((other / "papaia-app.yaml").read_text())
     manifest["exposes"][0].update(id="other.echo", address={"service": "other-mcp", "port": 8080})
+    for entry in manifest["exposes"]:  # its account holds a role of `probe`, refused earlier
+        entry.pop("service_accounts", None)
     (other / "papaia-app.yaml").write_text(yaml.safe_dump(manifest))
     (other / "docker-compose.yml").write_text(
         yaml.safe_dump({"services": {"other-mcp": {"image": "example.invalid/other:1.0.0"}}})

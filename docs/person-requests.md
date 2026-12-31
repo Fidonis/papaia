@@ -55,7 +55,7 @@ correlation id: the request id.
 | `rejected` | abgelehnt | — |
 | `running` | läuft | the run ends with `done` or `partial` |
 | `done` | erledigt | — |
-| `partial` | teilweise | file a new request after the failure is fixed |
+| `partial` | teilweise | file a new request after the failure is fixed. An add-on that is withheld ([architecture](architecture.md), "Names of the suite") is asked like any other, but an erasure ends here whatever it answered, and the account stays: bring the add-on to a release or confirm its files, then file a new request. An information request ends here when such an add-on declares no way to answer. The report names the add-on, the files and what to do |
 | (open after 7 days, confirmed after 24 hours) | abgelaufen | file a new request |
 
 1. **File.** `person export|erase` sends the request to `papaia-audit` through

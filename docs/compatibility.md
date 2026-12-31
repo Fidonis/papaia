@@ -29,8 +29,8 @@ such as 1.10.1 closes the range of the row before it (`>=1.10.0,<1.10.1`).
 | 1.13.0 | released | `>=1.13.0,<1.14.0` | 1..23 | `>=1.11.0,<1.12.0` | `>=0.2.1,<0.3.0` | `>=0.3.0,<0.4.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | – |
 | 1.14.0 | released | `>=1.14.0,<1.15.0` | 1..24 | `>=1.12.0,<1.13.0` | `>=0.3.0,<0.4.0` | `>=0.4.0,<0.5.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
 | 1.15.0 | released | `>=1.15.0,<1.16.0` | 1..30 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
-| 1.16.0 | candidate | `>=1.16.0,<1.17.0` | 1..32 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
-| 1.17.0 | candidate | `>=1.17.0,<1.18.0` | 1..33 | `>=1.13.0,<1.14.0` | `>=0.4.0,<0.5.0` | `>=0.5.0,<0.6.0` | – | – | – | – | `>=3.0.0,<4.0.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=3.0.0,<4.0.0` | `>=0.1.0,<0.2.0` |
+| 1.16.0 | released | `>=1.16.0,<1.17.0` | 1..32 | `>=1.14.0,<1.15.0` | `>=0.5.0,<0.6.0` | `>=0.6.0,<0.7.0` | `>=0.3.0,<0.4.0` | – | `>=0.3.0,<0.4.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=0.3.0,<0.4.0` | `>=4.0.0,<5.0.0` | `>=4.0.0,<5.0.0` | `>=0.2.0,<0.3.0` |
+| 1.17.0 | candidate | `>=1.17.0,<1.18.0` | 1..33 | `>=1.14.0,<1.15.0` | `>=0.5.0,<0.6.0` | `>=0.6.0,<0.7.0` | `>=0.3.0,<0.4.0` | – | `>=0.3.0,<0.4.0` | `>=0.2.0,<0.3.0` | `>=3.0.0,<4.0.0` | `>=0.3.0,<0.4.0` | `>=4.0.0,<5.0.0` | `>=4.0.0,<5.0.0` | `>=0.2.0,<0.3.0` |
 
 Columns map to add-on names: Me `papaia-me`, Work `papaia-work`, Studio
 `papaia-studio`, Data `papaia-data`, Flow `papaia-flow`, Assistant `papaia-assist`, Paperless
@@ -41,7 +41,9 @@ server in the platform catalog, so the core writes its chat entry and token mapp
 module such as the workplace can reach it through a confirmed pairing. Their 2.x line is
 named in row 1.10.1, where it ran before: core 1.11.0 accepts it as an add-on of the suite
 before, with its own chat entry as until now, so `upgrade` does not stop at an installed 2.x
-add-on, and the add-on is updated to 3.x afterwards.
+add-on, and the add-on is updated to 3.x afterwards. Row 1.16.0 names their 4.x line and EspoCRM
+0.2.x the same way: an installed 3.x or 0.1.x passes as a version of the suite before, and the
+new versions are installed after the core.
 
 Studio, Data, Flow and the assistant are no part of suite 1.10.0: they
 come with suite 1.10.1, together with what the core adds for them (add-on contract
@@ -60,13 +62,15 @@ older core refuses it.
 Studio, Data, Flow and the assistant are no part of suites 1.12.0 to 1.15.0: they vendor kit
 0.1.0, and the kits 0.3.0 and 0.4.0, which the manager, Me and the workplace of these suites
 vendor, change how kit UI renders, so `pk-check bom` refuses the mix. The matrix keeps them as
-components, but no row from suite 1.12.0 on names them, so `papaia-ctl addon check`
+components, but no row of suites 1.12.0 to 1.15.0 names them, so `papaia-ctl addon check`
 judges an installed one by the add-on contract alone and notes that the matrix lists no
 version of it; the last row that names them is suite 1.11.0.
 The bills of materials of suites 1.12.0 to 1.15.0 list none of their images: `upgrade` stops
 at its first check, before any change, while one of them is active, and installing one under
 one of them takes `papaia-ctl addon install <name> --accept-unlisted-images`, which
-accepts exactly those digests for that add-on. From 1.13.0 on,
+accepts exactly those digests for that add-on. From 1.16.0 on the same option confirms the
+module's files, which a module no bill of materials lists needs to carry its name
+([architecture](architecture.md), "Names of the suite"). From 1.13.0 on,
 `papaia-ctl upgrade --accept-unlisted-images=<name>` accepts the images of such a module for
 one upgrade, recorded and audited, instead of holding the host back: exactly the digests the
 module runs, only when the target's bill of materials lists none of their repositories, and
@@ -74,6 +78,11 @@ only once stage 0 has passed (README, `upgrade`, "Add-ons outside the target's d
 option works for upgrades that start from 1.13.0 or newer, because stage 0 runs the code of
 the installed release; a host on 1.12.x or older that runs one of these modules stays on
 1.11.x or 1.12.x until it releases on the kit of the suite.
+Studio, Flow and the assistant join the suite again with 1.16.0, as Studio 0.3.0, Flow 0.3.0 and
+assistant 0.2.0. Its bill of materials lists their repositories, so `--accept-unlisted-images`
+does not carry Studio 0.2.0 or the 0.1.0 of the other two across the upgrade; they are removed
+before it and installed anew after it
+([deployment.md](deployment.md#studio-flow-and-the-assistant-on-the-way-to-1160)).
 The manager is part of the core and pinned in
 `src/manager/docker-compose.yml`; so is the connection registry `papaia-connect`
 (profile `connect`, [ADR 0021](adr/0021-connection-registry-as-a-core-profile.md)),
@@ -175,7 +184,7 @@ these fields unchanged. CI (job "Kit release and suite kit versions") runs the c
 
 ```sh
 cd tools && uv run --locked --extra dev pk-check bom ../compat/suite-kit.yaml
-# bom: 6 modules (3 render kit UI), kit 0.4.0, 0.5.0, 0.6.0 may be combined
+# bom: 10 modules (6 render kit UI), kit 0.6.0 may be combined
 ```
 
 Each entry with a kit also names the build it vendors in `kit_build` (version, commit and
@@ -183,8 +192,8 @@ sha256 of the kit wheel), and the kit's entry names its commit: one kit version 
 been built from more than one commit, so only commit and checksum tell two builds apart.
 Every such entry names the build the repo vendors at its release tag, the release build
 record of its kit version (papaia-addons since 1.4.1; the CI jobs of 1.4.0 used an earlier
-build of kit 0.1.0, commit `849e344`). The MCP servers
-(`qdrant-mcp-rbac`, `paperless-mcp-rbac`, `espocrm-mcp-rbac`) vendor no kit: no `kit.lock`, no `papaia-kit`
+build of kit 0.1.0, commit `849e344`). `qdrant-mcp-rbac` vendors the kit from 0.8.0 on. The
+MCP servers `paperless-mcp-rbac` and `espocrm-mcp-rbac` vendor no kit: no `kit.lock`, no `papaia-kit`
 dependency. Their entries carry neither `kit` nor `kit_build`, so the check above counts
 them out (6 of the 8 repos besides the kit carry a kit).
 
@@ -202,19 +211,19 @@ declares (another widget is left out with a warning, and refused with a new vers
 add-on), with `input` and `refresh` filled with their defaults. A module that still reads the
 catalog with an older kit refuses a catalog that carries a widget and keeps the last one it
 read; after a restart it has none. So no widget is rendered while such a reader is installed,
-and the render warns with its name: the profile `knowledge-map` of the core
-(`papaia-knowledge-map` 0.3.1, kit 0.1.0) that is on, or one of the active add-ons
+and the render warns with its name: a core profile whose pinned server vendors one
+(none since `papaia-knowledge-map` 0.4.0), or one of the active add-ons
 `papaia-assist` and `papaia-data`, `papaia-studio` before 0.3.0 and `papaia-flow` before
 0.2.0. An installation without such a reader keeps its widgets.
 
 `data_class_declared` is written for what an operator's data class ceiling lowered. It is
 left out, and the lowered class applies as before, while such a reader is installed: the
-same profile and add-ons.
+same add-ons.
 
 Kit 0.5.0 registers the service account of the RAG ingester (`svc-rag-ingest`) and the
 audience of the manager's API (`papaia-manager-api`). It changes nothing kit UI renders,
-so the manager, Me and the workplace stay on kit 0.4.0. papaia-connect 0.2.0 vendors it
-as the core does, and the two are pinned together: a registry on an older kit refuses the
+so the manager, Me and the workplace of suite 1.15.0 stay on kit 0.4.0. papaia-connect 0.2.0
+vendors it as the core of that suite does, and the two are pinned together: a registry on an older kit refuses the
 ingester's account the core hands it.
 
 Kit 0.6.0 is `visual`: a sidebar that scrolls shows that more entries lie beyond its edge,
@@ -385,6 +394,15 @@ release (and a hotfix) is not cut until all of the following hold:
    `papaia` in Markdown files and `compat/suite-*` only. The download check of
    the README compares the files against that commit and tells the operator not
    to install on any other difference.
+10. `compat/addon-files.yaml` lists the files of every add-on the bill of
+    materials delivers, at the commit it names: the add-on repository and each
+    module repository with a `deploy/papaia-addon/`. `tools/addon_files.py`
+    writes an entry from `git archive` of the release tag
+    ([commands](#pre-flight-before-the-bill-of-materials-is-signed)). It is no
+    `compat/suite-*` file, so it is committed before the bill of materials is
+    made. Without the entry the core refuses the add-ons of that release. The
+    pre-flight before the signature checks it. `tools/tests/test_addon_files.py`
+    compares the two files again.
 
 Without 1 to 3 every operator would need `--insecure-images`.
 
@@ -517,11 +535,10 @@ tools/check-image-pins check --mode=release
 For papaia-work (`papaia-work-web`, `papaia-work-bff`), also copy
 `src/work-bff/work_bff/me/personal-settings.yaml` from a checkout at the released tag,
 unchanged, to `src/infra/work/personal-settings.yaml`: what Mein Bereich shows of the
-workplace, and what persons export and delete there themselves. Leave
-`src/infra/work/exposes.yaml` as it is about erasure and export on a person request: the
-module's file promises both, with an erasure journal, but the core does not call them for
-the workplace yet ([#521](https://github.com/Fidonis/papaia/issues/521)), and the record of
-processing is made from this file.
+workplace, and what persons export and delete there themselves. Take the entries of
+`src/work-bff/work_bff/me/exposes.yaml` over to `src/infra/work/exposes.yaml` as well and
+keep the header of the core: `person erase` compares the receipt of the workplace with the
+storage categories of this file, and the record of processing is made from it.
 
 `python -m lib.connect_env check` fails when the registry reads a variable that the
 compose file neither sets nor keeps at the image's default with a recorded reason
@@ -541,6 +558,44 @@ A pre-release `VERSION` (`1.10.0-rc.1`) is a candidate of its release: the start
 check reads the bill of materials of suite `1.10.0` (`compat/suite-1.10.0.yaml`,
 bound to suite `1.10.0`) and says "(candidate)"; add-on ranges and the
 compatibility matrix judge it as `1.10.0`.
+
+### Pre-flight before the bill of materials is signed
+
+Once papaia-addons and every module repository with a `deploy/papaia-addon/` are tagged
+(suite 1.16.0: papaia-studio, papaia-flow and papaia-assist), write their files into
+`compat/addon-files.yaml` and commit it, from a checkout of the core:
+
+```sh
+git -C ../papaia-addons -c core.autocrlf=false archive v<version> \
+    | python3 tools/addon_files.py --repository=papaia-addons --version=<version>
+# The same for each module repository, with its add-on folder only:
+git -C ../papaia-studio -c core.autocrlf=false archive v<version> deploy/papaia-addon \
+    | python3 tools/addon_files.py --repository=papaia-studio --version=<version>
+```
+
+Then make the bill of materials, and check it before it is signed:
+
+```sh
+python3 tools/addon_files.py --check=compat/suite-<version>.yaml
+```
+
+The check reads the bill without a signature and compares three things: the bill, the row of its
+suite in `compat/suite.yaml`, and the list. Exit code 0: the bill names a repository for every
+add-on of the row, each version lies in its range, and the list holds the entry of that commit and
+version with the add-ons of the row. Exit code 1: it names each fault, for example
+
+- `compat/suite.yaml` has no row for the suite: write the row first;
+- the row names a module with a repository of its own that the bill does not hold;
+- `compat/suite-kit.yaml`, once it is of the same suite, names such a module and the row does not;
+- a commit has no entry in the list, the entry is that of another version, or it lacks an add-on
+  (for papaia-addons every one it ships, also `qdrant-ingest` and `paperless-connect`);
+- the commit of papaia-addons is the one the suite before delivered, although the row moves its
+  add-ons.
+
+Do not sign then: correct it and commit it, and make the bill again (its `papaia` commit has to
+hold the list). With exit code 0 it prints each repository with version and commit: compare them
+with the tags. Exit code 2: the bill, the matrix or the list cannot be read. A script that signs
+runs the check before it touches the key and ends on every code but 0.
 
 ## Own images of the core
 
@@ -609,10 +664,13 @@ CVE-2026-40355, CVE-2026-40356, CVE-2026-71199, CVE-2026-71200, fixed from
 CVE-2026-124709, a denial of service in the QUIC server of OpenSSL, fixed from
 `3.5.9-r2` on), `busybox`, `busybox-binsh` and `ssl_client` `1.37.0-r35` (the base
 carries `1.37.0-r31` with CVE-2026-140044, CVE-2026-38753, CVE-2026-38754 and
-CVE-2026-124747) and `sqlite-libs` `3.54.1-r1` (the base carries `3.53.4-r0` with
+CVE-2026-124747), `sqlite-libs` `3.54.1-r2` (the base carries `3.53.4-r0` with
 CVE-2026-119373, CVE-2026-119374 and CVE-2026-119379, fixed in `3.54.1-r0`;
-`3.54.1-r1` also fixes CVE-2026-119586). These are the versions the repositories of the
-base serve, for both platforms.
+`3.54.1-r1` also fixes CVE-2026-119586, `3.54.1-r2` CVE-2026-154739 and
+CVE-2026-154740) and `musl` and `musl-utils` `1.2.6-r5` (the base carries `1.2.6-r3` with
+only the first part of the fix for CVE-2026-107891; `1.2.6-r5` has the rest and fixes
+OVE-20261229-0001). These are the versions the repositories of the base serve, for both
+platforms.
 The same rules hold: no other package is upgraded, no exception is written, the
 stage goes once a digest of the base tag carries the fix, and a version the
 repositories no longer serve fails the build.

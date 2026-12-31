@@ -49,7 +49,35 @@ def _generated_overrides_carry_the_marker(monkeypatch):
     monkeypatch.setattr(common, "atomic_write", checked)
 
 
+@pytest.fixture(autouse=True)
+def _suite_addons_come_from_a_release(request: pytest.FixtureRequest, monkeypatch):
+    """The fixtures install add-ons named like modules of the suite (`qdrant`, `paperless`,
+    `probe`) from trees no signed bill of materials names. Every test but those marked
+    `real_provenance` takes them as files of a release (lib/provenance.py);
+    test_provenance.py checks the rule itself."""
+    if request.node.get_closest_marker("real_provenance") is not None:
+        return
+    from lib import provenance
+
+    real = provenance.verdict
+
+    def proven(name, addon_path, repo_root, config_dir, env):
+        found = real(name, addon_path, repo_root, config_dir, env)
+        if name in provenance.platform_parts():
+            return found
+        if found.reserved or name in provenance.OWN_REPOSITORY_ADDONS:
+            return provenance.Verdict(name, True, True, "a release (test fixture)")
+        return found
+
+    monkeypatch.setattr(provenance, "verdict", proven)
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "real_provenance: the test judges add-ons named like modules of the suite by their "
+        "files, as an installation does (lib/provenance.py)",
+    )
     config.addinivalue_line(
         "markers",
         "refused_audit_rows: the test leaves papaia.audit/1 rows papaia-audit refuses on "

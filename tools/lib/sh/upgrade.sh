@@ -80,7 +80,8 @@ _py_cli_at() {
     local root="$1"; shift
     ctl_runtime_at "$root" || return 2
     PYTHONPATH="$REPO_ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \
-        "$CTL_RUNTIME_AT_PYTHON" -P -m lib.cli --repo-root "$root" --config-dir "$CONFIG_DIR" "$@"
+        "$CTL_RUNTIME_AT_PYTHON" -P -m lib.cli --repo-root "$root" --config-dir "$CONFIG_DIR" \
+        ${CTL_ANCHOR_FLAGS[@]+"${CTL_ANCHOR_FLAGS[@]}"} "$@"
 }
 
 # Print the pending migrations of a core tree as indented lines. Returns 1 when
@@ -187,12 +188,24 @@ _upgrade_accept_check() {
 # Record what stage 0 handed to the pending files of --accept-unlisted-images, with the
 # target's checks (image-accept of the worktree, under the installed release key), one
 # audit row per add-on. A failure stops the upgrade under the write lock, before the
-# stack is stopped or the checkout moves. $1 worktree, $2 target, $3 installed version,
-# rest the add-on names.
+# stack is stopped or the checkout moves. The files of a module of the suite no bill of
+# materials lists are confirmed with them (addon-files-confirm, lib/provenance.py), as
+# long as they are those the preflight showed ($_UPGRADE_TMPDIR/files-shown). $1
+# worktree, $2 target, $3 installed version, $4 stage plan, rest the add-on names.
 _upgrade_accept_record() {
-    local worktree="$1" target="$2" current="$3" name pending
-    shift 3
+    local worktree="$1" target="$2" current="$3" steps_file="$4" name pending
+    shift 4
     for name in "$@"; do
+        if ! _py_cli_at "$worktree" addon-files-confirm --name="$name" \
+                --steps-file="$steps_file" --files-shown="$_UPGRADE_TMPDIR/files-shown" \
+                --correlation-id="$IMAGES_CORRELATION_ID"; then
+            py_cli upgrade-stage record --stage=core --result=failed >/dev/null 2>&1 || true
+            error "The files of $name could not be confirmed for $target. The stack still runs"
+            error "and the checkout is unchanged; end the write lock with"
+            error "'papaia-ctl upgrade --release-lock -y' before you try again."
+            _upgrade_log "$current" "$target" failed "stage=confirm-files addon=$name"
+            exit 3
+        fi
         pending="$_UPGRADE_TMPDIR/accept-$name"
         [ -s "$pending" ] || continue
         local -a accept=(--addon="$name" --pending-file="$pending" --command=upgrade
@@ -500,6 +513,9 @@ cmd_upgrade() {
         exit 2
     fi
     IMAGES_CORRELATION_ID="$(py_cli new-correlation-id)"
+    # The audit rows of the add-on check carry the run's id as well (the last one counts).
+    [ -n "${TEST_TRUST_ANCHOR:-}" ] &&
+        CTL_ANCHOR_FLAGS+=(--addon-test-anchor-correlation="$IMAGES_CORRELATION_ID")
     PAPAIA_CORRELATION_ID="$IMAGES_CORRELATION_ID"
     export PAPAIA_CORRELATION_ID
     # Rollback keys of earlier runs whose window is over go now.
@@ -613,10 +629,14 @@ cmd_upgrade() {
     # Stage 0, last: what stage 1 (R0: recipients, confirmed target, room) and the render
     # of stage 2 (the target's configuration from the overlays as they are) would refuse,
     # every finding at once, before anything is backed up, stopped or moved.
-    local -a preflight_flags=()
+    local -a preflight_flags=(--steps-file="$steps_file")
     [ -n "$kept_point" ] && preflight_flags+=(--kept-restore-point)
     [ "$migrations_due" -eq 1 ] && preflight_flags+=(--migrations-due)
     [ "$external_proxy_checked" -eq 1 ] && preflight_flags+=(--external-proxy-checked)
+    for accept_name in ${accept_addons[@]+"${accept_addons[@]}"}; do
+        preflight_flags+=(--accept-files="$accept_name")
+    done
+    [ "${#accept_addons[@]}" -gt 0 ] && preflight_flags+=(--files-out="$_UPGRADE_TMPDIR/files-shown")
     info "Checking the restore point and the target's configuration..."
     if ! _py_cli_at "$worktree" upgrade-preflight \
             ${preflight_flags[@]+"${preflight_flags[@]}"}; then
@@ -798,7 +818,8 @@ cmd_upgrade() {
     # with --accept-unlisted-images are recorded now, checked once more against the
     # target's bill of materials, so the second phase's start runs them and a rollback to
     # R0 leaves none of them behind.
-    _upgrade_accept_record "$worktree" "$target" "$current" ${accept_addons[@]+"${accept_addons[@]}"}
+    _upgrade_accept_record "$worktree" "$target" "$current" "$steps_file" \
+        ${accept_addons[@]+"${accept_addons[@]}"}
 
     # --- stop + move the checkout -----------------------------------------
     # --clean-up, i.e. `docker compose down`: the containers are REMOVED, not
@@ -1167,7 +1188,8 @@ _upgrade_module_stages() {
         case "$action" in
             upgrade)
                 info "Stage $stage: upgrading $addon from $path..."
-                local -a flags=("$addon" --path="$path" --no-backup -y --config-dir="$CONFIG_DIR")
+                local -a flags=("$addon" --path="$path" --no-backup -y --config-dir="$CONFIG_DIR"
+                    --withheld-ok)
                 [ "$force" = "1" ] && flags+=(--force)
                 [ "$insecure_images" = "1" ] && flags+=(--insecure-images)
                 local accepted
@@ -1359,30 +1381,10 @@ _upgrade_failed() {
 # profiles that are off. Without a pool, or without such an add-on, a rollback went through.
 #
 # Its volumes are the other half: `restore --restart-clean` of <from> deletes the ones its
-# Compose files declare. The rest is worked out and named before the confirmation, and deleted
-# once the checkout has moved, so until then "stay on this release" keeps its data.
+# Compose files declare, and of an add-on the ones Compose made itself. The rest is worked out
+# and named before the confirmation, and deleted once the checkout has moved, so until then
+# "stay on this release" keeps its data.
 # ─────────────────────────────────────────────────────────────────────────
-
-# The containers or networks ($1 = container or network) of Compose project $2, one
-# `id<TAB>name` per line. Fails when Docker does not list them: that is never "none".
-_rollback_listing() {
-    local kind="$1" project="$2" label="com.docker.compose.project" listing owner id name
-    if [ "$kind" = "container" ]; then
-        listing="$(docker ps --all --filter "label=$label=$project" \
-            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Names}}" < /dev/null)" || return 1
-    else
-        listing="$(docker network ls --filter "label=$label=$project" \
-            --format "{{.Label \"$label\"}}"$'\t'"{{.ID}}"$'\t'"{{.Name}}" < /dev/null)" || return 1
-    fi
-    while IFS=$'\t' read -r owner id name; do
-        # Filtered by the label already; checked again, so nothing of another project gets
-        # through even if the filter was not applied.
-        if [ "$owner" = "$project" ] && [ -n "$id" ]; then
-            printf '%s\t%s\n' "$id" "$name"
-        fi
-    done <<< "${listing//$'\r'/}"
-    return 0
-}
 
 # The volumes of the core that neither restore point $3 nor the release at commit $2 knows
 # (lib/rollback_scope.py): `DROP<TAB>name` or `KEEP<TAB>name` per line. $1 = the project of
@@ -1396,10 +1398,21 @@ _rollback_new_volumes() {
         --restore-point="$point" --from-commit="$commit" | tr -d '\r'
 }
 
-# Delete the named volumes $2... of project $1, each by its exact name and only while it still
-# carries the label of that project. Runs after the checkout has moved, so nothing here may
-# call py_cli. A volume that stays is named with the command that removes it; the rollback
-# goes on, since the release gone back to does not use it.
+# The volumes of the active add-ons restore point $1 does not hold (lib/rollback_scope.py):
+# `DROP|KEEP|JOURNAL|UNKNOWN<TAB>add-on<TAB>volume<TAB>detail` per line. Fails when that
+# cannot be told: that is never "none".
+_rollback_addon_volumes() {
+    local listing
+    listing="$(docker volume ls --format "{{.Label \"com.docker.compose.project\"}}"$'\t'"{{.Name}}" \
+        < /dev/null)" || return 1
+    printf '%s\n' "$listing" | py_cli upgrade-stage rollback-addon-volumes \
+        --restore-point="$1" | tr -d '\r'
+}
+
+# Delete the named volumes $2..., each by its exact name and only while its label still names
+# project $1, or while it still has no such label when $1 is empty. Runs after the checkout
+# has moved, so nothing here may call py_cli. A volume that stays is named with the command
+# that removes it; the rollback goes on, since the release gone back to does not use it.
 _rollback_drop_volumes() {
     local project="$1" name owner
     shift
@@ -1409,7 +1422,11 @@ _rollback_drop_volumes() {
             warn "Volume $name was not deleted: Docker does not show it (reason above). If it is"
             warn "still there, delete it with: docker volume rm $name"
         elif [ "${owner//$'\r'/}" != "$project" ]; then
-            warn "Volume $name was not deleted: it does not belong to project $project any more."
+            if [ -n "$project" ]; then
+                warn "Volume $name was not deleted: it does not belong to project $project any more."
+            else
+                warn "Volume $name was not deleted: it belongs to project ${owner//$'\r'/} by now."
+            fi
         elif docker volume rm "$name" < /dev/null > /dev/null; then
             info "Deleted volume $name."
         else
@@ -1463,7 +1480,7 @@ _rollback_teardown() {
     done <<< "$scope"
     # Docker answers for every project, or nothing is touched.
     for project in ${projects[@]+"${projects[@]}"}; do
-        if ! _rollback_listing container "$project" > /dev/null; then
+        if ! _project_listing container "$project" > /dev/null; then
             error "Docker does not list the containers of this installation (project $project);"
             error "nothing was changed."
             exit 3
@@ -1486,7 +1503,7 @@ _rollback_teardown() {
         project="${projects[$i]}"
         [ "${holds[$i]}" != "-" ] || continue
         for attempt in 1 2 3; do
-            rows="$(_rollback_listing container "$project")" || break
+            rows="$(_project_listing container "$project")" || break
             [ -n "$rows" ] || break
             ids=(); names=""
             while IFS=$'\t' read -r id name; do
@@ -1502,7 +1519,7 @@ _rollback_teardown() {
             docker stop ${ids[@]+"${ids[@]}"} < /dev/null > /dev/null || true
             docker rm --force ${ids[@]+"${ids[@]}"} < /dev/null > /dev/null || true
         done
-        if ! rows="$(_rollback_listing container "$project")"; then
+        if ! rows="$(_project_listing container "$project")"; then
             left+=("the containers of project $project: Docker did not list them")
             continue
         fi
@@ -1516,14 +1533,14 @@ _rollback_teardown() {
     if [ "${#left[@]}" -eq 0 ]; then
         for i in "${!projects[@]}"; do
             project="${projects[$i]}"
-            if ! rows="$(_rollback_listing network "$project")"; then
+            if ! rows="$(_project_listing network "$project")"; then
                 left+=("the networks of project $project: Docker did not list them")
                 continue
             fi
             [ -n "$rows" ] || continue
             if [ "${holds[$i]}" = "-" ]; then
                 # `network rm` would take a network that only stopped containers use.
-                holders="$(_rollback_listing container "$project" | cut -f2 | paste -sd ' ' -)" \
+                holders="$(_project_listing container "$project" | cut -f2 | paste -sd ' ' -)" \
                     || holders="containers Docker did not list"
                 if [ -n "$holders" ]; then
                     while IFS=$'\t' read -r id name; do
@@ -1532,14 +1549,9 @@ _rollback_teardown() {
                     continue
                 fi
             fi
-            while IFS=$'\t' read -r id name; do
-                if docker network rm "$id" < /dev/null > /dev/null; then
-                    info "Removed network $name of project $project."
-                    continue
-                fi
-                holders="$(docker network inspect \
-                    --format '{{range .Containers}}{{.Name}} {{end}}' "$id" < /dev/null)" || holders=""
-                holders="${holders%"${holders##*[![:space:]]}"}"
+            _remove_networks "$project" "$rows"
+            while IFS=$'\t' read -r name holders; do
+                [ -n "$name" ] || continue
                 if [ "${holds[$i]}" = "1" ]; then
                     kept+=("$name${holders:+, used by $holders}: it could not be removed and stays; $from uses it again.")
                 elif [ "${holds[$i]}" = "-" ]; then
@@ -1547,7 +1559,7 @@ _rollback_teardown() {
                 else
                     left+=("network $name of project $project${holders:+, used by $holders} (docker network disconnect $name <container>)")
                 fi
-            done <<< "$rows"
+            done <<< "$_NETWORKS_LEFT"
         done
     fi
     local item
@@ -1729,6 +1741,30 @@ cmd_rollback() {
         [ "$key" != "DROP" ] || new_volumes+=("$name")
     done <<< "$volumes"
     kept_volumes="$(awk -F'\t' '$1 == "KEEP" { print $2 }' <<< "$volumes" | paste -sd ' ' -)"
+    # The volumes of the add-ons the restore point does not hold. The restore of $from may leave
+    # those without the labels of Compose, which an earlier restore made (Fidonis/papaia#1076).
+    # `addon_drop` and `addon_label` belong together: a volume and the project of its label.
+    local addon_rows="" addon_known=1 addon detail spares=0
+    local -a addon_drop=() addon_label=() addon_kept=()
+    # Releases before 1.15.0 have no such function: they delete an add-on's own copy of its
+    # erasure journal with its other volumes, unless it lacks the labels.
+    ! git -C "$REPO_ROOT" grep -q '^_restore_teardown_addons_clean()' "$commit" \
+        -- tools/lib/sh/backup.sh || spares=1
+    if [ -n "$unheld" ] && ! addon_rows="$(_rollback_addon_volumes "$point")"; then
+        addon_known=0
+        addon_rows=""
+    fi
+    while IFS=$'\t' read -r key addon name detail; do
+        case "$key" in
+            DROP) addon_drop+=("$name"); addon_label+=("$detail") ;;
+            KEEP) addon_kept+=("$name ($addon): $detail") ;;
+            JOURNAL)
+                if [ "$spares" -eq 1 ] || [ -z "$detail" ]; then
+                    kept_volumes="${kept_volumes:+$kept_volumes }$name"
+                fi ;;
+            UNKNOWN) addon_kept+=("every volume of $addon: $detail") ;;
+        esac
+    done <<< "$addon_rows"
 
     warn "Rollback of the upgrade $from → $to: the containers and networks of $to are removed,"
     warn "the checkout goes back to v$from, restore point $point is restored with"
@@ -1737,6 +1773,25 @@ cmd_rollback() {
         warn "The restore point does not hold these add-ons, and nothing brings them back:"
         warn "    $unheld"
         warn "They are not installed afterwards, and their data is deleted for good."
+        if [ "${#addon_drop[@]}" -gt 0 ]; then
+            warn "Their volumes:"
+            for name in ${addon_drop[@]+"${addon_drop[@]}"}; do
+                warn "    $name"
+            done
+        fi
+        if [ "${#addon_kept[@]}" -gt 0 ]; then
+            warn "These are not deleted here and may keep their data. After the rollback, look with"
+            warn "'docker volume ls' and delete what you do not need with 'docker volume rm <name>':"
+            for name in ${addon_kept[@]+"${addon_kept[@]}"}; do
+                warn "    $name"
+            done
+        fi
+        if [ "$addon_known" -eq 0 ]; then
+            warn "Which volumes they have cannot be told (reason above); some may stay with their"
+            warn "data. After the rollback, look with 'docker volume ls' for names that begin with"
+            warn "the name of one of these add-ons and '_', and delete them with"
+            warn "'docker volume rm <name>'."
+        fi
     fi
     if [ "${#new_volumes[@]}" -gt 0 ]; then
         warn "Neither the restore point nor $from knows these volumes, so their data is deleted for good:"
@@ -1842,6 +1897,10 @@ cmd_rollback() {
     fi
     _upgrade_log "$to" "$from" rollback "restore_point=$point"
     _rollback_drop_volumes "$core" ${new_volumes[@]+"${new_volumes[@]}"}
+    local i
+    for i in "${!addon_drop[@]}"; do
+        _rollback_drop_volumes "${addon_label[$i]}" "${addon_drop[$i]}"
+    done
     # Confirmed above; the second phase checks the run, R0 and the data-loss answer again.
     local -a flags=(--config-dir="$CONFIG_DIR" --resume-upgrade-id="$id"
         --resume-restore-point="$point" -y)

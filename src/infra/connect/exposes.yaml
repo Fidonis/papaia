@@ -1,9 +1,9 @@
 # Catalog declaration of the core profile `connect` (contract generation 9, schema
 # exposes.v1, ADR 0021). Taken from papaia-connect deploy/catalog/exposes.yaml at
-# v0.1.0 (f9e0d2c), the commit of the pinned image, with two changes: `scheme: https`,
+# v0.3.0 (7f2132b), the commit of the pinned image, with two changes: `scheme: https`,
 # since the profile serves the registry over TLS, and an `id_field` on the resource of
-# the two operations that create an object (`propose_target`: host, `add_account`:
-# label): the platform catalog (platform-services.v1) needs one with every resource.
+# the operations that create an object (`propose_target`: host, `add_account` and
+# `add_service_owned_account`: label): the platform catalog (platform-services.v1) needs one with every resource.
 # `papaia-ctl catalog render` reads this file while the profile is on, and the realm
 # sync takes the role and the audience from it.
 #
@@ -142,7 +142,8 @@ exposes:
           additionalProperties: false
           required: [protocol, host, port, max_class, groups]
           properties:
-            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp]}
+            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp]}
+            kind: {enum: [nextcloud, owncloud, sharepoint]}
             host: {type: string, maxLength: 253}
             port: {type: integer, minimum: 1, maximum: 65535}
             max_class:
@@ -234,6 +235,9 @@ exposes:
                 token: {type: string, maxLength: 4096}
                 client_secret: {type: string, maxLength: 4096}
                 api_key: {type: string, maxLength: 4096}
+                private_key: {type: string, maxLength: 4096}
+                passphrase: {type: string, maxLength: 4096}
+                secret_access_key: {type: string, maxLength: 4096}
         output_schema: {type: object}
         data_class_max: confidential
         resource: {type: account, id_field: label}
@@ -288,7 +292,7 @@ exposes:
           additionalProperties: false
           properties:
             person: {type: string, maxLength: 255}
-            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp]}
+            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp]}
         output_schema: {type: object, properties: {accounts: {type: array, items: {type: object}}}}
         data_class_max: personal
         rights_check: server
@@ -326,6 +330,141 @@ exposes:
             sealed: {type: object, additionalProperties: {type: string}}
         data_class_max: confidential
         rights_check: server
+      - name: list_service_owned_accounts
+        version: 1
+        title: {de: "Konten der Dienste", en: "Accounts of services"}
+        description:
+          de: >-
+            Listet die Firmenkonten, die Dienstkonten der Plattform gehören, und die Dienstkonten, die
+            Konten besitzen dürfen. Nur für die Rolle connect-admin; nie mit Zugangsdaten.
+          en: >-
+            Lists the company accounts owned by service accounts of the platform and the service accounts
+            that may own accounts. For the role connect-admin only; never with credentials.
+        via: rest
+        method: GET
+        path: /api/v1/service-owned/accounts
+        effect: read
+        retry: safe
+        input_schema: {type: object, additionalProperties: false}
+        output_schema:
+          type: object
+          properties:
+            accounts: {type: array, items: {type: object}}
+            service_accounts: {type: array, items: {type: string}}
+        data_class_max: internal
+        rights_check: server
+      - name: add_service_owned_account
+        version: 1
+        title: {de: "Konto für einen Dienst anlegen", en: "Add an account for a service"}
+        description:
+          de: >-
+            Legt ein Firmenkonto auf einem freigegebenen Ziel an, das einem Dienstkonto gehört. Nur dieses
+            Dienstkonto erhält die Zugangsdaten. Die Zugangsdaten werden nur angenommen und nie
+            zurückgegeben.
+          en: >-
+            Adds a company account on an approved target, owned by a service account. Only that service
+            account gets the credentials. Credentials are taken in and never returned.
+        via: rest
+        method: POST
+        path: /api/v1/service-owned/accounts
+        effect: write
+        retry: at_most_once
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [service_account, target, label, username, secret]
+          properties:
+            service_account: {type: string, maxLength: 255}
+            target: {type: string, maxLength: 64}
+            label: {type: string, maxLength: 80}
+            username: {type: string, maxLength: 254}
+            path: {type: string, maxLength: 512}
+            secret:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                password: {type: string, maxLength: 4096}
+                token: {type: string, maxLength: 4096}
+                client_secret: {type: string, maxLength: 4096}
+                api_key: {type: string, maxLength: 4096}
+                private_key: {type: string, maxLength: 4096}
+                passphrase: {type: string, maxLength: 4096}
+                secret_access_key: {type: string, maxLength: 4096}
+        output_schema: {type: object}
+        data_class_max: confidential
+        resource: {type: account, id_field: label}
+        rights_check: server
+      - name: delete_service_owned_account
+        version: 1
+        title: {de: "Konto eines Dienstes löschen", en: "Delete an account of a service"}
+        via: rest
+        method: DELETE
+        path: /api/v1/service-owned/accounts/{account_id}
+        effect: delete
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: account, id_field: account_id}
+        rights_check: server
+      - name: list_own_accounts
+        version: 1
+        title: {de: "Eigene Konten des Dienstes", en: "Accounts the service owns"}
+        description:
+          de: "Listet die Konten, die dem Dienstkonto des aufrufenden Dienstes gehören. Nur mit dessen eigenem Token."
+          en: "Lists the accounts owned by the service account of the calling service. With its own token only."
+        via: rest
+        method: POST
+        path: /api/v1/use/own/accounts
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp]}
+        output_schema: {type: object, properties: {accounts: {type: array, items: {type: object}}}}
+        data_class_max: internal
+        rights_check: server
+      - name: use_own_account
+        version: 1
+        title: {de: "Eigenes Konto für einen Aufruf nutzen", en: "Use an own account for one call"}
+        description:
+          de: >-
+            Übergibt die Zugangsdaten eines Kontos, das dem Dienstkonto des aufrufenden Dienstes gehört,
+            versiegelt an den Schlüssel des Aufrufs, gültig für einen Aufruf. Jede Übergabe und jede
+            Ablehnung steht im Journal oder im Audit.
+          en: >-
+            Hands the credentials of an account owned by the service account of the calling service over
+            sealed to the key of the call, valid for one call. Every hand-over and every refusal is
+            journalled or audited.
+        via: rest
+        method: POST
+        path: /api/v1/use/own
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account, public_key, client_nonce]
+          properties:
+            account: {type: string, maxLength: 64}
+            public_key: {type: string, maxLength: 8192}
+            client_nonce: {type: string, minLength: 1, maxLength: 128}
+        output_schema:
+          type: object
+          required: [reference, sealed]
+          properties:
+            reference: {type: string}
+            sealed: {type: object, additionalProperties: {type: string}}
+        data_class_max: confidential
+        rights_check: server
     volumes:
       - name: connect-db
         backup: include
@@ -341,9 +480,11 @@ exposes:
           title: {de: "Konten", en: "Accounts"}
           purpose:
             de: >-
-              Konten einer Person oder Gruppe auf freigegebenen Zielen mit Benutzername und verschlüsselten
-              Zugangsdaten.
-            en: "Accounts of a person or a group on approved targets, with user name and encrypted credentials."
+              Konten einer Person, einer Gruppe oder eines Dienstkontos auf freigegebenen Zielen mit
+              Benutzername und verschlüsselten Zugangsdaten.
+            en: >-
+              Accounts of a person, a group or a service account on approved targets, with user name and
+              encrypted credentials.
           legal_basis:
             de: >-
               Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er dokumentiert die

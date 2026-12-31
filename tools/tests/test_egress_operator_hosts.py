@@ -10,13 +10,14 @@ port 443. Protected hosts still win; an add-on without a frame gets nothing.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 import yaml
 from test_egress import NET, _addon, _env, _protected, _rendered
 
-from lib import compat, egress, gen_override
+from lib import cli, compat, deployment, egress, envtree, gen_override
 
 REPO = Path(__file__).resolve().parents[2]
 FRAME = "*.sharepoint.com"
@@ -243,16 +244,25 @@ def test_an_addon_without_an_egress_network_gets_no_operator_host(tmp_path, conf
         egress.render(config_dir)
 
 
-def test_a_protected_host_wins_over_an_operator_host(tmp_path, config_dir):
+def test_a_protected_host_wins_over_an_operator_host(tmp_path, config_dir, capsys):
     _env(config_dir)
     _probe(tmp_path, config_dir)
-    _protected(config_dir, [{"name": "erp", "hosts": ["contoso.sharepoint.com", "10.0.0.5"]}])
-    _hosts(config_dir, [_entry("contoso.sharepoint.com")])
+    _hosts(config_dir, [_entry("contoso.sharepoint.com", "other.sharepoint.com")])
+    egress.render(config_dir)
+    assert "contoso.sharepoint.com" in _allow(config_dir)
+    capsys.readouterr()
 
-    with pytest.raises(egress.EgressError, match="protected") as caught:
-        egress.render(config_dir)
-    assert "contoso.sharepoint.com" in str(caught.value)
-    assert not (config_dir / egress.CONFIG_FILE).exists()
+    # Protecting a host that is listed reaches the proxy at the next render.
+    _protected(config_dir, [{"name": "erp", "hosts": ["contoso.sharepoint.com", "10.0.0.5"]}])
+    egress.render(config_dir)
+
+    assert _allow(config_dir) == {"other.sharepoint.com": [443]}
+    assert _rendered(config_dir)["protected"][0]["hosts"] == [
+        "contoso.sharepoint.com", "10.0.0.5",
+    ]
+    err = capsys.readouterr().err
+    assert err.count("WARNING") == 1
+    assert "'contoso.sharepoint.com'" in err and "'probe'" in err and "protected host" in err
 
 
 def test_a_protected_host_is_compared_in_normal_form(tmp_path, config_dir):
@@ -261,7 +271,30 @@ def test_a_protected_host_is_compared_in_normal_form(tmp_path, config_dir):
     _protected(config_dir, [{"name": "erp", "hosts": ["Contoso.SharePoint.com."]}])
     _hosts(config_dir, [_entry("contoso.sharepoint.com")])
 
-    with pytest.raises(egress.EgressError, match="protected"):
+    egress.render(config_dir)
+
+    assert _allow(config_dir) == {}
+
+
+def test_a_render_that_stops_leaves_the_configuration_in_force(tmp_path, config_dir):
+    _env(config_dir)
+    _probe(tmp_path, config_dir)
+    _hosts(config_dir, [_entry("contoso.sharepoint.com")])
+    egress.render(config_dir)
+
+    _hosts(config_dir, [_entry("not a host")])
+    with pytest.raises(egress.EgressError):
+        egress.render(config_dir)
+
+    assert _allow(config_dir) == {"contoso.sharepoint.com": [443]}
+
+
+def test_a_key_that_is_no_string_is_an_error_that_names_the_file(tmp_path, config_dir):
+    _env(config_dir)
+    _probe(tmp_path, config_dir)
+    _hosts(config_dir, [{**_entry("contoso.sharepoint.com"), 1: "x"}])
+
+    with pytest.raises(egress.EgressError, match="egress-operator-hosts.yaml"):
         egress.render(config_dir)
 
 
@@ -430,6 +463,14 @@ def test_a_manifest_without_a_frame_still_needs_only_generation_7():
     assert "networks.egress.operator_hosts" not in used
 
 
+def test_an_empty_key_counts_as_a_use_of_the_generation():
+    manifest = {"name": "crm", "networks": {"egress": {"network": "n", "operator_hosts": None}}}
+
+    used = dict(compat.manifest_generation_features(manifest))
+
+    assert used["networks.egress.operator_hosts"] == 33
+
+
 def test_a_core_below_the_generation_refuses_the_key():
     result = compat.evaluate_addon("crm", _manifest(), _core(32))
 
@@ -513,3 +554,113 @@ def test_the_warning_for_an_unknown_addon_comes_once_from_the_render_only(
 
     egress.render(config_dir)
     assert capsys.readouterr().err.count("'prboe'") == 1
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# commands that change the registered version
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _version(root: Path, number: int, frames) -> Path:
+    """One version of the add-on `probe` in a directory of its own."""
+    path = root / f"v{number}" / "probe"
+    path.mkdir(parents=True)
+    declared: dict = {"network": NET}
+    if frames is not None:
+        declared["operator_hosts"] = list(frames)
+    manifest = {
+        "name": "probe", "version": f"{number}.0.0", "papaia_compat": ">=0.1.0",
+        "description": "probe",
+        "networks": {"app_network": "probe-net", "attach": [], "egress": declared},
+    }
+    (path / "papaia-app.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    compose = {"services": {}, "networks": {"egress": {"name": NET, "internal": True}}}
+    (path / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+    (path / ".env.example").write_text("", encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def run(repo_root: Path, config_dir: Path):
+    """The command line of lib/cli.py, as papaia-ctl calls it, on a core of this
+    contract generation."""
+    envtree.init(config_dir, repo_root, env_name="papaia")
+    shutil.copy(REPO / "ADDON_API", repo_root / "ADDON_API")
+    (config_dir / "deployment.yaml").write_text("addons: []\n", encoding="utf-8")
+
+    def call(command: str, *args: str) -> int:
+        return cli.main(["--repo-root", str(repo_root), "--config-dir", str(config_dir),
+                         command, "--name=probe", *args])
+
+    return call
+
+
+def _registered(config_dir: Path) -> str:
+    return (config_dir / "deployment.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", ["addon-upgrade-plan", "addon-upgrade-apply"])
+def test_an_upgrade_that_loses_a_listed_host_is_refused_before_anything_changes(
+    tmp_path, config_dir, run, capsys, command
+):
+    assert run("addon-install", f"--path={_version(tmp_path, 1, [FRAME])}") == 0
+    _hosts(config_dir, [_entry("contoso.sharepoint.com")])
+    before = _registered(config_dir)
+    narrower = _version(tmp_path, 2, ["*.example.org"])
+    capsys.readouterr()
+
+    assert run(command, f"--path={narrower}") == 2
+
+    assert "'contoso.sharepoint.com'" in capsys.readouterr().err
+    assert _registered(config_dir) == before
+
+
+@pytest.mark.parametrize("command", ["addon-rollback-plan", "addon-rollback-apply"])
+def test_a_rollback_to_a_version_without_the_frame_is_refused_before_anything_changes(
+    tmp_path, config_dir, run, capsys, command
+):
+    assert run("addon-install", f"--path={_version(tmp_path, 1, None)}") == 0
+    assert run("addon-upgrade-apply", f"--path={_version(tmp_path, 2, [FRAME])}") == 0
+    _hosts(config_dir, [_entry("contoso.sharepoint.com")])
+    before = _registered(config_dir)
+    capsys.readouterr()
+
+    assert run(command) == 2
+
+    assert "'contoso.sharepoint.com'" in capsys.readouterr().err
+    assert _registered(config_dir) == before
+
+    # With the host out of the file the way back is open.
+    (config_dir / egress.OPERATOR_HOSTS_FILE).unlink()
+    assert run("addon-rollback-apply") == 0
+
+
+def test_the_way_back_of_a_failed_upgrade_is_not_held_by_the_file(tmp_path, config_dir, run,
+                                                                  capsys):
+    """The containers still run the old version: the registration goes back to it, and the
+    render names the host that version cannot take."""
+    assert run("addon-install", f"--path={_version(tmp_path, 1, None)}") == 0
+    assert run("addon-upgrade-apply", f"--path={_version(tmp_path, 2, [FRAME])}") == 0
+    _hosts(config_dir, [_entry("contoso.sharepoint.com")])
+    capsys.readouterr()
+
+    assert run("addon-rollback-apply", "--automatic") != 0
+
+    captured = capsys.readouterr()
+    assert "is refused" not in captured.err and "'contoso.sharepoint.com'" in captured.err
+    registered = deployment.load(config_dir)["addons"][0]
+    assert Path(registered["path"]).parent.name == "v1"
+
+
+def test_an_install_that_cannot_take_a_listed_host_is_refused_before_anything_changes(
+    tmp_path, config_dir, run, capsys
+):
+    _hosts(config_dir, [_entry("contoso.sharepoint.com")])
+    before = _registered(config_dir)
+
+    assert run("addon-install", f"--path={_version(tmp_path, 1, None)}") == 2
+
+    assert "'contoso.sharepoint.com'" in capsys.readouterr().err
+    assert _registered(config_dir) == before
+    assert not (config_dir / "addons" / "probe").exists()
+    assert run("addon-install", f"--path={_version(tmp_path, 2, [FRAME])}") == 0

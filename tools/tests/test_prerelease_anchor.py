@@ -510,7 +510,7 @@ DEFAULT_CONFIG_DIR="@TMP@/config"
 error() { echo "ERROR: $*" >&2; }
 source "@TRUST@"
 py_cli() {
-    echo "py_cli $* CONFIG_DIR=$CONFIG_DIR" >> "@TMP@/calls"
+    echo "py_cli $* CONFIG_DIR=$CONFIG_DIR${CTL_ANCHOR_FLAGS[*]:+ flags}" >> "@TMP@/calls"
     case "$*" in
         *--phase=begin*) [ "${STUB_BEGIN_RC:-0}" -eq 0 ] || return "$STUB_BEGIN_RC"
             printf 'sha256:%s\\t%s\\n' "$(printf 'a%.0s' {1..64})" \
@@ -518,7 +518,8 @@ py_cli() {
     esac
 }
 _dispatch() {
-    echo "dispatch $* anchor=${TEST_TRUST_ANCHOR:-} corr=${IMAGES_CORRELATION_ID:-}" \
+    echo "dispatch $* anchor=${TEST_TRUST_ANCHOR:-} corr=${IMAGES_CORRELATION_ID:-}"\
+"${CTL_ANCHOR_FLAGS[*]:+ flags=${CTL_ANCHOR_FLAGS[*]}}" \
         >> "@TMP@/calls"
     false
     echo "not reached" >> "@TMP@/calls"
@@ -555,8 +556,11 @@ def test_dispatch_with_the_option_opens_runs_and_closes(tmp_path):
     assert calls[0].startswith("py_cli test-anchor --phase=begin --command=start "
                                f"--test-trust-anchor={tmp_path.as_posix()}/keys/test.pub")
     assert calls[1] == (f"dispatch start --addons anchor={tmp_path.as_posix()}/keys/test.pub "
-                        "corr=0b5a4c84-6f0a-4f36-9a4e-0d0c5a7d1e11")
+                        "corr=0b5a4c84-6f0a-4f36-9a4e-0d0c5a7d1e11 flags=--addon-test-anchor="
+                        f"{tmp_path.as_posix()}/keys/test.pub --addon-test-anchor-correlation="
+                        "0b5a4c84-6f0a-4f36-9a4e-0d0c5a7d1e11")
     assert calls[2].startswith("py_cli test-anchor --phase=end --command=start")
+    assert not calls[2].endswith(" flags")  # the checkout may be another release by now
     assert "--exit-code=1" in calls[2] and "--fingerprint=sha256:" in calls[2]
     assert "not reached" not in calls
 
@@ -597,6 +601,19 @@ def test_dispatch_refuses_a_missing_or_repeated_value(tmp_path, args):
     done, calls = _dispatch(tmp_path, "start", *args)
     assert done.returncode == 2
     assert calls == []
+
+
+def test_dispatch_hands_the_anchor_to_every_call_of_the_command(tmp_path):
+    env = {"CTL_ANCHOR_FLAGS": "--addon-test-anchor=/other"}
+    _, calls = _dispatch(tmp_path, "start", env=env)
+    assert calls == ["dispatch start anchor= corr="]
+    _, calls = _dispatch(tmp_path, "start", "--test-trust-anchor=/k.pub", env=env)
+    assert calls[1].endswith(
+        " flags=--addon-test-anchor=/k.pub --addon-test-anchor-correlation="
+        "0b5a4c84-6f0a-4f36-9a4e-0d0c5a7d1e11")
+    for name in ("papaia-ctl", "lib/sh/upgrade.sh"):
+        assert '${CTL_ANCHOR_FLAGS[@]+"${CTL_ANCHOR_FLAGS[@]}"} "$@"' in (
+            REPO / "tools" / name).read_text("utf-8")
 
 
 def test_dispatch_stops_when_the_core_refuses_the_anchor(tmp_path):

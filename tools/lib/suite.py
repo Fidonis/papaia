@@ -50,6 +50,7 @@ RELEASE_KEY_PATH = Path("compat") / "release-key.pub"
 MATRIX_AXIS = "matrix"
 MAX_BOM_BYTES = 1024 * 1024
 MAX_SIGNATURE_BYTES = 4096
+MAX_KEY_BYTES = 4096
 
 ROLES = ("core", "manager", "module", "addon", "mcp", "kit", "registry")
 SINGLE_ROLES = ("core", "manager", "kit")
@@ -248,7 +249,10 @@ def decode_signature(raw: bytes) -> bytes:
 
 def load_public_key(path: Path) -> str:
     """The PEM of an ECDSA P-256 public key file, with LF line endings."""
-    raw = _read_limited(Path(path), 4096, "public key")
+    return _public_key(_read_limited(Path(path), MAX_KEY_BYTES, "public key"))
+
+
+def _public_key(raw: bytes) -> str:
     # A key file copied on Windows has CRLF line endings; it is the same key.
     pem = raw.decode("ascii", "replace").replace("\r\n", "\n")
     _key_der(pem)
@@ -490,18 +494,29 @@ def verify_bom_with_digest(
     or a test-scope file signed with the same key would pass.
 
     Returns the content and `sha256:<hex>` of exactly the bytes that were verified."""
-    if (key_path is None) == (fingerprint is None):
+    data = _read_limited(Path(bom_path), MAX_BOM_BYTES, "bill of materials")
+    raw_signature = _read_limited(Path(signature_path), MAX_SIGNATURE_BYTES, "signature")
+    key = None if key_path is None else _read_limited(Path(key_path), MAX_KEY_BYTES, "public key")
+    doc = verify_bom_bytes(data, raw_signature, key, fingerprint, require_scope, expected_suite)
+    return doc, "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def verify_bom_bytes(
+    data: bytes, raw_signature: bytes, key: bytes | None, fingerprint: str | None,
+    require_scope: str, expected_suite: str | None,
+) -> dict:
+    """verify_bom_with_digest for files already read (`key`: the public key file). The result
+    depends on the arguments only."""
+    if (key is None) == (fingerprint is None):
         raise SuiteError("pass exactly one of a public key file or a key fingerprint")
     if require_scope not in SCOPES:
         raise SuiteError(f"require_scope: must be one of {', '.join(SCOPES)}")
     if expected_suite is not None:
         _text(expected_suite, "expected suite", _VERSION_RE)
-    data = _read_limited(Path(bom_path), MAX_BOM_BYTES, "bill of materials")
-    raw_signature = _read_limited(Path(signature_path), MAX_SIGNATURE_BYTES, "signature")
     signature = decode_signature(raw_signature)
 
-    if key_path is not None:
-        trusted_pem = load_public_key(key_path)
+    if key is not None:
+        trusted_pem = _public_key(key)
         trusted = key_fingerprint(trusted_pem)
     else:
         if not isinstance(fingerprint, str) or not _DIGEST_RE.match(fingerprint):
@@ -522,7 +537,7 @@ def verify_bom_with_digest(
         raise SuiteError(f"scope: '{doc['scope']}' where '{require_scope}' is required")
     if expected_suite is not None and doc["suite"] != expected_suite:
         raise SuiteError(f"suite: the file is suite {doc['suite']}, expected {expected_suite}")
-    return doc, "sha256:" + hashlib.sha256(data).hexdigest()
+    return doc
 
 
 # ── compatibility matrix ─────────────────────────────────────────────────────

@@ -143,6 +143,7 @@ report comes again with the next sync.
 |---|---|
 | `security/names/names-installation.json` | the confirmed names of installed add-ons |
 | `security/addon-provenance.json` | source, content and names of each installed add-on |
+| `security/addon-files-confirmed.json` | files confirmed for a module of the suite that no bill of materials lists ([architecture](architecture.md), "Names of the suite") |
 
 Both are written by `papaia-ctl` only, with a row in the audit log per write. The upgrade to
 1.15.0 records the installed add-ons; it asks for no confirmation. From 1.15.0 on, `papaia-ctl

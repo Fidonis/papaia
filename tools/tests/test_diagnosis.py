@@ -26,7 +26,7 @@ from stack_helpers import (
 )
 from test_doctor import QUEUE_TWO, enable_smtp, probes, set_env
 
-from lib import diagnosis, doctor, smtp, status
+from lib import agentgateway, diagnosis, doctor, smtp, status
 from lib.doctor import FAIL, PASS
 from lib.status import CommandResult
 
@@ -163,6 +163,38 @@ def test_only_the_gateway_that_serves_is_named_when_both_stopped_or_one(serving,
     both = diagnosis.container_causes(stopped(serving, standby), serving)
     assert [c.text for c in both] == [text]
     assert diagnosis.container_causes(stopped(standby), serving) == []
+
+
+@pytest.mark.parametrize(("loaded", "failed"), [(200, False), (401, True), (0, False),
+                                                 (None, False)])
+def test_a_gateway_with_an_earlier_configuration_fails(stack, monkeypatch, loaded, failed):
+    """No answer to that question is no finding: readiness has its own."""
+    text = agentgateway._with_version(
+        "policies:\n  - keyHash: sha256:" + agentgateway._NO_DIGEST
+        + f"\n    metadata:\n      name: {agentgateway.LOADED_LABEL}\n", "sk-probe")
+    path = stack["config"] / agentgateway.CONFIG_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(doctor, "_serving_gateway", lambda ctx: (
+        "agentgateway", ("papaia-model-guard-1", "running"), doctor._AGENTGATEWAY_PROBE))
+    monkeypatch.setattr(doctor, "_gateway_findings", lambda ctx: [])
+    asked = []
+
+    def docker(cmd, timeout):
+        asked.append(list(cmd))
+        version = cmd[6] == agentgateway._LOADED_SCRIPT
+        return CommandResult(0, json.dumps({"loaded": loaded} if version else {"ready": 200}), "")
+
+    result = doctor.check_model_gateway(doctor.Context(
+        stack["config"], stack["repo"], run=docker, probes=probes(), now=NOW))
+
+    assert result.status == (FAIL if failed else PASS), result
+    assert not any("sk-probe" in part for call in asked for part in call)
+    if failed:
+        assert [(c.text, c.section) for c in diagnosis.explain(
+            [result], None, "agentgateway")["model_gateway"]] == [(
+                "Das Modell-Gateway (agentgateway) arbeitet mit einer früheren Konfiguration; "
+                "ein Modul mit neuem Schlüssel wird abgewiesen.", "S-1")]
 
 
 def test_fault_2_model_not_loaded(stack):
@@ -386,6 +418,20 @@ def test_a_refused_audit_source_is_named_with_the_guide_section():
     ]
     # Another failure of the check keeps the general sentence.
     assert diagnosis._siem({"targets": []}) == []
+
+
+@pytest.mark.parametrize("expected, sentence", [
+    (3, "Vor der Nummer 9 fehlen 6 Zeilen (ab Nummer 3)."),
+    (8, "Vor der Nummer 9 fehlt 1 Zeile (ab Nummer 8)."),
+])
+def test_a_gap_of_an_audit_source_is_named_as_missing_rows(expected, sentence):
+    causes = diagnosis._siem({"refused_sources": [
+        {"source": "papaia-connect", "source_seq": 9, "age_seconds": 40,
+         "expected_source_seq": expected, "last_source_seq": expected - 1},
+    ]})
+    assert [c.line() for c in causes] == [
+        f"papaia-audit lehnt die Zeilen von papaia-connect ab: {sentence} (siehe Handbuch §S-11)"
+    ]
 
 
 def test_sentences_show_no_control_characters():

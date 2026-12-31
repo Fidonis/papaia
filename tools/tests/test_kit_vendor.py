@@ -236,7 +236,7 @@ def test_the_register_snapshot_keeps_the_names_the_core_relies_on():
 # dependency at their release tag. Their entry carries neither `kit` nor `kit_build`, so
 # `pk-check bom` counts them out and nothing names a kit build for them. A repo that
 # starts to vendor the kit leaves this set and names the release build record.
-VENDORS_NO_KIT = {"qdrant-mcp-rbac", "paperless-mcp-rbac", "espocrm-mcp-rbac"}
+VENDORS_NO_KIT = {"paperless-mcp-rbac", "espocrm-mcp-rbac"}
 
 # Repos of the suite whose release tag vendors an earlier build of the kit release instead
 # of its release build record, as their kit.lock names it. None in suite 1.10.1:

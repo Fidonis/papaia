@@ -922,10 +922,11 @@ Behaviour of the pinned LiteLLM (`1.115.1`), checked with the image and covered 
   request is recorded on the ledger in the gateway's database, as up to 1.113.
 
 Remaining risk: the header is the module's own statement (it can lower the class of a
-request within its declared class, never raise it above). Requests of the chat with the
-master key are not judged. A route class is the operator's statement about a model. A
-gateway placed on another node than the controller of a distributed installation reaches
-no `papaia-audit` and holds no certificate there: its rows wait in that node's outbox.
+request within its declared class, never raise it above). Requests of the chat are not
+judged, neither with the master key (LiteLLM) nor with the chat's own key (agentgateway). A
+route class is the operator's statement about a model. A gateway placed on another node than
+the controller of a distributed installation reaches no `papaia-audit` and holds no
+certificate there: its rows wait in that node's outbox.
 
 ## Revocation and the erasure journal
 
@@ -1096,6 +1097,14 @@ the controller, `start`, `node sync` and the commands that make or revoke a
 key hand the node the new files, and so does a `start --node` of another node. Where the node
 cannot take them, the command warns and names the node, which accepts the keys it had until
 `papaia-ctl node sync <node>` or `start`.
+
+A new key and a new model work as soon as the command that made them ends. agentgateway loads
+its changed configuration by itself; where no change of a file reaches a container, as with
+`$PAPAIA_CONFIG_DIR` on a Windows drive, the command waits ten seconds and then restarts the
+gateway, which ends the requests in progress. A configuration the gateway would refuse
+restarts nothing, and the command warns. `papaia-ctl doctor model_gateway` fails while the
+gateway has not loaded the configuration on disk. On a distributed installation that check
+runs on the gateway's node; restart the gateway's container there when it fails.
 
 `render` also makes keys for the consumers that used the master key: two for the chat, one
 for conversations and one for speech, one for the chat's file search, one for the reranker

@@ -362,13 +362,31 @@ def _row(provider: str, title: str, entry: dict, category: dict, has_me: bool) -
     return row
 
 
-def _add_source(pack: Pack, provider: str, section: list) -> None:
+# An add-on the catalog withholds (lib/provenance.py) still holds what it stored: its rows
+# stay, marked, and one that declares nothing is named all the same.
+WITHHELD = (
+    "Das Add-on {name} läuft mit Dateien, für die keine Veröffentlichung der Suite einsteht. "
+    "Die Plattform bietet es nicht an; gespeicherte Daten bleiben bestehen. {told}"
+)
+WITHHELD_ROWS = "Die Angaben sind die dieser Dateien und zu prüfen."
+WITHHELD_EMPTY = (
+    "Es gibt nicht an, welche Daten es verarbeitet; das ist vor Ort zu klären und hier zu "
+    "ergänzen."
+)
+
+
+def _add_source(pack: Pack, provider: str, section: list, withheld: str = "") -> None:
     try:
-        exposes.check(section, provider)
+        if section or not withheld:
+            exposes.check(section, provider)
     except exposes.ExposesError as exc:
         raise PrivacyPackError(str(exc)) from None
     stem, title = _module_file(provider)
     module = pack.modules.setdefault(stem, Module(stem, title, []))
+    if withheld:
+        pack.warnings.append(f"{provider}: withheld from the platform: {withheld}")
+        told = WITHHELD_ROWS if section else WITHHELD_EMPTY
+        module.blocks += [("p", WITHHELD.format(name=provider, told=told))]
     has_me = any(entry["kind"] == "me" for entry in section)
     without, undeclared = [], []
     for entry in section:
@@ -403,12 +421,14 @@ def collect(repo_root: Path, config_dir: Path | None = None) -> Pack:
         if config_dir is None:
             sources = catalog.repository_sources(repo_root)
         else:
-            sources = catalog.installation_sources(config_dir, repo_root)
+            sources = catalog.installation_sources(
+                config_dir, repo_root, include_withheld=True
+            )
     except catalog.CatalogError as exc:
         raise PrivacyPackError(str(exc)) from None
     pack = Pack()
     for source in sorted(sources, key=lambda s: s.provider):
-        _add_source(pack, source.provider, source.section)
+        _add_source(pack, source.provider, source.section, source.withheld)
     return pack
 
 

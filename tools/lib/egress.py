@@ -35,9 +35,10 @@ A host that depends on the installation (a tenant name inside a host name) canno
 manifest. The add-on then declares a frame, `networks.egress.operator_hosts: ["*.example.org"]`
 (one label below a suffix of at least two labels), and the operator names exact hosts inside
 it in `$PAPAIA_CONFIG_DIR/security/egress-operator-hosts.yaml`. They join the add-on's allow
-list on port 443. An add-on without a frame gets none, a host outside every frame or equal to
-a protected host stops the render, and the proxy's checks (protected hosts, internal
-addresses) apply to them like to any other host (docs/egress.md, ADR 0054).
+list on port 443. An add-on without a frame gets none and a host outside every frame stops
+the render; a host that is protected is left off the list with a warning. The proxy's checks
+(protected hosts, internal addresses) apply to them like to any other host (docs/egress.md,
+ADR 0054).
 
 The egress network is where the proxy tells the sources apart, so it must belong to
 exactly one add-on: scoped to its name, internal, never a core or Docker network, never
@@ -149,7 +150,7 @@ def normalise_host(value: object, *, networks: bool = False) -> str:
 def _check_fields(obj: object, required: set[str], optional: set[str]) -> dict:
     if not isinstance(obj, dict):
         raise ValueError("expected a mapping")
-    unknown = sorted(set(obj) - required - optional)
+    unknown = sorted(str(key) for key in set(obj) - required - optional)
     missing = sorted(required - set(obj))
     if unknown:
         raise ValueError(f"unknown field(s) {', '.join(unknown)}")
@@ -409,14 +410,39 @@ def _protected_names(config_dir: Path) -> set[str]:
     return {h for e in load_protected_entries(config_dir) for h in e["hosts"]}
 
 
+def operator_hosts_refusal(config_dir: Path, name: str, manifest: dict) -> str | None:
+    """Why the render would stop with the version `manifest` describes registered as the
+    add-on `name`: the operator file lists a host that no frame of it takes in, or cannot be
+    used at all. For the commands that change the registered version, before they change
+    anything."""
+    try:
+        entries = load_operator_hosts(config_dir).get(name, [])
+    except EgressError as exc:
+        return str(exc)
+    networks = manifest.get("networks")
+    declared = networks.get("egress") if isinstance(networks, dict) else None
+    frames = declared.get("operator_hosts") if isinstance(declared, dict) else None
+    frames = [f for f in frames if isinstance(f, str)] if isinstance(frames, list) else []
+    for host, entry in entries:
+        if not any(in_frame(host, frame) for frame in frames):
+            return (
+                f"{config_dir / OPERATOR_HOSTS_FILE}: entry '{entry}' lists {host!r} for"
+                f" add-on '{name}', and no frame of this version takes it in; take the host"
+                " or the add-on out of the entry first"
+            )
+    return None
+
+
 def _apply_operator_hosts(
     found: list[dict], active: set[str], config_dir: Path
 ) -> None:
     """Merge the operator's hosts into the allow list of each add-on (port 443). Stops, naming
     the file, the add-on and the host, when an active add-on has no frame that takes the host
-    in, or the host is a protected one. Entries of add-ons that are not active are ignored,
-    so an uninstall never stops the exit of the others. The proxy still checks the addresses
-    behind every name, which this check by name cannot."""
+    in. A protected host is left off and noted in the declaration
+    (`protected_operator_hosts`): a render that stopped on it would keep the protected list
+    that names it from the proxy. Entries of add-ons that are not active are ignored, so an
+    uninstall never stops the exit of the others. The proxy still checks the addresses behind
+    every name, which this check by name cannot."""
     operator = load_operator_hosts(config_dir)
     if not operator:
         return
@@ -439,7 +465,8 @@ def _apply_operator_hosts(
                     f"{where} is outside the frame(s) of its manifest ({', '.join(frames)})"
                 )
             if host in protected:
-                raise EgressError(f"{where} is a protected host ({PROTECTED_HOSTS_FILE})")
+                declaration.setdefault("protected_operator_hosts", []).append((host, entry))
+                continue
             for rule in declaration["allow"]:
                 if rule["host"] == host:
                     rule["ports"] = sorted({*rule["ports"], OPERATOR_PORT})
@@ -655,6 +682,15 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
             " its entries are ignored",
             file=sys.stderr,
         )
+    declared = declarations(config_dir, repo_root)
+    for d in declared:
+        for host, entry in d.get("protected_operator_hosts", ()):
+            print(
+                f"WARNING: {config_dir / OPERATOR_HOSTS_FILE}: entry '{entry}': {host!r} for"
+                f" add-on '{d['name']}' is a protected host ({PROTECTED_HOSTS_FILE}); it is"
+                " not added to the allow list",
+                file=sys.stderr,
+            )
     sources = [
         {
             "name": d["name"],
@@ -662,7 +698,7 @@ def render(config_dir: Path, repo_root: Path | None = None) -> Path:
             "allow": d["allow"],
             "internal": opened.get(d["name"], []),
         }
-        for d in declarations(config_dir, repo_root)
+        for d in declared
     ]
     # A model outside the stack (a declared inference host, or the test stack's hosted
     # model): each model gateway is one more source, allowed to exactly those hosts.

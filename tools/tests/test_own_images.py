@@ -216,9 +216,11 @@ def test_every_debian_own_image_takes_the_fixed_packages():
 # CVE-2026-71200, fixed from 1.22.3-r0 on) and libcrypto3 and libssl3 3.5.10-r0
 # (CVE-2026-124709, fixed from 3.5.9-r2 on; the base carries 3.5.9-r0) and busybox,
 # busybox-binsh and ssl_client 1.37.0-r35 (CVE-2026-140044, CVE-2026-38753,
-# CVE-2026-38754, CVE-2026-124747; the base carries 1.37.0-r31) and sqlite-libs 3.54.1-r1
-# (CVE-2026-119373, CVE-2026-119374, CVE-2026-119379, CVE-2026-119586; the base carries
-# 3.53.4-r0), the versions the repositories serve. An Alpine-based own image
+# CVE-2026-38754, CVE-2026-124747; the base carries 1.37.0-r31) and sqlite-libs 3.54.1-r2
+# (CVE-2026-119373, CVE-2026-119374, CVE-2026-119379, CVE-2026-119586, CVE-2026-154739,
+# CVE-2026-154740; the base carries 3.53.4-r0) and musl and musl-utils 1.2.6-r5 (the rest
+# of the fix for CVE-2026-107891, and OVE-20261229-0001; the base carries 1.2.6-r3), the
+# versions the repositories serve. An Alpine-based own image
 # either builds on a base digest listed in ALPINE_FIXED_BASES (one that carries these
 # versions) or takes them in exactly these versions in an alpine-fixes stage. The live test
 # (test_own_images_registry.py) reads them back from the built image on both platforms.
@@ -229,7 +231,9 @@ ALPINE_FIXES: dict[str, str | dict[str, str]] = {
     "busybox": "1.37.0-r35",
     "busybox-binsh": "1.37.0-r35",
     "ssl_client": "1.37.0-r35",
-    "sqlite-libs": "3.54.1-r1",
+    "sqlite-libs": "3.54.1-r2",
+    "musl": "1.2.6-r5",
+    "musl-utils": "1.2.6-r5",
 }
 ALPINE_FIXED_BASES: frozenset[str] = frozenset()
 ALPINE_IMAGES = {"ghcr.io/fidonis/papaia-audit", "ghcr.io/fidonis/papaia-memory",

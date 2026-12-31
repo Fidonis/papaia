@@ -523,8 +523,11 @@ Sicherungsziel.
   erhalten. Die eigene Kopie eines Löschjournals (`work-erasure`) bleibt und wird genannt. Lässt
   sich ein Volume nicht löschen oder nicht zuordnen, nennt die Ausgabe den `docker volume`-Befehl,
   und der Rückweg läuft weiter.
-- **Add-ons, die R0 nicht enthält**, nennt `rollback` vor der Bestätigung. Sie sind danach nicht
-  mehr installiert, und ihre Daten sind gelöscht.
+- **Add-ons, die R0 nicht enthält**, nennt `rollback` vor der Bestätigung, zusammen mit ihren
+  Volumes. Sie sind danach nicht mehr installiert, und ihre Daten sind gelöscht. Bleibt ein Volume
+  stehen, etwa weil Docker es nicht löscht oder weil es auch zu einem anderen Add-on gehören kann,
+  nennt die Ausgabe es mit dem Grund. Volumes anderer Add-ons und des Kerns fasst `rollback` nicht
+  an. Ausnahme für einen Rückweg von 1.16.0: Schritt 4 im nächsten Punkt.
 - **Löschprobe nach einem Rückweg.** Ab 1.16.0 führen der Arbeitsplatz und das Gedächtnis eigene
   Löschjournale (`papaia-work.jsonl`, `papaia-memory.jsonl`). 1.15.0 kennt sie nicht. Wurde seit
   dem Upgrade in einem davon etwas gelöscht, spielt `rollback` R0 vollständig zurück und startet
@@ -542,6 +545,14 @@ Sicherungsziel.
   2. `tools/papaia-ctl doctor` ausführen; `rollback` ist nicht mehr dazu gekommen.
   3. Löschen, was gelöscht bleiben muss: Personen mit `tools/papaia-ctl person erase`, einzelne
      Unterhaltungen und Einträge in der Oberfläche.
+  4. Nur nach einem Rückweg von 1.16.0 (ab 1.16.1 löscht `rollback` diese Volumes selbst). Auch
+     ohne Fehler der Löschprobe, wenn die Installation früher schon einmal aus einer Sicherung
+     wiederhergestellt wurde und `rollback` Add-ons als endgültig gelöscht genannt hat: Mit
+     `docker volume ls` nachsehen, ob Volumes dieser Add-ons stehen geblieben sind, und jedes mit
+     `docker volume rm <Name>` löschen. Sie enthalten noch die Daten der neueren Version. Die Namen
+     beginnen mit dem Namen des Add-ons und `_` (Ausnahmen im README, „Deleting the data of an
+     add-on“). Volumes des Kerns und noch installierter Add-ons nicht anfassen
+     ([#1076](https://github.com/Fidonis/papaia/issues/1076)).
 
   Die Journale am Sicherungsziel nicht löschen oder verschieben. Sie sind der Nachweis der
   Löschungen, und das nächste Upgrade wendet sie wieder an.
@@ -578,6 +589,14 @@ Sicherungsziel.
 - **Ohne Rückwegschlüssel** (`upgrade --no-rollback-key`) prüft Stufe 0 des Upgrades den
   Sicherungsschlüssel (`--identity`) und bricht ohne passenden Schlüssel ab: „Without a
   matching backup key there is no way back; the upgrade was not started.“
+- **Zurück auf 1.15.0: Warnung `state_epoch` übergehen.** Mit dem Profil `lifecycle` meldet
+  `papaia-ctl doctor` von 1.15.0 nach einem Rückweg oder einem `restore` „a returned snapshot is not
+  finished; run 'papaia-ctl recover-snapshot'“; `rollback` weist vor der Bestätigung darauf hin. Die
+  Startsperre hat das Löschjournal nach der Wiederherstellung einmal nachgespielt, und 1.15.0 zählt
+  das nicht dazu. Führen Sie `recover-snapshot` nur aus, wenn wirklich ein Schnappschuss der VM oder
+  eines Volumes zurückkam: Mit papaia Flow 0.1.0 scheitert es, und Flow bleibt aus; außerdem löscht
+  es den Rückwegschlüssel eines Upgrades. Die Warnung kann nach dem nächsten Upgrade bis zum
+  nächsten `restore` bleiben und lässt sich auch dort übergehen.
 
 ### Rückweg von 1.14.0 auf 1.13.0
 

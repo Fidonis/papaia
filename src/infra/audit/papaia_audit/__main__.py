@@ -88,6 +88,9 @@ SCHEMA_SIEM_SQL = Path(__file__).with_name("schema_siem.sql")
 SCHEMA_PERSON_SQL = Path(__file__).with_name("schema_person.sql")
 SCHEMA_SELF_APPROVAL_SQL = Path(__file__).with_name("schema_self_approval.sql")
 SCHEMA_NUMBERING_SQL = Path(__file__).with_name("schema_numbering.sql")
+SCHEMA_GAP_SQL = Path(__file__).with_name("schema_gap.sql")
+# Why a row was refused, as audit.source_refusal records it, by the SQLSTATE of audit.append.
+REFUSAL_REASONS = {"PA001": "gap", "PA004": "taken"}
 SERVICE_ROLES = ("ingest", "read", "retention", "hold")
 HEADS_DIR = Path(os.environ.get("PAPAIA_AUDIT_HEADS_DIR", "/var/lib/papaia-audit/heads"))
 EXPORT_INTERVAL_SECONDS = 5
@@ -134,26 +137,25 @@ class PgStore:
                             "SELECT audit.append(%s, %s)", (source, canonical)
                         ).fetchone()
                 except psycopg.Error as error:
-                    if error.sqlstate != "PA004":
+                    reason = REFUSAL_REASONS.get(error.sqlstate or "")
+                    if reason is None:
                         raise
-                    self._record_refusal(source, canonical)
+                    self._record_refusal(source, canonical, reason)
                     row = None
         except psycopg.Error as error:
-            if error.sqlstate == "PA001":
-                raise core.Refused(core.GAP) from None
             log(f"store failed ({type(error).__name__})")
             raise core.Refused(core.STORAGE, 503) from None
         if row is None:
-            raise core.Refused(core.CONFLICT)
+            raise core.Refused(core.GAP if reason == "gap" else core.CONFLICT)
         return int(row[0])
 
-    def _record_refusal(self, source: str, canonical: str) -> None:
+    def _record_refusal(self, source: str, canonical: str, reason: str) -> None:
         """For `doctor siem` and `audit continue`; the sender is refused either way."""
         try:
             with self.conn.transaction():
                 self.conn.execute(
-                    "SELECT audit.source_refusal_record(%s, %s)",
-                    (source, json.loads(canonical)["source_seq"]),
+                    "SELECT audit.source_refusal_record(%s, %s, %s)",
+                    (source, json.loads(canonical)["source_seq"], reason),
                 )
         except psycopg.Error as error:
             log(f"refusal not recorded source={source} ({type(error).__name__})")
@@ -862,9 +864,17 @@ def schema() -> int:
             log("self-approval while the four-eyes setting is off added")
         numbering = conn.execute("SELECT to_regclass('audit.numbering') IS NOT NULL").fetchone()
         if not (numbering and numbering[0]):
-            # Last: it replaces audit.append of the files above.
+            # It replaces audit.append of the files above.
             conn.execute(SCHEMA_NUMBERING_SQL.read_text(encoding="utf-8"))
             log("refusal of a taken source_seq and continuation of a source added")
+        gaps = conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema ="
+            " 'audit' AND table_name = 'source_refusal' AND column_name = 'reason')"
+        ).fetchone()
+        if not (gaps and gaps[0]):
+            # After the numbering, whose functions and tables it extends.
+            conn.execute(SCHEMA_GAP_SQL.read_text(encoding="utf-8"))
+            log("record of a gap and its continuation added")
         for role, password in passwords.items():
             # ALTER ROLE takes no parameters; the literal is quoted by the driver and the
             # statement is never logged.
@@ -1434,7 +1444,8 @@ def siem_status() -> int:
         ).fetchall()
         # The latest open refusal of each source: the one `audit continue` takes.
         refused = conn.execute(
-            "SELECT DISTINCT ON (source) source, source_seq, refused_at"
+            "SELECT DISTINCT ON (source) source, source_seq, refused_at, expected_source_seq,"
+            " last_source_seq"
             " FROM audit.source_refusal WHERE (cleared_at IS NULL OR refused_at > cleared_at)"
             " AND refused_at > now() - make_interval(days => %s)"
             " ORDER BY source, refused_at DESC",
@@ -1491,40 +1502,58 @@ def siem_skip(stdin: str) -> int:
 
 def source_continue(stdin: str) -> int:
     """`source-continue`: start a new numbering of a source at the row papaia-audit
-    refused, with a reason; a `config_changed` event in the same transaction."""
+    refused, with a reason; a `config_changed` event in the same transaction. Behind a gap
+    only when the request accepts it; the event then names the missing range."""
     try:
-        source, refused_seq, reason = retention.parse_continue(json.loads(stdin))
+        request = retention.parse_continue(json.loads(stdin))
     except (ValueError, json.JSONDecodeError) as error:
         print(f"papaia-audit: {error}", file=sys.stderr)
         return 2
     check = core.SubmissionCheck()
+    source, refused_seq = request.source, request.source_seq
     correlation_id = "continue-" + os.urandom(12).hex()
     try:
         with connect("retention") as conn, conn.transaction():
             row = conn.execute(
-                "SELECT audit.source_continue(%s, %s, %s, %s, %s)",
-                (source, refused_seq, reason, correlation_id, REFUSAL_REPORT_DAYS),
+                "SELECT first_seq, gap_from, gap_until"
+                " FROM audit.source_continue(%s, %s, %s, %s, %s, %s, %s)",
+                (source, refused_seq, request.reason, correlation_id, REFUSAL_REPORT_DAYS,
+                 request.accept_gap, request.account),
             ).fetchone()
             seq_row = conn.execute(
                 "SELECT audit.next_seq(%s)", (retention.OWN_SOURCE,)
             ).fetchone()
             assert row is not None and seq_row is not None
             first = int(row[0])
-            conn.execute("SELECT audit.append_own(%s)", (retention.own_event(
-                check, event="config_changed", moment=datetime.now(timezone.utc),
-                source_seq=int(seq_row[0]), correlation_id=correlation_id,
-                writer=CONFIG_WRITER, effect="write",
-                object_ref={"type": "audit_source", "id": f"{source}@{first}"},
-                operation="audit_source.continue",
+            missing = None if row[1] is None else (int(row[1]), int(row[2]))
+            conn.execute("SELECT audit.append_own(%s)", (retention.continue_event(
+                check, source=source, first=first, missing=missing, account=request.account,
+                moment=datetime.now(timezone.utc), source_seq=int(seq_row[0]),
+                correlation_id=correlation_id, writer=CONFIG_WRITER,
             ),))
     except psycopg.Error as error:
+        if error.sqlstate == "PA006":
+            start, _, end = str(error.diag.message_detail or "").partition("-")
+            print(f"papaia-audit: {retention.missing_text(source, int(start), int(end))}."
+                  " Nothing was changed. The store never gets these rows: find out why they are"
+                  " missing (a restored older backup, or rows removed from the outbox), then"
+                  " run the command again with --accept-gap", file=sys.stderr)
+            return 2
+        if error.sqlstate == "PA007":
+            print(f"papaia-audit: no rows of {source} are missing before {refused_seq}: run the"
+                  " command without --accept-gap. Nothing was changed", file=sys.stderr)
+            return 2
         if error.sqlstate == "PA005":
             print(f"papaia-audit: {source} has no refused row {refused_seq} to continue from"
                   " ('papaia-ctl doctor siem' names the number)", file=sys.stderr)
             return 2
         raise
-    log(f"source continued source={source} source_seq={first} correlation_id={correlation_id}")
+    log(f"source continued source={source} source_seq={first}"
+        + (f" missing={missing[0]}-{missing[1]}" if missing else "")
+        + f" correlation_id={correlation_id}")
     print(json.dumps({"source": source, "continued_at_source_seq": first,
+                      "missing_from": missing and missing[0],
+                      "missing_until": missing and missing[1],
                       "correlation_id": correlation_id}))
     return 0
 

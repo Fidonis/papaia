@@ -909,3 +909,27 @@ def test_a_new_key_starts_the_front_of_the_backend_again_too(tmp_path, monkeypat
     lines = capsys.readouterr().out.splitlines()
     # `start` recreates these with --no-deps, which Compose's restart-on-dependency ignores.
     assert "MODEL_KEY_CHANGED_CORE=papaia-work-bff work-web" in lines
+
+
+# The settings for answers and files with the defaults of papaia-work 0.6.0 (its `Settings`).
+OPERATOR_SETTINGS = {
+    "WORK_TOOL_CHOICE": "on",
+    "WORK_CALCULATION_TOOLS": "on",
+    "WORK_OWN_PRESETS": "true",
+    "WORK_TURN_TOKEN_BUDGET": "0",
+    "WORK_FILE_MAX_BYTES": str(20 * 1024 * 1024),
+    "WORK_FILES_PERSON_MAX_BYTES": str(200 * 1024 * 1024),
+}
+
+
+@pytest.mark.parametrize(("name", "default"), OPERATOR_SETTINGS.items())
+def test_the_settings_for_answers_and_files_reach_the_workplace(name, default):
+    """`:-`, not `-`: the workplace refuses an empty number, so an emptied line keeps the
+    default. The example file and the documentation name each setting."""
+    module = REAL_REPO / "src" / "infra" / "work"
+    compose = yaml.safe_load((module / "docker-compose.yml").read_text(encoding="utf-8"))
+    environment = compose["services"]["papaia-work-bff"]["environment"]
+    assert environment[name] == f"${{{name}:-{default}}}"
+    assert common.parse_env_file(module / ".env.example")[name] == default
+    documented = (REAL_REPO / "docs" / "configuration.md").read_text(encoding="utf-8")
+    assert f"| `{name}` |" in documented

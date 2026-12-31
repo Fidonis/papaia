@@ -181,7 +181,7 @@ def test_the_server_of_an_add_on_leaves_the_audience_closed_to_the_account():
 def test_the_account_is_refused_the_audience_with_a_role():
     # A role would bring the grants of that role along, which the search server honours.
     with pytest.raises(rs.RealmSyncError, match=r"effects \[read\] and no role only"):
-        _plan(_flow(roles=("work-user",)))
+        _plan(_flow(roles=("flow-member",)))
 
 
 @pytest.mark.parametrize(

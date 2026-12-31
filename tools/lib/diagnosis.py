@@ -232,15 +232,21 @@ def _model_ready(details: dict[str, Any]) -> list[Cause]:
 
 
 def _siem(details: dict[str, Any]) -> list[Cause]:
-    return [
-        Cause(
-            f"papaia-audit lehnt die Zeilen von {_shown(entry.get('source', '?'))} ab: Die "
-            f"Nummer {_shown(entry.get('source_seq', '?'))} ist vergeben oder gehört zu einer "
-            "früheren Nummerierung.",
+    causes = []
+    for entry in details.get("refused_sources") or []:
+        number, expected = entry.get("source_seq", "?"), entry.get("expected_source_seq")
+        if isinstance(expected, int) and isinstance(number, int):
+            count = number - expected
+            why = (f"Vor der Nummer {number} fehl{'t' if count == 1 else 'en'} {count} "
+                   f"{'Zeile' if count == 1 else 'Zeilen'} (ab Nummer {expected}).")
+        else:
+            why = (f"Die Nummer {_shown(number)} ist vergeben oder gehört zu einer früheren "
+                   "Nummerierung.")
+        causes.append(Cause(
+            f"papaia-audit lehnt die Zeilen von {_shown(entry.get('source', '?'))} ab: {why}",
             "S-11",
-        )
-        for entry in details.get("refused_sources") or []
-    ]
+        ))
+    return causes
 
 
 def _halt(details: dict[str, Any]) -> list[Cause]:
@@ -315,6 +321,12 @@ def explain(
         elif check.name in _FROM_CONTAINERS:
             section = _FROM_CONTAINERS[check.name]
             causes = [c for c in from_containers if section is None or c.section == section]
+            if not causes and details.get("configuration") == "earlier":
+                causes = [Cause(
+                    f"Das Modell-Gateway ({_gateway_name(serving)}) arbeitet mit einer früheren "
+                    "Konfiguration; ein Modul mit neuem Schlüssel wird abgewiesen.",
+                    "S-1",
+                )]
             if not causes and section == "S-1":
                 causes = [Cause(
                     f"Das Modell-Gateway ({_gateway_name(serving)}) antwortet nicht; Module "

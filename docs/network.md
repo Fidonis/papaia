@@ -214,6 +214,8 @@ tools/papaia-ctl start
   network of the installation without a range of its own lies outside the pool.
   `doctor network` reports both as
   `fail` with the fix. papaia-ctl never removes or changes a network that is not its own.
+  `restore` removes the networks of an add-on the restore point does not hold, since the
+  start would count them as another stack's; one still in use stays and is named.
 - **Addresses that follow the pool.** The mail relay accepts mail from the pool only
   (instead of every private range) unless `SMTP_RELAY_ALLOWED_CLIENTS` is set in
   `infra/smtp-relay/.env` or the root `.env`; an operator's list is kept as it is. An
