@@ -90,10 +90,12 @@ With the UI read-only, the criteria that speak of writing are met through papaia
   and a declared private address written as a number is opened as an internal target of exactly
   that address. An editor can open a way from the gateway to any server outside over HTTPS,
   and to a private address and port of the local network, also over plain HTTP.
-- An editor cannot open the installation itself: a service that is no model server, loopback,
-  link-local and metadata addresses and the installation's own networks are refused
-  (`model-config-*`, Fidonis/papaia#1108). The protected hosts of the egress proxy stay
-  refused whatever is declared, and no other source of the proxy is touched.
+- An editor cannot open the installation's services and networks: a service that is no model
+  server, loopback, link-local and metadata addresses and the Docker networks of the
+  installation are refused (`model-config-*`, Fidonis/papaia#1108). The host's own address in
+  the local network is not recognised: a port published there can be declared like any other
+  server of the network, unless the host is listed under the protected hosts of the egress
+  proxy. Those stay refused whatever is declared, and no other source of the proxy is touched.
 - On an installation without papaia-manager, models are changed in the files as before.
 - agentgateway has no setting for the notice. The core replaces one sentence of the UI's script
   on the way out, on a route that serves that script alone. A version that words the sentence
