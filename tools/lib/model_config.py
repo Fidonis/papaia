@@ -46,6 +46,7 @@ from . import (
     model_prices,
     model_routes,
     render_core,
+    subnet_pool,
 )
 from . import realm_sync as rs
 
@@ -528,6 +529,60 @@ def edited_models(text: str | None, items: list[dict], changed: set[str]
     return header + body, lost
 
 
+# ── addresses inside the installation ──────────────────────────────────────
+
+# The model servers the core runs. A change in the browser reaches these and those the
+# shipped configuration and the add-ons use, no other service of the installation.
+MODEL_SERVERS = frozenset({"localai", "speaches", "chatterbox", "jina-reranker-api"})
+# A last label that is a number is an address in another writing, which resolvers read.
+_NUMBER = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
+
+
+def _installation_networks(config_dir: Path, repo_root: Path, env: dict[str, str]) -> list:
+    """The address ranges of the installation: the pool its networks are made of
+    (lib/subnet_pool.py) and the Docker networks of its projects, as far as Docker answers."""
+    try:
+        pool = subnet_pool.settings(env)
+    except subnet_pool.SubnetPoolError as exc:
+        raise _refuse("render_refused", str(exc)) from None
+    found = [] if pool is None else [pool[0]]
+    live = subnet_pool.host_networks()
+    if live:
+        projects = subnet_pool.installation_projects(config_dir, repo_root, env)
+        found += [net for row in live if row["project"] in projects for net in row["subnets"]]
+    return found
+
+
+def _inside(url: str, config_dir: Path, repo_root: Path, env: dict[str, str],
+            stack: frozenset[str], servers: set[str]) -> str | None:
+    """Why the address of `url` points into the installation, None when it does not or is one
+    of its model servers. A person in the browser may name a server of the LAN after the
+    confirmed step, but nothing that reaches the installation itself."""
+    native = hosted_model._native_api_base(env)
+    if native is not None and url.rstrip("/") == native:
+        return None
+    _, host, _ = _origin(url)
+    address = hosted_model._address(host)
+    if address is None:
+        if host in servers:
+            return None
+        if "." not in host or host.endswith((".localhost", ".docker.internal")):
+            return ("names a service of the installation or of its host, which is no model "
+                    "server")
+        if _NUMBER.fullmatch(host.rsplit(".", 1)[1]):
+            return "is no host name"
+        return None
+    mapped = getattr(address, "ipv4_mapped", None)
+    for form in (address, *([mapped] if mapped else [])):
+        if (form.is_loopback or form.is_link_local or form.is_unspecified or form.is_multicast
+                or form in hosted_model._METADATA_ADDRESSES):
+            return "is a loopback, link-local or metadata address"
+        if any(form.version == n.version and form in n
+               for n in _installation_networks(config_dir, repo_root, env)):
+            return "lies in a network of the installation"
+    return None
+
+
 # ── planning ───────────────────────────────────────────────────────────────
 
 
@@ -831,9 +886,30 @@ def plan_change(config_dir: Path, repo_root: Path, request: dict,
         declared = hosted_model.declared_endpoints(draft_env)
     except hosted_model.HostedModelError as exc:
         raise _refuse("render_refused", str(exc)) from None
+    servers = set(MODEL_SERVERS)
+    for entry in _entries(before):
+        origin = _origin(entry["litellm_params"].get("api_base"))
+        if origin and entry.get("model_name") not in old:
+            servers.add(origin[1])
+
+    def inside(url: str) -> str | None:
+        return _inside(url, config_dir, repo_root, env, stack, servers)
+
+    for value in plan.trust_added:
+        why = inside(value)
+        if why:
+            errors.append(_error("inside_installation", f"{_origin_text(_origin(value))} {why}",
+                                 field_="trust", origin=_origin_text(_origin(value))))
     for name in targets:
         item = final[name]
         origin = _origin(item["url"])
+        # An entry written by hand stays editable while the change leaves its address be.
+        if name not in old or old[name]["url"] != item["url"] or name == holder:
+            why = inside(item["url"])
+            if why:
+                errors.append(_error("inside_installation", f"{_origin_text(origin)} {why}",
+                                     entry=name, field_="url", origin=_origin_text(origin)))
+                continue
         if not is_local(item) and origin not in declared \
                 and not str(item.get("key", "")).startswith("TEST_HOSTED_"):
             errors.append(_error(
