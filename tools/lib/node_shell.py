@@ -60,6 +60,7 @@ from typing import BinaryIO
 
 from . import (
     addon_core_env,
+    addon_link,
     backup,
     common,
     deployment,
@@ -662,6 +663,71 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
         return ctx.run(argv, env={**os.environ, "COMPOSE_PROJECT_NAME": argv[3]})
 
 
+def _link_target(names: list[str]) -> str | None:
+    """A `link:<add-on>` target, which stands alone: the lanes of an add-on on this node are
+    a project of their own (lib/addon_link.py)."""
+    links = [n for n in names if n.startswith("link:")]
+    if not links:
+        return None
+    if len(names) != 1:
+        raise Refused("the link of an add-on is started and stopped on its own")
+    return links[0].removeprefix("link:")
+
+
+def _clear_earlier_network(ctx: Context, network: str, project: str) -> None:
+    """The add-on ran on this node before and left its network behind, which a stand-in of the
+    same name cannot take over. It goes: only core services may still be on it, and they are
+    joined again when the core starts. Failed while anything else uses it."""
+    if not _network_exists(network):
+        return
+    found = _listing(["docker", "network", "inspect", "--format",
+                      '{{index .Labels "com.docker.compose.project"}}', network])
+    if found == [project]:
+        return
+    members = _listing([
+        "docker", "ps", "--all", "--filter", f"network={network}",
+        "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}',
+    ])  # fmt: skip
+    others = [line.partition("\t")[0] for line in members
+              if line.partition("\t")[2] != _project(ctx)]
+    if others:
+        raise Failed(f"the network {network} of an earlier placement is still used by"
+                     f" {', '.join(sorted(others))}; remove these containers first")
+    for line in members:
+        ctx.run(["docker", "network", "disconnect", "--force", network, line.partition("\t")[0]])
+    print(f"removing the network {network}, left from when the add-on ran on this node",
+          flush=True)
+    if ctx.run(["docker", "network", "rm", network]) != 0:
+        raise Failed(f"the network {network} of an earlier placement could not be removed")
+
+
+def _link_compose(ctx: Context, addon: str, *args: str) -> int:
+    """`docker compose` for the lanes of an add-on. On the add-on's node they join networks
+    its own project creates: while one is missing the add-on does not run, and there is
+    nothing to join. `stop` and `down` go by the project's name, so they also reach what a
+    bundle no longer names."""
+    project = addon_link.project_name(_project(ctx), addon)
+    if args[0] != "up":
+        # In an empty directory, where Compose finds no file of another project.
+        ctx.staging.mkdir(parents=True, exist_ok=True)
+        return ctx.run(["docker", "compose", "-p", project, *args], cwd=str(ctx.staging))
+    path = addon_link.compose_file(ctx.bundle, addon)
+    if not path.is_file():
+        raise Refused(f"add-on '{addon}' has no link on node '{ctx.node}'")
+    missing = [n for n in addon_link.external_networks(path) if not _network_exists(n)]
+    if missing:
+        print(f"add-on {addon} does not run (no network {', '.join(missing)}); its link starts"
+              " with it", flush=True)
+        return 0
+    for network in addon_link.own_networks(path):
+        _clear_earlier_network(ctx, network, project)
+    user = f"{os.getuid()}:{os.getgid()}"
+    return ctx.run(
+        ["docker", "compose", "-p", project, "-f", str(path), *args, "--remove-orphans"],
+        env={**os.environ, addon_link.USER_VARIABLE: user},
+    )
+
+
 def compose_targets(ctx: Context, names: list[str]) -> list[str]:
     """Compose services for the requested targets: catalogue services placed on this
     node, or the gateway. Anything else is refused."""
@@ -718,6 +784,9 @@ def verb_compose_up(ctx: Context, args: list[str]) -> int:
     addon = _addon_target(names)
     if addon:
         return _addon_compose(ctx, addon, "up", "-d")
+    linked = _link_target(names)
+    if linked:
+        return _link_compose(ctx, linked, "up", "-d")
     targets = compose_targets(ctx, names)
     if ctx.remote and "lifecycle" in (names or ctx.services):
         _ensure_journal_folder(ctx)
@@ -746,6 +815,9 @@ def verb_compose_down(ctx: Context, args: list[str]) -> int:
     addon = _addon_target(names)
     if addon:
         return _addon_compose(ctx, addon, "down")
+    linked = _link_target(names)
+    if linked:
+        return _link_compose(ctx, linked, "down")
     if names:
         # Only the named services: stop and remove their containers, keep the rest.
         return _compose(ctx, "rm", "--stop", "--force", *compose_targets(ctx, names))
@@ -807,6 +879,9 @@ def verb_compose_stop(ctx: Context, args: list[str]) -> int:
     addon = _addon_target(names)
     if addon:
         return _addon_compose(ctx, addon, "stop")
+    linked = _link_target(names)
+    if linked:
+        return _link_compose(ctx, linked, "stop")
     return _compose(ctx, "stop", *compose_targets(ctx, names))
 
 
@@ -836,7 +911,15 @@ def verb_gateway_reload(ctx: Context, args: list[str]) -> int:
     if not listing.stdout.strip():
         print("the link gateway is not running; it loads its files when it starts", flush=True)
         return 0
-    return ctx.run(compose_argv(ctx, "up", "-d", "--force-recreate", link.GATEWAY_SERVICE))
+    code = ctx.run(compose_argv(ctx, "up", "-d", "--force-recreate", link.GATEWAY_SERVICE))
+    # The lanes read the same certificates; one that was stopped stays stopped.
+    for addon in addon_link.linked_addons(ctx.bundle):
+        project = addon_link.project_name(_project(ctx), addon)
+        running = _listing(["docker", "ps", "--quiet", "--filter",
+                            f"label=com.docker.compose.project={project}"])
+        if code == 0 and running:
+            code = _link_compose(ctx, addon, "up", "-d")
+    return code
 
 
 def verb_compose_ps(ctx: Context, args: list[str]) -> int:

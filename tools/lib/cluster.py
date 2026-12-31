@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    addon_link,
     common,
     doctor,
     envtree,
@@ -402,6 +403,7 @@ def start(
     addons: bool = False,
 ) -> int:
     names = _nodes(cluster, node)
+    links = refresh_links(cluster)
     push(cluster, names)
     if (topology.AGENTGATEWAY_SERVICE in cluster.active
             and cluster.topology.node_of(topology.AGENTGATEWAY_SERVICE) not in names):
@@ -423,6 +425,10 @@ def start(
             code = _run(cluster, name, ["gateway-reload"])
             if code == 0:
                 nodes.record_gateway_restart(cluster.config_dir, name)
+        if code == 0:
+            # The networks of add-ons that run elsewhere, before the core services here join
+            # them.
+            code = _links_up(cluster, name, links, home=False)
         if code != 0:
             return _stopped("start", name, [link.GATEWAY_SERVICE], code)
     failed_addons: list[str] = []
@@ -440,6 +446,10 @@ def start(
                     print(f"ERROR: add-on {addon} did not start on node '{name}' (exit {code});"
                           " the core starts without it.", file=sys.stderr, flush=True)
                     failed_addons.append(addon)
+    for name in names:
+        code = _links_up(cluster, name, links, home=True)
+        if code != 0:
+            return _stopped("start", name, ["the links of its add-ons"], code)
     if {topology.LITELLM_SERVICE, topology.AGENTGATEWAY_SERVICE} & set(cluster.active):
         # Also for a start of some profiles: the gateway that is switched off answers under
         # the same name as the one that runs, so nothing starts beside it.
@@ -492,6 +502,9 @@ def start(
                     file=sys.stderr,
                     flush=True,
                 )
+    if not node and not profiles:
+        for name in names:
+            _drop_links(cluster, name, links)
     if failed:
         print("ERROR: start did not complete: the containers run, but the role sync failed.",
               file=sys.stderr, flush=True)
@@ -506,6 +519,66 @@ def start(
               " The core and the other add-ons run; fix the cause above, then run"
               " 'papaia-ctl addon start <name>' for each.", file=sys.stderr, flush=True)
     return 3 if failed or failed_addons or keys_left or not chat_role else 0
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# add-ons apart from their core services (lib/addon_link.py)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _linked(cluster: Cluster) -> dict[str, list[str]]:
+    """Node -> the add-ons whose lanes its bundle names."""
+    return {
+        name: addon_link.linked_addons(topology.bundle_dir(cluster.config_dir, name))
+        for name in cluster.topology.nodes
+    }
+
+
+def refresh_links(cluster: Cluster) -> dict[str, list[str]]:
+    """The add-ons with lanes, by node. Their bundles are written once more: certificates
+    are issued after the render that wrote them. Nothing is written without such an add-on."""
+    links = _linked(cluster)
+    try:
+        apart = addon_link.routes(
+            cluster.config_dir, cluster.repo_root, cluster.topology, cluster.active)
+    except link.LinkError as exc:
+        raise ClusterError(str(exc)) from exc
+    if apart or any(links.values()):
+        try:
+            topology.project(cluster.config_dir, cluster.repo_root, cluster.topology)
+        except topology.TopologyError as exc:
+            raise ClusterError(f"the node bundles could not be written: {exc}") from exc
+        links = _linked(cluster)
+    return links
+
+
+def _links_up(cluster: Cluster, name: str, links: dict[str, list[str]], *, home: bool) -> int:
+    """Start the lanes of node `name`: those of the add-ons that run there (`home`), whose
+    networks exist once they run, or those of the others."""
+    own = addons_by_node(cluster)[name]
+    for addon in links[name]:
+        if (addon in own) != home:
+            continue
+        _say(f"node {name}: link of add-on {addon}")
+        code = _run(cluster, name, ["compose-up", f"link:{addon}"])
+        if code != 0:
+            return code
+        known = nodes.read_state(cluster.config_dir, name).get("addon_links") or []
+        nodes.record_state(cluster.config_dir, name, addon_links=sorted({*known, addon}))
+    return 0
+
+
+def _drop_links(cluster: Cluster, name: str, links: dict[str, list[str]]) -> None:
+    """Remove the lanes, and the stand-in networks, of add-ons that no longer have any on
+    node `name`; after the core started, since its services have left those networks then."""
+    known = nodes.read_state(cluster.config_dir, name).get("addon_links") or []
+    left = [addon for addon in known if addon not in links[name]]
+    kept = [addon for addon in left
+            if _run(cluster, name, ["compose-down", f"link:{addon}"]) != 0]
+    if left:
+        nodes.record_state(
+            cluster.config_dir, name, addon_links=sorted({*links[name], *kept} & set(known))
+        )
 
 
 def _replay_chat_role(cluster: Cluster, names: list[str]) -> bool:
@@ -544,8 +617,15 @@ def stop(
 ) -> int:
     names = _nodes(cluster, node)
     verb = "compose-down" if clean_up else "compose-stop"
+    links = _linked(cluster)
+    by_node = addons_by_node(cluster)
+    for name in names:
+        # Before the add-ons: a lane keeps the networks of an add-on in use.
+        for addon in (a for a in links[name] if a in by_node[name] and not profiles):
+            code = _run(cluster, name, [verb, f"link:{addon}"])
+            if code != 0:
+                return _stopped("stop", name, [f"link of add-on {addon}"], code)
     if addons:
-        by_node = addons_by_node(cluster)
         for name in names:
             for addon in reversed(by_node[name]):
                 _say(f"node {name}: add-on {addon}")
@@ -560,6 +640,10 @@ def stop(
     if not profiles:
         for name in names:
             _say(f"node {name}: link gateway")
+            for addon in (a for a in links[name] if a not in by_node[name]):
+                code = _run(cluster, name, [verb, f"link:{addon}"])
+                if code != 0:
+                    return _stopped("stop", name, [f"link of add-on {addon}"], code)
             code = _run(cluster, name, [verb, link.GATEWAY_SERVICE])
             if code != 0:
                 return _stopped("stop", name, [link.GATEWAY_SERVICE], code)
@@ -579,10 +663,31 @@ def addon_action(cluster: Cluster, name: str, verb: str) -> int:
     command = {"up": "compose-up", "stop": "compose-stop", "down": "compose-down"}.get(verb)
     if command is None:
         raise ClusterError(f"unknown add-on action '{verb}'")
+    links = _linked(cluster)
+    apart = [n for n, addons in links.items() if name in addons]
     if verb == "up":
-        push(cluster, [node])
+        push(cluster, list(dict.fromkeys([node, *apart])))
+        for other in apart:
+            # The gateway of each side knows the routes before the add-on calls.
+            code = _run(cluster, other, ["compose-up", link.GATEWAY_SERVICE])
+            if code == 0 and nodes.gateway_outdated(cluster.config_dir, other):
+                code = _run(cluster, other, ["gateway-reload"])
+                if code == 0:
+                    nodes.record_gateway_restart(cluster.config_dir, other)
+            if code == 0:
+                code = _links_up(cluster, other, links, home=False)
+            if code != 0:
+                return _stopped("addon start", other, [link.GATEWAY_SERVICE], code)
+    elif node in apart:
+        code = _run(cluster, node, [command, f"link:{name}"])
+        if code != 0:
+            return code
     _say(f"node {node}: add-on {name}: {verb}")
-    return _run(cluster, node, [command, f"addon:{name}"])
+    code = _run(cluster, node, [command, f"addon:{name}"])
+    if verb == "up" and code == 0 and apart:
+        code = _links_up(cluster, node, links, home=True)
+        _say(f"add-on {name}: 'papaia-ctl start' joins the core services of the other nodes")
+    return code
 
 
 # ─────────────────────────────────────────────────────────────────────────

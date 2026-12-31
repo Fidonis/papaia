@@ -119,7 +119,8 @@ WRITER = "papaia-ctl/addon"
 
 
 def placement_result(
-    name: str, manifest: dict, deployed: dict, repo_root: Path, node: str | None = None
+    name: str, manifest: dict, deployed: dict, repo_root: Path, node: str | None = None,
+    addon_path: Path | None = None,
 ) -> compat.CompatResult | None:
     """In a distributed installation: whether the add-on can run on its node (see
     topology.placement_problem). None on a single host and when it can."""
@@ -133,7 +134,7 @@ def placement_result(
     where = node or topology.addon_node(topo, entry)
     profiles = (deployed.get("core") or {}).get("profiles") or []
     problem = topology.placement_problem(
-        topo, repo_root, manifest, where, topology.active_services(profiles)
+        topo, repo_root, manifest, where, topology.active_services(profiles), addon_path
     )
     if problem is None:
         return None
@@ -370,7 +371,7 @@ def _evaluate_gate(
     mode = compat.resolve_mode(deployed)
     exit_code = compat.gate([result], mode=mode, force=force)
     if exit_code == 0 or result.status != compat.STATUS_ERROR:
-        placement = placement_result(name, manifest, deployed, repo_root, node)
+        placement = placement_result(name, manifest, deployed, repo_root, node, addon_path)
         if placement is not None:
             return placement, 2
     return result, exit_code
@@ -1783,7 +1784,10 @@ def evaluate_active_addons(
         result = _with_required_addons(result, name, manifest, deployed, repo_root)
         if result.status != compat.STATUS_ERROR:
             # A placement problem outranks a compatible verdict: it cannot be forced.
-            result = placement_result(name, manifest, deployed, repo_root) or result
+            result = (
+                placement_result(name, manifest, deployed, repo_root, addon_path=addon_path)
+                or result
+            )
         results.append(result)
     return results
 

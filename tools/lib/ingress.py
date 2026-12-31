@@ -451,12 +451,13 @@ def core_routes(tree: dict) -> list[Route]:
 
 def routes(tree: dict, config_dir: Path, repo_root: Path) -> list[Route]:
     """Every interface of the installation, core first, then the active add-ons in
-    deployment order. IngressError when two of them claim the same host name."""
+    deployment order, on a node also those of other nodes its proxy serves. IngressError when
+    two of them claim the same host name."""
     root = tree.get("", {})
     found = core_routes(tree)
     if (root.get("REVERSE_PROXY_PROVIDER") or "internal_nginx") == "no_proxy":
         return found
-    for addon in deployment.active_addons(deployment.load(config_dir)):
+    for addon in deployment.served_addons(deployment.load(config_dir)):
         manifest, reason = deployment.load_addon_manifest(
             deployment.resolve_addon_path(addon, repo_root)
         )

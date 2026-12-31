@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from . import (
+    addon_link,
     audit,
     comm_matrix,
     common,
@@ -356,6 +357,7 @@ def cmd_topology_firewall(args: argparse.Namespace) -> int:
         env = topology.validation_env(config_dir, repo_root)
         profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
         plan = link.plan(topo, profiles, env)
+        addon_link.extend(plan, config_dir, repo_root, profiles)
         rules = link.firewall_rules(plan) + _model_host_rules(config_dir, repo_root, topo)
     except (
         nodes.NodeError,

@@ -40,6 +40,16 @@ def active_addons(deployment: dict) -> list[dict]:
     return [a for a in (deployment.get("addons") or []) if a.get("active")]
 
 
+# In the deployment.yaml of a node's bundle: the add-ons of other nodes whose web interfaces
+# the proxy of this node serves, with their manifest and nothing else (lib/topology.py).
+ELSEWHERE_KEY = "addons_elsewhere"
+
+
+def served_addons(deployment: dict) -> list[dict]:
+    """The active add-ons and, on a node, those of other nodes its proxy serves."""
+    return active_addons(deployment) + list(deployment.get(ELSEWHERE_KEY) or [])
+
+
 def resolve_addon_path(addon: dict, repo_root: Path) -> Path:
     p = Path(addon["path"])
     if not p.is_absolute():

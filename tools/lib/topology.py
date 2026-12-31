@@ -63,7 +63,7 @@ import ipaddress
 import json
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1382,15 +1382,22 @@ def off_keycloak_node(deployed: dict | None, name: str) -> tuple[str, str] | Non
     return (node, keycloak) if node != keycloak else None
 
 
-def attached_services(repo_root: Path, manifest: dict) -> list[str]:
-    """The catalogue services whose containers an add-on's Seam-1 override attaches to its
-    networks (`networks.attach`, papaia-audit for `networks.audit`). Names the core does not
-    have are left to the compatibility check, which reports them."""
+def attached_compose_services(manifest: dict) -> list[str]:
+    """The Compose services of the core an add-on attaches (`networks.attach`, papaia-audit
+    for `networks.audit`), by the names the manifest uses for them."""
     networks = (manifest or {}).get("networks") or {}
     attach = networks.get("attach") or []
     attach = gateway_address.services_of(attach) if isinstance(attach, list) else []
     if isinstance(networks.get("audit"), dict):
         attach.append(compat.AUDIT_SERVICE)
+    return attach
+
+
+def attached_services(repo_root: Path, manifest: dict) -> list[str]:
+    """The catalogue services whose containers an add-on's Seam-1 override attaches to its
+    networks (`networks.attach`, papaia-audit for `networks.audit`). Names the core does not
+    have are left to the compatibility check, which reports them."""
+    attach = attached_compose_services(manifest)
     by_name = {s.name: s for s in compose_services(repo_root)}
     found: list[str] = []
     for name in attach:
@@ -1418,11 +1425,14 @@ def _served(services: list[str], active: list[str]) -> list[str]:
 
 
 def placement_problem(
-    topo: Topology, repo_root: Path, manifest: dict, node: str, active: list[str]
-) -> str | None:
+    topo: Topology, repo_root: Path, manifest: dict, node: str, active: list[str],
+    addon_path: Path | None = None,
+) -> str | None:  # fmt: skip
     """Why an add-on cannot run on `node`, or None. An add-on's network exists on one
-    Docker daemon only, so every core service it attaches to has to run on its node. With
-    several proxies, the proxy on the add-on's node is the one it attaches to."""
+    Docker daemon; the link carries it to the core services that run elsewhere, as far as it
+    can (lib/addon_link.py). With several proxies, the proxy on the add-on's node is the one
+    it attaches to, else the one that serves its host names. `addon_path`: its directory,
+    for what its compose file mounts."""
     if node not in topo.nodes:
         return f"unknown node '{node}'"
     # The revocation list is a volume on the node of papaia-lifecycle (ADR 0043).
@@ -1434,16 +1444,15 @@ def placement_problem(
             f" is a volume on the node of papaia-lifecycle ({', '.join(topo.nodes_of(lists))})"
         )
     elsewhere = [
-        f"{service} ({', '.join(topo.nodes_of(service))})"
+        service
         for service in _served(attached_services(repo_root, manifest), active)
         if service in active and node not in topo.nodes_of(service)
     ]
-    if elsewhere:
-        return (
-            f"not placeable on '{node}': it attaches to {', '.join(elsewhere)}, and its"
-            " network exists on one node only"
-        )
-    return None
+    if not elsewhere:
+        return None
+    from . import addon_link  # local: it builds on this module
+
+    return addon_link.refusal(topo, repo_root, manifest, node, active, elsewhere, addon_path)
 
 
 def default_addon_node(topo: Topology, repo_root: Path, manifest: dict, active: list[str]) -> str:
@@ -1711,8 +1720,10 @@ def project_node(
     cluster_profiles: list[str],
     extra_profiles: list[str] | None = None,
     writer: Callable[[Path], None] | None = None,
+    linked: dict[str, set[str]] | None = None,
 ) -> NodeBundle:
-    """Write one node's bundle. Replaces whatever bundle the node had."""
+    """Write one node's bundle. Replaces whatever bundle the node had. `linked`: the add-ons
+    with lanes on this node and the services it reaches over them (lib/addon_link.py)."""
     active = active_services(cluster_profiles)
     services = topo.services_on(node.name, active)
     profiles = [p for p in cluster_profiles if service_of_profile(p) in services]
@@ -1781,6 +1792,10 @@ def project_node(
 
     # --- rendered configuration and certificates -------------------------
     controller = node.name == topo.controller
+    by_name = {
+        str(entry.get("name")): entry
+        for entry in deployment_module.active_addons(deployment_module.load(config_dir))
+    }
     render_dirs = _render_dirs()
     state_dirs: list[str] = []
     for service in own:
@@ -1826,6 +1841,8 @@ def project_node(
         _ship_addon_chat_content(config_dir, staging, node_config_dir(topo, node, config_dir))
 
     # --- add-ons placed on this node ------------------------------------
+    from . import addon_link  # local: it builds on this module
+
     node_addons: list[dict] = []
     for entry in deployment_module.active_addons(deployment_module.load(config_dir)):
         name = str(entry.get("name") or "")
@@ -1853,6 +1870,22 @@ def project_node(
                 _copy_path(path, staging / "overrides" / "addons" / path.name)
         node_addons.append({**entry, "path": node_path})
 
+    # --- add-ons of other nodes a core service here joins (lib/addon_link.py) ---
+    guests: list[dict] = []
+    for name, services_here in sorted((linked or {}).items()):
+        entry = by_name[name]
+        for path in addon_link.core_override_files(config_dir, name):
+            _copy_path(path, staging / "overrides" / path.name)
+        if addon_node(topo, entry) == node.name or controller:
+            continue
+        local_path = deployment_module.resolve_addon_path(entry, repo_root)
+        if services_here & addon_link.interface_services(local_path):
+            # Its manifest, for the host names this node's proxy serves for it.
+            rel = f"addons/{name}/{local_path.name}"
+            _copy_path(local_path / "papaia-app.yaml", staging / rel / "papaia-app.yaml")
+            guests.append({"name": name, "path": f"{node.config_dir}/{rel}",
+                           "node": addon_node(topo, entry)})  # fmt: skip
+
     # What the node's own `status` and `doctor` read: the profiles that run there. The
     # add-ons placed on the node are added with them (see `addon --node`).
     node_manifest = {
@@ -1862,6 +1895,8 @@ def project_node(
         "core": {"profiles": profiles},
         "addons": node_addons,
     }
+    if guests:
+        node_manifest[deployment_module.ELSEWHERE_KEY] = guests
     common.atomic_write(
         staging / "deployment.yaml",
         yaml.safe_dump(node_manifest, sort_keys=False, default_flow_style=False),
@@ -1959,14 +1994,18 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
         return []
     require_file_modes(config_dir)
     # Local import: link and proxies build on this module's model.
-    from . import images, link, proxies
+    from . import addon_link, images, link, proxies
 
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     seed = envtree.load_seed_tree(repo_root)
     cluster = [p for p in tree.get("", {}).get("COMPOSE_PROFILES", "").split(",") if p]
     _require_gateway_behind_exit(config_dir, topo, cluster)
     env = validation_env(config_dir, repo_root)
-    link_plan = link.plan(topo, cluster, env)
+    try:
+        link_plan = link.plan(topo, cluster, env)
+        addon_link.extend(link_plan, config_dir, repo_root, cluster)
+    except link.LinkError as exc:
+        raise TopologyError(str(exc)) from exc
     # The gateway is no service of the core project, so the mirror override leaves it
     # out; its own override carries the mirrored image.
     try:
@@ -1998,6 +2037,7 @@ def project(config_dir: Path, repo_root: Path, topo: Topology) -> list[NodeBundl
             cluster_profiles=cluster,
             extra_profiles=[link.GATEWAY_PROFILE],
             writer=writer_for(node),
+            linked=addon_link.reached(link_plan.for_node(node.name)),
         )
         for node in topo.nodes.values()
     ]
@@ -2027,6 +2067,13 @@ def validate_config(config_dir: Path, repo_root: Path, topo: Topology) -> Findin
     env = validation_env(config_dir, repo_root)
     profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
     found = validate(topo, active_profiles=profiles, env=env, repo_root=repo_root)
+    if found.ok and topo.distributed:
+        from . import addon_link, link
+
+        try:
+            addon_link.extend(link.plan(topo, profiles, env), config_dir, repo_root, profiles)
+        except link.LinkError as exc:
+            found.errors.append(str(exc))
     if found.ok and topo.multi_proxy:
         # Local import: proxies builds on this module's model.
         from . import proxies

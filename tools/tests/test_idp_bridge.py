@@ -681,8 +681,8 @@ def test_an_add_on_goes_where_the_bridge_is():
     manifest = {"name": "x", "networks": {"app_network": "x-net", "attach": ["keycloak"]}}
     active = topology.active_services(ACTIVE)
     assert topology.default_addon_node(topo, REPO, manifest, active) == "edge"
-    problem = topology.placement_problem(topo, REPO, manifest, "internal", active)
-    assert problem and "idp-bridge (edge)" in problem
+    # On another node the link carries `keycloak:8443` to it (ADR 0062).
+    assert topology.placement_problem(topo, REPO, manifest, "internal", active) is None
     assert topology.placement_problem(topo, REPO, manifest, "edge", active) is None
 
 

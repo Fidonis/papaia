@@ -675,22 +675,11 @@ def _paired_core_servers(
     every confirmed pairing whose audience is one of them, with its profile on, and whose
     client the register gives to that add-on.
 
-    An add-on's network exists on the Docker daemon of its node only. In a distributed
-    installation a server joins only the network of an add-on on its own node (both
-    profiles of the table run on the controller, topology.CONTROLLER_ONLY); for an add-on
-    placed elsewhere a warning names the pairing that cannot be reached; such an add-on is
-    installed on the controller (`addon install --node`, docs/distributed.md)."""
-    from . import topology
-
+    In a distributed installation the link carries the server to an add-on on another node
+    (lib/addon_link.py), as it does the services the add-on attaches."""
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
     deployed = deployment.load(config_dir) or {}
-    nodes = {
-        str(addon.get("name") or ""): addon for addon in deployment.active_addons(deployed)
-    }
-    try:
-        topo = topology.load(deployed)
-    except topology.TopologyError:
-        topo = None
+    installed = {addon.get("name") for addon in deployment.active_addons(deployed)}
     clients = getattr(register, "clients", {}) or {}
     found: dict[str, list[str]] = {}
     for pairing in pairings:
@@ -699,18 +688,8 @@ def _paired_core_servers(
         owner = getattr(entry, "owner", None)
         if not pairing.confirmed or served is None or served[0] not in profiles:
             continue
-        if not isinstance(owner, str) or owner not in nodes:
+        if not isinstance(owner, str) or owner not in installed:
             continue
-        if topo is not None and topo.distributed:
-            node = topology.addon_node(topo, nodes[owner])
-            if node not in topo.nodes_of(served[0]):
-                print(
-                    f"WARNING: {served[1]} runs on node '{topo.node_of(served[0])}' and does not"
-                    f" join the network of {owner} on node '{node}'; the pairing"
-                    f" {pairing.client} -> {pairing.audience} is not reachable there",
-                    file=sys.stderr,
-                )
-                continue
         services = found.setdefault(owner, [])
         if served[1] not in services:
             services.append(served[1])
