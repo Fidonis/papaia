@@ -255,7 +255,8 @@ def test_a_restore_leaves_the_login_files_of_a_node_to_its_bundle(gated):
         "services": ["papaia-replay"], "profiles": ["lifecycle"], "node": "edge"})
     path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     for only in (None, "node:edge"):
-        artifacts = cluster_data.resolve(cluster, gated["backup_dir"], gated["id"], only)[3]
+        artifacts = cluster_data.resolve(cluster, gated["backup_dir"], gated["id"], only,
+                                         identities=[gated["identity"]])[3]
         states = [a for a in artifacts if a.kind == cluster_data.NODESTATE]
         assert states and all("papaia-replay" not in a.services for a in states)
 
@@ -590,7 +591,7 @@ def test_a_missing_or_wrong_key_ends_before_the_first_change(fake, tmp_path, cap
     assert cli.main(argv) == 2
 
     said = capsys.readouterr()
-    assert "is missing" in said.err and "nothing was changed" in said.err
+    assert "is missing" in said.err and "nothing was changed" in said.err.lower()
     assert "WILL" not in said.out
     assert fake["log"] == []
 
