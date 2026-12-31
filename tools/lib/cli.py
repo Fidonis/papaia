@@ -5069,6 +5069,16 @@ def _fetch_token_keys_from_issuer(config_dir: Path, root: dict) -> tuple[object,
     return audit.fetch_token_keys(base_url, external_realm_access.ssl_context(config_dir))
 
 
+def _external_realm(root: dict) -> external_realm_access.Realm | None:
+    """The realm of an external Keycloak (OIDC_ISSUER); None for any other provider."""
+    if root.get("AUTH_PROVIDER") != "external_oidc":
+        return None
+    try:
+        return external_realm_access.realm_of(root.get("OIDC_ISSUER", ""))
+    except external_realm_access.AccessError:
+        return None
+
+
 def _fetch_token_keys(config_dir: Path, repo_root: Path, root: dict) -> tuple[object, object]:
     """The realm's discovery document and key set. On a host where Keycloak publishes no
     port they are fetched in the one-shot container, which prints them and writes nothing:
@@ -5123,8 +5133,11 @@ def _token_keys_distributed(config_dir: Path, node: str | None) -> tuple[bool, b
 def cmd_audit_token_keys(args: argparse.Namespace) -> int:
     """Fetch the realm's signing keys for the read API of papaia-audit and write them to
     service/token-keys.json. With --when-audit (every `start`) nothing happens unless the
-    audit profile and the bundled Keycloak are on; an unchanged key set leaves the file
+    audit profile is on and the provider is a Keycloak; an unchanged key set leaves the file
     alone. Without the file the read API refuses every token (503).
+
+    The keys of an external Keycloak come from its public address. It is not part of this
+    installation, so a `start` it does not answer goes on, with the keys of the last one.
 
     In a distributed installation papaia-audit runs on the controller, which does not
     reach Keycloak's admin port on another node: there `start` (--when-audit) fetches the
@@ -5134,11 +5147,15 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
     bundled = root.get("AUTH_PROVIDER", "internal_keycloak") == "internal_keycloak"
-    if args.when_audit and (not bundled or audit.PROFILE not in status.active_profiles(config_dir)):
+    external = _external_realm(root)
+    no_keycloak = not bundled and external is None
+    if args.when_audit and (
+        no_keycloak or audit.PROFILE not in status.active_profiles(config_dir)
+    ):
         return 0
-    if not bundled:
-        print("ERROR: audit token-keys needs the bundled Keycloak (AUTH_PROVIDER).",
-              file=sys.stderr)
+    if no_keycloak:
+        print("ERROR: audit token-keys needs a Keycloak as the identity provider"
+              " (AUTH_PROVIDER, OIDC_ISSUER).", file=sys.stderr)
         return 2
     from_issuer = args.from_issuer
     if args.when_audit:
@@ -5151,12 +5168,20 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
             return 0
         from_issuer = from_issuer or distributed
     try:
-        if from_issuer:
+        if external is not None:
+            discovery, jwks = audit.fetch_token_keys(
+                external.base_url, external_realm_access.ssl_context(config_dir), external.name)
+        elif from_issuer:
             discovery, jwks = _fetch_token_keys_from_issuer(config_dir, root)
         else:
             discovery, jwks = _fetch_token_keys(config_dir, repo_root, root)
         path = audit.write_token_keys(config_dir, discovery, jwks)
     except (audit.AuditError, OSError) as exc:
+        if external is not None and args.when_audit:
+            print(f"WARNING: the signing keys of the external realm for papaia-audit: {exc}."
+                  " Without them its read API refuses every token; run 'papaia-ctl audit"
+                  " token-keys' once the provider answers.", file=sys.stderr)
+            return 0
         print(f"ERROR: the signing keys of the realm for papaia-audit: {exc}", file=sys.stderr)
         return 1
     if not args.when_audit:

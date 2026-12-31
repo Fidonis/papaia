@@ -919,7 +919,8 @@ cmd_start() {
     fi
 
     # The realm's signing keys for papaia-audit's read API (service/token-keys.json), with
-    # the audit profile and the bundled Keycloak; without them the read API answers 503.
+    # the audit profile and a Keycloak; without them the read API answers 503. An external
+    # one that does not answer is a warning of the command, not a failed step.
     if ! py_cli audit-token-keys --when-audit; then
         failed_steps+=("The realm's signing keys for papaia-audit (service/token-keys.json) could not be written: its read API refuses every token, so person requests cannot be confirmed. Once Keycloak is healthy, run 'papaia-ctl audit token-keys' to retry.")
     fi

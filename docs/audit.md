@@ -509,6 +509,10 @@ two starts, write it at once:
 papaia-ctl audit token-keys
 ```
 
+With an external Keycloak every `start` writes the keys as well, from the address in
+`OIDC_ISSUER`. When the provider does not answer, `start` warns and goes on with the file of
+the last run. It does not hear of a rotation there: run the command above after each one.
+
 On a host where Keycloak publishes no port, the documents are fetched in the one-shot
 container of the admin steps, which prints them and writes nothing: it runs under the
 installation's `UID`, which cannot write papaia-audit's folder when papaia-ctl runs as
