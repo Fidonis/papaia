@@ -2382,13 +2382,26 @@ client in Keycloak first. It then removes `addons/<name>/` with every generated 
 allow-lists of its audiences and the keys of its service accounts.
 Volumes that were kept cannot be used with newly generated secrets.
 
-papaia-connect offers no removal of the bindings and keys it holds for a service account, and
-the next holder of the name would take them over. Where it takes the accounts of installed
-add-ons (from 0.3.0 on) and the profile `connect` is on, `forget` therefore refuses an add-on
-with a service account of its own, changes nothing and leaves the name held. The same add-on
-can be installed again under the name, unless it has names of its own and came from a local
-directory; another add-on needs another name for now. With an earlier papaia-connect the
-bindings and keys stay, and `forget` says so.
+For an add-on with a service account of its own `forget` also has papaia-connect remove what
+it holds for the service: the accounts of its service accounts with their credentials, its
+bindings to accounts of persons and groups and its mandates. The next holder of the name
+starts without them. It first shows what would go (counts and account ids, never a value),
+removes after the confirmation and releases the name only when papaia-connect reports that
+nothing is left. The removal is a `service-removed` entry in the journal of papaia-connect
+and rows in the audit trail of both. While that cannot be done the name stays held, nothing
+else is removed and the message names the next step:
+
+- the registry is not running, or runs a release before 0.3.0: `papaia-ctl start`, on the
+  host that runs it;
+- the profile `connect` is off and its database volume is still there: switch it on first
+  (`papaia-ctl setup --connect`, `papaia-ctl start`). Where it never ran, there is nothing
+  to remove;
+- a client of the service is still in `CONNECT_SERVICE_CLIENTS` or
+  `CONNECT_DELEGATE_CLIENTS`: take it out and run `papaia-ctl start`.
+
+After an interruption, run `forget` again: it finishes what is left. Meanwhile the same
+add-on can be installed again under the name, unless it has names of its own and came from a
+local directory; another add-on needs another name.
 
 Uninstall also drops what was confirmed for the add-on. The same catalog may install it
 again, with a new confirmation. An add-on with names of its own from a local directory is

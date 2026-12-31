@@ -592,14 +592,26 @@ Rolle bzw. Client in Keycloak löschen. Er löscht danach
 die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
 Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`.
 
-Für die Bindungen und Schlüssel, die papaia-connect für ein Dienstkonto hält, bietet der Dienst
-noch keine Löschung an; der nächste Träger des Namens würde sie übernehmen. Nimmt
-papaia-connect die Konten installierter Module an (ab 0.3.0) und ist das Profil `connect` an,
-lehnt `addon forget` deshalb ein Modul mit eigenem Dienstkonto ab, ändert nichts, und der Name
-bleibt belegt. Dasselbe Modul lässt sich unter dem Namen wieder installieren, außer es hat
-eigene Namen und kam aus einem lokalen Verzeichnis; ein anderes Modul braucht vorerst einen
-anderen Namen. Bei einem älteren papaia-connect bleiben Bindungen und Schlüssel, und der
-Befehl sagt es.
+Bei einem Modul mit eigenem Dienstkonto lässt `addon forget` auch papaia-connect entfernen,
+was es für den Dienst hält: die Zugänge seiner Dienstkonten samt Zugangsdaten, seine
+Bindungen an Konten von Personen und Gruppen und seine Vollmachten. Der nächste Träger des
+Namens beginnt ohne sie. Der Befehl zeigt zuerst, was wegfällt (Anzahlen und Kennungen der
+Zugänge, nie ein Wert), entfernt nach der Bestätigung und gibt den Namen erst frei, wenn
+papaia-connect meldet, dass nichts mehr da ist. Die Entfernung steht als `service-removed` im
+Journal von papaia-connect und im Audit beider. Solange das nicht geht, bleibt der Name belegt,
+nichts anderes wird gelöscht, und die Meldung nennt den nächsten Schritt:
+
+- das Register läuft nicht oder läuft in einer Fassung vor 0.3.0: `papaia-ctl start`, auf dem
+  Host, der es betreibt;
+- das Profil `connect` ist aus und sein Datenbank-Volume ist noch da: zuerst wieder
+  einschalten (`papaia-ctl setup --connect`, `papaia-ctl start`). Wo das Register nie lief,
+  gibt es nichts zu entfernen;
+- ein Client des Dienstes steht noch in `CONNECT_SERVICE_CLIENTS` oder
+  `CONNECT_DELEGATE_CLIENTS`: herausnehmen und `papaia-ctl start` ausführen.
+
+Nach einem Abbruch `forget` erneut ausführen: Der Befehl erledigt den Rest. Solange der Name
+belegt ist, lässt sich dasselbe Modul darunter wieder installieren, außer es hat eigene Namen
+und kam aus einem lokalen Verzeichnis; ein anderes Modul braucht einen anderen Namen.
 
 Mit dem Entfernen verfällt auch die Bestätigung der Namen. Aus demselben Katalog lässt sich
 das Modul mit neuer Bestätigung wieder installieren. Ein Modul mit eigenen Namen aus einem

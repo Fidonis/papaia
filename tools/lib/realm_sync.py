@@ -2695,14 +2695,9 @@ def build_plan(
 
     # A `kind: me` entry makes its audience person-only, for every entry that shares it: a
     # tool declared for services would get no token for it (ADR 0045).
-    shared = sorted(personal_areas.keys() & for_services.keys())
-    if person_policies and shared:
-        audience = shared[0]
-        raise RealmSyncError(
-            f"{personal_areas[audience]}: {audience} is the audience of a personal area (kind me)"
-            f" and admits persons only, but {for_services[audience]} declares it for services;"
-            " give the personal area an audience of its own"
-        )
+    refusal = exposes.shared_audience_refusal(personal_areas, for_services)
+    if person_policies and refusal:
+        raise RealmSyncError(refusal)
 
     _plan_chat_relay(
         register,

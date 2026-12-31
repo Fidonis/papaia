@@ -126,6 +126,7 @@ images:
       - src/infra/memory/papaia_memory/gather.py
       - src/infra/memory/papaia_memory/journal.py
       - src/infra/memory/papaia_memory/judge.py
+      - src/infra/memory/papaia_memory/migrations.py
       - src/infra/memory/papaia_memory/service.py
       - src/infra/memory/papaia_memory/settings.py
       - src/infra/memory/papaia_memory/shared.py

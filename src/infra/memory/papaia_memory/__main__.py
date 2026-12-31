@@ -1,6 +1,7 @@
 """papaia-memory over HTTP (docs/adr/0052).
 
-    python -I -m papaia_memory schema   creates the store and sets the role passwords
+    python -I -m papaia_memory schema   creates the store or applies its migrations, and
+                                        sets the role passwords
     python -I -m papaia_memory serve    listens on port 8080
     python -I -m papaia_memory gateway  the memory behind agentgateway (extproc.py), port 9001
     python -I -m papaia_memory hand-on  what the night does, now
@@ -42,12 +43,12 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
-from papaia_memory import delivery
+from papaia_memory import delivery, migrations
 from papaia_memory.auth import Forbidden, KeySet, Request, Tokens, Unauthenticated
 from papaia_memory.context import DEFAULT_ROOM
 from papaia_memory.gather import NIGHT, Gather
 from papaia_memory.journal import Journal, JournalError, Keeper
-from papaia_memory.judge import Judge, Unavailable, http_model
+from papaia_memory.judge import Judge, Unavailable, http_model, may_gather
 from papaia_memory.service import Call, Memory, Problem, Rejected
 from papaia_memory.settings import SettingsFile
 from papaia_memory.shared import Shared
@@ -122,6 +123,12 @@ def connect(role: str) -> psycopg.Connection:
     )
 
 
+def refuse_newer(role: str) -> None:
+    """Before anything is done: a database a newer release wrote is left alone."""
+    with connect(role) as connection:
+        migrations.check(connection)
+
+
 class Learner:
     """Learns in the background, so that no conversation waits for it. The queue is short
     and in memory: what does not fit is not learned, and nothing of a message is stored."""
@@ -130,14 +137,15 @@ class Learner:
 
     def __init__(self, memory: Memory, workers: int = 2, waiting: int = 200) -> None:
         self._memory = memory
-        self._queue: queue.Queue[tuple[Request, str, str | None, str, float]] = \
+        self._queue: queue.Queue[tuple[Request, str, str | None, bool, str, float]] = \
             queue.Queue(waiting)
         self._waiting: Counter[str] = Counter()
         self._lock = threading.Lock()
         for _ in range(workers):
             threading.Thread(target=self._work, daemon=True).start()
 
-    def take(self, request: Request, message: Any, source: str | None, correlation: str) -> bool:
+    def take(self, request: Request, message: Any, source: str | None, gathered: bool,
+             correlation: str) -> bool:
         # An expired token still reads for a while, for a run that outlives it; it never writes.
         if request.expired or not self._memory.may_learn(message):
             return False
@@ -145,7 +153,8 @@ class Learner:
             if self._waiting[request.person.sub] >= self.PER_PERSON:
                 return False
             try:
-                self._queue.put_nowait((request, message, source, correlation, time.time()))
+                self._queue.put_nowait(
+                    (request, message, source, gathered, correlation, time.time()))
             except queue.Full:
                 return False
             self._waiting[request.person.sub] += 1
@@ -153,9 +162,9 @@ class Learner:
 
     def _work(self) -> None:
         while True:
-            request, message, source, correlation, handed_in = self._queue.get()
+            request, message, source, gathered, correlation, handed_in = self._queue.get()
             try:
-                teams = self._memory.gather_teams(request, message)
+                teams = self._memory.gather_teams(request, message) if gathered else None
                 counts = self._memory.learn(request, message, source, correlation, time.time(),
                                             handed_in)
                 self._memory.gather(request, message, handed_in, teams)
@@ -259,12 +268,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             request = self.tokens.context(authorization, self._single("X-Papaia-Gateway-Key"))
             body = self._json(self._body())
             if target.path == "/v1/learn":
-                if not isinstance(body, dict) or set(body) != {"message", "conversation"}:
+                if not isinstance(body, dict) \
+                        or set(body) - {"data_class"} != {"message", "conversation"}:
                     raise Problem(400, "malformed_request")
                 source = body["conversation"]
                 if not isinstance(source, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", source):
                     source = None
-                taken = self.learner.take(request, body["message"], source, correlation)
+                taken = self.learner.take(request, body["message"], source,
+                                          may_gather(body.get("data_class")), correlation)
                 return 202, {"taken": taken}, "learn"
             room = _room(body)
             if not isinstance(body, dict) or set(body) != {"route_class"}:
@@ -463,10 +474,12 @@ def gatherer(people: Pool, settings: SettingsFile, judge: Judge) -> Gather:
 
 def hand_on() -> None:
     """What the night does, now."""
+    refuse_newer("memory_person")
     gatherer(Pool(lambda: connect("memory_person"), 1), settings_file(), model()).hand_on()
 
 
 def serve() -> None:
+    refuse_newer("memory_person")
     env = os.environ
     keys = env["OIDC_JWKS_URL"]
     # The same realm, the endpoint beside the keys.
@@ -510,11 +523,8 @@ def serve() -> None:
 
 def schema() -> None:
     with connect("memory_owner") as connection, connection.transaction():
-        connection.execute("SELECT pg_advisory_xact_lock(50)")
-        if connection.execute("SELECT to_regnamespace('memory')").fetchone()[0] is None:
-            text = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-            connection.execute(text.encode())
-            log("store created")
+        for done in migrations.upgrade(connection):
+            log(done)
         connection.execute(Path(__file__).with_name("journal.sql").read_bytes())
         for role in ROLES:
             connection.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(
@@ -536,6 +546,7 @@ def person(function: str, journal: Journal | None = None) -> tuple[Any, list[dic
     if not 1 <= len(sub) <= 255:
         raise SystemExit("PAPAIA_PERSON_SUB names no person")
     with connect("memory_lifecycle") as connection, connection.transaction():
+        migrations.check(connection)
         row = connection.execute(
             sql.SQL("SELECT memory.{}(%s)").format(sql.Identifier(function)), (sub,)).fetchone()
         # In the same transaction: without the entry at the backup target nothing is erased.
@@ -574,3 +585,5 @@ if __name__ == "__main__":
     except JournalError as error:
         raise SystemExit(f"papaia-memory: erasure journal: {error}. Nothing was erased or "
                          "started") from None
+    except migrations.SchemaError as error:
+        raise SystemExit(f"papaia-memory: {error}. Nothing was changed or started") from None

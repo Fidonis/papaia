@@ -197,11 +197,14 @@ class Service:
         lines = _docker("logs", f"{PROJECT}-stub").splitlines()
         return [line.split(" ", 1)[1] for line in lines if line.startswith(kind + " ")]
 
-    def learn(self, message: str, sub: str = ANNA, **claims: Any) -> str:
-        """Hands in a message and waits until the service is done with it."""
+    def learn(self, message: str, sub: str = ANNA, data_class: str | None = "internal",
+              **claims: Any) -> str:
+        """Hands in a message of a conversation of this class, as the gateway does, and waits
+        until the service is done with it."""
         cid = str(uuid.uuid4())
+        named = {} if data_class is None else {"data_class": data_class}
         answer = self.send("POST", "/v1/learn", self.realm.chat(sub, **claims),
-                           {"message": message, "conversation": "conv-1"},
+                           {"message": message, "conversation": "conv-1", **named},
                            {"X-Papaia-Gateway-Key": GATEWAY, "X-Papaia-Correlation-Id": cid})
         assert answer.status == 202, answer.json
         if not answer.json["taken"]:

@@ -126,6 +126,7 @@ class World:
         )
         self.entries: dict[str, dict] = {}
         self.realm = Realm()
+        self.registry = Registry()
         self.plan = tmp_path / "plan.json"
         self._save()
 
@@ -202,9 +203,64 @@ class World:
             name_layers.write_state(self.config, path, document, mode=mode)
 
 
+class Registry:
+    """Docker as `forget` asks it about papaia-connect: the running registry, its database
+    volume and `remove-service` with the output of papaia-connect 0.3.0."""
+
+    PLANNED = "2 accounts, 2 credentials, 1 mandates, 1 accounts unbound, 0 holds"
+
+    def __init__(self) -> None:
+        self.image = "ghcr.io/fidonis/papaia-connect:0.3.0@sha256:00"
+        self.running = True
+        self.volume = False
+        self.holds: set[str] = set()  # services it holds something of
+        self.configured: set[str] = set()
+        self.fails = False  # the confirmed removal is refused
+        self.keeps = False  # it reports the removal and keeps what it holds
+        self.calls: list[tuple[list[str], dict]] = []
+
+    def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        self.calls.append((list(argv), dict(kwargs.get("env") or {})))
+        if argv[1:3] == ["volume", "ls"]:
+            return self._done("papaia_connect-db\n" if self.volume else "")
+        if argv[1] == "ps":
+            return self._done("c0ffee\n" if self.running else "")
+        if argv[1] == "inspect":
+            return self._done(f"{self.image}\n")
+        assert argv[1] == "exec"
+        service = argv[argv.index("remove-service") + 1]
+        nothing = f"nothing to remove for service {service}\n"
+        if "--dry-run" in argv:
+            if service not in self.holds:
+                return self._done(nothing)
+            lines = [
+                f"dry run, nothing removed: {self.PLANNED}",
+                "  remove account 0a1b2c3d",
+                "  remove account 4e5f6a7b",
+                "  take the service from account 8c9d0e1f",
+            ]
+            if service in self.configured:
+                lines.append(f"a confirmed run is refused: {service} is still configured")
+            lines.append("to remove: add --confirm --operator NAME --reason TEXT")
+            return self._done("\n".join(lines) + "\n")
+        if self.fails:
+            return self._done("not removed: database not reachable (OSError)\n", 1)
+        if not self.keeps:
+            self.holds.discard(service)
+        return self._done(f"removed: {self.PLANNED}\n")
+
+    @staticmethod
+    def _done(stdout: str, code: int = 0) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess([], code, stdout, "")
+
+    def removals(self) -> list[list[str]]:
+        return [argv for argv, _ in self.calls if "--confirm" in argv]
+
+
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     made = World(tmp_path)
+    monkeypatch.setattr(af, "_docker", made.registry)
 
     def admin_call(tree, config_dir):
         if made.realm.down:
@@ -951,44 +1007,156 @@ def test_forget_keeps_what_another_addon_serves(world: World) -> None:
     assert azp.is_dir()
 
 
-def test_forget_and_papaia_connect(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+def _with_account(world: World, *, connect: bool = True, name: str = "acme-crm") -> None:
+    """An uninstalled add-on with a service account, on a host with or without connect."""
+    world.install(name, _exposes(accounts=(f"svc-{name}-sync",)))
+    password = "not-a-real-password"
+    env = world.config / "infra" / "connect" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text(f"CONNECT_OWNER_DB_PASSWORD={password}\n", encoding="utf-8")
+    if connect:
+        (world.config / ".env").write_text("COMPOSE_PROFILES=connect\n", encoding="utf-8")
+    world.uninstall(name)
+
+
+def test_forget_has_papaia_connect_remove_the_service(
+    world: World, capsys: pytest.CaptureFixture
 ) -> None:
-    world.install("acme-crm", _exposes(accounts=("svc-acme-crm-sync",)))
-    (world.config / ".env").write_text("COMPOSE_PROFILES=connect\n", encoding="utf-8")
-    compose = world.repo / "src" / "infra" / "connect"
-    compose.mkdir(parents=True)
-    (compose / "docker-compose.yml").write_text(
-        "image: ghcr.io/fidonis/papaia-connect:0.3.0@sha256:00\n", encoding="utf-8"
-    )
-    world.uninstall("acme-crm")
+    _with_account(world)
+    world.registry.holds.add("acme-crm")
 
-    # While no pinned release takes the accounts of add-ons: released, and the operator is told.
-    monkeypatch.setattr(af, "CONNECT_ADDON_ACCOUNTS", None)
     assert world.forget("acme-crm", apply=False) == af.CONFIRM
-    assert "those of svc-acme-crm-sync stay" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "holds the following for the service 'acme-crm' (svc-acme-crm-sync)" in said
+    assert Registry.PLANNED in said and "remove account 4e5f6a7b" in said
+    assert world.registry.removals() == []
 
-    monkeypatch.setattr(af, "CONNECT_ADDON_ACCOUNTS", (0, 3, 0))
-    assert world.forget("acme-crm", apply=True) == af.REFUSED
-    # From a directory: its name is held against itself too.
-    said = capsys.readouterr().err
-    assert "the name stays held. It came from a local directory" in said
-    assert "every add-on needs another name for now. Nothing was changed." in said
-    assert name_layers.tombstone_refusal(
-        af.tombstones(world.config), "acme-crm", name_layers.PATH_IDENTITY)
+    assert world.forget("acme-crm", apply=True) == af.DONE
 
-    held, source = world.tombstone("acme-crm"), "catalog:https://example.test/c.git#0123456789abcdef"
-    records = {"acme-crm": dataclasses.replace(held, identity=source)}
-    world.state(
-        name_layers.tombstones_path(world.config), name_layers.tombstones_document(records)
+    [removal] = world.registry.removals()
+    assert removal[1:5] == ["exec", "-e", "CONNECT_MIGRATE_DB_URL", "c0ffee"]
+    assert removal[removal.index("remove-service") + 1] == "acme-crm"
+    assert removal[removal.index("--reason") + 1] == "papaia-ctl addon forget acme-crm"
+    assert removal[removal.index("--operator") + 1]
+    # The owner's login reaches that exec through the environment alone.
+    for argv, env in world.registry.calls:
+        assert "not-a-real-password" not in " ".join(argv)
+        if argv[1] == "exec":
+            assert env["CONNECT_MIGRATE_DB_URL"] == (
+                "postgresql://connect_owner:not-a-real-password@connect-db:5432/connect"
+            )
+    said = capsys.readouterr()
+    assert "not-a-real-password" not in said.out + said.err
+    assert world.tombstone("acme-crm").lifted
+    [row] = [r for r in world.audit() if r["operation"] == "addon.forget_connect"]
+    assert (row["result"], row["effect"], row["object_ref"]["id"]) == (
+        "allowed", "delete", "acme-crm"
     )
-    assert name_layers.tombstone_refusal(records, "acme-crm", source) is None
-    assert world.forget("acme-crm", apply=False) == af.REFUSED
-    assert "The same add-on can be installed again under this name;" in capsys.readouterr().err
+
+
+def test_forget_releases_the_name_when_papaia_connect_holds_nothing(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    _with_account(world)
+
+    assert world.forget("acme-crm", apply=False) == af.CONFIRM
+    assert "holds nothing for the service 'acme-crm'" in capsys.readouterr().out
+    assert world.forget("acme-crm", apply=True) == af.DONE
+    assert world.registry.removals() == []
+    assert "addon.forget_connect" not in [r["operation"] for r in world.audit()]
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"running": False}, "the registry is not running; start it with 'papaia-ctl start'"),
+        ({"image": "ghcr.io/fidonis/papaia-connect:0.2.0@sha256:00"}, "takes 0.3.0 or later"),
+        ({"image": "registry.example/connect@sha256:00"}, "takes 0.3.0 or later"),
+        ({"configured": {"acme-crm"}}, "take it out of CONNECT_SERVICE_CLIENTS"),
+    ],
+)
+def test_forget_keeps_the_name_while_papaia_connect_cannot_remove_the_service(
+    world: World, capsys: pytest.CaptureFixture, change: dict, said: str
+) -> None:
+    _with_account(world)
+    world.registry.holds.add("acme-crm")
+    for key, value in change.items():
+        setattr(world.registry, key, value)
+
+    for apply in (False, True):
+        assert world.forget("acme-crm", apply=apply) == af.REFUSED
+        error = capsys.readouterr().err
+        assert said in error
+        assert "The name stays held. It came from a local directory" in error
+        assert "Nothing was changed." in error
+    assert world.registry.removals() == []
+    assert not world.tombstone("acme-crm").lifted
+    if "image" in change:  # an older image would start the service on the unknown command
+        assert not [argv for argv, _ in world.registry.calls if argv[1] == "exec"]
+
+
+@pytest.mark.parametrize("failure", ["fails", "keeps"])
+def test_a_repeated_forget_finishes_after_a_removal_that_did_not(
+    world: World, capsys: pytest.CaptureFixture, failure: str
+) -> None:
+    _with_account(world)
+    bundle = world.config / "addons" / "acme-crm"
+    bundle.mkdir(parents=True)
+    world.registry.holds.add("acme-crm")
+    setattr(world.registry, failure, True)
+
+    assert world.forget("acme-crm", apply=True) == af.REFUSED
+    error = capsys.readouterr().err
+    assert "run this again" in error
+    assert not world.tombstone("acme-crm").lifted and bundle.is_dir()
+    [row] = [r for r in world.audit() if r["operation"] == "addon.forget_connect"]
+    assert (row["result"], row["error_code"]) == ("error", "connect_removal_failed")
+
+    setattr(world.registry, failure, False)
+    assert world.forget("acme-crm", apply=True) == af.DONE
+    assert world.tombstone("acme-crm").lifted and not bundle.exists()
+
+
+def test_forget_without_the_profile_connect(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    _with_account(world, connect=False)
+    # Its database is still there: it may hold bindings from the time the profile was on.
+    world.registry.volume = True
+    assert world.forget("acme-crm", apply=True) == af.REFUSED
+    assert "the profile connect is off, but its database is still there" in capsys.readouterr().err
     assert not world.tombstone("acme-crm").lifted
 
-    monkeypatch.setattr(af, "CONNECT_ADDON_ACCOUNTS", (0, 4, 0))
+    # It never ran here: nothing can be held.
+    world.registry.volume = False
     assert world.forget("acme-crm", apply=True) == af.DONE
+    assert not [argv for argv, _ in world.registry.calls if argv[1] == "exec"]
+
+
+def test_forget_removes_no_service_of_the_platform_for_an_add_on_of_that_name(
+    world: World,
+) -> None:
+    """papaia-connect files Flow's accounts under `flow`; an add-on called `flow` has none."""
+    _with_account(world, name="flow")
+    world.registry.holds.add("flow")
+
+    assert world.forget("flow", apply=True) == af.DONE
+    assert world.registry.calls == []
+    assert world.registry.holds == {"flow"}
+
+
+@pytest.mark.parametrize(
+    ("module", "service"),
+    [
+        ("acme-crm", "acme-crm"),
+        ("papaia-flow", "flow"),
+        ("papaia-studio", "studio"),
+        ("flow", None),
+        ("papaia-acme", None),
+    ],
+)
+def test_the_service_papaia_connect_knows_a_module_by(module: str, service: str | None) -> None:
+    assert af.connect_service(module) == service
 
 
 def test_the_admin_step_reports_instead_of_failing(
