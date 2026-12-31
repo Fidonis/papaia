@@ -35,21 +35,27 @@ from tests.test_person import (
     make_install,
 )
 
-# The categories of the receipt of papaia-work-bff 0.6.0, the release the core pins
-# (work_bff/erasure/person.py): a receipt with another set counts as failed.
-WORK_CATEGORIES = (
+# The categories of the receipt of papaia-work-bff (work_bff/erasure/person.py): a receipt
+# with another set counts as failed. `projects` is named from 0.7.0 on.
+_BEFORE_PROJECTS = (
     "conversations", "analyses", "mail_accounts", "tool_sign_ins", "tool_choices",
     "tool_access", "presets", "settings", "sessions", "audit_outbox", "me_requests",
     "deletion_receipts",
 )
+# What the pinned release names.
+WORK_CATEGORIES = _BEFORE_PROJECTS + (
+    ("projects",)
+    if core_journal.pinned_at_least(REPO, core_journal.WORKPLACE, (0, 7, 0))
+    else ()
+)
 WORK_ROW = ("papaia-work", "work")
 
 
-def _receipt(deleted: int) -> dict:
+def _receipt(deleted: int, names: tuple[str, ...] = WORK_CATEGORIES) -> dict:
     categories = [
         {"id": c, "state": "kept", "until": "2026-12-19", "reason": "legal_obligation"}
         if c == "audit_outbox" else {"id": c, "state": "done", "deleted": deleted}
-        for c in WORK_CATEGORIES
+        for c in names
     ]
     return {"categories": categories, "journal": []}
 
@@ -109,8 +115,35 @@ def test_the_erasure_of_the_workplace_is_named_as_not_journaled(install, desk):
     text = person.render(report)
     assert "papaia-work/conversations: 3 (not journaled: a restore can bring it back)" in text
     row = next(r for r in _rows(install["config"]) if r["catalog_id"] == "work.me")
-    assert row["result"] == "allowed" and row["detail"] == {"count": 33}
+    assert row["result"] == "allowed"
+    assert row["detail"] == {"count": 3 * (len(WORK_CATEGORIES) - 1)}  # audit_outbox is kept
     assert list(SUBMISSION.iter_errors(row)) == []
+
+
+@pytest.mark.usefixtures("without_journal")
+@pytest.mark.parametrize(("tag", "names", "state"), [
+    ("0.6.0", _BEFORE_PROJECTS, "done"),
+    ("0.6.0", (*_BEFORE_PROJECTS, "projects"), "partial"),
+    ("0.7.0", (*_BEFORE_PROJECTS, "projects"), "done"),
+    ("0.7.0-rc.1", (*_BEFORE_PROJECTS, "projects"), "done"),
+    ("0.7.0", _BEFORE_PROJECTS, "partial"),
+])
+def test_the_receipt_names_the_categories_of_the_pinned_workplace(
+    install, desk, monkeypatch, tag, names, state
+):
+    image = core_journal._image
+
+    def pinned(repo_root, compose, service):
+        if service == core_journal.WORKPLACE.backend:
+            return f"ghcr.io/fidonis/{service}:{tag}"
+        return image(repo_root, compose, service)
+
+    monkeypatch.setattr(core_journal, "_image", pinned)
+    modules = Modules(install)
+    modules.receipts["core:work"] = _receipt(1, names)
+    report = _erase(install, desk, modules)
+
+    assert report.state == state
 
 
 @pytest.mark.usefixtures("without_journal")

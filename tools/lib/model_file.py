@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import gateway_address, model_routes
+from . import gateway_address, model_prices, model_routes
 
 FOLDER = f"overlay/ai/{gateway_address.NAME}"
 MODELS_FILE = f"{FOLDER}/models.yaml"
@@ -35,7 +35,7 @@ TYPES = {
     "speech": "audio_speech",
 }
 MODEL_FIELDS = frozenset(
-    {"name", "url", "model", "key", "type", "class", "features", "context"})
+    {"name", "url", "model", "key", "type", "class", "features", "context", "price"})
 KEY_FIELDS = frozenset({"name", "models", "class"})
 # The variables a model's key may be named from (hosted_model.may_take_key binds each to
 # where it may go).
@@ -46,7 +46,7 @@ _KEY_VARIABLE = re.compile(
 _KEY_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _KEY_NAME_MAX = 40
 # Names of the shipped aliases; PAPAIA_DEFAULT_* in the root .env says where they lead.
-_ALIAS_PREFIX = "papaia-"
+ALIAS_PREFIX = "papaia-"
 
 
 class ModelFileError(ValueError):
@@ -130,6 +130,11 @@ def is_text(value: object) -> bool:
     return _text(value)
 
 
+def is_key_variable(value: object) -> bool:
+    """Whether `value` can name the variable of a model's key."""
+    return isinstance(value, str) and _KEY_VARIABLE.fullmatch(value) is not None
+
+
 def address(value: object) -> bool:
     """Whether `value` is an address the file takes for `url`."""
     if not _text(value):
@@ -139,8 +144,10 @@ def address(value: object) -> bool:
         _ = parts.port  # a port that is no number raises
     except ValueError:
         return False
+    # "?" and "#" also without anything behind them: what is appended to the address
+    # would become part of the query or the fragment.
     return (parts.scheme in ("http", "https") and bool(parts.hostname)
-            and not (parts.username or parts.password or parts.query or parts.fragment))
+            and not (parts.username or parts.password or "?" in value or "#" in value))
 
 
 def _unique(rel: str, names: list[str]) -> None:
@@ -149,17 +156,22 @@ def _unique(rel: str, names: list[str]) -> None:
         raise ModelFileError(f"{rel}: defined more than once: {', '.join(repeated)}")
 
 
+def raw_models(config_dir: Path) -> list[dict]:
+    """The entries of models.yaml as written. Raises ModelFileError."""
+    return _items(config_dir, MODELS_FILE, "models", MODEL_FIELDS)
+
+
 def models(config_dir: Path) -> list[dict]:
     """The entries of models.yaml in the form of LiteLLM's model_list. Raises ModelFileError."""
     entries = []
-    for number, item in enumerate(_items(config_dir, MODELS_FILE, "models", MODEL_FIELDS), 1):
+    for number, item in enumerate(raw_models(config_dir), 1):
         name = item.get("name")
         if not model_routes.is_model_name(name):
             raise ModelFileError(f"{MODELS_FILE}: item {number}: `name` is no model name")
         where = f"{MODELS_FILE}: model {name}"
-        if name.startswith(_ALIAS_PREFIX):
+        if name.startswith(ALIAS_PREFIX):
             raise ModelFileError(
-                f"{where}: names starting with '{_ALIAS_PREFIX}' are the shipped aliases; "
+                f"{where}: names starting with '{ALIAS_PREFIX}' are the shipped aliases; "
                 "PAPAIA_DEFAULT_* in $PAPAIA_CONFIG_DIR/.env says which model serves one")
         url = item.get("url")
         if not address(url):
@@ -176,6 +188,10 @@ def models(config_dir: Path) -> list[dict]:
             raise ModelFileError(
                 f"{where}: `key` names a variable, never a value: MODEL_KEY_<NAME>, "
                 "INFERENCE_HOST_<NAME>, TEST_HOSTED_<NAME>, LOCALAI_API_KEY or VOICE_API_KEY")
+        try:
+            price = model_prices.parse(item.get("price"))
+        except model_prices.PriceError as exc:
+            raise ModelFileError(f"{where}: {exc}") from None
         mode = TYPES[kind]
         entry: dict = {
             "model_name": name,
@@ -183,6 +199,7 @@ def models(config_dir: Path) -> list[dict]:
                 "model": f"{PROVIDER}/{upstream}",
                 "api_base": url,
                 "api_key": f"os.environ/{key}" if key else "none",
+                **model_prices.litellm_params(price),
             },
         }
         info = {} if mode is None else {"mode": mode}

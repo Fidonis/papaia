@@ -47,9 +47,15 @@ a second, separate question sorts each candidate into the topics that are never 
 (health, belief, union, origin, sexual life, offences, secrets, statements about others,
 claimed rights). What passes waits as a proposal in Mein Bereich. When the person herself
 asks, in a short message that starts with it ("Merk dir: ...", "Vergiss, dass ..."), it counts at
-once; one message forgets at most three entries, with their history. Only a request to forget
-deletes without asking back: a request to remember, "Vergiss nicht ..." included, drops no entry
-on that ground. Quoted lines and blocks of code are not her
+once; one message forgets at most three entries, with their history. After a request to forget, a
+second question looks through all entries and open suggestions of the person for the same matter.
+An open suggestion it finds is dropped. An entry it finds is not deleted: Mein Bereich asks, one
+proposal per entry, and the proposal ends when the entry does. What the message itself brings along
+is only proposed, also in the mode `silent`, unless the person asks to keep it. It is a model's
+judgement, so an entry in very different words can stay. Nothing more is asked when the model gives
+no answer or when 50 suggestions already wait. Mein Bereich shows all entries. Only a request to
+forget deletes without asking back: a request to remember, "Vergiss nicht ..." included, drops no
+entry on that ground. Quoted lines and blocks of code are not her
 words and teach nothing. A question of its own asks which entries no longer hold after a message. A second one asks for
 whom it ends, so that a colleague who stops something takes no entry of hers along. An end that is only
 mentioned becomes a proposal, and saving it leaves nothing behind; rewriting the entry withdraws the
@@ -76,7 +82,9 @@ learning, and no conversation is stored for it.
    redirects a protection (credentials, approvals, accounts for payments), and what the
    person only passes on ("Jens says ...", "I read that ...").
 2. A second question compares the sentence with the entries and with what already waits. It
-   waits as a candidate, with what each person said. No page shows it to anybody but her.
+   waits as a candidate, with what each person said. No page shows it to anybody but her. A
+   small model can miss, among many, a statement that only adds a clause to a waiting one ("...,
+   there are no paper invoices"), so such a pair is put to it once more, alone.
 3. Once enough different persons said the same, a model writes one sentence with only what
    all of them said; with more than enough, one odd statement may be left out. This happens
    once a night for all that is due, not at the message that made it enough. The night takes
@@ -117,6 +125,18 @@ wrong, or who plant it together in words of their own.
 `auto` is experimental: known defences against planted statements need to know where a
 statement comes from, and this one forgets it on purpose.
 
+**Class of the conversation.** What comes about by itself is `confidential`, whatever it was
+taken from. So nothing is read from a conversation of a higher class (`special`,
+`professional_secret`): its content would end up in an entry rated below it. The class is
+the one the request names in `x-papaia-data-class`, as the workplace does; a request that
+names none, as of the chat, counts as the class of its route. So where the chat runs on a
+route rated `special` or `professional_secret`, nothing is gathered from it, while her own
+memory learns as before. To gather from the chat there, rate its route at most
+`confidential` and the route of `papaia-structured` at least `confidential`
+([model-gateway.md](model-gateway.md)); the chat route then refuses what a module sends as a
+higher class, uploads and mail of the workplace by default. Statements that already waited
+before this rule are handed on as before.
+
 This is no anonymity. In a small team colleagues often guess who said something, with or
 without a name; in a team no larger than the number, everybody said it. The platform does not
 know how large a group is. And whoever says a guess herself learns from the entry that others
@@ -155,8 +175,9 @@ The processor is on two internal networks, one with the gateway and one with
 `papaia-memory`, and not on `papaia-net`: these two services can reach its port and no
 other one can.
 
-While the processor does not answer, the gateway sends the request on without the memory,
-as LiteLLM does while `papaia-memory` is down.
+While the processor does not answer, the gateway sends the request on as it came: without
+the memory, and with every earlier answer. While the processor runs and `papaia-memory` does
+not answer, it leaves earlier answers out as LiteLLM does ([What a tool is told](#what-a-tool-is-told)).
 
 ## Who may ask
 
@@ -192,7 +213,7 @@ person, no suggestion and nothing that waits. The block is put where the chat ge
 end of the first system message. The gateway takes the header out of every request.
 
 There is no error for the memory: when one of the conditions is not met, the memory is off or
-does not answer, the request goes on as it is. Nothing is learned from such a request, because
+does not answer, the request goes on without it. Nothing is learned from such a request, because
 it works on mails, documents and web pages of others.
 
 The rules for tools below count here as well. The platform does not know the tools a module
@@ -246,12 +267,37 @@ but a pattern such as `(?![a-z])` changes its meaning and has to be read with th
 A person may go on with another model in the middle of a conversation, and the chat then sends
 all of it. When that model may know less, the gateway leaves out of the earlier answers what they
 repeat from entries above its class: a sentence with two words of one entry that nobody else said,
-or with nothing else in it. An entry an answer told in other words is not recognised, and while the
-memory does not answer nothing is left out. Whoever wants to be sure starts a new conversation.
+or with nothing else in it. The same holds for her own entries while she has her memory switched
+off, altogether or for this application: the service names them to the gateway, no model receives
+them. An entry an answer told in other words is not recognised. Whoever wants to be sure starts a
+new conversation.
+
+While `papaia-memory` does not answer, or does not accept the token, nothing can be compared. In a request of a person, every
+answer before her last message is then replaced by a note, and the arguments of the calls in them
+are emptied, when both hold: another model that holds conversations is rated higher than the one
+asked (or the one asked is not rated), and the one asked is rated below `confidential`, the highest
+class of an entry. The routes `papaia-embed`, `papaia-rerank`, `voice-stt`, `voice-tts` and
+`papaia-structured` hold no conversation. Only what goes to the model changes: the chat keeps the
+conversation, and the first message after the outage carries the earlier answers again. Where
+every route has the same class, as in a new installation, nothing is left out.
 
 Not covered: what the person writes herself or a tool returned is part of the conversation
 and may be searched for. That a tool is called at all, and which, can depend on the memory. A
 model outside the chat, and tools the chat calls without the gateway, are not seen here.
+
+## Upgrades
+
+The database carries the version of its schema (the comment of the schema `memory`;
+`schema.sql` of 1.16.0 is version 1). Before the service starts, the schema job applies the
+migrations of the release in one transaction: all of them or none, and what the database
+holds stays. There is no way back. A `papaia-memory` that finds a newer database refuses to
+start, and `papaia-ctl person export` and `erase` of it refuse too; return with the restore
+point from before the upgrade ([restore](de/wiederherstellung.md)). Releases up to 1.16.x
+cannot tell that a database is newer.
+
+For contributors: `schema.sql` is not changed any more. A change of the schema is a new file
+`papaia_memory/migration_NNNN_<name>.sql`, listed in the Dockerfile and in
+`compat/own-images.yaml` (`papaia_memory/migrations.py`).
 
 ## A person whose account is gone
 

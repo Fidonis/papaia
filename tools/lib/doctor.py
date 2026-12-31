@@ -2118,7 +2118,9 @@ def check_addon_compat(ctx: Context) -> CheckResult:
     except ValueError as exc:
         return CheckResult(name, FAIL, str(exc))
 
-    results = cli_addon.evaluate_active_addons(deployed, ctx.repo_root, core)
+    results = cli_addon.evaluate_active_addons(
+        deployed, ctx.repo_root, core, config_dir=ctx.config_dir
+    )
     if not results:
         return CheckResult(name, PASS, "no active add-ons")
     mode = compat.resolve_mode(deployed)

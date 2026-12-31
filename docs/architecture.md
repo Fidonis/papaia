@@ -1265,6 +1265,68 @@ map: a server refuses the whole file when one entry fails its checks, so a share
 would let a fault in one list lock out every server, and each server sees only the
 clients released for it. The lists hold no secret.
 
+### The audience of a personal area
+
+An entry of `exposes:` of kind `me` is the module's interface for Mein Bereich. It admits
+persons only, and the realm sync binds that to the audience, not to the entry: no token
+reaches the audience without a person behind it. So no entry that lists `service` in
+`identity` may use the same audience, in the same module, in another one or as a server of
+the core ([ADR 0045](adr/0045-give-the-personal-area-of-a-module-an-audience-of-its-own.md)).
+An entry for persons only may share it.
+
+A module whose tools serve service accounts gives its personal area an audience of its own,
+named `mcp-<system>-me` (a module of the core: `papaia-<module>-me`):
+
+- One service may serve both, on its own port or base path, with one check chain per
+  audience. It mounts both allow list folders, `security/addon-azp/mcp-<system>/` and
+  `security/addon-azp/mcp-<system>-me/`.
+- Mein Bereich reaches the personal area through the pairing
+  `papaia-me -> mcp-<system>-me`.
+
+The rule holds from generation 29 on: every core that serves generation 29 or later refuses
+a shared audience in the realm sync (`papaia` 1.15.0 is the first release with the rule).
+From `papaia` 1.17.0 on `papaia-ctl addon check` and the gates of `addon install`, `start`,
+`upgrade` and `rollback` name the two entries before anything is written, with the text of
+the realm sync; `--force` does not lift it. With an external identity provider the sync sets
+no client policy, so `addon check` only warns.
+
+One service with tools that service accounts use and a personal area, each with its
+audience (names outside the platform register, [`addon-names.md`](addon-names.md)):
+
+```yaml
+name: acme
+version: 1.0.0
+requires:
+  addon_api: [30]
+revocations: [acme-mcp]
+exposes:
+  - id: acme.records
+    kind: mcp
+    title: {de: "Akten", en: "Records"}
+    address: {service: acme-mcp, port: 8080, path: /mcp}
+    audience: mcp-acme
+    identity: [person, service]
+    standard_operations: [check_access]
+    operations:
+      - name: check_access
+        version: 1
+        title: {de: "Rechte prüfen", en: "Check access"}
+        via: tools
+        effect: check
+        retry: safe
+        input_schema: {type: object, properties: {id: {type: string}}}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: record, id_field: id}
+        rights_check: server
+  - id: acme.me
+    kind: me
+    title: {de: "Meine Akten", en: "My records"}
+    address: {service: acme-mcp, port: 8081, path: /me}
+    audience: mcp-acme-me
+    identity: [person]
+```
+
 ### Name list of the Paperless gate
 
 Paperless takes the identity of a request from the header `X-Papaia-Remote-User` and
@@ -1618,9 +1680,16 @@ read-only; the core is their only writer.
   `visible_for_roles: []`, while the profile `me` is on. Its `ui` item `me` is what the
   page frame of papaia-kit links in its account menu ("My area"), from the brand and in
   the switcher. Mein Bereich's `exposes.yaml` with the REST offer `prefs` is read by the
-  realm sync only. A `ui` item of the core needs a public https address
-  (`WORK_PUBLIC_URL`, `ME_PUBLIC_URL`); without one its entry stays out of the catalog,
-  with a note. Every section is
+  realm sync only. The manager is the second such page (`src/manager/catalog.yaml`, while
+  the profile `manager` is on): modules link its pages for modules (`manager:modules:-`),
+  accounts (`manager:users:-`, left out with an external identity provider, where the manager
+  serves no such page) and the audit log (`manager:audit:-`, with `module` for one
+  module's rows) through it, and its `visible_for_roles` names the roles the manager admits
+  beyond `user`, so only their holders find it in a switcher. A module's frame reads those
+  roles from the ID token of its own sign-in client, so a client whose token scope does not
+  hold them offers the links but no switcher entry. A `ui` item of the core needs a public
+  https address (`WORK_PUBLIC_URL`, `ME_PUBLIC_URL`, `MANAGER_PUBLIC_URL`); without one its
+  entry stays out of the catalog, with a note. Every section is
   checked against the papaia-kit schema `exposes.v1`, vendored under
   `tools/schemas/kit` with the digests of `snapshot.json`. `addon check`, `addon
   install`, `addon start` and `addon upgrade` refuse an invalid section, name the field
@@ -1946,7 +2015,7 @@ own needs none of this.
 | `papaia-ctl addon stop <name> --clean-up` | `docker compose down` (remove containers, keep volumes) |
 | `papaia-ctl addon remove <name>` | Remove override → re-render Core → `active: false` in manifest. **Containers untouched, config bundle kept.** |
 | `papaia-ctl addon uninstall <name>` | `docker compose down` → revoke the model key (it leaves the bundle `.env`) → remove override + deployment entry. **Config bundle and volumes kept**, so a later `install` uses both again. The module name stays held (`security/names-tombstones.json`); the clients and service accounts of the add-on leave the realm, imported export clients included (`security/addon-clients.json` lists what is still to go); the realm roles of the module are listed before anything is removed and deleted after the realm sync, once confirmed or with `--delete-roles` (ADR 0049). |
-| `papaia-ctl addon forget <name>` | Check that the realm holds no role or client of the uninstalled module → delete config bundle, audience allow-lists and service account keys → release the name (the record stays, marked as lifted). Asks first, `-y` without a terminal. |
+| `papaia-ctl addon forget <name>` | Check that the realm holds no role or client of the uninstalled module → for a module with service accounts, `remove-service` of papaia-connect (dry run, confirmed removal, second dry run that finds nothing; the name stays held while that cannot be done) → delete config bundle, audience allow-lists and service account keys → release the name (the record stays, marked as lifted). Asks first, `-y` without a terminal. |
 | `papaia-ctl addon uninstall <name> --purge-data` (formerly `--clean-up`) | Run the action marked `on_uninstall: true` (if any, also after `remove`, with the add-on's overrides; a failure, or a distributed installation, stops here unless `--force`) → like `uninstall` + delete its volumes, also those a restore created without Compose's labels + delete config bundle; a volume that stays is named and stops the command (exit 3, the add-on stays installed) |
 
 The Compose calls above run with `-p <project>`, the add-on's `docker-compose.yml` and the

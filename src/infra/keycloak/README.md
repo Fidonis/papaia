@@ -43,7 +43,7 @@ the `papaia` realm or is routed through oauth2-proxy by an Nginx fragment.
 | LocalAI | native OIDC | role-restricted via custom browser flow (`localai-access` required) |
 | papaia-manager | native OIDC | role-restricted via `MANAGER_ADMIN_ROLE` / `MANAGER_USER_ROLE` (default `manager-admin` / `user`); the Users page via `MANAGER_IDENTITY_ADMIN_ROLE` (default `papaia-admin`) |
 | LiteLLM UI | generic OIDC | admin UI only (`litellm-admin` → `proxy_admin`); API key for programmatic access |
-| agentgateway UI (preview) | OIDC authorization code with PKCE | read-only; `agentgateway-admin` alone gets in |
+| agentgateway UI (preview) | OIDC authorization code with PKCE | read-only; `agentgateway-admin` alone gets in. Models are changed in papaia-manager with `agentgateway-editor` |
 | NPM admin UI | oauth2-proxy forward auth | sidecar in `src/infra/nginx/docker-compose.yml`; restricted to `npm-admin` via `--allowed-group` |
 
 ---
@@ -181,6 +181,7 @@ those built-in roles) and names a member that was taken out in a note. Without t
 | `librechat-user` | Required to sign in to LibreChat at all |
 | `litellm-admin` | LiteLLM proxy administrator (Admin UI: models, teams, keys) |
 | `agentgateway-admin` | agentgateway's read-only administration UI (preview, profile `agentgateway`) |
+| `agentgateway-editor` | change the models and provider keys of the model gateway in papaia-manager; not part of `papaia-admin`, given on purpose ([model gateway](../../../docs/model-gateway.md#who-may-change-models)) |
 | `manager-admin` | papaia-manager administrator (add-ons, catalogues, services, backup, jobs) |
 | `npm-admin` | Nginx Proxy Manager administrator |
 | `user` | Regular user (default for all new accounts) |

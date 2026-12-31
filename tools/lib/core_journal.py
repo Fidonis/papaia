@@ -185,6 +185,16 @@ def fits(image: str | None, core: CoreModule) -> bool:
         return False
 
 
+def pinned_at_least(repo_root: Path, core: CoreModule, version: tuple[int, int, int]) -> bool:
+    """Whether the release pins the image of `core` at `version` or newer. A pre-release of
+    `version` counts: it has what that version has."""
+    try:
+        pinned = semver.parse_version(_tag(_image(repo_root, core.compose, core.backend)))
+    except ValueError:
+        return False
+    return pinned.triple >= version
+
+
 def pinned_version(repo_root: Path, core: CoreModule) -> str:
     """The version of the pinned image as written, `?` without one."""
     return _tag(_image(repo_root, core.compose, core.backend)) or "?"

@@ -158,6 +158,11 @@ def _line(entry: Entry) -> str:
     return f"- ({source}) {plain(entry.text)}"
 
 
+def lines(entries: Iterable[Entry]) -> str:
+    """One line per entry as a block writes it, without any choice."""
+    return "\n".join(_line(e) for e in entries)
+
+
 def render(entries: Iterable[Entry], route_class: object, *, remember: bool = False,
            learns: bool = True, room: int | None = None) -> str:
     """The block, or "" when nothing may reach the route. With `remember` (the person has a
