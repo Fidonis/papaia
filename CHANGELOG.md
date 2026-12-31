@@ -18,6 +18,8 @@ based on merged pull requests; this file mirrors the published releases.
   `keys` folder of an add-on with `client_keys`, through a short-lived container. It ended with a
   traceback, the volumes deleted and the add-on still registered. When the container cannot do it,
   the command says so before anything is removed and names the `chown` that hands the folder over.
+  `addon forget`, which failed on such a folder after dropping the confirmed names of the add-on,
+  does the same; when a deletion fails, the name stays held and the command can be run again.
 - **`addon rollback --restore-data` takes `--identity=FILE|-`** (#1130), the key of a backup
   recipient, and checks it before the add-on goes back a version. It asked for the option and
   refused it as unknown.
