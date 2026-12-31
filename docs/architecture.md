@@ -1968,12 +1968,23 @@ records it). The directory name is not used for a new add-on, because the suite 
 `deploy/papaia-addon`. An add-on whose project another registered add-on or the core already has is
 refused at install.
 
-Another installation on the host may have recorded the same project. When containers of it were
-started from another configuration directory, `addon start`, `stop`, `uninstall` and a first
-`install`, `restore` and `rollback` are refused before they change anything, and `start` and `stop`
-of the stack leave that add-on out (`tools/lib/addon_owner.py`). A volume does not say whose it is, so
-a first `install` is also refused when the project has volumes already and the configuration has no
-settings of the add-on. A distributed installation makes none of these checks.
+Another installation on the host may have recorded the same project. When containers of it, running or
+stopped, were started from the configuration of another installation, `addon start`, `stop`,
+`upgrade`, `rollback`, `uninstall` and a first `install`, `restore` and `rollback` are refused before
+they change anything, and `start` and `stop` of the stack leave that add-on out
+(`tools/lib/addon_owner.py`). A configuration directory whose `.env` names the same
+`COMPOSE_PROJECT_NAME` is the same installation: a copy, or the directory this one was moved from. A
+volume does not say whose it is: when two installations record one project and the other one has only
+volumes left, nothing is refused. Two cases are refused for a volume alone:
+
+- a first `install` when the project has volumes already and the configuration has no settings of the
+  add-on, so also after `addon uninstall` and `addon forget` while the volumes exist;
+- a restore (`restore`, `rollback`, `addon rollback --restore-data`) of a point that holds the add-on
+  under another project than the one recorded now, when a volume it would write is there. If the
+  volumes belong to this installation, set `project` in the entry of the add-on back to that project
+  first.
+
+A distributed installation makes none of these checks.
 
 When the compose file is missing (a deleted or half-written add-on directory), Compose cannot build
 the project, and with the core `.env` in play it would act on the core project instead of the add-on.

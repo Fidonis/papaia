@@ -13,14 +13,18 @@ Hermetic: `docker` is a function, here and in the shell.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-from lib import addon_owner, cli_addon, deployment, envtree, purge_volumes, status
+from lib import addon_owner, backup, cli_addon, deployment, envtree, purge_volumes, status
+from tests import test_rollback_cli as rollback_cli
+from tests.test_rollback_cli import clone  # noqa: F401 - a fixture
 
 TOOLS = Path(__file__).resolve().parents[1]
 SH = TOOLS / "lib" / "sh"
@@ -417,3 +421,194 @@ def test_an_add_on_of_an_earlier_core_keeps_its_directory_unless_it_was_shared(
         deployment.save(config_dir, deployed)
         _uninstall(repo_root, config_dir)
         assert deployment.new_addon_project(config_dir, NAME) == project
+
+
+# ── restore ──────────────────────────────────────────────────────────────────
+
+
+def _volume(project: str, key: str = "data", name: str = NAME) -> backup.Artifact:
+    return backup.Artifact(
+        kind="volume", archive=f"volumes/{project}_{key}.tar.gz", source=f"{project}_{key}",
+        owner=f"addon:{name}", project=project, module=name)
+
+
+def _register(config_dir: Path, addon: Path, project: str | None) -> None:
+    deployed = deployment.load(config_dir)
+    deployed["addons"] = [] if project is None else [
+        {"name": NAME, "path": str(addon), "active": True, "project": project}]
+    deployment.save(config_dir, deployed)
+
+
+def _refused(setup_dirs, artifacts, *, whole=True, containers=(), volumes=()):
+    repo_root, config_dir = setup_dirs
+    run = _docker(list(containers), "".join(f"{v}\n" for v in volumes))
+    return addon_owner.restore_refusal(config_dir, repo_root, artifacts, whole=whole, run=run)
+
+
+def test_a_point_from_before_the_project_was_changed_does_not_overwrite_the_volumes(
+    setup, addon
+):
+    dirs = setup("papaia-b")
+    _register(dirs[1], addon, f"papaia-b-{NAME}")
+    point = [_volume(NAME)]
+    problem = _refused(dirs, point, volumes=[f"{NAME}_data"])
+    assert problem is not None and f"{NAME}_data" in problem
+    assert f"'project: {NAME}'" in problem
+    # Nothing to overwrite: the point goes back whole, its configuration names the project.
+    assert _refused(dirs, point) is None
+    # On its own the add-on would not use what is written.
+    assert _refused(dirs, point, whole=False) is not None
+    # The operator says the volumes are this installation's.
+    _register(dirs[1], addon, NAME)
+    assert _refused(dirs, point, volumes=[f"{NAME}_data"]) is None
+
+
+def test_the_kept_record_of_an_uninstalled_add_on_counts_like_its_entry(setup, addon):
+    dirs = setup("papaia-b")
+    _register(dirs[1], addon, None)
+    deployment.record_project(dirs[1], NAME, f"papaia-b-{NAME}")
+    assert _refused(dirs, [_volume(NAME)], volumes=[f"{NAME}_data"]) is not None
+    assert _refused(
+        dirs, [_volume(f"papaia-b-{NAME}")], volumes=[f"papaia-b-{NAME}_data"]) is None
+
+
+def test_a_point_is_refused_while_another_installation_has_the_volumes(setup, addon, tmp_path):
+    dirs = setup("papaia-b")
+    other = tmp_path / "other-config"
+    other.mkdir()
+    _register(dirs[1], addon, None)  # not installed here any more
+    stopped = _row("wiki-app-1", other)
+    problem = _refused(dirs, [_volume(NAME)], containers=[stopped])
+    assert problem is not None and "wiki-app-1" in problem and str(other) in problem
+    # A container of any project on the volume itself, started by another installation.
+    guest = _row("guest-app-1", other, project="guest")
+    assert "guest-app-1" in _refused(dirs, [_volume(NAME)], containers=[guest])
+
+
+def test_legitimate_restores_go_on(setup, addon, tmp_path):
+    dirs = setup("papaia-b")
+    volumes = [f"{NAME}_data"]
+    own = [_row("wiki-app-1", dirs[1])]
+    _register(dirs[1], addon, NAME)
+    for whole in (True, False):
+        assert _refused(
+            dirs, [_volume(NAME)], whole=whole, containers=own, volumes=volumes) is None
+    # A volume whose name the compose file fixes is the add-on's under every project.
+    (addon / "docker-compose.yml").write_text(
+        yaml.safe_dump({"services": {}, "volumes": {"data": {"name": "wiki-fixed"}}}),
+        encoding="utf-8")
+    fixed = backup.Artifact(kind="volume", archive="a", source="wiki-fixed",
+                            owner=f"addon:{NAME}", project="earlier")
+    assert _refused(dirs, [fixed], volumes=["wiki-fixed"]) is None
+    # Volumes of the core and folders are not looked at, nor is Docker asked for them.
+    run = _docker([])
+    core = backup.Artifact(kind="volume", archive="a", source="papaia-b_x", owner="core")
+    assert addon_owner.restore_refusal(dirs[1], dirs[0], [core], whole=True, run=run) is None
+    assert run.calls == []
+
+
+def test_a_restore_onto_a_host_without_a_setup_goes_on(tmp_path):
+    lost = tmp_path / "papaia-config"
+    for volumes in ((), (f"{NAME}_data",)):  # also the second run after one that was cut off
+        assert _refused((tmp_path, lost), [_volume(NAME)], volumes=volumes) is None
+    other = tmp_path / "other-config"
+    other.mkdir()
+    (other / ".env").write_text("COMPOSE_PROJECT_NAME=papaia\n", encoding="utf-8")
+    row = _row("wiki-app-1", other)
+    assert _refused((tmp_path, lost), [_volume(NAME)], containers=[row]) is not None
+
+
+_FAKE_DOCKER = """#!/bin/sh
+echo "docker $*" >> "@TMP@/docker-calls"
+case "$1" in
+    ps) [ ! -f "@TMP@/docker-ps" ] || cat "@TMP@/docker-ps" ;;
+    volume) [ ! -f "@TMP@/docker-volumes" ] || cat "@TMP@/docker-volumes" ;;
+esac
+"""
+
+_RESTORE = """
+set -euo pipefail
+CONFIG_DIR="@CONFIG@" DEFAULT_CONFIG_DIR="@CONFIG@" REPO_ROOT="@REPO@" PYTHON_BIN="@PYTHON@"
+COMPOSE_FILE="@REPO@/src/docker-compose.yml"
+info() { echo "INFO: $*"; }
+warn() { echo "WARN: $*" >&2; }
+error() { echo "ERROR: $*" >&2; }
+success() { :; }
+usage() { :; }
+is_tty() { return 1; }
+py_cli() {
+    PYTHONPATH="@TOOLS@" "@PYTHON@" -m lib.cli --repo-root "$REPO_ROOT" \
+        --config-dir "$CONFIG_DIR" "$@"
+}
+source "@SH@/lifecycle.sh"
+source "@SH@/addon.sh"
+source "@SH@/backup.sh"
+_require_setup_done() { :; }
+_topology_mode() { echo single; }
+cmd_restore --from="@TMP@/backups" @ARGS@
+"""
+
+
+def _path_with_docker(tmp_path: Path) -> dict[str, str]:
+    folder = tmp_path / "bin"
+    folder.mkdir(exist_ok=True)
+    tool = folder / "docker"
+    tool.write_text(_FAKE_DOCKER.replace("@TMP@", tmp_path.as_posix()), encoding="utf-8")
+    tool.chmod(0o755)
+    return {**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}
+
+
+@needs_bash
+@pytest.mark.parametrize("args", ["", "--only=addon:wiki", "--no-restart", "--restart-clean"])
+def test_restore_is_refused_before_the_confirmation(setup, addon, tmp_path, args):
+    """The command itself with a real restore point: it was taken while the add-on shared
+    `wiki` with another installation, and the add-on has a project of its own by now."""
+    repo_root, config_dir = setup("papaia-b")
+    _register(config_dir, addon, NAME)
+    plan = backup.build_plan(
+        config_dir, repo_root, tmp_path / "backups", existing=[(NAME, f"{NAME}_data")])
+    plan.snapshot.mkdir(parents=True)
+    manifest = backup.write_manifest(
+        plan.snapshot, plan, {a.archive: "ok" for a in plan.artifacts}, papaia_version="1")
+    backup.record_backup(tmp_path / "backups", plan, manifest, "ok")
+    (tmp_path / "docker-volumes").write_text(f"{NAME}_data\n", encoding="utf-8")
+    script = _RESTORE
+    for key, value in {
+        "CONFIG": config_dir, "REPO": repo_root, "PYTHON": sys.executable, "TOOLS": TOOLS,
+        "SH": SH, "TMP": tmp_path, "ARGS": args,
+    }.items():
+        script = script.replace(f"@{key}@", str(value))
+
+    def restore() -> subprocess.CompletedProcess[str]:
+        return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=120,
+                              check=False, env=_path_with_docker(tmp_path))
+
+    # Its own volumes: it gets as far as the confirmation nobody can give here.
+    done = restore()
+    assert done.returncode == 2 and "without confirmation" in done.stderr, done.stderr
+    _register(config_dir, addon, f"papaia-b-{NAME}")
+    done = restore()
+    assert done.returncode == 2, done.stderr
+    assert "under the Compose project 'wiki'" in done.stderr
+    assert "will overwrite" not in done.stderr
+    calls = (tmp_path / "docker-calls").read_text(encoding="utf-8").splitlines()
+    assert {c.split()[1] for c in calls} <= {"ps", "volume"}
+    assert not [c for c in calls if c.startswith("docker volume") and " ls " not in c]
+
+
+@needs_bash
+def test_rollback_is_refused_while_an_add_on_is_another_installations(clone, tmp_path):  # noqa: F811
+    rollback_cli._upgrade_and_fail(clone)
+    rollback_cli._addons(clone, wiki=NAME)
+    other = tmp_path / "other-config"
+    other.mkdir()
+    (other / ".env").write_text("COMPOSE_PROJECT_NAME=papaia-c\n", encoding="utf-8")
+    (tmp_path / "docker-ps").write_text(_row("wiki-app-1", other), encoding="utf-8")
+    head = rollback_cli._head(clone)
+    clone["log"].write_text("")
+    done = rollback_cli._run(clone, "rollback", "-y", env=_path_with_docker(tmp_path))
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "belongs to another installation" in done.stderr
+    assert rollback_cli._head(clone) == head
+    calls = rollback_cli._calls(clone)
+    assert not [c for c in calls if c.startswith(("stop", "restore", "docker stop", "docker rm"))]

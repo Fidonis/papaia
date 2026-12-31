@@ -41,6 +41,7 @@ from . import (
     addon_dropped_roles,
     addon_forget,
     addon_names,
+    addon_owner,
     audit,
     backup,
     backup_crypt,
@@ -3636,7 +3637,14 @@ def cmd_restore_resolve(args: argparse.Namespace) -> int:
         selection = backup.resolve_selection(manifest, args.only) if args.only else None
         restored = (selection.artifacts if selection is not None
                     else backup.manifest_artifacts(manifest))
-        # Before the confirmation and before anything is touched.
+        # Before the confirmation and before anything is touched. In a distributed installation
+        # the volumes are on the nodes, which this host's Docker does not see.
+        if not topology.is_distributed(config_dir):
+            problem = addon_owner.restore_refusal(
+                config_dir, Path(args.repo_root), restored, whole=not args.only)
+            if problem:
+                print(f"ERROR: {problem}", file=sys.stderr)
+                return 2
         host_restore.check_request_log_can_be_erased(
             config_dir, Path(args.repo_root), restored, whole=not args.only)
         warnings.extend(host_restore.check_erased_stay_erased(

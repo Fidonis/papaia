@@ -9,7 +9,8 @@ A container tells by its Compose labels which configuration started it: the core
 overrides in `<configuration>/overrides/addons/` to every start, and the root `.env` of the
 checkout, which names the configuration. A volume tells nothing. It counts as somebody else's
 only when an add-on is installed for the first time (no settings of it in this configuration)
-and the project has volumes already.
+and the project has volumes already, and when a restore would write into volumes of a project
+that is not the add-on's any more.
 
 Two configurations that name the same Compose project of the core are one installation: two
 cores of one project cannot run next to each other, so the other directory is a copy or the
@@ -26,7 +27,7 @@ import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from . import addon_core_env, common, deployment, status
+from . import addon_core_env, backup, common, deployment, purge_volumes, status
 
 _PROJECT_LABEL = "com.docker.compose.project"
 _PS_FORMAT = "\t".join(
@@ -168,4 +169,70 @@ def refusal(
                 f" ({config_dir / 'addons' / name}), for example from a backup. Only volumes"
                 " that are surely nobody's go with 'docker volume rm'."
             )
+    return None
+
+
+def _own_project(config_dir: Path, repo_root: Path, name: str) -> str | None:
+    """The project of the add-on in this configuration: of its entry, or the one its kept
+    settings record. None when nothing here says it."""
+    return deployment.addon_project_of(config_dir, repo_root, name) or (
+        deployment.recorded_project(config_dir, name)
+    )
+
+
+def restore_refusal(
+    config_dir: Path, repo_root: Path, artifacts: Sequence[backup.Artifact], *, whole: bool,
+    run: Run = status.run_command,
+) -> str | None:  # fmt: skip
+    """Why a restore of `artifacts` would overwrite add-on volumes of another installation, or
+    None. A restore point names the volumes of the project the add-on had then:
+
+    - Another project than now: the volumes are not the add-on's any more. Refused when one of
+      them is there; after the loss of a host none is. A scoped restore (not `whole`) is
+      refused either way, because the add-on would not use what it writes.
+    - A container, running or stopped, of the project or on one of the volumes that another
+      configuration started: refused.
+    """
+    volumes: dict[str, list[backup.Artifact]] = {}
+    for artifact in artifacts:
+        if artifact.kind == "volume" and artifact.owner.startswith("addon:"):
+            volumes.setdefault(artifact.owner.removeprefix("addon:"), []).append(artifact)
+    if not volumes:
+        return None
+    listing = run(["docker", "volume", "ls", "--format", "{{.Name}}"])
+    there = set(listing.stdout.split()) if listing.returncode == 0 else set()
+    for name, held in sorted(volumes.items()):
+        own = _own_project(config_dir, repo_root, name)
+        try:
+            declared = purge_volumes.declared(config_dir, repo_root, name)
+        except (purge_volumes.PurgeError, KeyError):
+            declared = {}
+        # A manifest of the first format names no project; nothing is told about it.
+        moved = [a for a in held if own and a.project and a.project != own
+                 and a.source not in declared and (a.source in there or not whole)]
+        if moved:
+            then = moved[0].project
+            return (
+                f"the restore point holds add-on '{name}' under the Compose project '{then}',"
+                f" and here it is '{own}': the volumes"
+                f" {', '.join(sorted(a.source for a in moved))} may be the data of another"
+                " installation on this host. Nothing was changed. Only if they belong to this"
+                f" installation, set 'project: {then}' in the entry of the add-on in"
+                f" {config_dir / 'deployment.yaml'} (without an entry, write it into"
+                f" {config_dir / 'addons' / name / deployment.PROJECT_RECORD}) and run the"
+                " command again."
+            )
+        filters = [(f"label={_PROJECT_LABEL}={project}", project)
+                   for project in sorted({a.project for a in held if a.project})]
+        filters += [(f"volume={a.source}", None) for a in held]
+        for docker_filter, project in filters:
+            found = _foreign(config_dir, name, docker_filter, project, run)
+            if found:
+                config, names = next(iter(sorted(found.items())))
+                return (
+                    f"the volumes the restore point holds of add-on '{name}'"
+                    f" ({', '.join(sorted(a.source for a in held))}) belong to another"
+                    f" installation on this host: {', '.join(sorted(names))} started from the"
+                    f" configuration {config}. Nothing was changed."
+                )
     return None
