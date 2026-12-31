@@ -3,7 +3,8 @@
 Persons of the workplace can have a model calculate and analyse data by running code: the
 code runs in a container of the core, and the person sees what it printed and downloads the
 files it wrote ([ADR 0061](adr/0061-run-model-written-code-in-a-sandbox-without-privileges.md)).
-The chat (`librechat`) is not offered it. It is off until the operator switches it on.
+The same server creates PDF, Word and Excel files, also from the installation's templates, and
+compares two documents. The chat (`librechat`) is not offered it. It is off until the operator switches it on.
 
 ## Switch it on
 
@@ -41,6 +42,9 @@ the input schemas are in [exposes.yaml](../src/ai/sandbox/exposes.yaml).
 | `run_code` | read | run Python without a network; returns what it printed and the files it wrote |
 | `run_code_online` | write | the same with the released hosts; listed only while some are released |
 | `list_files` | read | the files of the conversation |
+| `list_templates` | read | the [templates](#document-templates) of the installation |
+| `create_document` | read | write a PDF, Word or Excel file into the conversation |
+| `compare_documents` | read | what was added, removed and changed between [two documents](#compare-two-documents) |
 | `describe_access`, `check_access` | read, check | what the caller may do |
 
 Files go in and out over HTTPS on the same server, with the same token:
@@ -59,6 +63,48 @@ person holds other files.
 
 A call that lists the files it expects (`_meta["papaia/files"]`) answers `files_expired` when
 one of them is gone, instead of running without it.
+
+## Document templates
+
+The operator puts the templates of the installation into
+`$PAPAIA_CONFIG_DIR/sandbox/templates/`, readable for everyone (mode `0644`); `start` makes
+the folder, and the gateway sees a change at the next call, without a restart. A template is
+`<id>.docx`, `<id>.xlsx` or `<id>.pdf`; the `id` is lower case letters, digits, `-` and `_`.
+An optional `<id>.yaml` beside it describes it for the model:
+
+    title: Angebot
+    description: Briefkopf für Angebote an Kunden
+    # PDF only: the area left free around the content, in millimetres.
+    margins_mm: {top: 50, bottom: 30, left: 25, right: 20}
+
+| Format | What the template gives | Placeholders |
+|---|---|---|
+| Word | the whole file: letterhead, headers, footers, styles; the content goes where a paragraph holds `{{content}}` alone, else to the end | `{{name}}` in the text, headers and footers |
+| Excel | the whole workbook; rows are appended to a sheet of the same name | `{{name}}` in cells; a cell that holds only a placeholder takes a number as a number |
+| PDF | a letterhead under the pages: its first page under the first, its second (if any) under the others | none |
+
+A value of the model is written as text: it never becomes a formula. Every person with the
+server can use every template, so put nothing into one that not all of them may see.
+
+Limits: Excel templates lose pictures, charts and shapes the spreadsheet library does not
+keep, so check a new template once. A Word template must be a `.docx` (not `.dotx`).
+
+## Compare two documents
+
+`compare_documents` takes two files of the conversation (PDF, Word, plain text) and returns
+the passages that were added, removed and changed, with the changed words, and a Word file
+that marks them. Paragraphs are compared; where a PDF is involved, sentences, because a PDF
+has no paragraphs.
+
+- A scan without a text layer cannot be compared (no text recognition here).
+- The text of the body and its tables is compared. Headers, footers, footnotes, comments,
+  pictures and formatting are not. Page headers and page numbers of a PDF are part of its
+  text and can show up as differences.
+- The answer to the model holds as many changes as fit (`truncated` says when more exist); the
+  Word file holds all of them.
+
+Both document tools run the sandbox's own programs on the files, under the same limits as
+code and never with a network.
 
 ## Files are not stored
 
