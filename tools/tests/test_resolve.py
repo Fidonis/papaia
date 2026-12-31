@@ -489,6 +489,45 @@ def test_resolve_hostnames_sticky_external_oidc_with_flag_still_preserved(repo_r
     assert tree[""]["OIDC_ISSUER"] == "https://idp.customer.com/realms/foo"
 
 
+_ENDPOINTS = {"OIDC_AUTH_URL": "auth", "OIDC_TOKEN_URL": "token", "OIDC_JWKS_URL": "certs"}
+
+
+def test_resolve_hostnames_external_oidc_derives_the_endpoints_of_the_core(repo_root):
+    # Left at the bundled realm, the browser is sent to a Keycloak that does not run and
+    # me, prefs and the memory look for the signing keys there.
+    issuer = "https://idp.customer.com/realms/foo"
+    tree = envtree.load_seed_tree(repo_root)
+    args = resolve.SetupArgs(
+        config_dir=repo_root,
+        app_host="https://papaia.example.com",
+        auth_provider="external_oidc",
+        oidc_issuer=f"{issuer}/",
+        non_interactive=True,
+    )
+    root = resolve.resolve_hostnames(tree, args)[""]
+    assert {key: root[key] for key in _ENDPOINTS} == {
+        key: f"{issuer}/protocol/openid-connect/{name}" for key, name in _ENDPOINTS.items()
+    }
+
+
+def test_resolve_hostnames_sticky_external_oidc_replaces_only_bundled_endpoints(repo_root):
+    # An installation set up before the endpoints were derived gets them with its next
+    # setup; an address the operator entered stays.
+    issuer = "https://idp.customer.com/realms/foo"
+    tree = envtree.load_seed_tree(repo_root)
+    tree[""].update(
+        AUTH_PROVIDER="external_oidc",
+        OIDC_ISSUER=issuer,
+        OIDC_TOKEN_URL="https://keycloak:8443/realms/papaia/protocol/openid-connect/token",
+        OIDC_JWKS_URL="https://idp-inside.customer.com/keys",
+    )
+    args = resolve.SetupArgs(config_dir=repo_root, non_interactive=True)
+    root = resolve.resolve_hostnames(tree, args)[""]
+    assert root["OIDC_AUTH_URL"] == f"{issuer}/protocol/openid-connect/auth"
+    assert root["OIDC_TOKEN_URL"] == f"{issuer}/protocol/openid-connect/token"
+    assert root["OIDC_JWKS_URL"] == "https://idp-inside.customer.com/keys"
+
+
 def test_resolve_hostnames_external_oidc_derives_litellm_endpoints(repo_root):
     # LiteLLM OIDC endpoints must be derived from the external issuer URL, not
     # left at the bundled-Keycloak seed values (keycloak:8443 / host.docker…).

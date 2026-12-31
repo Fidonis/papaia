@@ -609,6 +609,24 @@ def _agentgateway_public_url(
     return current[0] if current else stored
 
 
+# The endpoints of the root `.env` the core's own services use (oauth2-proxy, me, prefs, the
+# manager, the memory, agentgateway), as the bundled realm and a Keycloak realm name them.
+_OIDC_ENDPOINTS = {"OIDC_AUTH_URL": "auth", "OIDC_TOKEN_URL": "token", "OIDC_JWKS_URL": "certs"}
+
+
+def _external_endpoints(root: dict[str, str], *, only_bundled: bool) -> None:
+    """Point the split endpoints at the external issuer. With `only_bundled` (a provider
+    chosen in an earlier run) an address set by hand stays, and only one that still names
+    the bundled realm is replaced: its Keycloak does not run, so nobody could sign in."""
+    issuer = root.get("OIDC_ISSUER", "").strip().rstrip("/")
+    for key, endpoint in _OIDC_ENDPOINTS.items():
+        path = f"/protocol/openid-connect/{endpoint}"
+        origins = {"https://keycloak:8443", root.get("AUTH_HOST", "").rstrip("/")}
+        bundled = {f"{origin}/realms/papaia{path}" for origin in origins}
+        if issuer and (not only_bundled or root.get(key, "") in bundled):
+            root[key] = f"{issuer}{path}"
+
+
 def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     root = tree.setdefault("", {})
     keycloak = tree.setdefault("infra/keycloak", {})
@@ -624,7 +642,9 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
         # IdP config by hand. Never clobber it, regardless of what
         # args.auth_provider says this run (re-passing the same value is a
         # no-op; nothing to prompt for). The cookie domain is none of it: it follows the
-        # stored addresses, also for an installation from before the key existed.
+        # stored addresses, also for an installation from before the key existed; and an
+        # endpoint left at the bundled realm was never set by anybody.
+        _external_endpoints(root, only_bundled=True)
         root[COOKIE_DOMAIN_KEY] = cookie_domain(root)
         return tree
 
@@ -690,11 +710,12 @@ def resolve_hostnames(tree: EnvTree, args: SetupArgs) -> EnvTree:
     if auth_provider == "external_oidc":
         # First-time transition (fresh init, or switching this run). The
         # seed/prior OIDC_ISSUER is bundled-Keycloak-shaped -- never kept
-        # silently. AUTH_HOST / KC_HOSTNAME / KC_* split endpoints are
-        # Keycloak-specific; they are left untouched since the bundled
-        # Keycloak isn't started for this provider.
+        # silently. AUTH_HOST and KC_HOSTNAME are Keycloak-specific; they are
+        # left untouched since the bundled Keycloak isn't started for this
+        # provider.
         root["OIDC_ISSUER"] = _resolve_external_oidc_issuer(args)
         librechat["OPENID_ISSUER"] = root["OIDC_ISSUER"]
+        _external_endpoints(root, only_bundled=False)
 
         # Derive LiteLLM OIDC endpoints from the external issuer. The path
         # suffix (/protocol/openid-connect/*) follows RFC 8414 and matches

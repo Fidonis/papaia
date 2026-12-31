@@ -1254,8 +1254,9 @@ def late_joins(
 
 
 # Services that mount the local Keycloak CA cert via SSL_CERT_FILE.  For
-# external OIDC the cert file is absent, so SSL_CERT_FILE must be cleared to
-# let Python's ssl module fall back to the system CA bundle.
+# external OIDC the cert file is absent, so SSL_CERT_FILE names the CA file of
+# an external Keycloak (idp_bridge.ADDON_CA), or is cleared to let Python's ssl
+# module fall back to the system CA bundle.
 # LiteLLM is not listed: it points at a bundle it builds itself, and its image
 # has no hashed CA directory that Python could fall back to.
 _SSL_CERT_SERVICES = (
@@ -1268,14 +1269,19 @@ _SSL_CERT_SERVICES = (
     "me-web",
     "prefs",
     "connect",
+    "papaia-memory",
+    "nginx-proxy-manager-auth",
 )
 
 
-# Core services that name the local CA or another part of the bundled Keycloak in a
-# variable of their own: cleared like SSL_CERT_FILE, so they trust the system's roots and
-# reach the external provider instead.
-_LOCAL_CA_VARIABLES: dict[str, tuple[str, ...]] = {
-    "papaia-work-bff": ("WORK_OIDC_CA_FILE",),
+# Core services that name the local CA in a variable of their own, set like SSL_CERT_FILE.
+_LOCAL_CA_VARIABLES: dict[str, str] = {
+    "papaia-work-bff": "WORK_OIDC_CA_FILE",
+}
+
+# Another part of the bundled Keycloak a service names in a variable of its own: cleared, so
+# it reaches the external provider instead.
+_BUNDLED_KEYCLOAK_VARIABLES: dict[str, tuple[str, ...]] = {
     # The internal address of the bundled Keycloak's signing keys (OIDC_JWKS_URL of the
     # root .env), which an external provider leaves pointing at a Keycloak that does not
     # run: cleared, the servers read the keys of the provider's discovery document.
@@ -1775,21 +1781,31 @@ def generate_web_search_override(config_dir: Path) -> Path | None:
 def generate_ssl_cert_override(config_dir: Path, auth_provider: str) -> None:
     """Write or remove the SSL_CERT_FILE override for external OIDC.
 
-    With external OIDC, $PAPAIA_CONFIG_DIR/certs/ is empty (the local CA cert
-    is only generated for bundled Keycloak).  Setting SSL_CERT_FILE to an empty
-    string is falsy in Python's ssl.create_default_context, so it skips
-    load_verify_locations and uses system CAs instead of crashing on the
-    missing file path.
+    With external OIDC, $PAPAIA_CONFIG_DIR/certs/ holds no local-ca.crt (the
+    local CA cert is only generated for bundled Keycloak).  Setting SSL_CERT_FILE
+    to an empty string is falsy in Python's ssl.create_default_context, so it
+    skips load_verify_locations and uses system CAs instead of crashing on the
+    missing file path.  An image knows no company CA, though: while the bridge to
+    an external Keycloak is part of the installation, the services get the file
+    add-ons get, with the imported company roots and the public roots of the host.
     """
     out_path = config_dir / "overrides" / "docker-compose.ssl-cert.override.yml"
     if auth_provider != "external_oidc":
         out_path.unlink(missing_ok=True)
         return
 
+    ca = ""
+    if idp_bridge.write_addon_ca(config_dir) is not None:
+        ca = f"/{idp_bridge.ADDON_CA.as_posix()}"  # each service mounts certs/ at /certs
     services: dict[str, dict] = {
-        svc: {"environment": {"SSL_CERT_FILE": ""}} for svc in _SSL_CERT_SERVICES
+        svc: {"environment": {"SSL_CERT_FILE": ca}} for svc in _SSL_CERT_SERVICES
     }
-    for svc, variables in _LOCAL_CA_VARIABLES.items():
+    for svc, variable in _LOCAL_CA_VARIABLES.items():
+        services.setdefault(svc, {"environment": {}})["environment"][variable] = ca
+    if ca:
+        # Node trusts the file besides its own roots and ignores one that is not there.
+        services["librechat"] = {"environment": {"NODE_EXTRA_CA_CERTS": ca}}
+    for svc, variables in _BUNDLED_KEYCLOAK_VARIABLES.items():
         services.setdefault(svc, {"environment": {}})["environment"].update(
             dict.fromkeys(variables, "")
         )

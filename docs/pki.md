@@ -379,7 +379,10 @@ after a renewal restart the bridge (`docker restart <project>-idp-bridge-1`) wit
 before the old certificate ends. While the bridge is on, the core also writes
 `<config>/certs/trust/idp-ca.pem`: this trust bundle followed by the public roots of the host.
 Add-ons that attach `keycloak` get it in place of `local-ca.crt`, so that they trust both
-`keycloak:8443` and an address with a public certificate.
+`keycloak:8443` and an address with a public certificate. The core's own services that sign
+persons in or check their tokens get it too, so a provider with a certificate of the company
+CA is trusted once its root is imported. They read it at their start: after an import, run
+`papaia-ctl start` and restart those that ran before.
 
 `papaia-ctl doctor` checks an https address of the platform catalog (check `modules`)
 against this file alone, with the host name checked: its probe container gets the file

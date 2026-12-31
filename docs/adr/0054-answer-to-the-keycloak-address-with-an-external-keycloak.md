@@ -52,7 +52,8 @@ no platform CA.
    trusts both addresses, whichever it calls. Other add-ons keep the cleared variables. Without
    public roots on the host the variables are cleared as before, and `doctor` says so.
 7. Such an add-on is offered the provider's token and key addresses at the bridge when it takes
-   them from the core. The core's own services keep calling the issuer at its public address.
+   them from the core. The core's own services keep calling the issuer at its public address and
+   trust the same file, since their images know no company CA.
 
 ## Consequences
 

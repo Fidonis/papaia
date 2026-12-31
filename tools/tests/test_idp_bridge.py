@@ -564,6 +564,45 @@ CLEARED = {
 }
 
 
+def _core_environments(config: Path) -> dict[str, dict[str, str]]:
+    gen_override.generate_ssl_cert_override(config, "external_oidc")
+    path = config / "overrides" / "docker-compose.ssl-cert.override.yml"
+    services = yaml.safe_load(path.read_text("utf-8"))["services"]
+    return {name: body["environment"] for name, body in services.items()}
+
+
+def test_the_core_trusts_a_provider_with_a_certificate_of_the_company_ca(
+        tmp_path, monkeypatch, ca):
+    """Without the file the sign-in of Mein Bereich, the workplace and oauth2-proxy fails at
+    the provider's certificate, although its root was imported."""
+    found = _core_environments(_trusting(tmp_path, monkeypatch, ca))
+    file = "/certs/trust/idp-ca.pem"
+    assert {name for name, env in found.items() if env.get("SSL_CERT_FILE") == file} == set(
+        gen_override._SSL_CERT_SERVICES)
+    assert found["papaia-work-bff"]["WORK_OIDC_CA_FILE"] == file
+    assert found["librechat"] == {"NODE_EXTRA_CA_CERTS": file}
+    # The address of the bundled Keycloak stays cleared.
+    assert found["qdrant-mcp"]["OIDC_JWKS_URL"] == ""
+
+
+def test_the_core_keeps_the_roots_of_its_images_without_the_file(tmp_path, monkeypatch, ca):
+    found = _core_environments(_trusting(tmp_path, monkeypatch, ca, roots=False))
+    assert {value for env in found.values() for value in env.values()} == {""}
+    assert "librechat" not in found
+
+
+def test_no_core_service_is_left_on_the_missing_local_ca(tmp_path):
+    """Every service whose compose file names `local-ca.crt` as its one CA file."""
+    named = set()
+    for path in (REPO / "src").rglob("docker-compose.yml"):
+        for name, body in (yaml.safe_load(path.read_text("utf-8")).get("services") or {}).items():
+            env = body.get("environment") or {}
+            if isinstance(env, dict) and env.get("SSL_CERT_FILE") == "/certs/local-ca.crt":
+                named.add(name)
+    assert named <= set(gen_override._SSL_CERT_SERVICES)
+    assert {"papaia-memory", "nginx-proxy-manager-auth"} <= named
+
+
 def test_an_add_on_that_does_not_attach_keycloak_keeps_the_public_roots(
         tmp_path, monkeypatch, ca):
     config = _trusting(tmp_path, monkeypatch, ca)
