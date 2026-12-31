@@ -34,7 +34,8 @@ TOOLS = Path(__file__).resolve().parents[1]
 THEME = TOOLS.parent / "src/infra/keycloak/themes/papaia/login"
 needs_kit = pytest.mark.skipif(sys.version_info < (3, 12), reason="papaia-kit needs Python 3.12")
 
-# The five modules of PLT-29-A1 and the workplace, and the client each signs persons in with.
+# The five modules of PLT-29-A1, the workplace and the messenger, and the client each signs
+# persons in with.
 MODULE_CLIENTS = {
     "me": "papaia-me",
     "work": "papaia-work",
@@ -42,6 +43,7 @@ MODULE_CLIENTS = {
     "papaia-studio": "papaia-studio-gateway",
     "papaia-assist": "assist-api",
     "papaia-data": "papaia-data-ui",
+    "papaia-messenger": "papaia-messenger-ui",
 }
 
 
@@ -55,6 +57,7 @@ ROUTES = [
     _route("papaia-studio", "apps", "https://apps.example.net"),
     _route("papaia-assist", "assistant", "https://assistant.example.org"),
     _route("papaia-data", "data", "https://data.example.org"),
+    _route("papaia-messenger", "messenger", "https://messenger.example.org"),
 ]
 ME_TREE = {"": {"COMPOSE_PROFILES": "keycloak,nginx,me"}}
 # Both core profiles with a sign-in client of their own.
@@ -85,6 +88,7 @@ def test_an_add_on_hears_of_a_sign_out_on_its_public_host():
         "flow-console": "https://flow.example.org/auth/backchannel-logout",
         "papaia-studio-gateway": "https://studio.example.org/gw/v1/auth/backchannel-logout",
         "assist-api": "https://assistant.example.org/signin/backchannel-logout",
+        "papaia-messenger-ui": "https://messenger.example.org/auth/backchannel-logout",
     }
 
 
