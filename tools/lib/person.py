@@ -147,6 +147,15 @@ _MEMORY_OFF = (
 )
 
 
+# `start` configures the journal of the search server (lib/core_journal.py); without it the
+# entry of an erasure is applied by no restore.
+_KNOWLEDGE_NOT_APPLIED = (
+    "core:rag: this installation does not apply the erasure journal of the search server "
+    "(see 'papaia-ctl doctor'), so restoring a restore point taken before this erasure brings "
+    "the person's own documents back. After such a restore, erase this person again"
+)
+
+
 def _not_journaled(profile: str) -> str:
     called = CORE_ACTIONS[profile][2]
     return (
@@ -276,13 +285,6 @@ _CORE_REASONS = {
         "named, not deleted, and the grant ends with the account",
     ),
 }
-# The erasure journal has no source for the search server yet (papaia-lifecycle knows
-# identity, core-chat and model-gateway): a restore of Qdrant brings the collection back.
-_KNOWLEDGE_NOT_JOURNALED = (
-    "the person's own documents in the search server are erased without an entry in the "
-    "erasure journal: a restore of a backup of Qdrant from before this erasure brings them "
-    "back, and the erasure must then be run again (Fidonis/papaia#866)"
-)
 _USAGE_OFF = (
     "the profile agentgateway is off and its request log may still hold rows of the person "
     "under a pseudonym"
@@ -1219,8 +1221,9 @@ def begin(config_dir: Path, repo_root: Path, work: Path | str, *, request: str,
     notes, complete = _withheld_addons(modules, core, EXPORT if operation == "export" else ERASE)
     if operation == "erase":
         notes += [_not_journaled(profile) for profile in unjournaled]
-    if operation == "erase" and pc.KNOWLEDGE in paths:
-        notes.append(_KNOWLEDGE_NOT_JOURNALED)
+    if (operation == "erase" and pc.KNOWLEDGE in paths
+            and not core_journal.journals(config_dir, pc.KNOWLEDGE)):
+        notes.append(_KNOWLEDGE_NOT_APPLIED)
     if operation == "erase" and any(row[1] == "keycloak" and row[4] is None for row in core):
         notes.append(_NOT_DISABLED)
     # What LiteLLM still has to erase cannot be erased while it is off: the run erases the
@@ -1394,9 +1397,9 @@ def _forget_ids(config_dir: Path, state: dict, checked: dict[str, dict]) -> None
 
 def _core_journal(config_dir: Path, repo_root: Path, service: str, sub: str,
                   request: str) -> tuple[str, int]:
-    """The entry `erase_subject` of the core journal `core-chat` or `model-gateway`
-    (written by the host, as lib/model_gateway.py writes `key_revoke`): (`at_target` or
-    `pending`, seq). Raises PersonError when no journal can take it."""
+    """The entry `erase_subject` of the core journal `core-chat`, `model-gateway` or
+    `knowledge-base` (written by the host, as lib/model_gateway.py writes `key_revoke`):
+    (`at_target` or `pending`, seq). Raises PersonError when no journal can take it."""
     key, folder = _journal_setup(config_dir, repo_root)
     lifecycle = _lifecycle(repo_root)
     local = config_dir / _CORE_JOURNAL_LOCAL
@@ -1490,9 +1493,7 @@ def _core_step(config_dir: Path, repo_root: Path, work: Path, state: dict, servi
                 })
             return
         journal = seq = None
-        if error is None and service == pc.KNOWLEDGE:
-            journal = "off"
-        elif error is None:
+        if error is None:
             try:
                 journal, seq = _core_journal(config_dir, repo_root, service, sub,
                                              state["request"])

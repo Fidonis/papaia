@@ -490,6 +490,8 @@ JOURNAL_KINDS = {
     ),
     "core-chat": frozenset({"erase", "erase_subject"}),
     "model-gateway": frozenset({"erase", "erase_subject", "key_revoke"}),
+    # The search server: written and applied by `papaia-ctl` (SELF_GATED).
+    "knowledge-base": frozenset({"erase_subject"}),
 }
 _JOURNAL_FIELDS = ("id", "module", "seq", "kind", "object_ref", "subject_ref", "at", "reason")
 MAX_JOURNAL_LINE = 4096
@@ -2865,10 +2867,11 @@ CORE_SOURCES = ("identity", "core-chat", "model-gateway")
 # Core services that apply their own journal before they serve and whenever it changed
 # (papaia-memory): compared and counted in `epoch`, never a backlog of the gate.
 SELF_REPLAYED = ("papaia-memory",)
-# The same for the workplace, which `papaia-ctl` applies the journal to before it starts it:
-# it serves nothing while its database is behind, and the gate has neither an endpoint to
-# replay it nor a host of its name to hold back.
-SELF_GATED = ("papaia-work",)
+# The same for the workplace and the search server (`knowledge-base`), which `papaia-ctl`
+# applies the journal to before it starts them: neither serves anything while its data is
+# behind, and the gate has neither an endpoint to replay it nor a host of its name to hold
+# back.
+SELF_GATED = ("papaia-work", "knowledge-base")
 # The key the edge names a public host by: `identity`, `core-chat`, `model-gateway`, a
 # module's name, `core` for every other public host, and `admin` for the proxy's own
 # administration host, which the gate never closes.

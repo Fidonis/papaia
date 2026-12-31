@@ -213,7 +213,8 @@ höchstens 60 Minuten.
   auch für den Arbeitsplatz, solange er kein Löschjournal führt (siehe unten): Seine
   gelöschten Daten kommen dann mit der Datenbank zurück.
   Das Gedächtnis (Profil `memory`) wendet sein Löschjournal mit dem Profil `lifecycle` vor
-  jedem Start selbst an; dafür ist nichts zu wiederholen.
+  jedem Start selbst an; dafür ist nichts zu wiederholen. Für die eigenen Dokumente im
+  Suchserver (Journal `knowledge-base`) siehe unten.
   Fällt die Probe durch, endet `restore` mit Ausgang 3; `backup.log` zeigt
   `erasure_probe=fail`, das Audit den Eintrag `erasure_probe`. Mit `--no-restart` läuft die
   Probe nicht.
@@ -249,6 +250,22 @@ höchstens 60 Minuten.
   Journal steht eine Person nicht darin, die gelöscht wurde, solange keins geführt wurde:
   Liegt die Löschung nach dem Stand des Punktes, diese Person erneut löschen. `person
   verify-erasures` prüft den Arbeitsplatz nicht.
+- **Eigene Dokumente im Suchserver.** Was `person erase` dort entfernt (Profil `rag`: die
+  eigene Sammlung der Person und die Freigaben, die sie nennen), steht mit dem Profil
+  `lifecycle` auf einem Host im Löschjournal `knowledge-base.jsonl`. `restore` mit dem Volume
+  `qdrant-storage`, `rollback` und `recover-snapshot` setzen `erasure-replay` auf fällig, vor
+  dem Schreiben des Volumes. `start` hält den Suchserver dafür an, bringt allein Qdrant hoch,
+  entfernt je gelöschter Person die Dokumente bis zum Zeitpunkt der Löschung (später
+  hinzugefügte bleiben) und startet ihn erst danach. Leere persönliche Sammlungen ohne
+  Freigabe gehen dabei mit: Wem sie gehörten, ist nicht zu erkennen. Scheitert der Schritt
+  oder ist das Journal nicht nutzbar, legt `start` `qdrant-mcp` und `qdrant-mcp-tls` nicht an
+  und endet mit Ausgang 3; der übrige Kern startet. Ursache beheben, dann erneut
+  `papaia-ctl start`. Ein verlorenes Journal ohne Spiegel und lokale Kopie bestätigen Sie
+  nach `papaia-ctl stop --profiles=lifecycle,rag` mit
+  `papaia-ctl erasure-journal accept-loss --module=knowledge-base --confirm`. Nicht im Journal
+  stehen Löschungen mit dem Werkzeug `erase_personal_data` des Suchservers und Löschungen aus
+  der Zeit ohne Journal: Liegen sie nach dem Stand des Punktes, diese Person mit
+  `person erase` erneut löschen.
 - **Löschprüfung.** Danach (auch nach `rollback` und `recover-snapshot`, mit dem Profil
   `lifecycle`) läuft `papaia-ctl person verify-erasures`, sobald die Startsperre ihren
   Vergleich beendet hat: Ist ein gelöschtes Konto wieder da, eine seit dem Punkt deaktivierte
@@ -529,8 +546,9 @@ Sicherungsziel.
   nennt die Ausgabe es mit dem Grund. Volumes anderer Add-ons und des Kerns fasst `rollback` nicht
   an. Ausnahme für einen Rückweg von 1.16.0: Schritt 4 im nächsten Punkt.
 - **Löschprobe nach einem Rückweg.** Ab 1.16.0 führen der Arbeitsplatz und das Gedächtnis eigene
-  Löschjournale (`papaia-work.jsonl`, `papaia-memory.jsonl`). 1.15.0 kennt sie nicht. Wurde seit
-  dem Upgrade in einem davon etwas gelöscht, spielt `rollback` R0 vollständig zurück und startet
+  Löschjournale (`papaia-work.jsonl`, `papaia-memory.jsonl`). 1.15.0 kennt sie nicht; ab 1.17.0
+  gibt es das Journal `knowledge-base` des Suchservers, das keine frühere Version kennt. Wurde
+  seit dem Upgrade in einem davon etwas gelöscht, spielt `rollback` R0 vollständig zurück und startet
   die Module, endet dann aber mit Ausgang 3 und „erasure probe failed“; in der Ausgabe stehen
   diese Module auf `fail … not_installed`. Dasselbe gilt für ein Add-on, das R0 nicht enthält.
   `rollback` nennt die Journale vor der Bestätigung. Der Ausgang ist dann zu erwarten: Die Daten

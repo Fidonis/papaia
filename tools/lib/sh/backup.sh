@@ -1085,14 +1085,14 @@ cmd_restore() {
                         || warn "The next realm sync will not compare the add-on names; see above."
                 fi
                 ;;
-            # The same for the workplace: from here on its database is no longer the one its
-            # erasure journal was applied to, and the mark below comes only after all
-            # archives (lib/core_journal.py).
-            volume:*_work-pgdata)
+            # The same for the workplace and the search server: from here on their database
+            # is no longer the one their erasure journal was applied to, and the mark below
+            # comes only after all archives (lib/core_journal.py).
+            volume:*_work-pgdata|volume:*_qdrant-storage)
                 if [ -f "$snapshot/${archives[$i]}" ] \
                     && ! py_cli core-journal-restore-mark --volume="${targets[$i]}" \
                         --trigger="$RESTORE_TRIGGER" --restore-point="$restore_id"; then
-                    warn "  skipped ${targets[$i]}: could not record that the workplace has to apply its erasure journal"
+                    warn "  skipped ${targets[$i]}: could not record that its erasure journal has to be applied"
                     _restore_step artifact "${targets[$i]}" failed
                     failed=$((failed + 1))
                     continue
@@ -2315,11 +2315,20 @@ _restore_artifact() {
             info "  volume $target ($owner)"
             docker volume inspect "$target" >/dev/null 2>&1 || _restore_create_volume "$target"
             # lib/person.py: what was erased of a person is applied again from a journal:
-            # that of the workplace (lib/core_journal.py), and that of the memory with the
-            # lifecycle profile (papaia-memory applies it before it starts). What was
-            # erased while none was kept is in no journal.
+            # those of the workplace and the search server (lib/core_journal.py), and that
+            # of the memory with the lifecycle profile (papaia-memory applies it before it
+            # starts). What was erased while none was kept is in no journal.
             case "$owner:$target" in
                 addon:*) ;;
+                *_qdrant-storage)
+                    if py_cli core-journal-replays --module=knowledge-base > /dev/null 2>&1; then
+                        warn "  $target: the erasure journal of the search server is applied before it starts."
+                        warn "  A person erased while none was kept is not in it: if that was after this"
+                        warn "  restore point, erase that person again."
+                    else
+                        warn "  $target: the search server keeps no erasure journal here. What was erased of a"
+                        warn "  person after this restore point is back in it: erase those persons again."
+                    fi ;;
                 *_work-pgdata)
                     if py_cli core-journal-replays > /dev/null 2>&1; then
                         warn "  $target: the erasure journal of the workplace is applied before it starts."

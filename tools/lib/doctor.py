@@ -4524,7 +4524,8 @@ def _journal_mounts(
                 )
                 own = core_owned.get(container.service)
                 journal = next((m.name for m in core_journal.MODULES
-                                if m.backend == container.service), None)
+                                if m.backend == container.service and not m.host_applied),
+                               None)
                 if journal:
                     roles[container.name] = ("module", f"{journal}.jsonl")
                 else:
@@ -4580,6 +4581,12 @@ def _core_journal_findings(ctx: Context) -> list[erasure_journal.Finding]:
         lost = ("restoring a restore point taken before an erasure or a deletion there "
                 "brings the data back")
         unkept = core_journal.unkept(ctx.config_dir)
+        # `person erase` alone writes the journal of the search server, and it refuses
+        # without the lifecycle profile: unkept, there is something to say only with
+        # entries of an earlier time.
+        if core.host_applied and unkept is not None \
+                and not core_journal.has_entries(ctx.config_dir, core):
+            continue
         if not core_journal.supported(ctx.repo_root, core):
             if unkept is not None:
                 # An installation without the profile lifecycle, the default, would carry
@@ -4588,8 +4595,8 @@ def _core_journal_findings(ctx: Context) -> list[erasure_journal.Finding]:
             status_of = WARN
             pinned = core_journal.pinned_version(ctx.repo_root, core)
             problem = (
-                f"the {core.title} keeps no erasure journal with {core.name} {pinned}: "
-                f"{lost}. It keeps one from {core.name} {since} on"
+                f"the {core.title} keeps no erasure journal with {core.product} {pinned}: "
+                f"{lost}. It keeps one from {core.product} {since} on"
             )
         elif unkept is not None:
             status_of = WARN

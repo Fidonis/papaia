@@ -3,8 +3,8 @@
 rows by `sub`, mail or chat account, the identity provider's account and sessions through
 `svc-papaia-lifecycle`. The order of an erasure (sessions ended first, the account deleted
 last, `partial` with the account kept disabled when a step fails), the journal entries
-`core-chat` and `model-gateway`, and the reconciliation after it (GV-30 for the core
-services, by `sub`, chat account and mail).
+`core-chat`, `model-gateway` and `knowledge-base`, and the reconciliation after it (GV-30
+for the core services, by `sub`, chat account and mail).
 
 The three backends are simulated by FakeCore, which answers as the real paths do; the
 real paths are tested against their command lines (the chat database, the gateway's
@@ -22,7 +22,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import doctor, lifecycle_account, model_gateway, model_usage, person, person_core
+from lib import (
+    core_journal,
+    doctor,
+    lifecycle_account,
+    model_gateway,
+    model_usage,
+    person,
+    person_core,
+)
 from lib import person_chat_ids as chat_ids
 from lib import person_request as pr
 from lib import realm_sync as rs
@@ -932,10 +940,11 @@ def test_the_export_holds_the_persons_own_documents_and_names_the_shared_ones(in
     assert part["data"]["grants"] == [{"collection": "projekte", "access": "read"}]
 
 
-def test_the_erasure_drops_the_own_collection_before_the_account_and_says_it_is_unjournaled(
+def test_the_erasure_drops_the_own_collection_before_the_account_and_journals_it(
     install, desk
 ):
     _with_rag(install)
+    assert core_journal.generate_override(install["config"], REPO) is not None
     core = FakeCore(account=True)
     report, _ = _run(install, desk, "erase", core)
 
@@ -946,17 +955,31 @@ def test_the_erasure_drops_the_own_collection_before_the_account_and_says_it_is_
     assert steps.index(("identity", "revoke")) < steps.index(("knowledge-base", "erase"))
     proof = {(p["module"], p["category"]): p for p in report.proof}
     assert proof[("knowledge-base", "personal_points")]["deleted"] == 1
-    assert proof[("knowledge-base", "personal_grants")]["journal"] == "off"
-    assert "#866" in person.render(report)
+    assert proof[("knowledge-base", "personal_grants")]["journal"] == "at_target"
+    assert "erasure journal of the search server" not in person.render(report)
+    # One entry, naming the person by HMAC only.
+    ref = hmac.new(install["key"], ANNA.encode(), hashlib.sha256).hexdigest()
+    lines = _journal(install, "knowledge-base")
+    assert [(e["kind"], e["subject_ref"]) for e in lines] == [("erase_subject", ref)]
+    assert ANNA not in json.dumps(lines)
     shared = {(r.module, r.entry): r for r in report.rows}[("core:rag", "qdrant-shared")]
     assert shared.reason.startswith("not erased")
-    # Without a journal entry the audit rows name neither a kind nor a seq of one.
     rows = tp._rows(install["config"])
     for row in rows:
         assert list(SUBMISSION.iter_errors(row)) == [], row
     erased = [r["detail"] for r in rows
               if r["catalog_id"] == "core.rag" and r["operation"] == "person.erase"]
-    assert erased and not any({"kind", "seq"} & set(d) for d in erased)
+    assert erased and all(d["kind"] == "erase_subject" and d["seq"] == 1 for d in erased)
+
+
+def test_an_erasure_no_journal_applies_is_said_to_come_back(install, desk):
+    """Before a `start` configured it: the entry is kept, the operator is told."""
+    _with_rag(install)
+    report, _ = _run(install, desk, "erase", FakeCore(account=True))
+
+    assert report.state == "done", person.render(report)
+    assert len(_journal(install, "knowledge-base")) == 1
+    assert "does not apply the erasure journal of the search server" in person.render(report)
 
 
 def test_the_reconciliation_asks_the_search_server_again(install, desk):
@@ -1019,6 +1042,15 @@ def test_a_knowledge_base_answer_outside_its_shape_is_refused(install, output):
 def test_without_the_profile_rag_no_row_of_it(install, desk):
     report, _ = _run(install, desk, "export", FakeCore())
     assert not [r for r in report.rows if r.module == "core:rag"]
+
+
+def test_an_erasure_without_the_profile_rag_leaves_no_entry_for_the_search_server(install, desk):
+    """An entry would be due after a restore and hold a search server switched on later."""
+    report, _ = _run(install, desk, "erase", FakeCore(account=True))
+
+    assert report.state == "done", person.render(report)
+    assert _journal(install, "knowledge-base") == []
+    assert "search server" not in person.render(report)
 
 
 # ─────────────────────────────────────────────────────────────────────────

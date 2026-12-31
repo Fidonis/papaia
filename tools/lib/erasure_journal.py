@@ -394,7 +394,7 @@ def accept_loss(config_dir: Path, module: str) -> int:
 
 # The core journals in which every person erasure leaves an entry `erase_subject` naming its
 # request (lib/person.py); the module journals name the person only by an HMAC.
-PERSON_JOURNALS = ("core-chat", "model-gateway")
+PERSON_JOURNALS = ("core-chat", "model-gateway", "knowledge-base")
 _PERSON_REQUEST_REF = re.compile(
     r"\Aperson_request:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\Z"
 )
@@ -403,8 +403,8 @@ _PERSON_REQUEST_REF = re.compile(
 def person_erasures(folder: Path) -> tuple[list[tuple[str, str]], list[str]]:
     """The person erasures the core journals at the target name: (day, request id), oldest
     first, one per request; and the core journals that could not be read. `papaia-ctl
-    person status <request>` shows the person. An erasure that ran without the chat and
-    the gateway paths is in neither journal."""
+    person status <request>` shows the person. An erasure that ran without the chat, the
+    gateway and the search server paths is in none of them."""
     found: dict[str, str] = {}
     unreadable: list[str] = []
     for source in PERSON_JOURNALS:

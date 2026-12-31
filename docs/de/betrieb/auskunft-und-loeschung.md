@@ -59,8 +59,9 @@ technischen Einzelheiten stehen in [Information and erasure without an account](
    (Löschung). Nach Behebung einen neuen Antrag stellen.
 
    Reihenfolge einer Löschung: Zuerst wird das Konto deaktiviert, Sitzungen und
-   Einwilligungen enden. Dann folgen Übergaben, Module, Chat und Modell-Gateway mit je einem
-   Eintrag im Löschjournal (`core-chat`, `model-gateway`). Das Konto wird zuletzt gelöscht.
+   Einwilligungen enden. Dann folgen Übergaben, Module, Chat, Modell-Gateway und Suchserver, die
+   letzten drei mit je einem Eintrag im Löschjournal (`core-chat`, `model-gateway`,
+   `knowledge-base`). Das Konto wird zuletzt gelöscht.
    Scheitert vorher ein Schritt, bleibt das Konto deaktiviert und wird nicht gelöscht
    („disabled, not deleted“); die Kennung bleibt für einen neuen Antrag zugeordnet.
    Scheitert schon das Deaktivieren, wird nichts gelöscht und das Konto bleibt, wie es ist
@@ -211,9 +212,12 @@ gelöscht. Ebenso gelistet, mit Aufbewahrung:
   zusammengesetzter Text) und die Freigaben, die sie als `user:<sub>` nennen. Die Löschung
   entfernt die Sammlung samt Eintrag in der Meta-Sammlung und diese Freigaben, vor dem
   Löschen des Kontos; als gelöscht gemeldet wird das erst, wenn Qdrant davon nichts mehr
-  enthält. Sie steht noch nicht im Löschjournal: Wird Qdrant aus einer
-  Sicherung von vor der Löschung wiederhergestellt, sind die Dokumente wieder da, und die
-  Löschung muss erneut laufen. Die Ausgabe sagt das in einer `note`-Zeile.
+  enthält. Sie steht im Löschjournal `knowledge-base`: Nach `restore`, `rollback` und
+  `recover-snapshot` wendet `start` es erneut an
+  ([wiederherstellung.md](../wiederherstellung.md)). Wo das nicht geschieht (Profil
+  `lifecycle` inzwischen aus, oder seit dem Einschalten kein `start`), sagt eine
+  `note`-Zeile, dass eine Wiederherstellung von vor der Löschung die Dokumente
+  zurückbringt.
 - Mit Profil `rag`: Dokumente geteilter Sammlungen, deren Freigabe die Person in
   `acl_users` nennt (`qdrant-shared`). Sie gehören zur Quelle, die der Ingester liest, und
   werden genannt, nicht gelöscht; die Freigabe endet mit dem Konto.

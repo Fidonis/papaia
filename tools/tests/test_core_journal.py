@@ -576,13 +576,14 @@ def test_a_restore_warns_about_the_workplace_only_when_nothing_applies_its_journ
 
 
 @needs_bash
+@pytest.mark.parametrize("volume", ["papaia_work-pgdata", "papaia_qdrant-storage"])
 @pytest.mark.parametrize(("replays", "words", "not_said"), [
     # With the journal, what was erased before it was kept is still named.
     (0, "erased while none was kept", "keeps no erasure journal"),
     (1, "keeps no erasure journal", "is applied before it starts"),
 ])  # fmt: skip
-def test_the_volume_of_the_workplace_is_restored_with_the_right_words(tmp_path, replays, words,
-                                                                      not_said):  # fmt: skip
+def test_a_volume_with_an_erasure_journal_is_restored_with_the_right_words(
+        tmp_path, volume, replays, words, not_said):
     (tmp_path / "volume.tar").write_bytes(b"")
     backup_sh = (REPO / "tools" / "lib" / "sh" / "backup.sh").as_posix()
     script = "\n".join((
@@ -591,7 +592,7 @@ def test_the_volume_of_the_workplace_is_restored_with_the_right_words(tmp_path, 
         f"py_cli() {{ return {replays}; }}",
         f'source "{backup_sh}"',
         '_docker_hostpath() { echo "$1"; }',
-        f'_restore_artifact "{tmp_path.as_posix()}" volume volume.tar papaia_work-pgdata core',
+        f'_restore_artifact "{tmp_path.as_posix()}" volume volume.tar {volume} core',
     ))  # fmt: skip
     done = subprocess.run([BASH, "-c", script], capture_output=True, text=True, check=False)
 
@@ -1098,6 +1099,60 @@ def test_the_database_is_not_written_when_the_replay_cannot_be_recorded(tmp_path
     assert data.read_text(encoding="utf-8") == "after-the-point"
 
 
+def _with_a_search_server(stack: dict) -> None:
+    """The stack of test_startgate_seed with the profile `rag`, Qdrant's volume and a pin of
+    qdrant-mcp that goes with the journal."""
+    env = stack["config"] / ".env"
+    env.write_text(env.read_text(encoding="utf-8").replace(
+        "COMPOSE_PROFILES=keycloak,lifecycle", "COMPOSE_PROFILES=keycloak,lifecycle,rag"),
+        encoding="utf-8")
+    compose = stack["repo"] / "src" / "infra" / "docker-compose.yml"
+    compose.write_text(compose.read_text(encoding="utf-8").replace(
+        "volumes:\n  keycloak-postgresql:\n",
+        "  qdrant:\n    image: stub\n    profiles: [rag]\n"
+        "    volumes: [qdrant-storage:/data]\n"
+        "volumes:\n  qdrant-storage:\n  keycloak-postgresql:\n",
+    ), encoding="utf-8")
+    pin = stack["repo"] / core_journal.KNOWLEDGE.compose
+    pin.parent.mkdir(parents=True)
+    pin.write_text("services:\n  qdrant-mcp:\n    image: x/qdrant-mcp-rbac:0.8.0\n",
+                   encoding="utf-8")
+    volume = stack["volumes"] / "papaia_qdrant-storage"
+    volume.mkdir()
+    (volume / "data").write_text("at-the-point", encoding="utf-8")
+    with open(stack["list"], "a", encoding="utf-8") as fh:
+        fh.write("papaia\tpapaia_qdrant-storage\n")
+
+
+@needs_posix
+@needs_bash
+def test_a_restore_cut_off_in_the_search_store_leaves_the_replay_due(tmp_path, installation):
+    _with_a_search_server(installation)
+    point = host._backup(tmp_path, installation)
+
+    _restore_work(tmp_path, installation, "_restore_artifact() { exit 137; }",
+                  only="--only=volume:papaia_qdrant-storage")
+
+    pending = module_actions.load(installation["config"])
+    assert pending["modules"] == {KNOWLEDGE: ["erasure-replay"]}
+    assert (pending["trigger"], pending["restore_point"]) == ("restore", point)
+
+
+def test_a_rollback_names_the_journal_of_the_search_server_a_release_does_not_know(rag):
+    _knowledge_entry(rag)
+    manifest = {"created_at": "2026-11-20T00:00:00Z", "addons": []}
+
+    def older(path: str) -> bytes:
+        return b'CORE = ("identity", "core-chat", "model-gateway", "papaia-work")'
+
+    def this_one(path: str) -> bytes:
+        return (REPO / path).read_bytes()
+
+    assert host_restore.failing_after_rollback(rag["backup"], manifest, older) == [
+        (KNOWLEDGE, 1)]
+    assert host_restore.failing_after_rollback(rag["backup"], manifest, this_one) == []
+
+
 @needs_posix
 def test_a_pending_file_that_cannot_be_read_holds_the_workplace_and_stays(install, journaling):
     pending = install["config"] / "module-actions.pending"
@@ -1325,3 +1380,193 @@ def test_a_new_journal_file_is_handed_over_by_its_descriptor(install, monkeypatc
     assert handed == [(_journal(install).stat().st_ino, 4321, -1)]
     erasure_journal.ensure_journal_file(folder, "flow", 4321)  # an add-on's stays as it was
     assert len(handed) == 1
+
+
+# ── the search server: papaia-ctl applies its journal (Fidonis/papaia#1090) ──
+
+KNOWLEDGE = "knowledge-base"
+
+
+@pytest.fixture()
+def rag(tmp_path):
+    return make_install(tmp_path, f"{CORE_PROFILES},rag")
+
+
+def _knowledge_entry(install: dict) -> None:
+    path = install["backup"] / "erasure-journal" / f"{KNOWLEDGE}.jsonl"
+    line = {"id": str(uuid.uuid4()), "module": KNOWLEDGE, "seq": 1, "kind": "erase_subject",
+            "object_ref": "person_request:r", "subject_ref": "0" * 64,
+            "at": "2026-11-23T10:00:00.000Z", "reason": "person_erase"}  # fmt: skip
+    path.write_text(json.dumps(line) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+
+
+def test_the_journal_of_the_search_server_needs_no_service_of_its_own(rag):
+    document = _render(rag)
+
+    assert document[core_journal.HOST_JOURNALS] == [KNOWLEDGE]
+    assert document["services"] == {} and document["volumes"] == {}
+    assert core_journal.journals(rag["config"], KNOWLEDGE)
+    assert core_journal.one_shot_images(rag["config"]) == []
+    # Nothing to do and nothing held: the search server starts like every service.
+    assert core_journal.plan(rag["config"], REPO) == []
+    assert core_journal.blocked_services(rag["config"], REPO) == []
+    assert _due(rag) == {}
+
+
+def test_without_the_profile_lifecycle_the_search_server_is_left_as_it_is(tmp_path):
+    install = make_install(tmp_path, "rag,audit")
+
+    assert _render(install) is None
+    assert core_journal.plan(install["config"], REPO) == []
+    assert core_journal.blocked_services(install["config"], REPO) == []
+
+
+def test_entries_are_replayed_when_the_journal_of_the_search_server_is_switched_on(rag):
+    _knowledge_entry(rag)
+
+    _render(rag)
+
+    assert _due(rag) == {KNOWLEDGE: ["erasure-replay"]}
+    module, trigger, *rest = core_journal.plan(rag["config"], REPO)
+    assert module.split("\t") == ["MODULE", KNOWLEDGE, "qdrant-mcp", "qdrant-mcp-tls",
+                                  "qdrant", "-", "search server"]  # fmt: skip
+    assert trigger.startswith("TRIGGER\t")
+    assert rest == ["ACTION\terasure-replay", "END"]
+    assert core_journal.blocked_services(rag["config"], REPO) == ["qdrant-mcp",
+                                                                   "qdrant-mcp-tls"]
+
+
+@pytest.mark.parametrize("only", [None, "papaia_qdrant-storage"])
+def test_a_restore_leaves_the_replay_of_the_search_server_due(rag, capsys, only):
+    _render(rag)
+
+    marked = _mark(rag, addons=None if only is None else "", restored=only, capsys=capsys)
+
+    assert f"{KNOWLEDGE}\terasure-replay\tcore module" in marked
+    assert _due(rag) == {KNOWLEDGE: ["erasure-replay"]}
+
+
+def test_the_volume_of_the_search_server_is_recorded_before_it_is_written(rag):
+    _render(rag)
+
+    core_journal.mark_before_restore(
+        rag["config"], REPO, "papaia_qdrant-storage", trigger="restore",
+        restore_point="2026-12-01T00-00-00Z", correlation_id=str(uuid.uuid4()))
+
+    assert _due(rag) == {KNOWLEDGE: ["erasure-replay"]}
+
+
+def test_a_lost_journal_holds_the_search_server_while_a_replay_is_due(rag, capsys):
+    _render(rag)
+    _mark(rag, capsys=capsys)
+    _epoch(rag, {KNOWLEDGE: 1})
+    (rag["backup"] / "erasure-journal" / f"{KNOWLEDGE}.jsonl").unlink(missing_ok=True)
+
+    lines = core_journal.plan(rag["config"], REPO)
+
+    assert lines[1].startswith("HOLD\tjournal_missing: ")
+    assert not any(line.startswith("ACTION") for line in lines)
+
+
+_KNOWLEDGE_HARNESS = r"""
+set -euo pipefail
+REPO_ROOT="@ROOT@"
+error() { echo "ERROR: $*" >&2; }
+warn() { echo "WARN: $*"; }
+info() { echo "INFO: $*"; }
+source "@LIFECYCLE@"
+docker() {
+    echo "docker $*" >&2
+    case " $* " in
+        *" $FAIL_DOCKER "*) return 1 ;;
+    esac
+    case " $* " in
+        *" run "*) cat > /dev/null; echo "from-the-container" ;;
+    esac
+}
+py_cli() {
+    case "$1 ${2:-}" in
+        "core-journal-plan "*) printf '%s\n' "$PLAN" ;;
+        "knowledge-journal begin") printf '%s\n' "$BEGIN" ;;
+        "knowledge-journal script") echo "the-script" ;;
+        "knowledge-journal match") echo "matched-from-$(cat)" ;;
+        "knowledge-journal row") echo "row-of-$(cat)-$3" ;;
+        "module-actions-done "*)
+            echo "py_cli $1 $2 $3 $4" >&2
+            cat "${5#--output=}" >&2
+            printf 'COUNT\t1 entries\n' ;;
+    esac
+}
+_core_journal_before_up rag -f base.yml
+echo "flags=${CORE_HOLD_FLAGS[*]:-}"
+"""
+
+_KNOWLEDGE_DUE = "\n".join((
+    "\t".join(("MODULE", KNOWLEDGE, "qdrant-mcp", "qdrant-mcp-tls", "qdrant", "-",
+               "search server")),
+    "TRIGGER\trestore\tcid-1", "ACTION\terasure-replay", "END"))  # fmt: skip
+
+
+def _apply_knowledge(tmp_path: Path, **env_vars: str) -> subprocess.CompletedProcess:
+    harness = (_KNOWLEDGE_HARNESS.replace("@ROOT@", tmp_path.as_posix())
+               .replace("@LIFECYCLE@", LIFECYCLE_SH.as_posix()))  # fmt: skip
+    env = {**os.environ, "PLAN": _KNOWLEDGE_DUE, "FAIL_DOCKER": "nothing",
+           "BEGIN": '{"operation": "holders"}', **env_vars}  # fmt: skip
+    done = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=30,
+                          check=False, env=env)  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    return done
+
+
+def _docker(result: subprocess.CompletedProcess) -> list[str]:
+    return [line for line in result.stderr.splitlines() if line.startswith("docker ")]
+
+
+@needs_bash
+def test_the_replay_of_the_search_server_runs_while_it_is_stopped(tmp_path):
+    result = _apply_knowledge(tmp_path)
+
+    run = ("docker compose -f base.yml run --rm -T --no-deps --entrypoint python "
+           "qdrant-mcp -I -c the-script")  # fmt: skip
+    assert _docker(result) == [
+        "docker compose -f base.yml stop qdrant-mcp-tls qdrant-mcp",
+        "docker compose -f base.yml up -d --wait --no-deps --no-recreate qdrant",
+        run,
+        run,
+    ]
+    assert "py_cli module-actions-done --name=knowledge-base --action=erasure-replay " \
+        "--exit-code=0" in result.stderr  # fmt: skip
+    # The row is made of the second answer of the container.
+    assert "row-of-from-the-container---cid=cid-1" in result.stderr
+    assert "flags=\n" in result.stdout and "INFO:   knowledge-base: 1 entries" in result.stdout
+
+
+@needs_bash
+def test_an_empty_journal_leaves_qdrant_alone(tmp_path):
+    result = _apply_knowledge(tmp_path, BEGIN="")
+
+    assert _docker(result) == ["docker compose -f base.yml stop qdrant-mcp-tls qdrant-mcp"]
+    assert "--exit-code=0" in result.stderr and "flags=\n" in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("fails", ["up", "python"])
+def test_a_replay_that_fails_keeps_the_search_server_down(tmp_path, fails):
+    result = _apply_knowledge(tmp_path, FAIL_DOCKER=fails)
+
+    assert "--exit-code=3" in result.stderr
+    assert "The search server is not started: erasure-replay failed (exit 3)" in result.stderr
+    assert "flags=--scale qdrant-mcp=0 --scale qdrant-mcp-tls=0" in result.stdout
+
+
+@needs_bash
+def test_the_add_on_commands_leave_the_search_server_when_nothing_can_be_told(tmp_path):
+    script = "\n".join((
+        "set -euo pipefail", "info() { :; }", f'source "{LIFECYCLE_SH.as_posix()}"',
+        "py_cli() { return 3; }", "services=(keycloak qdrant-mcp qdrant-mcp-tls qdrant)",
+        "_core_journal_leave_blocked", 'echo "${services[*]}"'))  # fmt: skip
+    done = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30,
+                          check=True)  # fmt: skip
+
+    assert done.stdout.split() == ["keycloak", "qdrant"]

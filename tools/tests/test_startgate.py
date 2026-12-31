@@ -390,10 +390,10 @@ def test_a_module_behind_the_journal_is_replayed_and_a_failed_one_stays_closed(s
     assert gate.status()["status"] == "open"
 
 
-@pytest.mark.parametrize("module", ["papaia-memory", "papaia-work"])
+@pytest.mark.parametrize("module", ["papaia-memory", "papaia-work", "knowledge-base"])
 def test_a_core_service_with_its_own_journal_is_never_waited_for(stack, tmp_path, module):
     """It serves nothing that is behind its journal: papaia-memory applies it itself,
-    `papaia-ctl` applies the one of the workplace."""
+    `papaia-ctl` applies those of the workplace and the search server."""
     _running(stack, PERSON)
     copy = _snapshot(stack, tmp_path)
     _module_journal(stack.target, module, 4)
