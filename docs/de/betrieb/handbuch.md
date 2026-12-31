@@ -179,6 +179,25 @@ stattdessen Konten deaktiviert, oft auch alle Administratoren. **Vor dem Upgrade
 [Rückweg von 1.14.0 auf 1.13.0](../wiederherstellung.md#rückweg-von-1140-auf-1130).
 Ein Modul hebt `papaia-ctl addon upgrade <modul> --path=<verzeichnis>`.
 
+**Release-Tags holen.** `upgrade` holt zuerst die Tags vom Remote und fragt dabei nichts: `git`
+stellt keine Rückfrage, SSH läuft im Batch-Modus, außer Sie haben einen eigenen Befehl gesetzt
+(`GIT_SSH_COMMAND`, `GIT_SSH` oder `core.sshCommand`), und auch der findet kein Terminal für eine
+Rückfrage. Nach 60 Sekunden bricht das Holen ab. Scheitert es, nennt eine Warnung den Grund von
+`git`, und das Upgrade arbeitet mit den Tags im Checkout weiter; mit `--version` und einem dort
+vorhandenen Tag reicht das. Lautet der Grund „Host key verification failed“, den Host-Schlüssel des
+Remotes für das Konto bekannt machen, unter dem `papaia-ctl` läuft (etwa root), oder die Tags vorher
+mit einem Konto holen, das Zugang hat.
+
+**Neue Images eines mitgehobenen Moduls.** Mit `--addon-path=<modul>=<verzeichnis>` prüft Stufe 0
+auch die Images der neuen Version, mit `--dry-run` ebenso; ein Image, das nicht starten dürfte, hält
+das Upgrade an, bevor sich etwas ändert. Listet die Stückliste die Image-Repositories des Moduls
+nicht (Data), nimmt `--accept-unlisted-images=<modul>` die laufenden und die neuen Digests an, sodass
+`addon rollback` die Prüfung weiter besteht. Lassen sich die neuen Images nicht auflisten, das
+Upgrade ohne `--addon-path` für dieses Modul ausführen und es danach mit
+`papaia-ctl addon upgrade <modul> --path=<verzeichnis>` heben. Ein Lauf, den ein früheres Release
+begonnen hat (von 1.16.x aus), prüft die neuen Images erst in der Stufe des Moduls: Lehnt sie sie
+als nicht gelistet ab, führt `papaia-ctl upgrade --resume --accept-unlisted-images=<modul>` weiter.
+
 **Dateien der Module.** Ein Modul mit einem Namen der Suite braucht genau die Dateien einer
 Veröffentlichung, die eine geprüfte Stückliste nennt; das gilt auch für Studio, Flow und Assist.
 Datendateien für Studio liegen deshalb außerhalb des Moduls, ab Werk in
