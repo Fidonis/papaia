@@ -784,16 +784,32 @@ class _Applier(rs._Actions):
             )
             for mapper in missing
         ]  # fmt: skip
-        # A scope that puts a further audience into the token opens a second service with it.
-        planned = {rs._mapper_audience(m) for m in scope.mappers}
-        extra = sorted(
-            m.get("name") or "?" for m in have
-            if rs._adds_audience(m) and rs._mapper_audience(m) not in planned
-        )  # fmt: skip
-        if extra:
-            self.conflict("client-scope", name, f"adds another audience ({', '.join(extra)})")
+        extra = self._beyond(scope, current)
+        for text in extra:
+            self.conflict("client-scope", name, text)
         if conflicts or extra or not all(added):
             self._unsound.add(name)
+
+    def _beyond(self, scope: ScopeTarget, current: dict) -> list[str]:
+        """What a scope puts into every token issued with it beyond the plan: a further
+        audience opens a second service, a role gives rights the plan does not know."""
+        planned = {rs._mapper_audience(m) for m in scope.mappers}
+        mappers = current.get("protocolMappers") or []
+        found = [
+            f"mapper {m.get('name')} adds an audience, a role or a claim of the request"
+            for m in mappers
+            if (rs._adds_audience(m) and rs._mapper_audience(m) not in planned)
+            or rs._adds_role(m)
+            or m.get("protocolMapper") == rs.CLAIMS_PARAM_MAPPER
+        ]
+        mappings = self.call("GET", f"/client-scopes/{current['id']}/scope-mappings") or {}
+        roles = {r["name"] for r in mappings.get("realmMappings") or []}
+        extra = sorted(roles - self._rules._scope_mapping(scope.name))
+        for client_id, entry in sorted((mappings.get("clientMappings") or {}).items()):
+            extra += [f"{client_id}:{r['name']}" for r in entry.get("mappings") or []]
+        if extra:
+            found.append(f"puts the roles {', '.join(extra)} into every token issued with it")
+        return found
 
     def scope_roles(self) -> None:
         for name in sorted(self.target.plan.scope_roles):

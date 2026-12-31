@@ -433,6 +433,25 @@ def test_foreign_objects_with_papaias_names_survive_untouched(flow, capsys):
     assert any("papaia-work" in w and MEMORY_SCOPE in w for w in applier.waiting)
 
 
+def test_a_scope_that_adds_a_role_to_every_token_reaches_no_client(inst):
+    """The mappers are as planned, the role mapping of the scope is not."""
+    realm = inst.realm
+    realm.call("POST", "/client-scopes", {
+        "name": MEMORY_SCOPE, "protocol": "openid-connect",
+        "protocolMappers": rs._exchange_mappers("papaia-memory"),
+    })  # fmt: skip
+    applier, code = inst.run()
+    assert code == 0 and MEMORY_SCOPE in realm.scope_names("papaia-me", "optional")
+    realm.add_realm_role("payroll-admin")
+    realm.scope_by_name(MEMORY_SCOPE)["_role_scope"].add("payroll-admin")
+    realm.by_client_id("papaia-me")["_optional"].clear()
+    applier, code = inst.run()
+    assert code == 1
+    assert any("payroll-admin into every token" in c for c in applier.conflicts)
+    assert MEMORY_SCOPE not in realm.scope_names("papaia-me", "optional")
+    assert realm.scope_by_name(MEMORY_SCOPE)["_role_scope"] == {"payroll-admin"}
+
+
 def test_adopt_adds_the_missing_parts_and_changes_nothing_that_is_set(inst):
     """The case of an operator who registered the clients by hand: the memory's parts were
     missing at papaia-me and librechat."""

@@ -139,7 +139,8 @@ later `plan` or `apply` recognises them.
   Data's token chain and keeps services away from person-only audiences by client policies. They
   apply to a whole realm and are not set in yours. The allow lists of the modules, which
   papaia-ctl keeps from the confirmed pairings, still apply.
-- **Realm settings**: token lifetimes, session limits, brute-force protection.
+- **Realm settings**: token lifetimes, session limits, brute-force protection, the event types
+  that show the last use of a service account.
 - **Withdrawal.** When a pairing is revoked or a profile goes off, the allow lists follow at
   once, but the scope stays at the client in Keycloak. The next `plan` names it as a conflict.
 - **The core's own service accounts** of the profiles `people`, `audit`, `lifecycle` and of the
