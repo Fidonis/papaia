@@ -13,6 +13,8 @@
 # (`papaia.platform-services/1`; the core adds provider, version, state, trust, public_url
 # and content_hash), not a module declaration: it passes no exposes check and gives the
 # realm sync nothing. The REST offer of `exposes.yaml` beside this file is apart from it.
+# With an external identity provider the manager serves no page for accounts, and the
+# target `users` is left out.
 page:
   id: manager
   kind: ui

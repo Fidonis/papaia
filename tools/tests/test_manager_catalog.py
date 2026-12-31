@@ -34,6 +34,13 @@ def test_the_links_of_a_module_resolve(tmp_path, target, path):
     assert target_url(kit, "manager", target) == f"{URL}{path}"
 
 
+def test_with_an_external_identity_provider_there_is_no_page_for_accounts(tmp_path):
+    kit = _kit(tmp_path, MANAGER_PUBLIC_URL=URL, AUTH_PROVIDER="external_oidc")
+    assert target_url(kit, "manager", "users") is None
+    assert target_url(kit, "manager", "modules") == f"{URL}/modules"
+    assert target_url(kit, "manager", "audit") == f"{URL}/audit"
+
+
 def test_the_way_back_leads_to_the_manager(tmp_path):
     surface = _kit(tmp_path, MANAGER_PUBLIC_URL=URL).surface("manager")
     assert surface.public_url == f"{URL}/"

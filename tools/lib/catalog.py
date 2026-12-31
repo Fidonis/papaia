@@ -386,6 +386,13 @@ def _core_pages(repo_root: Path, env: dict[str, str], version: str) -> list[dict
             continue
         where = f"core:{profile}"
         page = _page(path, where)
+        if profile == "manager" and env.get("AUTH_PROVIDER", "internal_keycloak") != (
+            "internal_keycloak"
+        ):
+            # Accounts are managed in the identity provider: the manager serves no page
+            # for them, so no module may link one.
+            for item in page["ui"]:
+                item["targets"].pop("users", None)
         try:
             for number, item in enumerate(page["ui"]):
                 _public_url(item["host_key"], item["path"], host_env, f"{where}/ui/{number}")

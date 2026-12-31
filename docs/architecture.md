@@ -1620,7 +1620,8 @@ read-only; the core is their only writer.
   the switcher. Mein Bereich's `exposes.yaml` with the REST offer `prefs` is read by the
   realm sync only. The manager is the second such page (`src/manager/catalog.yaml`, while
   the profile `manager` is on): modules link its pages for modules (`manager:modules:-`),
-  accounts (`manager:users:-`) and the audit log (`manager:audit:-`, with `module` for one
+  accounts (`manager:users:-`, left out with an external identity provider, where the manager
+  serves no such page) and the audit log (`manager:audit:-`, with `module` for one
   module's rows) through it, and its `visible_for_roles` names the roles the manager admits
   beyond `user`, so only their holders find it in a switcher. A module's frame reads those
   roles from the ID token of its own sign-in client, so a client whose token scope does not
