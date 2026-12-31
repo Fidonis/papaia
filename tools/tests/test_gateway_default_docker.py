@@ -29,7 +29,15 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from install_helpers import Installation, run_cli
 from test_gateway_default import FLAGS, MODELS, _addon_holding, _serve_models
 
-from lib import agentgateway, agentgateway_access, common, doctor, model_file, model_gateway
+from lib import (
+    agentgateway,
+    agentgateway_access,
+    common,
+    deployment,
+    doctor,
+    model_file,
+    model_gateway,
+)
 
 pytestmark = pytest.mark.skipif(
     shutil.which("docker") is None
@@ -70,6 +78,8 @@ class H(http.server.BaseHTTPRequestHandler):
             answer = {"object": "list", "model": "stand-in", "usage": {
                 "prompt_tokens": 1, "total_tokens": 1},
                 "data": [{"object": "embedding", "index": 0, "embedding": [0.0, 1.0]}]}
+        elif self.path.split("?")[0].endswith("/audio/transcriptions"):
+            answer = {"text": "heard"}
         else:
             answer = {"id": "x", "object": "chat.completion", "created": 1, "model": "stand-in",
                       "choices": [{"index": 0, "finish_reason": "stop", "message": {
@@ -241,6 +251,28 @@ def _embed() -> str:
     return json.dumps({"model": "team-embedding", "input": "hello"})
 
 
+HEAR = "team-hearing"
+# Synthetic keys of two add-ons that name the same model: one declares the transcription.
+ADDON_KEYS = {"hears": "sk-hears-0123456789abcdefghij", "names": "sk-names-0123456789abcdefghij"}
+
+
+def _addons_naming_the_speech_model(inst: Installation) -> None:
+    deployed = deployment.load(inst.config)
+    for name, key in ADDON_KEYS.items():
+        folder = inst.workspace / "addons" / name
+        folder.mkdir(parents=True)
+        need = {"alias": HEAR, "max_class": "internal", "min_context": 1024,
+                "features": ["transcription" if name == "hears" else "chat"]}
+        (folder / "papaia-app.yaml").write_text(yaml.safe_dump(
+            {"name": name, "version": "0.1.0", "requires": {"addon_api": [7]},
+             "exposes": [{"id": f"{name}.x", "models": {"needs": [need]}}]}), encoding="utf-8")
+        deployed["addons"].append({"name": name, "path": str(folder), "active": True})
+        env = inst.config / "addons" / name / ".env"
+        env.parent.mkdir(parents=True, exist_ok=True)
+        env.write_text(f"PAPAIA_MODEL_KEY={key}\n", encoding="utf-8")
+    deployment.save(inst.config, deployed)
+
+
 @pytest.fixture(scope="module")
 def stack(tmp_path_factory) -> Stack:
     folder = tmp_path_factory.mktemp("gateway-default")
@@ -250,6 +282,9 @@ def stack(tmp_path_factory) -> Stack:
     common.write_env_file(inst.config / ".env", NAMES)
     common.write_env_file(inst.repo / "src" / ".env", NAMES)
     _serve_models(inst)
+    with (inst.config / model_file.MODELS_FILE).open("a", encoding="utf-8") as models:
+        models.write(f"  - name: {HEAR}\n    url: http://localai:8080/v1\n"
+                     "    key: LOCALAI_API_KEY\n    type: transcription\n")
     own = inst.config / model_file.KEYS_FILE
     own.parent.mkdir(parents=True, exist_ok=True)
     own.write_text("keys:\n  - name: tool\n    models: [team-embedding]\n    class: public\n",
@@ -263,6 +298,7 @@ def stack(tmp_path_factory) -> Stack:
     run_cli(inst.repo, inst.config, "render")
     # An add-on that holds the master key, registered after the render: it has settings only.
     _addon_holding(inst, "store", model_gateway.master_key(inst.config))
+    _addons_naming_the_speech_model(inst)
     agentgateway.render(inst.config, inst.repo)
     running = Stack(inst, folder, realm)
     # Outside the `try`: `down -v` must not run for names that are not this run's own.
@@ -313,6 +349,26 @@ def test_the_shared_key_embeds_and_asks_no_chat_model(stack):
             "team-embedding\r\n--x--\r\n")
     status, text = stack.ask("litellm", "/v1/audio/transcriptions", master, form,
                              "multipart/form-data; boundary=x")
+    assert status == 403 and "route_refused" in text, (status, text)
+
+
+def test_an_add_on_transcribes_with_its_declaration_only(stack):
+    """The body is what a client sends: httpx, with a file part."""
+    def ask(key: str, model: str, path: str = "/v1/audio/transcriptions") -> tuple[int, str]:
+        form = (f'--x\r\nContent-Disposition: form-data; name="model"\r\n\r\n{model}\r\n'
+                '--x\r\nContent-Disposition: form-data; name="file"; filename="voice.ogg"\r\n'
+                "Content-Type: audio/ogg\r\n\r\nOggS\r\n--x--\r\n")
+        return stack.ask("model-gateway", path, key, form, "multipart/form-data; boundary=x")
+
+    for path in ("/v1/audio/transcriptions", "/audio/transcriptions"):
+        status, text = ask(ADDON_KEYS["hears"], HEAR, path)
+        assert status == 200 and json.loads(text)["text"] == "heard", (path, status, text)
+        status, text = ask(ADDON_KEYS["names"], HEAR, path)
+        assert status == 403 and "route_refused" in text, (path, status, text)
+    # No other model, and no speech output.
+    assert ask(ADDON_KEYS["hears"], "papaia-chat")[0] in (400, 403)
+    status, text = stack.ask("model-gateway", "/v1/audio/speech", ADDON_KEYS["hears"],
+                             json.dumps({"model": HEAR, "input": "x", "voice": "y"}))
     assert status == 403 and "route_refused" in text, (status, text)
 
 

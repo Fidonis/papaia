@@ -290,7 +290,7 @@ its download line, and `--no-local-ai` drops it again; a reranker the operator n
 A module that declares model needs in its manifest (`exposes[].models.needs`, contract
 generation 7) gets a LiteLLM virtual key of its own when it starts. A need names
 `alias` (a model name of the gateway, see [Aliases](#aliases)) and may name `features` (`chat`, `tools`, `json_schema`,
-`json_object`, `stream`, `embeddings`), `min_context` (an integer of at least 1024) and
+`json_object`, `stream`, `embeddings`, `transcription`), `min_context` (an integer of at least 1024) and
 `max_class` (a data class); `models` holds `needs` only. Any other field is refused with
 its name, and so is the add-on's start.
 
@@ -300,8 +300,9 @@ its name, and so is the add-on's start.
   for it ([further models](#further-models-of-the-workplace));
 - routes (`allowed_routes`): `/v1/chat/completions`, `/v1/embeddings`, `/v1/rerank`, their
   unversioned twins and the listing `/v1/models` (`/models`), the routes the class guard judges
-  (see below), and on the key of the workplace with a speech route also the two audio routes
-  (below); every other route of the gateway (text completion, responses, files, batches,
+  (see below), on the key of the workplace with a speech route also the two audio routes
+  (below), and on the key of an add-on that declares `transcription` the one for
+  transcriptions (below); every other route of the gateway (text completion, responses, files, batches,
   assistants, audio, images, pass-through, key and model management) answers `403` to a
   module key before any handler runs;
 - stored in `$PAPAIA_CONFIG_DIR/addons/<name>/.env` (mode `0600`) as `PAPAIA_MODEL_KEY`,
@@ -319,7 +320,7 @@ the key is revoked.
 **Speech.** While the profile `voice` is on, the key of the workplace also holds `voice-stt`
 and `voice-tts`, both declared `professional_secret`, and the routes
 `/v1/audio/transcriptions` and `/v1/audio/speech` (with their unversioned twins); no other
-module key gets them. The same step writes the two names into `infra/work/.env`
+module key gets both. The same step writes the two names into `infra/work/.env`
 (`WORK_VOICE_STT_MODEL`, `WORK_VOICE_TTS_MODEL`): the gateway hides these routes from every
 model listing, so this is how the workplace knows they are there. With the profile off, the
 next `start` replaces the key and empties both settings, and the workplace offers neither
@@ -333,6 +334,30 @@ written to the gateway's log and into the spend-log row of that request, where o
 under the names `input`, `messages` and `prompt` are removed. The shipped engines answer with
 fixed texts, except that the speech engine passes on the message of an unexpected internal
 error. A provider of your own relays what it answers.
+
+**Speech to text for an add-on.** An add-on that turns recordings into text declares it:
+
+```yaml
+models:
+  needs:
+    - alias: voice-stt
+      features: [transcription]
+      min_context: 1024
+      max_class: professional_secret
+```
+
+Its key then reaches `/v1/audio/transcriptions` (and its unversioned twin) beside the routes of
+every module key, at both gateways: LiteLLM reads it from the `allowed_routes` of the key,
+`model-guard` from the mark `transcription` in the entry of the key file, which `papaia-ctl`
+writes only for this declaration. The feature stands alone in its need. The declaration
+decides, not the name of the model: a need that names `voice-stt` without the feature opens
+nothing, as before. Speech output (`/v1/audio/speech`) stays with the workplace. Halt, data
+class, routing fields and models are checked as on every other route. The vendored papaia-kit
+release does not list the feature yet, so the core adds it to the schema of `exposes:` from a
+file of its own, `tools/lib/schema_supplement.json`; a core without that refuses a manifest
+that names it. While the profile `voice` is off there is no such model: `start` and `doctor`
+name the need without a route, LiteLLM answers `route_class_unknown` (503), and agentgateway
+does not take a key without a model it serves (401).
 
 The search server and the ingester of the profile `rag` (modules `papaia-rag-search` and
 `papaia-rag-ingest`) get their keys the same way, stored in `$PAPAIA_CONFIG_DIR/ai/rag/.env`

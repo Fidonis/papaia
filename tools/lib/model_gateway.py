@@ -49,7 +49,7 @@ from urllib.parse import quote
 
 import yaml
 
-from . import common, images, memory_profile, model_routes, rag_images
+from . import common, images, memory_profile, model_routes, rag_images, schema_supplement
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +231,9 @@ AUDIO_ROUTES = (
     "/v1/audio/speech",
     "/audio/speech",
 )
+# The one speech route on the key of an add-on that declares the need for it (transcribes),
+# with its unversioned twin. Never speech output.
+TRANSCRIPTION_ROUTES = ("/v1/audio/transcriptions", "/audio/transcriptions")
 # The gateway's own audit outbox, its counter and the quarantine of the rows papaia-audit
 # refused (papaia_hooks, docs/model-gateway.md), mounted read-write into the gateway
 # alone; `render` makes them, Compose must not.
@@ -257,7 +260,8 @@ _PROCESS_CACHE_TYPES = frozenset({"local"})
 # manifest: `{needs: [{alias, features[], min_context, max_class}]}`).
 _MODELS_FIELDS = frozenset({"needs"})
 _NEED_FIELDS = frozenset({"alias", "features", "min_context", "max_class"})
-_FEATURES = frozenset({"chat", "tools", "json_schema", "json_object", "stream", "embeddings"})
+_FEATURES = frozenset({"chat", "tools", "json_schema", "json_object", "stream", "embeddings",
+                       *schema_supplement.MODEL_FEATURES})
 _MIN_CONTEXT = 1024
 
 _MODULE_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
@@ -539,6 +543,11 @@ def _check_need(need: object) -> str:
             raise ModelGatewayError(
                 f"models.needs[{alias}].features must list only {', '.join(sorted(_FEATURES))}"
             )
+        if schema_supplement.TRANSCRIPTION in features and len(set(features)) > 1:
+            # Such a model takes audio only.
+            raise ModelGatewayError(
+                f"models.needs[{alias}].features: {schema_supplement.TRANSCRIPTION} stands alone"
+            )
     if "min_context" in need:
         context = need["min_context"]
         if isinstance(context, bool) or not isinstance(context, int) or context < _MIN_CONTEXT:
@@ -597,6 +606,14 @@ def module_need_classes(manifest: dict) -> dict[str, str]:
         for alias, classes in sorted(declared.items())
         if None not in classes
     }
+
+
+def transcribes(manifest: dict) -> bool:
+    """Whether a module declares a need with the feature `transcription`. That declaration,
+    never the name of a model, opens the route for transcriptions on its key."""
+    return any(
+        schema_supplement.TRANSCRIPTION in need.get("features", ()) for need in _needs(manifest)
+    )
 
 
 def key_alias(module: str) -> str:
@@ -1055,12 +1072,14 @@ def _check_need_classes(need_classes: dict[str, str] | None, aliases: list[str]
     return dict(sorted(classes.items()))
 
 
-def module_routes(module: str, aliases: list[str]) -> tuple[str, ...]:
-    """The `allowed_routes` of the key of `module` with these models: MODULE_ROUTES, and for
-    the workplace with a speech route also AUDIO_ROUTES."""
+def module_routes(module: str, aliases: list[str], transcription: bool = False
+                  ) -> tuple[str, ...]:
+    """The `allowed_routes` of the key of `module` with these models: MODULE_ROUTES, for
+    the workplace with a speech route also AUDIO_ROUTES, and for an add-on that declares the
+    need (`transcription`) also TRANSCRIPTION_ROUTES."""
     if module == VOICE_MODULE and set(aliases) & set(VOICE_MODELS.values()):
         return MODULE_ROUTES + AUDIO_ROUTES
-    return MODULE_ROUTES
+    return MODULE_ROUTES + TRANSCRIPTION_ROUTES if transcription else MODULE_ROUTES
 
 
 def _key_matches(row: dict, wanted: list[str], classes: dict[str, str],
@@ -1148,10 +1167,12 @@ def replay_revocations(config_dir: Path, repo_root: Path, admin, correlation: st
 
 def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: list[str],
                       admin, *, correlation: str | None = None,
-                      need_classes: dict[str, str] | None = None) -> str:
+                      need_classes: dict[str, str] | None = None,
+                      transcription: bool = False) -> str:
     """Give `module` a key for exactly `aliases`, with the data classes it declared
     (`need_classes`, alias -> class) in the key's metadata `papaia_need_classes`, where the
-    gateway reads them (ADR 0031). Returns `none` (no need, no key),
+    gateway reads them (ADR 0031), and the route for transcriptions only with
+    `transcription` (transcribes). Returns `none` (no need, no key),
     `unchanged`, `created`, `replaced`, `revoked` (the need is gone) or `unavailable`
     (LiteLLM does not answer). With `unavailable` the `.env` keeps its key, unless LiteLLM
     stopped after old keys were deleted: then the key leaves the `.env`, so no add-on
@@ -1168,7 +1189,7 @@ def ensure_module_key(config_dir: Path, repo_root: Path, module: str, aliases: l
             raise ModelGatewayError(f"{alias!r} is not a model name of the gateway")
     wanted = sorted(set(aliases))
     classes = _check_need_classes(need_classes, wanted)
-    routes = module_routes(module, wanted)
+    routes = module_routes(module, wanted, transcription)
     current = _current_key(config_dir, module)
     if not wanted:
         if current is None:
@@ -1414,7 +1435,8 @@ def sync(config_dir: Path, repo_root: Path, admin, *, correlation: str | None = 
                 continue
             outcome = ensure_module_key(config_dir, repo_root, name, aliases, admin,
                                         correlation=correlation,
-                                        need_classes=module_need_classes(manifest))
+                                        need_classes=module_need_classes(manifest),
+                                        transcription=transcribes(manifest))
         except Unavailable:
             raise
         except ModelGatewayError as exc:
@@ -1487,9 +1509,11 @@ def core_key_needs(config_dir: Path, repo_root: Path, module: str
 
 
 def module_grants(config_dir: Path, repo_root: Path
-                  ) -> list[tuple[str, str, list[str], dict[str, str]]]:
-    """(module, key, models, declared classes) of every active add-on and core module that
-    holds a key of its own, with the models `sync` puts on that key. A key that is to be
+                  ) -> list[tuple[str, str, list[str], dict[str, str], bool]]:
+    """(module, key, models, declared classes, whether it may transcribe) of every active
+    add-on and core module that holds a key of its own, with the models `sync` puts on that
+    key. The last is the declaration of an add-on; the workplace has its speech routes by its
+    name (module_routes). A key that is to be
     revoked (kept while LiteLLM was down, or journaled as revoked) is left out, as are the
     master key and a value too short to be a key the gateway made. The last is named, unless
     `setup` left it in a core module: the key sync of the same start replaces it. A module
@@ -1499,7 +1523,7 @@ def module_grants(config_dir: Path, repo_root: Path
     config_dir, repo_root = Path(config_dir), Path(repo_root)
     gone = gone_ids(config_dir, repo_root)
     master = master_key(config_dir)
-    needs: list[tuple[str, list[str], dict[str, str]]] = []
+    needs: list[tuple[str, list[str], dict[str, str], bool]] = []
     for addon in deployment.active_addons(deployment.load(config_dir) or {}):
         name = str(addon.get("name"))
         manifest, _ = deployment.load_addon_manifest(
@@ -1508,7 +1532,8 @@ def module_grants(config_dir: Path, repo_root: Path
         if manifest is None:
             continue  # `sync` names it
         try:
-            needs.append((name, module_aliases(manifest), module_need_classes(manifest)))
+            needs.append((name, module_aliases(manifest), module_need_classes(manifest),
+                          transcribes(manifest)))
         except ModelGatewayError as exc:
             logger.warning("add-on %s: no key for agentgateway: %s", name, exc)
     profiles = common.cluster_profiles(common.parse_env_file(config_dir / ".env"))
@@ -1516,11 +1541,11 @@ def module_grants(config_dir: Path, repo_root: Path
         if profile not in profiles:
             continue
         try:
-            needs.append((module, *core_key_needs(config_dir, repo_root, module)))
+            needs.append((module, *core_key_needs(config_dir, repo_root, module), False))
         except ModelGatewayError as exc:
             logger.warning("core module %s: no key for agentgateway: %s", module, exc)
     found = []
-    for module, aliases, classes in needs:
+    for module, aliases, classes, transcription in needs:
         key = _current_key(config_dir, module)
         if key is None or key == master:
             continue
@@ -1532,7 +1557,7 @@ def module_grants(config_dir: Path, repo_root: Path
                 "agentgateway does not accept it; empty the setting and run "
                 "'papaia-ctl start'", module)
         elif key_id(key) not in gone:
-            found.append((module, key, aliases, classes))
+            found.append((module, key, aliases, classes, transcription))
     return found
 
 

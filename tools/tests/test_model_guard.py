@@ -63,6 +63,10 @@ KEYS = {
            "need_classes": {"papaia-chat": "personal", "voice-stt": "special",
                             "voice-tts": "special"}},
 }
+# An add-on that declares the need for transcriptions; no key of KEYS does.
+HEARS = _key_id("hears")
+HEARING = {"module": "hears", "judged": True, "transcription": True,
+           "need_classes": {"voice-stt": "special"}}
 
 
 # ── loading the service ────────────────────────────────────────────────────
@@ -379,9 +383,42 @@ def test_the_routes_are_those_of_the_module_keys(guard):
     assert guard.VOICE_ALIASES == set(model_gateway.VOICE_MODELS.values())
     for module in ("flow", model_gateway.VOICE_MODULE):
         for aliases in ([], ["papaia-chat"], ["voice-stt"], ["papaia-chat", "voice-tts"]):
-            key = guard._Key(module, "0" * 64, dict.fromkeys(aliases, "public"))
-            assert {path for _, path in key.routes} == (
-                set(model_gateway.module_routes(module, aliases)) - unversioned)
+            for transcription in (False, True):
+                key = guard._Key(module, "0" * 64, dict.fromkeys(aliases, "public"),
+                                 transcription=transcription)
+                assert {path for _, path in key.routes} == (
+                    set(model_gateway.module_routes(module, aliases, transcription))
+                    - unversioned)
+
+
+def test_an_add_on_that_declares_it_reaches_the_transcription_and_no_speech_output(gw):
+    gw.write_keys({**KEYS, HEARS: HEARING})
+    assert _ask_route(gw, "POST", "/v1/audio/transcriptions", HEARS)[0] == 200
+    assert gw.rows() == []
+    answer = gw.ask(path="/v1/audio/speech", key=HEARS, model="voice-stt")
+    _refused(gw, answer, 403, "route_refused", None, alias=NO_ALIAS, actor="module-hears")
+    # Its neighbour, which names the same model, gains nothing.
+    status, _, document = _ask_route(gw, "POST", "/v1/audio/transcriptions", FLOW)
+    assert (status, document["error"]["code"]) == (403, "route_refused")
+    for path in ("/audio/transcriptions", "/v1/audio/translations",
+                 "/v1/audio/transcriptions/", "/v1/audio/transcriptions%3Fx"):
+        assert _transcribe(gw, _form(("model", "voice-stt")), key=HEARS, path=path)[0] == 403
+
+
+def test_the_transcription_of_an_add_on_is_judged_like_every_request(gw):
+    gw.write_keys({HEARS: HEARING})
+    form = _form(("model", "voice-stt"))
+    top = {**FORM, "x-papaia-data-class": "professional_secret"}
+    status, _, document = _transcribe(gw, form, key=HEARS, headers=top)
+    assert (status, document["error"]["code"]) == (403, "class_exceeded")
+    # A model it did not declare counts as the highest class.
+    status, _, document = _transcribe(gw, _form(("model", "voice-tts")), key=HEARS)
+    assert (status, document["error"]["code"]) == (403, "class_exceeded")
+    gw.write_routes({"papaia-chat": "personal"})
+    status, _, document = _transcribe(gw, form, key=HEARS)
+    assert (status, document["error"]["code"]) == (503, "route_class_unknown")
+    halt.set_halt(gw.config, None)
+    _halted(_transcribe(gw, form, key=HEARS))
 
 
 def test_the_key_addons_share_reaches_embeddings_and_reranking_only(gw):
@@ -704,8 +741,8 @@ def _form(*parts: tuple[str, str], file: bytes = b"RIFF\x00\r\n\r\n--x\xff" + MA
 
 
 def _transcribe(gw, body, **kwargs):
-    kwargs.setdefault("key", WORK)
-    return gw.ask(path="/v1/audio/transcriptions", body=body, headers=FORM, **kwargs)
+    sent = {"key": WORK, "path": "/v1/audio/transcriptions", "headers": FORM, **kwargs}
+    return gw.ask(body=body, **sent)
 
 
 def test_a_transcription_is_judged_by_the_model_field_of_its_form(gw):
@@ -872,6 +909,11 @@ def _entry(**over) -> bytes:
         _entry(need_classes={"papaia-chat": "secret"}),
         _entry(need_classes={"provider/*": "public"}),
         _entry(extra=1),
+        _entry(transcription=False),
+        _entry(transcription=1),
+        _entry(transcription="true"),
+        _entry(transcription=None),
+        _entry(transcription=["voice-stt"]),
         _key_file().replace(b'"judged": true', b'"judged": true, "judged": false'),
         _key_file(pad="x" * (1024 * 1024)),
     ],

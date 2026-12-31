@@ -34,6 +34,9 @@
 #    "keys": {"<key id>": {"module": "<name>", "need_classes": {"<alias>": "<class>"},
 #                          "judged": true}}}
 #
+# The entry of an add-on that declares the need for it (feature `transcription`) also holds
+# `"transcription": true`: its key takes /v1/audio/transcriptions, and no other speech route.
+#
 # The folder of the file is mounted read-only, as the folder of the halt is.
 #
 # The same folder holds `pseudonym-key`. For a request that passes and names a person in the
@@ -151,10 +154,13 @@ MODEL_ROUTES = frozenset(
 AUDIO_ROUTES = frozenset(
     ("POST", path) for path in ("/v1/audio/transcriptions", "/v1/audio/speech")
 )
-# Of the judged keys only the one of this module with a speech route takes AUDIO_ROUTES,
+# Of the judged keys only the one of this module with a speech route takes all AUDIO_ROUTES,
 # as module_routes() there gives them.
 VOICE_MODULE = "papaia-work"
 VOICE_ALIASES = frozenset({"voice-stt", "voice-tts"})
+# The one speech route of an add-on whose entry says `transcription` (TRANSCRIPTION_ROUTES
+# there).
+TRANSCRIPTION_ROUTES = frozenset({("POST", "/v1/audio/transcriptions")})
 # The entry of LiteLLM's master key while an add-on still holds it (lib/addon_master_key.py
 # of the tools): embeddings and reranking, whatever its list of models says.
 SHARED_KEY_MODULE = "addon-shared-key"
@@ -186,6 +192,8 @@ MESSAGES = {
 }
 _KEYS_FIELDS = {"format", "generated_at", "keys"}
 _KEY_FIELDS = {"module", "need_classes", "judged"}
+# In an entry only with the value true.
+_TRANSCRIPTION = "transcription"
 # A module name, the pattern of tools/lib/model_gateway.py (_MODULE_RE).
 _MODULE_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 _MODULE_MAX = 64
@@ -342,7 +350,7 @@ class _Key:
 
     user_role = None
 
-    def __init__(self, module, key_id, need_classes, judged=True):
+    def __init__(self, module, key_id, need_classes, judged=True, transcription=False):
         self.key_alias = f"module-{module}" if module else None
         self.api_key = key_id
         self.metadata = {hooks.NEED_CLASSES_KEY: need_classes}
@@ -350,6 +358,8 @@ class _Key:
         routes = LISTING_ROUTES | MODEL_ROUTES
         if not judged or (module == VOICE_MODULE and VOICE_ALIASES & set(need_classes)):
             routes |= AUDIO_ROUTES
+        elif transcription:
+            routes |= TRANSCRIPTION_ROUTES
         self.routes = SHARED_KEY_ROUTES if module == SHARED_KEY_MODULE else routes
 
 
@@ -372,7 +382,11 @@ def parse_keys(data):
     for key_id, entry in entries.items():
         if not hooks._TOKEN_HASH_RE.fullmatch(key_id):
             return None
-        if not isinstance(entry, _Object) or entry.repeated or set(entry) != _KEY_FIELDS:
+        if not isinstance(entry, _Object) or entry.repeated:
+            return None
+        if set(entry) - {_TRANSCRIPTION} != _KEY_FIELDS:
+            return None
+        if entry.get(_TRANSCRIPTION, True) is not True:
             return None
         module, needs, judged = entry["module"], entry["need_classes"], entry["judged"]
         if (
@@ -387,7 +401,7 @@ def parse_keys(data):
         for alias, value in needs.items():
             if not hooks._ALIAS_RE.fullmatch(alias) or value not in hooks.DATA_CLASSES:
                 return None
-        keys[key_id] = _Key(module, key_id, dict(needs), judged)
+        keys[key_id] = _Key(module, key_id, dict(needs), judged, _TRANSCRIPTION in entry)
     return keys
 
 
