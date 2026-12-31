@@ -398,19 +398,23 @@ findings; 2: the target, Keycloak or an add-on's check could not be read.
 
 **After `restore`, `rollback` and `recover-snapshot`** the check runs by itself once the
 stack is up, after `post-restore` and the erasure probe, and once the start gate has
-finished comparing (at most 300 s). It needs the `lifecycle` profile, which keeps the
-erasure journal. With findings it prints the next step and holds the core start gate closed
-(papaia-lifecycle keeps `startgate-hold.json` in its key volume; `doctor startgate` fails with
-`CORE-STARTGATE-ERASURE-HOLD`) until
+replayed the journal in Keycloak. It waits for that at most 300 s, also while
+`papaia-lifecycle` gives no status yet or tries a failed replay again. It needs the
+`lifecycle` profile, which keeps the erasure journal. With findings it prints the next step
+and holds the core start gate closed (papaia-lifecycle keeps `startgate-hold.json` in its key
+volume; `doctor startgate` fails with `CORE-STARTGATE-ERASURE-HOLD`). Findings in Keycloak are looked at again up to four times in
+the next two minutes, since the start gate may erase the accounts only then; each result that
+differs is a run of its own in the audit trail. The hold stays until
 
-- the erasure is repeated (in Keycloak or with the add-on; the start gate has replayed the
-  journal only when its own state was older, as after a snapshot) and `person verify-erasures` runs clean; a run
-  by hand checks from the point in time of the run that set the hold, or
+- `person verify-erasures` runs clean. Run it first; what is still back then is erased again
+  (in Keycloak or with the add-on) before the next run. A run by hand checks from the point in
+  time of the run that set the hold, or
 - an administrator acknowledges with `--ack --reason=<text>`: one audit row
   `erasure_verify_acknowledged` with the reason.
 
-The command that ran the check still succeeds. `doctor state_epoch` shows the last run: `fail`
-while it holds the gate, `warn` for findings or parts not checked.
+The command that ran the check does not end with 0 while the platform is held, although its
+own work is done (`restore`: 3). `doctor state_epoch` shows the last run: `fail` while it
+holds the gate, `warn` for findings or parts not checked.
 
 **The add-on side.** The reserved action `erasure-verify` runs as `docker compose run --rm -T`
 of the declared service, standard input closed, with `PAPAIA_ERASURE_SINCE` (ISO 8601 UTC,

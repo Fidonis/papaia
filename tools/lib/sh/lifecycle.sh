@@ -1698,17 +1698,21 @@ _person_verify() {
 
 # After restore, rollback and recover-snapshot, once the stack is up: $1 the trigger,
 # $2 the restore point (empty for recover-snapshot). Findings hold the start gate closed
-# (lib/erasure_verify.py); the command that ran it still succeeds and names the next
-# step. Only with the lifecycle profile, which keeps the erasure journal.
+# (lib/erasure_verify.py); _ERASURE_HELD is 1 then, and the command that ran it ends with
+# another status than 0. Only with the lifecycle profile, which keeps the erasure journal.
 _erasure_verify_after() {
     local trigger="$1" point="${2:-}"
     local -a flags=(--trigger="$trigger")
     [ -n "$point" ] && flags+=(--restore-point="$point")
     local rc=0
+    _ERASURE_HELD=0
     ( _person_verify ${flags[@]+"${flags[@]}"} ) || rc=$?
     case "$rc" in
         0|3) ;;
-        1) warn "Data of erased persons is back (see above). Erase it again, or acknowledge:"
+        1) _ERASURE_HELD=1
+           warn "The platform is held closed for data of erased persons (see above). Check again:"
+           warn "  papaia-ctl person verify-erasures"
+           warn "What is still back then: erase it again, or acknowledge:"
            warn "  papaia-ctl person verify-erasures --ack --reason=<text>" ;;
         *) warn "The erasure check could not check every part (see above); run"
            warn "'papaia-ctl person verify-erasures' once it is reachable." ;;

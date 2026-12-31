@@ -1767,6 +1767,11 @@ cmd_addon_rollback() {
     _addon_settle_dropped_roles "$addon_name" "$roles_plan" "$delete_roles" \
         || warn "Not every realm role $addon_name dropped is deleted and recorded; see above."
     _me_web_reload_module_ca
+    if [ "$restore_data" -eq 1 ] && [ "${_ERASURE_HELD:-0}" -eq 1 ]; then
+        error "$addon_name is rolled back, but the platform is held closed for data of erased"
+        error "persons; run 'papaia-ctl person verify-erasures' first."
+        exit 3
+    fi
     success "addon rollback complete: $addon_name"
 }
 

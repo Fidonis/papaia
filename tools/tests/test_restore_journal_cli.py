@@ -478,6 +478,27 @@ def test_a_deleted_canary_stays_deleted_after_restore(tmp_path):
     _no_key_anywhere(tmp_path, stack, calls, done)
 
 
+@pytest.mark.parametrize(("trigger", "status"), [("restore", 3), ("rollback", 0)])
+def test_a_restore_that_leaves_the_platform_held_does_not_end_as_complete(
+        tmp_path, trigger, status):
+    """The erasure check found an erased account (#1138). A rollback goes on: the command
+    that started the restore still has steps to do and ends with a failure itself."""
+    stack = _stack(tmp_path)
+    _backup(tmp_path, stack)
+    _after_backup(stack)
+
+    done, _calls = _run(
+        tmp_path, stack,
+        f'_erasure_verify_after() {{ _ERASURE_HELD=1; }}\nRESTORE_TRIGGER={trigger}\n'
+        f'cmd_restore -y --only=addon:flow --identity="{stack["key"]}"'
+        f' --backup-dir="{stack["target"]}"',
+    )
+    assert done.returncode == status, done.stderr + done.stdout
+    assert "OK: restore complete" not in done.stdout
+    last = done.stderr.strip().splitlines()[-1]
+    assert "held closed" in last and "papaia-ctl person verify-erasures" in last
+
+
 def test_the_restore_records_its_duration(tmp_path):
     stack = _stack(tmp_path)
     point = _backup(tmp_path, stack)

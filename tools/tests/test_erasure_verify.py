@@ -7,6 +7,7 @@ start gate hold goes to a recording runner instead of `docker exec`."""
 
 from __future__ import annotations
 
+import argparse
 import hmac
 import json
 import os
@@ -19,10 +20,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import doctor, module_actions, startgate
+from lib import cli, doctor, module_actions, startgate
 from lib import erasure_verify as ev
 
 FIXTURES = Path(__file__).parent / "fixtures"
+REPO = Path(__file__).resolve().parents[2]
+LIFECYCLE_SH = REPO / "tools" / "lib" / "sh" / "lifecycle.sh"
 ANNA = "4c0a9e1d-2b7f-4f53-9d0e-6a1c2b3d4e5f"
 BEN = "7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6"
 CARL = "9e2f3a4b-5c6d-4e7f-8091-a2b3c4d5e6f7"
@@ -61,6 +64,10 @@ class Install:
         self.seq = 0
         self.lines: list[dict] = []
         self.holds: list[list[str]] = []
+        self.time = 0.0
+
+    def sleep(self, seconds: float) -> None:
+        self.time += seconds
 
     def journal(self, kind: str, sub: str, *, at: datetime, obj: str | None = None) -> int:
         self.seq += 1
@@ -106,11 +113,12 @@ class Install:
         kwargs.setdefault("point", None)
         return ev.plan(self.config, Path("."), self.work, **kwargs)
 
-    def finish(self, keycloak) -> dict:
+    def finish(self, keycloak, gate_runner=None) -> dict:
         tree = {"": {"AUTH_PROVIDER": "internal_keycloak"}}
         return ev.finish(
             self.config, Path("."), self.work, tree, keycloak=keycloak,
-            hold_runner=self.hold_runner, gate_runner=_no_docker, sleep=lambda _s: None,
+            hold_runner=self.hold_runner, gate_runner=gate_runner or _gate("open"),
+            sleep=self.sleep, clock=lambda: self.time,
         )  # fmt: skip
 
     def audit(self) -> list[dict]:
@@ -122,6 +130,24 @@ class Install:
 
 def _no_docker(argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(argv, 1, "", "no docker here")
+
+
+def _gate(*states):
+    """papaia-lifecycle's health report, one state per question, the last one for good: a
+    status, (status, what failed), or None for a service that gives none."""
+    left = list(states)
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess:
+        if argv[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(argv, 0, "abc\n", "")
+        state = left.pop(0) if len(left) > 1 else left[0]
+        if state is None:
+            return subprocess.CompletedProcess(argv, 1, "", "not ready")
+        status, failed = state if isinstance(state, tuple) else (state, [])
+        report = {"startgate": {"status": status, "failed": failed}}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(report) + "\n", "")
+
+    return runner
 
 
 class FakeAdmin:
@@ -286,6 +312,7 @@ def test_an_account_erased_after_the_restore_point_that_came_back_is_one_finding
     assert install.holds == [
         ["startgate-hold", "--findings=1", f"--correlation-id={result['correlation_id']}"]
     ]
+    assert install.time == ev.RECHECKS * ev.RECHECK_SECONDS  # it looked again before it said so
     text = ev.render(result)
     assert "1 erased account(s) back" in text and f"account_delete seq {seq}" in text
     assert "--ack --reason" in text
@@ -309,7 +336,7 @@ def test_an_older_lifecycle_image_without_the_hold_is_named_and_the_run_ends(ins
     result = ev.finish(
         install.config, Path("."), install.work, tree,
         keycloak=_keycloak(install, {ANNA: {"enabled": True, "groups": []}}),
-        hold_runner=old_image, gate_runner=_no_docker, sleep=lambda _s: None,
+        hold_runner=old_image, gate_runner=_gate("open"), sleep=lambda _s: None,
     )  # fmt: skip
     assert result["exit_code"] == 1 and result["hold"] == "failed"
     assert "older than this papaia-ctl" in ev.render(result)
@@ -430,18 +457,112 @@ def test_without_the_lifecycle_profile_a_restore_has_nothing_to_check(tmp_path):
         install.plan(trigger="restore", point=POINT)
 
 
+def _wait(install, *states) -> tuple[str | None, float]:
+    status = ev.wait_for_gate(install.config, runner=_gate(*states), sleep=install.sleep,
+                              clock=lambda: install.time)
+    return status, install.time
+
+
 def test_a_run_after_a_restore_waits_for_the_start_gate(install):
-    states = iter(["checking", "behind", "open"])
+    assert _wait(install, "checking", "behind", "open") == ("open", 10)
 
-    def runner(argv):
-        if argv[:2] == ["docker", "ps"]:
-            return subprocess.CompletedProcess(argv, 0, "abc\n", "")
-        report = {"startgate": {"status": next(states)}}
-        return subprocess.CompletedProcess(argv, 0, json.dumps(report) + "\n", "")
 
-    slept: list[float] = []
-    assert ev.wait_for_gate(install.config, runner=runner, sleep=slept.append) == "open"
-    assert len(slept) == 2
+@pytest.mark.parametrize("not_yet", [None, "unverified", ("replay_failed", ["identity"])])
+def test_the_wait_goes_on_while_the_accounts_are_not_replayed(install, not_yet):
+    """No status yet, a target or a Keycloak that did not answer: papaia-lifecycle tries
+    again every 60 s, so none of these is the end of the replay (#1138)."""
+    assert _wait(install, not_yet, "behind", "open") == ("open", 10)
+
+
+def test_the_wait_ends_when_only_an_add_on_is_left_or_the_time_is_up(install):
+    assert _wait(install, ("replay_failed", ["papaia-flow"])) == ("replay_failed", 0)
+    assert _wait(install, None) == (None, ev.GATE_WAIT_SECONDS)
+
+
+def _replayed_later(install, looks: int):
+    """Keycloak with Anna's account back for `looks` looks; then the gate erased it."""
+    left = [looks]
+
+    def ask(tree, config_dir, repo_root, expect):
+        left[0] -= 1
+        users = {ANNA: {"enabled": True, "groups": []}} if left[0] >= 0 else {}
+        return ev.keycloak_states(FakeAdmin(users).call, install.key, expect)
+
+    return ask
+
+
+def test_an_account_the_start_gate_erases_meanwhile_leaves_no_hold(install):
+    """The check found the account before the replay was through. The gate is held from
+    the first finding on, and opened only by a later look that found nothing (#1138)."""
+    install.journal("account_delete", ANNA, at=AFTER)
+    install.plan(trigger="restore", point=POINT)
+    result = install.finish(_replayed_later(install, 2))
+    assert result["exit_code"] == 0 and result["hold"] == "lifted"
+    assert [a[1].split("=")[0] for a in install.holds] == ["--findings", "--clear"]
+    assert ev.load_state(install.config)["hold"] == "lifted"
+    assert [r["detail"]["hold"] for r in install.audit()] == ["set", "lifted"]
+
+
+def test_a_look_that_cannot_ask_keycloak_lifts_nothing(install):
+    install.journal("account_delete", ANNA, at=AFTER)
+    first = _replayed_later(install, 1)
+    looks = []
+
+    def ask(*args):
+        looks.append(1)
+        if len(looks) > 1:
+            raise ev.VerifyError("Keycloak cannot be asked: URLError")
+        return first(*args)
+
+    install.plan(trigger="restore", point=POINT)
+    result = install.finish(ask)
+    assert result["exit_code"] == 1 and result["hold"] == "set"
+    assert len(looks) == 1 + ev.RECHECKS
+    assert len(install.holds) == 1 and "--clear" not in install.holds[0]
+
+
+def test_a_run_by_hand_neither_waits_nor_looks_again(install):
+    install.journal("account_delete", ANNA, at=AFTER)
+    install.plan()
+    result = install.finish(_replayed_later(install, 1), gate_runner=_no_docker)
+    assert result["exit_code"] == 1 and install.time == 0
+
+
+@pytest.mark.parametrize(("code", "hold", "status"), [
+    (0, "lifted", 0), (0, "kept", 1), (2, "kept", 1), (2, "none", 2), (1, "failed", 1),
+])
+def test_the_run_after_a_restore_says_with_its_status_that_the_gate_is_held(
+        tmp_path, monkeypatch, capsys, code, hold, status):
+    monkeypatch.setattr(ev, "finish", lambda *a, **k: {
+        "trigger": "restore", "exit_code": code, "hold": hold})
+    monkeypatch.setattr(ev, "render", lambda result: "")
+    args = argparse.Namespace(config_dir=str(tmp_path), repo_root=str(REPO), work=str(tmp_path),
+                              json=False)
+    assert cli.cmd_erasure_verify_finish(args) == status
+
+
+# ── the shell after a restore ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("status", "held"), [(0, "0"), (1, "1"), (2, "0"), (3, "0")])
+def test_the_shell_keeps_that_the_platform_is_held(tmp_path, status, held):
+    body = LIFECYCLE_SH.read_text(encoding="utf-8")
+    function = body[body.index("_erasure_verify_after() {"):]
+    function = function[: function.index("\n}\n") + 3]
+    done = subprocess.run(
+        ["bash", "-c", f'''set -euo pipefail
+warn() {{ echo "WARN: $*" >&2; }}
+_person_verify() {{ exit {status}; }}
+{function}
+_erasure_verify_after restore {POINT}
+echo "held=$_ERASURE_HELD"'''],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == f"held={held}"
+    if held == "1":
+        first = done.stderr.index("papaia-ctl person verify-erasures\n")
+        assert first < done.stderr.index("--ack")
 
 
 def test_the_check_action_is_reserved():

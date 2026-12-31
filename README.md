@@ -1844,13 +1844,16 @@ When the probe fails,
 `restore` exits with code 3. With `--no-restart` the probe does not run.
 
 **Erasure check.** After the probe, and after `rollback` and `recover-snapshot`, the restore
-runs `papaia-ctl person verify-erasures` once the start gate has finished comparing (with the
+runs `papaia-ctl person verify-erasures` once the start gate has replayed the journal (with the
 `lifecycle` profile): an account the journal `identity` deleted that exists again, a
 deactivation or group removal since the point that is undone, and the data of erased persons
 in every add-on that declares the check action `erasure-verify`. Counts and journal seqs
-only, one audit row `erasure_verify`. With findings the core start gate stays closed until
-the erasure is repeated and the check runs clean, or an administrator acknowledges with
-`papaia-ctl person verify-erasures --ack --reason=<text>`; `restore` itself still succeeds.
+only, one audit row `erasure_verify`. With findings the core start gate stays closed; the
+check looks again for two minutes and opens it when nothing is back any more. Otherwise
+`restore` ends with a warning and exit code 3 although the data is restored: run
+`papaia-ctl person verify-erasures` first. A clean run opens the platform; what is still back
+is erased again, or an administrator acknowledges with
+`papaia-ctl person verify-erasures --ack --reason=<text>`.
 Run it by hand at any time; see
 [docs/person-requests.md](docs/person-requests.md#erasure-check-after-a-restore).
 
