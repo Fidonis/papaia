@@ -63,7 +63,9 @@ _verify_images() {
     local a
     for a in "$@"; do [[ "$a" != --accept-unlisted=* ]] || echo "verify-accept $a" >> "@LOG@"; done
 }
-# The add-ons the run moves, whose new images are listed as well (lib/sh/lifecycle.sh).
+# The add-ons the run moves, whose new images are listed as well (lib/sh/lifecycle.sh,
+# which declares the array; the stage 0 of an earlier release does not fill it).
+ADDON_IMAGE_MOVED=()
 _addon_image_flags() {
     [ "${#ADDON_IMAGE_MOVED[@]}" -eq 0 ] || echo "image-flags ${ADDON_IMAGE_MOVED[*]}" >> "@LOG@"
 }
