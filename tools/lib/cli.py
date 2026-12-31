@@ -1316,6 +1316,41 @@ def cmd_model_migrate_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_model_config(args: argparse.Namespace) -> int:
+    """`model-config-*`: the operator's models for papaia-manager (lib/model_config.py). One
+    JSON document on stdout; exit 3 when a change is refused and nothing was written."""
+    from . import model_config
+
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    # Popped, so that nothing this command starts sees the key.
+    key = os.environ.pop(model_config.KEY_ENV, None) or None
+    action = args.command.removeprefix("model-config-")
+    try:
+        if action == "show":
+            answer = model_config.show(config_dir, repo_root)
+        elif action == "check":
+            request = model_config.load_request(Path(args.request))
+            answer = model_config.check(config_dir, repo_root, request, key)
+        elif action == "apply":
+            request = model_config.load_request(Path(args.request))
+            answer = model_config.apply(config_dir, repo_root, request, args.person, key)
+        elif action == "approve":
+            answer = model_config.approve(config_dir, repo_root, args.id, args.person)
+        elif action == "reject":
+            answer = model_config.reject(config_dir, args.id, args.person)
+        else:
+            answer = model_config.revert(config_dir, args.id, args.person)
+    except model_config.UsageError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except model_config.Refused as exc:
+        print(json.dumps(model_config.result("refused", errors=exc.errors), ensure_ascii=False))
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 3
+    print(json.dumps(answer, ensure_ascii=False))
+    return 0
+
+
 def cmd_rag_egress(args: argparse.Namespace) -> int:
     """`papaia-ctl rag egress`: the allow list of the RAG ingester at papaia-egress follows
     its job catalog again (lib/rag_network.py). The proxy reads the new list within
@@ -1366,6 +1401,9 @@ def _settings_change(args: argparse.Namespace, change) -> int:
         return 3
     if not outcome.changed:
         print(f"{args.key} unchanged.")
+    elif outcome.at_start and args.key == settings.CURRENCY_KEY:
+        print(f"{args.key} stored; the gateway's price list carries it after the next "
+              "'papaia-ctl start'.")
     elif outcome.at_start:
         print(f"{args.key} stored; new chats start with it after the next 'papaia-ctl start'.")
     elif outcome.at_once:
@@ -6099,6 +6137,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_catalog_render = sub.add_parser("catalog-render")
     p_catalog_render.add_argument("--require-presets", action="store_true")
     p_catalog_render.set_defaults(func=cmd_catalog_render)
+
+    p_model_show = sub.add_parser("model-config-show")
+    p_model_show.set_defaults(func=cmd_model_config)
+
+    for action in ("check", "apply"):
+        p_model_change = sub.add_parser(f"model-config-{action}")
+        p_model_change.add_argument("--request", required=True)
+        p_model_change.set_defaults(func=cmd_model_config)
+        if action == "apply":
+            p_model_change.add_argument("--requested-by", dest="person", required=True)
+
+    for action, flag in (("approve", "--approved-by"), ("reject", "--rejected-by"),
+                         ("revert", "--requested-by")):
+        p_model_change = sub.add_parser(f"model-config-{action}")
+        p_model_change.add_argument("--id", required=True)
+        p_model_change.add_argument(flag, dest="person", required=True)
+        p_model_change.set_defaults(func=cmd_model_config)
 
     p_rag_egress = sub.add_parser("rag-egress")
     p_rag_egress.set_defaults(func=cmd_rag_egress)

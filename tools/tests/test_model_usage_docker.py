@@ -23,7 +23,15 @@ import yaml
 from install_helpers import Installation, run_cli
 from test_agentgateway import FLAGS, WORK_KEY, _give_keys, _profiles
 
-from lib import agentgateway, agentgateway_access, common, model_usage, person_core
+from lib import (
+    agentgateway,
+    agentgateway_access,
+    common,
+    model_file,
+    model_gateway,
+    model_usage,
+    person_core,
+)
 
 pytestmark = pytest.mark.skipif(
     shutil.which("docker") is None
@@ -209,7 +217,15 @@ def stack(tmp_path_factory) -> Stack:
     profiles = [p for p in env["COMPOSE_PROFILES"].split(",") if p != "lifecycle"]
     common.write_env_file(inst.config / ".env", {
         "COMPOSE_PROFILES": ",".join([*profiles, "agentgateway"]), **NAMES,
+        model_gateway.DEFAULT_MODEL_VAR: "priced-chat",
     })
+    # A model with a price, behind the chat alias: what the stand-in answers is priced.
+    models = inst.config / model_file.MODELS_FILE
+    models.parent.mkdir(parents=True, exist_ok=True)
+    models.write_text(yaml.safe_dump({"models": [{
+        "name": "priced-chat", "url": "http://localai:8080/v1",
+        "price": {"input": 2, "output": 10},
+    }]}), encoding="utf-8")
     common.write_env_file(inst.repo / "src" / ".env", NAMES)
     run_cli(inst.repo, inst.config, "render")
     _give_keys(inst.config)
@@ -333,6 +349,27 @@ def test_the_table_has_the_columns_and_the_trigger_the_code_relies_on(stack, tra
     assert "Authorization" in errors, errors
     assert stack.psql("SELECT count(*) FROM public.request_logs WHERE error = 'Authorization' "
                       "AND attributes_json ? 'agw.ai.original_model';") == "0"
+
+
+def test_a_request_is_recorded_with_its_cost(stack, traffic):
+    # 7 tokens in at 2 and 5 out at 10 per million, whether the answer is streamed or not.
+    # The stand-in names another model than asked, so the rates are found by the name
+    # asked for.
+    costs = stack.psql("SELECT cost FROM public.request_logs "
+                       "WHERE http_status = 200;").splitlines()
+    assert costs and all(float(c) == pytest.approx(64e-6) for c in costs), costs
+
+
+def test_the_manager_reads_the_prices_with_its_key_alone(stack, traffic):
+    key = (stack.inst.config / agentgateway.MANAGER_KEY_FILE).read_text("utf-8").strip()
+    status, body = stack.call(None, key=key, port=15001, path="/papaia/prices", method="GET")
+    assert status == 200, body
+    listed = json.loads(body)
+    assert listed["currency"] == "USD"
+    assert listed["models"]["priced-chat"] == listed["models"]["papaia-chat"] == {
+        "input": "2", "output": "10"}
+    status, body = stack.call(None, port=15001, path="/papaia/prices", method="GET")
+    assert status == 401 and b"currency" not in body, (status, body)
 
 
 def test_the_manager_reads_the_counts_and_no_single_request(stack, traffic):

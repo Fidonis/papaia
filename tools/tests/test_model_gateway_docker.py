@@ -52,7 +52,7 @@ import live_names
 import pytest
 import yaml
 
-from lib import common, envtree, halt, model_gateway, render_core, resolve
+from lib import common, envtree, halt, model_file, model_gateway, render_core, resolve
 from lib import secrets as core_secrets
 from tests.test_render_core import _install_voice_module
 
@@ -182,9 +182,11 @@ def _install_localai(repo_root: Path) -> None:
 
 
 def _set_up_with_local_ai(repo_root: Path, config_dir: Path, backup: Path,
-                          *profiles: str, further: tuple[dict, ...] = ()) -> None:
+                          *profiles: str, further: tuple[dict, ...] = (),
+                          own: str = "") -> None:
     """`papaia-ctl setup --local-ai` as far as the gateway is concerned, with the further
-    `profiles`, then the render; `further` are models of the operator's overlay."""
+    `profiles`, then the render; `further` are models of the operator's overlay, `own` is
+    the operator's models.yaml."""
     envtree.init(config_dir, repo_root, env_name="papaia")
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     tree = core_secrets.generate_missing_secrets(tree, envtree.load_seed_tree(repo_root))
@@ -211,6 +213,10 @@ def _set_up_with_local_ai(repo_root: Path, config_dir: Path, backup: Path,
         overlay = config_dir / "overlay" / "ai" / "litellm" / "config.yaml"
         overlay.parent.mkdir(parents=True, exist_ok=True)
         overlay.write_text(yaml.safe_dump({"model_list": list(further)}), encoding="utf-8")
+    if own:
+        models = config_dir / model_file.MODELS_FILE
+        models.parent.mkdir(parents=True, exist_ok=True)
+        models.write_text(own, encoding="utf-8")
     render_core.render(config_dir, repo_root)
 
 
@@ -316,9 +322,11 @@ def _compose_file(
 def gateway(request, tmp_path, repo_root, config_dir):
     """The gateway of an installation with the local engines. Parametrized with True also
     with the profiles work and voice, and without LibreChat; parametrized with a tuple of
-    entries, with these models of the operator's overlay."""
+    entries, with these models of the operator's overlay; with a text, with this
+    models.yaml."""
     param = getattr(request, "param", ())
     speech = param is True
+    own = param if isinstance(param, str) else ""
     backup = tmp_path / "backup"
     backup.mkdir()
     _install_localai(repo_root)
@@ -326,7 +334,7 @@ def gateway(request, tmp_path, repo_root, config_dir):
         _install_voice_module(repo_root)
     _set_up_with_local_ai(
         repo_root, config_dir, backup, *(("work", "voice") if speech else ()),
-        further=() if speech else param,
+        further=() if speech or own else param, own=own,
     )
     (config_dir / "addons" / MODULE).mkdir(parents=True)
     (config_dir / "addons" / MODULE / ".env").write_text("PROBE=1\n", encoding="utf-8")
@@ -890,3 +898,22 @@ def test_the_admin_ui_cannot_turn_on_the_new_chat_and_artifacts(gateway):
     _run(*gateway["compose"], "restart", "litellm")
     model_gateway.wait_ready(admin, timeout=240)
     assert_off()
+
+
+_PRICED = """\
+models:
+  - name: priced-chat
+    url: http://localai:8080/v1
+    key: LOCALAI_API_KEY
+    price: {input: 2, output: 10}
+"""
+
+
+@pytest.mark.parametrize("gateway", [_PRICED], indirect=True, ids=["priced"])
+def test_a_request_costs_what_its_tokens_cost_at_the_price(gateway):
+    model_gateway.wait_ready(model_gateway.connect(gateway["config_dir"]), timeout=240)
+    doc = _call(gateway["master"], "POST", "/v1/chat/completions", {
+        "model": "priced-chat", "messages": [{"role": "user", "content": "say pong"}]})
+    assert doc["status"] == 200, doc
+    # The stand-in counts 3 tokens in and 1 out: at 2 and 10 per million.
+    assert float(doc["headers"]["x-litellm-response-cost"]) == pytest.approx(16e-6), doc
