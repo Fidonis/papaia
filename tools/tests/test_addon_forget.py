@@ -940,6 +940,37 @@ def test_forget_removes_the_settings_and_releases_the_name(
     ) is None
 
 
+def test_a_forget_that_cannot_delete_a_folder_keeps_the_records(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Deleted before the records go, so a second run starts from what the first one had."""
+    world.install("acme-crm", _exposes("acme-crm-user"))
+    bundle = world.config / "addons" / "acme-crm"
+    bundle.mkdir(parents=True)
+    world.uninstall("acme-crm")
+    dropped: list[str] = []
+    drop = addon_names.Writer.restore
+
+    def restore(self, module, *args):
+        dropped.append(module)
+        return drop(self, module, *args)
+
+    def refuse(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(addon_names.Writer, "restore", restore)
+    with monkeypatch.context() as patched:
+        patched.setattr(af.shutil, "rmtree", refuse)
+        assert world.forget("acme-crm", apply=True) == af.REFUSED
+
+    assert dropped == [] and not world.tombstone("acme-crm").lifted
+    assert "Permission denied" in capsys.readouterr().err
+
+    assert world.forget("acme-crm", apply=True) == af.DONE
+    assert dropped == ["acme-crm"] and not bundle.exists()
+    assert world.tombstone("acme-crm").lifted
+
+
 def test_forget_keeps_what_another_addon_serves(world: World) -> None:
     world.install("paperless", _exposes(audience="mcp-paperless"))
     world.install("paperless-connect", _exposes(audience="mcp-paperless"))

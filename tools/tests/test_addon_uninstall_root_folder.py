@@ -1,4 +1,4 @@
-"""`addon uninstall --purge-data` with a folder of root in the add-on's config bundle.
+"""`addon uninstall --purge-data` and `addon forget` with a folder of root in the config bundle.
 
 An add-on with `client_keys` mounts `addons/<name>/keys`; the container engine makes the
 missing folder for root, and a step of the add-on that runs as root writes its public keys
@@ -7,7 +7,8 @@ so a short-lived container does, and what it cannot do is known before anything 
 
 Hermetic: `docker` is a shell function whose `run` stands in for a root container: it makes
 the mounted folder writable first. A folder without write permission plays the one of root,
-which does not work when the tests run as root. `addon-uninstall` is the real command.
+which does not work when the tests run as root. `addon-uninstall` and
+`addon-forget` are the real commands.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import cli_addon, envtree
+from lib import addon_forget, cli_addon, envtree
 from tests.test_addon import _install_args, _name_args
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -61,9 +62,20 @@ _docker_gate_refresh() { :; }
 py_cli() {
     case "$1" in
         addon-path) echo "@BUNDLE@" ;;
-        addon-project) echo paperless ;;
-        addon-uninstall)
-            echo "addon-uninstall" >> "@LOG@"
+        addon-project)
+            case "$*" in
+                *--check=own*)
+                    if [ -n "${FOREIGN:-}" ]; then
+                        echo "ERROR: another installation" >&2
+                        return 4
+                    fi ;;
+            esac
+            echo paperless ;;
+        addon-uninstall|addon-forget)
+            case "$*" in
+                *--apply*) echo "$1 --apply" >> "@LOG@" ;;
+                *) echo "$1" >> "@LOG@" ;;
+            esac
             PYTHONPATH="@TOOLS@" "@PYTHON@" -m lib.cli --repo-root "$REPO_ROOT" \\
                 --config-dir "$CONFIG_DIR" "$@"
             ;;
@@ -106,7 +118,8 @@ def installed(repo_root: Path, config_dir: Path):
 
 
 def _uninstall(
-    tmp_path: Path, config_dir: Path, repo_root: Path, *flags: str, fails: str = ""
+    tmp_path: Path, config_dir: Path, repo_root: Path, *flags: str, fails: str = "",
+    foreign: str = "", command: str = "uninstall",
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     assert BASH is not None
     log = tmp_path / "calls.log"
@@ -118,9 +131,9 @@ def _uninstall(
     }.items():
         harness = harness.replace(f"@{key}@", value.as_posix())
     done = subprocess.run(
-        [BASH, "-c", f"{harness}\ncmd_addon_uninstall paperless {' '.join(flags)}"],
+        [BASH, "-c", f"{harness}\ncmd_addon_{command} paperless {' '.join(flags)}"],
         capture_output=True, text=True, timeout=120, check=False,
-        env={**os.environ, "DOCKER_FAILS": fails},
+        env={**os.environ, "DOCKER_FAILS": fails, "FOREIGN": foreign},
     )
     return done, log.read_text(encoding="utf-8").splitlines()
 
@@ -208,3 +221,84 @@ def test_a_bundle_that_cannot_be_deleted_is_no_longer_registered(
     assert not _registered(config_dir)
     err = capsys.readouterr().err
     assert f"sudo rm -r '{installed.parent}'" in err
+
+
+@pytest.mark.parametrize("fails", ["", "sh rm"])
+def test_the_add_on_of_another_installation_is_refused_before_the_folders_are_looked_at(
+    installed, tmp_path, config_dir, repo_root, fails
+):
+    done, calls = _uninstall(
+        tmp_path, config_dir, repo_root, "--purge-data", fails=fails, foreign="1")
+
+    assert done.returncode == 2
+    assert "another installation" in done.stderr
+    assert "chown" not in done.stderr
+    assert calls == []
+    assert (installed / "client.jwks.json").is_file() and _registered(config_dir)
+
+
+@pytest.fixture
+def held(installed, tmp_path, config_dir, repo_root):
+    """The add-on uninstalled with its settings kept; no realm to ask when it is forgotten."""
+    done, _ = _uninstall(tmp_path, config_dir, repo_root)
+    assert done.returncode == 0, done.stderr
+    with (config_dir / ".env").open("a", encoding="utf-8") as env:
+        env.write("AUTH_PROVIDER=external_oidc\n")
+    assert _is_held(config_dir)
+    return installed
+
+
+def _is_held(config_dir: Path) -> bool:
+    return not addon_forget.tombstones(config_dir)["paperless"].lifted
+
+
+def _forget(tmp_path, config_dir, repo_root, flags="-y", fails=""):
+    return _uninstall(tmp_path, config_dir, repo_root, flags, fails=fails, command="forget")
+
+
+def test_forget_deletes_a_folder_of_root_through_a_container(
+    held, tmp_path, config_dir, repo_root
+):
+    done, calls = _forget(tmp_path, config_dir, repo_root)
+
+    assert done.returncode == 0, done.stderr
+    assert calls == ["addon-forget", "docker run sh", "docker run rm", "addon-forget --apply"]
+    assert not held.parent.exists()
+    assert not _is_held(config_dir)
+
+
+def test_forget_without_the_container_changes_nothing(held, tmp_path, config_dir, repo_root):
+    before = {p: p.read_bytes() for p in (config_dir / "security").rglob("*") if p.is_file()}
+
+    done, calls = _forget(tmp_path, config_dir, repo_root, fails="sh rm")
+
+    assert done.returncode == 3
+    assert calls == ["addon-forget", "docker run sh"]
+    assert f"sudo chown -R {os.getuid()}:{os.getgid()} '{held}'" in done.stderr
+    assert "Nothing was changed" in done.stderr
+    assert (held / "client.jwks.json").is_file() and (held.parent / ".env").is_file()
+    assert before == {p: p.read_bytes() for p in (config_dir / "security").rglob("*")
+                      if p.is_file()}
+
+
+def test_a_forget_that_cannot_delete_keeps_the_name_and_runs_again(
+    held, tmp_path, config_dir, repo_root
+):
+    done, calls = _forget(tmp_path, config_dir, repo_root, fails="rm")
+
+    assert done.returncode == 3
+    assert calls == ["addon-forget", "docker run sh", "docker run rm"]
+    assert "still held" in done.stderr
+    assert _is_held(config_dir) and (held.parent / ".env").is_file()
+
+    done, _ = _forget(tmp_path, config_dir, repo_root)
+    assert done.returncode == 0, done.stderr
+    assert not held.parent.exists() and not _is_held(config_dir)
+
+
+def test_forget_deletes_nothing_without_a_confirmation(held, tmp_path, config_dir, repo_root):
+    done, calls = _forget(tmp_path, config_dir, repo_root, flags="")
+
+    assert done.returncode == 2
+    assert "docker run rm" not in calls and "addon-forget --apply" not in calls
+    assert held.is_dir() and _is_held(config_dir)

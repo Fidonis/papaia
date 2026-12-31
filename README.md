@@ -2385,7 +2385,9 @@ kept because something names it or that was made by hand, unless another install
 declares it, and a client without a mark of the core that carries its name (`<name>`,
 `mcp-<name>`, with or without a suffix): remove what names the role, or delete the role or
 client in Keycloak first. It then removes `addons/<name>/` with every generated secret, the
-allow-lists of its audiences and the keys of its service accounts.
+allow-lists of its audiences and the keys of its service accounts. A folder in there that a
+container wrote as root is deleted as by `addon uninstall --purge-data`; when that cannot work, the
+command exits 3 before anything is changed and names the `sudo chown` to run first.
 Volumes that were kept cannot be used with newly generated secrets.
 
 papaia-connect offers no removal of the bindings and keys it holds for a service account, and

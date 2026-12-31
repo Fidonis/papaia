@@ -2189,6 +2189,11 @@ cmd_addon_forget() {
     py_cli addon-forget --name="$addon_name" || rc=$?
     # 10: it may be released once confirmed; anything else is done or refused.
     [ "$rc" -eq 10 ] || return "$rc"
+    # As for `uninstall --purge-data`: folders of root in its settings (`keys`).
+    if ! _addon_delete_foreign_folders "$addon_name" check; then
+        error "Nothing was changed; the name $addon_name is still held."
+        exit 3
+    fi
     if [ "$yes" -eq 0 ]; then
         if ! is_tty; then
             error "Nothing was changed. Without a terminal, confirm with -y."
@@ -2198,6 +2203,10 @@ cmd_addon_forget() {
             info "Nothing was changed."
             return 0
         fi
+    fi
+    if ! _addon_delete_foreign_folders "$addon_name" delete; then
+        error "The name $addon_name is still held and the rest of its settings is still there."
+        exit 3
     fi
     py_cli addon-forget --name="$addon_name" --apply
 }

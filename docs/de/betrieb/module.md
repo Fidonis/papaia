@@ -593,7 +593,9 @@ anderes installiertes Modul deklariert sie), und ein Client ohne Kennzeichen des
 Namen trägt (`<modul>`, `mcp-<modul>`, auch mit Anhang): Zuerst die Nennung entfernen oder
 Rolle bzw. Client in Keycloak löschen. Er löscht danach
 `addons/<modul>/` mit allen erzeugten Geheimnissen, die Freigabelisten seiner Audiences und
-die Schlüssel seiner Dienstkonten. Behaltene Volumes lassen sich mit neu erzeugten
+die Schlüssel seiner Dienstkonten. Ordner darin, die ein Container als root geschrieben hat
+(etwa `keys`), löscht er über einen kurzlebigen Container. Geht das nicht, endet er mit Status 3,
+ändert nichts und nennt den nötigen Befehl `sudo chown`. Behaltene Volumes lassen sich mit neu erzeugten
 Geheimnissen nicht mehr öffnen. Er fragt nach; ohne Terminal braucht er `-y`.
 
 Für die Bindungen und Schlüssel, die papaia-connect für ein Dienstkonto hält, bietet der Dienst
