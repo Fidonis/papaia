@@ -149,6 +149,13 @@ def test_a_local_issuer_adds_no_public_roots(tmp_path, host_roots):
     assert edge_pki.trust_bundle_path(config).read_text() == PLATFORM_CA
 
 
+def test_before_there_is_a_ca_the_public_roots_make_no_bundle(tmp_path, host_roots):
+    config = _config(tmp_path, **DOMAIN)
+    (config / "certs" / "local-ca.crt").unlink(missing_ok=True)
+    assert edge_pki.write_trust_bundle(config) is None
+    assert not edge_pki.trust_bundle_path(config).exists()
+
+
 def test_a_ca_the_host_trusts_itself_is_named_once(tmp_path, host_roots):
     config = _config(tmp_path, **DOMAIN)
     host_roots.write_text(PLATFORM_CA + PUBLIC_A + "\n")
@@ -163,18 +170,16 @@ def test_a_host_without_a_file_of_roots_keeps_the_two_cas(tmp_path, monkeypatch)
     assert edge_pki.trust_bundle_path(config).read_text() == PLATFORM_CA
 
 
-def test_a_certificate_of_the_operator_gets_the_public_roots_too(tmp_path, host_roots):
-    # Without the edge CA the services were left with the platform CA alone.
+def test_with_a_certificate_bundle_of_the_operator_the_services_keep_what_they_trust(
+    tmp_path, host_roots
+):
+    # An override of the operator that sorts before the generated one keeps its effect.
     from lib import setup_answers
 
     config = _config(tmp_path, **DOMAIN)
     (config / setup_answers.RECORD_FILE).write_text("answers:\n  tls: /etc/papaia/edge.pem\n")
-    edge_reach.generate_override(config)
-    assert _written(config)["papaia-work-bff"] == {
-        "environment": {"WORK_OIDC_CA_FILE": "/certs/edge-trust.crt"}
-    }
-    bundle = edge_pki.trust_bundle_path(config).read_text()
-    assert bundle == f"{PLATFORM_CA}{PUBLIC_A}\n{PUBLIC_B}\n"
+    assert edge_reach.generate_override(config) is None
+    assert not edge_pki.trust_bundle_path(config).exists()
 
 
 def test_the_bundle_with_the_hosts_own_roots_can_be_loaded(tmp_path):

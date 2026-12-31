@@ -167,9 +167,9 @@ def public_issuer(root: dict[str, str]) -> bool:
 
 def write_trust_bundle(config_dir: Path) -> Path | None:
     """Writes `certs/edge-trust.crt` from the platform CA (`certs/local-ca.crt`) and the
-    edge CA, whichever exist, and the public roots of this host when the issuer has a
-    public name; the path, or None (and no file) when there is none of them. The file is
-    only rewritten when its content changes.
+    edge CA, whichever exist, with the public roots of this host when the issuer has a
+    public name; the path, or None (and no file) when neither CA exists. The file is only
+    rewritten when its content changes.
 
     The public roots are in it because most services trust the file they are given and
     nothing besides: with a certificate of a public CA on the issuer's host they could not
@@ -183,7 +183,7 @@ def write_trust_bundle(config_dir: Path) -> Path | None:
             continue
         if text and text not in parts:
             parts.append(text)
-    if public_issuer(common.parse_env_file(config_dir / ".env")):
+    if parts and public_issuer(common.parse_env_file(config_dir / ".env")):
         # A host that trusts one of the two CAs itself lists it among its roots.
         known = "\n".join(parts)
         parts += [block for block in public_roots() if block not in known]

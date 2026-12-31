@@ -17,7 +17,7 @@ address, so an internal address cannot stand in for it). Inside a container two 
   platform CA and the edge CA (`certs/edge-trust.crt`) in the variable each service reads
   its extra roots from. Most services take that file for all they trust, so with a public
   issuer name the bundle also holds the public roots of the host: a certificate of a public
-  CA on the issuer's host works too, with `tls: internal` or without.
+  CA that the operator sets on the issuer's proxy host works too.
 
 Both are generated, as the other core overrides are, into `$PAPAIA_CONFIG_DIR/overrides/`
 by `setup` and `render`. They apply only to an installation with the bundled identity
@@ -94,27 +94,19 @@ def loopback_edge(root: dict[str, str], profiles: set[str]) -> str:
     return address if address in ("127.0.0.1", "::1", "localhost") else ""
 
 
-def _trust_bundle(config_dir: Path, root: dict[str, str]) -> Path | None:
-    """`certs/edge-trust.crt`, refreshed, when the edge CA serves the installation or the
-    issuer has a public name; None where the services keep what they trust."""
-    if edge_pki.enabled(config_dir, root):
-        # Named even before the edge CA exists: `pki-issue` (part of `setup` and `start`,
-        # before the stack comes up) makes the CA and rewrites the file.
-        edge_pki.write_trust_bundle(config_dir)
-        return edge_pki.trust_bundle_path(config_dir)
-    if edge_pki.public_issuer(root):
-        return edge_pki.write_trust_bundle(config_dir)
-    return None
-
-
 def override(config_dir: Path, root: dict[str, str]) -> dict | None:
     """The compose override for the active services in `SERVICES`; None when there is
-    nothing to add. Refreshes `certs/edge-trust.crt` where the services are told it."""
+    nothing to add. Refreshes `certs/edge-trust.crt` when the edge CA serves the installation."""
     host = issuer_host(root)
     if not host:
         return None
     profiles = {p.strip() for p in root.get("COMPOSE_PROFILES", "").split(",") if p.strip()}
-    bundle = _trust_bundle(config_dir, root)
+    bundle = None
+    if edge_pki.enabled(config_dir, root):
+        # Named even before the edge CA exists: `pki-issue` (part of `setup` and `start`,
+        # before the stack comes up) makes the CA and rewrites the file.
+        edge_pki.write_trust_bundle(config_dir)
+        bundle = edge_pki.trust_bundle_path(config_dir)
     local = _is_local(host)
     services: dict = {}
     for name, (profile, variable) in SERVICES.items():
@@ -209,7 +201,10 @@ def addon_override(
     local_ca_env = manifest.get("local_ca_env")
     if not host or not isinstance(local_ca_env, dict):
         return None
-    bundle = _trust_bundle(config_dir, root)
+    bundle = None
+    if edge_pki.enabled(config_dir, root):
+        edge_pki.write_trust_bundle(config_dir)
+        bundle = edge_pki.trust_bundle_path(config_dir)
     local = _is_local(host)
     env = {"PAPAIA_CONFIG_DIR": str(config_dir), **env}
     services = compose.get("services") if isinstance(compose, dict) else None

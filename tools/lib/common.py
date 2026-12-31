@@ -434,12 +434,14 @@ def generated_override_text(document: object) -> str:
 
 
 def share_dir(folder: Path) -> None:
-    """share_tree for `folder` alone: what lies below it keeps the mode it has."""
+    """share_tree for `folder` alone: what lies below it keeps the mode it has. A folder of
+    another account keeps its mode too; only its owner may change it."""
     if os.name == "nt" or folder.is_symlink() or not folder.is_dir():
         return
     current = stat.S_IMODE(os.lstat(folder).st_mode)
     if current & SHARED_DIR_BITS != SHARED_DIR_BITS:
-        os.chmod(folder, current | SHARED_DIR_BITS)
+        with contextlib.suppress(PermissionError):
+            os.chmod(folder, current | SHARED_DIR_BITS)
 
 
 def share_tree(top: Path) -> None:

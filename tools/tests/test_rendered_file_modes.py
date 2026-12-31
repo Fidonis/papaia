@@ -222,11 +222,13 @@ def test_a_render_opens_the_certificates_folder_and_nothing_below_it(repo_root, 
     private = certs / "operator"
     private.mkdir(parents=True)
     private.chmod(0o700)
+    trust = certs / "trust"
+    trust.mkdir(mode=0o700)
     certs.chmod(0o700)
 
     render_core.render(config_dir, repo_root)
 
-    assert (_mode(certs), _mode(private)) == (0o755, 0o700)
+    assert (_mode(certs), _mode(trust), _mode(private)) == (0o755, 0o755, 0o700)
 
 
 def test_share_dir_only_adds_bits_and_follows_no_link(tmp_path):
