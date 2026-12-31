@@ -77,6 +77,10 @@
         "description": "agentgateway administrator (preview, profile agentgateway: its read-only administration UI)"
       },
       {
+        "name": "agentgateway-editor",
+        "description": "May change the models and provider keys of the model gateway in papaia-manager; not part of papaia-admin, given on purpose"
+      },
+      {
         "name": "manager-admin",
         "description": "papaia-manager administrator (add-ons, catalogues, services, backup, jobs)"
       },
