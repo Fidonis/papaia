@@ -168,6 +168,14 @@ cmd_addon_install() {
             exit 2
         fi
     fi
+    # Registered either way (exit 0): the values may follow in the .env before the start.
+    local open=""
+    open="$(py_cli addon-open-values --name="$addon_name" | tr -d '\r' | paste -sd ' ' -)" || open=""
+    if [ -n "$open" ]; then
+        warn "Addon $addon_name is installed, but there is no value yet for $open."
+        warn "Set it in $CONFIG_DIR/addons/$addon_name/.env; 'papaia-ctl addon start $addon_name' refuses until then."
+        return 0
+    fi
     success "addon install complete: $addon_name"
 }
 

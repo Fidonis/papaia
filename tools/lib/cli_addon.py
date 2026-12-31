@@ -1427,6 +1427,24 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     return 0
 
 
+def cmd_addon_open_values(args: argparse.Namespace) -> int:
+    """Print, one per line, the keys of an add-on's `.env` that still hold CHANGE_ME and keep
+    it from starting, for the end of `addon install`. A secret copied from Keycloak later
+    (REPLACE_WITH_) is on the checklist the install prints and not named here."""
+    config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
+    for entry in (deployment.load(config_dir) or {}).get("addons") or []:
+        if entry.get("name") != args.name:
+            continue
+        manifest, _ = deployment.load_addon_manifest(
+            deployment.resolve_addon_path(entry, repo_root)
+        )
+        bundle = common.parse_env_file(config_dir / "addons" / args.name / ".env")
+        for key in addons.unset_placeholders(config_dir, args.name, manifest or {}):
+            if bundle.get(key, "").startswith("CHANGE_ME"):
+                print(key)
+    return 0
+
+
 def _refuse_placeholders(config_dir: Path, name: str, manifest: dict) -> bool:
     """Name the keys of add-on `name` that still hold CHANGE_ME or REPLACE_WITH_ once the
     start has filled what it fills itself, and say where to set them. True when there is

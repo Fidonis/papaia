@@ -5924,6 +5924,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_names_check.add_argument("--name", required=True)
     p_names_check.set_defaults(func=cli_addon.cmd_addon_names_check)
 
+    p_open_values = sub.add_parser("addon-open-values")
+    p_open_values.add_argument("--name", required=True)
+    p_open_values.set_defaults(func=cli_addon.cmd_addon_open_values)
+
     p_account_folders = sub.add_parser("addon-account-folders")
     p_account_folders.add_argument("--name", required=True)
     p_account_folders.set_defaults(func=cli_addon.cmd_addon_account_folders)

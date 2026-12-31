@@ -338,7 +338,8 @@ env_prompts:                       # optional: metadata per .env.example key
     secret: true                   # true | false; overrides name heuristic
     min:   1                       # for integer/decimal: lower bound
     max:   65535                   # for integer/decimal: upper bound
-    pattern: "^[a-z]+$"           # regex for type: text (HTML + server)
+    pattern: "^[a-z]+$"           # regex for type: text (HTML + server); `addon install`
+                                   # at a terminal checks it for every type
     default: "http://localhost"    # static fallback value
     default_from_core: ENV_KEY     # value from the Core .env (overrides default);
                                    # `<HOST_KEY>_HOST` of one of the add-on's own
@@ -347,7 +348,9 @@ env_prompts:                       # optional: metadata per .env.example key
                                    # CHANGE_ME key named so needs no default_from_core.
     optional: true                 # a CHANGE_ME / REPLACE_WITH_ value left in this key
                                    # does not stop `addon start` (the add-on copes
-                                   # without it); any other key with such a value does
+                                   # without it); any other key with such a value does.
+                                   # At a terminal `addon install` takes an empty answer
+                                   # for it and asks again for every other key
   OTHER_API_KEY:
     secret: true
     default_from_addon: "other-addon:OTHER_API_KEY"
