@@ -65,8 +65,9 @@ the person wrote or confirmed. A message with an attached file teaches nothing.
 
 The model that learns is the one behind `papaia-structured`, the default model unless the
 overlay names another. A message goes to it only while its route is rated at least as high as
-the route the person chose: with a cloud default, a conversation with a local model rated
-higher teaches nothing.
+the route the person chose and as the class the request names (`x-papaia-data-class`): with a
+cloud default, neither a conversation with a local model rated higher nor one that names a
+higher class teaches anything.
 
 ### Knowledge that comes about by itself
 

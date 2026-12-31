@@ -494,6 +494,21 @@ def test_learning_never_takes_a_message_to_a_lower_route(learner, learner_class,
     assert bool(learner.learned) is learned
 
 
+@pytest.mark.parametrize(("learner_class", "model", "header", "learned"), [
+    ("personal", "mid", "confidential", False), ("confidential", "mid", "confidential", True),
+    ("personal", "local", "internal", False), ("personal", "mid", "no-class", False),
+    ("personal", "mid", None, True),
+])
+def test_learning_takes_the_class_a_request_names(learner, learner_class, model, header,
+                                                   learned):
+    learner._guard = Guard({**ROUTES, "papaia-structured": learner_class})
+    data = request(model=model)
+    if header is not None:
+        data["proxy_server_request"]["headers"]["x-papaia-data-class"] = header
+    rounds(learner, data)
+    assert bool(learner.learned) is learned
+
+
 def test_learning_asks_the_alias_the_gateway_judges(hooks):
     compose = yaml.safe_load((HOOKS.parents[2] / "infra" / "memory" / "docker-compose.yml")
                              .read_text(encoding="utf-8"))
