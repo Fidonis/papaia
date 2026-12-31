@@ -568,14 +568,20 @@ def test_with_four_eyes_a_second_person_applies_a_change(installation):
     _render(installation)
     run_cli(installation.repo, installation.config, "settings-set",
             "--key=approvals.four_eyes", "--value=on")
+    proposed = _external(type="chat", context=32768, price={"input": "0.15", "output": 2},
+                         **{"class": "internal", "features": ["tools"]})
     answer = _apply(installation, _request(
-        installation, set=[_external()], provider_key_for="team-chat",
+        installation, set=[proposed], provider_key_for="team-chat",
         trust=[f"https://{_HOST}:8443"]), _KEY)
     assert answer["status"] == "pending"
     assert not (installation.config / model_file.MODELS_FILE).exists()
     shown = model_config.show(installation.config, installation.repo)
     assert shown["four_eyes"] and shown["pending"]["requested_by"] == _PERSON
     assert shown["pending"]["new_key"] and _KEY not in json.dumps(shown)
+    # The second person sees what is to be applied, the address of the server included.
+    assert shown["pending"]["set"] == [{**proposed, "price": {"input": "0.15", "output": "2"}}]
+    assert shown["pending"]["trust"] == [f"https://{_HOST}:8443"]
+    assert "INFERENCE_HOST" not in json.dumps(shown["pending"])
     pending = installation.config / model_config.PENDING_FILE
     assert pending.stat().st_mode & 0o777 == 0o600
 

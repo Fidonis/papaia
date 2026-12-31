@@ -1125,7 +1125,7 @@ calls the core):
 
 | Command | What it does |
 |---|---|
-| `model-config-show` | the models served, their origin, class and price, the default models, the declared servers, the currency and a waiting change, as JSON |
+| `model-config-show` | the models served, their origin, class and price, the default models, the declared servers, the currency and a waiting change with the entries it proposes (never a key), as JSON |
 | `model-config-check --request=FILE` | checks a change against a private copy of the files and writes nothing |
 | `model-config-apply --request=FILE --requested-by=PERSON` | the same checks, then writes |
 | `model-config-approve --id=ID --approved-by=PERSON` | a second person applies a waiting change |
