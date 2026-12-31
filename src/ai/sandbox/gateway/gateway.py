@@ -577,6 +577,8 @@ class Templates:
         try:
             raw = (self._folder / f"{ident}.yaml").read_bytes()[:64 * 1024]
             found = yaml.safe_load(raw.decode("utf-8"))
+        except FileNotFoundError:
+            return {}  # a template needs no settings
         except Exception:
             # PyYAML raises more than its own errors: ValueError for a date that does not
             # exist, KeyError for a wrong tag. Any of them means the template has no settings.

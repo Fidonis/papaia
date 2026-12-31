@@ -832,13 +832,15 @@ def answers(stdout: object, files: dict | None = None, **result):
     return reply
 
 
-def test_the_templates_of_the_installation_are_listed(build, tmp_path):
+def test_the_templates_of_the_installation_are_listed(build, tmp_path, caplog):
     app = documents_app(build, tmp_path)
     assert payload(call(app, "list_templates"))["templates"] == [
         {"id": "angebot", "format": "docx", "title": "angebot", "description": ""},
         {"id": "brief", "format": "pdf", "title": "Briefbogen", "description": ""},
     ]
     assert app.executor.jobs == []
+    # A template without a settings file is nothing to warn about.
+    assert "cannot be read" not in caplog.text
 
 
 def test_a_document_gets_its_template_and_only_the_images_it_names(build, tmp_path):
@@ -887,12 +889,13 @@ def test_a_document_that_cannot_be_made_starts_no_run(build, tmp_path, arguments
     assert [r["result"] for r in app.rows if r["operation"] == "create_document"] == ["denied"]
 
 
-def test_a_template_with_unreadable_settings_is_still_offered(build, tmp_path):
+def test_a_template_with_unreadable_settings_is_still_offered(build, tmp_path, caplog):
     app = documents_app(build, tmp_path)
     # A date that does not exist: the parser raises ValueError, not an error of its own.
     (tmp_path / "templates" / "brief.yaml").write_text("valid_from: 2026-02-30\n", "utf-8")
     listed = payload(call(app, "list_templates"))["templates"]
     assert {"id": "brief", "format": "pdf", "title": "brief", "description": ""} in listed
+    assert "settings of the template brief cannot be read" in caplog.text
     app.executor.reply = answers({"ok": True, "file": "a.pdf"}, {"a.pdf": b"%PDF"})
     reply = call(app, "create_document", {"format": "pdf", "name": "a", "template": "brief"})
     assert payload(reply)["ok"] is True

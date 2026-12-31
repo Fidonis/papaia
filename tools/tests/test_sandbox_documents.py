@@ -407,7 +407,7 @@ def test_a_text_box_counts_once(work):
     with zipfile.ZipFile(out, "w") as package:
         document = f"<w:document {w}><w:body>{body}</w:body></w:document>"
         package.writestr("word/document.xml", document)
-    assert ooxml.passages(out.getvalue()) == (["Außen", "Im Kasten"], False)
+    assert ooxml.passages(out.getvalue()) == (["Außen", "Im Kasten"], [])
 
 
 def word(work: Path, name: str, body: str, parts: dict[str, str | bytes] | None = None) -> str:
@@ -452,12 +452,12 @@ def symbol(code: str) -> str:
     [
         # A program that does not know what the choice requires shows the fallback.
         (p(alternate(r("100"), r("100"))), p(alternate(r("100"), r("1000"))), ["b.docx"]),
-        (equation(letters("x=100")), equation(letters("x=1000")), []),
+        (equation(letters("x=100")), equation(letters("x=1000")), ["a.docx", "b.docx"]),
         (equation(f"<m:f><m:num>{letters('a')}</m:num><m:den>{letters('b')}</m:den></m:f>"),
-         equation(letters("ab")), []),
+         equation(letters("ab")), ["a.docx", "b.docx"]),
         (equation(f'<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr>{letters("x")}</m:nary>'),
          equation(f'<m:nary><m:naryPr><m:chr m:val="∏"/></m:naryPr>{letters("x")}</m:nary>'),
-         []),
+         ["a.docx", "b.docx"]),
         (p(r("Ja ") + symbol("F06F")), p(r("Ja ") + symbol("F0FE")), []),
         (p("<w:r><w:noBreakHyphen/><w:t>5</w:t></w:r>"), p(r("5")), []),
     ],
@@ -470,7 +470,8 @@ def test_a_difference_in_any_form_of_text_is_found(work, capsys, old, new, named
     assert result["ok"] is True and result["changes"]
     assert [note.split(" holds ")[0] for note in result["notes"]] == named
     marked, _ = ooxml.passages((work / result["report"]).read_bytes())
-    assert any("b.docx enthält Stellen" in line for line in marked) == bool(named)
+    for name in named:
+        assert any(line.startswith(f"{name} enthält ") for line in marked)
 
 
 @pytest.mark.parametrize(
@@ -481,12 +482,27 @@ def test_a_difference_in_any_form_of_text_is_found(work, capsys, old, new, named
         # An emoji: only the fallback holds text.
         (p(r("Gut ") + alternate("<w:r><mc:symEx/></w:r>", r("\U0001f600"))),
          ["Gut \U0001f600"]),
+        # Branches that differ in nothing but a hyphen, a tab or a break.
+        (p(alternate(r("5"), "<w:r><w:noBreakHyphen/><w:t>5</w:t></w:r>")), ["5 | -5"]),
+        (p(alternate(r("ab"), "<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r>")), ["ab | a\tb"]),
+        (p(alternate(r("ab"), "<w:r><w:t>a</w:t><w:br/><w:t>b</w:t></w:r>")), ["ab | a\nb"]),
     ],
-    ids=["inline", "paragraphs", "fallback-only"],
+    ids=["inline", "paragraphs", "fallback-only", "hyphen", "tab", "break"],
 )
 def test_every_branch_that_reads_differently_is_read(work, body, read):
     word(work, "a.docx", body)
-    assert ooxml.passages((work / "a.docx").read_bytes()) == (read, True)
+    assert ooxml.passages((work / "a.docx").read_bytes()) == (read, ["alternatives"])
+
+
+def test_equations_that_read_alike_are_named_as_compared_in_part(work, capsys):
+    # Grouping and default brackets are not in the text: the result has to say so.
+    word(work, "a.docx", equation(f"<m:d><m:e>{letters('b+c')}</m:e></m:d>"))
+    word(work, "b.docx", equation(letters("b+c")))
+    result = run(capsys, op="compare", old="a.docx", new="b.docx")
+    assert result["ok"] is True and result["changes"] == []
+    assert [n.split(" holds equations.")[0] for n in result["notes"]] == ["a.docx", "b.docx"]
+    marked, _ = ooxml.passages((work / result["report"]).read_bytes())
+    assert any(line.startswith("b.docx enthält Formeln.") for line in marked)
 
 
 def test_imported_content_is_not_passed_over(work, capsys):
@@ -506,7 +522,7 @@ def test_the_part_the_package_names_is_the_one_read(work):
     )
     shown = f'<w:document xmlns:w="{ooxml.W}"><w:body>{p(r("Shown"))}</w:body></w:document>'
     word(work, "a.docx", p(r("Decoy")), {"_rels/.rels": rels, "word/other.xml": shown})
-    assert ooxml.passages((work / "a.docx").read_bytes()) == (["Shown"], False)
+    assert ooxml.passages((work / "a.docx").read_bytes()) == (["Shown"], [])
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-le", "utf-16-be"])
@@ -524,4 +540,4 @@ def test_a_document_type_is_refused(work, encoding):
 def test_a_part_in_utf_16_without_a_document_type_is_read(work):
     xml = f'<w:document xmlns:w="{ooxml.W}"><w:body>{p(r("Text"))}</w:body></w:document>'
     word(work, "a.docx", "", {"word/document.xml": xml.encode("utf-16")})
-    assert ooxml.passages((work / "a.docx").read_bytes()) == (["Text"], False)
+    assert ooxml.passages((work / "a.docx").read_bytes()) == (["Text"], [])

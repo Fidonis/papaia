@@ -98,11 +98,14 @@ that marks them. Paragraphs are compared; where a PDF is involved, sentences, be
 has no paragraphs.
 
 - A scan without a text layer cannot be compared (no text recognition here).
-- The text of the body and its tables is compared, equations with their characters (of
-  their layout only fractions, powers, indices and roots are told apart). Headers, footers,
-  footnotes, comments, pictures, SmartArt, charts, WordArt, embedded objects, the targets of
-  links, the automatic numbers of lists, the state of old form fields and formatting are not.
-  Page headers and page numbers of a PDF are part of its text and can show up as differences.
+- The text of the body and its tables is compared. Headers, footers, footnotes, comments,
+  pictures, SmartArt, charts, WordArt, embedded objects, the targets of links, the automatic
+  numbers of lists, the state of old form fields and formatting are not. Page headers and
+  page numbers of a PDF are part of its text and can show up as differences.
+- Equations are compared only in part: their characters, and of their layout what tells a
+  fraction, a power, an index or a root apart. Grouping, default brackets and other layout
+  are not, so two different equations can read alike. `notes` names every file with
+  equations: check them in the document itself.
 - A Word file can hold a place twice, for different programs (alternate content). Where the
   two read differently, both are compared and `notes` names the file: look at those places in
   the document itself. A file with imported content (`altChunk`) is refused; saving it once

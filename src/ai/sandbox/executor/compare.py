@@ -75,23 +75,22 @@ def _pdf_passages(path: Path) -> list[str]:
     return [block.replace("\n", " ") for block in re.split(r"\n[ \t]*\n", text)]
 
 
-def passages(path: Path, varying: list[str]) -> list[str]:
-    """The passages of a file; its name goes to `varying` when it holds places that
-    different programs show differently."""
+def passages(path: Path, remarks: list[tuple[str, str]]) -> list[str]:
+    """The passages of a file. What of it is compared only in part goes to `remarks`, as
+    (label, file name)."""
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         return _pdf_passages(path)
     if suffix == ".docx":
         try:
-            found, varies = ooxml.passages(path.read_bytes())
+            found, partial = ooxml.passages(path.read_bytes())
         except ooxml.Unreadable as exc:
             raise NotComparable("unreadable", f"{path.name}: {exc}.") from None
         if not any(passage.strip() for passage in found):
             raise NotComparable(
                 "no_text", f"{path.name} holds no text (a scan?); it cannot be compared."
             )
-        if varies and path.name not in varying:
-            varying.append(path.name)
+        remarks += [(kind, path.name) for kind in partial if (kind, path.name) not in remarks]
         return found
     if suffix in (".txt", ".md"):
         return _text_passages(path.read_bytes())
@@ -196,22 +195,28 @@ LABELS = {
         "title": "Dokumentenvergleich", "old": "Alt", "new": "Neu", "added": "Hinzugefügt",
         "removed": "Entfernt", "changed": "Geändert", "unchanged": "Unverändert",
         "passage": "Abschnitt", "none": "Keine Unterschiede gefunden.",
-        "varies": "{name} enthält Stellen, die je nach Programm anders angezeigt werden. Alle "
-                  "Fassungen wurden verglichen; bitte diese Stellen im Dokument selbst prüfen.",
+        "alternatives": "{name} enthält Stellen, die je nach Programm anders angezeigt "
+                        "werden. Alle Fassungen wurden verglichen; bitte diese Stellen im "
+                        "Dokument selbst prüfen.",
+        "equations": "{name} enthält Formeln. Sie werden nicht vollständig verglichen "
+                     "(Gruppierung, Standardklammern, Satz); bitte die Formeln im Dokument "
+                     "selbst prüfen.",
     },
     "en": {
         "title": "Document comparison", "old": "Old", "new": "New", "added": "Added",
         "removed": "Removed", "changed": "Changed", "unchanged": "Unchanged",
         "passage": "Passage", "none": "No differences found.",
-        "varies": "{name} holds places that programs show differently. Every version of them "
-                  "was compared; check these places in the document itself.",
+        "alternatives": "{name} holds places that programs show differently. Every version "
+                        "of them was compared; check these places in the document itself.",
+        "equations": "{name} holds equations. They are not fully compared (grouping, default "
+                     "brackets, layout): check them in the document itself.",
     },
 }
 RED, GREEN = "C00000", "007A33"
 
 
 def report(changes: list[dict], summary: dict, old: str, new: str, language: str,
-           varying: list[str]) -> bytes:
+           remarks: list[tuple[str, str]]) -> bytes:
     label = LABELS[language]
     body = [
         ooxml.paragraph(ooxml.run(label["title"]), style="Title"),
@@ -221,8 +226,8 @@ def report(changes: list[dict], summary: dict, old: str, new: str, language: str
             [[str(summary[k]) for k in ("added", "removed", "changed", "unchanged")]],
         ),
     ]
-    for name in varying:
-        body.append(ooxml.paragraph(ooxml.run(label["varies"].format(name=name), bold=True)))
+    for kind, name in remarks:
+        body.append(ooxml.paragraph(ooxml.run(label[kind].format(name=name), bold=True)))
     if not changes:
         body.append(ooxml.paragraph(ooxml.run(label["none"])))
     for change in changes:
@@ -265,8 +270,8 @@ def _bytes(entry: dict) -> int:
 def compare(request: dict) -> dict:
     old, new = Path(request["old"]), Path(request["new"])
     sentences = ".pdf" in (old.suffix.lower(), new.suffix.lower())
-    varying: list[str] = []
-    before, after = (units(passages(path, varying), sentences) for path in (old, new))
+    remarks: list[tuple[str, str]] = []
+    before, after = (units(passages(path, remarks), sentences) for path in (old, new))
     if max(len(before), len(after)) > MAX_PASSAGES:
         raise NotComparable("too_large", f"More than {MAX_PASSAGES} passages.")
     changes, unchanged = differences(before, after)
@@ -276,7 +281,7 @@ def compare(request: dict) -> dict:
     language = request.get("language", "de")
     # Short enough to stay a file name in any script.
     name = f"compare-{old.stem[:25]}-{new.stem[:25]}.docx"
-    Path(name).write_bytes(report(changes, summary, old.name, new.name, language, varying))
+    Path(name).write_bytes(report(changes, summary, old.name, new.name, language, remarks))
     shown, size = [], 0
     for change in changes:
         entry = _shown(change)
@@ -293,5 +298,5 @@ def compare(request: dict) -> dict:
         "changes": shown,
         "truncated": len(shown) < len(changes),
         "report": name,
-        "notes": [LABELS["en"]["varies"].format(name=name) for name in varying],
+        "notes": [LABELS["en"][kind].format(name=name) for kind, name in remarks],
     }

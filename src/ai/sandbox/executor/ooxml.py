@@ -88,8 +88,14 @@ def paragraph_text(paragraph: minidom.Element, *, every_branch: bool = False) ->
     """What a reader sees of a paragraph: tracked insertions count, deletions do not. Of
     alternate content the fallback is left out, unless `every_branch`: then the copies have
     been taken out before, and what is left differs."""
+    return _walk(paragraph, every_branch=every_branch, boxes=False)
+
+
+def _walk(element: minidom.Element, *, every_branch: bool, boxes: bool) -> str:
+    """The text below an element as it is compared. `boxes`: text boxes are read in place,
+    else they are paragraphs of their own."""
     found: list[str] = []
-    stack = [iter(paragraph.childNodes)]
+    stack = [iter(element.childNodes)]
     while stack:
         node = next(stack[-1], None)
         if node is None:
@@ -114,8 +120,12 @@ def paragraph_text(paragraph: minidom.Element, *, every_branch: bool = False) ->
                 # A character of a symbol font, a ticked box for one: its code stands for it.
                 found.append(f"[{node.getAttributeNS(W, 'char')}]")
                 continue
-            if node.localName in ("del", "moveFrom", "instrText", "pPr", "rPr", "txbxContent"):
+            if node.localName in ("del", "moveFrom", "instrText", "pPr", "rPr"):
                 continue
+            if node.localName == "txbxContent" and not boxes:
+                continue
+            if node.localName == "p":  # reached inside a text box or a branch only
+                found.append("\n")
         elif node.namespaceURI == M:
             if node.localName == "t":
                 found.append(_text_of(node))
@@ -142,14 +152,9 @@ def _follows_an_element(node: minidom.Node) -> bool:
 
 
 def _reading(branch: minidom.Element) -> str:
-    """All the text of a branch of alternate content, text boxes and equations included."""
-    found = []
-    for node in branch.getElementsByTagName("*"):
-        if node.localName == "t" and node.namespaceURI in (W, M):
-            found.append(_text_of(node))
-        elif node.localName == "sym" and node.namespaceURI == W:
-            found.append(node.getAttributeNS(W, "char"))
-    return " ".join("".join(found).split())
+    """A branch of alternate content as it would be compared, text boxes included: what
+    reads the same here is the same to a comparison."""
+    return " ".join(_walk(branch, every_branch=True, boxes=True).split())
 
 
 def _prune_branches(document: minidom.Document) -> bool:
@@ -219,9 +224,10 @@ def style_ids(data: bytes) -> dict[str, str]:
     return found
 
 
-def passages(data: bytes) -> tuple[list[str], bool]:
-    """(the paragraphs of the body, table cells included, in reading order; whether the
-    file holds places that different programs show differently)."""
+def passages(data: bytes) -> tuple[list[str], list[str]]:
+    """(the paragraphs of the body, table cells included, in reading order; what of the file
+    a comparison covers only in part: "alternatives" for places that different programs show
+    differently, "equations")."""
     package = open_package(data)
     try:
         document = parse(package.read(_main_part(package)))
@@ -230,8 +236,10 @@ def passages(data: bytes) -> tuple[list[str], bool]:
     # Content a word processor imports from another part when it opens the file.
     if next(iter(_elements(document, "altChunk")), None) is not None:
         raise Unreadable("it holds imported content (altChunk) that is not read")
-    varies = _prune_branches(document)
-    return [paragraph_text(p, every_branch=True) for p in _elements(document, "p")], varies
+    partial = ["equations"] if document.getElementsByTagNameNS(M, "oMath") else []
+    if _prune_branches(document):
+        partial.insert(0, "alternatives")
+    return [paragraph_text(p, every_branch=True) for p in _elements(document, "p")], partial
 
 
 def placeholders(data: bytes) -> set[str]:
