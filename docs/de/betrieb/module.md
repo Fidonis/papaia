@@ -998,9 +998,9 @@ erzeugte Dateien herunter. Einzelheiten, Grenzen und Werkzeuge:
 [ADR 0061](../../adr/0061-run-model-written-code-in-a-sandbox-without-privileges.md).
 
 - **Aus, bis der Betreiber sie einschaltet:** `papaia-ctl setup --sandbox`, danach
-  `papaia-ctl start`. Freigabe wie bei jedem Werkzeugserver: `papaia-ctl pairing approve
-  --client=papaia-work --audience=mcp-sandbox --effects=rx`, dann genehmigt ein
-  Arbeitsplatz-Admin den Server `sandbox.code`.
+  `papaia-ctl start`. Freigabe wie bei jedem Werkzeugserver:
+  `papaia-ctl pairing approve --client=papaia-work --audience=mcp-sandbox --effects=rx`,
+  dann genehmigt ein Arbeitsplatz-Admin den Server `sandbox.code`.
 - **Ohne Privilegien:** kein Docker-Socket, kein privilegierter Container, keine Capability.
   Die Ausführungscontainer haben kein Netz, keine Geheimnisse und keine Konfiguration; Zeit,
   Speicher, Prozesse und Dateigrößen sind begrenzt.
