@@ -45,7 +45,8 @@ def test_the_supplement_goes_with_the_kit_release_that_lists_the_feature():
 
 
 def test_the_schema_differs_from_the_kit_in_the_one_feature():
-    extended = exposes.load_schema(exposes.EXPOSES_SCHEMA)
+    assert "transcription" in supplement._features(exposes.load_schema(exposes.EXPOSES_SCHEMA))
+    extended = supplement.extend_exposes_schema(SNAPSHOT)
     reduced = copy.deepcopy(extended)
     supplement._features(reduced).remove("transcription")
     assert reduced == SNAPSHOT
