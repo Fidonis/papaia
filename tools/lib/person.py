@@ -522,6 +522,21 @@ def _module(name: str, path: Path, manifest: dict, personal: list[dict]) -> Modu
     )
 
 
+# Categories of the workplace's receipt that a release of it names first. An older pin does
+# not name them, and a receipt names exactly the categories expected of it.
+_WORKPLACE_NAMES_SINCE = {"projects": (0, 7, 0)}
+
+
+def _named_by_the_pin(repo_root: Path, profile: str, categories: list[str]) -> list[str]:
+    """The categories of `profile` that the receipt of the pinned image names."""
+    workplace = core_journal.WORKPLACE
+    if profile != workplace.profile:
+        return categories
+    return [c for c in categories
+            if c not in _WORKPLACE_NAMES_SINCE
+            or core_journal.pinned_at_least(repo_root, workplace, _WORKPLACE_NAMES_SINCE[c])]
+
+
 def _profile_module(config_dir: Path, repo_root: Path, profile: str,
                     lifecycle: bool) -> Module:
     """A core service of CORE_ACTIONS as a module. Read from the profile's exposes.yaml
@@ -543,8 +558,9 @@ def _profile_module(config_dir: Path, repo_root: Path, profile: str,
     }
     journaled = core_journal.journals(config_dir, name) or (
         lifecycle and profile in erasure_journal.CORE_MODULES)
-    return replace(_module(name, repo_root, manifest, personal), core=profile,
-                   journaled=journaled)
+    module = _module(name, repo_root, manifest, personal)
+    return replace(module, core=profile, journaled=journaled,
+                   categories=_named_by_the_pin(repo_root, profile, module.categories))
 
 
 def collect(config_dir: Path, repo_root: Path) -> tuple[list[Module], list[tuple]]:
