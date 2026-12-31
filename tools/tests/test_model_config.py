@@ -13,6 +13,7 @@ import pytest
 import test_agentgateway as base
 import yaml
 from install_helpers import Installation, run_cli
+from test_agentgateway_keys import _addon
 
 from lib import (
     agentgateway,
@@ -328,6 +329,45 @@ def test_apply_stores_the_key_and_the_server_and_leaves_no_key_behind(installati
     assert _KEY not in (installation.config / model_config.LAST_FILE).read_text("utf-8")
     files = audit_row_check.jsonl_files(installation.config)
     assert not audit_row_check.refused_rows(installation.config, files)
+
+
+def test_a_class_the_route_cannot_take_is_refused(installation):
+    _render(installation)
+    lan = "http://192.168.10.20:8000"
+    over = _external("lan", f"{lan}/v1", **{"class": "confidential"})
+    request = _request(installation, set=[over], trust=[lan])
+    assert _codes(installation, request) == [("class_not_allowed", "lan", "class")]
+    within = _external("lan", f"{lan}/v1", **{"class": "internal"})
+    assert _check(installation, _request(
+        installation, set=[within], trust=[lan]))["status"] == "checked"
+
+
+def test_a_model_of_an_add_on_is_shown_and_keeps_its_name(installation):
+    _addon(installation, "other", {
+        "model_name": "other-chat",
+        "litellm_params": {"model": "hosted_vllm/served", "api_base": "http://other-llm:8000/v1",
+                           "api_key": "none"}}, services=("other-llm",))
+    _render(installation)
+    shown = _shown(installation)["other-chat"]
+    assert shown["origin"] == "addon" and not shown["editable"] and shown["local"]
+    taken = _request(installation, set=[{"name": "other-chat", "url": _LOCAL}])
+    assert ("name_taken", "other-chat", "name") in _codes(installation, taken)
+    # A service of the add-on is inside the installation, for the check as for the render.
+    request = _request(installation, set=[{"name": "mine", "url": "http://other-llm:8000/v1"}])
+    assert _apply(installation, request)["status"] == "applied"
+    _render(installation)
+    assert _shown(installation)["mine"]["local"]
+    assert "mine" in _litellm(installation)
+
+
+def test_a_priced_model_makes_the_operators_price_count(installation):
+    setting = "custom_pricing_overrides_provider_returned_cost"
+    path = installation.config / "ai/litellm/config.yaml"
+    _render(installation)
+    assert setting not in yaml.safe_load(path.read_text("utf-8"))["litellm_settings"]
+    _models_file(installation, _HAND_WRITTEN)
+    _render(installation)
+    assert yaml.safe_load(path.read_text("utf-8"))["litellm_settings"][setting] is True
 
 
 def test_a_stored_key_is_not_sent_to_another_address(installation):

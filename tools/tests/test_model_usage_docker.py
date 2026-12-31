@@ -222,10 +222,11 @@ def stack(tmp_path_factory) -> Stack:
     # A model with a price, behind the chat alias: what the stand-in answers is priced.
     models = inst.config / model_file.MODELS_FILE
     models.parent.mkdir(parents=True, exist_ok=True)
-    models.write_text(yaml.safe_dump({"models": [{
-        "name": "priced-chat", "url": "http://localai:8080/v1",
-        "price": {"input": 2, "output": 10},
-    }]}), encoding="utf-8")
+    models.write_text(yaml.safe_dump({"models": [
+        {"name": "priced-chat", "url": "http://localai:8080/v1",
+         "price": {"input": 2, "output": 10}},
+        {"name": "unpriced-chat", "url": "http://localai:8080/v1"},
+    ]}), encoding="utf-8")
     common.write_env_file(inst.repo / "src" / ".env", NAMES)
     run_cli(inst.repo, inst.config, "render")
     _give_keys(inst.config)
@@ -355,9 +356,10 @@ def test_a_request_is_recorded_with_its_cost(stack, traffic):
     # 7 tokens in at 2 and 5 out at 10 per million, whether the answer is streamed or not.
     # The stand-in names another model than asked, so the rates are found by the name
     # asked for.
-    costs = stack.psql("SELECT cost FROM public.request_logs "
+    costs = stack.psql("SELECT coalesce(cost::text, '-') FROM public.request_logs "
                        "WHERE http_status = 200;").splitlines()
-    assert costs and all(float(c) == pytest.approx(64e-6) for c in costs), costs
+    assert costs and "-" not in costs, costs
+    assert all(float(c) == pytest.approx(64e-6) for c in costs), costs
 
 
 def test_the_manager_reads_the_prices_with_its_key_alone(stack, traffic):
@@ -621,3 +623,16 @@ def test_a_request_log_made_from_a_query_gets_the_trigger_too(stack, traffic, st
         "SELECT tgenabled FROM pg_trigger WHERE tgname = 'papaia_scrub' "
         "AND tgrelid = 'public.request_logs'::regclass; ROLLBACK;")
     assert answer == "O"
+
+
+def test_a_request_to_a_model_without_a_price_has_no_cost(stack, traffic):
+    # Last in the file: its row is one more than the tests above count.
+    before = stack.rows()
+    status, raw = stack.call(_chat("unpriced-chat", "hello"), key=_chat_key(stack),
+                             headers={"Host": "model-gateway:4000"})
+    assert status == 200, raw
+    stack.wait_rows(before + 1)
+    assert stack.psql(
+        "SELECT coalesce(cost::text, '-') FROM public.request_logs "
+        "WHERE attributes_json ->> 'gen_ai.request.model' = 'unpriced-chat';") == "-"
+

@@ -915,5 +915,11 @@ def test_a_request_costs_what_its_tokens_cost_at_the_price(gateway):
     doc = _call(gateway["master"], "POST", "/v1/chat/completions", {
         "model": "priced-chat", "messages": [{"role": "user", "content": "say pong"}]})
     assert doc["status"] == 200, doc
-    # The stand-in counts 3 tokens in and 1 out: at 2 and 10 per million.
-    assert float(doc["headers"]["x-litellm-response-cost"]) == pytest.approx(16e-6), doc
+    # What LiteLLM records (written in batches): the stand-in counts 3 tokens in and 1 out,
+    # at 2 and 10 per million.
+    deadline = time.monotonic() + 120
+    spend: list[str] = []
+    while not spend and time.monotonic() < deadline:
+        time.sleep(3)
+        spend = _psql('select spend from "LiteLLM_SpendLogs" where spend > 0').splitlines()
+    assert [float(value) for value in spend] == [pytest.approx(16e-6)], spend

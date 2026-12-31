@@ -1071,6 +1071,12 @@ LiteLLM's configuration (`litellm_params` or `model_info`) are carried to agentg
 same way. A changed price applies after `papaia-ctl start`; recorded costs stay as they are.
 A model under an alias costs what the model costs.
 
+The price of the file is what a request costs, also where the provider names a total of its
+own in the answer (OpenRouter, an upstream LiteLLM proxy): while a model has a price, the
+render sets LiteLLM's `litellm_settings.custom_pricing_overrides_provider_returned_cost`; the
+overlay can set it to `false` to take the provider's total instead. agentgateway counts from
+its catalog only.
+
 Neither gateway converts currencies: the amounts are in the currency of the installation,
 USD unless the operator sets another one with `papaia-ctl settings set models.currency EUR`
 (a label; `settings unset models.currency` brings USD back). papaia-manager reads the prices
@@ -1100,7 +1106,8 @@ needed, `set` (whole entries of models.yaml), `remove`, `defaults` (`chat`, `str
 it picks (`INFERENCE_HOST_<NAME>` outside, `MODEL_KEY_<NAME>` inside the installation) and
 never shows it. A stored key is used only for the scheme, host and port it serves already;
 another address needs the key again. A refused change (exit 3) writes nothing and names
-entry, field and a fixed code.
+entry, field and a fixed code; so is a change that would name a data class the route cannot
+take (plain http, a hosted test model).
 
 While `approvals.four_eyes` is on, `apply` records the change and another person approves
 it. Entries in `models.yaml` that a change leaves alone keep their text, comments included;

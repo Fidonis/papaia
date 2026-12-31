@@ -732,6 +732,23 @@ def _gateway_problems(draft: Path, repo_root: Path, config: dict, names: list[st
             for n in names if n not in found]
 
 
+def _class_problems(items: Mapping[str, dict], changed: set[str], config: dict) -> list[dict]:
+    """The entries of `changed` whose class the render would not grant in full: a route over
+    plain http or to a hosted test model takes at most a lower one (lib/model_routes.py). The
+    render cuts such a class of a file written by hand with a warning; a change is refused."""
+    entries = _named(_entries(config))
+    found = []
+    for name in sorted(changed):
+        wanted = items[name].get("class")
+        granted = (entries.get(name, {}).get("model_info") or {}).get(model_routes.CLASS_KEY)
+        if wanted and granted and model_routes.rank(granted) < model_routes.rank(wanted):
+            found.append(_error(
+                "class_not_allowed",
+                f"the route of {name} takes at most '{granted}', not '{wanted}': plain http "
+                "and a hosted test model carry no higher class", entry=name, field_="class"))
+    return found
+
+
 def _default_problems(plan: Plan, request: dict, env: Mapping[str, str], config: dict
                       ) -> list[dict]:
     entries = {n: e for n, e in _named(_entries(config)).items()
@@ -864,7 +881,8 @@ def plan_change(config_dir: Path, repo_root: Path, request: dict,
         _write_draft(draft, plan)
         config = _effective(draft, repo_root)
         kept = [c["name"] for c in plan.changes if c["action"] != "remove"]
-        errors = _gateway_problems(draft, repo_root, config, kept)
+        errors = _class_problems(final, changed, config)
+        errors += _gateway_problems(draft, repo_root, config, kept)
         errors += _default_problems(plan, request, _root_env(draft), config)
     try:
         used = model_gateway.extra_model_problems(config_dir, config)

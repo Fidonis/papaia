@@ -50,7 +50,7 @@ from urllib.parse import quote
 
 import yaml
 
-from . import common, images, memory_profile, model_routes, rag_images
+from . import common, images, memory_profile, model_prices, model_routes, rag_images
 
 logger = logging.getLogger(__name__)
 
@@ -481,6 +481,11 @@ def apply(config: dict, env: dict[str, str]) -> tuple[dict, list[str]]:
         raise ModelGatewayError("model gateway: model_list must be a list")
     added, warnings = _alias_entries(model_list, env)
     config["model_list"] = model_list + added
+    if any(model_prices.of_entry(e) for e in model_list if isinstance(e, dict)):
+        # The operator's price is what a request costs, also where the provider names a
+        # total of its own (LiteLLM would take that one since 1.116.0).
+        config["litellm_settings"].setdefault(
+            "custom_pricing_overrides_provider_returned_cost", True)
     return config, warnings
 
 
