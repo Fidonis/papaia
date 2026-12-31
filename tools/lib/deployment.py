@@ -68,7 +68,7 @@ def addon_project(addon: dict, repo_root: Path) -> str:
 
 
 # In the settings of an add-on (`addons/<name>/`), which outlive `addon uninstall` with its
-# volumes: the project those volumes belong to, when it is not the add-on's name.
+# volumes: the project those volumes belong to.
 PROJECT_RECORD = "compose-project"
 _DEFAULT_CORE_PROJECT = "papaia"
 
@@ -89,26 +89,31 @@ def has_settings(config_dir: Path, name: str) -> bool:
     return (folder / ".env").is_file() or (folder / PROJECT_RECORD).is_file()
 
 
+def recorded_project(config_dir: Path, name: str) -> str | None:
+    """The project kept with the settings of the add-on, or None."""
+    record = config_dir / "addons" / name / PROJECT_RECORD
+    if not record.is_file():
+        return None
+    recorded = record.read_text(encoding="utf-8").strip()
+    return recorded if is_project_name(recorded) else None
+
+
 def new_addon_project(config_dir: Path, name: str) -> str:
     """The Compose project `addon install` records for an add-on that is not registered: its
     name, and in an environment of its own (`setup --env`) its name behind the core's
     project, so two installations on one host do not share it. An add-on whose settings were
     kept by `addon uninstall` gets the project it had, because its volumes were kept too:
     the recorded one, or its name, the only one before core 1.16.2."""
-    record = config_dir / "addons" / name / PROJECT_RECORD
-    if record.is_file():
-        recorded = record.read_text(encoding="utf-8").strip()
-        if is_project_name(recorded):
-            return recorded
+    recorded = recorded_project(config_dir, name)
+    if recorded is not None:
+        return recorded
     if _core_project(config_dir) == _DEFAULT_CORE_PROJECT or has_settings(config_dir, name):
         return name
     return scoped_project(config_dir, name)
 
 
 def record_project(config_dir: Path, name: str, project: str) -> None:
-    """Keep `project` with the settings of the add-on, when it is not its name."""
-    if project == name:
-        return
+    """Keep `project` with the settings of the add-on."""
     folder = config_dir / "addons" / name
     common.ensure_owned_dir(folder)
     common.atomic_write(folder / PROJECT_RECORD, f"{project}\n")

@@ -1375,7 +1375,7 @@ def _addon_install(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         print(f"ERROR: addon '{name}': {exc}", file=sys.stderr)
         return 2
     env_before = _bundle_env_text(config_dir, name)
-    if existing is None:
+    if existing is None and entry[deployment.PROJECT_KEY] != name:
         # Before the settings: without it they stand for an add-on under its own name.
         deployment.record_project(config_dir, name, entry[deployment.PROJECT_KEY])
     addons.seed_addon_env(addon_path, config_dir, name)
@@ -3001,9 +3001,16 @@ def cmd_addon_uninstall(args: argparse.Namespace) -> int:
     join_override_file.unlink(missing_ok=True)
     egress.override_path(config_dir, name).unlink(missing_ok=True)
 
-    if not purge and deployment.PROJECT_KEY in entry:
-        # Also one an operator set: the volumes are kept, and a later install needs it.
-        deployment.record_project(config_dir, name, deployment.addon_project(entry, repo_root))
+    if not purge:
+        # The volumes are kept, and a later install needs their project: also its plain name,
+        # because an add-on without `.env.example` leaves no other settings, and because an
+        # operator may have changed it since it was recorded. Two add-ons of an earlier core
+        # that share a project part here: each gets its own name.
+        project = deployment.addon_project(entry, repo_root)
+        shared = any(
+            deployment.addon_project(other, repo_root) == project for other in addon_entries
+            if other is not entry and other.get("name") and other.get("path"))
+        deployment.record_project(config_dir, name, name if shared else project)
 
     deployed["addons"] = [a for a in addon_entries if a.get("name") != name]
     deployment.save(config_dir, deployed)

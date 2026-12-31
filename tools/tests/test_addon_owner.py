@@ -365,3 +365,50 @@ def test_a_refused_install_names_a_way_out(setup, tmp_path):
     deployment.record_project(config_dir, NAME, NAME)
     problem = addon_owner.refusal(config_dir, NAME, NAME, install=True, run=run)
     assert f"addon forget {NAME}" in problem
+
+
+# ── uninstall and install again ──────────────────────────────────────────────
+
+
+def _uninstall(repo_root: Path, config_dir: Path, name: str = NAME) -> None:
+    assert cli_addon.cmd_addon_uninstall(argparse.Namespace(
+        config_dir=str(config_dir), repo_root=str(repo_root), name=name, purge_data=False)) == 0
+
+
+@pytest.mark.parametrize("core", ["papaia", "papaia-b"])
+def test_an_add_on_without_settings_finds_its_volumes_again(setup, addon, core):
+    """Without `.env.example` it leaves no `.env`: its kept volumes looked like another
+    installation's, and the message told the operator to delete them."""
+    repo_root, config_dir = setup(core)
+    (addon / ".env.example").unlink()
+    project = _install(repo_root, config_dir, addon)
+    shutil.rmtree(config_dir / "addons" / NAME, ignore_errors=True)
+    _uninstall(repo_root, config_dir)
+    run = _docker([], f"{project}\t{project}_data\n")
+    assert deployment.new_addon_project(config_dir, NAME) == project
+    assert addon_owner.refusal(config_dir, NAME, project, install=True, run=run) is None
+    assert _install(repo_root, config_dir, addon) == project
+
+
+def test_the_uninstall_replaces_a_project_recorded_before(setup, addon):
+    repo_root, config_dir = setup("papaia-b")
+    assert _install(repo_root, config_dir, addon) == f"papaia-b-{NAME}"
+    deployed = deployment.load(config_dir)
+    deployed["addons"][0]["project"] = NAME  # by the operator, back to the volumes it had
+    deployment.save(config_dir, deployed)
+    _uninstall(repo_root, config_dir)
+    assert _install(repo_root, config_dir, addon) == NAME
+
+
+def test_an_add_on_of_an_earlier_core_keeps_its_directory_unless_it_was_shared(
+    setup, addon, tmp_path
+):
+    repo_root, config_dir = setup("papaia")
+    moved = addon.rename(addon.parent / "papaia-addon")
+    twin = {"name": "twin", "path": str(tmp_path / "twin" / "papaia-addon"), "active": False}
+    for others, project in (([], "papaia-addon"), ([twin], NAME)):
+        deployed = deployment.load(config_dir)
+        deployed["addons"] = [{"name": NAME, "path": str(moved), "active": True}, *others]
+        deployment.save(config_dir, deployed)
+        _uninstall(repo_root, config_dir)
+        assert deployment.new_addon_project(config_dir, NAME) == project
