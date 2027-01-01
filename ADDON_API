@@ -115,5 +115,8 @@
 #   33  `networks.egress.operator_hosts`: frames of the form `*.<suffix>` inside which the operator
 #      names exact hosts for the add-on's allow list (`security/egress-operator-hosts.yaml`,
 #      port 443; ADR 0054, docs/egress.md)
-current=33
+#   34  `client_keys` for the tool server clients `mcp-paperless` and `mcp-espocrm`: with an
+#      approved pairing to `papaia-prefs` the tool server exchanges a token it received for one
+#      that reads the person's preferences (ADR 0046, docs/architecture.md)
+current=34
 min=1

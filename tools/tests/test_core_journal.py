@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import uuid
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -629,7 +630,8 @@ def test_a_rollback_says_when_the_target_cannot_apply_the_journal(install, monke
 def _probe(install: dict, correlation: str, addons: list[str] | None = None):
     return host_restore.erasure_probe(
         install["config"], REPO, install["backup"], restore_point="2026-12-01T00-00-00Z",
-        created_at="2026-11-01T00:00:00Z", correlation_id=correlation, addons=addons,
+        manifest={"created_at": "2026-11-01T00:00:00Z"}, correlation_id=correlation,
+        addons=addons,
     )  # fmt: skip
 
 
@@ -1321,7 +1323,10 @@ def test_a_restore_after_the_loss_of_the_host_merges_the_journal_of_the_workplac
     mirror = tmp_path / "mirror"
     mirror.mkdir()
     erasure_mirror.configure(config, mirror=str(mirror), offsite=None)
-    host._journal(installation, NAME, "conv-1", seq=1)
+    # Stamped before the point whatever the clock does: the stand-in start below applies no
+    # journal, so the probe of the restore must have nothing to count.
+    before = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    host._journal(installation, NAME, "conv-1", seq=1, at=before)
     at_target = target / "erasure-journal" / f"{NAME}.jsonl"
     host._backup(tmp_path, installation)
     later = at_target.read_text(encoding="utf-8").replace("conv-1", "conv-2").replace(

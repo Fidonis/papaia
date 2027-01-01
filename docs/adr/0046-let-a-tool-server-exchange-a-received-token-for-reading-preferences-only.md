@@ -160,3 +160,29 @@ Option (a), bounded so that the exchange is a dead end.
 - `docs/architecture.md`, "Never an audience", "Chain exchange", "Flow's console"
 - papaia-kit `py/papaia_kit/ui/prefs.py`, `contract/authz.md`, `contract/names.md`
 - Fidonis/espocrm-mcp-rbac, Fidonis/paperless-mcp-rbac
+
+## Amendment 1 (2027-01-01): how the policy ties the subject token to the reader
+
+The text above stands unchanged; this amendment changes how decision 4 is enforced.
+
+**Context.** `jwt-claim-enforcer` of Keycloak 26.7.0 refuses a claim with several values, so a
+policy that matches `aud` would refuse a chat token, which names several audiences. The
+standard token exchange itself refuses a subject token whose audience does not name the
+requesting client, unless that client issued the token.
+
+**Decision.** `prefs-read-<client>` does not match `aud`. That the reader is named by the
+subject token is the identity provider's rule of the exchange. The policy requires `azp` to be
+a running chat client or a client with a confirmed pairing with the reader's audience, never
+the reader itself, and it requires `sid`. A second policy, `prefs-read-<client>-scope`,
+refuses an exchange that does not ask for `aud-papaia-prefs`.
+
+**Consequences.** A token of a client the realm sync manages names one audience, so for these
+callers the subject token names the reader alone, as decision 4 says. Tokens with several
+audiences come from clients of the realm template, the chat among them; such a token is a
+subject when its client is a running chat client or is paired with the tool server. A token of
+a client that is not listed is refused although it names the reader alone, which decision 4
+did not ask for. The list follows the pairings with every realm sync. The live test
+`tools/tests/test_realm_sync_prefs_reader_live.py` checks the refusals against Keycloak.
+
+**Contract generation.** The number left open under "Consequences" above is 34: the core
+change is additive generation 34 of `ADDON_API`.

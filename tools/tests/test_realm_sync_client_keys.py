@@ -274,6 +274,10 @@ def test_an_unsafe_key_file_is_refused(tmp_path):
     (folder / "engine.jwks.json").write_text("{not json")
     with pytest.raises(rs.RealmSyncError, match="not a JWK set"):
         _plan(_module(folder, declarations))
+    (folder / "engine.jwks.json").unlink()
+    os.mkfifo(folder / "engine.jwks.json", 0o644)
+    with pytest.raises(rs.RealmSyncError, match="not a regular file"):
+        _plan(_module(folder, declarations))
 
 
 def test_a_refused_key_file_changes_nothing(keyed):
