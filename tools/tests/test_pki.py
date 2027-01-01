@@ -183,7 +183,7 @@ def test_a_changed_request_is_issued_again_and_a_dropped_one_removed(install):
     root = pki.pki_dir(install["config"])
     generation = (root / "studio" / "studio-gateway" / "generation").read_text()
     changed = json.loads(json.dumps(STUDIO_PKI))
-    changed["services"][0]["server"]["dns"].append("studio-alias")
+    changed["services"][0]["server"]["dns"].append("studio-worker")
     del changed["services"][2]
     _write_yaml(install["addon"] / "papaia-app.yaml", {"name": "studio", "pki": changed})
 
@@ -192,7 +192,7 @@ def test_a_changed_request_is_issued_again_and_a_dropped_one_removed(install):
     assert result.renewed == ["studio/studio-gateway"]
     assert result.removed == ["studio/studio-worker"]
     assert not (root / "studio" / "studio-worker").exists()
-    assert "DNS:studio-alias" in _text(root / "studio" / "studio-gateway" / "tls.crt")
+    assert "DNS:studio-worker" in _text(root / "studio" / "studio-gateway" / "tls.crt")
     new_generation = (root / "studio" / "studio-gateway" / "generation").read_text()
     assert int(new_generation) == int(generation) + 1
 
@@ -628,7 +628,10 @@ def test_an_add_on_gets_no_server_certificate_for_the_name_of_another_service(na
     [["gateway"], ["acme"], ["acme-api"], ["gateway", "acme-api"]],
 )
 def test_an_add_on_may_ask_for_its_own_names(names):
-    found = pki.parse_request(_asks(*names), "acme", "acme/papaia-app.yaml", addon=True)
+    found = pki.parse_request(
+        _asks(*names), "acme", "acme/papaia-app.yaml", addon=True,
+        compose={"gateway", "acme-api"},
+    )
     assert [r.dns for r in found] == [tuple(names)]
 
 
@@ -702,7 +705,7 @@ def test_a_dns_name_of_another_server_is_refused_although_the_service_is_its_own
 
 
 def test_an_add_on_with_its_own_names_passes(install):
-    folder = _folder(install, ["mcp", "db"], {"services": [
+    folder = _folder(install, ["mcp", "db", "paperless-api"], {"services": [
         {"name": "mcp", "uid": 1, "server": {"dns": ["mcp", "paperless-api"]}},
         {"name": "db", "uid": 1, "server": {"dns": ["db"]}},
     ]})
@@ -1215,3 +1218,19 @@ def test_a_name_stays_with_the_add_on_that_has_a_certificate_for_it_whatever_the
     again = _issue(install)
     assert (root / "second" / "second" / "tls.crt").read_bytes() == before
     assert not any(w.startswith("second/") for w in again.warnings)
+
+
+@pytest.mark.parametrize(("module", "name"), [("foo", "foo-bar-api"), ("mcp", "mcp-future")])
+def test_a_prefix_of_the_add_ons_name_is_no_name_of_it(module, name):
+    """`foo` must not take `foo-bar-api` before an add-on `foo-bar` comes: only a service of
+    its compose file, or its own name, is the add-on's."""
+    with pytest.raises(pki.PkiError, match="is not a name of add-on"):
+        pki.parse_request(
+            _asks(name, service="gateway"), module, f"{module}/papaia-app.yaml", addon=True,
+            compose={"gateway"},
+        )
+    found = pki.parse_request(
+        _asks(name, service="gateway"), module, f"{module}/papaia-app.yaml", addon=True,
+        compose={"gateway", name},
+    )
+    assert found[0].dns == (name,)
