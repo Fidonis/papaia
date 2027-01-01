@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -1267,3 +1268,66 @@ def test_approving_for_an_add_on_account_says_when_the_grant_counts(asking, caps
     )
     assert service_grants.cmd_approve(command) == 0
     assert "counts only while its manifest names papaia-connect" in capsys.readouterr().out
+
+
+# ── the running registry follows what was removed ───────────────────────────
+
+
+_FOLLOW = r"""
+set -euo pipefail
+source "@ADDON_SH@"
+CONFIG_DIR="@CONFIG@"; REPO_ROOT="@CONFIG@"; CORE_COMPOSE_ARGS=(-f core.yml)
+_topology_mode() { echo "@MODE@"; }
+_core_compose_args() { :; }
+_verify_images() { return @VERIFY_RC@; }
+warn() { echo "WARN $*"; }
+docker() {
+    echo "docker $*" >> "@CONFIG@/calls.log"
+    case "$*" in
+        *" ps "*) if [ "@RUNNING@" = 1 ]; then echo abc123; fi ;;
+        "inspect "*) echo "@RUNS@" ;;
+        *" config --images "*) echo image:1 ;;
+        *" up "*) return @UP_RC@ ;;
+    esac
+    return 0
+}
+_core_follow_registry
+"""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not available")
+@pytest.mark.parametrize(
+    ("recorded", "mode", "running", "runs", "verify_rc", "up_rc", "recreated", "warned"),
+    [
+        (True, "single", 1, "image:1", 0, 0, True, False),
+        (False, "single", 1, "image:1", 0, 0, False, False),  # never a grant
+        (True, "single", 0, "image:1", 0, 0, False, False),  # the registry does not run
+        (True, "single", 1, "image:0", 0, 0, False, True),  # a newer image waits for start
+        (True, "single", 1, "image:1", 1, 0, False, True),  # the image check refuses
+        (True, "single", 1, "image:1", 0, 1, True, True),  # compose fails
+        (True, "distributed", 1, "image:1", 0, 0, False, True),
+    ],
+)
+def test_a_running_registry_is_recreated_after_a_removal(
+    tmp_path, recorded, mode, running, runs, verify_rc, up_rc, recreated, warned
+):
+    if recorded:
+        _some_grants_file(tmp_path)
+    addon_sh = Path(__file__).resolve().parents[1] / "lib" / "sh" / "addon.sh"
+    script = (
+        _FOLLOW.replace("@ADDON_SH@", addon_sh.as_posix())
+        .replace("@CONFIG@", tmp_path.as_posix())
+        .replace("@MODE@", mode)
+        .replace("@RUNNING@", str(running))
+        .replace("@RUNS@", runs)
+        .replace("@VERIFY_RC@", str(verify_rc))
+        .replace("@UP_RC@", str(up_rc))
+    )
+    done = subprocess.run(
+        [shutil.which("bash"), "-c", script], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    log = tmp_path / "calls.log"
+    calls = log.read_text() if log.exists() else ""
+    assert ("up -d --no-deps connect" in calls) is recreated
+    assert ("'papaia-ctl start' before it restarts" in done.stdout) is warned
