@@ -26,6 +26,7 @@ from . import (
     common,
     compat,
     deployment,
+    direct_ports,
     egress,
     erasure_journal,
     federation,
@@ -682,7 +683,7 @@ def _service_network_map(addon_path: Path, service: str) -> dict[str, Any]:
     networks has to repeat them all."""
     compose = addon_path / "docker-compose.yml"
     try:
-        doc = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+        doc = _compose_document(compose)
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {"default": {}}
     networks = ((doc.get("services") or {}).get(service) or {}).get("networks")
@@ -851,9 +852,16 @@ def _service_links(config_dir, repo_root, addon_azp, envtree, module_tls, pki, r
     return found
 
 
+def _compose_document(path: Path) -> dict:
+    """A Compose file or override, its merge tags (`!reset`, `!override`) read as their values
+    (direct_ports.compose_document); an operator's file may carry them."""
+    doc = direct_ports.compose_document(path)
+    return doc if isinstance(doc, dict) else {}
+
+
 def _compose_services(addon_path: Path) -> dict[str, dict]:
     try:
-        doc = yaml.safe_load((addon_path / "docker-compose.yml").read_text("utf-8")) or {}
+        doc = _compose_document(addon_path / "docker-compose.yml")
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {}
     services = doc.get("services") if isinstance(doc, dict) else None
@@ -913,7 +921,10 @@ def late_leaves(
     pattern = re.compile(re.escape(prefix) + r"[a-z0-9-]+-[0-9a-f]{8}")
     wanted: set[str] = set()
     for path in deployment.addon_override_files(config_dir, name):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        try:
+            doc = _compose_document(path)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            return []  # what the file names is unknown: no network is taken away on a guess
         wanted |= {str(n) for n in (doc.get("networks") or {})}
     declared = _declared_networks(config_dir, repo_root or config_dir, name, project)
     listed = run(
@@ -970,7 +981,7 @@ def _declared_networks(config_dir: Path, repo_root: Path, name: str, project: st
     except (StopIteration, OSError, ValueError, TypeError):
         return set()
     try:
-        doc = yaml.safe_load((path / "docker-compose.yml").read_text(encoding="utf-8")) or {}
+        doc = _compose_document(path / "docker-compose.yml")
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return set()
     found: set[str] = set()

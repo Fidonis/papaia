@@ -392,3 +392,37 @@ def test_the_engine_version_is_read_from_docker(monkeypatch):
     assert REAL_ENGINE_VERSION() == (27, 5)
     Done.returncode = 1
     assert REAL_ENGINE_VERSION() is None
+
+
+# ── an operator's override with Compose's merge tags ────────────────────────
+
+
+def test_an_override_with_a_merge_tag_does_not_stop_the_networks_being_left(tmp_path):
+    """`late_leaves` reads every override of the add-on, the operator's own too: one with
+    `!reset` or `!override` is read, and the network no file names is still left."""
+    config_dir = _world(tmp_path)
+    _generate(config_dir)
+    _grant(config_dir, state="revoked")
+    _generate(config_dir)
+    folder = config_dir / "overrides" / "addons"
+    (folder / "docker-compose.paperless-ports.override.yml").write_text(
+        "services:\n  mcp:\n    ports: !reset []\n    environment: !override\n      A: b\n"
+    )
+    docker = _Docker({"paperless-mcp-1": ["papaia_default", LINK]},
+                     {LINK: {gen_override.LINK_LABEL: "papaia-flow:paperless"}})
+    left = gen_override.late_leaves(config_dir, "paperless", "paperless", docker)
+    assert left == [{"container": "paperless-mcp-1", "network": LINK}]
+
+
+def test_a_file_that_cannot_be_read_takes_no_network_away(tmp_path):
+    config_dir = _world(tmp_path)
+    _generate(config_dir)
+    _grant(config_dir, state="revoked")
+    _generate(config_dir)
+    folder = config_dir / "overrides" / "addons"
+    (folder / "docker-compose.paperless-ports.override.yml").write_text("services: [oops\n")
+    docker = _Docker({"paperless-mcp-1": [LINK]}, {LINK: {gen_override.LINK_LABEL: "x:y"}})
+    assert gen_override.late_leaves(config_dir, "paperless", "paperless", docker) == []
+    assert docker.disconnected() == []
+
+
