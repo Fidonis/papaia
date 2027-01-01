@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from lib import catalog, cli_addon, gen_override
+from lib import catalog, cli_addon, common, gen_override
 from lib import realm_sync as rs
 from tests.test_addon_azp import _install
 from tests.test_addon_names import REAL_REPO, _args, _hash, world  # noqa: F401
@@ -296,6 +296,10 @@ def test_the_networks_of_an_add_on_called_link_are_never_taken_for_links(tmp_pat
 # ── the uninstall removes what belongs to the add-on, and only that ─────────
 
 
+def _generated(body: dict) -> str:
+    return common.generated_override_text(body)
+
+
 def test_removing_the_links_of_an_add_on_touches_no_other_add_on(tmp_path):
     folder = tmp_path / "overrides" / "addons"
     folder.mkdir(parents=True)
@@ -305,13 +309,16 @@ def test_removing_the_links_of_an_add_on_touches_no_other_add_on(tmp_path):
         folder / "docker-compose.acme-offer-other.override.yml",
     ]
     module_link = folder / "docker-compose.papaia-flow-offer-acme.override.yml"
-    module_link.write_text(yaml.safe_dump({"networks": {"papaia-link-x": {"external": True}}}))
+    module_link.write_text(_generated({"networks": {"papaia-link-x": {"external": True}}}))
     kept = [
         folder / "docker-compose.other-offer-papaia-flow.override.yml",
         folder / "docker-compose.other-offer-acme.override.yml",  # a manifest's own join
         folder / "docker-compose.other-ssl-cert.override.yml",
     ]
-    for path in [*own, *kept]:
+    for path in own[:1]:
+        path.write_text(_generated({"networks": {"plain": {"external": True}}}))
+    own[1].write_text(yaml.safe_dump({"networks": {"plain": {"external": True}}}))
+    for path in kept:
         path.write_text(yaml.safe_dump({"networks": {"plain": {"external": True}}}))
     removed = gen_override.remove_link_overrides(tmp_path, "acme", deployed)
     assert removed == [module_link]
@@ -325,7 +332,7 @@ def test_uninstalling_the_add_on_keeps_the_offers_of_another_add_on(world, capsy
     folder.mkdir(parents=True, exist_ok=True)
     own = folder / "docker-compose.acme-link-papaia-flow.override.yml"
     other = folder / "docker-compose.other-offer-papaia-flow.override.yml"
-    own.write_text("services: {}\n")
+    own.write_text(_generated({"services": {}}))
     other.write_text("services: {}\n")
     assert cli_addon.cmd_addon_uninstall(_args(world, purge_data=False)) == 0
     assert not own.exists() and other.is_file()
@@ -464,3 +471,18 @@ def test_two_ends_on_one_node_of_a_distributed_installation_are_linked(tmp_path)
     assert addon_side.is_file() and module_side.is_file()
 
 
+# ── only the files the core wrote are the core's to delete ──────────────────
+
+
+def test_an_operator_file_named_like_a_link_override_stays(tmp_path):
+    config_dir = _world(tmp_path)
+    folder = config_dir / "overrides" / "addons"
+    folder.mkdir(parents=True, exist_ok=True)
+    mine = folder / "docker-compose.paperless-link-notes.override.yml"
+    mine.write_text("services:\n  mcp:\n    labels: [a=b]\n")
+    _generate(config_dir)
+    assert mine.is_file()
+    _grant(config_dir, state="revoked")
+    _generate(config_dir)
+    assert mine.is_file()
+    assert not gen_override.link_override_path(config_dir, "paperless", "papaia-flow").exists()

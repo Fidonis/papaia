@@ -668,6 +668,15 @@ def link_override_path(config_dir: Path, y: str, x: str) -> Path:
     )
 
 
+def _is_generated_file(path: Path) -> bool:
+    """Whether the core wrote `path` (it starts with the marker); an operator's file of a
+    similar name is never ours to delete."""
+    try:
+        return common.is_generated_override(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def link_target(path: Path, y: str) -> str | None:
     """The module a link override of add-on `y` leads to, None for any other file."""
     prefix = f"docker-compose.{y}{_LINK_TAG}"
@@ -914,7 +923,9 @@ def remove_link_overrides(config_dir: Path, name: str, deployed: dict) -> list[P
     files of other add-ons that were removed."""
     foreign: list[Path] = []
     for path in deployment.addon_override_files(config_dir, name, deployed):
-        if offer_target(path, name) is not None or link_target(path, name) is not None:
+        if offer_target(path, name) is not None or (
+            link_target(path, name) is not None and _is_generated_file(path)
+        ):
             path.unlink(missing_ok=True)
     for other in (a.get("name") for a in deployed.get("addons") or []):
         if not isinstance(other, str) or other == name:
@@ -1073,7 +1084,7 @@ def _write_link_overrides(
     wanted = {link.target: link for link in links if link.addon == name}
     for existing in deployment.addon_override_files(config_dir, name, deployed):
         target = link_target(existing, name)
-        if target is not None and target not in wanted:
+        if target is not None and target not in wanted and _is_generated_file(existing):
             existing.unlink(missing_ok=True)
     for target, link in wanted.items():
         networks = _service_network_map(path, link.service)
