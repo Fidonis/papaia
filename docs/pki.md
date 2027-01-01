@@ -189,10 +189,18 @@ certificate, and the catalog add-on of that name, which asks for none, is instal
 it. What such an add-on may hold is still its own names only: it cannot ask for a certificate
 under the name of that service, because its `CN` would be the core's.
 
-Only an installed add-on holds names: an active one, in the order `deployment.yaml` lists
-them, which is the order of their first installation (`addon remove` keeps the entry, inactive,
-and an add-on installed again keeps its place). Of two add-ons with a name in common the
-later one gives way; the earlier holder is not affected and keeps its certificates.
+Only an installed add-on holds names: an active one (`addon remove` keeps the entry, inactive).
+Of two add-ons with a name in common, the one that already has a certificate of the platform CA
+issued for it keeps the name, whatever the order of `deployment.yaml` says, which an edit or a
+restore can change; only where both or neither have one the earlier add-on keeps it, the order
+being that of their first installation (an add-on installed again keeps its place). The later
+one gives way; the holder is not affected and keeps its certificates.
+
+`addon rollback` applies the rule of the install to the version it goes back to, before anything
+changes: a version that asks for a name another add-on holds is refused, with the holder named.
+The way back of an upgrade that failed (`--automatic`) is not refused, as it must not leave the
+add-on half upgraded: it goes back, a warning names the holder, and the next run that issues
+certificates holds back the add-on's request for that name while the other keeps it.
 
 A name can still come in afterwards, for example with an update of the core. Whatever is
 then wrong with one add-on's request stays with that add-on: the run that issues
