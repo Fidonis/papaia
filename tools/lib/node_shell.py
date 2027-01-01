@@ -64,6 +64,7 @@ from . import (
     common,
     deployment,
     envtree,
+    idp_bridge,
     link,
     migrations,
     node_audit_outbox,
@@ -437,9 +438,13 @@ def verb_doctor(ctx: Context, args: list[str]) -> int:
     _no_args(args)
     from . import doctor
 
+    skip = list(DOCTOR_SKIP)
+    if idp_bridge.external(common.parse_env_file(ctx.bundle / ".env")):
+        # The controller asks the provider once, about the add-ons of every node.
+        skip.append("realm")
     # The controller's services read the configuration directory, not its node's bundle.
     report = doctor.run_checks(
-        ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP,
+        ctx.bundle, ctx.checkout, skip=skip,
         files_dir=None if ctx.remote else ctx.config_dir,
     )
     links = _probe_links(ctx)
@@ -496,6 +501,9 @@ def materialize(ctx: Context) -> None:
             # and the override of `render` name the controller's account.
             override["services"].update(
                 {name: {"user": user} for name in _reads_bundle_files(ctx)})
+        if ctx.remote and idp_bridge.PROFILE in ctx.profiles:
+            # And the certificate of the bridge to an external Keycloak.
+            override["services"][idp_bridge.SERVICE] = {"user": user}
         common.atomic_write(
             ctx.bundle / "overrides" / RUNTIME_OVERRIDE,
             common.with_generated_marker(json.dumps(override, indent=2) + "\n"),
@@ -1042,6 +1050,34 @@ def verb_hook(ctx: Context, args: list[str]) -> int:
     )
 
 
+# --- keys of add-ons ----------------------------------------------------
+
+
+def verb_client_keys(ctx: Context, args: list[str]) -> int:
+    """The public keys the add-ons of this node wrote (`client_keys[]` of their manifests)
+    as JSON, client -> JWK set or null, for the controller to register them in the realm of
+    an external Keycloak (docs/external-realm.md). Public keys only: client_keys refuses a
+    file with a private member. Nothing changes here."""
+    _no_args(args)
+    from . import client_keys
+
+    found: dict[str, dict | None] = {}
+    try:
+        for name, path in node_addons(ctx).items():
+            label = f"add-on {name}"
+            manifest, reason = deployment.load_addon_manifest(path)
+            if manifest is None:
+                raise Failed(f"{label}: {reason}")
+            for entry in client_keys.parse_declarations(manifest.get("client_keys") or [], label):
+                keys = client_keys.read_jwks(
+                    ctx.config_dir / "addons" / name, entry.jwks_file, label)  # fmt: skip
+                found[entry.client] = {"keys": keys} if keys else None
+    except client_keys.ClientKeyError as exc:
+        raise Failed(str(exc)) from None
+    print(json.dumps(found), flush=True)
+    return 0
+
+
 # --- audit outbox -------------------------------------------------------
 
 
@@ -1489,6 +1525,7 @@ VERBS: dict[str, Verb] = {
     "checkout-put": verb_checkout_put,
     "image-load": verb_image_load,
     "hook": verb_hook,
+    "client-keys": verb_client_keys,
     "audit-outbox-read": verb_audit_outbox_read,
     "audit-outbox-drop": verb_audit_outbox_drop,
     "model-admin": verb_model_admin,

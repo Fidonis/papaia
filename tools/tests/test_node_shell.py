@@ -124,6 +124,7 @@ def test_the_allowlist_is_exactly_the_documented_verbs():
         "checkout-put",
         "image-load",
         "hook",
+        "client-keys",
         "audit-outbox-read",
         "retained-volumes",
         "audit-outbox-drop",

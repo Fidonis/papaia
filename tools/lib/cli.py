@@ -26,7 +26,6 @@ import json
 import os
 import re
 import shutil
-import ssl
 import subprocess
 import sys
 import time
@@ -66,18 +65,20 @@ from . import (
     deployment,
     direct_ports,
     doctor,
-    edge_pki,
     envtree,
     erasure_journal,
     erasure_targetless,
     events,
     external_proxy,
+    external_realm,
+    external_realm_access,
     federation,
     gateway_address,
     gen_override,
     gpu_detect,
     halt,
     host_restore,
+    idp_bridge,
     images,
     ingress,
     keycloak_admin_path,
@@ -99,7 +100,6 @@ from . import (
     people_members,
     person,
     person_request,
-    pki,
     post_restore,
     prerelease_anchor,
     privacy_pack,
@@ -694,6 +694,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         tree = resolve.resolve_work(tree)
         # Needs the workplace and the chat decided.
         tree = resolve.derive_web_search_profiles(tree)
+        tree = resolve.derive_idp_bridge_profile(tree)
         me_warnings = resolve.resolve_me_account(tree, setup_args)
         # Last: it follows the profiles, the relay and the address resolved above.
         tree = resolve.resolve_me_mail(tree, setup_args)
@@ -702,6 +703,14 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return 3
     for warning in km_warnings + resolve.knowledge_map_problems(tree) + me_warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
+
+    no_bridge = idp_bridge.problem(tree.get("", {}))
+    if no_bridge:
+        print(
+            f"NOTE: nothing answers to {idp_bridge.ORIGIN} in this installation, and an add-on"
+            f" that calls it (papaia Flow, papaia Studio) cannot be used: {no_bridge}.",
+            file=sys.stderr,
+        )
 
     if requested_topology is not None:
         # Checked against the resolved values before any of them is written, so a rejected
@@ -2654,6 +2663,24 @@ def cmd_realm_keys_apply(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     tree = envtree.load_config_dir_tree(config_dir, repo_root)
     return realm_sync.apply_keys(tree, config_dir, repo_root, args.module)
+
+
+def cmd_realm_external(args: argparse.Namespace) -> int:
+    config_dir = Path(args.config_dir)
+    repo_root = Path(args.repo_root)
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    return external_realm.main(
+        tree,
+        config_dir,
+        repo_root,
+        args.mode,
+        client=args.client,
+        user=args.user,
+        secret_file=args.secret_file,
+        admin_url=args.admin_url,
+        adopt=args.adopt,
+        out=Path(args.out) if args.out else None,
+    )
 
 
 def _running_containers(project: str, service: str | None = None) -> list[str] | None:
@@ -5039,21 +5066,6 @@ def _fetch_token_keys_here(config_dir: Path, root: dict) -> tuple[object, object
 _REALM_PATH = "/realms/papaia"
 
 
-def _public_ssl_context(config_dir: Path) -> ssl.SSLContext:
-    """TLS to a public address of the installation, as a browser of the house trusts it: the
-    system's store and the installation's own anchors, which are the platform CA, the edge CA
-    (lib/edge_pki.py) and the trust bundle with an imported company CA (lib/pki.py)."""
-    context = ssl.create_default_context()
-    for path in (
-        config_dir / "certs" / "local-ca.crt",
-        edge_pki.ca_paths(config_dir)[0],
-        pki.trust_bundle_path(config_dir),
-    ):
-        if path.is_file() and path.stat().st_size:
-            context.load_verify_locations(cafile=str(path))
-    return context
-
-
 def _fetch_token_keys_from_issuer(config_dir: Path, root: dict) -> tuple[object, object]:
     """The same documents from the realm's public address (OIDC_ISSUER): discovery and key
     set need no account. For a distributed installation, whose controller (where
@@ -5064,7 +5076,17 @@ def _fetch_token_keys_from_issuer(config_dir: Path, root: dict) -> tuple[object,
     if parts.scheme != "https" or not parts.netloc or not issuer.endswith(_REALM_PATH):
         raise audit.AuditError(f"OIDC_ISSUER is no https address of the realm: {issuer!r}")
     base_url = issuer[: -len(_REALM_PATH)]
-    return audit.fetch_token_keys(base_url, _public_ssl_context(config_dir))
+    return audit.fetch_token_keys(base_url, external_realm_access.ssl_context(config_dir))
+
+
+def _external_realm(root: dict) -> external_realm_access.Realm | None:
+    """The realm of an external Keycloak (OIDC_ISSUER); None for any other provider."""
+    if root.get("AUTH_PROVIDER") != "external_oidc":
+        return None
+    try:
+        return external_realm_access.realm_of(root.get("OIDC_ISSUER", ""))
+    except external_realm_access.AccessError:
+        return None
 
 
 def _fetch_token_keys(config_dir: Path, repo_root: Path, root: dict) -> tuple[object, object]:
@@ -5121,8 +5143,11 @@ def _token_keys_distributed(config_dir: Path, node: str | None) -> tuple[bool, b
 def cmd_audit_token_keys(args: argparse.Namespace) -> int:
     """Fetch the realm's signing keys for the read API of papaia-audit and write them to
     service/token-keys.json. With --when-audit (every `start`) nothing happens unless the
-    audit profile and the bundled Keycloak are on; an unchanged key set leaves the file
+    audit profile is on and the provider is a Keycloak; an unchanged key set leaves the file
     alone. Without the file the read API refuses every token (503).
+
+    The keys of an external Keycloak come from its public address. It is not part of this
+    installation, so a `start` it does not answer goes on, with the keys of the last one.
 
     In a distributed installation papaia-audit runs on the controller, which does not
     reach Keycloak's admin port on another node: there `start` (--when-audit) fetches the
@@ -5132,11 +5157,15 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     root = envtree.load_config_dir_tree(config_dir, repo_root).get("", {})
     bundled = root.get("AUTH_PROVIDER", "internal_keycloak") == "internal_keycloak"
-    if args.when_audit and (not bundled or audit.PROFILE not in status.active_profiles(config_dir)):
+    external = _external_realm(root)
+    no_keycloak = not bundled and external is None
+    if args.when_audit and (
+        no_keycloak or audit.PROFILE not in status.active_profiles(config_dir)
+    ):
         return 0
-    if not bundled:
-        print("ERROR: audit token-keys needs the bundled Keycloak (AUTH_PROVIDER).",
-              file=sys.stderr)
+    if no_keycloak:
+        print("ERROR: audit token-keys needs a Keycloak as the identity provider"
+              " (AUTH_PROVIDER, OIDC_ISSUER).", file=sys.stderr)
         return 2
     from_issuer = args.from_issuer
     if args.when_audit:
@@ -5149,12 +5178,20 @@ def cmd_audit_token_keys(args: argparse.Namespace) -> int:
             return 0
         from_issuer = from_issuer or distributed
     try:
-        if from_issuer:
+        if external is not None:
+            discovery, jwks = audit.fetch_token_keys(
+                external.base_url, external_realm_access.ssl_context(config_dir), external.name)
+        elif from_issuer:
             discovery, jwks = _fetch_token_keys_from_issuer(config_dir, root)
         else:
             discovery, jwks = _fetch_token_keys(config_dir, repo_root, root)
         path = audit.write_token_keys(config_dir, discovery, jwks)
     except (audit.AuditError, OSError) as exc:
+        if external is not None and args.when_audit:
+            print(f"WARNING: the signing keys of the external realm for papaia-audit: {exc}."
+                  " Without them its read API refuses every token; run 'papaia-ctl audit"
+                  " token-keys' once the provider answers.", file=sys.stderr)
+            return 0
         print(f"ERROR: the signing keys of the realm for papaia-audit: {exc}", file=sys.stderr)
         return 1
     if not args.when_audit:
@@ -5389,7 +5426,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if only:
             # `doctor lifecycle`: the named checks only; the others do not run.
             doctor.parse_skip(only)
-            skip = [n for n in (*doctor.CHECK_NAMES, *doctor.DISTRIBUTED_CHECK_NAMES)
+            skip = [n for n in (*doctor.CHECK_NAMES, *doctor.DISTRIBUTED_CHECK_NAMES,
+                                *doctor.IDP_BRIDGE_CHECK_NAMES)
                     if n not in only or n in (skip or [])]
         if topology.is_distributed(config_dir):
             report = cluster.run_doctor(cluster.load(config_dir, repo_root), skip=skip)
@@ -6280,6 +6318,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_realm_keys = sub.add_parser("realm-keys-apply")
     p_realm_keys.add_argument("--module", required=True)
     p_realm_keys.set_defaults(func=cmd_realm_keys_apply)
+
+    p_realm_external = sub.add_parser("realm-external")
+    p_realm_external.add_argument("mode", choices=("plan", "apply", "export"))
+    p_realm_external.add_argument("--client", default=None)
+    p_realm_external.add_argument("--user", default=None)
+    p_realm_external.add_argument("--secret-file", default=None)
+    p_realm_external.add_argument("--admin-url", default=None)
+    p_realm_external.add_argument("--adopt", action="append", default=[])
+    p_realm_external.add_argument("--out", default=None)
+    p_realm_external.set_defaults(func=cmd_realm_external)
 
     p_addon_clients = sub.add_parser("addon-clients-sync")
     p_addon_clients.add_argument("--names", required=True)

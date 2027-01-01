@@ -883,6 +883,24 @@ def test_a_neighbour_cut_off_from_the_app_network_names_module_neighbour_and_net
     assert report.exit_code == 2
 
 
+def test_with_an_external_keycloak_the_bridge_is_the_neighbour(stack):
+    add_addon(stack, "lookup", attach=["keycloak"])
+    env = stack["config"] / ".env"
+    env.write_text(env.read_text("utf-8") + "COMPOSE_PROFILES=litellm,idp-bridge\n", "utf-8")
+    line = ps_line("papaia-idp-bridge-1", "running", "Up 5 minutes (healthy)", "idp-bridge",
+                   "papaia-idp-bridge", "tls-bridge")
+    for members, status_, text in (
+        (["papaia-idp-bridge-1"], PASS,
+         "idp-bridge (as keycloak) reachable on papaia-lookup-net"),
+        ([], FAIL, "no network path to neighbour idp-bridge (as keycloak): papaia-idp-bridge-1"
+                   " is not on network papaia-lookup-net"),
+    ):
+        docker = Docker([line, *healthy_addon()], networks={"papaia-lookup-net": members})
+        check = result(run(stack, docker), "modules")
+        row = next(r for r in check.details["modules"] if r["module"] == "lookup")
+        assert [(n["status"], n["text"]) for n in row["neighbours"]] == [(status_, text)]
+
+
 def paperless_stack(stack, *, net=(), front=(), service="paperless-mcp"):
     """Paperless, whose attached services except the proxy join its front network."""
     path = add_addon(stack, "paperless", attach=["keycloak"])

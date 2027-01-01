@@ -117,6 +117,16 @@ The `OIDC_*` endpoint variables are provider-independent: they apply to
 confuse them with the `KC_*` variables in `src/infra/keycloak/.env`, which configure
 the bundled Keycloak container itself.
 
+With an external **Keycloak** (`OIDC_ISSUER=https://<host>[/<path>]/realms/<realm>`), `setup`
+derives the profile `idp-bridge` in `COMPOSE_PROFILES`; there is no switch and no variable for
+it. The render writes its configuration to `infra/idp-bridge/haproxy.cfg` below the
+configuration directory. After `OIDC_ISSUER` was changed by hand, run `papaia-ctl setup`: a
+render refuses an issuer the bridge cannot stand for while the profile is still on. An add-on
+that attaches `keycloak` and takes `OIDC_TOKEN_URL` or `OIDC_JWKS_URL` from the core
+(`default_from_core`) is offered `https://keycloak:8443/realms/<realm>/...` at its installation,
+whatever the root `.env` names for the core's own services
+([ADR 0054](adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md)).
+
 ## Manager variables
 
 `src/manager/.env` — everything only the manager container reads, via

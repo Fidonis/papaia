@@ -51,6 +51,8 @@ Container nach außen, „Host“ vom Docker-Host selbst. Weg: „Ausgang“ üb
 | K-34 | intern | `papaia-replay` | `papaia-replay-usage-net` | `agentgateway-db` | 5432/tcp | nach einer Wiederherstellung die Löschungen von Personen im Anfrageprotokoll | Profile `agentgateway` und `lifecycle` | wahlweise | – |
 | K-35 | intern | Rand | `papaia-net` | `agentgateway` | 15002/tcp | die nur lesende Verwaltungsoberfläche von agentgateway, hinter der Anmeldung des Realms, und, solange agentgateway die Module bedient, Modellaufrufe unter `/v1` mit einem Schlüssel | Profil `agentgateway` | wahlweise | – |
 | K-36 | intern | `agentgateway` | `papaia-net` | `keycloak` | 8443/tcp | Token-Austausch bei der Anmeldung an der Verwaltungsoberfläche (TLS) | Profil `agentgateway` | wahlweise | – |
+| K-37 | intern | Module | Netz des Moduls | `idp-bridge` | 8443/tcp | das externe Keycloak unter dem Namen `keycloak`: Discovery, Schlüssel, Token-Tausch und Verwaltungs-API des einen Realms (TLS, Zertifikat der Plattform-PKI) | externes Keycloak (Profil `idp-bridge`) | Pflicht | – |
+| K-38 | ausgehend | `idp-bridge` | `papaia-net` | externes Keycloak | 443/tcp | Anfragen der Module an den Anmeldedienst, weitergereicht an die Adresse aus `OIDC_ISSUER` über geprüftes TLS; es gilt der Port dieser Adresse | externes Keycloak (Profil `idp-bridge`) | Pflicht | Ausgang |
 
 Die Zeilen mit den Zielen dieser Installation (Adressen, Ports des Proxys, Mailserver,
 SIEM, Verzeichnis des vorgelagerten Anmeldedienstes) gibt `papaia-ctl topology firewall`
@@ -158,6 +160,9 @@ Bei diesen Zeilen gilt der Weg der Tabelle in dieser Version noch nicht:
 - K-10: SMTP lässt sich nicht durch `papaia-egress` leiten (nur CONNECT); das Mail-Relais
   sendet direkt.
 - K-16: Die Föderation läuft in dieser Version nicht über `papaia-egress`.
+- K-38: Die Brücke `idp-bridge` baut keinen Tunnel durch `papaia-egress` auf; sie erreicht das
+  externe Keycloak direkt aus `papaia-net`, wie die Dienste des Kerns einen externen
+  Anmeldedienst auch.
 
 ## Ausgangsliste
 
@@ -174,6 +179,7 @@ Container mit eigenem Weg, sondern über den Host oder über `papaia-net`.
 | SIEM | K-11 | sobald ein Ziel eingetragen ist | ja, ohne Ziel |
 | SQL Server des Betreibers | K-14 | Data mit SQL-Quelle | ja, ohne SQL-Quelle |
 | Vorgelagerter Anmeldedienst | K-16, K-17 | Föderation | ja, ohne Föderation |
+| Externes Keycloak | K-38; die Dienste des Kerns rufen den Anmeldedienst außerdem selbst auf | Anmeldung über ein externes Keycloak | ja, mit dem mitgelieferten Keycloak |
 | Unternehmensproxy | K-18 | `PAPAIA_EGRESS_UPSTREAM_PROXY` ist gesetzt | ja |
 | Modellserver außerhalb der Installation | K-20 | Profil `small-no-model` oder `large`, oder eine eigene Modellroute | nein, nur durch Wechsel auf `small` mit lokalem Modell |
 | Modellquellen (`huggingface.co`) | keine; Einrichtungscontainer `localai-model-init` und `speaches-model-init` | erster Start mit lokalem Modell oder Sprache | ja, Volumes `localai-models` bzw. `speaches-hf-cache` vorbefüllen |

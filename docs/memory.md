@@ -173,6 +173,10 @@ The gateway takes token and proof out of the request before a model, a log or an
 sees it. A run that outlives its token still reads for an hour, in the chat team entries for ten
 minutes, in the workplace none; it never writes.
 
+With an external identity provider the realm needs the memory's client, scope and mappers and
+the role `memory-editor`; without them every request is answered with 401. In a Keycloak realm
+`papaia-ctl realm external` creates them ([external-realm.md](external-realm.md)).
+
 ## Requests without a person
 
 An automation or an app asks a model too, and often no person is behind the request.

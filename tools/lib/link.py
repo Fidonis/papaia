@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import common, topology
+from . import common, idp_bridge, topology
 from .topology import Node, Topology, active_services
 
 GATEWAY_PROFILE = "link-gateway"
@@ -232,7 +232,7 @@ def _published(edge: Edge, env: dict[str, str]) -> bool:
 
 # What every proxy reaches, whether or not it serves the target's public URL: the login
 # sidecar of each proxy redeems its codes at Keycloak.
-EVERY_PROXY_TARGETS = ("keycloak",)
+EVERY_PROXY_TARGETS = ("keycloak", idp_bridge.SERVICE)
 
 # The start gate of papaia-lifecycle (lib/startgate.py: CHECK_SERVICE, CHECK_PORT), which
 # every proxy asks for every request. A proxy on another node than papaia-lifecycle reaches
@@ -270,15 +270,25 @@ def _proxy_nodes_of(topo: Topology, edge: Edge, env: dict[str, str]) -> tuple[st
 def _declared(active: list[str]) -> tuple[Edge, ...]:
     """EDGES for this installation. While agentgateway is the model gateway the callers of
     models still dial LiteLLM's address, and the gateway's node hands it to agentgateway.
-    The proxy is not among them: it publishes agentgateway on its own port."""
+    The proxy is not among them: it publishes agentgateway on its own port. With an external
+    Keycloak the bridge answers to Keycloak's address; the core's own services call the
+    provider at its public one, so none of these connections is required."""
+    declared = EDGES
+    if idp_bridge.SERVICE in active and "keycloak" not in active:
+        declared = tuple(
+            replace(edge, target=idp_bridge.SERVICE, forward=idp_bridge.SERVICE, required=False,
+                    purpose="external Keycloak under its inner name")
+            if edge.target == "keycloak" else edge
+            for edge in EDGES
+        )
     if topology.LITELLM_SERVICE in active or topology.AGENTGATEWAY_SERVICE not in active:
-        return EDGES
+        return declared
     return tuple(
         replace(edge, target=topology.AGENTGATEWAY_SERVICE,
                 forward=topology.AGENTGATEWAY_SERVICE)
         if edge.target == topology.LITELLM_SERVICE and edge.caller != topology.PROXY_SERVICE
         else edge
-        for edge in EDGES
+        for edge in declared
     )
 
 

@@ -46,6 +46,7 @@ from lib import (
     status,
 )
 from lib.doctor import MemInfo, Probes
+from lib.external_realm_access import Findings
 from lib.status import CommandResult
 
 REPO = Path(__file__).resolve().parents[2]
@@ -215,6 +216,7 @@ def _probes() -> Probes:
         smtp_probe=lambda *args: smtp.ProbeResult(True, "ok", login="ok"),
         dev_root=Path("/papaia-test-has-no-devices"),
         realm_check=lambda config_dir, repo_root: (0, "Realm check: ok (0 deviation(s)).\n"),
+        external_realm=lambda config_dir, repo_root: Findings(asked=3),
         litellm_admins=lambda config_dir, repo_root: None,
         # Every platform host answers without a cookie; no request leaves the test.
         http_get=lambda address, url, ca_file: (200, [], None),
