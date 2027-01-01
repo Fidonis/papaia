@@ -399,6 +399,20 @@ SIGN_IN_AUDIENCES = {"flow-console": ("flow",), "assist-api": ("assist-api",)}
 # the realm roles of the token scope, the ones `realm_access` already names, and the scope
 # still maps no role but its pairing roles: no token gets a role it would not have had.
 EXCHANGE_LIMITS = {"flow-console": ("papaia-data", "papaia-studio", "papaia-prefs")}
+# A tool server that reads a person's preferences with the token it receives (ADR 0046,
+# register property `prefs_reader`). It stays an audience, and its client exchanges that
+# token for one of `prefs` and nothing else. It has one pairing, with `prefs`, effect r.
+# The client is set up that way (kind PREFS_READER) only while the pairing is confirmed,
+# both sides are installed and the add-on's public key is there; else it stays bearer-only.
+PREFS_AUDIENCE = "papaia-prefs"
+PREFS_READER_EFFECTS = ("r",)
+PREFS_READER = "prefs-reader"
+PREFS_READER_MARK = "papaia.prefs-reader"
+# Names the one client its policy `prefs-read-<client>` applies to.
+PREFS_READ_CLIENT_MARK = "papaia.prefs-read-client"
+PREFS_READ_POLICY_PREFIX = "prefs-read-"
+# A claim pattern that matches no token: no caller of the tool server is known.
+NO_CLIENT = "(?!)"
 # Studio decides by the person's groups which apps a person may see and, where the level of
 # qualification is a group `papaia-studio-q<level>`, which reviews a person may do. Mein
 # Bereich and the workplace read its task and app lists, and the workplace calls its builder
@@ -483,8 +497,15 @@ _FLAGS = {
     "confidential": {"bearerOnly": False, "publicClient": False, "standardFlowEnabled": True},
     "exchange-only": {"bearerOnly": False, "publicClient": False, "standardFlowEnabled": False},
     "public": {"bearerOnly": False, "publicClient": True, "standardFlowEnabled": True},
+    # A preferences reader (ADR 0046): it signs in only for its one token exchange.
+    PREFS_READER: {"bearerOnly": False, "publicClient": False, "standardFlowEnabled": False},
     # A declared service account: client_credentials with private_key_jwt, nothing else.
     "service-account": {"bearerOnly": False, "publicClient": False, "standardFlowEnabled": False},
+}
+# Sign-in grants that are switched by a client attribute, not by a switch.
+_NO_DEVICE_OR_CIBA = {
+    "oauth2.device.authorization.grant.enabled": "false",
+    "oidc.ciba.grant.enabled": "false",
 }
 _COMMON_FLAGS = {
     "implicitFlowEnabled": False,
@@ -607,6 +628,9 @@ class Name:
     # not the name of the add-on module that declares the entry (`paperless`,
     # `paperless-connect`). Empty: only the module named like the owner, as before.
     modules: tuple[str, ...] = ()
+    # A resource client `mcp-<system>` that exchanges the token it receives for one of
+    # `prefs` (ADR 0046). It is no exchange client: it stays an audience.
+    prefs_reader: bool = False
 
     @property
     def declarers(self) -> tuple[str, ...]:
@@ -648,6 +672,18 @@ class Register:
         self.roles = self._by_kind.get("role", {})
         self.service_accounts = self._by_kind.get("service-account", {})
         self.audiences = set(self._by_kind.get("audience", {}))
+        for entry in entries:
+            if entry.prefs_reader is not False and not (
+                entry.prefs_reader is True
+                and entry.kind == "client"
+                and entry.name.startswith("mcp-")
+                and entry.name in self.audiences
+                and not entry.token_exchange
+            ):
+                raise RealmSyncError(
+                    f"naming register: entry {entry.name!r}: only the resource client "
+                    "mcp-<system> of an audience, without token exchange, may be a prefs_reader"
+                )
         self.owners = {e.owner for e in entries}
         # Every module that may declare some entry (an owner, or one the entry names).
         self.declarers = {m for e in entries for m in e.declarers}
@@ -748,6 +784,9 @@ class Register:
 
     def exchange_clients(self) -> set[str]:
         return {n for n, e in self.clients.items() if e.token_exchange}
+
+    def prefs_readers(self) -> frozenset[str]:
+        return frozenset(n for n, e in self.clients.items() if e.prefs_reader)
 
     def check(self, name: object, kind: str, label: str) -> str:
         """`name` as a registered name of `kind`, or RealmSyncError naming the successor."""
@@ -1214,8 +1253,18 @@ def parse_pairings(doc: object, register: Register) -> list[Pairing]:
         entry = register.clients[client]
         if entry.test_profile_only:
             raise RealmSyncError(f"{label}: {client!r} exists only in the test profile")
-        if not entry.token_exchange:
+        if not entry.token_exchange and not entry.prefs_reader:
             raise RealmSyncError(f"{label}: {client!r} has no token exchange")
+        # A preferences reader holds exactly this one pairing (ADR 0046).
+        if entry.prefs_reader and (
+            row["audience"] != PREFS_AUDIENCE
+            or row["effects"] != list(PREFS_READER_EFFECTS)
+            or roles
+        ):
+            raise RealmSyncError(
+                f"{label}: {client} only reads a person's preferences: audience "
+                f"{PREFS_AUDIENCE}, effect r, no roles"
+            )
         # The audience of an add-on that is gone must not refuse the whole file: its
         # pairing stays recorded and inactive, and `pairing revoke` removes it.
         audience = row["audience"]
@@ -1665,6 +1714,10 @@ class ClientSpec:
         if self.client_id == chat_relay.RELAY:
             attributes[chat_relay.MARK] = "true"
             attributes.update(chat_relay.NO_REFRESH)
+        if self.kind == PREFS_READER:
+            attributes[PREFS_READER_MARK] = "true"
+            attributes[PREFS_READ_CLIENT_MARK] = self.client_id
+            attributes.update(chat_relay.NO_REFRESH, **_NO_DEVICE_OR_CIBA)
         if self.key_file is not None:
             attributes.update({"use.jwks.string": "true", "use.jwks.url": "false"})
         rep = {
@@ -1675,6 +1728,8 @@ class ClientSpec:
             **(_ACCOUNT_FLAGS if self.service_account else {}),
             "attributes": attributes,
         }
+        if self.kind == PREFS_READER:
+            rep.update({"redirectUris": [], "webOrigins": []})
         authenticator = self.authenticator or (
             "client-jwt" if self.client_id in PRIVATE_KEY_JWT else None
         )
@@ -1867,6 +1922,10 @@ class Plan:
     # Roles of changed add-ons: a token scope that has one keeps it. Who may see the add-on
     # is in the manifest that is not read, so it is no reason to take a role away.
     held_token_roles: frozenset[str] = frozenset()
+    # The clients the register marks as preferences readers, and the modules that declare
+    # the key of one that is not set up as a reader now (`apply_keys`: nothing to do).
+    prefs_readers: frozenset[str] = frozenset()
+    idle_reader_modules: frozenset[str] = frozenset()
 
 
 def _resolve_person(value: object, module: Module, label: str) -> str:
@@ -2261,8 +2320,12 @@ def _grant(*grants: str) -> dict:
     return {"condition": "grant-type", "configuration": {"grant_types": list(grants)}}
 
 
-def _scope_condition(scope: str, kind: str) -> dict:
-    return {"condition": "client-scopes", "configuration": {"type": kind, "scopes": [scope]}}
+def _scope_condition(scope: str, kind: str, *, negative: bool = False) -> dict:
+    """Requests with the scope; with `negative`, every request without it."""
+    configuration: dict = {"type": kind, "scopes": [scope]}
+    if negative:
+        configuration["is-negative-logic"] = True
+    return {"condition": "client-scopes", "configuration": configuration}
 
 
 def _attribute_condition(key: str, value: str, *, negative: bool = False) -> dict:
@@ -2317,11 +2380,13 @@ def _client_policies(
     chat_clients: tuple[str, ...] = (),
     members: bool = False,
     readers: frozenset[str] = frozenset(),
+    preference_readers: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     """The client policies and profiles the identity provider enforces (security 1.4,
     1.5, 1.9). A `client-scopes` condition may only name a scope that exists, so every
     policy here names planned exchange scopes only. `readers` are the audiences whose
-    account of READ_ONLY_ACCOUNTS is planned with them."""
+    account of READ_ONLY_ACCOUNTS is planned with them; `preference_readers` maps each
+    active preferences reader to the clients whose tokens it may exchange."""
     policies: dict[str, dict] = {}
     scope_of = {audience: scope for scope, audience in exchange_scopes.items()}
 
@@ -2436,6 +2501,41 @@ def _client_policies(
         )
         profiles[chat_relay.POLICY] = [_claim("azp", _one_of(chat_clients))]
 
+    # Preferences readers (ADR 0046 no. 4). The identity provider itself asks that the
+    # reader is an audience of the subject token; the token's `azp` must in addition be a
+    # known caller of the reader (never the reader, so its own tokens are refused), and it
+    # must be a person's. `aud` is not matched here: `jwt-claim-enforcer` refuses a claim
+    # with several values, and a chat token names several audiences. Named by an attribute
+    # of its own, which no other client carries.
+    for client_id, callers in sorted((preference_readers or {}).items()):
+        name = f"{PREFS_READ_POLICY_PREFIX}{client_id}"
+        conditions = [
+            _grant(TOKEN_EXCHANGE_GRANT),
+            _attribute_condition(PREFS_READ_CLIENT_MARK, client_id),
+        ]
+        policies[name] = _policy(
+            name,
+            f"{client_id} exchanges only a person's token of a known caller of its own",
+            conditions,
+            name,
+        )
+        profiles[name] = [
+            _claim("azp", _one_of(callers) if callers else NO_CLIENT),
+            _claim("sid", ""),
+        ]
+        # A request without the scope of the preferences would yield a token with none of
+        # its audiences; it is refused (STRICT as for the person policies above).
+        policies[f"{name}-scope"] = _policy(
+            f"{name}-scope",
+            f"{client_id} exchanges for {PREFS_AUDIENCE} only",
+            [
+                *conditions,
+                _scope_condition(scope_of[PREFS_AUDIENCE], "Optional", negative=True),
+            ],
+            REJECT_PROFILE,
+            mode=PERSON_POLICY_MODE,
+        )
+
     executors = {
         REJECT_PROFILE: [{"executor": "reject-request", "configuration": {}}],
         PERSON_PROFILE: [_claim("sid", "")],
@@ -2454,7 +2554,7 @@ def _client_policies(
 
 def _managed_policy(name: str) -> bool:
     return (
-        name.startswith((PAIR_POLICY_PREFIX, PERSON_POLICY_PREFIX))
+        name.startswith((PAIR_POLICY_PREFIX, PERSON_POLICY_PREFIX, PREFS_READ_POLICY_PREFIX))
         or name in CHAIN_POLICIES
         or name == chat_relay.POLICY
     )
@@ -2503,6 +2603,7 @@ def build_plan(
     chat_clients: tuple[str, ...] = tuple(chat_relay.CHAT_CLIENTS),
     members_confirmed: dict[tuple[str, str], frozenset[str]] | None = None,
     person_policies: bool = True,
+    external_idp: bool = False,
 ) -> Plan:
     """The target state of the managed objects; RealmSyncError for anything not
     acceptable. Nothing is read from or written to Keycloak here. `core_audiences` are
@@ -2521,7 +2622,10 @@ def build_plan(
     file (None: no file) and `chat_clients` the chat clients that run (chat_relay.
     chat_clients; none: the relay is not planned). `person_policies` is False where the
     sync sets no client policy (external identity provider): nothing then makes a shared
-    audience person-only, so there is none to refuse."""
+    audience person-only, so there is none to refuse. `external_idp`: the installation
+    signs in with an external identity provider. A preferences reader (ADR 0046) then
+    needs no public key here, since the core writes no client; on the bundled Keycloak its
+    pairing is assigned only with the key, also for a plan without client policies."""
     clients: dict[str, ClientSpec] = {}
     own_roles: dict[str, set[str]] = {}
     visible: set[str] = set()
@@ -2715,6 +2819,11 @@ def build_plan(
     paired_roles: dict[tuple[str, str], frozenset[str]] = {}
     # Pairs whose client no module declares: a client of the realm template.
     template = {(p.client, p.audience) for p in platform_pairings} | template_pairs
+    # Before the pairings: a preferences reader is set up only with its public key.
+    reader_keys = _plan_client_keys(register, modules, clients, notes)
+    prefs_readers = register.prefs_readers()
+    # (client, audience) of the pairings of `pairings.yaml` that are assigned.
+    assigned: set[tuple[str, str]] = set()
     for pairing in pairings:
         text = f"{pairing.client} -> {pairing.audience} ({''.join(pairing.effects)})"
         pair = (pairing.client, pairing.audience)
@@ -2724,7 +2833,19 @@ def build_plan(
             pairing.client not in clients and pair not in template
         ):
             notes.append(f"pairing inactive until both sides are installed: {text}")
+        elif (
+            pairing.client in prefs_readers
+            and not external_idp
+            and (reader_keys.get(pairing.client) or ("", "", None))[2] is None
+        ):
+            notes.append(
+                "pairing waiting for the public key its add-on declares in client_keys, not "
+                f"assigned: {text}"
+            )
         else:
+            assigned.add(pair)
+            if pairing.client in prefs_readers:
+                _set_up_prefs_reader(clients[pairing.client], reader_keys.get(pairing.client))
             scope = register.exchange_scope(pairing.audience)
             exchange_scopes[scope] = pairing.audience
             paired_roles[(pairing.client, scope)] = frozenset(pairing.roles)
@@ -2771,7 +2892,13 @@ def build_plan(
     scope_roles = _plan_scope_roles(clients, template_scopes, exchange_scopes, paired_roles,
                                     notes)
 
-    _plan_client_keys(register, modules, clients, notes)
+    paired = {p.client for p in pairings}
+    for client_id, (module_name, _, _) in sorted(reader_keys.items()):
+        if client_id not in paired:
+            notes.append(
+                f"module {module_name}: client_keys: {client_id} exchanges no token until the "
+                f"pairing {client_id} -> {PREFS_AUDIENCE} (r) is approved"
+            )
     client_addresses = _plan_client_addresses(register, modules, clients, notes)
     decision_scopes = _plan_decision_scopes(register, modules, clients)
 
@@ -2885,8 +3012,11 @@ def build_plan(
                 else set(DEFAULT_SCOPES)
             )
             spec.person_id = spec.client_id not in PERSON_SCOPE_CLIENTS
+            # The tokens a preferences reader gets carry no role at all.
             spec.role_scope = (
-                own_roles.get(spec.owner, set()) | visible | set(MODULE_PLATFORM_ROLES)
+                set()
+                if spec.kind == PREFS_READER
+                else own_roles.get(spec.owner, set()) | visible | set(MODULE_PLATFORM_ROLES)
             )
         # No client with token exchange holds an aud-* default scope (security 1.2):
         # Keycloak would put that audience into every token of the client.
@@ -2905,9 +3035,20 @@ def build_plan(
                 "declares no role: the Paperless name list stays empty, the gate admits no name"
             )
     relay_chats = chat_clients if chat_relay.RELAY in clients else ()
+    # Whose tokens an active preferences reader may exchange: the clients paired with the
+    # reader's own audience and the running chats.
+    preference_readers = {
+        client_id: tuple(sorted(
+            ({c for c, audience in assigned if audience == client_id} | set(chat_clients))
+            - {client_id}
+        ))
+        for client_id, spec in clients.items()
+        if spec.kind == PREFS_READER
+    }
     policies, profiles = _client_policies(
         clients, exchange_scopes, person_audiences, origins or CHAIN_ORIGINS, relay_chats,
         members=bool(members), readers=frozenset(readers),
+        preference_readers=preference_readers,
     )
     never = register.exchange_clients() - {CHAIN_HOLDER}
     return Plan(
@@ -2963,7 +3104,26 @@ def build_plan(
                 *module.recorded_roles,
             )
         ),
+        prefs_readers=prefs_readers,
+        idle_reader_modules=frozenset(
+            module_name
+            for client_id, (module_name, _, _) in reader_keys.items()
+            if clients[client_id].kind != PREFS_READER
+        ),
     )
+
+
+def _set_up_prefs_reader(spec: ClientSpec, declared: tuple[str, str, list[dict] | None]) -> None:
+    """The bearer-only audience client of a tool server also exchanges the tokens it
+    receives (ADR 0046 no. 3). `declared` is the module, key file and public keys of its
+    `client_keys` declaration; None only where no client is written (external identity
+    provider)."""
+    spec.kind = PREFS_READER
+    spec.token_exchange = True
+    spec.authenticator = "client-jwt"
+    if declared is not None:
+        _, spec.key_file, keys = declared
+        spec.jwks = keys or []
 
 
 def _foreign_audience(
@@ -3169,10 +3329,13 @@ def _plan_decision_scopes(
 
 def _plan_client_keys(
     register: Register, modules: list[Module], clients: dict[str, ClientSpec], notes: list[str]
-) -> None:
+) -> dict[str, tuple[str, str, list[dict] | None]]:
     """`client_keys[]`: only clients the module owns and the sync manages, which
     authenticate (not public, not bearer-only, not a service account); the key file is
-    read and checked here, before any write."""
+    read and checked here, before any write. A preferences reader (ADR 0046) is
+    bearer-only until its pairing is approved: its declaration is checked like the others
+    and returned, client -> (module, key file, public keys or None without the file)."""
+    readers: dict[str, tuple[str, str, list[dict] | None]] = {}
     for module in modules:
         if module.client_keys is None:
             continue
@@ -3187,9 +3350,17 @@ def _plan_client_keys(
                 raise RealmSyncError(
                     f"{label}: client_keys: {decl.client!r} is not a registered client"
                 )
-            if not entry.declared_by(module.name):
-                raise RealmSyncError(f"{label}: client_keys: {decl.client} {entry.refusal()}")
             spec = clients.get(decl.client)
+            # A preferences reader is the client of a tool server's audience: the register
+            # names its repository, and the add-on that serves the audience declares its key.
+            serves = (
+                entry.prefs_reader
+                and spec is not None
+                and spec.owner == module.name
+                and module.name in AUDIENCE_ADDONS.get(decl.client, ())
+            )
+            if not entry.declared_by(module.name) and not serves:
+                raise RealmSyncError(f"{label}: client_keys: {decl.client} {entry.refusal()}")
             if spec is None:
                 raise RealmSyncError(
                     f"{label}: client_keys: {decl.client} is not a client the sync manages"
@@ -3198,7 +3369,7 @@ def _plan_client_keys(
                 raise RealmSyncError(
                     f"{label}: client_keys: {decl.client} is a public client without credentials"
                 )
-            if spec.kind == "bearer":
+            if spec.kind == "bearer" and not entry.prefs_reader:
                 raise RealmSyncError(
                     f"{label}: client_keys: {decl.client} is bearer-only and never signs in"
                 )
@@ -3208,15 +3379,21 @@ def _plan_client_keys(
                     keys = ck.read_jwks(module.folder, decl.jwks_file, f"{label}, {decl.client}")
                 except ck.ClientKeyError as exc:
                     raise RealmSyncError(str(exc)) from None
-            spec.authenticator = "client-jwt"
-            spec.key_file = decl.jwks_file
-            spec.jwks = keys or []
-            spec.key_missing = keys is None
             if keys is None:
                 notes.append(
                     f"{label}: no key file {decl.jwks_file} for {decl.client}; it cannot sign "
                     "in until the module writes its public keys there"
                 )
+            if entry.prefs_reader:
+                # Registered only with the pairing (`_set_up_prefs_reader`): the client
+                # stays bearer-only without it.
+                readers[decl.client] = (module.name, decl.jwks_file, keys)
+                continue
+            spec.authenticator = "client-jwt"
+            spec.key_file = decl.jwks_file
+            spec.jwks = keys or []
+            spec.key_missing = keys is None
+    return readers
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -4136,6 +4313,7 @@ class _Reconciler(_Actions):
         self.client_names = {c["id"]: client_id for client_id, c in clients.items()}
         if self.withheld_clients(clients) and self.apply:
             clients = self._clients()
+        self.prefs_reader_policies()
         for client_id in sorted(self.plan.clients):
             self.client(self.plan.clients[client_id], clients.get(client_id), scopes)
         self.exchange_elsewhere(clients, scopes)
@@ -4146,6 +4324,7 @@ class _Reconciler(_Actions):
         self.chat_memory_mappers(clients)
         self.chain_holder_mark()
         self.chat_relay_mark()
+        self.prefs_reader_marks()
         # Policies before stale scopes: a policy may only name a scope that exists.
         self.client_policies()
         self.stale_exchange_scopes()
@@ -5651,7 +5830,57 @@ class _Reconciler(_Actions):
                 rh.client_update(client, attributes={chat_relay.MARK: ""}),
             )
 
+    def prefs_reader_marks(self) -> None:
+        """Only a preferences reader that is set up now carries its marks (set in
+        `client`). A registered reader without them lost its pairing, its key or its
+        add-on: it loses the exchange and its registered keys as well."""
+        readers = {c for c, s in self.plan.clients.items() if s.kind == PREFS_READER}
+        for client_id, client in sorted(self._clients().items()):
+            attributes = client.get("attributes") or {}
+            marks = [m for m in (PREFS_READER_MARK, PREFS_READ_CLIENT_MARK) if m in attributes]
+            if client_id in readers or not marks:
+                continue
+            removed = dict.fromkeys(marks, "")
+            action = "marks of a preferences reader removed"
+            if client_id in self.plan.prefs_readers:
+                removed.update(
+                    {TOKEN_EXCHANGE: "false", "jwks.string": "", "use.jwks.string": "",
+                     "use.jwks.url": ""}
+                )
+                action = "reads no preferences any more: exchange off, keys and marks removed"
+            self.do(
+                Change(
+                    "client",
+                    client_id,
+                    action,
+                    "remove_client_attribute",
+                    "exchange_right_changed",
+                    "delete",
+                ),
+                "PUT",
+                f"/clients/{client['id']}",
+                rh.client_update(client, attributes=removed),
+            )
+
     # client policies -------------------------------------------------------
+    def prefs_reader_policies(self) -> None:
+        """The policies of the preferences readers are in place before `client` switches
+        their exchange on; `client_policies` aligns everything afterwards."""
+        policies = {
+            name: policy
+            for name, policy in self.plan.policies.items()
+            if name.startswith(PREFS_READ_POLICY_PREFIX)
+        }
+        if not policies or not self.apply:
+            return
+        for kind, wanted in (
+            ("profiles", {p: self.plan.profiles[p] for v in policies.values()
+                          for p in v["profiles"]}),
+            ("policies", policies),
+        ):
+            have = (self.call("GET", f"/client-policies/{kind}") or {}).get(kind) or []
+            self._align(kind, have, wanted, lambda n: False)
+
     def client_policies(self) -> None:
         """The realm's client profiles and policies the sync owns are exactly the planned
         ones; every other profile or policy is left as it is. Keycloak replaces the whole
@@ -5667,7 +5896,8 @@ class _Reconciler(_Actions):
             "profiles",
             profiles,
             self.plan.profiles,
-            lambda n: n in MANAGED_PROFILES and n not in used,
+            lambda n: (n in MANAGED_PROFILES or n.startswith(PREFS_READ_POLICY_PREFIX))
+            and n not in used,
         )
 
     def _align(self, kind: str, items: list[dict], wanted: dict[str, dict], stale) -> list[dict]:
@@ -6465,6 +6695,7 @@ def installation_plan(
         relay_jwks=relay_jwks,
         chat_clients=chat_relay.chat_clients(common.cluster_profiles(root)),
         person_policies=person_policies,
+        external_idp=root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak",
     )
     plan.notes.extend(four_eyes_notes)
     return plan, pairings
@@ -6553,6 +6784,14 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
     specs = [
         s for _, s in sorted(plan.clients.items()) if s.key_file is not None and s.owner == module
     ]
+    if not specs and module in plan.idle_reader_modules:
+        # A preferences reader without its pairing stays bearer-only (ADR 0046).
+        print(
+            f"Client keys of {module}: nothing to apply before its pairing with "
+            f"{PREFS_AUDIENCE} is approved and 'papaia-ctl realm sync' has run.",
+            flush=True,
+        )
+        return 0
     if not specs:
         print(
             f"Client keys refused: {module} is not installed or declares no client_keys.",
@@ -6594,6 +6833,19 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
                     print(
                         f"Client keys incomplete: {spec.client_id} does not exist yet; "
                         "run 'papaia-ctl realm sync'.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return 1
+                # `client_key` writes the whole client: only `realm sync` switches the
+                # exchange of a preferences reader on, with its policies and scope.
+                if spec.kind == PREFS_READER and (
+                    current.get("bearerOnly")
+                    or (current.get("attributes") or {}).get(PREFS_READER_MARK) != "true"
+                ):
+                    print(
+                        f"Client keys incomplete: {spec.client_id} is not set up to read "
+                        "preferences yet; run 'papaia-ctl realm sync'.",
                         file=sys.stderr,
                         flush=True,
                     )

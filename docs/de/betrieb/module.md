@@ -126,6 +126,25 @@ sudo papaia-ctl pairing approve --client=flow-console --audience=papaia-prefs
 papaia-ctl start
 ```
 
+Der Werkzeug-Server eines Add-ons (`mcp-paperless`, `mcp-espocrm`) kann mit dem Token, das er
+von der Person erhält, deren Vorlieben aus `prefs` lesen (ADR 0046). Das ist eine Lesekopplung
+mit genau der Wirkung `r`; ein anderes Ziel, Schreiben oder Rollen lehnt `pairing approve` ab.
+Ohne die Freigabe lehnt die Anmeldung den Tausch ab:
+
+```sh
+papaia-ctl pairing approve --client=mcp-paperless --audience=papaia-prefs --effects=r
+papaia-ctl start
+```
+
+Wirksam wird die Kopplung, wenn außerdem Mein Bereich (Profil `me`) läuft und das Add-on seinen
+öffentlichen Schlüssel hinterlegt hat (`client_keys`); fehlt etwas, nennt `papaia-ctl realm sync`
+es in einem Hinweis und der Client bleibt ohne Anmeldung. Tauschen kann der Server nur das Token
+einer Person, das der Chat oder ein mit dem Server gekoppelter Client ausgestellt bekommen hat
+und das den Server als Ziel nennt, und nur in ein Token für `papaia-prefs`.
+`papaia-ctl pairing revoke --client=mcp-paperless --audience=papaia-prefs` nimmt das Recht mit
+dem nächsten Realm-Sync zurück. Bei einem externen Identitätsanbieter setzt der Kern keine dieser
+Grenzen: Richten Sie den Tausch dort mit denselben Einschränkungen ein.
+
 Das Verbindungsregister wird wie die anderen optionalen Module ein- und ausgeschaltet: mit
 `papaia-ctl setup --connect` / `--no-connect` oder im Manager unter Einstellungen > Module. Bei
 einer neuen Installation ist es aus; ein späteres `setup` behält die gespeicherte Wahl.
