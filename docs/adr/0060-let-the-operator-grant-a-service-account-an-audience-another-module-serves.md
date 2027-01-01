@@ -86,13 +86,18 @@ every row of the add-on.
 
 Which audiences this makes grantable with the entries the core ships today: `papaia-connect`
 (`r`, `w`, `d`) and `papaia-prefs` (`r`); an add-on's audience with `service` in `identity`
-once it is installed. `papaia-manager-api` (`w`, `put_document`) lists `service` too, but it
-is the control plane of the platform and is refused with a message of its own: the only
-`CONTROL_PLANE_AUDIENCES` entry. `mcp-firecrawl` (`service` only) is the tool server of a core
-profile without a module and no use of a grant exists today, so it is not on the list; it has
-no offer the grant could check either. Its callers come from the manager's own list (`security/manager-api/`), which the core
-writes from its own pairings. Should another audience of that kind appear, it is added
-to that list; a routine confirmation is not enough for a route that changes the platform.
+once it is installed.
+
+`papaia-manager-api` (`w`, `put_document`) lists `service` too, but it is the control plane
+of the platform and is refused with a message of its own: it is the only
+`CONTROL_PLANE_AUDIENCES` entry. The callers of the manager's routes come from the manager's
+own list (`security/manager-api/`), which the core writes from its own pairings. Should
+another audience of that kind appear, it is added to that list; a routine confirmation is not
+enough for a route that changes the platform.
+
+`mcp-firecrawl` (`service` only) is the tool server of a core profile without a module. No
+use of a grant exists for it today, so it is not on the list, and no offer exists that the
+grant could check.
 
 ### Confirmation
 
@@ -110,7 +115,10 @@ nothing and is remembered for the add-on and the audience, not for the account's
 add-on that asks for that audience again at an upgrade or rollback, under the same or another
 account name, is not granted it, because the confirmation of its names decides nothing about a
 grant the operator revoked; only `service-grant approve`, with its own hash confirmation and
-second person for a write, grants it again. An upgrade or rollback keeps revoked rows; the
+second person for a write, grants it again. The row carries the add-on (`module`) from the moment it is recorded, taken from
+the owner of the account in the installation register; `revoke` fills it when it is missing and
+the account is still registered. Where neither is possible the memory stays with (account,
+audience). An upgrade or rollback keeps revoked rows; the
 uninstall of the add-on removes them (a fresh install then shows the request anew). `list`
 shows all rows.
 

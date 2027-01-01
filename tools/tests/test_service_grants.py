@@ -954,3 +954,67 @@ def test_an_audience_of_the_core_that_is_not_on_the_list_is_refused():
     assert plan.service_grants == {}
     assert _scopes(plan, "svc-flow-events") == set()
     assert any("not on the list of grantable ones" in n for n in plan.notes)
+
+
+# ── the module is known when the row is recorded ────────────────────────────
+
+
+def test_a_grant_recorded_by_the_operator_names_the_add_on_of_the_account(asking, capsys):
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    register = rs.reading_register(asking["config"])
+    offered = service_grants.offers(asking["config"], asking["repo"], register)
+    service_grants.decide(asking["config"], register, offered, "svc-acme-sync", CONNECT,
+                          ("r",), person="host:anna")
+    doc = yaml.safe_load(rs.service_grants_path(asking["config"]).read_text())
+    assert doc["grants"][0]["module"] == "acme"
+
+
+def test_a_revocation_holds_when_the_account_was_gone_before_it_was_revoked(
+    asking, capsys, monkeypatch
+):
+    assert cli_addon.cmd_addon_install(_args(asking, accept_names=_hash(asking, capsys))) == 0
+    register = rs.reading_register(asking["config"])
+    offered = service_grants.offers(asking["config"], asking["repo"], register)
+    service_grants.decide(asking["config"], register, offered, "svc-acme-sync", CONNECT,
+                          ("r",), person="host:anna")
+    # The next version has no such account and the row is not dropped with it.
+    monkeypatch.setattr(service_grants, "forget", lambda *_a, **_k: [])
+    asking["v2"] = _acme(asking["tmp"] / "v2" / "acme", "1.1.0")
+    _rename_account(asking["v2"], "svc-acme-sync", "svc-acme-other")
+    _confirmed_upgrade(asking, capsys)
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "confirmed")]
+    service_grants.revoke(asking["config"], rs.reading_register(asking["config"]),
+                          "svc-acme-sync", CONNECT, person="host:anna")
+    # A later version asks under a third name: it is not granted.
+    asking["v2"] = _acme(asking["tmp"] / "v3" / "acme", "1.2.0")
+    _ask({"acme": asking["v2"]}, CONNECT)
+    _rename_account(asking["v2"], "svc-acme-sync", "svc-acme-third")
+    capsys.readouterr()
+    _confirmed_upgrade(asking, capsys)
+    assert "service-grant approve --account=svc-acme-third" in capsys.readouterr().out
+    assert _states(asking) == [("svc-acme-sync", CONNECT, "revoked")]
+
+
+# ── one declaration counts for an audience ──────────────────────────────────
+
+
+def test_an_audience_two_modules_serve_is_not_granted():
+    """The plan already refuses two modules for one client; the lookup the command uses
+    names the same fault instead of taking one of them."""
+    offer = service_grants.Offer("mcp-paperless", "paperless", frozenset({"person", "service"}),
+                                 frozenset({"r"}), True)
+    why = service_grants.refusal(REGISTER, {"mcp-paperless": offer}, "svc-flow-events",
+                                 "mcp-paperless", ("r",))
+    assert why and "more than one module" in why
+
+
+def test_offers_marks_an_audience_two_installed_modules_serve(tmp_path):
+    other = {**SERVED, "name": "paperless-connect"}
+    other["exposes"] = [{**SERVED["exposes"][0], "id": "paperless-connect.mcp"}]
+    config_dir, repo_root = _host(tmp_path, SERVED, other)
+    register = rs.reading_register(config_dir)
+    offer = service_grants.offers(config_dir, repo_root, register)[PAPERLESS]
+    assert offer.ambiguous and offer.module == "paperless"
+    why = service_grants.refusal(register, {PAPERLESS: offer}, "svc-flow-events", PAPERLESS,
+                                 ("r",))
+    assert why and "more than one module" in why

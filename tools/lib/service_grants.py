@@ -77,6 +77,8 @@ class Offer:
     module: str
     identity: frozenset[str]
     effects: frozenset[str]
+    # More than one module serves the audience: nothing says which declaration counts.
+    ambiguous: bool = False
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -121,9 +123,10 @@ def offers(config_dir: Path, repo_root: Path, register: rs.Register) -> dict[str
             previous = found.get(audience)
             found[audience] = Offer(
                 audience,
-                module.name,
+                previous.module if previous else module.name,
                 frozenset(kinds | (previous.identity if previous else set())),
                 frozenset(rs.offered_effects(entry) | (previous.effects if previous else set())),
+                bool(previous and (previous.ambiguous or previous.module != module.name)),
             )
     return found
 
@@ -147,6 +150,8 @@ def refusal(
     found = offered.get(audience)
     if found is None:
         return f"no installed module serves {audience}, so nothing says what it offers"
+    if found.ambiguous:
+        return f"{audience} is served by more than one module"
     reason = rs.core_audience_refusal(found.module, audience)
     if reason:
         return reason
@@ -258,6 +263,8 @@ def decide(
     a strict subset, which narrows it. The caller has shown the operator what it decides."""
     person = pa._named(person)
     gid = _gid(account, audience)
+    if module is None and (owner := register.installed.get((account, "service-account"))):
+        module = owner.owner  # the add-on the account belongs to, for a revocation later
     with pa._locked(config_dir) as place:
         current = _load(config_dir, register, place)
         index = next((i for i, g in enumerate(current)
