@@ -919,7 +919,8 @@ cmd_start() {
     fi
 
     # The realm's signing keys for papaia-audit's read API (service/token-keys.json), with
-    # the audit profile and the bundled Keycloak; without them the read API answers 503.
+    # the audit profile and a Keycloak; without them the read API answers 503. An external
+    # one that does not answer is a warning of the command, not a failed step.
     if ! py_cli audit-token-keys --when-audit; then
         failed_steps+=("The realm's signing keys for papaia-audit (service/token-keys.json) could not be written: its read API refuses every token, so person requests cannot be confirmed. Once Keycloak is healthy, run 'papaia-ctl audit token-keys' to retry.")
     fi
@@ -1351,6 +1352,55 @@ cmd_realm_keys() {
     fi
     py_cli join-stack-network || true
     py_cli realm-keys-apply --module "$module"
+}
+
+# papaia-ctl realm external plan|apply|export: the objects papaia needs in the Keycloak realm
+# of an external identity provider (lib/external_realm.py). The secret of the access comes
+# from a file, a pipe, standard input or the terminal, never from the command line.
+cmd_realm_external() {
+    local mode="${1:-}" config_dir="$DEFAULT_CONFIG_DIR" client="" user="" out=""
+    local -a flags=()
+    shift || true
+    case "$mode" in
+        plan|apply|export) ;;
+        -h|--help) usage; exit 0 ;;
+        *) error "Unknown 'realm external' subcommand: '${mode:-<none>}'. Valid: plan, apply, export."; exit 2 ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config-dir=*) config_dir="${1#*=}" ;;
+            --client=?*) client="${1#*=}"; flags+=(--client "$client") ;;
+            --user=?*) user="${1#*=}"; flags+=(--user "$user") ;;
+            --secret-file=?*) flags+=(--secret-file "${1#*=}") ;;
+            --admin-url=?*) flags+=(--admin-url "${1#*=}") ;;
+            --adopt=?*) flags+=(--adopt "${1#*=}") ;;
+            --out=?*) out="${1#*=}"; flags+=(--out "$out") ;;
+            -h|--help) usage; exit 0 ;;
+            # Never repeated: it may hold a secret somebody tried to pass here.
+            *) error "Unknown option for realm external $mode: ${1%%=*}"; exit 2 ;;
+        esac
+        shift
+    done
+    if [ -n "$client" ] && [ -n "$user" ]; then
+        error "Name either --client or --user."; exit 2
+    fi
+    if [ "$mode" = "apply" ] && [ -z "$client$user" ]; then
+        error "realm external apply needs an access to the realm: --client=ID (its service account) or --user=NAME."
+        exit 2
+    fi
+    if [ "$mode" = "export" ] && { [ -z "$out" ] || [ -n "$client$user" ]; }; then
+        error "realm external export needs --out=DIR (a new folder) and takes no access."; exit 2
+    fi
+    if [ "$mode" = "export" ] && [[ " ${flags[*]} " == *" --adopt "* ]]; then
+        error "realm external export knows no object of the realm to adopt; STEPS.txt names the check."
+        exit 2
+    fi
+    if [ "$mode" != "export" ] && [ -n "$out" ]; then
+        error "--out belongs to 'realm external export'."; exit 2
+    fi
+    CONFIG_DIR="$config_dir"
+    _require_setup_done
+    py_cli realm-external "$mode" ${flags[@]+"${flags[@]}"}
 }
 
 # papaia-ctl catalog render: platform/services.json from the exposes declarations of the

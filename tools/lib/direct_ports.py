@@ -116,7 +116,8 @@ def direct_mode(root: dict[str, str]) -> str | None:
     if provider == NO_PROXY:
         return NO_PROXY
     # setup always stores the provider; without it nothing is published directly.
-    if provider == "internal_nginx" and "nginx" not in _profiles(root):
+    # On a node of a distributed installation the proxy may run on another one.
+    if provider == "internal_nginx" and "nginx" not in common.cluster_profiles(root):
         return ALLOW_FLAG
     return None
 

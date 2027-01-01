@@ -509,6 +509,10 @@ two starts, write it at once:
 papaia-ctl audit token-keys
 ```
 
+With an external Keycloak every `start` writes the keys as well, from the address in
+`OIDC_ISSUER`. When the provider does not answer, `start` warns and goes on with the file of
+the last run. It does not hear of a rotation there: run the command above after each one.
+
 On a host where Keycloak publishes no port, the documents are fetched in the one-shot
 container of the admin steps, which prints them and writes nothing: it runs under the
 installation's `UID`, which cannot write papaia-audit's folder when papaia-ctl runs as
@@ -1166,7 +1170,7 @@ account leaves such a folder alone. A folder of a third account with any other m
 empty one Docker created for an earlier core) stops the step as for the profile sources.
 `audit cert <source>` rotates the certificate; the add-on takes the new one at its next
 `addon start`. In a distributed installation `papaia-ctl` fills the folder on the
-controller only.
+controller; an add-on on another node gets its own with the bundle of its node.
 
 ### An audit network of the add-on's own
 
@@ -1209,8 +1213,8 @@ and every render refuse the declaration, also with `--force`, when:
 - the compose file uses `include` or `extends`, whose services cannot be checked;
 - `networks.attach` is not a list, or names `papaia-audit` as well.
 
-In a distributed installation such an add-on runs on the node of `papaia-audit`, as one
-that attaches it does. A core below generation 29 reports the add-on incompatible.
+In a distributed installation such an add-on may run on another node than `papaia-audit`, as one
+that attaches it may; the link then carries this network alone. A core below generation 29 reports the add-on incompatible.
 
 ## Host audit journal
 

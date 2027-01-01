@@ -5,13 +5,14 @@ of its own (lib/topology.py). Every public host name is served by exactly one of
 
 * a core interface by the proxy on its service's node, else by the default proxy (the
   first of the list);
-* an add-on's interface by the proxy on the add-on's node, the one it attaches to;
+* an add-on's interface by the proxy on the add-on's node, the one it attaches to; on a node
+  without a proxy by the default one, over the link (lib/addon_link.py);
 * the Paperless route likewise, and the main address by the proxy of Mein Bereich;
 * the admin UI of a proxy by that proxy itself: `NPM_ADMIN_HOST` for the default one,
   `nodes.<name>.npm_admin_host` for every other;
 * `topology.ingress` (host name -> node) moves a core host name or the main address to
-  another proxy. An add-on's host name stays with its add-on: the proxy reaches the
-  add-on over a Docker network, which exists on one node only.
+  another proxy, and the host name of an add-on whose node runs none. Where the add-on's
+  node has a proxy, the host name stays with it.
 
 The controller decides, since only it has every `.env` and every add-on, and writes the
 result into the bundle of each proxy node (`ingress-proxy.json`). `npm-provision` on that
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import common, deployment, ingress, paperless_gate, sign_in, topology
+from . import addon_link, common, deployment, ingress, paperless_gate, sign_in, topology
 from .topology import Topology
 
 ASSIGNMENT_FILE = "ingress-proxy.json"
@@ -104,9 +105,9 @@ def assignments(
     for route in everything:
         if route.module == "core":
             continue
-        node = topology.addon_node(topo, entries.get(route.module) or {})
+        home = topology.addon_node(topo, entries.get(route.module) or {})
         for hostname in route.hostnames:
-            _keep_with_addon(topo, hostname, node, route.module)
+            node = _proxy_of_addon(topo, hostname, home, route.module)
             found.append(
                 Assignment(hostname, node, f"add-on {route.module}:{route.host_key}",
                            route.public_url)
@@ -116,7 +117,12 @@ def assignments(
         url = env.get(paperless_gate.PUBLIC_URL_KEY, "")
         if ingress.is_proxied_url(url, edge):
             node = topology.addon_node(topo, entries[paperless_gate.ADDON])
-            _keep_with_addon(topo, _host(url), node, paperless_gate.ADDON)
+            if node not in topo.proxy_nodes:
+                raise ProxyError(
+                    f"{_host(url)} is an interface of the add-on '{paperless_gate.ADDON}' on"
+                    f" '{node}', which runs no proxy; place the add-on on a proxy node"
+                )
+            _proxy_of_addon(topo, _host(url), node, paperless_gate.ADDON)
             found.append(Assignment(_host(url), node, "paperless", url.rstrip("/")))
     main, _note = sign_in.entry_and_note(tree, everything)
     if main is not None:
@@ -138,19 +144,16 @@ def assignments(
     return unique
 
 
-def _keep_with_addon(topo: Topology, hostname: str, node: str, module: str) -> None:
+def _proxy_of_addon(topo: Topology, hostname: str, home: str, module: str) -> str:
+    """The proxy that serves a host name of the add-on `module` on the node `home`."""
     override = topo.ingress.get(hostname)
-    if override and override != node:
+    if home in topo.proxy_nodes and override and override != home:
         raise ProxyError(
             f"topology.ingress gives {hostname} to the proxy on '{override}', but it is an"
-            f" interface of the add-on '{module}' on '{node}', which only the proxy on its"
-            " own node reaches"
+            f" interface of the add-on '{module}' on '{home}', which the proxy on its own node"
+            " serves"
         )
-    if node not in topo.proxy_nodes:
-        raise ProxyError(
-            f"{hostname} is an interface of the add-on '{module}' on '{node}', which runs"
-            " no proxy; place the add-on on a proxy node"
-        )
+    return addon_link.proxy_for(topo, home, hostname)
 
 
 def assignment_files(

@@ -31,6 +31,7 @@ system. Every other node is reached over SSH and holds only what its own service
 | `localai` | LocalAI and its model download | on a node with the GPU its image needs |
 | `voice` | the speech engines (STT, TTS, model init) | anywhere; a GPU TTS image on a node with that GPU |
 | `rag` | Qdrant, its MCP server, the ingester, Tika | on the controller |
+| `idp-bridge` | the bridge to an external Keycloak ([ADR 0054](adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md)); only there with one | anywhere; the controller unless placed |
 | `smtp` | the mail relay | anywhere (best with `keycloak`) |
 | `manager` | papaia-manager | on the controller |
 
@@ -91,10 +92,10 @@ tools/papaia-ctl topology show
 
 ## Several proxies
 
-With one proxy at the edge, every add-on with a web UI runs at the edge too, since it attaches
-to the proxy over a Docker network: MediaWiki and n8n can only go there, and Paperless, which
-attaches to the proxy and to LibreChat, cannot be placed at all with `dmz-split`. Every
-internal URL also takes a detour through the edge node and back over the link.
+With one proxy at the edge, every internal URL takes a detour through the edge node and back
+over the link. An add-on that attaches to the proxy alone goes to the edge unless `--node` says
+otherwise, and Paperless, which attaches to the proxy and to LibreChat, cannot be placed at all
+with `dmz-split` ([Add-ons](#add-ons)).
 
 A second proxy on the internal node changes that. `nginx` is the one service that may name a
 list of nodes; the first is the **default proxy**:
@@ -125,12 +126,12 @@ topology:
 | Host name | Served by |
 |---|---|
 | a core URL (`--auth-host`, `--librechat-host`, ...) | the proxy on the node of its service; without a proxy there, the default proxy |
-| an add-on's web UI | the proxy on the add-on's node, the one it attaches to |
+| an add-on's web UI | the proxy on the add-on's node, the one it attaches to; without one there, the default proxy |
 | the Paperless route | the proxy on the node of the Paperless add-on |
 | the main address (entry page) | the proxy of Mein Bereich |
 | `NPM_ADMIN_HOST` | the default proxy's admin UI |
 | `nodes.<name>.npm_admin_host` | the admin UI of the proxy on that node |
-| a name listed under `ingress` | the proxy on the node it names (core URLs and the main address only) |
+| a name listed under `ingress` | the proxy on the node it names (core URLs, the main address, and an add-on on a node without a proxy) |
 
 `topology validate` and `topology show` list every host name with the proxy that serves it.
 Point each name's DNS record at the node of its proxy. TLS for a name ends there: the node
@@ -428,33 +429,75 @@ staged upgrade).
 
 ## Add-ons
 
-An add-on attaches to core services through a Docker network, and a network exists on one node
-only. So an add-on runs on the node of every core service it attaches to:
-
 ```sh
 tools/papaia-ctl addon install docs --path=../papaia-addons/docs [--node=NAME]
+tools/papaia-ctl addon start docs && tools/papaia-ctl start
 ```
 
-Without `--node`, the add-on goes to the node of the services it attaches to (or the
-controller). An add-on that attaches to services on two nodes is **not placeable**. The
-compatibility gate refuses it, and no `--force` changes that. With
-[several proxies](#several-proxies), the proxy counts as being on every proxy node: an add-on
-that attaches to the proxy and LibreChat is placeable on LibreChat's node when a proxy runs
-there, and one that attaches to the proxy alone goes to the controller when the controller
-runs a proxy. An add-on on a remote node travels
-in that node's bundle, and `start --addons`, `addon start` and `addon stop` run it there.
-`ADDON_API` and the manifest contract are unchanged. The workplace presets of an add-on
-reach the workplace from any node: the controller renders them
+An add-on runs on any node, also when core services it attaches to run on others. Its Docker
+network exists on its own node; the link gateway carries it to those services and back, for the
+connections the manifest declares ([ADR 0062](adr/0062-carry-the-networks-of-an-add-on-over-the-link.md)).
+`start` after `addon start` joins the core services of the other nodes.
+
+Without `--node`, the add-on goes to the node of the services it attaches to when they share one,
+else to the controller. With [several proxies](#several-proxies), the proxy counts as being on
+every proxy node: one that attaches to the proxy alone goes to the controller when the
+controller runs a proxy.
+
+**What crosses.** On the add-on's node a small gateway container (a *lane*) answers on the add-on's
+network as `keycloak:8443`, `papaia-audit:8443`, `model-gateway:4000` and so on, for the services
+of the manifest that run elsewhere and for nothing else. On the node of such a service the
+network exists under the same name, and a lane answers there as the add-on's containers, on the
+ports of `integration.nginx`, `exposes[].address`, `events.receive.address` and the chat fragment.
+Each has its row in `topology firewall`, on the link port both nodes already use. The lanes are
+Compose projects of their own, `<project>-link-<add-on>`; `start`, `stop` and `addon` handle them.
+
+**On another node than the controller** an add-on finds the files it mounts from the configuration
+directory in its node's bundle: its certificates (`pki:`), its audit certificate, the catalog, the
+allow lists, the keys of its service accounts. `start` hands them over again after the realm
+sync. Its volumes, its keys and its erasure journal (in the backup directory of the node) stay on
+its node; the volumes are part of every restore point.
+
+**Another node later.** `addon uninstall`, then `addon install --node=OTHER`. Its volumes stay on the
+node it leaves, so it starts empty there; a module that numbers its audit rows starts over as well, and
+papaia-audit takes them after `papaia-ctl audit continue` ([audit.md](audit.md)).
+
+**Where the modules of the suite run:**
+
+| Installation | Flow, Studio, Data | Assist |
+|---|---|---|
+| every core service on the controller | any node | any node; the controller with the profile `lifecycle` |
+| `dmz-edge` | any node | any node; the controller with the profile `lifecycle` |
+| `dmz-split`, external Keycloak | any node | any node; refused with the profile `lifecycle` unless papaia-lifecycle runs on its node |
+| `dmz-split`, bundled Keycloak | refused | refused |
+
+**What stays refused**, with the reason and before anything is installed; `--force` does not
+change it:
+
+- a module with clients, accounts or roles of its own while the **bundled Keycloak runs on another
+  node than the controller** (`dmz-split`): the realm sync needs the add-ons, pairings and names
+  register of the controller. Use `dmz-edge`, or an external Keycloak;
+- an add-on that declares `revocations:`, away from papaia-lifecycle: the list is a volume;
+- Paperless away from its proxy or its other services: it takes the person from a request header;
+- an add-on that mounts something else of the configuration directory than named above, on
+  another node than the controller;
+- a core service the link has no port for, and a web interface not in the list form of
+  `integration.nginx`.
+
+An add-on on a remote node travels in that node's bundle, and `start --addons`, `addon start` and
+`addon stop` run it there. `ADDON_API` and the manifest contract are unchanged. The workplace
+presets of an add-on reach the workplace from any node: the controller renders them
 ([architecture, "Workplace presets"](architecture.md#workplace-presets-platformpresetsjson)).
 
 A pairing can bring a core server onto an add-on's network as well: the TLS bridges
 `qdrant-mcp-tls` and `qdrant-ingest-tls` of the profile `rag` for `flow-engine -> mcp-qdrant`
 and `flow-engine -> mcp-qdrant-ingest`, the manager's TLS bridge `manager-tls` for a
-pairing with `papaia-manager-api`. All run on the controller (their profiles are
-controller-only), so the add-on that uses them belongs on the controller, which is where it goes
-without `--node`. On another node the render leaves the server off the add-on's network and
-warns with the pairing; the link gateway carries no route for an add-on. Mein Bereich (`me`)
-runs on the controller as well and reaches the bridge there directly.
+pairing with `papaia-manager-api`. The link carries them like the services an add-on attaches.
+
+With an external Keycloak, an add-on that attaches `keycloak` reaches `idp-bridge`, which runs
+once in the installation, on its own node or over the link. The clients of the add-ons of
+every node are created from the controller
+([external-realm.md](external-realm.md#a-distributed-installation)).
 
 What an add-on brings for LibreChat travels in the bundle of the node that runs
 LibreChat, which need not be the add-on's node. `start` installs them there.
@@ -499,6 +542,14 @@ LibreChat, which need not be the add-on's node. `start` installs them there.
   node of Keycloak also holds the secrets of the clients that sign in there, in
   `infra/keycloak/.env` of its bundle, as Keycloak's own database does: with Keycloak at the
   edge those of Mein Bereich and the workplace too, which the role sync sets in the realm.
+  The node of an add-on that runs apart from core services holds the private keys of that
+  add-on: its platform certificates, its audit certificate, its service accounts and, where the
+  add-on mounts it, the installation's erasure key.
+- **The routes of an add-on** open on the node level: the node of the service admits the add-on's
+  node for that service and port, and the add-on's node admits the caller's node for the declared
+  port. A compromised node can use the routes of every add-on it runs and of every service it
+  holds, and no other. On its own network an add-on reaches the services it declares; the lanes
+  do not listen for anything else, and a lane is on one network of one add-on only.
 - **The audit rows of a node** (the realm sync, the proxy hosts) reach papaia-audit through
   the controller, which reads them over the control channel and takes them over as rows of the
   source `papaia-ctl` (two more verbs of the shim, `audit-outbox-read` and `audit-outbox-drop`;
@@ -530,8 +581,13 @@ Keep the backup directory off the controller (a mount from elsewhere), or it is 
 - No live migration: setup does not move an existing installation onto several machines, and
   placement does not change for a running installation. Moving a service means a new
   installation and a restore.
-- Two services on other nodes that use the same port cannot both be reached from one node, since
-  the gateway has one address there. Validation refuses such a placement.
+- Two core services on other nodes that use the same port cannot both be reached by the core
+  services of one node, since the gateway has one address there. Validation refuses such a
+  placement. It does not hold for add-ons.
+- A single proxy at the edge has no route to Mein Bereich or the workplace on the controller. Their
+  URLs need a proxy there ([Several proxies](#several-proxies)).
+- An add-on's maintenance actions (`addon run`) are not available, on any node. What stays refused
+  for add-ons is listed under [Add-ons](#add-ons).
 - The services of the profile `rag` reach peers on the controller only. With LiteLLM or
   Keycloak on another node, as in the presets, the search server and the ingester cannot reach
   it.

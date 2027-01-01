@@ -95,6 +95,7 @@ Only what every instance needs as a generic platform stays in the Core:
 | Service group | Components |
 |---|---|
 | Identity | Keycloak (OIDC provider), oauth2-proxy (forward auth for services without native OIDC) |
+| Identity, external Keycloak | `idp-bridge` (profile `idp-bridge`, derived by `setup`): an HAProxy that answers to `keycloak:8443` and passes the paths of the one external realm on, so add-ons keep Keycloak's address; see [ADR 0054](adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md) |
 | Ingress | Nginx Proxy Manager (NPM) |
 | AI-Runtime | LibreChat (chat UI), LiteLLM (LLM gateway), LocalAI (opt-in local inference) |
 | Management | papaia-manager (opt-in; dashboard, add-on lifecycle, host health and backup scheduling UI) |
@@ -305,7 +306,10 @@ events:                            # optional (addon_api 23): event deliveries b
 
 local_ca_env:                      # optional: env vars pointing at the local
   <service>: [SSL_CERT_FILE]       # Keycloak CA certificate — cleared via override
-                                   # when auth_provider=external_oidc
+                                   # when auth_provider=external_oidc; an add-on that
+                                   # attaches `keycloak` gets a CA file with the platform
+                                   # CA and the public roots instead while the provider
+                                   # is an external Keycloak (ADR 0054)
 
 integration:
   keycloak:
@@ -1253,7 +1257,8 @@ $PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/azp-allowlist.json
   (run by `setup`, `start` and the add-on commands) writes the lists from the confirmed
   pairings whose two sides are both installed, as for the list of prefs and as `azp` of
   the catalog names them. Whether the provider lets the client exchange for the audience
-  stays the operator's step; the list is the second lock behind it (ADR 0048 decision 11).
+  stays the operator's step (in a Keycloak realm `papaia-ctl realm external apply` adds the
+  scopes, [external-realm.md](external-realm.md)); the list is the second lock behind it (ADR 0048 decision 11).
 - The core profiles `work` (audience `papaia-work-me`) and `rag` (audience `mcp-qdrant`,
   the client effects of the search server, `RBAC_CLIENT_EFFECTS_FILE`) read their lists
   from the same place.
@@ -1388,8 +1393,8 @@ admissions:
 - `users.json` keeps the format `papaia.paperless-users/1`: a gate that does not read
   `services.json` admits every person as before and no service account. Admitting a listed
   account (only GET and HEAD for `read`) and a Paperless account for it are the add-on's part.
-- With an external identity provider the core creates no service accounts and writes no
-  `services.json`.
+- With an external identity provider the core writes no `services.json`, and it creates the
+  declared service accounts only through `papaia-ctl realm external apply`.
 - Audit: every decision is one `papaia.audit/1` row of the host account (writer
   `papaia-ctl/paperless-gate`, event `approval_changed`, operation `paperless_gate.request`,
   `.approve` or `.revoke`, `object_ref` type `service_account`); every write or removal of
@@ -1927,6 +1932,7 @@ own needs none of this.
 | `papaia-ctl person status\|run\|handover REQUEST`, `papaia-ctl person sweep` | The state of a request; the run of a confirmed request (`person-export` of every module into one archive in `state/person-export/` encrypted to the passphrase of the confirmation, or `transfer-ownership` then `person-erase` with the check of the erasure journal), with one audit row per module call and the request id as correlation id, exit 1 partial, 2 refused; the deletion of an archive after its hand-over or after 14 days |
 | `papaia-ctl realm sync [--check]` | Reconcile the clients, roles, exchange scopes and service accounts the installed modules declare and `security/pairings.yaml` confirms, write the name list of the Paperless gate (see "Realm sync of declared clients") and the group list `platform/groups.json`. `--check` changes nothing and exits 1 on any deviation. Exit 2 when a declaration is refused; nothing is changed then |
 | `papaia-ctl realm keys apply <module>` | Register the public keys the module wrote to the files of its `client_keys` (see "Realm sync of declared clients", row "Client keys") without a full sync; every declaration is checked as for `realm sync`. Exit 2 when the module declares no `client_keys` or a declaration or key file is refused, 1 when a client does not exist yet |
+| `papaia-ctl realm external plan\|apply\|export` | With an external Keycloak: compare its realm with the same plan, add what is missing with an access handed over for the run, or write the plan as files. It never deletes, narrows or overwrites anything ([external-realm.md](external-realm.md)). Exit 0 when nothing is left, 1 when something is missing, differs or was refused, 2 for a refused declaration or option or a provider that is no Keycloak |
 | `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml` (with the recorded effects where they differ from the list's), their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
 | `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves them as the confirming account (ADR 0042, ADR 0047) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
 | `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Fewer effects than recorded narrow the pairing. Exit 2 when refused (same person, effects the pairing does not hold, other roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |
@@ -2174,7 +2180,9 @@ start gate after a restore, [`lifecycle.md`](lifecycle.md)), `startgate` (openin
 without jobs that cannot run,
 [`lifecycle.md`](lifecycle.md#jobs-that-cannot-run-in-this-installation)),
 `audit-outbox-read` and `audit-outbox-drop` (the audit rows of a node,
-[`audit.md`](audit.md#rows-of-other-nodes)) and `retained-volumes` (the volumes of a
+[`audit.md`](audit.md#rows-of-other-nodes)), `client-keys` (the public keys the add-ons of a
+node made, for an external Keycloak,
+[`external-realm.md`](external-realm.md#a-distributed-installation)) and `retained-volumes` (the volumes of a
 switched-off model gateway, for `backup`). Bundles and releases travel as archives
 over the same channel, and the node needs neither Git nor access to GitHub. The controller
 runs its own node through the same shim (the `local` executor).
@@ -2189,12 +2197,22 @@ node reach only the services the edge table in `tools/lib/link.py` allows. The i
 protocol is passed through untouched, and a peer that is down means a refused connection.
 `papaia-ctl topology firewall` lists the connections between nodes that this opens.
 
+An add-on apart from core services it attaches to ([ADR
+0062](adr/0062-carry-the-networks-of-an-add-on-over-the-link.md), `tools/lib/addon_link.py`) gets
+containers of the same image, the lanes, in projects of their own
+(`<project>-link-<add-on>`, target `link:<add-on>` of the compose verbs): on the add-on's node
+under the names of the core services, on the service's node under the names of the add-on's
+containers, on a stand-in network. They hand over to the gateway on the network
+`<project>-link-relay`. What the add-on mounts of the configuration directory travels in the
+bundle of its node (`tools/lib/addon_carry.py`, `addon_files` of `node.json`).
+
 **Operations** (`tools/lib/cluster.py`). A distributed installation is set up once, as a new
 installation (`setup --topology=distributed`); `setup` never changes the shape of an existing
 one. `start` renders the bundles, hands each node its release and bundle, and starts the link
 gateways first and then the services in groups: Keycloak and the mail relay, LiteLLM, the
 application services, and the Nginx Proxy Manager last. `stop` runs backwards. The
 provisioning steps (`npm-provision`, `keycloak-role-sync`) run on the node of their service.
+With an external Keycloak the service `idp-bridge` takes Keycloak's place in the edge table.
 `status` merges every node's report and adds `node` per module and container, plus `nodes`.
 `doctor` checks the controller's own node and adds `nodes` (version skew, clock deviation,
 each node's own checks), `links` (a TLS handshake per link, certificate expiry) and
@@ -2209,8 +2227,8 @@ artifact records its `node`, and `node:NAME` selects one node for `backup --only
 taken, a lock (`upgrade.lock`, plus any node on another release) blocks everything but the
 upgrade and the way back, every node gets the release, and each migration runs on the node of
 the service it names (`# papaia-migration: runs-with=<service>`), recorded with its node in the
-ledger. An **add-on** runs on one node: `addon install --node`, and the compatibility gate
-refuses an add-on that attaches to core services on two nodes. The operator guide is
+ledger. An **add-on** runs on one node: `addon install --node`; the compatibility gate refuses
+a placement the link cannot serve (`addon_link.refusal`). The operator guide is
 [distributed.md](distributed.md).
 
 ---
@@ -2435,7 +2453,8 @@ certificates and overrides. The decision is recorded in ADR 0009.
 
 With several proxies every public host name is served by exactly one of them
 (`tools/lib/proxies.py`): the proxy on the node of its service or add-on, else the default
-proxy, unless `ingress` names another. Each proxy node's bundle carries `ingress-proxy.json`
+proxy, unless `ingress` names another. A node whose proxy serves an add-on of another node has
+its manifest and an entry under `addons_elsewhere` of its `deployment.yaml`. Each proxy node's bundle carries `ingress-proxy.json`
 with its share, and `npm-provision` runs once per proxy node (docs/distributed.md, "Several
 proxies").
 

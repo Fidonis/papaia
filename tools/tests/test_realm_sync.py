@@ -803,13 +803,13 @@ def test_the_realm_sync_command_refuses_an_unknown_option(tmp_path):
 
 
 @needs_bash
-def test_the_dispatcher_knows_realm_sync_only():
+def test_the_dispatcher_names_the_realm_commands_it_knows():
     assert BASH is not None
     result = subprocess.run(
         [BASH, str(CTL), "realm", "export"], capture_output=True, text=True, timeout=60, check=False
     )
     assert result.returncode == 2
-    assert "Unknown 'realm' subcommand: 'export'. Valid: sync, keys." in result.stderr
+    assert "Unknown 'realm' subcommand: 'export'. Valid: sync, keys, external." in result.stderr
     assert (
         "papaia-ctl realm sync    [--check] [--config-dir=PATH]"
         in subprocess.run(

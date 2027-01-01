@@ -134,6 +134,62 @@ add-ons that need it.
       `deployment.yaml`, run `start`: the chat's host is removed from B's proxy, created on A's,
       and `topology firewall` lists `librechat:3080` from edge to internal again.
 
+## Third pass: add-ons apart from their core services
+
+This pass checks an add-on on another node than core services it attaches to
+([ADR 0062](adr/0062-carry-the-networks-of-an-add-on-over-the-link.md)). papaia Flow serves as the
+add-on; Studio, Data and Assist go the same way. Two fresh VMs again, or the ones above after
+`stop --clean-up --addons` with a new throwaway config directory.
+
+**a. A module on a node of its own.**
+
+1. Set up with every core service on B and nothing placed on A (`--topology-file` with an empty
+   `placement`), the public names pointing at B. Enrol A, `start`, and confirm the pairings
+   (`pairing confirm`).
+2. ```sh
+   tools/papaia-ctl addon install papaia-flow --path=<flow>/deploy/papaia-addon --node=edge
+   # fill the values the install names in addons/papaia-flow/.env
+   tools/papaia-ctl topology firewall     # open what it lists now
+   tools/papaia-ctl addon start papaia-flow && tools/papaia-ctl start --addons
+   ```
+
+- [ ] **Firewall.** The link port is needed in both directions now; `topology firewall` names
+      `papaia-audit`, `keycloak`, `prefs` and the gateway from A to B, and Flow's interfaces and
+      its module relay from B to A. With either rule closed, `doctor` names it under `links`.
+- [ ] **Containers.** On A every container of Flow is healthy, and the lanes run
+      (`docker ps --filter label=de.fidonis.role=addon-link`). On B `docker network inspect
+      <project>-papaia-flow-net` shows the proxy, Keycloak, papaia-audit and Mein Bereich beside
+      the lanes, and `Internal: true`.
+- [ ] **Sign-in.** `https://flow.<test domain>` signs in, and the console loads. The access log of
+      Flow shows the client's address, not a lane's (`X-Forwarded-For`).
+- [ ] **Tasks.** A task for the signed-in person shows in Mein Bereich, with Flow under "answered".
+- [ ] **Audit.** A row of the source `papaia-flow` reaches papaia-audit (`audit verify`, or the
+      workplace's audit view).
+- [ ] **Sign-out.** Signing out in Mein Bereich ends the session in Flow (back-channel sign-out).
+- [ ] **Keys.** `<root>/config/pki/papaia-flow/flow-db/tls.key` on A belongs to user 999 with mode
+      0600 and still does after `node sync edge`.
+- [ ] **Isolation.** From a container on Flow's network on A, `papaia-manager:8000` and
+      `librechat-mongodb:27017` do not resolve, and the lanes' addresses answer on no port but the
+      declared ones.
+- [ ] **Restarts.** After a reboot of A, and after one of B, the sign-in works again without a
+      command. While B is down, Flow's containers stay up and `doctor` names the node.
+- [ ] **Backup.** `backup --only=addon:papaia-flow` holds the volumes from A, and the restore puts
+      them back.
+
+**b. The preset `dmz-edge`.** Set up with `--preset=dmz-edge --place=nginx=edge,internal` (a proxy
+on B serves Mein Bereich and the workplace) and install Flow without `--node`.
+
+- [ ] It goes to B. The model gateway on A answers Flow's model calls; `topology firewall` lists
+      `agentgateway` with `papaia-flow` from B to A.
+- [ ] With a single proxy at the edge instead, `flow.<test domain>` is served from A.
+- [ ] `--preset=dmz-split` with the bundled Keycloak refuses the install and names the reason; with
+      an external Keycloak it installs.
+
+**c. Taking it away.** `addon uninstall papaia-flow`, then `start`.
+
+- [ ] No lane and no network of the add-on is left on either node, and `topology firewall` is back to
+      the rows from before.
+
 ## Report
 
 Post it as a comment on the validation issue.

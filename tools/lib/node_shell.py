@@ -59,11 +59,14 @@ from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 from . import (
+    addon_carry,
     addon_core_env,
+    addon_link,
     backup,
     common,
     deployment,
     envtree,
+    idp_bridge,
     link,
     migrations,
     node_audit_outbox,
@@ -421,25 +424,57 @@ def _probe_links(ctx: Context) -> list[dict]:
     peers: dict[str, str] = {}
     for out in summary.get("outgoing") or []:
         peers.setdefault(out["peer"], out["peer_address"])
-    return [
+    probes = [
         probe_link(peer, address, int(summary["link_port"]), ctx.bundle / link.LINK_DIR)
         for peer, address in sorted(peers.items())
     ]
+    return probes + _probe_lanes(ctx, summary)
+
+
+def _probe_lanes(ctx: Context, summary: dict) -> list[dict]:
+    """One failed probe per add-on whose lanes should run on this node and do not. None while
+    the add-on itself is stopped: its networks are not there then."""
+    found = []
+    for addon in addon_link.linked_addons(ctx.bundle):
+        path = addon_link.compose_file(ctx.bundle, addon)
+        if not all(_network_exists(n) for n in addon_link.external_networks(path)):
+            continue
+        project = addon_link.project_name(_project(ctx), addon)
+        running = set(_listing([
+            "docker", "ps", "--filter", f"label=com.docker.compose.project={project}",
+            "--filter", "status=running",
+            "--format", '{{.Label "com.docker.compose.service"}}',
+        ]))  # fmt: skip
+        down = sorted(set(addon_link.lane_services(path)) - running)
+        if down:
+            peers = sorted({out["peer"] for out in summary.get("outgoing") or []
+                            if out.get("addon") == addon})  # fmt: skip
+            found.append({
+                "peer": ", ".join(peers) or "the other nodes", "ok": False,
+                "stage": f"link of add-on {addon}",
+                "reason": f"{', '.join(down)} not running; run 'papaia-ctl start'",
+            })  # fmt: skip
+    return found
 
 
 # Checks of the controller, which its own doctor runs: the last two need papaia-ctl's runtime
 # environment, which a node does not have (it has PyYAML only).
-# addon_data: on a node an add-on has one directory for every version.
-DOCTOR_SKIP = ("addon_compat", "addon_data", "ctl_runtime", "state_epoch")
+# addon_data: on a node an add-on has one directory for every version. addon_files: what the
+# operator confirmed is recorded on the controller, whose files every bundle brings.
+DOCTOR_SKIP = ("addon_compat", "addon_data", "addon_files", "ctl_runtime", "state_epoch")
 
 
 def verb_doctor(ctx: Context, args: list[str]) -> int:
     _no_args(args)
     from . import doctor
 
+    skip = list(DOCTOR_SKIP)
+    if idp_bridge.external(common.parse_env_file(ctx.bundle / ".env")):
+        # The controller asks the provider once, about the add-ons of every node.
+        skip.append("realm")
     # The controller's services read the configuration directory, not its node's bundle.
     report = doctor.run_checks(
-        ctx.bundle, ctx.checkout, skip=DOCTOR_SKIP,
+        ctx.bundle, ctx.checkout, skip=skip,
         files_dir=None if ctx.remote else ctx.config_dir,
     )
     links = _probe_links(ctx)
@@ -496,6 +531,9 @@ def materialize(ctx: Context) -> None:
             # and the override of `render` name the controller's account.
             override["services"].update(
                 {name: {"user": user} for name in _reads_bundle_files(ctx)})
+        if ctx.remote and idp_bridge.PROFILE in ctx.profiles:
+            # And the certificate of the bridge to an external Keycloak.
+            override["services"][idp_bridge.SERVICE] = {"user": user}
         common.atomic_write(
             ctx.bundle / "overrides" / RUNTIME_OVERRIDE,
             common.with_generated_marker(json.dumps(override, indent=2) + "\n"),
@@ -595,7 +633,7 @@ def addon_compose_argv(
     `mirror_override` (gen_override.addon_image_mirror_override), the root and its own
     .env, and last `core_env`, the keys the core owns (lib/addon_core_env.py)."""
     files = ["-f", str(path / "docker-compose.yml")]
-    for override in addon_override_paths(ctx, name):
+    for override in addon_override_paths(ctx, name, starting=args[:1] == ("up",)):
         files += ["-f", str(override)]
     if mirror_override is not None:
         files += ["-f", str(mirror_override)]
@@ -608,17 +646,120 @@ def addon_compose_argv(
     return ["docker", "compose", "-p", project, *files, *env_files, *args]
 
 
-def addon_override_paths(ctx: Context, name: str) -> list[Path]:
-    """The add-on's override files in the node's bundle, in the order Compose reads them."""
+def addon_override_paths(ctx: Context, name: str, *, starting: bool = False) -> list[Path]:
+    """The add-on's override files in the node's bundle, in the order Compose reads them. For
+    a start without those that dock onto a network of a module that does not run, as on a
+    single host: two modules that dock onto each other could never start otherwise."""
+    if starting:
+        from . import gen_override
+
+        return gen_override.usable_addon_override_files(ctx.bundle, name)
     overrides = ctx.bundle / "overrides" / "addons"
     if not overrides.is_dir():
         return []
     return sorted(overrides.glob(f"docker-compose.{name}-*.override.yml"))
 
 
+def _carried(ctx: Context, name: str) -> dict | None:
+    """What this node has to prepare for an add-on whose files came from the controller's
+    configuration directory (lib/addon_carry.py), or None."""
+    found = ctx.manifest.get(addon_carry.MANIFEST_KEY) or {}
+    return found.get(name) if ctx.remote else None
+
+
+def _owned_by(folder: Path, uid: int) -> bool:
+    private = [p for p in folder.iterdir() if p.is_file() and p.stat().st_mode & 0o077 == 0]
+    return all(p.stat().st_uid == uid for p in private)
+
+
+def _as_root(ctx: Context, folder: Path, *command: str) -> int:
+    """Run a command that changes owners below `folder`, which the container sees as /files."""
+    return ctx.run([
+        "docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL",
+        "--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH",
+        "--security-opt", "no-new-privileges:true",
+        "-v", f"{folder}:/files", BACKUP_IMAGE, *command,
+    ])  # fmt: skip
+
+
+def _take_folders(ctx: Context, files: list[str]) -> None:
+    """The folders of the bundle's files that Docker made for root become the account's.
+    Docker makes the source of a mount that is missing here on purpose, with every folder above
+    it: the model gateway's audit certificate, which never leaves the controller, has the
+    folder of the add-ons' certificates above it."""
+    foreign = sorted({
+        parent.as_posix()
+        for rel in files
+        for parent in list(PurePosixPath(rel).parents)[:-1]
+        if (ctx.config_dir / parent).is_dir()
+        and not os.access(ctx.config_dir / parent, os.W_OK | os.X_OK)
+    })
+    if foreign and _as_root(
+        ctx, ctx.config_dir, "chown", "-h", f"{os.getuid()}:{os.getgid()}",
+        *(f"/files/{rel}" for rel in foreign),
+    ) != 0:  # fmt: skip
+        raise Failed(f"{', '.join(foreign)}: belongs to another account, and could not be taken")
+
+
+def _hand_over(ctx: Context) -> None:
+    """The private files the bundle brought for a service with a user of its own go to that
+    user. The account of the node may not change an owner itself, so a container does; the
+    folders stay the account's, which replaces the files with the next bundle."""
+    for carried in (ctx.manifest.get(addon_carry.MANIFEST_KEY) or {}).values():
+        for rel, uid in (carried.get("owners") or {}).items():
+            folder = ctx.config_dir / rel
+            if not folder.is_dir():
+                continue
+            os.chmod(folder, 0o711)
+            if _owned_by(folder, int(uid)):
+                continue
+            code = _as_root(
+                ctx, folder, "find", "/files", "-maxdepth", "1", "-type", "f", "-perm", "600",
+                "-exec", "chown", str(int(uid)), "{}", "+",
+            )  # fmt: skip
+            if code != 0:
+                raise Failed(f"{folder}: the files could not be handed to user {uid}")
+
+
+def _prepare_addon(ctx: Context, name: str) -> None:
+    """Before the containers of such an add-on start: its folders, so Docker does not create
+    them for root, the owners of its keys, and its erasure journal."""
+    carried = _carried(ctx, name)
+    if carried is None:
+        return
+    for rel in carried.get("folders") or []:
+        path = ctx.config_dir / rel
+        common.ensure_dir(path)
+        # The keys an add-on makes are taken only from folders nobody else may write to
+        # (lib/client_keys.py), and the account's umask may allow its group.
+        for folder in (path, *path.parents):
+            if folder == ctx.config_dir:
+                break
+            if folder.stat().st_uid == os.getuid():
+                os.chmod(folder, folder.stat().st_mode & 0o755)
+    for rel in carried.get("root_folders") or []:
+        path = ctx.config_dir / rel
+        common.ensure_dir(path.parent)
+        if path.is_dir() and path.stat().st_uid == os.getuid() and not any(path.iterdir()):
+            path.rmdir()
+    _hand_over(ctx)
+    if carried.get("journal"):
+        from . import erasure_journal
+
+        _ensure_journal_folder(ctx)
+        backup_dir = common.parse_env_file(ctx.bundle / ".env").get("PAPAIA_BACKUP_DIR", "")
+        try:
+            erasure_journal.ensure_journal_file(
+                Path(backup_dir) / erasure_journal.JOURNAL_FOLDER, name, os.getuid())
+        except (erasure_journal.ErasureJournalError, OSError) as exc:
+            raise Failed(str(exc)) from exc
+
+
 def _addon_compose(ctx: Context, target: str, *args: str) -> int:
     name, path = _addon(ctx, target)
     materialize(ctx)
+    if args[:1] == ("up",):
+        _prepare_addon(ctx, name)
     root = common.parse_env_file(ctx.checkout / "src" / ".env")
     source = ctx.bundle / "addons" / name / ".env"
     if source.is_file():
@@ -628,7 +769,11 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
             common.write_env_text(path / ".env", addon_core_env.with_core_values(text, root))
     with tempfile.TemporaryDirectory(prefix="papaia-core-env-") as tmp:
         core_env = Path(tmp) / "core.env"
-        common.atomic_write_private(core_env, addon_core_env.env_text(root))
+        keys = addon_core_env.env_text(root)
+        if _carried(ctx, name) is not None:
+            # `${UID}` of the root .env is the controller's account; the files are this one's.
+            keys += f"UID={os.getuid()}\nGID={os.getgid()}\n"
+        common.atomic_write_private(core_env, keys)
         # With PAPAIA_IMAGE_MIRROR the add-on's images come through the mirror, as on a
         # single host (lib/sh/addon.sh).
         import yaml
@@ -639,7 +784,8 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
         try:
             mirror = images.validate_mirror(root.get(images.MIRROR_VAR, "").strip())
             mirrored = gen_override.write_addon_image_mirror_override(
-                path / "docker-compose.yml", addon_override_paths(ctx, name), mirror,
+                path / "docker-compose.yml",
+                addon_override_paths(ctx, name, starting=args[:1] == ("up",)), mirror,
                 mirror_file,
             )
         except (images.ImageError, OSError, yaml.YAMLError) as exc:
@@ -652,6 +798,71 @@ def _addon_compose(ctx: Context, target: str, *args: str) -> int:
         # COMPOSE_PROJECT_NAME, which Compose copies from the root .env over `-p`, and
         # would act on the core stack (lib/sh/addon.sh, _addon_compose_with_env).
         return ctx.run(argv, env={**os.environ, "COMPOSE_PROJECT_NAME": argv[3]})
+
+
+def _link_target(names: list[str]) -> str | None:
+    """A `link:<add-on>` target, which stands alone: the lanes of an add-on on this node are
+    a project of their own (lib/addon_link.py)."""
+    links = [n for n in names if n.startswith("link:")]
+    if not links:
+        return None
+    if len(names) != 1:
+        raise Refused("the link of an add-on is started and stopped on its own")
+    return links[0].removeprefix("link:")
+
+
+def _clear_earlier_network(ctx: Context, network: str, project: str) -> None:
+    """The add-on ran on this node before and left its network behind, which a stand-in of the
+    same name cannot take over. It goes: only core services may still be on it, and they are
+    joined again when the core starts. Failed while anything else uses it."""
+    if not _network_exists(network):
+        return
+    found = _listing(["docker", "network", "inspect", "--format",
+                      '{{index .Labels "com.docker.compose.project"}}', network])
+    if found == [project]:
+        return
+    members = _listing([
+        "docker", "ps", "--all", "--filter", f"network={network}",
+        "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}',
+    ])  # fmt: skip
+    others = [line.partition("\t")[0] for line in members
+              if line.partition("\t")[2] != _project(ctx)]
+    if others:
+        raise Failed(f"the network {network} of an earlier placement is still used by"
+                     f" {', '.join(sorted(others))}; remove these containers first")
+    for line in members:
+        ctx.run(["docker", "network", "disconnect", "--force", network, line.partition("\t")[0]])
+    print(f"removing the network {network}, left from when the add-on ran on this node",
+          flush=True)
+    if ctx.run(["docker", "network", "rm", network]) != 0:
+        raise Failed(f"the network {network} of an earlier placement could not be removed")
+
+
+def _link_compose(ctx: Context, addon: str, *args: str) -> int:
+    """`docker compose` for the lanes of an add-on. On the add-on's node they join networks
+    its own project creates: while one is missing the add-on does not run, and there is
+    nothing to join. `stop` and `down` go by the project's name, so they also reach what a
+    bundle no longer names."""
+    project = addon_link.project_name(_project(ctx), addon)
+    if args[0] != "up":
+        # In an empty directory, where Compose finds no file of another project.
+        ctx.staging.mkdir(parents=True, exist_ok=True)
+        return ctx.run(["docker", "compose", "-p", project, *args], cwd=str(ctx.staging))
+    path = addon_link.compose_file(ctx.bundle, addon)
+    if not path.is_file():
+        raise Refused(f"add-on '{addon}' has no link on node '{ctx.node}'")
+    missing = [n for n in addon_link.external_networks(path) if not _network_exists(n)]
+    if missing:
+        print(f"add-on {addon} does not run (no network {', '.join(missing)}); its link starts"
+              " with it", flush=True)
+        return 0
+    for network in addon_link.own_networks(path):
+        _clear_earlier_network(ctx, network, project)
+    user = f"{os.getuid()}:{os.getgid()}"
+    return ctx.run(
+        ["docker", "compose", "-p", project, "-f", str(path), *args, "--remove-orphans"],
+        env={**os.environ, addon_link.USER_VARIABLE: user},
+    )
 
 
 def compose_targets(ctx: Context, names: list[str]) -> list[str]:
@@ -710,6 +921,9 @@ def verb_compose_up(ctx: Context, args: list[str]) -> int:
     addon = _addon_target(names)
     if addon:
         return _addon_compose(ctx, addon, "up", "-d")
+    linked = _link_target(names)
+    if linked:
+        return _link_compose(ctx, linked, "up", "-d")
     targets = compose_targets(ctx, names)
     if ctx.remote and "lifecycle" in (names or ctx.services):
         _ensure_journal_folder(ctx)
@@ -738,6 +952,9 @@ def verb_compose_down(ctx: Context, args: list[str]) -> int:
     addon = _addon_target(names)
     if addon:
         return _addon_compose(ctx, addon, "down")
+    linked = _link_target(names)
+    if linked:
+        return _link_compose(ctx, linked, "down")
     if names:
         # Only the named services: stop and remove their containers, keep the rest.
         return _compose(ctx, "rm", "--stop", "--force", *compose_targets(ctx, names))
@@ -799,6 +1016,9 @@ def verb_compose_stop(ctx: Context, args: list[str]) -> int:
     addon = _addon_target(names)
     if addon:
         return _addon_compose(ctx, addon, "stop")
+    linked = _link_target(names)
+    if linked:
+        return _link_compose(ctx, linked, "stop")
     return _compose(ctx, "stop", *compose_targets(ctx, names))
 
 
@@ -828,7 +1048,15 @@ def verb_gateway_reload(ctx: Context, args: list[str]) -> int:
     if not listing.stdout.strip():
         print("the link gateway is not running; it loads its files when it starts", flush=True)
         return 0
-    return ctx.run(compose_argv(ctx, "up", "-d", "--force-recreate", link.GATEWAY_SERVICE))
+    code = ctx.run(compose_argv(ctx, "up", "-d", "--force-recreate", link.GATEWAY_SERVICE))
+    # The lanes read the same certificates; one that was stopped stays stopped.
+    for addon in addon_link.linked_addons(ctx.bundle):
+        project = addon_link.project_name(_project(ctx), addon)
+        running = _listing(["docker", "ps", "--quiet", "--filter",
+                            f"label=com.docker.compose.project={project}"])
+        if code == 0 and running:
+            code = _link_compose(ctx, addon, "up", "-d")
+    return code
 
 
 def verb_compose_ps(ctx: Context, args: list[str]) -> int:
@@ -876,12 +1104,15 @@ def verb_bundle_put(ctx: Context, args: list[str]) -> int:
         else set()
     )
     common.ensure_dir(ctx.config_dir)
+    _take_folders(ctx, files)
     _swap_bundle(ctx, incoming, files, previous)
     common.atomic_write(previous_list, "\n".join(sorted(files)) + "\n")
     shutil.rmtree(incoming, ignore_errors=True)
     ctx._manifest = manifest
     for rel in manifest.get("state_dirs") or []:
         common.ensure_dir(ctx.config_dir / rel)
+    # At once: a running service reads its key again when Docker restarts it.
+    _hand_over(ctx)
     print(f"bundle installed on {ctx.node}: {len(files)} files", flush=True)
     return 0
 
@@ -1040,6 +1271,34 @@ def verb_hook(ctx: Context, args: list[str]) -> int:
         ],
         env=env,
     )
+
+
+# --- keys of add-ons ----------------------------------------------------
+
+
+def verb_client_keys(ctx: Context, args: list[str]) -> int:
+    """The public keys the add-ons of this node wrote (`client_keys[]` of their manifests)
+    as JSON, client -> JWK set or null, for the controller to register them in the realm of
+    an external Keycloak (docs/external-realm.md). Public keys only: client_keys refuses a
+    file with a private member. Nothing changes here."""
+    _no_args(args)
+    from . import client_keys
+
+    found: dict[str, dict | None] = {}
+    try:
+        for name, path in node_addons(ctx).items():
+            label = f"add-on {name}"
+            manifest, reason = deployment.load_addon_manifest(path)
+            if manifest is None:
+                raise Failed(f"{label}: {reason}")
+            for entry in client_keys.parse_declarations(manifest.get("client_keys") or [], label):
+                keys = client_keys.read_jwks(
+                    ctx.config_dir / "addons" / name, entry.jwks_file, label)  # fmt: skip
+                found[entry.client] = {"keys": keys} if keys else None
+    except client_keys.ClientKeyError as exc:
+        raise Failed(str(exc)) from None
+    print(json.dumps(found), flush=True)
+    return 0
 
 
 # --- audit outbox -------------------------------------------------------
@@ -1489,6 +1748,7 @@ VERBS: dict[str, Verb] = {
     "checkout-put": verb_checkout_put,
     "image-load": verb_image_load,
     "hook": verb_hook,
+    "client-keys": verb_client_keys,
     "audit-outbox-read": verb_audit_outbox_read,
     "audit-outbox-drop": verb_audit_outbox_drop,
     "model-admin": verb_model_admin,
@@ -1570,6 +1830,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGHUP, _on_signal)
+    # Many systems let the account's own group write (002). Folders of a bundle must not:
+    # the keys of an add-on are not taken from one that others may change.
+    os.umask(0o022)
     return execute(ctx, os.environ.get("SSH_ORIGINAL_COMMAND"))
 
 

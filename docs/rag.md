@@ -629,9 +629,8 @@ checks every token itself. The search server is unchanged.
   `papaia-work-bff` while `rag` and `work` run ([networks](#networks)).
 - **Distributed installations:** the bridge runs on the controller, like every service of the
   profile `rag`, and so do Mein Bereich, the workplace and, without `--node`, papaia Flow:
-  they reach it there without a route of the link gateway. Flow installed on another node cannot reach it;
-  the render then leaves the bridge off Flow's network and warns (ADR 0048 decision 18,
-  [distributed.md](distributed.md#add-ons)).
+  they reach it there without a route of the link gateway. Flow on another node reaches it over
+  the link (ADR 0062, [distributed.md](distributed.md#add-ons)).
 
 ## Start page widget
 

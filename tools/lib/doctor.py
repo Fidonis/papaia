@@ -59,6 +59,7 @@ import yaml
 from . import (
     addon_core_env,
     addon_data,
+    addon_link,
     addon_master_key,
     agentgateway,
     agentgateway_access,
@@ -81,6 +82,7 @@ from . import (
     egress,
     envtree,
     erasure_journal,
+    external_realm_access,
     federation,
     gateway_address,
     gen_override,
@@ -88,6 +90,7 @@ from . import (
     halt,
     host_size,
     hosted_model,
+    idp_bridge,
     images,
     ingress,
     local_ca,
@@ -458,6 +461,15 @@ def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
     return code, out.getvalue()
 
 
+def _external_realm(config_dir: Path, repo_root: Path) -> external_realm_access.Findings:
+    """What the Keycloak realm of an external provider tells without an access. Raises
+    AccessError when it cannot be asked and ExternalRealmError for a refused declaration."""
+    from . import external_realm
+
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    return external_realm.findings(tree, config_dir, repo_root)
+
+
 def _checks_timer_state(config_dir: Path) -> str:
     from . import checks_timer
 
@@ -485,6 +497,8 @@ class Probes:
     launchd_host: Callable[[], bool] = lambda: localai_native.launchd_host()[0]
     # `realm sync --check`: (config_dir, repo_root) -> (exit code, printed lines).
     realm_check: Callable[[Path, Path], tuple[int, str]] = _realm_check
+    # The sign-in clients and scopes an external Keycloak refuses: (config_dir, repo_root).
+    external_realm: Callable[[Path, Path], external_realm_access.Findings] = _external_realm
     # How many accounts may sign in to LiteLLM's Admin UI: (config_dir, repo_root) -> count.
     litellm_admins: Callable[[Path, Path], int | None] = _litellm_admins
     # (edge address, URL, CA file) -> (status, Set-Cookie headers, Location); one GET.
@@ -3921,6 +3935,8 @@ def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]
         network = addon.network_of(service)
         item: dict[str, Any] = {"neighbour": service, "network": network}
         answering = gateway_address.answering(service, ctx.env)
+        if service == idp_bridge.NAME and idp_bridge.PROFILE in ctx.installation_profiles:
+            answering = idp_bridge.SERVICE  # it carries the name for an external Keycloak
         found = _core_container(ctx, answering) if reachable else None
         if answering != service:
             service = f"{answering} (as {service})"
@@ -3928,6 +3944,9 @@ def _neighbours(ctx: Context, addon: module_health.Addon) -> list[dict[str, Any]
             item.update(status=WARN, text=f"neighbour {service} unknown, Docker not reachable")
         elif network is None:
             item.update(status=FAIL, text=f"attaches {service} but declares no app network")
+        elif found is None and (peer := addon_link.peer_of(ctx.config_dir, addon.name, answering)):
+            # Whether the lane runs is a matter of `links`.
+            item.update(status=PASS, text=f"{service} runs on node {peer}, reached over the link")
         elif found is None:
             item.update(status=WARN, text=f"neighbour {service} does not run on this host")
         elif found[0] is None or found[1] != "running":
@@ -6326,12 +6345,64 @@ def check_env_files(ctx: Context) -> CheckResult:
 REALM_DEVIATIONS_MAX = 50
 
 
+EXTERNAL_REALM_UNTOLD = (
+    "roles, mappers, resource servers, client keys and service accounts cannot be told without "
+    "an access ('papaia-ctl realm external plan')"
+)
+
+
+def _check_external_realm(ctx: Context, name: str) -> CheckResult:
+    """With an external Keycloak: whether it knows every sign-in client with its address and
+    gives it every scope of its confirmed pairings, asked without an access
+    (lib/external_realm_access.py), and whether the group list was ever read. Anything else
+    in that realm stays unknown here. It warns and never fails: the realm is the operator's,
+    and installations that ran before this check existed must not turn red over it."""
+    from . import catalog, external_realm
+
+    try:
+        found = ctx.probes.external_realm(ctx.files_dir, ctx.repo_root)
+    except external_realm_access.NotKeycloak:
+        return CheckResult(
+            name, SKIP, "external OIDC: the provider is no Keycloak realm, so nothing can be told"
+        )
+    except external_realm.ExternalRealmError as exc:
+        return CheckResult(name, WARN, f"a declaration was refused: {exc}")
+    except (external_realm_access.AccessError, OSError) as exc:
+        return CheckResult(name, WARN, f"the external provider could not be asked: {exc}")
+    # The scope lines have the form of `realm sync --check`: lib/diagnosis.py reads them.
+    deviations = [f"fail: client {client}: refused by the provider (unknown, disabled or "
+                  "another redirect address)" for client in found.clients]
+    deviations += [f"fail: client {client}: optional scope {scope} added"
+                   for client, scope in found.scopes]
+    details: dict[str, Any] = {
+        "deviations": deviations[:REALM_DEVIATIONS_MAX], "count": len(deviations),
+        "asked": found.asked, "unclear": found.unclear, "not_told": EXTERNAL_REALM_UNTOLD,
+    }
+    if deviations:
+        named = [f"{c} is refused" for c in found.clients]
+        named += [f"{c} does not get {s}" for c, s in found.scopes]
+        more = f" (+{len(named) - 3} more)" if len(named) > 3 else ""
+        return CheckResult(
+            name, WARN,
+            f"the external provider lacks {len(named)} thing(s) the active modules need: "
+            f"{'; '.join(named[:3])}{more} (see 'papaia-ctl realm external plan')", details)
+    if found.unclear:
+        return CheckResult(name, WARN, "the external provider gave an answer that says nothing "
+                           f"about: {', '.join(found.unclear[:3])}", details)
+    if not catalog.current_groups(ctx.files_dir):
+        return CheckResult(name, WARN, "the group list platform/groups.json is empty: with an "
+                           "external provider 'papaia-ctl realm external apply' fills it", details)
+    return CheckResult(name, PASS, f"the external provider knows {found.asked} sign-in client(s) "
+                       f"with their scopes; {EXTERNAL_REALM_UNTOLD}", details)
+
+
 def check_realm(ctx: Context) -> CheckResult:
     """The realm matches the declarations (`doctor realm`, BE-26 `identity` scope
     comparison, BE-29 no. 6): `realm sync --check` without a write. `fail` for every
     deviation (a missing scope assignment first of all), `warn` when the comparison could
-    not run. Skipped with external OIDC, before the sync account exists, inside a container
-    and while Keycloak does not run (container_health reports that)."""
+    not run. Skipped before the sync account exists, inside a container and while Keycloak
+    does not run (container_health reports that). With external OIDC only what an external
+    Keycloak tells without an access (`_check_external_realm`)."""
     name = "realm"
     if not ctx.configured:
         return _not_set_up(name)
@@ -6340,7 +6411,7 @@ def check_realm(ctx: Context) -> CheckResult:
 
     root = ctx.tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
-        return CheckResult(name, SKIP, "external OIDC: the realm is not managed here")
+        return _check_external_realm(ctx, name)
     secret = (
         ctx.tree.get(kcs._KEYCLOAK_NODE, {}).get(realm_sync.SYNC_SECRET_KEY)
         or common.parse_env_file(ctx.config_dir / kcs._KEYCLOAK_NODE / ".env").get(
@@ -6411,6 +6482,96 @@ def check_paperless_gate(ctx: Context) -> CheckResult:
     return CheckResult(name, status_of[level], message, details)
 
 
+def check_idp_bridge(ctx: Context) -> CheckResult:
+    """The bridge to an external Keycloak (`doctor idp_bridge`, ADR 0054), only while it is
+    part of the installation: it runs, the provider answers through it with the issuer of the
+    root `.env`, and the add-ons that attach `keycloak` name the provider's realm and have a CA
+    file for it. `fail` when the provider cannot be reached, `warn` for an add-on that cannot
+    use it."""
+    name = "idp_bridge"
+    if not ctx.configured:
+        return _not_set_up(name)
+    if ctx.elsewhere(idp_bridge.PROFILE):
+        return CheckResult(name, SKIP, "the bridge runs on another node")
+    root = ctx.tree.get("", {})
+    issuer = idp_bridge.target(root)
+    if issuer is None:
+        return CheckResult(
+            name, FAIL,
+            f"the profile {idp_bridge.PROFILE} is on, but"
+            f" {idp_bridge.problem(root) or 'the provider is not external'}; run"
+            " 'papaia-ctl setup'",
+        )
+    container, state = _core_container(ctx, idp_bridge.SERVICE) or (None, None)
+    if container is None or state != "running":
+        return CheckResult(
+            name, FAIL,
+            f"{idp_bridge.SERVICE} is {state or 'not created'}: nothing answers to"
+            f" {idp_bridge.ORIGIN} ('papaia-ctl start')",
+            {"state": state},
+        )
+    expected = root.get("OIDC_ISSUER", "").strip()
+    done = ctx.run(["docker", "exec", container, *idp_bridge.ASK_ISSUER], 30.0)
+    details: dict[str, Any] = {"issuer": expected, "address": idp_bridge.ORIGIN}
+    head, _, body = done.stdout.replace("\r\n", "\n").partition("\n\n")
+    try:
+        answer = json.loads(body) if done.returncode == 0 else None
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        reason = _bridge_error(head)
+        details["reason"] = reason
+        return CheckResult(
+            name, FAIL,
+            f"{idp_bridge.ORIGIN} does not reach the external Keycloak at {issuer.authority}:"
+            f" {reason}",
+            details,
+        )
+    if answer.get("issuer") != expected:
+        details["answered"] = str(answer.get("issuer"))[:300]
+        return CheckResult(
+            name, FAIL,
+            f"the provider names the issuer {details['answered']}, not OIDC_ISSUER={expected}:"
+            " add-ons refuse its tokens",
+            details,
+        )
+    findings = []
+    for addon, realms in idp_bridge.other_realms(ctx.files_dir, ctx.repo_root, issuer).items():
+        findings.append(
+            f"add-on {addon} asks for the realm {', '.join(realms)}, not {issuer.realm}: set"
+            f" the realm in $PAPAIA_CONFIG_DIR/addons/{addon}/.env"
+        )
+    if not (ctx.files_dir / idp_bridge.ADDON_CA).is_file():
+        findings.append(
+            f"{idp_bridge.ADDON_CA.as_posix()} is missing, so add-ons do not trust"
+            f" {idp_bridge.ORIGIN}: install the package ca-certificates on this host, then run"
+            " 'papaia-ctl start'"
+        )
+    if findings:
+        return CheckResult(name, WARN, "; ".join(findings), {**details, "findings": findings})
+    return CheckResult(
+        name, PASS, f"{idp_bridge.ORIGIN} reaches the external Keycloak at {issuer.authority}",
+        details,
+    )
+
+
+def _bridge_error(head: str) -> str:
+    """Why the bridge did not get an answer, from the head of its own."""
+    for line in head.splitlines():
+        header, _, value = line.strip().partition(":")
+        if header.lower() == "x-bridge-error":
+            parts = [p.strip() for p in value.split(";") if p.strip(" -")]
+            if parts:
+                return _shown("; ".join(parts))
+    status_line = re.match(r"HTTP/1\.[01] (\d{3}[^\n]*)", head)
+    if status_line:
+        code = status_line.group(1).strip()
+        if code.startswith("503"):
+            return "no connection (the host name does not resolve, or nothing answers there)"
+        return f"it answers with {_shown(code)}"
+    return "no answer"
+
+
 CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
     ("docker_version", check_docker_version),
     ("disk_space", check_disk_space),
@@ -6479,6 +6640,13 @@ CHECK_NAMES = tuple(name for name, _ in CHECKS)
 # them. Accepted by --skip everywhere, so a script can pass them unconditionally.
 DISTRIBUTED_CHECK_NAMES = ("nodes", "links", "file_modes")
 
+# Run and reported only while the bridge to an external Keycloak is part of the
+# installation; accepted by --skip everywhere, like the names above.
+IDP_BRIDGE_CHECKS: list[tuple[str, Callable[[Context], CheckResult]]] = [
+    ("idp_bridge", check_idp_bridge),
+]
+IDP_BRIDGE_CHECK_NAMES = tuple(name for name, _ in IDP_BRIDGE_CHECKS)
+
 
 # ─────────────────────────────────────────────────────────────────────────
 # report
@@ -6541,7 +6709,8 @@ class DoctorReport:
 def parse_skip(values: Sequence[str] | None) -> list[str]:
     """Validate `--skip` names against the registry."""
     names = [v.strip() for v in values or [] if v.strip()]
-    unknown = [n for n in names if n not in CHECK_NAMES + DISTRIBUTED_CHECK_NAMES]
+    known = CHECK_NAMES + DISTRIBUTED_CHECK_NAMES + IDP_BRIDGE_CHECK_NAMES
+    unknown = [n for n in names if n not in known]
     if unknown:
         raise DoctorError(
             f"Unknown check(s): {', '.join(unknown)}. Valid: {', '.join(CHECK_NAMES)}."
@@ -6570,7 +6739,8 @@ def run_checks(
         files_dir=files_dir,
     )
     results: list[CheckResult] = []
-    for name, check in CHECKS:
+    bridged = idp_bridge.PROFILE in ctx.installation_profiles
+    for name, check in [*CHECKS, *(IDP_BRIDGE_CHECKS if bridged else [])]:
         if name in skipped:
             results.append(CheckResult(name, SKIP, "skipped (--skip)"))
             continue

@@ -116,6 +116,15 @@ def check_removable(config_dir: Path, repo_root: Path, name: str) -> Topology:
         raise NodeError(
             f"node '{name}' still runs {', '.join(placed)}; place them on another node first"
         )
+    addons = [
+        str(entry.get("name"))
+        for entry in deployment.active_addons(deployment.load(config_dir))
+        if topology.addon_node(topo, entry) == name
+    ]
+    if addons:
+        raise NodeError(
+            f"node '{name}' still runs the add-on(s) {', '.join(addons)}; uninstall them first"
+        )
     return topo
 
 
@@ -464,6 +473,16 @@ _AGENTGATEWAY_INPUTS = (
     "ai/litellm/model-routes.json",
     f"overrides/{topology.AGENTGATEWAY_NODE_OVERRIDE}",
 )
+
+
+def bundle_digest(config_dir: Path, name: str) -> str:
+    """The digest of every file in the node's bundle."""
+    bundle = topology.bundle_dir(config_dir, name)
+    digest = hashlib.sha256()
+    for path in sorted(p for p in bundle.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(bundle).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def agentgateway_digest(config_dir: Path, name: str) -> str:

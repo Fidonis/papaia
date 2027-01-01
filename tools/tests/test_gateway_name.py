@@ -148,14 +148,15 @@ def test_doctor_looks_for_the_gateway_under_the_name_of_its_service(tmp_path):
     ("", "agentgateway", "agentgateway", "warn", "neighbour litellm does not run on this host"),
 ])
 def test_doctor_accepts_the_gateway_that_answers_to_litellm(
-        monkeypatch, setting, profiles, running, status, text):
+        monkeypatch, tmp_path, setting, profiles, running, status, text):
     monkeypatch.setattr(doctor, "_core_container", lambda _ctx, service: (
         (f"papaia-{service}-1", "running") if service == running else None))
     monkeypatch.setattr(doctor, "_network_members", lambda *_: {f"papaia-{running}-1"})
     ctx = SimpleNamespace(
         env={"PAPAIA_MODEL_GATEWAY": setting, "COMPOSE_PROFILES": profiles},
+        config_dir=tmp_path, installation_profiles=set(profiles.split(",")),
         status_report=lambda: SimpleNamespace(docker=SimpleNamespace(reachable=True)))
-    addon = SimpleNamespace(attach=("litellm",), network_of=lambda _service: "net")
+    addon = SimpleNamespace(name="reader", attach=("litellm",), network_of=lambda _service: "net")
     assert doctor._neighbours(ctx, addon) == [
         {"neighbour": "litellm", "network": "net", "status": status, "text": text}]
 

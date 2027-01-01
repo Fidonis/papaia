@@ -63,6 +63,7 @@ files = [
 [shards.link-runtime]
 files = [
   "test_link.py",
+  "test_addon_link.py",
   "test_ctl_runtime.py",
   "test_person.py",
   "test_settings.py",
@@ -72,6 +73,7 @@ files = [
   "test_multi_proxy.py",
   "test_rag_tls_bridge.py",
   "test_manager_api.py",
+  "test_idp_bridge.py",
 ]
 
 # 314 s: the registry and image builds, the golden snapshot and the other files that

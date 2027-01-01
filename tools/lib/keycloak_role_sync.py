@@ -603,13 +603,17 @@ def fill_client_secrets(manifest: dict, env_path: Path, name: str) -> list[str]:
     return list(generated)
 
 
-def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = None) -> list[dict]:
+def addon_clients(
+    config_dir: Path, repo_root: Path, names: set[str] | None = None, *, generate: bool = True
+) -> list[dict]:
     """Client representations for the managed clients of the active add-ons (all of them,
     or those in `names`), each with the secret from the add-on's `.env`.
 
     A client whose export cannot be read, or whose secret is not generated yet, is left out
     with a warning: the next run picks it up once it is in place. So is a client the add-on
-    may not export (lib/client_bounds.py, ADR 0049)."""
+    may not export (lib/client_bounds.py, ADR 0049). `generate`: False where nothing may be
+    written (a plan, lib/external_realm.py); a secret not generated yet then stays the
+    placeholder it is."""
     from . import addon_names, client_bounds, provenance, realm_sync  # they import this module
 
     clients: list[dict] = []
@@ -674,7 +678,7 @@ def addon_clients(config_dir: Path, repo_root: Path, names: set[str] | None = No
                     file=sys.stderr,
                 )
                 continue
-            if fill_client_secrets(manifest or {}, env_path, name):
+            if generate and fill_client_secrets(manifest or {}, env_path, name):
                 # Here the add-on's checkout copy of the .env still has the placeholder,
                 # and so do its running containers.
                 print(

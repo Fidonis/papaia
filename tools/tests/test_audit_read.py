@@ -1414,6 +1414,38 @@ def test_without_the_audit_profile_or_the_bundled_keycloak_start_fetches_nothing
     assert not (tmp_path / "infra" / "audit" / "service" / "token-keys.json").exists()
 
 
+def test_the_keys_of_an_external_keycloak_come_from_its_issuer(
+    tmp_path, signer, monkeypatch, capsys
+):
+    """Without them the page "Aktivität" of papaia-me gets 503 from papaia-audit."""
+    from lib import cli
+
+    issuer = "https://login.example.org/auth/realms/corp"
+    asked: list[tuple[str, str]] = []
+
+    def fetch(base_url, ctx, name="papaia"):
+        asked.append((base_url, name))
+        if len(asked) > 1:
+            raise audit.AuditError("Keycloak did not answer")
+        return {"issuer": issuer}, {"keys": signer.jwks["keys"]}
+
+    _fetch_here(monkeypatch, lambda *a: pytest.fail("admin path"))
+    monkeypatch.setattr(audit, "fetch_token_keys", fetch)
+    base = _token_keys_install(tmp_path, "audit", "external_oidc")
+    with (tmp_path / ".env").open("a", encoding="utf-8") as env:
+        env.write(f"OIDC_ISSUER={issuer}\n")
+    path = tmp_path / "infra" / "audit" / "service" / "token-keys.json"
+    assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 0
+    assert asked == [("https://login.example.org/auth", "corp")]
+    written = path.read_text("utf-8")
+    assert json.loads(written)["issuer"] == issuer
+    # A provider that does not answer stops no `start`; the command asked for by hand fails.
+    assert cli.main([*base, "audit-token-keys", "--when-audit"]) == 0
+    assert "WARNING" in capsys.readouterr().err
+    assert path.read_text("utf-8") == written
+    assert cli.main([*base, "audit-token-keys"]) == 1
+
+
 def test_a_start_that_cannot_fetch_the_keys_fails_its_step(tmp_path, monkeypatch, capsys):
     from lib import cli
 
@@ -1463,6 +1495,29 @@ def test_a_distributed_start_writes_the_keys_from_the_realms_public_address(
 
     path = tmp_path / "infra" / "audit" / "service" / "token-keys.json"
     assert fetched == (["issuer"] if due else [])
+    assert path.exists() is due
+
+
+@pytest.mark.parametrize(("node", "due"), [(None, True), ("internal", True), ("worker", False)])
+def test_a_distributed_start_writes_the_keys_of_an_external_keycloak(
+    tmp_path, signer, monkeypatch, node, due
+):
+    """No node runs Keycloak then. papaia-audit runs on the controller, so a whole start and
+    one of the controller fetch the keys from the issuer."""
+    from lib import cli
+
+    issuer = "https://login.example.org/realms/corp"
+    monkeypatch.setattr(audit, "fetch_token_keys",
+                        lambda *a: ({"issuer": issuer}, {"keys": signer.jwks["keys"]}))
+    base = _token_keys_install(tmp_path, "audit", "external_oidc")
+    with (tmp_path / ".env").open("a", encoding="utf-8") as env:
+        env.write(f"OIDC_ISSUER={issuer}\n")
+    placement = {k: v for k, v in _TOPOLOGY["placement"].items() if k != "keycloak"}
+    (tmp_path / "deployment.yaml").write_text(
+        yaml.safe_dump({"topology": {**_TOPOLOGY, "placement": placement}}), encoding="utf-8")
+    flags = ["--when-audit", *([f"--node={node}"] if node else [])]
+    assert cli.main([*base, "audit-token-keys", *flags]) == 0
+    path = tmp_path / "infra" / "audit" / "service" / "token-keys.json"
     assert path.exists() is due
 
 

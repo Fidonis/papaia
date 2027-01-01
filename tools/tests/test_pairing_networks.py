@@ -361,15 +361,16 @@ def test_distributed_flow_on_the_controller_gets_the_bridge(tmp_path):
     }
 
 
-def test_distributed_flow_on_another_node_gets_no_bridge_and_a_warning(tmp_path, capsys):
+def test_distributed_flow_on_another_node_gets_the_bridge_over_the_link(tmp_path, capsys):
+    """The join is the same; the link carries it (lib/addon_link.py, ADR 0062)."""
     config_dir, repo_root = _install_flow(tmp_path)
     _place_flow(config_dir, "edge")
     _pair(config_dir, FLOW_ENGINE)
 
-    assert gen_override.paired_services(config_dir, repo_root) == {}
-    err = capsys.readouterr().err
-    assert "qdrant-mcp-tls runs on node 'hub'" in err
-    assert "flow-engine -> mcp-qdrant" in err
+    assert gen_override.paired_services(config_dir, repo_root) == {
+        "papaia-flow": ["qdrant-mcp-tls"]
+    }
+    assert capsys.readouterr().err == ""
 
 
 def test_the_link_network_follows_the_project_name(tmp_path):

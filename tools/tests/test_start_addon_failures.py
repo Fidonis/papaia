@@ -359,6 +359,8 @@ def _cluster_start(monkeypatch, tmp_path, failing: set[str], roles_fail: bool = 
     monkeypatch.setattr(cluster.nodes, "gateway_outdated", lambda *a: False)
     monkeypatch.setattr(cluster, "addons_by_node",
                         lambda cl: {"n1": ["papaia-data", "papaia-studio"], "n2": ["papaia-flow"]})
+    # No add-on runs apart from its core services (test_addon_link.py covers the lanes).
+    monkeypatch.setattr(cluster, "refresh_links", lambda cl: {"n1": [], "n2": []})
     monkeypatch.setattr(cluster, "_groups",
                         lambda cl, names, profiles, reverse: [(0, "n1", ["keycloak"]),
                                                               (0, "n2", ["nginx"])])
@@ -366,6 +368,8 @@ def _cluster_start(monkeypatch, tmp_path, failing: set[str], roles_fail: bool = 
     monkeypatch.setattr(cluster.stack_network, "join", lambda network: (True, ""))
 
     class _Topology:
+        controller = "n1"
+
         @staticmethod
         def node_of(service):
             return {"keycloak": "n1", "nginx": "n2"}[service]
