@@ -372,11 +372,11 @@ def _model_host_rules(
     config_dir: Path, repo_root: Path, topo: topology.Topology
 ) -> list[link.Rule]:
     """The rows of the communication matrix for a model route outside the stack in a
-    distributed installation: the model servers (K-20), which the controller's papaia-egress
-    connects to, and the corporate proxy (K-18) where the exit reaches one through it."""
+    distributed installation: the model servers (K-20), which the papaia-egress on the model
+    gateway's node connects to, and the corporate proxy (K-18) where the exit reaches one
+    through it."""
     gateway = gateway_address.active(common.parse_env_file(config_dir / ".env"))
-    if topo.node_of(gateway) != topo.controller:
-        return []  # such a route is refused by the render and by the projection
+    node = topo.node_of(gateway)
     label = "agentgateway" if gateway == gateway_address.AGENTGATEWAY else "LiteLLM"
     names = hosted_model.rendered_stack_names(config_dir, repo_root)
     found = hosted_model.routes(config_dir, names)
@@ -396,7 +396,7 @@ def _model_host_rules(
         }
     rules = [
         link.Rule(
-            "corporate proxy" if (host, port) in proxied else topo.controller,
+            "corporate proxy" if (host, port) in proxied else node,
             "model server",
             host,
             port,
@@ -409,7 +409,7 @@ def _model_host_rules(
     if proxied:
         rules.append(
             link.Rule(
-                topo.controller,
+                node,
                 "corporate proxy",
                 upstream["host"],
                 upstream["port"],

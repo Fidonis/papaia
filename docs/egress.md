@@ -413,4 +413,6 @@ gets `405` for anything but `CONNECT`.
   (identity federation, SIEM export), are not part of this release.
 - At most 512 connections at a time, 128 of them from one add-on; a tunnel without traffic in
   either direction for five minutes is closed. One add-on cannot use up the exit of the others.
-- In a distributed installation the service runs on the controller, next to the add-ons.
+- In a distributed installation the service runs on the controller, next to the add-ons. A model
+  gateway on another node with a declared inference host gets a second one on its node, for
+  that gateway alone ([distributed.md](distributed.md#a-declared-inference-host)).

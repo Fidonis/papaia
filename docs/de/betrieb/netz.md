@@ -194,10 +194,19 @@ PAPAIA_MODEL_TRUSTED_ENDPOINTS=https://inference.example.lan:8443
 ```
 
 Grundsätzlich `https`; der Weg führt über `papaia-egress` (K-20). In einer verteilten
-Installation geht das nur, solange LiteLLM auf dem Controller-Node läuft, auf dem auch
-`papaia-egress` läuft; `papaia-ctl topology firewall` nennt die Verbindung dann vom Controller
-zum Modellserver. Läuft LiteLLM auf einem anderen Node (so in den Vorlagen `dmz-split` und
-`dmz-edge`), lehnt das Rendern die Route ab.
+Installation beginnt er auf dem Node des Modellgateways. Läuft das Gateway nicht auf dem
+Controller-Node (so in den Vorlagen `dmz-split` und `dmz-edge`), bekommt sein Node ein eigenes
+`papaia-egress`. Es lässt allein für das Gateway die erklärten Hosts zu, mit den geschützten
+Hosts und dem Unternehmensproxy, und kennt keine Quelle eines Add-ons oder eines anderen
+Dienstes. `papaia-ctl topology firewall` nennt die Verbindung dann von diesem Node; von ihm
+aus muss die Firewall sie zulassen. Nach einer Änderung an den erklärten Hosts, den geschützten
+Hosts oder dem Unternehmensproxy bekommt der Node die neue Konfiguration mit `papaia-ctl start`.
+Nach dem Import einer Firmen-CA (`papaia-ctl setup --ca-bundle=DATEI`) und `start` ist
+zusätzlich der Container des Gateways dort neu zu starten. Die geschützten Hosts auch mit ihren
+Adressen eintragen, denn der Node löst die Namen selbst auf. Die Audit-Zeilen dieses Ausgangs
+stehen im Protokoll seines Containers auf dem Node.
+`papaia-ctl doctor` prüft die erklärten Hosts von diesem Node aus und zeigt das Ergebnis unter
+`model_endpoints` mit dem Namen des Nodes.
 Ein Server im LAN ohne TLS lässt sich mit `http://` erklären, aber nur mit einer
 privaten IP-Adresse (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), nicht mit
 einem Namen, etwa `PAPAIA_MODEL_TRUSTED_ENDPOINTS=http://10.20.0.15:8080`. Eine solche Route

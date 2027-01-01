@@ -607,6 +607,11 @@ class Context:
         other than the controller, for a profile that runs elsewhere."""
         return self.files_dir == self.config_dir and self.elsewhere(profile)
 
+    @property
+    def remote_node(self) -> bool:
+        """A node other than the controller: it holds its bundle's files only."""
+        return self.files_dir == self.config_dir and bool(self.env.get("PAPAIA_NODE"))
+
     def status_report(self) -> status.StatusReport:
         if self._status is None:
             self._status = status.collect(
@@ -4166,7 +4171,8 @@ def check_revocations_age(ctx: Context) -> CheckResult:
 def check_egress(ctx: Context) -> CheckResult:
     """The single exit (`doctor egress`, RE-55, docs/egress.md): the profile is on,
     papaia-egress runs, its configuration is there and holds a source for every active
-    add-on that declares an egress network, each with its attachment override."""
+    add-on that declares an egress network, each with its attachment override. The exit on
+    a node other than the controller serves the model gateway there and no add-on."""
     name = "egress"
     if not ctx.configured:
         return _not_set_up(name)
@@ -4178,6 +4184,8 @@ def check_egress(ctx: Context) -> CheckResult:
     details: dict[str, Any] = {"declared": names}
     if ctx.elsewhere(egress.PROFILE):
         return CheckResult(name, SKIP, f"{egress.SERVICE} runs on another node", details)
+    if ctx.remote_node:
+        names = []
     if egress.PROFILE not in ctx.active_profiles:
         if names:
             return CheckResult(
@@ -5023,17 +5031,25 @@ def check_model_ready(ctx: Context) -> CheckResult:
 
 
 # One connection per declared inference host (TLS, or plain http for a host declared so),
-# made by the interpreter of LiteLLM's container: through its proxy (papaia-egress) and with
-# its trust store, with no path, key or body of its own; redirects are not followed. An
-# answer of papaia-egress itself (X-Papaia-Error) is a refusal, not the host -- except
-# redirect_refused: there the host did answer. One line of fixed words.
+# made by the interpreter of LiteLLM's container, or of papaia-egress while LiteLLM is off:
+# through papaia-egress as the gateway's source, with no path, key or body of its own;
+# redirects are not followed. An argument that starts with a dash is a certificate trusted
+# besides the container's own (the trust bundle, which papaia-egress does not mount); the
+# others are the hosts. An answer of papaia-egress itself (X-Papaia-Error) is a refusal, not
+# the host -- except redirect_refused: there the host did answer. One line of fixed words.
 _ENDPOINT_PROBE = (
-    "import json,sys,urllib.error,urllib.request\n"
+    "import json,ssl,sys,urllib.error,urllib.request\n"
     "class N(urllib.request.HTTPRedirectHandler):\n"
     "    def redirect_request(self,*a): return None\n"
-    "o=urllib.request.build_opener(N)\n"
+    "h=[N]\n"
+    "ca=''.join(a+'\\n' for a in sys.argv[1:] if a.startswith('-'))\n"
+    "if ca:\n"
+    "    c=ssl.create_default_context()\n"
+    "    c.load_verify_locations(cadata=ca)\n"
+    "    h.append(urllib.request.HTTPSHandler(context=c))\n"
+    "o=urllib.request.build_opener(*h)\n"
     "out=[]\n"
-    "for t in sys.argv[1:]:\n"
+    "for t in [a for a in sys.argv[1:] if not a.startswith('-')]:\n"
     "    try:\n"
     "        with o.open(t+'/',timeout=10): r='ok'\n"
     "    except urllib.error.HTTPError as e:\n"
@@ -5215,54 +5231,105 @@ def _gateway_files_elsewhere(ctx: Context) -> str:
     nothing when it holds them."""
     if gateway_address.active(ctx.env) == gateway_address.AGENTGATEWAY:
         # agentgateway takes its models from LiteLLM's rendered configuration, which only
-        # the controller holds then, also while the gateway runs here; the exit's profile
-        # is the controller's.
-        return "checked on the controller" if ctx.not_here(egress.PROFILE) else ""
+        # the controller holds then, also while the gateway runs here.
+        return "checked on the controller" if ctx.remote_node else ""
     return "the model gateway runs on another node" if ctx.not_here(model_gateway.SERVICE) else ""
 
 
+def _exit_routes(ctx: Context) -> tuple[list[tuple[str, int]], set[tuple[str, int]]]:
+    """The declared hosts that agentgateway's source of papaia-egress allows, and those of
+    them over plain http. Read from the exit's configuration, since a node other than the
+    controller holds no other list of agentgateway's routes. ValueError when that file
+    cannot be read."""
+    path = ctx.files_dir / egress.CONFIG_FILE
+    declared = hosted_model.trusted_endpoints(ctx.env)
+    allowed: set[tuple[str, int]] = set()
+    plain: set[tuple[str, int]] = set()
+    try:
+        for source in json.loads(path.read_text(encoding="utf-8"))["sources"]:
+            if source["name"] == hosted_model.AGENTGATEWAY_SOURCE:
+                for rules, found in ((source["allow"], allowed), (source.get("http", []), plain)):
+                    found.update((rule["host"], port) for rule in rules for port in rule["ports"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(
+            f"{path} is missing or not a {egress.CONFIG_FORMAT} configuration; "
+            "'papaia-ctl start' renders it"
+        ) from exc
+    return sorted(allowed & declared), plain & declared
+
+
+def _exit_probe(ctx: Context, container: str) -> list[str]:
+    """The probe's command in papaia-egress, which asks as agentgateway's source: its proxy
+    is its own address on that gateway's network, and the trust bundle comes along."""
+    proxy = f"http://{egress.alias(hosted_model.AGENTGATEWAY_SOURCE)}:{egress.PORT}"
+    environment = {"HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "NO_PROXY": ""}
+    argv = ["docker", "exec"]
+    for name, value in environment.items():
+        # In both cases: a proxy the Docker client hands to every container must not win.
+        argv += ["-e", f"{name}={value}", "-e", f"{name.lower()}={value}"]
+    argv += [container, "python3", "-I", "-c", _ENDPOINT_PROBE]
+    bundle = module_health.trust_bundle(ctx.files_dir)
+    if bundle is not None:
+        argv += re.findall(
+            r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+            bundle.read_text(encoding="utf-8"), re.DOTALL,
+        )
+    return argv
+
+
 def check_model_endpoints(ctx: Context) -> CheckResult:
-    """The declared inference hosts that a model route uses answer LiteLLM over TLS, or
-    over plain http for a host declared so (`doctor model_endpoints`,
-    docs/model-gateway.md). `warn` while a route goes over plain http."""
+    """The declared inference hosts that a model route uses answer through papaia-egress,
+    over TLS, or over plain http for a host declared so (`doctor model_endpoints`,
+    docs/model-gateway.md). Asked from the host of the model gateway: by LiteLLM, and from
+    papaia-egress while LiteLLM is off. `warn` while a route goes over plain http."""
     name = "model_endpoints"
     if not ctx.configured:
         return _not_set_up(name)
     if not ctx.env.get(hosted_model.TRUSTED_VAR, "").strip():
         return CheckResult(name, SKIP, "no inference host declared")
-    if elsewhere := _gateway_files_elsewhere(ctx):
-        return CheckResult(name, SKIP, elsewhere)
+    if ctx.elsewhere(gateway_address.active(ctx.env)):
+        return CheckResult(name, SKIP, "the model gateway runs on another node")
+    from . import model_routes
+
+    # agentgateway's image has no interpreter to ask from.
+    by_litellm = model_routes.litellm_on(ctx.files_dir)
+    models: dict[tuple[str, int], list[str]] = {}
     try:
-        names = hosted_model.rendered_stack_names(ctx.files_dir, ctx.repo_root)
-        found = hosted_model.declared_routes(ctx.files_dir, names)
-        plain = hosted_model.plain_http_routes(ctx.files_dir, names)
-    except hosted_model.HostedModelError as exc:
+        if by_litellm:
+            names = hosted_model.rendered_stack_names(ctx.files_dir, ctx.repo_root)
+            found = hosted_model.declared_routes(ctx.files_dir, names)
+            for model, host, port in hosted_model.plain_http_routes(ctx.files_dir, names):
+                models.setdefault((host, port), []).append(model)
+            over_http = set(models)
+        else:
+            found, over_http = _exit_routes(ctx)
+    except (hosted_model.HostedModelError, ValueError) as exc:
         return CheckResult(name, FAIL, str(exc))
     if not found:
         return CheckResult(name, SKIP, "no model route uses a declared inference host")
     targets = [f"[{h}]:{p}" if ":" in h else f"{h}:{p}" for h, p in found]
-    over_http = {(h, p) for _, h, p in plain}
     urls = [
-        ("http://" if (h, p) in over_http else "https://") + target
-        for (h, p), target in zip(found, targets, strict=True)
+        ("http://" if endpoint in over_http else "https://") + target
+        for endpoint, target in zip(found, targets, strict=True)
     ]
     details: dict[str, Any] = {"endpoints": targets}
+    plain = []
+    for endpoint, target in zip(found, targets, strict=True):
+        if endpoint in over_http:
+            plain += [f"{model} ({target})" for model in models.get(endpoint, [])] or [target]
     if plain:
-        details["plain_http"] = [
-            f"{model} ({f'[{h}]:{p}' if ':' in h else f'{h}:{p}'})" for model, h, p in plain
-        ]
-    from . import model_routes
-
-    if not model_routes.litellm_on(ctx.files_dir):
-        # agentgateway's image has no interpreter to ask from.
-        return CheckResult(name, SKIP, "the hosts are probed from LiteLLM, which is switched off",
-                           details)
-    gateway = _gateway_container(ctx)
-    if gateway is None or gateway[0] is None or gateway[1] != "running":
-        return CheckResult(name, SKIP, "the model gateway does not run (see model_gateway)",
-                           details)
-    argv = ["docker", "exec", gateway[0], "python", "-I", "-c", _ENDPOINT_PROBE, *urls]
-    done = ctx.run(argv, ENDPOINT_PROBE_TIMEOUT_SECONDS)
+        details["plain_http"] = plain
+    if by_litellm:
+        product, container = "LiteLLM", _gateway_container(ctx)
+        missing = "the model gateway does not run (see model_gateway)"
+    else:
+        product, container = egress.SERVICE, _core_container(ctx, egress.SERVICE)
+        missing = f"{egress.SERVICE} does not run (see egress)"
+    if container is None or container[0] is None or container[1] != "running":
+        return CheckResult(name, SKIP, missing, details)
+    argv = (["docker", "exec", container[0], "python", "-I", "-c", _ENDPOINT_PROBE]
+            if by_litellm else _exit_probe(ctx, container[0]))
+    done = ctx.run([*argv, *urls], ENDPOINT_PROBE_TIMEOUT_SECONDS)
     try:
         answer = json.loads(status.first_line(done.stdout)) if done.returncode == 0 else None
     except ValueError:
@@ -5272,7 +5339,8 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
         or len(answer) != len(targets)
         or any(a != "ok" and a not in _ENDPOINT_PROBLEMS for a in answer)
     ):
-        return CheckResult(name, FAIL, "LiteLLM does not answer inside its container", details)
+        return CheckResult(name, FAIL, f"{product} does not answer inside its container",
+                           details)
     problems = [
         f"{target}: {_ENDPOINT_PROBLEMS[a]}"
         for target, a in zip(targets, answer, strict=True)
@@ -5284,7 +5352,7 @@ def check_model_endpoints(ctx: Context) -> CheckResult:
     if plain:
         return CheckResult(
             name, WARN,
-            f"{answered}; model route(s) {', '.join(details['plain_http'])} go over plain"
+            f"{answered}; model route(s) {', '.join(plain)} go over plain"
             " http: their traffic crosses the LAN unencrypted and they receive at most"
             f" '{model_routes.PLAIN_HTTP_CEILING}'",
             details,

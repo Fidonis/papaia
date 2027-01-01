@@ -13,6 +13,8 @@ from __future__ import annotations
 import http.server
 import json
 import shutil
+import ssl
+import subprocess
 import threading
 import types
 from datetime import datetime, timezone
@@ -442,11 +444,14 @@ def test_a_declaration_is_read_as_hosts_and_ports():
     }
 
 
-def test_a_distributed_installation_keeps_the_route_with_litellm_on_the_controller(
-    repo_root, config_dir
+@pytest.mark.parametrize(
+    "topo", [two_nodes(nginx="edge"), dmz_split()], ids=["controller", "another-node"]
+)
+def test_a_distributed_installation_keeps_the_route_wherever_litellm_runs(
+    repo_root, config_dir, topo
 ):
     _declared(repo_root, config_dir)
-    write_topology(config_dir, two_nodes(nginx="edge"))
+    write_topology(config_dir, topo)
 
     _render(repo_root, config_dir)
 
@@ -454,17 +459,6 @@ def test_a_distributed_installation_keeps_the_route_with_litellm_on_the_controll
     assert _override(config_dir)["services"]["litellm"]["environment"]["HTTPS_PROXY"]
     [source] = _egress_sources(config_dir)
     assert source["allow"] == [{"host": HOST, "ports": [8443]}]
-
-
-def test_litellm_on_another_node_than_the_controller_is_refused(repo_root, config_dir):
-    _declared(repo_root, config_dir)
-    write_topology(config_dir, dmz_split())
-
-    with pytest.raises(
-        render_core.RenderError,
-        match="needs LiteLLM on the controller node 'internal'.*on node 'edge'",
-    ):
-        render_core.render(config_dir, repo_root)
 
 
 def test_a_broken_topology_block_refuses_the_route(repo_root, config_dir):
@@ -777,3 +771,54 @@ def test_the_probe_tells_a_refusal_of_the_exit_from_an_answer_of_the_host(
         server.server_close()
 
     assert json.loads(capsys.readouterr().out) == [expected]
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is needed")
+def test_the_probe_verifies_against_the_certificates_it_is_handed(tmp_path, monkeypatch, capsys):
+    # papaia-egress has no trust bundle of its own: `doctor` hands it one as arguments.
+    def openssl(*args: str) -> None:
+        subprocess.run(["openssl", *args], cwd=tmp_path, capture_output=True, check=True)
+
+    key = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
+    openssl("req", "-x509", *key, "-keyout", "ca.key", "-out", "ca.crt", "-days", "1",
+            "-subj", "/CN=test-ca", "-addext", "keyUsage=critical,keyCertSign")
+    openssl("req", *key, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=server")
+    (tmp_path / "ext").write_text(
+        "subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\n"
+        "authorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n")
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+            "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "server.crt")
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    class Quiet(http.server.ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            pass  # the refused handshake of the first run
+
+    for name in ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tmp_path / "server.crt", tmp_path / "server.key")
+    server = Quiet(("127.0.0.1", 0), Answer)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"https://127.0.0.1:{server.server_port}"
+    answers = []
+    try:
+        for given in ([], [(tmp_path / "ca.crt").read_text()]):
+            monkeypatch.setattr("sys.argv", ["-c", *given, url])
+            exec(compile(doctor._ENDPOINT_PROBE, "probe", "exec"), {})
+            answers.append(json.loads(capsys.readouterr().out))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert answers == [["tls"], ["ok"]]

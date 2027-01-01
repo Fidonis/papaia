@@ -577,9 +577,11 @@ store, so this holds for every TLS connection it opens with that store. It reads
 at its start: after a later import, restart LiteLLM.
 
 **Checking it.** `papaia-ctl doctor model_endpoints` opens a TLS connection (plain http for a
-host declared so) from the gateway to every declared host a route uses and names one it
+host declared so) through the exit to every declared host a route uses and names one it
 cannot reach, one the exit refuses, or one whose certificate it does not trust; it reports
-`warn` while a route goes over plain http. `papaia-ctl topology firewall` lists the connection, and `setup` ends with
+`warn` while a route goes over plain http. LiteLLM asks from its container. While LiteLLM is
+off, the container of `papaia-egress` asks as agentgateway's source and verifies against the
+same trust bundle. `papaia-ctl topology firewall` lists the connection, and `setup` ends with
 `Model source: outside the installation`.
 
 **Plain http in the LAN.** A model server inside the company network that speaks only `http`
@@ -651,12 +653,11 @@ request never goes through the corporate proxy.
 
 - `https`, or `http` to a private address of the LAN with the class cap above; nothing else
   passes `papaia-egress`.
-- In a distributed installation the route needs the model gateway on the controller node,
-  where `papaia-egress` runs: the controller's bundle then starts it behind the exit, `topology
-  firewall` lists the connection from the controller, and `doctor` asks the host from there.
-  With the gateway on another node the render refuses the route. Both presets, `dmz-split` and
-  `dmz-edge`, place it at the edge; a [topology file](distributed.md#the-topology-file)
-  without that placement keeps it on the controller.
+- In a distributed installation the route leaves through the exit on the node of the model
+  gateway. With the gateway away from the controller, as in the presets `dmz-split` and
+  `dmz-edge`, that node runs a `papaia-egress` of its own; `topology firewall` lists the
+  connection from it and `doctor` asks the host from there
+  ([distributed installation](distributed.md#a-declared-inference-host)).
 - The content of the requests leaves the host. Processing agreement and transfer are the
   operator's matter.
 - Removing the variable while the overlay still names the host stops the render; remove both.

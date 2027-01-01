@@ -63,6 +63,7 @@ from . import (
     backup,
     common,
     deployment,
+    egress,
     envtree,
     link,
     migrations,
@@ -491,9 +492,9 @@ def materialize(ctx: Context) -> None:
         # The gateway reads the node's key file, which belongs to the user running this.
         user = f"{os.getuid()}:{os.getgid()}"
         override = {"services": {link.GATEWAY_SERVICE: {"user": user}}}
-        if ctx.remote and topology.AGENTGATEWAY_SERVICE in ctx.services:
-            # Likewise the files the bundle brought for these two: `UID` of the root .env
-            # and the override of `render` name the controller's account.
+        if ctx.remote:
+            # Likewise the files the bundle brought for these: `UID` of the root .env and
+            # the override of `render` name the controller's account.
             override["services"].update(
                 {name: {"user": user} for name in _reads_bundle_files(ctx)})
         common.atomic_write(
@@ -503,10 +504,16 @@ def materialize(ctx: Context) -> None:
 
 
 def _reads_bundle_files(ctx: Context) -> list[str]:
-    """The services of agentgateway on this node that run as the owner of its files."""
-    names = ["agentgateway-db-maintenance"]
-    if topology.MEMORY_PROCESSOR_PROFILE in ctx.profiles:
-        names.append(topology.MEMORY_PROCESSOR_PROFILE)
+    """The services on a node other than the controller that run as the owner of its
+    files: those of agentgateway, and papaia-egress on the model gateway's node, which
+    reads the password file of the corporate proxy (mode 0600)."""
+    names = []
+    if topology.AGENTGATEWAY_SERVICE in ctx.services:
+        names.append("agentgateway-db-maintenance")
+        if topology.MEMORY_PROCESSOR_PROFILE in ctx.profiles:
+            names.append(topology.MEMORY_PROCESSOR_PROFILE)
+    if topology.EGRESS_SERVICE in ctx.services:
+        names.append(egress.SERVICE)
     return names
 
 
