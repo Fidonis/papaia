@@ -182,7 +182,7 @@ def test_a_changed_request_is_issued_again_and_a_dropped_one_removed(install):
     root = pki.pki_dir(install["config"])
     generation = (root / "studio" / "studio-gateway" / "generation").read_text()
     changed = json.loads(json.dumps(STUDIO_PKI))
-    changed["services"][0]["server"]["dns"].append("gateway.studio.internal")
+    changed["services"][0]["server"]["dns"].append("studio-alias")
     del changed["services"][2]
     _write_yaml(install["addon"] / "papaia-app.yaml", {"name": "studio", "pki": changed})
 
@@ -191,7 +191,7 @@ def test_a_changed_request_is_issued_again_and_a_dropped_one_removed(install):
     assert result.renewed == ["studio/studio-gateway"]
     assert result.removed == ["studio/studio-worker"]
     assert not (root / "studio" / "studio-worker").exists()
-    assert "DNS:gateway.studio.internal" in _text(root / "studio" / "studio-gateway" / "tls.crt")
+    assert "DNS:studio-alias" in _text(root / "studio" / "studio-gateway" / "tls.crt")
     new_generation = (root / "studio" / "studio-gateway" / "generation").read_text()
     assert int(new_generation) == int(generation) + 1
 
@@ -611,7 +611,7 @@ def test_an_add_on_gets_no_server_certificate_for_the_name_of_another_service(na
 
 @pytest.mark.parametrize(
     "names",
-    [["gateway"], ["acme"], ["acme-api"], ["gateway.acme.internal"], ["gateway", "acme-api"]],
+    [["gateway"], ["acme"], ["acme-api"], ["gateway", "acme-api"]],
 )
 def test_an_add_on_may_ask_for_its_own_names(names):
     found = pki.parse_request(_asks(*names), "acme", "acme/papaia-app.yaml", addon=True)
@@ -1049,3 +1049,48 @@ def test_the_namespace_rules_keep_an_add_on_off_the_names_of_the_core(name):
     assert name_layers.namespace_failure(
         name, name_layers.platform(), name_layers.core_reserved(repo)
     ) is not None
+
+
+# ── a certificate of the platform CA is never for a name that could be a public one ─────
+
+
+@pytest.mark.parametrize(("module", "name"), [
+    ("microsoftonline", "login.microsoftonline.com"),
+    ("com", "graph.microsoft.com"),
+    ("acme", "gateway.acme.internal"),
+    ("acme", "acme.internal"),
+    ("acme", "acme-api.example.org"),
+    ("acme", "127.0.0.1"),
+    ("acme", "10.0.0.1"),
+    ("acme", "*.acme"),
+    ("acme", "acme."),
+    ("acme", "Acme"),
+    ("acme", "ACME-API"),
+    ("acme", "xn--acme-api-x9a"),
+    ("xy", "xy--acme"),
+    ("acme", "127"),
+])
+def test_an_add_on_gets_no_certificate_for_a_name_that_could_be_public(module, name):
+    with pytest.raises(pki.PkiError):
+        pki.parse_request(
+            _asks(name, service="gateway"), module, f"{module}/papaia-app.yaml", addon=True,
+            compose={"gateway", name},
+        )
+
+
+@pytest.mark.parametrize("service", ["xn--gateway", "1234", "Gateway", "ab--c", "gateway.acme"])
+def test_the_name_of_the_certificate_is_a_plain_label_too(service):
+    """The CN is the service name: the same rule as for the names in `dns`."""
+    block = {"services": [{"name": service, "uid": 1, "client": True}]}
+    with pytest.raises(pki.PkiError):
+        pki.parse_request(block, "acme", "acme/papaia-app.yaml", addon=True, compose={service})
+
+
+def test_the_names_a_real_add_on_asks_for_are_still_accepted():
+    block = {"services": [
+        {"name": "espocrm-mcp", "uid": 1, "server": {"dns": ["espocrm-mcp"]}},
+    ]}
+    found = pki.parse_request(
+        block, "espocrm", "espocrm/papaia-app.yaml", addon=True, compose={"espocrm-mcp"}
+    )
+    assert found[0].dns == ("espocrm-mcp",)

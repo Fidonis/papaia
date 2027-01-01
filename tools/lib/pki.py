@@ -241,17 +241,28 @@ def _client_wanted(value: object, where: str, addon: bool, profiles: set[str] | 
     return profiles is not None and set(names) <= profiles
 
 
+def _plain_label(value: object) -> bool:
+    """Whether `value` is one DNS label that cannot be part of a public name or an address: no
+    dot (so no public suffix and no IP literal), no wildcard, no upper case, no trailing dot
+    (all of them fail `_LABEL_RE`), not all digits (`127` is an address for a resolver) and not
+    an IDNA or punycode label (`xn--`, or `--` in its third and fourth place)."""
+    return (
+        isinstance(value, str)
+        and _LABEL_RE.match(value) is not None
+        and not value.isdigit()
+        and value[2:4] != "--"
+    )
+
+
 def _own_name(value: str, module: str, services: set[object]) -> bool:
     """Whether an add-on `module` may have a server certificate for the DNS name `value`:
-    the name of one of its own services (`services`), its own name, a name that starts with
-    `<module>-`, or one with the module's name as a label (`gateway.<module>.internal`). No
-    other name: a certificate of the platform CA is the proof of a service's name, so an
-    add-on must not hold one for the name of a core service or of another module."""
-    return (
-        value in services
-        or value == module
-        or value.startswith(f"{module}-")
-        or module in value.split(".")[1:]
+    one plain label (`_plain_label`) that is the name of one of its own services (`services`),
+    its own name, or starts with `<module>-`. A certificate of the platform CA proves the name
+    of a service, and the core's services trust the platform CA next to the public roots for
+    calls to the outside: a name with a dot, which could be a public one, is never an add-on's,
+    and neither is the name of a core service or of another module."""
+    return _plain_label(value) and (
+        value in services or value == module or value.startswith(f"{module}-")
     )
 
 
@@ -304,6 +315,11 @@ def parse_request(
             raise PkiError(f"{where}.name must be a DNS label (a-z, 0-9, -), not {name!r}")
         if any(r.name == name for r in found):
             raise PkiError(f"{where}.name '{name}' is requested twice")
+        if addon and judge_names and not _plain_label(name):
+            raise PkiError(
+                f"{where}.name '{name}' cannot be the name of a certificate of the platform CA: "
+                "a service name is one plain label, not all digits, no `xn--`"
+            )
         if addon and judge_names and compose is not None and name not in own_services:
             raise PkiError(f"{where}.name '{name}' is no service of the add-on's compose file")
         if addon and judge_names and name in held:
@@ -338,9 +354,9 @@ def parse_request(
                     raise PkiError(
                         f"{where}.server.dns: {value!r} is not a name of add-on '{module}'; an "
                         "add-on asks for the names of the services of its compose file, its "
-                        f"own name, a name that starts with '{module}-' or one below "
-                        f"'{module}', none of them a name the core or another module holds "
-                        f"(docs/pki.md){whose}"
+                        f"own name or a name that starts with '{module}-', each one plain label "
+                        "(no dot, no wildcard, no digits only, no punycode), none of them a "
+                        f"name the core or another module holds (docs/pki.md){whose}"
                     )
                 if value not in dns:
                     dns.append(value)
