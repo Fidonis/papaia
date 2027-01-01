@@ -258,8 +258,8 @@ def test_an_add_on_attached_to_the_gateway_follows_it(split: Installation):
     active = topology.active_services(profiles(split))
     wanted = {"networks": {"attach": ["model-gateway"]}}
     assert topology.default_addon_node(topo, split.repo, wanted, active) == "edge"
-    assert "agentgateway (edge)" in topology.placement_problem(
-        topo, split.repo, wanted, "internal", active)
+    # Apart from it the link carries the add-on to the gateway (ADR 0062).
+    assert topology.placement_problem(topo, split.repo, wanted, "internal", active) is None
 
 
 # ─────────────────────────────────────────────────────────────────────────

@@ -357,7 +357,8 @@ def test_a_node_writes_the_mirror_override_from_its_root_env(tmp_path, monkeypat
         seen["project"] = kwargs["env"]["COMPOSE_PROJECT_NAME"]
         return 0
 
-    ctx = SimpleNamespace(bundle=tmp_path / "bundle", checkout=checkout, run=run)
+    ctx = SimpleNamespace(
+        bundle=tmp_path / "bundle", checkout=checkout, run=run, manifest={}, remote=True)
     monkeypatch.setattr(node_shell, "_addon", lambda ctx, target: ("mod", path))
     monkeypatch.setattr(node_shell, "materialize", lambda ctx: None)
     monkeypatch.setattr(node_shell, "node_addon_projects", lambda ctx: {"mod": "mod"})
