@@ -72,7 +72,7 @@ images:
       - src/ai/websearch/requirements.txt
       - src/ai/websearch/websearch.py
       - src/ai/websearch/THIRD_PARTY_LICENSES.md
-      - tools/vendor/papaia-kit/0.6.0/papaia_kit-0.6.0-py3-none-any.whl
+      - tools/vendor/papaia-kit/0.7.0/papaia_kit-0.7.0-py3-none-any.whl
     services: [mcp-websearch]
     license: MIT
     license_class: P
