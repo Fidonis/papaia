@@ -256,14 +256,14 @@ def _plain_label(value: object) -> bool:
 
 def _own_name(value: str, module: str, services: set[object]) -> bool:
     """Whether an add-on `module` may have a server certificate for the DNS name `value`:
-    one plain label (`_plain_label`) that is the name of one of its own services (`services`),
-    its own name, or starts with `<module>-`. A certificate of the platform CA proves the name
-    of a service, and the core's services trust the platform CA next to the public roots for
-    calls to the outside: a name with a dot, which could be a public one, is never an add-on's,
-    and neither is the name of a core service or of another module."""
-    return _plain_label(value) and (
-        value in services or value == module or value.startswith(f"{module}-")
-    )
+    one plain label (`_plain_label`) that is the name of one of its own services (`services`)
+    or its own name, and nothing else. A prefix (`<module>-`) would let an add-on take the
+    names another one may want later (`foo` takes `foo-bar-api`, and the add-on `foo-bar` is
+    then refused). A certificate of the platform CA proves the name of a service, and the
+    core's services trust the platform CA next to the public roots for calls to the outside:
+    a name with a dot, which could be a public one, is never an add-on's, and neither is the
+    name of a core service or of another module."""
+    return _plain_label(value) and (value in services or value == module)
 
 
 def parse_request(
@@ -354,8 +354,8 @@ def parse_request(
                     raise PkiError(
                         f"{where}.server.dns: {value!r} is not a name of add-on '{module}'; an "
                         "add-on asks for the names of the services of its compose file, its "
-                        f"own name or a name that starts with '{module}-', each one plain label "
-                        "(no dot, no wildcard, no digits only, no punycode), none of them a "
+                        "own name, each one plain label (no dot, no wildcard, no digits only, "
+                        "no punycode), none of them a "
                         f"name the core or another module holds (docs/pki.md){whose}"
                     )
                 if value not in dns:
