@@ -3452,9 +3452,12 @@ class AuditLog:
         master: bool = False,
         host: bool = False,
         detail: dict | None = None,
+        azp: str | None = None,
     ) -> None:
         """One row. `master`: the write was made with the master admin (creating or
-        realigning the sync account), not with the sync account. `host`: the host account
+        realigning the sync account), not with the sync account. `azp`, with `master`: the
+        client of the access an operator handed over for one run instead (the realm of an
+        external provider, lib/external_realm.py). `host`: the host account
         acted alone, without any identity of the realm and with no token (the platform halt,
         or a file write in the configuration directory). `detail`: counters, hashes or values
         the event's schema allows (papaia.audit/1 `detail`), never content.
@@ -3471,7 +3474,7 @@ class AuditLog:
             "service_account": HOST_SOURCE if host_operation else
                                None if master or host else SYNC_CLIENT,
             "azp": HOST_SOURCE if host_operation else
-                   None if host else "admin-cli" if master else SYNC_CLIENT,
+                   None if host else (azp or "admin-cli") if master else SYNC_CLIENT,
             "aud": None,
             "origin_azp": None,
             "origin_source": None,
@@ -6161,33 +6164,7 @@ def sync(tree: dict, config_dir: Path, repo_root: Path, *, check: bool = False) 
             members_confirmed=members_confirmed,
         )
         plan.notes.extend(four_eyes_notes)
-        from . import topology  # through render_core it imports this module
-
-        admin_hosts = topology.admin_hosts_value(config_dir, root)
-        chat = chat_servers.chat_on(root)
-        librechat = rh.chat_settings(tree, config_dir)
-        plan.hardening = rh.with_declared(
-            rh.load(
-                {**root, **keycloak, **({topology.ADMIN_HOSTS_KEY: admin_hosts}
-                                        if admin_hosts else {})},  # fmt: skip
-                librechat,
-                lifetime=delegation_lifetime.stored(config_dir),
-                chat=chat,
-            ),
-            plan.client_addresses,
-        )
-        if chat and librechat is None:
-            plan.hardening.notes.append(rh.CHAT_ADDRESS_UNKNOWN)
-        from . import sign_in  # through ingress and gen_override it imports this module
-
-        plan.hardening.sign_in_clients = sign_in.client_ids()
-        plan.hardening.sign_out_owned = sign_in.owned_addresses(tree)
-        plan.hardening.sign_out, notes = sign_in.installation_targets(tree, config_dir, repo_root)
-        plan.hardening.notes.extend(notes)
-        for client_id, url in sorted(plan.hardening.sign_out.items()):
-            problem = rh.backchannel_problem(url)
-            if problem is not None:
-                raise rh.HardeningError(f"back-channel logout of {client_id}: {problem}")
+        plan.hardening = planned_hardening(tree, config_dir, repo_root, plan)
         removed = _uninstalled(config_dir, plan)
         _withheld(config_dir, repo_root, root, register, plan)
         from . import federation  # it imports this module
@@ -6462,6 +6439,35 @@ def sync_external_allowlist(
     return 0
 
 
+def planned_hardening(tree: dict, config_dir: Path, repo_root: Path, plan: Plan) -> rh.Hardening:
+    """The settings, sign-in addresses and sign-out addresses of the installation's clients
+    for `plan` (realm_hardening). HardeningError for a value that cannot be used."""
+    from . import sign_in, topology  # both reach this module through the render path
+
+    root = tree.get("", {})
+    env = {**root, **tree.get(kcs._KEYCLOAK_NODE, {})}
+    admin_hosts = topology.admin_hosts_value(config_dir, root)
+    if admin_hosts:
+        env[topology.ADMIN_HOSTS_KEY] = admin_hosts
+    chat = chat_servers.chat_on(root)
+    librechat = rh.chat_settings(tree, config_dir)
+    hardening = rh.with_declared(
+        rh.load(env, librechat, lifetime=delegation_lifetime.stored(config_dir), chat=chat),
+        plan.client_addresses,
+    )
+    if chat and librechat is None:
+        hardening.notes.append(rh.CHAT_ADDRESS_UNKNOWN)
+    hardening.sign_in_clients = sign_in.client_ids()
+    hardening.sign_out_owned = sign_in.owned_addresses(tree)
+    hardening.sign_out, notes = sign_in.installation_targets(tree, config_dir, repo_root)
+    hardening.notes.extend(notes)
+    for client_id, url in sorted(hardening.sign_out.items()):
+        problem = rh.backchannel_problem(url)
+        if problem is not None:
+            raise rh.HardeningError(f"back-channel logout of {client_id}: {problem}")
+    return hardening
+
+
 def installation_plan(
     tree: dict,
     config_dir: Path,
@@ -6585,7 +6591,11 @@ def apply_keys(tree: dict, config_dir: Path, repo_root: Path, module: str) -> in
     or a client not created yet, 2: refused (nothing changed)."""
     root = tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
-        print("Client keys skipped: AUTH_PROVIDER is not internal_keycloak.", flush=True)
+        print(
+            "Client keys skipped: AUTH_PROVIDER is not internal_keycloak. In the Keycloak "
+            "realm of an external provider 'papaia-ctl realm external apply' registers them.",
+            flush=True,
+        )
         return 0
     if not isinstance(module, str) or len(module) > 64 or not _NAME_RE.match(module):
         print(f"Client keys refused: {module!r} is not a module name.", file=sys.stderr)

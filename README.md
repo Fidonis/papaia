@@ -664,6 +664,11 @@ papaia-ctl npm-provision [--config-dir=PATH]
 papaia-ctl keycloak-role-sync [--config-dir=PATH]
 papaia-ctl realm sync [--check] [--config-dir=PATH]
 papaia-ctl realm keys apply <module> [--config-dir=PATH]
+papaia-ctl realm external plan [--client=ID|--user=NAME] [--secret-file=FILE|-] [--admin-url=URL]
+                     [--config-dir=PATH]   (docs/external-realm.md)
+papaia-ctl realm external apply --client=ID|--user=NAME [--secret-file=FILE|-]
+                     [--adopt=KIND:NAME[,...]] [--admin-url=URL] [--config-dir=PATH]
+papaia-ctl realm external export --out=DIR [--config-dir=PATH]
 papaia-ctl pairing   <list [--json]|confirm --approve-pairings=SHA256> [--config-dir=PATH]
 papaia-ctl pairing   <approve|revoke> --client=NAME --audience=NAME [--effects=rwdx]
                      [--config-dir=PATH]
@@ -2177,8 +2182,8 @@ declares with `mcp-paperless` in `security/paperless-gate/services.json`, beside
 name list of persons, and takes a revoked one off. `papaia-ctl realm sync --check` reports a
 stale list. The gate admits an account only once the Paperless add-on reads this file; until
 then nothing changes for persons or services. The second person approves through `sudo` as
-for [`pairing`](#pairing). With an external identity provider the core creates no service
-accounts and writes no such list. Details: "Service accounts at the Paperless gate" in
+for [`pairing`](#pairing). With an external identity provider the core writes no such
+list. Details: "Service accounts at the Paperless gate" in
 [`docs/architecture.md`](docs/architecture.md).
 
 ### `librechat clear-history`
@@ -2833,7 +2838,7 @@ raw values behind its summary in `details`.
 | `rollback_window` | The rollback key of the last upgrade (see *Rollback key* under [`upgrade`](#upgrade)): how long `rollback` still works without the operator key, and the window (`PAPAIA_ROLLBACK_WINDOW_HOURS`). | `fail` for a key still there after its window or after its run ended, for a key file or folder others can read, a key without a recorded upgrade older than 168 h and a window outside 24–168 h; `warn` for a younger key without a recorded upgrade; `skip` without a rollback key |
 | `paperless_gate` | While an active add-on serves `mcp-paperless`: the name list of the Paperless gate `security/paperless-gate/users.json` exists and is in the gate's format; with an external identity provider it also matches the names in `security/paperless-gate-users.yaml` (see *The Paperless gate's name list with an external identity provider*). With the bundled Keycloak, whether it matches the realm is part of `realm`. | `fail` for a missing list (the gate does not start), one that cannot be read and, with an external provider, a stale one (`papaia-ctl realm sync` rewrites it); `warn` for an empty list and for names not yet kept in the operator file; `skip` without such an add-on and inside a container |
 | `people_members` | Modules that list their persons at `papaia-people` (a declared service account with the audience `papaia-people`, [docs/people.md](docs/people.md#module-members)). | `warn` while the profile `people` is off or a module waits for `addon members allow`; `skip` without such a module |
-| `realm` | The realm matches the declarations: `papaia-ctl realm sync --check`, without a write. A removed scope assignment of a client shows up here. | `fail` for every deviation (`papaia-ctl realm sync` corrects it) or a refused declaration; `warn` when the comparison could not run; `skip` with external OIDC, before the sync account exists, inside a container and while Keycloak is not healthy |
+| `realm` | The realm matches the declarations: `papaia-ctl realm sync --check`, without a write. A removed scope assignment of a client shows up here. | `fail` for every deviation (`papaia-ctl realm sync` corrects it) or a refused declaration; `warn` when the comparison could not run; `skip` before the sync account exists, inside a container and while Keycloak is not healthy. With an external Keycloak realm: whether it knows each sign-in client with its address and scopes, asked without an access ([docs/external-realm.md](docs/external-realm.md#what-doctor-tells)); never `fail`: `warn` for one it refuses, when it does not answer and when the group list was never filled; `skip` for another provider |
 | `person_export` | Archives of information requests without an account in `state/person-export/` (see [docs/person-requests.md](docs/person-requests.md)). | `warn` while an archive waits for its hand-over; `fail` for one older than 14 days or a folder others can open; `pass` without any |
 | `erasure_journal` | Only while the `lifecycle` profile is on: every file of `$PAPAIA_BACKUP_DIR/erasure-journal` and the bind mounts of every container of the core and the add-ons (see *Each module reaches its own journal alone* under [`restore`](#restore)). | `fail` for a missing folder (target not mounted), a container other than `papaia-lifecycle` that can write the folder, the backup target, `epoch` or a journal not its own (a shared read-write mount), a journal or `epoch` that is a link, has a second name, belongs to another account or can be written by others, and a journal holding a line of another module; `warn` for an add-on that can read journals not its own and when Docker does not answer; `skip` while the profile is off |
 | `halt` | The platform's emergency halt (`state/halt.json`, see `papaia-ctl halt`). | `fail` while the halt is set (every write, send and delete is stopped) and for a halt file that cannot be used, which every service treats as set; `skip` before the first start |
@@ -3967,6 +3972,10 @@ Client secrets cannot be generated for an issuer papAIa does not control, so eac
 written as the literal placeholder `REPLACE_WITH_VALID_SECRET`. `setup` prints the full list.
 
 **2. Create a confidential OIDC client per service**
+
+If the provider is a Keycloak realm, `papaia-ctl realm external apply` creates the clients of
+this step with their mappers, scopes, roles and secrets, and those of the add-ons, and changes
+nothing else in the realm: see [docs/external-realm.md](docs/external-realm.md). By hand:
 
 | Client ID | PKCE | Redirect URI | Secret lands in |
 |---|---|---|---|

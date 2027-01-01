@@ -82,6 +82,7 @@ from . import (
     egress,
     envtree,
     erasure_journal,
+    external_realm_access,
     federation,
     gateway_address,
     gen_override,
@@ -462,6 +463,15 @@ def _realm_check(config_dir: Path, repo_root: Path) -> tuple[int, str]:
     return code, out.getvalue()
 
 
+def _external_realm(config_dir: Path, repo_root: Path) -> external_realm_access.Findings:
+    """What the Keycloak realm of an external provider tells without an access. Raises
+    AccessError when it cannot be asked and ExternalRealmError for a refused declaration."""
+    from . import external_realm
+
+    tree = envtree.load_config_dir_tree(config_dir, repo_root)
+    return external_realm.findings(tree, config_dir, repo_root)
+
+
 def _checks_timer_state(config_dir: Path) -> str:
     from . import checks_timer
 
@@ -489,6 +499,8 @@ class Probes:
     launchd_host: Callable[[], bool] = lambda: localai_native.launchd_host()[0]
     # `realm sync --check`: (config_dir, repo_root) -> (exit code, printed lines).
     realm_check: Callable[[Path, Path], tuple[int, str]] = _realm_check
+    # The sign-in clients and scopes an external Keycloak refuses: (config_dir, repo_root).
+    external_realm: Callable[[Path, Path], external_realm_access.Findings] = _external_realm
     # How many accounts may sign in to LiteLLM's Admin UI: (config_dir, repo_root) -> count.
     litellm_admins: Callable[[Path, Path], int | None] = _litellm_admins
     # (edge address, URL, CA file) -> (status, Set-Cookie headers, Location); one GET.
@@ -6376,12 +6388,64 @@ def check_env_files(ctx: Context) -> CheckResult:
 REALM_DEVIATIONS_MAX = 50
 
 
+EXTERNAL_REALM_UNTOLD = (
+    "roles, mappers, resource servers, client keys and service accounts cannot be told without "
+    "an access ('papaia-ctl realm external plan')"
+)
+
+
+def _check_external_realm(ctx: Context, name: str) -> CheckResult:
+    """With an external Keycloak: whether it knows every sign-in client with its address and
+    gives it every scope of its confirmed pairings, asked without an access
+    (lib/external_realm_access.py), and whether the group list was ever read. Anything else
+    in that realm stays unknown here. It warns and never fails: the realm is the operator's,
+    and installations that ran before this check existed must not turn red over it."""
+    from . import catalog, external_realm
+
+    try:
+        found = ctx.probes.external_realm(ctx.files_dir, ctx.repo_root)
+    except external_realm_access.NotKeycloak:
+        return CheckResult(
+            name, SKIP, "external OIDC: the provider is no Keycloak realm, so nothing can be told"
+        )
+    except external_realm.ExternalRealmError as exc:
+        return CheckResult(name, WARN, f"a declaration was refused: {exc}")
+    except (external_realm_access.AccessError, OSError) as exc:
+        return CheckResult(name, WARN, f"the external provider could not be asked: {exc}")
+    # The scope lines have the form of `realm sync --check`: lib/diagnosis.py reads them.
+    deviations = [f"fail: client {client}: refused by the provider (unknown, disabled or "
+                  "another redirect address)" for client in found.clients]
+    deviations += [f"fail: client {client}: optional scope {scope} added"
+                   for client, scope in found.scopes]
+    details: dict[str, Any] = {
+        "deviations": deviations[:REALM_DEVIATIONS_MAX], "count": len(deviations),
+        "asked": found.asked, "unclear": found.unclear, "not_told": EXTERNAL_REALM_UNTOLD,
+    }
+    if deviations:
+        named = [f"{c} is refused" for c in found.clients]
+        named += [f"{c} does not get {s}" for c, s in found.scopes]
+        more = f" (+{len(named) - 3} more)" if len(named) > 3 else ""
+        return CheckResult(
+            name, WARN,
+            f"the external provider lacks {len(named)} thing(s) the active modules need: "
+            f"{'; '.join(named[:3])}{more} (see 'papaia-ctl realm external plan')", details)
+    if found.unclear:
+        return CheckResult(name, WARN, "the external provider gave an answer that says nothing "
+                           f"about: {', '.join(found.unclear[:3])}", details)
+    if not catalog.current_groups(ctx.files_dir):
+        return CheckResult(name, WARN, "the group list platform/groups.json is empty: with an "
+                           "external provider 'papaia-ctl realm external apply' fills it", details)
+    return CheckResult(name, PASS, f"the external provider knows {found.asked} sign-in client(s) "
+                       f"with their scopes; {EXTERNAL_REALM_UNTOLD}", details)
+
+
 def check_realm(ctx: Context) -> CheckResult:
     """The realm matches the declarations (`doctor realm`, BE-26 `identity` scope
     comparison, BE-29 no. 6): `realm sync --check` without a write. `fail` for every
     deviation (a missing scope assignment first of all), `warn` when the comparison could
-    not run. Skipped with external OIDC, before the sync account exists, inside a container
-    and while Keycloak does not run (container_health reports that)."""
+    not run. Skipped before the sync account exists, inside a container and while Keycloak
+    does not run (container_health reports that). With external OIDC only what an external
+    Keycloak tells without an access (`_check_external_realm`)."""
     name = "realm"
     if not ctx.configured:
         return _not_set_up(name)
@@ -6390,7 +6454,7 @@ def check_realm(ctx: Context) -> CheckResult:
 
     root = ctx.tree.get("", {})
     if root.get("AUTH_PROVIDER", "internal_keycloak") != "internal_keycloak":
-        return CheckResult(name, SKIP, "external OIDC: the realm is not managed here")
+        return _check_external_realm(ctx, name)
     secret = (
         ctx.tree.get(kcs._KEYCLOAK_NODE, {}).get(realm_sync.SYNC_SECRET_KEY)
         or common.parse_env_file(ctx.config_dir / kcs._KEYCLOAK_NODE / ".env").get(

@@ -439,10 +439,12 @@ def signing_keys(jwks: object) -> list[dict]:
     return keys
 
 
-def fetch_token_keys(base_url: str, ctx: ssl.SSLContext) -> tuple[object, object]:
+def fetch_token_keys(
+    base_url: str, ctx: ssl.SSLContext, name: str = "papaia"
+) -> tuple[object, object]:
     """The realm's discovery document and key set, from where `papaia-ctl` reaches Keycloak
     (the key set by its fixed path there, not by the `jwks_uri` the document names)."""
-    realm = f"{base_url}/realms/papaia"
+    realm = f"{base_url}/realms/{name}"
     documents = []
     for url in (
         f"{realm}/.well-known/openid-configuration",

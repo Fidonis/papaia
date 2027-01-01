@@ -1261,7 +1261,8 @@ $PAPAIA_CONFIG_DIR/security/addon-azp/<audience>/azp-allowlist.json
   (run by `setup`, `start` and the add-on commands) writes the lists from the confirmed
   pairings whose two sides are both installed, as for the list of prefs and as `azp` of
   the catalog names them. Whether the provider lets the client exchange for the audience
-  stays the operator's step; the list is the second lock behind it (ADR 0048 decision 11).
+  stays the operator's step (in a Keycloak realm `papaia-ctl realm external apply` adds the
+  scopes, [external-realm.md](external-realm.md)); the list is the second lock behind it (ADR 0048 decision 11).
 - The core profiles `work` (audience `papaia-work-me`) and `rag` (audience `mcp-qdrant`,
   the client effects of the search server, `RBAC_CLIENT_EFFECTS_FILE`) read their lists
   from the same place.
@@ -1396,8 +1397,8 @@ admissions:
 - `users.json` keeps the format `papaia.paperless-users/1`: a gate that does not read
   `services.json` admits every person as before and no service account. Admitting a listed
   account (only GET and HEAD for `read`) and a Paperless account for it are the add-on's part.
-- With an external identity provider the core creates no service accounts and writes no
-  `services.json`.
+- With an external identity provider the core writes no `services.json`, and it creates the
+  declared service accounts only through `papaia-ctl realm external apply`.
 - Audit: every decision is one `papaia.audit/1` row of the host account (writer
   `papaia-ctl/paperless-gate`, event `approval_changed`, operation `paperless_gate.request`,
   `.approve` or `.revoke`, `object_ref` type `service_account`); every write or removal of
@@ -1935,6 +1936,7 @@ own needs none of this.
 | `papaia-ctl person status\|run\|handover REQUEST`, `papaia-ctl person sweep` | The state of a request; the run of a confirmed request (`person-export` of every module into one archive in `state/person-export/` encrypted to the passphrase of the confirmation, or `transfer-ownership` then `person-erase` with the check of the erasure journal), with one audit row per module call and the request id as correlation id, exit 1 partial, 2 refused; the deletion of an archive after its hand-over or after 14 days |
 | `papaia-ctl realm sync [--check]` | Reconcile the clients, roles, exchange scopes and service accounts the installed modules declare and `security/pairings.yaml` confirms, write the name list of the Paperless gate (see "Realm sync of declared clients") and the group list `platform/groups.json`. `--check` changes nothing and exits 1 on any deviation. Exit 2 when a declaration is refused; nothing is changed then |
 | `papaia-ctl realm keys apply <module>` | Register the public keys the module wrote to the files of its `client_keys` (see "Realm sync of declared clients", row "Client keys") without a full sync; every declaration is checked as for `realm sync`. Exit 2 when the module declares no `client_keys` or a declaration or key file is refused, 1 when a client does not exist yet |
+| `papaia-ctl realm external plan\|apply\|export` | With an external Keycloak: compare its realm with the same plan, add what is missing with an access handed over for the run, or write the plan as files. It never deletes, narrows or overwrites anything ([external-realm.md](external-realm.md)). Exit 0 when nothing is left, 1 when something is missing, differs or was refused, 2 for a refused declaration or option or a provider that is no Keycloak |
 | `papaia-ctl pairing list [--json]` | Read-only. The pairings of the signed bill of materials with read or write, their state in `security/pairings.yaml` (with the recorded effects where they differ from the list's), their roles and the sha256 of the list, and the recorded pairings outside the bill of materials (see "Pairing approval"). Exit 2 when the bill of materials does not verify |
 | `papaia-ctl pairing confirm --approve-pairings=SHA256` | The confirmation step of `setup`: confirms the read pairings of the list with this digest and records its write pairings as waiting for approval; while `approvals.four_eyes` is `off` it approves them as the confirming account (ADR 0042, ADR 0047) and prints the `pairing approve` command of each one that waits. Exit 2 for another list; nothing is changed then |
 | `papaia-ctl pairing approve --client=NAME --audience=NAME [--effects=rwdx] [--roles=ROLE,...]` | Confirm a pairing; a write pairing (`w` or `d`) is confirmed only by a second host account, the first one records it as waiting. `--roles` names the realm roles of the person that reach the audience in an exchanged token ([ADR 0040](adr/0040-let-a-pairing-name-the-roles-of-an-exchanged-token.md)). The second account runs it with `sudo` in the owner's configuration directory (see "Pairing approval"). Fewer effects than recorded narrow the pairing. Exit 2 when refused (same person, effects the pairing does not hold, other roles, a forbidden role, a name the register does not allow, a file or folder root must not trust) |

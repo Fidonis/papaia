@@ -869,7 +869,8 @@ def print_confirmation(result: ConfirmResult) -> None:
     for entry, recorded in result.kept:
         print(f"kept: {_change_hint(entry, recorded)}")
     if result.confirmed or result.waiting:
-        print("The realm sync assigns the confirmed pairings ('papaia-ctl start' runs it).")
+        print("The realm sync assigns the confirmed pairings ('papaia-ctl start' runs it); in the "
+              "realm of an external Keycloak 'papaia-ctl realm external apply' does.")
 
 
 def _effects_arg(value: str | None) -> list[str] | None:
