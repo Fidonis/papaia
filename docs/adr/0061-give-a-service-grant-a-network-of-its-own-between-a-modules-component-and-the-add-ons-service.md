@@ -93,7 +93,10 @@ and no link too, and never stops the render or drops another override.
   or once either side is stopped or uninstalled, the next generation writes neither override.
   The uninstall removes exactly the files the add-on owns and the module's override written
   for the link to it, and no file of another add-on.
-- Single host, as every offer: a network cannot span two nodes.
+- One Docker daemon, as every offer: a network cannot span two nodes. In a distributed
+  installation a link is made only when the module and the add-on are placed on the same node;
+  otherwise neither file is written and the render warns, naming both nodes, so no node
+  is asked to join a network it does not have. A topology that cannot be read makes no link.
 The network is internal and has two members by construction. Any Compose project on the
 host that declares a network `external` by its name can join it, as for every network of the
 installation today; the link does not change that.

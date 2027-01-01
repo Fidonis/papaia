@@ -781,6 +781,7 @@ def _service_links(config_dir, repo_root, addon_azp, envtree, module_tls, pki, r
         if manifest is not None:
             active[str(addon["name"])] = (manifest, path)
     serving = addon_azp.audiences(config_dir, repo_root)
+    nodes = _link_nodes(deployed)
     found: list[ServiceLink] = []
     for audience, accounts in sorted(plan.service_grants.items()):
         addon = serving.get(audience)
@@ -831,6 +832,13 @@ def _service_links(config_dir, repo_root, addon_azp, envtree, module_tls, pki, r
             component = LINK_COMPONENTS[module]
             module_compose = _compose_services(active[module][1])
             reason = why
+            if reason is None and nodes is None:
+                reason = "the topology cannot be read, so the nodes of the two are not known"
+            elif reason is None and nodes.get(addon) != nodes.get(module):
+                reason = (
+                    f"it runs on node '{nodes.get(addon)}' and '{module}' on node"
+                    f" '{nodes.get(module)}'; a network does not span two nodes"
+                )
             if reason is None and component not in module_compose:
                 reason = f"'{module}' has no service {component!r}"
             if reason is None and service in _taken_names(
@@ -850,6 +858,22 @@ def _service_links(config_dir, repo_root, addon_azp, envtree, module_tls, pki, r
                 resolve_app_network(link_network_name(module, addon), config_dir),
             ))
     return found
+
+
+def _link_nodes(deployed: dict) -> dict[str, str] | None:
+    """The node of every active add-on, for the check that the two ends of a link share a
+    Docker daemon: a link network exists on one node only (ADR 0061). All on one name on a
+    single host; None when the topology cannot be read."""
+    from . import topology  # it imports this module through the render path
+
+    try:
+        topo = topology.load(deployed)
+    except topology.TopologyError:
+        return None
+    return {
+        str(addon["name"]): (topology.addon_node(topo, addon) if topo.distributed else "")
+        for addon in deployment.active_addons(deployed) if addon.get("name")
+    }
 
 
 def _compose_document(path: Path) -> dict:

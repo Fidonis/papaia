@@ -426,3 +426,41 @@ def test_a_file_that_cannot_be_read_takes_no_network_away(tmp_path):
     assert docker.disconnected() == []
 
 
+# ── distributed installations ───────────────────────────────────────────────
+
+
+def _distributed(config_dir: Path, flow: str, addon: str) -> None:
+    path = config_dir / "deployment.yaml"
+    deployed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    deployed["topology"] = {
+        "mode": "distributed", "controller": "hub",
+        "nodes": {"hub": {"address": "10.0.0.1", "executor": "local"},
+                  "edge": {"address": "10.0.0.2"}},
+    }
+    for entry in deployed["addons"]:
+        if entry["name"] == "papaia-flow":
+            entry["node"] = flow
+        elif entry["name"] == "paperless":
+            entry["node"] = addon
+    path.write_text(yaml.safe_dump(deployed), encoding="utf-8")
+
+
+def test_two_ends_on_different_nodes_get_no_link_and_no_reference(tmp_path, capsys):
+    """A network does not span two nodes: the module on one node would name a network that
+    does not exist there. Neither file is written, and the warning says why."""
+    config_dir = _world(tmp_path)
+    _distributed(config_dir, flow="hub", addon="edge")
+    gen_override.generate_addon_join_overrides(config_dir, REAL_REPO)
+    folder = config_dir / "overrides" / "addons"
+    assert not list(folder.glob("*-link-*")) and not list(folder.glob("*-linked-*"))
+    err = capsys.readouterr().err
+    assert "does not link to 'papaia-flow'" in err and "does not span two nodes" in err
+
+
+def test_two_ends_on_one_node_of_a_distributed_installation_are_linked(tmp_path):
+    config_dir = _world(tmp_path)
+    _distributed(config_dir, flow="edge", addon="edge")
+    addon_side, module_side = _generate(config_dir)
+    assert addon_side.is_file() and module_side.is_file()
+
+
