@@ -175,7 +175,11 @@ gateways by itself, and an opened internal range or an allow-list entry would ot
 the ports the stack publishes on the host.
 
 After editing the file, run `papaia-ctl start` (or any `addon` command) to
-render it; the running proxy applies it within five seconds of the render.
+render it; the running proxy applies it within five seconds of the render. In a distributed
+installation whose model gateway runs on another node, the exit on that node gets the list with
+`papaia-ctl start`. Do not rely on an `addon` command there: with LiteLLM it sends that node
+nothing, unless it starts an add-on placed on it. What the list has to hold for that node is in
+[distributed.md](distributed.md#a-declared-inference-host).
 
 ## Internal targets (operators)
 

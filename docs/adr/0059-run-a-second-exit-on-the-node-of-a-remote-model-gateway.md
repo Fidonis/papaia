@@ -69,9 +69,12 @@ crosses the link on its way out, and neither the link gateway nor the proxy chan
   the corporate proxy asks for a password, that password.
 - It needs a connection of its own to the model server or to the corporate proxy. The firewall
   is opened from that node and not from the controller.
-- The exit there resolves protected names with the DNS of that node. A name it cannot resolve
-  closes the private ranges opened for the gateway, so protected hosts are best listed by their
-  addresses too.
+- The exit there resolves protected names with the DNS of that node. While one does not resolve
+  there, it opens no private range for the gateway, so every protected name has to resolve on
+  that node; a system it cannot resolve is listed by its addresses only. Addresses beside a name
+  still matter where the node resolves the name differently.
+- The exit blocks its own gateways and networks by itself and knows neither the LAN nor the
+  public address of its node: the operator lists them as protected hosts.
 - The audit lines of that exit are in the log of its container on that node.
 - The node is handed a change of the declared hosts or an imported CA by `papaia-ctl start`,
   and the gateway reads an imported CA at its next start.

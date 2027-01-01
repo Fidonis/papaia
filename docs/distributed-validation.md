@@ -151,6 +151,11 @@ model ([model-gateway.md](model-gateway.md#an-inference-host-of-your-own)) and r
       does not resolve.
 - [ ] **Doctor.** With the model server stopped, `doctor` on B names it under
       `model_endpoints`, as the answer of node A.
+- [ ] **Protected names.** With the model server declared at a private address, add a system to
+      `security/protected-hosts.yaml` by its address and by a name that B resolves and A does
+      not, and run `start`: the requests are refused (`denied` with `blocked_address` in the log
+      of the exit on A). With that system listed by its address only, and `start` again, they
+      answer.
 - [ ] **Company CA.** With a certificate of a company CA on the model server:
       `setup --ca-bundle=FILE`, `start`, restart the gateway's container on A. The requests
       answer and `doctor` passes.
