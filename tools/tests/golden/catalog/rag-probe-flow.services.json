@@ -133,7 +133,7 @@
     {
       "id": "knowledge-map",
       "provider": "core:knowledge-map",
-      "version": "1.16.1",
+      "version": "1.16.2",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -497,7 +497,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:5dab9338d5de850d3077d041a4e5f70ee9977a2e0896524507f6dd8bfd8446eb"
+      "content_hash": "sha256:c700c520b0ec910e5a315c76e846e733156b99ba9b50ca3dc829e203ab0361bf"
     },
     {
       "id": "probe.echo",
@@ -637,7 +637,7 @@
     {
       "id": "qdrant.collections",
       "provider": "core:rag",
-      "version": "1.16.1",
+      "version": "1.16.2",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -2006,12 +2006,12 @@
           }
         }
       ],
-      "content_hash": "sha256:d74e1dfe622589f17437234b00562740cfb50dc86dce610053b48c2a947b4130"
+      "content_hash": "sha256:06dbb0dc536de07f61b39272b4cd3f2a6247590ad21aaedb8daa93193eed6ad3"
     },
     {
       "id": "qdrant.ingest",
       "provider": "core:rag",
-      "version": "1.16.1",
+      "version": "1.16.2",
       "kind": "mcp",
       "state": "running",
       "trust": "platform",
@@ -2497,7 +2497,7 @@
         "describe_access",
         "check_access"
       ],
-      "content_hash": "sha256:197ec365d9d5e2214b6f131ba30ef3963eb397938dc7bc0b67cbbb9097ee41d4"
+      "content_hash": "sha256:99c3819d3e37c41717c2878b3e811c04370dfe21e986b506c667554208c7d0cf"
     }
   ],
   "models": [],

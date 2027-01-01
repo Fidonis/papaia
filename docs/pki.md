@@ -80,6 +80,8 @@ Me (`me-web`), the workplace (`work-web`, `papaia-work-bff`) and the connection 
   without them: the next `start` mounts the folder into the proxy once more, `npm-provision`
   rewrites the hosts, and the same `start` recreates the proxy without it. A host made by hand
   that names a file there is left as it is, and the folder stays mounted as long as it does.
+  It also stays mounted where `papaia-ctl` may not read the stored hosts: without root, when
+  the data directory of the proxy was made under `umask 077`.
 - **The workplace.** The same override mounts `<config>/pki/core/papaia-work-bff/` and
   `<config>/pki/core/work-web/` (`src/infra/work/pki.yaml`) and sets `WORK_TLS_CERT_FILE`
   and `WORK_TLS_KEY_FILE` in both: they then serve https only, on their ports 8000 and
@@ -185,7 +187,8 @@ $PAPAIA_PKI_DIR = <config>/pki/
 
 Only root can give a file to another user. On Linux, when the operator is not root and a
 service runs as a user of its own, `start` stops before it starts anything and names the
-command:
+command. `addon start` does the same for the certificates of that add-on, so the first start
+of an add-on with such services (papaia Flow, for example) needs the command once more:
 
 ```bash
 sudo tools/papaia-ctl pki renew

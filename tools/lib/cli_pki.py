@@ -339,20 +339,21 @@ def cmd_pki_import_bundle(args: argparse.Namespace) -> int:
 
 def cmd_service_files_check(args: argparse.Namespace) -> int:
     """Exit 3 when a service that would start cannot read its certificates or audit client
-    folder (lib/service_files.py); silent otherwise."""
+    folder (lib/service_files.py); silent otherwise. With --addon only that add-on's."""
     config_dir, repo_root = Path(args.config_dir), Path(args.repo_root)
     profiles = None
     if args.profiles:
         profiles = [p.strip() for p in args.profiles.split(",") if p.strip()]
     try:
-        found = service_files.unreadable(config_dir, repo_root, profiles)
+        found = service_files.unreadable(config_dir, repo_root, profiles, args.addon)
     except (pki.PkiError, service_files.audit.AuditError, OSError, ValueError) as exc:
         print(f"ERROR: the files of the services cannot be checked: {exc}", file=sys.stderr)
         return 3
     if not found:
         return 0
     command = f"sudo {repo_root / 'tools' / 'papaia-ctl'} pki renew --config-dir={config_dir}"
-    print("ERROR: nothing was started: services cannot read their files, which still belong"
+    refused = f"add-on {args.addon} was not started" if args.addon else "nothing was started"
+    print(f"ERROR: {refused}: services cannot read their files, which still belong"
           " to another user:", file=sys.stderr)  # fmt: skip
     for line in found:
         print(f"  {line}", file=sys.stderr)
@@ -364,6 +365,7 @@ def cmd_service_files_check(args: argparse.Namespace) -> int:
 def add_parsers(sub) -> None:
     p = sub.add_parser("service-files-check")
     p.add_argument("--profiles", default=None)
+    p.add_argument("--addon", default=None)
     p.set_defaults(func=cmd_service_files_check)
 
     p = sub.add_parser("pki-issue")

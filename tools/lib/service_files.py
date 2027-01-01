@@ -3,7 +3,7 @@
 The certificates of the platform PKI (lib/pki.py) and the client folders of the audit
 sources (lib/audit.py) hold keys of mode 0600. A service that runs as a user of its own
 reads them only once they are that user's, and only root can hand them over. Without it the
-services restart without end, so `start` refuses first and names the command.
+services restart without end, so `start` and `addon start` refuse first and name the command.
 """
 
 from __future__ import annotations
@@ -81,11 +81,15 @@ def _elsewhere(config_dir: Path, repo_root: Path) -> tuple[set[str], set[str]]:
 
 
 def unreadable(
-    config_dir: Path, repo_root: Path, profiles: list[str] | None = None
+    config_dir: Path,
+    repo_root: Path,
+    profiles: list[str] | None = None,
+    addon: str | None = None,
 ) -> list[str]:
     """One line per certificate directory and audit client folder that a service of the
-    enabled profiles (`profiles`, else the installation's) cannot read. Empty as root,
-    outside Linux and where the file sharing does not enforce the owner."""
+    enabled profiles (`profiles`, else the installation's) cannot read; with `addon` only the
+    certificate directories of that add-on. Empty as root, outside Linux and where the file
+    sharing does not enforce the owner."""
     euid = _euid()
     if euid in (None, 0) or platform.system() != "Linux":
         return []
@@ -95,6 +99,8 @@ def unreadable(
     found: list[str] = []
     elsewhere, away = _elsewhere(config_dir, repo_root)
     for request in pki.collect(config_dir, repo_root, set(profiles)):
+        if addon is not None and request.module != addon:
+            continue
         uid = request.uid
         if uid is None or uid in (0, euid) or request.label in elsewhere:
             continue
@@ -107,7 +113,7 @@ def unreadable(
         if any(_cannot_read(key, uid) for key in keys):
             found.append(f"certificate {request.label} (service uid {uid}): {directory}")
     for profile, sources in audit.PROFILE_SOURCES.items():
-        if profile not in profiles or profile in away:
+        if addon is not None or profile not in profiles or profile in away:
             continue
         for source in sources:
             uid = audit.source_reader(config_dir, source)
