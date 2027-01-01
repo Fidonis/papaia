@@ -575,6 +575,10 @@ Generation 33 (`networks.egress.operator_hosts`, [`egress.md`](egress.md#operato
 an add-on that declares the key lists `requires.addon_api: [33]` and no older generation,
 because the render of an older core stops at the unknown field, for every add-on. `addon check`
 refuses such an add-on on an older core only while it lists no generation below 33.
+Generation 34 (`client_keys` of `mcp-paperless` or `mcp-espocrm`, row "Preferences readers"):
+an add-on that declares one of these keys lists `requires.addon_api: [34]` and no older
+generation, because the realm sync of an older core refuses the whole run over the
+declaration. It adds no manifest key, so `requires.addon_api` is what `addon check` reads.
 
 | Gen. | Meaning | ADR |
 |---|---|---|
@@ -611,6 +615,7 @@ refuses such an add-on on an older core only while it lists no generation below 
 | 31 | `work.presets`: presets for the workplace, rendered into `platform/presets.json`; ignored by an older core | — |
 | 32 | `model-gateway`, the neutral name of the model gateway: `networks.attach` and `networks.isolated` may name it, `http://model-gateway:4000` answers on every add-on network the core attaches the gateway to, and `PAPAIA_MODEL_GATEWAY_URL` carries its address ([model-gateway.md](model-gateway.md#the-name-of-the-gateway)) | 0026 (addendum) |
 | 33 | `networks.egress.operator_hosts`: frames `*.<suffix>` inside which the operator names exact hosts for the add-on's allow list in `security/egress-operator-hosts.yaml`, port 443 ([`egress.md`](egress.md#operator-hosts-operators)) | 0054 |
+| 34 | `client_keys` for the tool server clients `mcp-paperless` and `mcp-espocrm`: with an approved pairing to `papaia-prefs` the tool server exchanges a token it received for one that reads the person's preferences | 0046 |
 
 This table fixes what each generation means. The rendering and runtime
 behaviour behind generations 7 to 12 arrive with their own changes; until a

@@ -183,3 +183,6 @@ subject when its client is a running chat client or is paired with the tool serv
 a client that is not listed is refused although it names the reader alone, which decision 4
 did not ask for. The list follows the pairings with every realm sync. The live test
 `tools/tests/test_realm_sync_prefs_reader_live.py` checks the refusals against Keycloak.
+
+**Contract generation.** The number left open under "Consequences" above is 34: the core
+change is additive generation 34 of `ADDON_API`.
