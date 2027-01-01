@@ -10,7 +10,11 @@ synthetic person in at the client that holds its delegations.
 
 from __future__ import annotations
 
+import base64
+import contextlib
+import hashlib
 import html
+import json
 import re
 import secrets
 import urllib.error
@@ -93,13 +97,19 @@ class _Browser:
             return answer.read().decode(), answer.headers.get("Location") or ""
 
     def grant(
-        self, prompt: str, *, yes: bool = True, language: str = "de", scope: str = SCOPE
+        self,
+        prompt: str,
+        *,
+        yes: bool = True,
+        language: str = "de",
+        scope: str = SCOPE,
+        challenge: str = "",
     ) -> tuple[list[str], str]:
         """What she was asked for, page by page, and the address at the end."""
         query = {
             "client_id": HOLDER, "redirect_uri": CALLBACK, "response_type": "code",
             "scope": f"openid offline_access {scope}".strip(), "prompt": prompt,
-            "max_age": "300", "ui_locales": language, "code_challenge": _s256(),
+            "max_age": "300", "ui_locales": language, "code_challenge": challenge or _s256(),
             "code_challenge_method": "S256",
         }
         page, to = self._load(
@@ -166,3 +176,61 @@ def test_the_switch_set_by_hand_survives_a_sync_without_the_key(realm):
     asked, to = _Browser(password).grant("login consent", scope="")
     assert len(asked) == 2 and TEXTS["de"] not in asked[1] and "code=" in to
     assert consent.text_key(SCOPE) not in (api.call("GET", "/localization/de") or {})
+
+
+def _token(**form: str) -> tuple[int, dict]:
+    """An answer of the token endpoint to the holder."""
+    client = _client(HOLDER)
+    secret = _admin("GET", f"/papaia/clients/{client['id']}/client-secret")["value"]
+    data = urllib.parse.urlencode({"client_id": HOLDER, "client_secret": secret, **form}).encode()
+    try:
+        answer = urllib.request.urlopen(
+            f"{URL}/realms/papaia/protocol/openid-connect/token", data=data, timeout=10
+        )
+    except urllib.error.HTTPError as exc:
+        answer = exc
+    with answer:
+        return answer.status, json.loads(answer.read())
+
+
+def _delegation(browser: _Browser, prompt: str, scope: str) -> dict:
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    _, to = browser.grant(prompt, scope=scope, challenge=challenge)
+    code = urllib.parse.parse_qs(urllib.parse.urlsplit(to).query)["code"][0]
+    status, tokens = _token(
+        grant_type="authorization_code", code=code, redirect_uri=CALLBACK, code_verifier=verifier
+    )
+    assert status == 200, tokens
+    return tokens
+
+
+def test_what_becomes_of_a_delegation_from_before_the_question(realm):
+    """An add-on that already holds delegations declares the sentence with an update."""
+    api, password = realm
+    user = _admin("GET", f"/papaia/users?username={PERSON}&exact=true")[0]["id"]
+    with contextlib.suppress(urllib.error.HTTPError):
+        _admin("DELETE", f"/papaia/users/{user}/consents/{HOLDER}")
+    before = _plan(asking=False)
+    rs.reconcile(api.call, before, apply=True)
+    _put_client(_client(HOLDER), consentRequired=False)
+    held = _delegation(_Browser(password), "login", "")
+    status, held = _token(grant_type="refresh_token", refresh_token=held["refresh_token"])
+    assert status == 200, held
+
+    rs.reconcile(api.call, _plan(asking=True), apply=True)
+    status, said = _token(grant_type="refresh_token", refresh_token=held["refresh_token"])
+    # Keycloak 26.7.0 wants the stored consent at each renewal, and there is none.
+    assert (status, said["error"]) == (400, "invalid_scope"), said
+
+    # A new one, with the question, is renewed as ever.
+    new = _delegation(_Browser(password), "login consent", SCOPE)
+    assert SCOPE in new["scope"].split()
+    for _ in range(2):
+        status, new = _token(grant_type="refresh_token", refresh_token=new["refresh_token"])
+        assert status == 200, new
+    # The person takes her consent back at the identity provider: it ends.
+    _admin("DELETE", f"/papaia/users/{user}/consents/{HOLDER}")
+    status, said = _token(grant_type="refresh_token", refresh_token=new["refresh_token"])
+    assert (status, said["error"]) == (400, "invalid_grant")

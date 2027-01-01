@@ -5,19 +5,25 @@ An add-on that holds delegations (`exposes[].delegation`) can have the identity 
 the person for consent, after the sign-in and with a sentence of the add-on:
 
     delegation_consent:
-      de: "Nachrichten von Ihren verbundenen Geräten starten Abläufe in Ihrem Namen."
-      en: "Messages from your connected devices start workflows in your name."
+      de: "Abläufe laufen in Ihrem Namen weiter, wenn Sie nicht da sind."
+      en: "Workflows go on in your name while you are away."
 
 `papaia-ctl realm sync` then sets "Consent required" on the client that holds the add-on's
 delegations and gives it the optional scope `<module>:delegation.consent`
 (`flow:delegation.consent` for `papaia-flow`), whose text on the consent page is the sentence
 in the language of the page. The scope adds nothing else to a token, no audience, role or
-claim. It stands in the `scope` of the token answer, so the add-on can tell that the person was
-asked, and refuse a delegation without it. Every other client loses the scope.
+claim. The scope in the token answer shows that the client is set up to ask, so the add-on can
+refuse a delegation without it. Whether the page appeared this time depends on `prompt=consent`
+in the request, which the add-on has to protect itself. Every other client loses the scope.
 
 The add-on asks for it with `scope=... <module>:delegation.consent` and, to have the person
 asked each time and not the first time only, `prompt=login consent`. A core that did not set it
 up answers `invalid_scope`.
+
+An add-on that already holds delegations and declares the sentence with an update loses them:
+Keycloak wants a stored consent at each renewal from then on, and nobody gave one. It answers
+400 `invalid_scope` ("Client no longer has requested consent from user", measured with 26.7.0),
+not `invalid_grant`. The add-on has to take that as the end and ask its persons once more.
 
 The add-on names the sentence only, never the client or the scope. An add-on that holds no
 delegations is refused, and so is a text that is not one plain sentence in both languages.

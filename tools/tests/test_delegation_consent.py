@@ -46,7 +46,7 @@ def test_the_holder_asks_with_the_sentence_and_no_other_client_has_the_scope():
     scope = realm.scope_by_name(SCOPE)
     assert scope["attributes"]["display.on.consent.screen"] == "true"
     assert scope["attributes"]["consent.screen.text"] == f"${{{KEY}}}"
-    # The add-on reads in the token answer that the person was asked.
+    # The add-on reads in the token answer that its client is set up to ask.
     assert scope["attributes"]["include.in.token.scope"] == "true"
     assert not scope.get("protocolMappers")
     assert SCOPE in realm.scope_names(HOLDER, "optional")
