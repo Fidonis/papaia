@@ -1,5 +1,5 @@
 ---
-adr: 0054
+adr: 0060
 title: Answer to the address of the bundled Keycloak with an external Keycloak
 status: Proposed
 date: 2026-12-31
@@ -13,7 +13,7 @@ supersedes: null
 superseded_by: null
 ---
 
-# 0054. Answer to the address of the bundled Keycloak with an external Keycloak
+# 0060. Answer to the address of the bundled Keycloak with an external Keycloak
 
 ## Context
 

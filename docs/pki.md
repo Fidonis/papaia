@@ -372,7 +372,7 @@ with their node bundle. The mail sender still uses its own
 defaults, so a company root does not reach it in this release.
 
 The bridge to an external Keycloak (profile `idp-bridge`,
-[ADR 0054](adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md)) trusts the file
+[ADR 0060](adr/0060-answer-to-the-keycloak-address-with-an-external-keycloak.md)) trusts the file
 as well, beside the public roots of its image, and reads it at its start. Its own certificate,
 for the name `keycloak`, lies in `<config>/pki/core/idp-bridge/`; it is read at start too, so
 after a renewal restart the bridge (`docker restart <project>-idp-bridge-1`) within the 30 days

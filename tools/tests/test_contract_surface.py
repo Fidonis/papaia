@@ -380,7 +380,7 @@ ATTACHABLE_SERVICES = {
     "firecrawl-redis": ["web-search"],
     "jina-reranker-api": ["librechat-websearch"],
     "keycloak": ["keycloak"],
-    # The bridge that answers to `keycloak:8443` with an external Keycloak (ADR 0054). An
+    # The bridge that answers to `keycloak:8443` with an external Keycloak (ADR 0060). An
     # add-on keeps attaching `keycloak`; the core joins the bridge in its place. Additive.
     "idp-bridge": ["idp-bridge"],
     "knowledge-map-mcp": ["knowledge-map"],

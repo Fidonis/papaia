@@ -294,7 +294,7 @@
       "deployment.yaml": "3227247b63dc356b9efc5e445d146f6458d1a2feda97de87e5b95d3aac4c3246",
       "infra/connect/.env": "8a8de0891c5e7f910f94bd1b5c434dfa0e551688f0c86d8356378e1050a8c1d6",
       "infra/egress/egress.json": "735c50c7b395e4892d3e9a113ad18e0a795b9a3f7493cdd20b6e362b2c4e537a",
-      "infra/idp-bridge/haproxy.cfg": "6d0f11707e63c2d5105e574f6bb7d90a136d205732b4714974a532e989a9bbde",
+      "infra/idp-bridge/haproxy.cfg": "d6517a63b643aa87219e7d7fc13fefa7996cc9d4a9f0ba9cd91541c2bd0a377f",
       "infra/keycloak/.env": "f53b5061efbce4e3ccdce7a518e71bb0dd287c9205b1ebcdbf19fe601e8e2815",
       "infra/keycloak/keycloak.conf": "1300ad21f5372d2450106049fdf51ac302eae201e433a9380fe2af640c11333e",
       "infra/keycloak/realm-import/papaia-realm.json": "f5ac4162c3c1a2aee19fadf509f34e95116d4638f7d7633357b3a09c21551cfa",

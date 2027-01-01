@@ -17,7 +17,7 @@
 #
 # It holds no client secret and stores nothing. The provider checks every token and
 # every client, as it does for a caller outside. What passes and what does not is in
-# the configuration tools/lib/idp_bridge.py renders; ADR 0054, docs/architecture.md.
+# the configuration tools/lib/idp_bridge.py renders; ADR 0060, docs/architecture.md.
 #
 # Certificates and roots are read at start: after a renewal (`papaia-ctl pki renew`)
 # or an import of company roots the bridge has to be restarted.

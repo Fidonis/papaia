@@ -3997,7 +3997,7 @@ configure, and an installation from before gets it with its next `setup` or `upg
   nothing of the master realm and no other realm, and it is not offered for an issuer with an
   IP address, without https or with the realm `master`; `setup` then says so.
 
-The design is in [ADR 0054](docs/adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md).
+The design is in [ADR 0060](docs/adr/0060-answer-to-the-keycloak-address-with-an-external-keycloak.md).
 
 Configuring a non-Keycloak provider (Entra ID, Authentik, Okta, Auth0) works the same way; only
 the issuer URL layout differs. Such a provider gets no bridge: nothing answers to

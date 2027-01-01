@@ -1,4 +1,4 @@
-"""The address `keycloak:8443` with an external Keycloak (lib/idp_bridge.py, ADR 0054): when
+"""The address `keycloak:8443` with an external Keycloak (lib/idp_bridge.py, ADR 0060): when
 the bridge runs, what its configuration lets through -- where an `haproxy` binary is at hand
 against a provider with a certificate of its own CA -- and whom an add-on trusts."""
 

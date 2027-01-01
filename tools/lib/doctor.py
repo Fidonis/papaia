@@ -6415,7 +6415,7 @@ def check_paperless_gate(ctx: Context) -> CheckResult:
 
 
 def check_idp_bridge(ctx: Context) -> CheckResult:
-    """The bridge to an external Keycloak (`doctor idp_bridge`, ADR 0054), only while it is
+    """The bridge to an external Keycloak (`doctor idp_bridge`, ADR 0060), only while it is
     part of the installation: it runs, the provider answers through it with the issuer of the
     root `.env`, and the add-ons that attach `keycloak` name the provider's realm and have a CA
     file for it. `fail` when the provider cannot be reached, `warn` for an add-on that cannot

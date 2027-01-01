@@ -1,6 +1,6 @@
 # The certificate the bridge to an external Keycloak requests from the platform PKI
 # (docs/pki.md, contract papaia.platform-pki/1): a server certificate for
-# https://keycloak:8443, the address add-ons know the identity provider by (ADR 0054).
+# https://keycloak:8443, the address add-ons know the identity provider by (ADR 0060).
 # Issued while the profile `idp-bridge` is on, into $PAPAIA_CONFIG_DIR/pki/core/idp-bridge/.
 # No `uid`: the bridge runs as the user that owns the configuration directory.
 profile: idp-bridge

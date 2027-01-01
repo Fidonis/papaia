@@ -31,7 +31,7 @@ system. Every other node is reached over SSH and holds only what its own service
 | `localai` | LocalAI and its model download | on a node with the GPU its image needs |
 | `voice` | the speech engines (STT, TTS, model init) | anywhere; a GPU TTS image on a node with that GPU |
 | `rag` | Qdrant, its MCP server, the ingester, Tika | on the controller |
-| `idp-bridge` | the bridge to an external Keycloak ([ADR 0054](adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md)); only there with one | on the node of the add-ons that attach `keycloak`; the controller unless placed |
+| `idp-bridge` | the bridge to an external Keycloak ([ADR 0060](adr/0060-answer-to-the-keycloak-address-with-an-external-keycloak.md)); only there with one | on the node of the add-ons that attach `keycloak`; the controller unless placed |
 | `smtp` | the mail relay | anywhere (best with `keycloak`) |
 | `manager` | papaia-manager | on the controller |
 

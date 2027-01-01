@@ -95,7 +95,7 @@ Only what every instance needs as a generic platform stays in the Core:
 | Service group | Components |
 |---|---|
 | Identity | Keycloak (OIDC provider), oauth2-proxy (forward auth for services without native OIDC) |
-| Identity, external Keycloak | `idp-bridge` (profile `idp-bridge`, derived by `setup`): an HAProxy that answers to `keycloak:8443` and passes the paths of the one external realm on, so add-ons keep Keycloak's address; see [ADR 0054](adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md) |
+| Identity, external Keycloak | `idp-bridge` (profile `idp-bridge`, derived by `setup`): an HAProxy that answers to `keycloak:8443` and passes the paths of the one external realm on, so add-ons keep Keycloak's address; see [ADR 0060](adr/0060-answer-to-the-keycloak-address-with-an-external-keycloak.md) |
 | Ingress | Nginx Proxy Manager (NPM) |
 | AI-Runtime | LibreChat (chat UI), LiteLLM (LLM gateway), LocalAI (opt-in local inference) |
 | Management | papaia-manager (opt-in; dashboard, add-on lifecycle, host health and backup scheduling UI) |
@@ -309,7 +309,7 @@ local_ca_env:                      # optional: env vars pointing at the local
                                    # when auth_provider=external_oidc; an add-on that
                                    # attaches `keycloak` gets a CA file with the platform
                                    # CA and the public roots instead while the provider
-                                   # is an external Keycloak (ADR 0054)
+                                   # is an external Keycloak (ADR 0060)
 
 integration:
   keycloak:

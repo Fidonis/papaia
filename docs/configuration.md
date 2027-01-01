@@ -125,7 +125,7 @@ render refuses an issuer the bridge cannot stand for while the profile is still 
 that attaches `keycloak` and takes `OIDC_TOKEN_URL` or `OIDC_JWKS_URL` from the core
 (`default_from_core`) is offered `https://keycloak:8443/realms/<realm>/...` at its installation,
 whatever the root `.env` names for the core's own services
-([ADR 0054](adr/0054-answer-to-the-keycloak-address-with-an-external-keycloak.md)).
+([ADR 0060](adr/0060-answer-to-the-keycloak-address-with-an-external-keycloak.md)).
 
 ## Manager variables
 
