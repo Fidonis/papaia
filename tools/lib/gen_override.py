@@ -692,12 +692,29 @@ def linked_target(path: Path, x: str) -> str | None:
     return None
 
 
+# The pair a link file was written for, `<module>:<add-on>`, a Compose `x-` extension field
+# that docker compose ignores. A file name cannot say it without doubt (an add-on may be called
+# `foo-linked-bar`), so a link file is deleted only when it records the very pair.
+LINK_PAIR_KEY = "x-papaia-link"
+
+
 def _is_generated_file(path: Path) -> bool:
     """Whether the core wrote `path` (it starts with the marker); an operator's file of a
     similar name is never ours to delete."""
     try:
         return common.is_generated_override(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _is_link_file(path: Path, module: str, addon: str) -> bool:
+    """Whether `path` is a file the core generated for the link from `module` to `addon`: it
+    starts with the marker and records that pair."""
+    if not _is_generated_file(path):
+        return False
+    try:
+        return _compose_document(path).get(LINK_PAIR_KEY) == f"{module}:{addon}"
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return False
 
 
@@ -938,17 +955,20 @@ def remove_link_overrides(config_dir: Path, name: str, deployed: dict) -> list[P
     files and an operator's own stay. Returns the files of other add-ons that were removed."""
     foreign: list[Path] = []
     for path in deployment.addon_override_files(config_dir, name, deployed):
+        own = link_target(path, name)
+        module = linked_target(path, name)
         if offer_target(path, name) is not None:
+            if _is_generated_file(path):
+                path.unlink(missing_ok=True)
+        elif own is not None and _is_link_file(path, own, name):
             path.unlink(missing_ok=True)
-        elif (
-            link_target(path, name) is not None or linked_target(path, name) is not None
-        ) and _is_generated_file(path):
+        elif module is not None and _is_link_file(path, name, module):
             path.unlink(missing_ok=True)
     for other in (a.get("name") for a in deployed.get("addons") or []):
         if not isinstance(other, str) or other == name:
             continue
         path = linked_override_path(config_dir, other, name)
-        if path.is_file() and _is_generated_file(path):
+        if path.is_file() and _is_link_file(path, other, name):
             path.unlink(missing_ok=True)
             foreign.append(path)
     return foreign
@@ -1101,12 +1121,13 @@ def _write_link_overrides(
     wanted = {link.target: link for link in links if link.addon == name}
     for existing in deployment.addon_override_files(config_dir, name, deployed):
         target = link_target(existing, name)
-        if target is not None and target not in wanted and _is_generated_file(existing):
+        if target is not None and target not in wanted and _is_link_file(existing, target, name):
             existing.unlink(missing_ok=True)
     for target, link in wanted.items():
         networks = _service_network_map(path, link.service)
         networks[link.network] = {}
         body = {
+            LINK_PAIR_KEY: f"{target}:{name}",
             "services": {link.service: {"networks": networks}},
             "networks": {link.network: _link_network_body(link, target, name)},
         }
@@ -1132,13 +1153,14 @@ def _write_linked_overrides(
     wanted = {link.addon: link for link in links}
     for existing in deployment.addon_override_files(config_dir, name, deployed):
         target = linked_target(existing, name)
-        if target is not None and target not in wanted and _is_generated_file(existing):
+        if target is not None and target not in wanted and _is_link_file(existing, name, target):
             existing.unlink(missing_ok=True)
     for target, link in wanted.items():
         networks = _service_network_map(path, link.component)
         networks[link.network] = {}
         body = {
             DOCKING_KEY: DOCKING_OPTIONAL,
+            LINK_PAIR_KEY: f"{name}:{target}",
             "services": {link.component: {"networks": networks}},
             "networks": {link.network: {"external": True}},
         }
@@ -1649,7 +1671,7 @@ def _write_offer_overrides(
         body["networks"][network] = {"external": True}
     for existing in deployment.addon_override_files(config_dir, name, deployed):
         target = offer_target(existing, name)
-        if target is not None and target not in bodies:
+        if target is not None and target not in bodies and _is_generated_file(existing):
             existing.unlink(missing_ok=True)
     for target, body in bodies.items():
         out = offer_override_path(config_dir, name, target)

@@ -140,7 +140,8 @@ answers to the service name on this network.
   without recreating the container.
 - **Neutral**: the module gets a link override from a grant without any
   `networks.join_addons` entry; the core deletes only link files that carry the marker of a
-  generated override, and an operator's file of a similar name stays.
+  generated override and record the very pair (`x-papaia-link: <module>:<add-on>`, a field
+  Compose ignores), so a file of the operator or of an add-on called `foo-linked-bar` stays.
 
 ## Alternatives considered
 

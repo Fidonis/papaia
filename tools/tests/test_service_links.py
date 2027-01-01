@@ -308,8 +308,10 @@ def test_the_networks_of_an_add_on_called_link_are_never_taken_for_links(tmp_pat
 # ── the uninstall removes what belongs to the add-on, and only that ─────────
 
 
-def _generated(body: dict) -> str:
-    return common.generated_override_text(body)
+def _generated(body: dict, pair: str | None = None) -> str:
+    return common.generated_override_text(
+        {**({"x-papaia-link": pair} if pair else {}), **body}
+    )
 
 
 def test_removing_the_links_of_an_add_on_touches_no_other_add_on(tmp_path):
@@ -321,7 +323,7 @@ def test_removing_the_links_of_an_add_on_touches_no_other_add_on(tmp_path):
         folder / "docker-compose.acme-offer-other.override.yml",
     ]
     module_link = folder / "docker-compose.papaia-flow-linked-acme.override.yml"
-    module_link.write_text(_generated({"networks": {"papaia-link-x": {"external": True}}}))
+    module_link.write_text(_generated({"networks": {"x": {"external": True}}}, "papaia-flow:acme"))
     kept = [
         folder / "docker-compose.other-offer-papaia-flow.override.yml",
         folder / "docker-compose.other-offer-acme.override.yml",  # a manifest's own join
@@ -329,9 +331,8 @@ def test_removing_the_links_of_an_add_on_touches_no_other_add_on(tmp_path):
         # The module's docking onto the add-on is its manifest's own, not the link's.
         folder / "docker-compose.papaia-flow-offer-acme.override.yml",
     ]
-    for path in own[:1]:
-        path.write_text(_generated({"networks": {"plain": {"external": True}}}))
-    own[1].write_text(yaml.safe_dump({"networks": {"plain": {"external": True}}}))
+    own[0].write_text(_generated({"networks": {"plain": {}}}, "papaia-flow:acme"))
+    own[1].write_text(_generated({"networks": {"plain": {"external": True}}}))
     for path in kept:
         path.write_text(yaml.safe_dump({"networks": {"plain": {"external": True}}}))
     removed = gen_override.remove_link_overrides(tmp_path, "acme", deployed)
@@ -340,13 +341,42 @@ def test_removing_the_links_of_an_add_on_touches_no_other_add_on(tmp_path):
     assert all(p.is_file() for p in kept)
 
 
+def test_an_offer_file_without_the_marker_is_not_deleted(tmp_path):
+    folder = tmp_path / "overrides" / "addons"
+    folder.mkdir(parents=True)
+    mine = folder / "docker-compose.acme-offer-other.override.yml"
+    mine.write_text("services: {}\n")
+    deployed = {"addons": [{"name": "acme"}, {"name": "other"}]}
+    gen_override.remove_link_overrides(tmp_path, "acme", deployed)
+    assert mine.is_file()
+
+
+def test_the_file_of_a_pair_is_deleted_for_that_pair_only(tmp_path):
+    """Add-ons `foo`, `bar` and `foo-linked-bar` (a name that is allowed): the file
+    `docker-compose.foo-linked-bar.override.yml` is the link of `foo` to `bar` or a file of the
+    add-on `foo-linked-bar` itself. Removing `bar` takes it only when it records that pair."""
+    folder = tmp_path / "overrides" / "addons"
+    folder.mkdir(parents=True)
+    deployed = {"addons": [{"name": n} for n in ("foo", "bar", "foo-linked-bar")]}
+    path = folder / "docker-compose.foo-linked-bar.override.yml"
+    path.write_text(_generated({"services": {}}))  # generated, but for no pair of the two
+    assert gen_override.remove_link_overrides(tmp_path, "bar", deployed) == []
+    assert path.is_file()
+    path.write_text(_generated({"services": {}}, "foo-linked-bar:other"))
+    assert gen_override.remove_link_overrides(tmp_path, "bar", deployed) == []
+    assert path.is_file()
+    path.write_text(_generated({"services": {}}, "foo:bar"))
+    assert gen_override.remove_link_overrides(tmp_path, "bar", deployed) == [path]
+    assert not path.exists()
+
+
 def test_uninstalling_the_add_on_keeps_the_offers_of_another_add_on(world, capsys):  # noqa: F811
     assert cli_addon.cmd_addon_install(_args(world, accept_names=_hash(world, capsys))) == 0
     folder = world["config"] / "overrides" / "addons"
     folder.mkdir(parents=True, exist_ok=True)
     own = folder / "docker-compose.acme-link-papaia-flow.override.yml"
     other = folder / "docker-compose.other-offer-papaia-flow.override.yml"
-    own.write_text(_generated({"services": {}}))
+    own.write_text(_generated({"services": {}}, "papaia-flow:acme"))
     other.write_text("services: {}\n")
     assert cli_addon.cmd_addon_uninstall(_args(world, purge_data=False)) == 0
     assert not own.exists() and other.is_file()
