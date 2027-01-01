@@ -178,6 +178,12 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- **An add-on asks for certificates of the platform PKI for its own names only.** `addon install`
+  and `addon upgrade` refuse a request for a name of the core or of another installed add-on, or
+  for a service its compose file lacks. If such a name comes in later, `start` and `pki renew`
+  set that add-on's certificates aside (`tls.key.held`), warn, and issue everything else as
+  usual; the catalog add-on `qdrant-ingest`, which has a service named like a client of the
+  core, stays installable ([docs/pki.md](docs/pki.md)).
 - **`upgrade --accept-unlisted-images` also accepts the images of the add-on version `--addon-path`
   moves to** (#1113). Stage 0 checks the images of every add-on the run moves, old and new version,
   with `--dry-run` too: an image that would be refused stops the upgrade before anything is
