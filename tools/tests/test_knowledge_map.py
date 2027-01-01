@@ -8,6 +8,7 @@ never reaches a rendered map.
 
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -2159,3 +2160,21 @@ def test_a_mistyped_secrecy_setting_refuses_the_render(workspace):
     with pytest.raises(render_core.RenderError, match="true or false"):
         render_core.render_knowledge_map_telemetry(config)
     assert not (config / knowledge_map.MAP_DIR).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_the_rendered_map_is_readable_under_umask_077(workspace):
+    # The service mounts the folder and runs as an account of its own (#1147).
+    repo, _, config = workspace
+    _write_module_knowledge(repo, [_source("rag.qdrant")])
+    previous = os.umask(0o077)
+    try:
+        knowledge_map.render(config, repo, {"rag"}, [])
+    finally:
+        os.umask(previous)
+
+    folder = config / knowledge_map.MAP_DIR
+    for path in (folder, folder / "manifests"):
+        assert path.stat().st_mode & 0o777 == 0o755, path
+    for path in folder.rglob("*.yaml"):
+        assert path.stat().st_mode & 0o777 == 0o644, path

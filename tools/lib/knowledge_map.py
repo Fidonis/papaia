@@ -2370,6 +2370,7 @@ def render(
     map_dir = config_dir / MAP_DIR
     manifest_dir = map_dir / "manifests"
     common.ensure_dir(manifest_dir)
+    common.share_tree(map_dir)  # the service runs as an account of its own
     # Snapshot BEFORE writing: the mass-prune guard compares against the map
     # as it was, not as this render leaves it.
     existing_before = {f.name for f in manifest_dir.glob("*.yaml")}

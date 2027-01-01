@@ -3729,7 +3729,9 @@ installation's edge CA; no step in Nginx Proxy Manager is needed
   a local issuer name (below `localhost`) points to the host (`extra_hosts: <name>:host-gateway`),
   and the variable each service reads its extra roots from names `certs/edge-trust.crt`, the
   platform CA and the edge CA in one file (public certificates only; the edge CA is created
-  at `setup`/`start` if there is none yet). The chat's sign-in needs no
+  at `setup`/`start` if there is none yet). When the issuer has a public name, the file also
+  holds the root certificates this host trusts, so the services keep reaching the identity
+  provider after you set a certificate of a public CA on its proxy host. The chat's sign-in needs no
   `--allow-direct-port-access` for it. The edge has to answer on the host's address that
   `host-gateway` stands for: with the default `HOST_IP=0.0.0.0` it does; with `HOST_IP=127.0.0.1`
   it does on Docker Desktop but **not on Docker Engine on Linux**, where a container reaches
