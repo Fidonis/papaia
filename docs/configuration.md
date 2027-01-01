@@ -384,7 +384,12 @@ The volumes `connect-db` and `connect-keys` belong to the module `connect` in a
 backup and are restored together (`papaia-ctl restore --only=module:connect`); a database
 without its keys cannot be read. `papaia-ctl secrets rotate connect/credentials` makes a new
 master key active in the running registry and seals every stored credential again; it writes one
-`papaia.audit/1` row.
+`papaia.audit/1` row. With the profile `connect-keyservice` the store of the key service, the volume
+`connect-keyservice`, is part of the module and of the backup as well, where it exists; the volume with the
+registry's token for it is not ([connect-keys.md](connect-keys.md#backup-and-restore)). The
+profile (`setup --connect --connect-key-service`, new installations only) sets the registry's key
+provider, address and token file itself, and the two limits of its alert can be set by hand; see
+[connect-keys.md](connect-keys.md#commands-and-settings).
 
 ## Egress variables
 
